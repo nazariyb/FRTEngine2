@@ -84,14 +84,14 @@ struct SLifecycleAction;
 
 /**
  * The bound, finalized reflected type a document's `$type` (or a table's `$rowType`) names: its name or one of its
- * FormerTypeNames (FindBoundType, Pipeline/TypeNames.h, the importers' lookup). InvalidTypeId for an unknown name, a
+ * FormerTypeNames (FindBoundType, Registry/TypeNames.h, the importers' lookup). InvalidTypeId for an unknown name, a
  * released stub or a refused type. Which documents a writer rewrites is the importer's routing (SDocumentRead::Route).
  */
 [[nodiscard]] FRT_CORE_API reflect::TypeId FindBoundDocumentType (FStringView Name) noexcept;
 
 /**
  * A type name as `resave --type` and `--drop-unknown` take it: decision 28's rule over the bound struct types
- * (ResolveTypeName, Pipeline/TypeNames.h, as a rule file's type): the dotted name or a FormerTypeName under the portable
+ * (ResolveTypeName, Registry/TypeNames.h, as a rule file's type): the dotted name or a FormerTypeName under the portable
  * fold, else the short name (the segment after the last dot) when exactly one has it. InvalidTypeId, with OutError saying
  * why (the candidates of an ambiguous short name), else.
  */

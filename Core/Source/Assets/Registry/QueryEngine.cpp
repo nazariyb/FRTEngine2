@@ -9,9 +9,9 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/ImporterTable.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -669,7 +669,7 @@ private:
 	};
 
 	/**
-	 * Decision 28 (§5.8), through ResolveTypeName (Pipeline/TypeNames.h, the one resolver of a typed type name): a type
+	 * Decision 28 (§5.8), through ResolveTypeName (Registry/TypeNames.h, the one resolver of a typed type name): a type
 	 * name in reflect::CTypeRegistry first (a record type under the portable fold, then a former type name under the
 	 * fold), matching ASSETS.Type and SUBENTRY.Type, derived types through BaseName unless the term is exact (`type=`);
 	 * else in CAssetTypeRegistry (its name or a former name under the fold), matching ASSETS.AssetType, so
@@ -744,7 +744,7 @@ private:
 			return true;
 		};
 
-		// Decision 28's rule, written once in Pipeline/TypeNames (as `resave --type` and a rule file resolve a name): the
+		// Decision 28's rule, written once in Registry/TypeNames (as `resave --type` and a rule file resolve a name): the
 		// record types this view can query, released stubs with a table included, then the asset types.
 		STypeNameScope scope;
 		scope.bReleasedStubs = true;
