@@ -7,6 +7,7 @@
 // - an asset whose importer's tool is missing here is in the view, since the package needs it: the cook fails on it (IMP010);
 // - the view is made at the first question after a commit, and only the touched types' tables; an edited rule file makes all
 //   of it, and a rule that depends on the target is resolved once per change of its record;
+// - a bundle's owner is listed as changed once other members of it ship;
 // - whether a query may name an asset by its path is what the project's rule file says (Cook.PathLookup);
 // - `validate` reports a primary asset outside its type's directories (RULE003).
 #include "BuildConfig.h"
@@ -72,11 +73,18 @@ struct SBanner
 {
 	int32 Height = 0;
 };
+
+// A primary asset that names a relic in a bundle.
+struct SHero
+{
+	TSoftAssetRef<test::catalog::SRelic> Icon;
+};
 }
 
 FRT_DECLARE_TYPE(late::SPlainRow, "CatalogTest.LateRow");
 FRT_DECLARE_TYPE(late::STaggedRow, "CatalogTest.LateRow");
 FRT_DECLARE_TYPE(late::SBanner, "CatalogTest.LateBanner");
+FRT_DECLARE_TYPE(late::SHero, "CatalogTest.LateHero");
 
 FRT_REFLECT_STRUCT(late::SPlainRow, meta::TableRow)
 	FRT_FIELD(Points)
@@ -88,6 +96,10 @@ FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(late::SBanner, meta::DataAsset)
 	FRT_FIELD(Height, meta::CookTag)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(late::SHero, meta::Primary("TestLateHero"))
+	FRT_FIELD(Icon, meta::Bundle("UI"))
 FRT_REFLECT_END()
 
 
@@ -423,6 +435,61 @@ TEST_F(DevCatalogViewTest, AMetaEditedAloneCountsWhereTheRuleDependsOnTheTarget)
 	const SDevCatalogViewCounters settled = dev.GetCounters();
 	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), without);
 	EXPECT_EQ(dev.GetCounters().RulesResolved - settled.RulesResolved, 1u) << "a meta that was followed is not asked about again";
+}
+
+// What a bundle lists changes with its members' Cook: alone, and the manager reads a bundle again only when its owner is listed.
+TEST_F(DevCatalogViewTest, AMemberThatStopsShippingListsTheOwnerOfTheBundle)
+{
+	const test::CScopedTestTypes hero({ test::TypeDescOf<late::SHero>() }, "Core-Test.LateHero");
+	ASSERT_TRUE(hero.IsRegistered());
+	Write("Relics/Crown.frt", "$type: CatalogTest.Relic\n");
+	Write("Hero.frt", "$type: CatalogTest.LateHero\nIcon: /Project/Relics/Crown.frt\n");
+	Write("Other.frt", "$type: CatalogTest.LateHero\n");
+	StartRegistry();
+	CRegistryCatalog catalog(*Registry);
+	const auto idOf = [] (FStringView Relative) { return MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "dev-catalog-view", Relative), 0u }); };
+	const auto members = [&]
+	{
+		std::vector<SAssetId64> ids;
+		EXPECT_TRUE(catalog.ForEachBundleMember(idOf("Hero.frt"), "UI", [&] (SAssetId64 Id) { ids.push_back(Id); }));
+		return ids;
+	};
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> ids;
+		catalog.DrainChanged([&] (SAssetId64 Id) { ids.push_back(Id); });
+		return ids;
+	};
+	const auto writeCook = [&] (std::optional<ECookRule> Cook)
+	{
+		SAssetMeta meta;
+		meta.Guid = MakeDerivedGuid(SGuid {}, "dev-catalog-view", "Relics/Crown.frt");
+		meta.Cook = Cook;
+		FString text;
+		ASSERT_TRUE(EmitMeta(meta, text));
+		Tree->WriteProjectContent("Relics/Crown.frt.meta", text.View());
+		Rescan({ "/Project/Relics" });
+	};
+	const auto lists = [] (const std::vector<SAssetId64>& Ids, SAssetId64 Id) { return std::count(Ids.begin(), Ids.end(), Id); };
+	const SAssetId64 owner = idOf("Hero.frt");
+	ASSERT_TRUE(catalog.Find(owner).has_value());
+	EXPECT_EQ(members(), std::vector<SAssetId64> { idOf("Relics/Crown.frt") });
+	(void)drain();
+	EXPECT_TRUE(drain().empty());
+
+	writeCook(ECookRule::Never);
+	EXPECT_EQ(lists(drain(), owner), 1);
+	EXPECT_TRUE(members().empty());
+	EXPECT_EQ(lists(drain(), owner), 0) << "once";
+	writeCook(std::nullopt);
+	const std::vector<SAssetId64> changed = drain();
+	EXPECT_EQ(lists(changed, owner), 1);
+	EXPECT_EQ(lists(changed, idOf("Other.frt")), 0) << "no bundle of it was asked for";
+	EXPECT_EQ(members(), std::vector<SAssetId64> { idOf("Relics/Crown.frt") });
+	// A commit that changes no member's shipping.
+	Write("Relics/Orb.frt", "$type: CatalogTest.Relic\n");
+	Rescan({ "/Project/Relics" });
+	EXPECT_EQ(lists(drain(), owner), 0);
 }
 
 // A module that comes, or comes back changed, need not change the registry: no record is of its new type yet, and an attribute
