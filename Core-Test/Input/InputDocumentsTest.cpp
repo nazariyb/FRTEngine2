@@ -5,7 +5,7 @@
 // - a document has one canonical text: actions by name, an entry's fields in declared order, references with their hints;
 //   the fly camera's documents (FlyInputFiles.h) are theirs already;
 // - maps are found by their actions' names and assets, actions by their kind;
-// - a binding that does not parse is an error at its own line and column (DATA007), an option that counts for nothing a
+// - a binding that does not parse is an error at its own line and column (DATA007), an empty one too however it is written, an option that counts for nothing a
 //   warning there; actions written as a list, which no build takes, are DATA009; an entry without an action is DATA001;
 // - validate reports every KindOverride (Input.ActionKinds, DATA010), whether it differs from its action's kind or repeats
 //   it, also when a run is limited to the path of the action or of the map, and none for a map without one;
@@ -212,6 +212,30 @@ TEST(InputDocumentsTest, ABindingThatDoesNotParseIsAnErrorAtItsLineAndAnIgnoredO
 		EXPECT_EQ(it->Line, c.Line);
 		EXPECT_EQ(it->Column, c.Column);
 		EXPECT_TRUE(it->Message.View().Contains(c.Text)) << it->Message.CStr();
+	}
+}
+
+// The cook writes an entry without text as an empty binding, which the evaluator ignores: the control would do nothing and
+// nobody would say so.
+TEST(InputDocumentsTest, AnEmptyBindingIsAnErrorHoweverItIsWritten)
+{
+	const test::importers::CImporterTree tree("Порожні прив'язки");
+	tree.Write("Input/Map.frt",
+		"$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  Fire:\n    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings:\n      - Key W\n      -\n      - ~\n      - \"\"\n");
+	const SAnalyzeResult map = tree.Analyze("Input/Map.frt");
+	EXPECT_EQ(test::importers::CountDiagnostics(map, ESeverity::Error, Data007), 3u) << test::importers::DescribeDiagnostics(map).CStr();
+	// The YAML reader gives a dash with nothing behind it the place of what comes next; the field path counts the entries.
+	constexpr uint32 lines[] = { 9u, 9u, 10u };
+	for (uint32 i = 0u; i < std::size(lines); ++i)
+	{
+		const FString fieldPath = FString::Format("Actions.Fire.Bindings.{}", i + 1u);
+		SCOPED_TRACE(fieldPath.CStr());
+		const auto it = std::find_if(map.Diagnostics.begin(), map.Diagnostics.end(), [&] (const SDiagnostic& Diagnostic) { return Diagnostic.FieldPath == fieldPath; });
+		ASSERT_NE(it, map.Diagnostics.end()) << test::importers::DescribeDiagnostics(map).CStr();
+		EXPECT_EQ(it->Severity, ESeverity::Error);
+		EXPECT_EQ(it->Line, lines[i]);
+		EXPECT_TRUE(it->Message.View().Contains("the binding is empty")) << it->Message.CStr();
 	}
 }
 

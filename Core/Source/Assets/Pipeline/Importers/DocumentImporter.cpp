@@ -90,13 +90,15 @@ void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In
 		for (uint32 b = 0u; b < bindings.GetCount(); ++b)
 		{
 			const reflect::HDataNode node = bindings.GetValue(b);
-			if (!node.IsScalar() || node.IsNull())
+			if (!node.IsScalar() && !node.IsNull())
 			{
-				continue;   // no text at all: the gatherer reports it
+				continue;   // a map or a list: the gatherer reports it
 			}
+			// An entry without a value has no text, and the cook writes it as an empty one.
+			const FStringView text = node.IsNull() ? FStringView() : node.GetText();
 			const auto report = [&] (ESeverity Severity, FStringView What)
 			{
-				SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, FString::Format("the binding '{}': {}", node.GetText(), What), Data007);
+				SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, FString::Format("the binding '{}': {}", text, What), Data007);
 				diagnostic.FieldPath = FString::Format("Actions.{}.Bindings.{}", owner, b);
 				diagnostic.Line = node.GetLine();
 				diagnostic.Column = node.GetColumn();
@@ -104,7 +106,7 @@ void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In
 			};
 			input::SInputBinding binding;
 			input::SInputBindingIssues issues;
-			if (!input::ParseInputBinding(node.GetText(), binding, &issues))
+			if (!input::ParseInputBinding(text, binding, &issues))
 			{
 				report(ESeverity::Error, issues.Error);
 			}
