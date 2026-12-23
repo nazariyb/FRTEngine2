@@ -69,15 +69,24 @@ public:
 private:
 	std::shared_ptr<std::atomic<bool>> Flag;
 };
+
+// Settles who has a run: the worker about to call the step's callable, or the owner thread, which cancels it or takes it
+// back. True for the first to ask, and only for it: the callable runs when that was the worker, and never otherwise.
+bool Claim (std::atomic<bool>& ClaimedFlag) noexcept
+{
+	return !ClaimedFlag.exchange(true, std::memory_order_acq_rel);
+}
 }
 
 
-// A run's result, filled on the worker and read by the completion on the owner thread, and whether the
-// run has let go of the step's callable (CReleaseFlag).
+// A run's result, filled on the worker and read by the completion on the owner thread; whether the run has let go of the
+// step's callable (CReleaseFlag); whether it has been claimed (Claim); and the queue of the pool it went to.
 struct CBuildScheduler::SRunState
 {
 	SBuildStepResult Result;
 	std::shared_ptr<std::atomic<bool>> ReleasedFlag = std::make_shared<std::atomic<bool>>(false);
+	std::shared_ptr<std::atomic<bool>> ClaimedFlag = std::make_shared<std::atomic<bool>>(false);
+	jobs::EWorkPriority WorkPriority = jobs::EWorkPriority::Low;
 };
 
 
@@ -241,7 +250,7 @@ bool CBuildScheduler::Cancel (uint64 RequestId)
 	{
 		return false;
 	}
-	// A worker the cancelled step freed goes to the next queued step.
+	// A place the cancelled step gave back goes to the next queued step.
 	Admit();
 	return true;
 }
@@ -276,6 +285,8 @@ bool CBuildScheduler::Escalate (uint64 RequestId, EBuildPriority Priority)
 		it->second.Priority = Priority;
 	}
 	Raise(it->second.Node, it->second.Priority, RequestId);
+	// What it raised may take the place of a run that waits in the pool (see The limit), as a new request's step may.
+	Admit();
 	return true;
 }
 
@@ -287,10 +298,10 @@ void CBuildScheduler::CancelAll ()
 	{
 		open.push_back(id);
 	}
-	// No Admit between the cancels, nor after them. Cancelling a running step frees its worker, and admitting then would
-	// hand it to a queued step this loop cancels next: the pool could start that run before the cancel reached it, and at
-	// a module barrier's Gate a step's callable - possibly the module's code - would run once more. With every request
-	// cancelled no step is left to admit; the next Tick admits whatever else there is.
+	// No Admit between the cancels, nor after them. Cancelling a step whose run still waits in the pool frees its place,
+	// and admitting then would hand it to a queued step this loop cancels next: the pool could start that run before the
+	// cancel reached it, and at a module barrier's Gate a step's callable - possibly the module's code - would run once
+	// more. With every request cancelled no step is left to admit; the next Tick admits whatever else there is.
 	for (const uint64 id : open)
 	{
 		CancelRequest(id);
@@ -437,24 +448,9 @@ void CBuildScheduler::Unpin (uint64 Id)
 		{
 			Dequeue(*node);
 		}
-		else if (node->State == EBuildStepState::Running)
+		else if (node->State == EBuildStepState::Running && node->Run != nullptr)   // no run: it has just returned (OnRunFinished)
 		{
-			Pool.Cancel(node->CancelGroup);
-			--InFlight;
-			// Its run may go on to its end (it sees IsCancelled when it polls; a tool's export does not): its class's place
-			// stays taken until the run lets go of the step's callable (see Admission).
-			if (node->bAdmitted)
-			{
-				node->bAdmitted = false;
-				if (node->Run)
-				{
-					DrainingAdmissions.emplace_back(node->Admission.Class, node->Run->ReleasedFlag);
-				}
-				else
-				{
-					ReleaseAdmissionPlace(node->Admission.Class);
-				}
-			}
+			DropRun(*node);
 		}
 		node->State = EBuildStepState::Cancelled;
 		++Totals.Cancelled;
@@ -496,6 +492,13 @@ void CBuildScheduler::Raise (uint64 Id, EBuildPriority Priority, uint64 Sequence
 	{
 		Enqueue(*node);
 	}
+	else if (node->State == EBuildStepState::Running && node->Run != nullptr && ToWorkPriority(Priority) < node->Run->WorkPriority
+		&& CommitOrder == jobs::ECommitOrder::Completion && TakeBack(*node))
+	{
+		// Its run still waited in the pool, in the queue of the priority it had (see The limit in the class comment). A step
+		// with no run has just returned: the resolver, asked for a step it needs, may raise it (HandleNeed).
+		HandOver(*node);
+	}
 	// Each step's urgency only ever improves, and cycles are refused: this ends.
 	const std::vector<uint64> needs = node->Needs;
 	for (const uint64 need : needs)
@@ -508,11 +511,13 @@ void CBuildScheduler::Enqueue (SNode& Node)
 {
 	Node.State = EBuildStepState::Queued;
 	Queue.emplace(static_cast<uint8>(Node.Priority), Node.Sequence, Node.Id);
+	QueuedOfClasses += Node.Admission.Class.IsEmpty() ? 0u : 1u;
 }
 
 void CBuildScheduler::Dequeue (SNode& Node)
 {
 	Queue.erase(SQueueEntry(static_cast<uint8>(Node.Priority), Node.Sequence, Node.Id));
+	QueuedOfClasses -= Node.Admission.Class.IsEmpty() ? 0u : 1u;
 }
 
 bool CBuildScheduler::HasAdmissionRoom (const SNode& Node) const
@@ -542,17 +547,41 @@ void CBuildScheduler::ReleaseAdmission (SNode& Node)
 	}
 }
 
+void CBuildScheduler::DropRun (SNode& Node)
+{
+	const bool bNeverStarts = Claim(*Node.Run->ClaimedFlag);
+	Pool.Cancel(Node.CancelGroup);
+	if (bNeverStarts || Node.Run->ReleasedFlag->load(std::memory_order_acquire))
+	{
+		--InFlight;
+		ReleaseAdmission(Node);
+		return;
+	}
+	// It may go on to its end (it sees IsCancelled when it polls; a tool's export does not).
+	DrainingRuns.push_back(SDrainingRun { Node.Key, Node.bAdmitted ? Node.Admission.Class : FString(), Node.Run->ReleasedFlag });
+	Node.bAdmitted = false;
+}
+
 void CBuildScheduler::ReleaseDrainedAdmissions ()
 {
-	std::erase_if(DrainingAdmissions, [this] (const std::pair<FString, std::shared_ptr<std::atomic<bool>>>& Draining)
+	std::erase_if(DrainingRuns, [this] (const SDrainingRun& Draining)
 	{
-		if (!Draining.second->load(std::memory_order_acquire))
+		if (!Draining.ReleasedFlag->load(std::memory_order_acquire))
 		{
 			return false;
 		}
-		ReleaseAdmissionPlace(Draining.first);
+		--InFlight;
+		if (!Draining.Class.IsEmpty())
+		{
+			ReleaseAdmissionPlace(Draining.Class);
+		}
 		return true;
 	});
+}
+
+bool CBuildScheduler::IsDraining (const FString& Key) const
+{
+	return std::any_of(DrainingRuns.begin(), DrainingRuns.end(), [&Key] (const SDrainingRun& Draining) { return Draining.Key == Key; });
 }
 
 uint32 CBuildScheduler::GetAdmitted (FStringView Class) const
@@ -564,60 +593,165 @@ uint32 CBuildScheduler::GetAdmitted (FStringView Class) const
 void CBuildScheduler::Admit ()
 {
 	ReleaseDrainedAdmissions();
-	// In (priority, sequence) order; a step whose class is full keeps its place in the queue, and the steps after it start
-	// (see Admission in the class comment).
-	for (auto entry = Queue.begin(); entry != Queue.end() && InFlight < MaxInFlight;)
+	// In (priority, sequence) order; a step whose class is full, or whose key still has a cancelled run on a worker, keeps
+	// its place in the queue, and the steps after it start (see Admission and Cancellation in the class comment).
+	SNode* waiting = nullptr;
+	bool bLook = true;   // for the least urgent waiting run: at first, and again whenever it may be another one
+	for (auto entry = Queue.begin(); entry != Queue.end();)
 	{
-		const uint64 id = std::get<2>(*entry);
-		SNode& node = Nodes.at(id);
-		if (!HasAdmissionRoom(node))
+		SNode& node = Nodes.at(std::get<2>(*entry));
+		const bool bFull = InFlight >= MaxInFlight;
+		if (bFull)
+		{
+			if (CommitOrder == jobs::ECommitOrder::Sequence)
+			{
+				break;   // whether a worker has started a run is a matter of speed: the order must not depend on it
+			}
+			// Only the least urgent run that waits in the pool can give this step a place (see The limit).
+			if (std::exchange(bLook, false))
+			{
+				waiting = FindLeastUrgentWaiting();
+			}
+			if (waiting == nullptr || !IsMoreUrgent(node.Priority, node.Sequence, waiting->Priority, waiting->Sequence))
+			{
+				break;   // nor is any step after this one more urgent than it
+			}
+			if (GetWorkPriority(node) >= waiting->Run->WorkPriority)
+			{
+				// The pool starts that run first. Of the steps after this one, only one of a class would go before it there.
+				if (QueuedOfClasses == 0u)
+				{
+					break;
+				}
+				++entry;
+				continue;
+			}
+		}
+		if (!HasAdmissionRoom(node) || IsDraining(node.Key))
 		{
 			++entry;
 			continue;
 		}
-		entry = Queue.erase(entry);
-		if (!node.Admission.Class.IsEmpty())
+		bLook = true;
+		if (bFull)
 		{
-			++Admitted[node.Admission.Class];
-			node.bAdmitted = true;
-		}
-		node.State = EBuildStepState::Running;
-		node.CancelGroup = Pool.CreateCancelGroup();
-		++InFlight;
-		++Totals.Runs;
-
-		CBuildStepContext context;
-		context.Key = node.Key;
-		context.RestartCount = node.Restarts;
-		for (const uint64 need : node.Needs)
-		{
-			const SNode* needed = FindNode(need);
-			if (needed != nullptr && needed->State == EBuildStepState::Succeeded)
+			if (!TakeBack(*waiting))
 			{
-				context.Inputs.emplace_back(needed->Key, needed->Output);
+				continue;   // a worker started it just now: look for another
 			}
+			Enqueue(*waiting);   // after this entry: it is less urgent
 		}
+		++entry;
+		Dequeue(node);
+		HandOver(node);
+	}
+}
 
-		// The work holds only what it reads (its definition and context), the state it writes and its
-		// release flag: never the scheduler, which a cancelled run may outlive.
-		auto run = std::make_shared<SRunState>();
-		node.Run = run;
-		node.RunEpoch = Pool.GetEpoch();   // the epoch Submit tags the task with: both on this thread
-		node.bRunStale = false;
-		CReleaseFlag release(run->ReleasedFlag);
-		// A step of a class holds its class's place from here, not from its start (see Admission), and every queued step of
-		// its class waits for it whatever their priority: so it waits behind no other work on the pool - High, whatever its own.
-		const jobs::EWorkPriority workPriority = node.bAdmitted ? jobs::EWorkPriority::High : ToWorkPriority(node.Priority);
-		Pool.Submit(workPriority, node.CancelGroup,
-			[definition = node.Definition, context = std::move(context), run, release = std::move(release)] () mutable
+jobs::EWorkPriority CBuildScheduler::GetWorkPriority (const SNode& Node) noexcept
+{
+	// A step of a class holds its class's place from its hand-over, not from its start (see Admission), and every queued
+	// step of its class waits for it whatever their priority: so it waits behind no other work on the pool.
+	return Node.Admission.Class.IsEmpty() ? ToWorkPriority(Node.Priority) : jobs::EWorkPriority::High;
+}
+
+void CBuildScheduler::HandOver (SNode& Node)
+{
+	if (!Node.Admission.Class.IsEmpty())
+	{
+		++Admitted[Node.Admission.Class];
+		Node.bAdmitted = true;
+	}
+	Node.State = EBuildStepState::Running;
+	Node.CancelGroup = Pool.CreateCancelGroup();
+	++InFlight;
+	++Totals.Runs;
+
+	CBuildStepContext context;
+	context.Key = Node.Key;
+	context.RestartCount = Node.Restarts;
+	for (const uint64 need : Node.Needs)
+	{
+		const SNode* needed = FindNode(need);
+		if (needed != nullptr && needed->State == EBuildStepState::Succeeded)
+		{
+			context.Inputs.emplace_back(needed->Key, needed->Output);
+		}
+	}
+
+	// The work holds only what it reads (its definition and context), the state it writes and its
+	// release flag: never the scheduler, which a cancelled run may outlive.
+	auto run = std::make_shared<SRunState>();
+	Node.Run = run;
+	Node.RunEpoch = Pool.GetEpoch();   // the epoch Submit tags the task with: both on this thread
+	Node.bRunStale = false;
+	CReleaseFlag release(run->ReleasedFlag);
+	run->WorkPriority = GetWorkPriority(Node);
+	if (run->WorkPriority != jobs::EWorkPriority::High)   // nothing goes ahead of High: such a run is never taken back
+	{
+		if (HandedRuns.size() >= 2u * static_cast<size_t>(MaxInFlight))
+		{
+			std::erase_if(HandedRuns, [] (const SHandedRun& Handed) { return Handed.ClaimedFlag->load(std::memory_order_relaxed); });
+		}
+		HandedRuns.push_back(SHandedRun { Node.Id, run->ClaimedFlag });
+	}
+	const uint64 submitted = Pool.Submit(run->WorkPriority, Node.CancelGroup,
+		[definition = Node.Definition, context = std::move(context), run, release = std::move(release)] () mutable
+		{
+			if (Claim(*run->ClaimedFlag))
 			{
 				run->Result = definition->Run(context);
-			},
-			[this, id, group = node.CancelGroup, run] ()
-			{
-				OnRunFinished(id, group, std::move(run->Result));
-			});
+			}
+		},
+		[this, id = Node.Id, group = Node.CancelGroup, run] ()
+		{
+			OnRunFinished(id, group, std::move(run->Result));
+		});
+	if (submitted == 0u)
+	{
+		// The pool drains and takes nothing (CancelAllAndDrain: what it drops may ask for a step as it dies). The run is gone,
+		// with no completion to come, as one of an older epoch is: the next Tick queues its step again (RequeueStaleRuns).
+		(void)Claim(*run->ClaimedFlag);
+		Node.RunEpoch = 0u;   // older than any the pool has
+		++StaleRuns;
 	}
+}
+
+bool CBuildScheduler::TakeBack (SNode& Node)
+{
+	if (!Claim(*Node.Run->ClaimedFlag))
+	{
+		return false;
+	}
+	// The pool drops it; a worker that took it from the queue a moment ago finds it claimed, and returns.
+	Pool.Cancel(Node.CancelGroup);
+	Node.CancelGroup = 0u;
+	Node.Run.reset();
+	Node.bRunStale = false;
+	--InFlight;
+	ReleaseAdmission(Node);
+	--Totals.Runs;
+	return true;
+}
+
+CBuildScheduler::SNode* CBuildScheduler::FindLeastUrgentWaiting ()
+{
+	SNode* last = nullptr;
+	std::erase_if(HandedRuns, [this, &last] (const SHandedRun& Handed)
+	{
+		if (Handed.ClaimedFlag->load(std::memory_order_relaxed))
+		{
+			return true;   // started, taken back or cancelled: never to be found again
+		}
+		// Unclaimed: the run is its step's current one, whatever ends a run otherwise claims it. And it waits in the queue of
+		// its step's priority (Raise hands it over again when that changes), so the least urgent is in the lowest of them.
+		SNode& node = Nodes.at(Handed.Node);
+		if (last == nullptr || IsMoreUrgent(last->Priority, last->Sequence, node.Priority, node.Sequence))
+		{
+			last = &node;
+		}
+		return false;
+	});
+	return last;
 }
 
 void CBuildScheduler::RequeueStaleRuns ()
@@ -650,6 +784,7 @@ void CBuildScheduler::RequeueStaleRuns ()
 		}
 		--InFlight;
 		ReleaseAdmission(node);   // the stale run let go: its class's place is free for whichever step admits next
+		(void)Claim(*node.Run->ClaimedFlag);   // the pool may have dropped it unstarted: it is nobody's to take back now
 		node.CancelGroup = 0u;
 		node.Run.reset();
 		node.bRunStale = false;
@@ -1033,8 +1168,8 @@ bool CBuildScheduler::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSecon
 		{
 			return true;
 		}
-		// Nothing open: nothing this loop does can change Done() any more.
-		if (Requests.empty())
+		// Nothing open, and no cancelled run whose end is still to come: nothing this loop does can change Done() any more.
+		if (Requests.empty() && DrainingRuns.empty())
 		{
 			return false;
 		}
@@ -1061,6 +1196,10 @@ SBuildSchedulerStats CBuildScheduler::GetStats () const
 		stats.Queued += node.State == EBuildStepState::Queued ? 1u : 0u;
 		stats.Running += node.State == EBuildStepState::Running ? 1u : 0u;
 		stats.Waiting += node.State == EBuildStepState::WaitingForInputs ? 1u : 0u;
+	}
+	for (const SDrainingRun& draining : DrainingRuns)
+	{
+		stats.Running += draining.ReleasedFlag->load(std::memory_order_acquire) ? 0u : 1u;
 	}
 	stats.OpenRequests = static_cast<uint32>(Requests.size());
 	return stats;
