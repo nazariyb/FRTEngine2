@@ -134,13 +134,13 @@ SPrimaryAssetId Weapon (FStringView Name)
 	return SPrimaryAssetId { InternPrimaryAlias(Alias), FString(Name) };
 }
 
-// The barrier of a module replaced by itself, up to its resume: Inside runs while every request waits. The image is empty, so
-// no type goes.
-void ReplaceModule (CStreamableTestWorld& World, TFunctionRef<void ()> Inside)
+// The barrier of a module replaced by itself, up to its resume: Inside runs while every request waits. With an empty image no
+// type goes; the assets of a type registered from Image are unloaded, and load again after the resume.
+void ReplaceModule (CStreamableTestWorld& World, TFunctionRef<void ()> Inside, const platform::SModuleImage& Image = {})
 {
 	platform::SModuleReleaseSteps steps;
 	steps.DrainPool = [&World] { World.Pool.CancelAllAndDrain(); };
-	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	platform::RunModuleRelease(Image, steps);
 	World.Pool.BumpEpoch();
 	Inside();
 	World.Engine().OnModuleLoaded();
@@ -1643,6 +1643,104 @@ TEST(BundleRequest, AWaitForAHeldRequestTakesWhatALaterOneLoadsToItsPlace)
 		EXPECT_EQ(first.HasFailures(), asset != EAsset::Loading);
 		EXPECT_EQ(finalized, asset == EAsset::Loading ? std::vector<uint32>({ 5u, 4u }) : std::vector<uint32>()) << "what it needs, then itself";
 		later.Cancel();
+	}
+}
+
+// ---------------- Loads that start again ----------------
+
+namespace
+{
+uint8 GModuleBytes[16];   // a module's image: a type is the module's because it was registered from it
+}
+
+// What a module's release unloaded loads again when the module is back. The requests that wait for it were made before that: one
+// combined while the module was away, one that was loading when it went, and one whose bundles changed meanwhile to ones that
+// add nothing. A deterministic wait finalizes only what was asked for up to its request, so the assets, with what they need,
+// load in that request's place.
+TEST(BundleRequest, ADeterministicWaitEndsForWhatLoadsAgainOnceAModuleIsBack)
+{
+	enum class ERequest : uint8 { Combined, Loading, Changed };
+	for (const ERequest which : { ERequest::Combined, ERequest::Loading, ERequest::Changed })
+	{
+		SCOPED_TRACE(static_cast<uint32>(which));
+		test::CTestAssetType gadget { test::CTestAssetType::EKind::Model, "BundleTest.Gadget" };
+		const platform::SModuleImage image { GModuleBytes, GModuleBytes + sizeof(GModuleBytes) };
+		CBundleWorld world;
+		const EAssetTypeIndex type = world.World.Types.Registry.RegisterModuleType(gadget.GetInfoRef(),
+			reflect::SRegisterContext { image, platform::SCodeStamp {}, "BundleTest" });
+		ASSERT_NE(type, EAssetTypeIndex::Invalid);
+		world.World.AddAsset(TestId(2u), type, { "a part" });
+		world.World.AddAsset(TestId(1u), type, { FString::Format("a gadget hard {}", TestGuid(2u).ToString()) });
+		world.World.Catalog.AddHardDependency(TestId(1u), TestId(2u));
+		world.AddWeapon(1u, "Gadget");
+		world.SetBundle(1u, "Empty", {});
+		world.AddBlobs(3u, 3u);
+		world.World.Engine().SetDeterministic(true, 2u);
+		CStreamableHandle handle = world.Manager.LoadPrimary(Weapon("Gadget"), {});
+		if (which != ERequest::Loading)
+		{
+			ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+		}
+		CStreamableHandle combined;
+		ReplaceModule(world.World, [&]
+		{
+			ASSERT_EQ(world.StateOf(1u), EAssetState::Unbound);
+			if (which == ERequest::Combined)
+			{
+				combined = CStreamableHandle::Combine(std::span<CStreamableHandle>(&handle, 1u));
+			}
+			else if (which == ERequest::Changed)
+			{
+				world.Manager.ChangeBundles(handle, { "Empty" }, {});
+			}
+		}, image);
+		CStreamableHandle later = world.World.Get().Request(std::vector<SAssetId64> { TestId(3u) });
+		CStreamableHandle& waited = which == ERequest::Combined ? combined : handle;
+		ASSERT_FALSE(waited.IsComplete());
+		EXPECT_TRUE(waited.WaitUntilComplete(10.0));
+		EXPECT_FALSE(waited.HasFailures());
+		EXPECT_FALSE(later.IsComplete()) << "asked for after it, so not this wait's";
+		EXPECT_EQ(world.StateOf(2u), EAssetState::Ready);
+		EXPECT_EQ(world.StateOf(1u), EAssetState::Ready);
+		if (world.StateOf(1u) != EAssetState::Ready)
+		{
+			continue;
+		}
+		EXPECT_TRUE(static_cast<const test::STestModel*>(assets::detail::GetPayload(waited.GetSlot(0u)))->bDepsSettled) << "what it needs came first";
+	}
+}
+
+// The same for an asset that had failed: a request holds it beside one that still loads, and it loads again before the wait,
+// because its asset changed or because a later request asks for it once it can be built.
+TEST(BundleRequest, ADeterministicWaitEndsForAFailedAssetThatLoadsAgain)
+{
+	for (const bool bChanged : { true, false })
+	{
+		CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
+		world.AddBlobs(1u, 2u);
+		world.World.Provider.SetFailed(TestId(1u), "the test builder refuses it");
+		world.World.Engine().SetDeterministic(true, 2u);
+		CStreamableHandle failed = world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) }, ELoadPriority::High);
+		ASSERT_TRUE(world.Finish(failed));
+		ASSERT_EQ(world.StateOf(1u), EAssetState::Failed);
+		CStreamableHandle both = world.World.Get().Request(std::vector<SAssetId64> { TestId(2u), TestId(1u) }, ELoadPriority::High);
+		world.World.Provider.SetReady(TestId(1u));
+		CStreamableHandle again;
+		if (bChanged)
+		{
+			world.World.Catalog.MarkChanged(TestId(1u));
+			world.World.Pump();
+		}
+		else
+		{
+			again = world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) }, ELoadPriority::High);
+		}
+		ASSERT_FALSE(both.IsComplete()) << bChanged;
+		ASSERT_NE(world.StateOf(1u), EAssetState::Failed) << bChanged;
+		EXPECT_TRUE(both.WaitUntilComplete(10.0)) << bChanged;
+		EXPECT_FALSE(both.HasFailures()) << bChanged;
+		EXPECT_EQ(world.StateOf(1u), EAssetState::Ready) << bChanged;
+		EXPECT_EQ(world.StateOf(2u), EAssetState::Ready) << bChanged;
 	}
 }
 

@@ -657,18 +657,50 @@ void RekeyEntry (CStreamableManager::SImpl& Impl, SIssueOrder Entry, const std::
  * own dependencies come before them already), due no later than that owner, and that entry is keyed again (RekeyEntry):
  * each one joins right before the first load there that depends on it. Nothing moves when no owner is keyed before it, so
  * every load of a run whose loads end without this keeps its key.
+ *
+ * A request that is not complete waits for the assets of its entries as an owner does: a deterministic wait for it finalizes
+ * nothing keyed past it (WaitMaxKey). A combined request made during a module barrier holds slots the resume starts again,
+ * and so does one that was loading when the module went; one that holds a Failed asset beside others that still load sees it
+ * loaded again by a change or by a later request. So the load joins such a request's entry when that comes before every
+ * owner's. When all of that entry has finalized, its numbers start at 0 again: a GPU pool that still queues one of the
+ * entry's earlier loads keeps the order they were admitted in.
  */
 void KeepBeforeWaitingOwners (CStreamableManager::SImpl& Impl, const std::vector<HAsset>& Restarted, SIssueOrder Walk)
 {
 	const uint64 walkEntryBits = Walk.Local & ~0xFFFFFFFFull;
+	// By slot index: the end of the earliest entry of an incomplete request that holds the slot, and that request's frame.
+	std::unordered_map<uint32, std::pair<SIssueOrder, uint64>> waiting;
+	for (const HAsset slot : Restarted)
+	{
+		waiting.emplace(slot.Index, std::pair { SIssueOrder {}, uint64(0u) });
+	}
+	for (uint32 index = 0u; index < Impl.RequestHighWater; ++index)
+	{
+		const SRequest* const request = Impl.GetRequest(index);
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->IsComplete())
+		{
+			continue;
+		}
+		for (uint32 i = 0u; i < request->Entries.size(); ++i)
+		{
+			const SRequestEntry& entry = request->Entries[i];
+			const auto it = entry.bResolved && Impl.Table.IsLive(entry.Slot) ? waiting.find(entry.Slot.Index) : waiting.end();
+			const SIssueOrder end { request->Sequence, (static_cast<uint64>(i) << 32u) | 0xFFFFFFFFull };
+			if (it != waiting.end() && end < it->second.first)
+			{
+				it->second = { end, request->IssueFrame };
+			}
+		}
+	}
 	for (const HAsset slot : Restarted)
 	{
 		if (!Impl.Table.IsLive(slot) || !Impl.Loads[slot.Index].bActive)
 		{
 			continue;
 		}
-		// Its earliest active owner keyed before it, outside the walk's entry.
-		uint32 owner = ~0u;
+		// Its earliest active owner keyed before it, outside the walk's entry, or an incomplete request's entry before that.
+		bool bFound = false;
+		uint64 ownerFrame = 0u;
 		SIssueOrder ownerKey = Impl.Loads[slot.Index].OrderKey;
 		for (const uint32 index : Impl.ActiveLoads)
 		{
@@ -680,11 +712,18 @@ void KeepBeforeWaitingOwners (CStreamableManager::SImpl& Impl, const std::vector
 			}
 			if (std::find(load.Deps.begin(), load.Deps.end(), slot) != load.Deps.end())
 			{
-				owner = index;
+				bFound = true;
+				ownerFrame = load.IssueFrame;
 				ownerKey = load.OrderKey;
 			}
 		}
-		if (owner == ~0u)
+		if (const auto& [end, frame] = waiting[slot.Index]; end < ownerKey)
+		{
+			bFound = true;
+			ownerFrame = frame;
+			ownerKey = end;
+		}
+		if (!bFound)
 		{
 			continue;
 		}
@@ -719,7 +758,6 @@ void KeepBeforeWaitingOwners (CStreamableManager::SImpl& Impl, const std::vector
 			}
 		}
 		std::sort(joining.begin(), joining.end());
-		const uint64 ownerFrame = Impl.Loads[owner].IssueFrame;
 		for (size_t i = 0u; i < joining.size(); ++i)
 		{
 			// Past the entry's own keys, in their order (RekeyEntry's joined loads), due with the owner at the latest.

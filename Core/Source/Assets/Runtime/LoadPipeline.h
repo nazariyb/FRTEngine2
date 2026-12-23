@@ -887,7 +887,8 @@ struct CStreamableManager::SImpl
 	 */
 	[[nodiscard]] bool IsUnchangedReload (HAsset Shadow, const SSlotLoad& Load) const;
 	void ApplySwaps ();
-	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again).
+	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again). In deterministic streaming
+	// it takes a place no later than what waits for it: an owner that loads, or an incomplete request that holds it.
 	void RestartInPlace (HAsset Slot, ELoadPriority Priority);
 	// A load's reads and decode cancelled, its partial payload unloaded and its output discarded; it stays listed.
 	void StopInFlight (HAsset Slot, SSlotLoad& Load);
