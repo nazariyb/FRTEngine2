@@ -13,14 +13,11 @@
 #include "Assets/AssetId.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/KeyWriter.h"
-#include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
-#include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Types/CookedContainer.h"
-#include "Platform/Platform.h"
-#include "Reflect/DataTreeYaml.h"
+#include "Reflect/DataTree.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -118,28 +115,20 @@ struct SRow
  * (Pipeline/Importers/AssetImporter.cpp, ApplySubAssetOverrides; §3.6, §4.3: a CSV records its row renames there,
  * "row:GoldPile": "row:Gold"), so the cooked table answers the ids the registry and the editor resolve: each entry in
  * order, its key a row's key, or "row:" and the key of a row that has its key's own id; its value the label whose id the
- * row keeps (MakeSubId of it). An entry without a label, naming no row, or keeping an id another row has changes nothing
- * (the registry warns about it at Analyze). A renamed row's RowId differs from its key's hash, so it is pinned: the
- * pinned-alias array finds it by key. The meta is read through the context, a recorded File input, so an edit of it
- * rebuilds the table; no meta, or one that does not parse, renames nothing.
+ * row keeps (MakeSubId of it). An entry naming no row, or keeping an id another row has changes nothing (the registry warns
+ * about it at Analyze). A renamed row's RowId differs from its key's hash, so it is pinned: the pinned-alias array finds it
+ * by key. The entries come through the context (GetSubAssetRenames), which records them alone as an input: an edit of them
+ * rebuilds the table, one of anything else in the meta does not.
  */
 void ApplyRowRenames (IBuildContext& Context, std::vector<SRow>& Rows)
 {
-	std::vector<uint8> bytes;
-	if (Rows.empty() || Context.ReadInputFile(GetMetaPath(Context.GetAsset().MountPath).View(), bytes) != EInputResult::Ok || bytes.empty()
-		|| bytes.size() > 0xFFFFFFFFull)
+	if (Rows.empty())
 	{
 		return;
 	}
-	const std::optional<FString> text = platform::DecodeTextFile(FString(FStringView(reinterpret_cast<const char*>(bytes.data()),
-		static_cast<uint32>(bytes.size()))));
-	reflect::CDataTree meta;
-	if (!text.has_value() || !text->IsValidUtf8() || !reflect::ParseYaml(text->View(), meta, nullptr))
-	{
-		return;
-	}
-	const reflect::HDataNode renamed = meta.GetRoot().FindChild("SubAssets").FindChild("Renamed");
-	if (!renamed.IsMap())
+	std::vector<std::pair<FString, FString>> renames;
+	Context.GetSubAssetRenames(renames);
+	if (renames.empty())
 	{
 		return;
 	}
@@ -173,16 +162,14 @@ void ApplyRowRenames (IBuildContext& Context, std::vector<SRow>& Rows)
 		}
 		return nullptr;
 	};
-	for (uint32 i = 0u; i < renamed.GetCount(); ++i)
+	for (const auto& [label, oldLabel] : renames)
 	{
-		const reflect::SDataChild entry = renamed.GetChild(i);
-		const std::optional<FStringView> oldLabel = entry.Value.AsText();
-		SRow* const row = oldLabel.has_value() && !oldLabel->IsEmpty() ? find(entry.Key) : nullptr;
+		SRow* const row = find(label);
 		if (row == nullptr)
 		{
 			continue;
 		}
-		const uint64 kept = MakeSubId(*oldLabel);
+		const uint64 kept = MakeSubId(oldLabel);
 		if (kept == row->Id || ids.contains(kept))
 		{
 			continue;
@@ -341,6 +328,37 @@ uint64 ReadIndexKey (const SIndexField& Field, reflect::HDataNode Node)
 	return MakeTableIndexKey(Field.Kind, bits);
 }
 
+/**
+ * The table document of a CSV: its Translate step's intermediate, the tree TranslateCsvTable made (Importers/
+ * CsvTableImporter.h) in its binary form, every node with its cell's line and column. Failed after an error was reported
+ * (the build service says why it could not hand the value over; a value the step did not write, or that does not read, is
+ * said here), NeedInputs while the step is not current.
+ */
+EBuildResult ReadTranslatedTable (IBuildContext& Context, reflect::CDataTree& Out)
+{
+	const auto fail = [&Context] (FString Message)
+	{
+		ReportAt(Context, ESeverity::Error, Build001, std::move(Message), {}, 0u, 0u);
+		return EBuildResult::Failed;
+	};
+	SBlobView blob;
+	switch (Context.GetIntermediate(TableIntermediateValue, blob))
+	{
+		case EInputResult::Ok:
+			break;
+		case EInputResult::NotReady:
+			return EBuildResult::NeedInputs;
+		default:
+			return fail(FString("the table's intermediate cannot be read, so the table is not built"));
+	}
+	SDiagnostic error;
+	if (!Out.Deserialize(blob.Bytes, &error))
+	{
+		return fail(FString::Format("the table's intermediate does not read: {}", error.Message));
+	}
+	return EBuildResult::Ok;
+}
+
 class CDataTableBuilder final : public IAssetBuilder
 {
 public:
@@ -355,23 +373,11 @@ public:
 
 	const SAssetBuilderInfo& GetInfo () const override { return Info; }
 
-	// A CSV's settings (frt.CsvTableSettings): every field changes what the table holds (separators, key column, row type).
-	void WriteKeySettings (const SResolvedSettings& Settings, const STargetView& /*Target*/, CKeyWriter& Writer) const override
-	{
-		if (Settings.Table == nullptr)
-		{
-			return;
-		}
-		for (const SSettingValue& value : Settings.Values)
-		{
-			if (value.Field < Settings.Table->Fields.size())
-			{
-				Writer.WriteStr(Settings.Table->Fields[value.Field].Name, value.Text);
-			}
-		}
-	}
+	// None: a CSV's settings (frt.CsvTableSettings) shape its intermediate and key the Translate step that wrote it, and the
+	// intermediate's content keys this one; a `.frt` table has none.
+	void WriteKeySettings (const SResolvedSettings& /*Settings*/, const STargetView& /*Target*/, CKeyWriter& /*Writer*/) const override {}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
 		{
@@ -379,9 +385,15 @@ public:
 		}
 		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 		const reflect::TypeId tableType = reflect::core_types::Get().DataTable;
-		const bool bCsv = Settings.Table != nullptr && Settings.Table->TypeName == FStringView("frt.CsvTableSettings");
 		reflect::CDataTree document;
-		if (bCsv ? !TranslateCsvTable(Context, Settings, document) : !data_build::ReadDocumentTree(Context, tableType, document))
+		if (Context.HasTranslate())
+		{
+			if (const EBuildResult read = ReadTranslatedTable(Context, document); read != EBuildResult::Ok)
+			{
+				return read;
+			}
+		}
+		else if (!data_build::ReadDocumentTree(Context, tableType, document))
 		{
 			return EBuildResult::Failed;
 		}
@@ -393,10 +405,9 @@ public:
 			return EBuildResult::Failed;
 		}
 		const reflect::HDataNode rowTypeNode = root.FindChild("$rowType");
-		// The row type, a recorded Schema input (Translate recorded a CSV's when it mapped the columns to it).
+		// The row type, a recorded Schema input (a CSV's Translate step records it as well: its columns map to the type's fields).
 		const FStringView rowTypeName = rowTypeNode.IsScalar() && !rowTypeNode.IsNull() ? rowTypeNode.GetText() : FStringView();
-		const reflect::TypeId rowTypeId = rowTypeName.IsEmpty() ? reflect::InvalidTypeId
-			: bCsv ? types.Find(rowTypeName).Type : Context.GetType(rowTypeName);
+		const reflect::TypeId rowTypeId = rowTypeName.IsEmpty() ? reflect::InvalidTypeId : Context.GetType(rowTypeName);
 		const reflect::STypeInfo* const row = rowTypeId != reflect::InvalidTypeId ? types.Get(rowTypeId) : nullptr;
 		if (row == nullptr || row->Kind != reflect::EKind::Struct || row->Role != reflect::ETypeRole::TableRow || !row->bFinalized || row->bRefused)
 		{

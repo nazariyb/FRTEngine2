@@ -1,7 +1,10 @@
 #pragma once
 
+#include <charconv>
+#include <cmath>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <vector>
 
 #include "Assets/AssetId.h"
@@ -46,7 +49,11 @@ inline bool FailCustomRead (FString* OutMessage, FStringView Message)
 	return false;
 }
 
-// A flow sequence of MinCount to Count plain numbers into Out (the rest left as they are).
+// A flow sequence of MinCount to Count plain numbers into Out (the rest left as they are). A finite number is read as a
+// float straight from its decimal text, as a float field's reader does (Reflect/KindConversion.cpp): through a double
+// first, the shortest text of a few floats rounds twice and lands one ulp off (0x15ae43fd, "7.038531e-26", reads back
+// as 0x15ae43fe). What from_chars does not take whole (.inf, .nan, a value out of a float's range) is narrowed from
+// AsDouble's double.
 inline bool ReadFloatSequence (HDataNode Node, float* Out, uint32 MinCount, uint32 Count, FString* OutMessage,
 	FStringView Message)
 {
@@ -56,12 +63,26 @@ inline bool ReadFloatSequence (HDataNode Node, float* Out, uint32 MinCount, uint
 	}
 	for (uint32 i = 0u; i < Node.GetCount(); ++i)
 	{
-		const std::optional<double> value = Node.GetValue(i).AsDouble();
+		const HDataNode item = Node.GetValue(i);
+		const std::optional<double> value = item.AsDouble();
 		if (!value.has_value())
 		{
 			return FailCustomRead(OutMessage, Message);
 		}
-		Out[i] = static_cast<float>(*value);
+		float result = static_cast<float>(*value);
+		if (std::isfinite(*value))
+		{
+			const FStringView text = item.GetText();
+			const FStringView number = text.StartsWith('+') ? text.RightChop(1u) : text;
+			float parsed = 0.f;
+			const std::from_chars_result read = std::from_chars(number.GetData(), number.GetData() + number.Len(), parsed,
+				std::chars_format::general);
+			if (read.ec == std::errc() && read.ptr == number.GetData() + number.Len())
+			{
+				result = parsed;
+			}
+		}
+		Out[i] = result;
 	}
 	return true;
 }

@@ -12,9 +12,11 @@
 /**
  * The cooked container's one generic reader and writer (AssetManager-Design §11.3; M8 decision 23; piece S0b): the Header
  * chunk of every cooked asset, read and written as a whole - its fixed header, its import table, its bulk table and its
- * payload - whatever the type. The Texture builder writes through it; the texture asset type, `dump asset` and the cook's
- * raw-record pass read through it; M9a's Mesh and Model use it. Little endian, fixed width, every field read with
- * ReadCookedLe (no pointer cast):
+ * payload - whatever the type. Every builder that writes a cooked asset writes through it and every reader of one reads
+ * through it: textures, meshes, models, `dump asset` and the cook's raw-record pass directly, the reflected payloads (data
+ * assets, tables, materials) through WriteCookedDataChunk and ReadCookedDataChunk (Assets/Types/CookedContainer.h) and
+ * frt.Raw through WriteRawOutputs and ReadRawHeader (Pipeline/Builders/RawBuilder.h), which add only what their formats
+ * promise beyond it. Little endian, fixed width, every field read with ReadCookedLe (no pointer cast):
  *
  *   offset  0  'F' 'R' 'T' 'C'                       magic bytes
  *           4  u16 ContainerVersion 1                6  u16 TypeVersion (the payload layout's version, per type)
@@ -26,24 +28,17 @@
  *          ..  SCookedBulk { u16 Index; u8 Kind; u8 Destination; u32 Flags; u64 RawSize }[BulkCount]
  *          ..  zero padding to the payload's alignment, then the payload (PayloadOffset, PayloadSize bytes)
  *
- * The table order is settled (decision 23): header, imports, bulk, payload - what frt.Raw (no import, its bulk at 52, its
- * payload unpadded at 68) and the data containers (no bulk, imports at 52, the payload padded to 16) already write. The
- * writer pads the payload to CookedPayloadAlignment; the reader takes PayloadOffset and PayloadSize from the header and
- * never computes them, so Raw's unpadded 68 reads too.
+ * The table order is settled (decision 23): header, imports, bulk, payload. frt.Raw has no import, its bulk at 52 and its
+ * payload unpadded at 68; the data containers have no bulk, their imports at 52 and the payload padded to 16. The writer
+ * pads the payload to SCookedContainerDesc::PayloadAlignment; the reader takes PayloadOffset and PayloadSize from the
+ * header and never computes them, so Raw's unpadded 68 reads too.
  *
- * A recorded exception to "one reader and writer" (§16.1 item 6) until M10 at the latest (decision 38): the codecs that
- * were there first, ReadCookedDataChunk / WriteCookedDataChunk (Assets/Types/CookedContainer.h, the data and Material
- * decoders' reader) and Raw's own writer and ReadRawHeader (Pipeline/Builders/RawBuilder.h), stay as they are, because
- * editing them would move the DataAsset, DataTable, Material and Raw builder GUIDs and rebuild every DDC value; they become
- * wrappers over this file in the first milestone that bumps those rows anyway. Core-Test/Assets/Types/CookedLayoutTest.cpp
- * proves the three agree on every committed builder's Header.
- *
- * A builder source (the Texture row of Assets/BuilderVersions.inl lists CookedLayout.*): pure functions, any thread.
+ * A builder source of every row that writes a cooked asset (Assets/BuilderVersions.inl lists CookedLayout.* in Raw,
+ * DataAsset, DataTable, Material, Texture, Mesh and Model): an edit here moves all seven. Pure functions, any thread.
  */
 namespace frt::assets
 {
-// The container's fixed header and one bulk table entry (frt.Raw's CookedHeaderBytes and CookedBulkBytes, the data
-// containers' CookedDataHeaderBytes: CookedLayout.cpp checks they agree).
+// The container's version, its fixed header and one bulk table entry.
 inline constexpr uint16 CookedLayoutContainerVersion = 1u;
 inline constexpr uint32 CookedLayoutHeaderBytes = 52u;
 inline constexpr uint32 CookedBulkEntryBytes = 16u;
@@ -79,10 +74,22 @@ struct SCookedContainerDesc
 	std::span<const SCookedImport> Imports;
 	std::span<const SCookedBulkEntry> Bulk;
 	std::span<const uint8> Payload;
-	// What PayloadOffset is padded to: CookedPayloadAlignment for every format FRT writes through this file; 1 writes the
-	// payload right after the tables, which only reproduces frt.Raw's existing header (its payload at 68) until decision
-	// 38's consolidation.
+	// What PayloadOffset is padded to: CookedPayloadAlignment for every format but frt.Raw, whose payload follows its tables
+	// at 68 (1: no padding).
 	uint32 PayloadAlignment = CookedPayloadAlignment;
+};
+
+// The fixed header's fields as they stand in the bytes: nothing of the tables or the payload checked against the chunk.
+struct SCookedHeaderFields
+{
+	uint16 TypeVersion = 0u;
+	uint64 TypeId = 0u;
+	uint64 SchemaHash = 0u;
+	uint64 LayoutHash = 0u;
+	uint32 ImportCount = 0u;
+	uint32 BulkCount = 0u;
+	uint32 PayloadOffset = 0u;
+	uint32 PayloadSize = 0u;
 };
 
 // A Header chunk as ReadCookedContainer read it: its fields, and views into the chunk's bytes.
@@ -107,6 +114,13 @@ struct SCookedContainerView
 
 // Appends one Header chunk: the header, the import table, the bulk table, zero padding to Desc.PayloadAlignment, the payload.
 FRT_CORE_API void WriteCookedContainer (const SCookedContainerDesc& Desc, std::vector<uint8>& Out);
+
+/**
+ * The fixed header alone, the one reading of it: a chunk of at least CookedLayoutHeaderBytes with the magic, the container
+ * version, little endian and zero reserved bytes. False with Error. Core's own: ReadCookedContainer's first step, and
+ * ReadCookedDataChunk's, which refuses a bulk table before it looks at the others.
+ */
+[[nodiscard]] bool ReadCookedHeader (std::span<const uint8> Chunk, SCookedHeaderFields& Out, FString& Error);
 
 /**
  * Reads a Header chunk: the magic, the container version, little endian, zero reserved bytes, the import table right after

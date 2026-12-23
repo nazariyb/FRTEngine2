@@ -7,6 +7,7 @@
 #include <climits>
 #include <cmath>
 #include <functional>
+#include <iterator>
 
 #include "Assets/Pipeline/Builders/PsdKernel.h"
 
@@ -240,6 +241,75 @@ void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 
 }
 
 
+bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error)
+{
+	bool bMoreMayPass = false;
+	return CheckPngChunks(Bytes, Bytes.size(), Walk, Error, bMoreMayPass);
+}
+
+bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Walk, FString& Error, bool& OutMoreMayPass)
+{
+	OutMoreMayPass = false;
+	const uint64 whole = std::max<uint64>(FileBytes, Bytes.size());
+	static constexpr uint8 Signature[] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	if (Bytes.size() < std::size(Signature) || !std::equal(std::begin(Signature), std::end(Signature), Bytes.begin()))
+	{
+		return true;
+	}
+	const auto readBigEndian = [&] (size_t Offset)
+	{
+		return static_cast<uint32>(Bytes[Offset]) << 24u | static_cast<uint32>(Bytes[Offset + 1u]) << 16u
+			| static_cast<uint32>(Bytes[Offset + 2u]) << 8u | static_cast<uint32>(Bytes[Offset + 3u]);
+	};
+	constexpr auto type = [] (const char (&Name)[5])
+	{
+		return static_cast<uint32>(static_cast<uint8>(Name[0])) << 24u | static_cast<uint32>(static_cast<uint8>(Name[1])) << 16u
+			| static_cast<uint32>(static_cast<uint8>(Name[2])) << 8u | static_cast<uint32>(static_cast<uint8>(Name[3]));
+	};
+	// A chunk's name for a message: its four bytes, one that is no printable character as \xNN.
+	const auto describe = [&] (size_t Offset)
+	{
+		FString name;
+		for (size_t i = Offset; i < Offset + 4u; ++i)
+		{
+			name += Bytes[i] > 0x20u && Bytes[i] < 0x7Fu ? FString::Format("{}", static_cast<char>(Bytes[i])) : FString::Format("\\x{:02x}", Bytes[i]);
+		}
+		return name;
+	};
+	constexpr size_t HeaderBytes = 8u;   // the length, the type
+	constexpr size_t CrcBytes = 4u;
+	constexpr uint32 AncillaryBit = 1u << 29u;   // the name's first letter in lower case: a decoder may ignore the chunk
+	size_t at = std::size(Signature);
+	while (at <= Bytes.size() && Bytes.size() - at >= HeaderBytes)
+	{
+		const uint32 length = readBigEndian(at);
+		const uint32 name = readBigEndian(at + 4u);
+		// Where the walk ends. A whole PNG's last four bytes, IEND's CRC, may be missing: stb never asks for them.
+		if (name == type("IEND") || (Walk == EPngWalk::Header && (name == type("IDAT") || name == type("tRNS"))))
+		{
+			return true;
+		}
+		const uint64 left = whole - at - HeaderBytes;
+		if (length > left)
+		{
+			Error = FString::Format("PNG chunk `{}` at byte {} says {} bytes, {} are left", describe(at + 4u), at, length, left);
+			return false;
+		}
+		// The critical chunks stb_image reads (stbi__parse_png_file), CgBI (Apple's variant) among them.
+		if ((name & AncillaryBit) == 0u && name != type("IHDR") && name != type("PLTE") && name != type("IDAT") && name != type("CgBI"))
+		{
+			Error = FString::Format("PNG chunk `{}` at byte {} is critical and unknown, so the image cannot be decoded", describe(at + 4u), at);
+			return false;
+		}
+		at += HeaderBytes + length + CrcBytes;
+	}
+	const FStringView last = Walk == EPngWalk::Header ? FStringView("first IDAT") : FStringView("IEND");
+	OutMoreMayPass = whole > Bytes.size() && at < whole && whole - at >= HeaderBytes;
+	Error = OutMoreMayPass ? FString::Format("the PNG's {} chunk is not in its first {} of {} bytes", last, Bytes.size(), whole)
+		: FString::Format("the PNG ends after {} bytes, before its {} chunk", whole, last);
+	return false;
+}
+
 bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error, bool* bOutUnsupported)
 {
 	Out = STextureImage {};
@@ -263,6 +333,10 @@ bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, F
 	if (FileBytes.empty() || FileBytes.size() > static_cast<size_t>(INT_MAX))
 	{
 		Error = FString::Format("stb_image cannot decode {} bytes: it reads 1 to {}", FileBytes.size(), INT_MAX);
+		return false;
+	}
+	if (!CheckPngChunks(FileBytes, EPngWalk::Image, Error))
+	{
 		return false;
 	}
 	int width = 0;
