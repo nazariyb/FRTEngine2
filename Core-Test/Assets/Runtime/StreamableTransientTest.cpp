@@ -45,7 +45,8 @@
 //   after its imports: assets with a file and transients only it held are still there. One nothing holds is freed, and what
 //   it held with it. One whose import is gone for good stays Unbound; an import with a file that was freed meanwhile is
 //   made again from the catalog. An identical Pump registration brings an Unbound one back too, before the load is announced;
-//   one of a module's own asset type loads through the object the module registered again.
+//   one of a module's own asset type loads through the object the module registered again. An identical Now registration
+//   ends the load the announcement started, and the payload that load had half made is unloaded.
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -1226,6 +1227,40 @@ TEST(StreamableTransientBarrier, AnIdenticalRegistrationLoadsThroughTheAssetType
 	EXPECT_EQ(rebuilt.Decodes, 1u) << "the announcement starts nothing more";
 	EXPECT_EQ(assets::detail::GetContentVersion(slot), 2u);
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+}
+
+// A Now registration that ends the load a module reload started, between two steps of that load's Finalize: what the first
+// step had made is unloaded, once, and the slot is Ready on return with a payload of its own.
+TEST(StreamableTransientBarrier, AnIdenticalNowRegistrationUnloadsWhatTheLoadItEndsHadHalfMade)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	test::CTestAssetType& stepped = world.Types.Continue;
+	stepped.ContinueSteps = 2u;
+	const CStreamableHandle first = Register(world, 1u, test::STestAssetTypes::ContinueIndex, "whole", {}, ETransientPublish::Now, type);
+	const HAsset slot = first.GetSlot();
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
+
+	types.Release();
+	stepped.ResetCounters();
+	const test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(again.IsRegistered());
+	world.Engine().OnModuleLoaded();
+	ASSERT_TRUE(WaitFor(world, [&] { return stepped.Finalizes == 1u; }));
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Finalizing) << "one step of three";
+	const uint32 unloads = stepped.Unloads;
+
+	const CStreamableHandle second = Register(world, 1u, test::STestAssetTypes::ContinueIndex, "whole", {}, ETransientPublish::Now, type);
+	EXPECT_EQ(second.GetSlot(), slot);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "whole");
+	EXPECT_EQ(stepped.Unloads - unloads, 1u) << "the half-made payload";
+	EXPECT_EQ(stepped.Finalizes, 4u) << "one step of the ended load, three of this one";
+	world.Pump();
+	EXPECT_EQ(stepped.Unloads - unloads, 1u) << "and nothing else";
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), 2u);
 }
 
 
