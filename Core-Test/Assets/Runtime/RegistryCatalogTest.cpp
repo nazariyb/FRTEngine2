@@ -35,10 +35,12 @@
 #include "Assets/Registry/AssetRegistryTestAccess.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "TestCommon.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/FileWatcherService.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -227,7 +229,7 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	const std::optional<SCatalogEntry> shapes = catalog.Find(tableId);
 	ASSERT_TRUE(shapes.has_value());
 	EXPECT_EQ(shapes->AssetType, EAssetTypeIndex::DataTable);
-	EXPECT_EQ(shapes->RowType, types.Mesh) << "the first row's type";
+	EXPECT_EQ(shapes->RowType, types.Mesh) << "the first row's type, which the producer did not name";
 	EXPECT_FALSE(catalog.Find(Id64Of(absorbed)).has_value()) << "Find takes canonical ids only";
 
 	// Hard edges.
@@ -278,6 +280,66 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	registry.Quiesce();
 	EXPECT_TRUE(catalog.IsInitialScanComplete());
 	registry.ShutDown();
+}
+
+// The retired ids of the id ledger resolve as a package's do, exactly while Safety.IdLedger is on: an asset's former
+// GUID, its sub-entries under that GUID, and a former id of one row. What a record names itself (its meta's aliases)
+// resolves either way.
+TEST(RegistryCatalog, ALedgersRetiredIdResolvesExactlyWhileSafetyIdLedgerIsOn)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::rules::CRulesTree tree("Каталог реєстру");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	const SGuid texture = MakeDerivedGuid(SGuid {}, "catalog-test", "ledger texture");
+	const SGuid table = MakeDerivedGuid(SGuid {}, "catalog-test", "ledger table");
+	const SGuid retiredTexture = MakeDerivedGuid(SGuid {}, "catalog-test", "retired texture");
+	const SGuid retiredTable = MakeDerivedGuid(SGuid {}, "catalog-test", "retired table");
+	const uint64 row = MakeRowId("Fire");
+	const uint64 retiredRow = MakeRowId("Flame");
+	std::vector<SIdLedgerEntry> entries(3u);
+	entries[0].Retired = SAssetId { retiredTexture, 0u };
+	entries[0].Canonical = SAssetId { texture, 0u };
+	entries[0].Kind = EIdLedgerKind::Consolidation;
+	entries[1].Retired = SAssetId { retiredTable, 0u };
+	entries[1].Canonical = SAssetId { table, 0u };
+	entries[1].Kind = EIdLedgerKind::Consolidation;
+	entries[2].Retired = SAssetId { table, retiredRow };
+	entries[2].Canonical = SAssetId { table, row };
+	entries[2].Kind = EIdLedgerKind::Pin;
+	FString ledger;
+	ASSERT_TRUE(EmitIdLedger(entries, ledger));
+	std::filesystem::create_directories((tree.Tree.ProjectDir() / IdLedgerFile.ToPath()).parent_path());
+	test::rules::WriteFile(tree.Tree.ProjectDir() / IdLedgerFile.ToPath(), ledger.View());
+	for (const bool bLedger : { false, true })
+	{
+		SCOPED_TRACE(bLedger);
+		tree.WriteProjectRules(bLedger ? "FormatVersion: 1\nSafety:\n  IdLedger: true\n" : "FormatVersion: 1\n");
+		jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+		desc.Pool = &pool;
+		CAssetRegistry registry(std::move(desc));
+		registry.Start();
+		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+		const CRegistryCatalog catalog(registry);
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/T/A.png"));
+		SRecordUpsert a = MakeRecord("/Project/T/A.png");
+		a.Guid = texture;
+		delta.RecordUpserts.push_back(std::move(a));
+		delta.FileUpserts.push_back(MakeFile("/Project/D/Shapes.frt"));
+		SRecordUpsert shapes = MakeRecord("/Project/D/Shapes.frt", reflect::core_types::Get().DataTable, "Document");
+		shapes.Guid = table;
+		shapes.SubEntries.push_back(SSubEntryDecl { "Fire", row, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+		delta.RecordUpserts.push_back(std::move(shapes));
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+
+		EXPECT_EQ(catalog.ResolveAlias(Id64Of(texture)), Id64Of(texture));
+		EXPECT_EQ(catalog.ResolveAlias(Id64Of(retiredTexture)), bLedger ? Id64Of(texture) : SAssetId64 {});
+		EXPECT_EQ(catalog.ResolveAlias(Id64Of(retiredTable, row)), bLedger ? Id64Of(table, row) : SAssetId64 {}) << "a row by its table's former GUID";
+		EXPECT_EQ(catalog.ResolveAlias(Id64Of(table, retiredRow)), bLedger ? Id64Of(table, row) : SAssetId64 {}) << "a row's former id";
+		registry.ShutDown();
+	}
 }
 
 // Decision 37 and ICatalog::DrainChanged: for an asset the loader asked about (Find), only a change of what it loads from -

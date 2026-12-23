@@ -18,8 +18,8 @@
 // - The barrier (§6.7 as amended, decisions 23, 24; V10's Unbound row): ReleaseImage unloads the image's payloads with
 //   their type's code and points their slots - placeholders included - at the Unbound sentinel; the resume frees what
 //   nothing holds, loads again in place what its type is back for (Reloaded) - judged by its own types, its closure then
-//   taken from the module loaded now - and leaves the rest Unbound with one LOAD001 saying why (none for a transient whose
-//   type is back); no walk starts an Unbound slot whose type is gone, a reserved one included; the image's callbacks are
+//   taken from the module loaded now, a transient from what it was registered with - and leaves the rest Unbound with one
+//   LOAD001 saying why; no walk starts an Unbound slot whose type is gone, a reserved one included; the image's callbacks are
 //   destroyed, the ModuleAssets set cleared, loads in flight issued again; an empty-image barrier at a first module load is
 //   one barrier too (M5's N6); Debug asserts on a typed read of an Unbound slot and on a Global set holding a request from
 //   the image.
@@ -1055,11 +1055,10 @@ TEST(StreamableBarrier, AHeldSlotWhoseTypeLostANestedStructInTheReloadLoadsAgain
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound) << "the next barrier finds it by the type it has now";
 }
 
-// A held transient build of a game type (decision 25: an inspector's unsaved edit) after a hot reload that brings its type
-// back stays Unbound with no LOAD001 - it is in no catalog and its chunks went when it published, and the dirty-documents
-// hook builds a new one - and goes once released; a held slot whose asset the reload removed says why it stays Unbound,
-// once, and not that its type is gone.
-TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackStaysUnboundSilentlyAndGoesWhenReleased)
+// A held transient of a game type after a hot reload that brings its type back loads again from what it was registered with,
+// though it is in no catalog: Reloaded, with the same content; and goes once released. A held slot whose asset the reload
+// removed stays Unbound and says why, once, and not that its type is gone.
+TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackLoadsAgainWhileARemovedAssetStaysUnbound)
 {
 	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
 	ASSERT_TRUE(types.IsRegistered());
@@ -1084,11 +1083,16 @@ TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackStaysUnboundSilentlyAndGoes
 	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
 	ASSERT_TRUE(again.IsRegistered());
 	world.Engine().OnModuleLoaded();
-	EXPECT_EQ(world.StateOf(transientSlot), EAssetState::Unbound) << "nothing to load it from";
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(transientSlot) == EAssetState::Ready; }));
+	EXPECT_EQ(world.TextOf(transientSlot), "transient");
 	EXPECT_EQ(world.StateOf(removedSlot), EAssetState::Unbound);
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "the removed asset's, not the transient's";
 	EXPECT_EQ(CountLines(capture, "its type is gone"), 0u);
 	EXPECT_EQ(CountLines(capture, "its asset is gone or now another type"), 1u);
+	world.Pump();
+	const SStreamableChange* const reloaded = FindChange(world.Get().GetChanges(), transientSlot, EAssetChange::Reloaded);
+	ASSERT_NE(reloaded, nullptr);
+	EXPECT_EQ(reloaded->ContentVersion, 2u);
 	world.Engine().OnModuleLoaded();
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "said once";
 

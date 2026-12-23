@@ -63,7 +63,10 @@ public:
 	[[nodiscard]] const void* GetRow (uint32 Index) const noexcept;
 	// Binary search over the sorted (RowId, Index) array; null when no row has RowId.
 	[[nodiscard]] const void* FindById (uint64 RowId) const noexcept;
-	// The row of Key: MakeSubId("row:" + Key) (§4.3), then the pinned-alias array (a row whose `$id` pin is its RowId).
+	// The row of Key, byte for byte: the row its hash, MakeSubId("row:" + Key) (§4.3), names when that row has the key, else
+	// the pinned-alias array's (a row whose `$id` pin is its RowId). When no row has the key, the row whose RowId is the
+	// key's hash: a renamed row's pin keeps the id of its former key, so the former key still finds it. The catalogs' rule
+	// too (ICatalog::ResolveRow, FindTableRowRedirected).
 	[[nodiscard]] const void* FindByKey (FStringView Key) const noexcept;
 	/**
 	 * A row reference's row (TRowRef::Get; §4.4's resolution order, "row through id if present, else XXH3 of the key, then

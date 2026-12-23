@@ -1,5 +1,7 @@
 #include "Assets/Registry/RegistryRecords.h"
 
+#include <unordered_map>
+
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Reflect/TypeRegistry.h"
@@ -55,6 +57,33 @@ std::optional<SStoredFile> FindStoredFile (const CRegistryView& View, FStringVie
 		stored.bPendingType = isStub(tables.SubEntries.Type[assets.FirstSub[record] + i]);
 	}
 	return stored;
+}
+
+FStringView GetPrimaryName (const CRegistryView& View, SRecordId Record) noexcept
+{
+	if (!View.IsValid(Record) || Record.IsSubEntry())
+	{
+		return {};
+	}
+	const SRegistryTables& tables = GetTables(View);
+	const uint32 row = Record.Value;
+	return !GetPrimaryAlias(tables.Assets.AssetType[row], tables.Assets.Type[row]).IsEmpty() ? tables.Names.Get(GetPrimaryNameId(tables, row)) : FStringView();
+}
+
+std::vector<FString> GetStoredFormerNames (const CRegistryView& View, SRecordId Record)
+{
+	std::vector<FString> names;
+	const SRegistryTables& tables = GetTables(View);
+	const uint32 redirect = View.IsValid(Record) && !Record.IsSubEntry() ? tables.Assets.Redirect[Record.Value] : InvalidRow;
+	if (redirect != InvalidRow)
+	{
+		const SPoolRange range = tables.Redirects.FormerNames[redirect];
+		for (uint32 i = range.Begin; i < range.Begin + range.Count; ++i)
+		{
+			names.emplace_back(tables.Names.Get(tables.FormerNames[i]));
+		}
+	}
+	return names;
 }
 
 bool RuleOutputsDiffer (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings, ERecordFlags Flags)
@@ -156,6 +185,37 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 	View.ForEachCompanion(Record, [&] (FStringView Companion) { upsert.Companions.push_back(FString(Companion)); });
 	View.ForEachAlias(Record, [&] (const SAssetId& Alias) { upsert.Aliases.push_back(Alias); });
 	View.ForEachFormerPath(Record, [&] (FStringView FormerPath) { upsert.FormerPaths.push_back(FString(FormerPath)); });
+	upsert.RowType = tables.Assets.RowType[row];
+	upsert.PendingRowType = FString(FindPendingRowType(tables, data.Id64.Value));
+	upsert.FormerNames = GetStoredFormerNames(View, Record);
+	if (const uint32 redirect = tables.Assets.Redirect[row]; redirect != InvalidRow)
+	{
+		const SPoolRange bundles = tables.Redirects.Bundles[redirect];
+		if (bundles.Count != 0u)
+		{
+			// The first bundle's edge above with each target (ForEachDependency visits the live edges in this order).
+			std::unordered_map<uint32, uint32> edgeByTarget;
+			uint32 edgeIndex = 0u;
+			ForEachLiveEdge(tables, row, [&] (uint32 EdgeRef)
+			{
+				const SEdgeRow& edge = GetEdgeRow(tables, EdgeRef);
+				if (IsBundleEdge(edge.Flags))
+				{
+					edgeByTarget.try_emplace(edge.Target, edgeIndex);
+				}
+				++edgeIndex;
+			});
+			for (uint32 i = bundles.Begin; i < bundles.Begin + bundles.Count; ++i)
+			{
+				const SBundleRow& member = tables.Bundles[i];
+				if (const auto found = edgeByTarget.find(member.Target); found != edgeByTarget.end())
+				{
+					upsert.Bundles.push_back(SBundleDecl { FString(tables.Names.Get(member.Bundle)),
+						member.Field != InvalidRow ? FString(tables.Names.Get(member.Field)) : FString(), found->second });
+				}
+			}
+		}
+	}
 	return upsert;
 }
 
@@ -186,6 +246,7 @@ void SetMetaRedirects (SRecordUpsert& Upsert, const SAssetMeta& Meta)
 		Upsert.Aliases.push_back(SAssetId { alias, 0u });
 	}
 	Upsert.FormerPaths = Meta.FormerPaths;
+	Upsert.FormerNames = Meta.FormerNames;
 }
 
 bool MetaRedirectsDiffer (const CRegistryView& View, SRecordId Record, const SAssetMeta& Meta)
@@ -194,8 +255,8 @@ bool MetaRedirectsDiffer (const CRegistryView& View, SRecordId Record, const SAs
 	{
 		return true;
 	}
-	// The stored consolidated aliases and former paths against the meta's lists as written; a meta whose lists the
-	// store normalises (a repeat, its own GUID or path) differs here every time, which costs only a re-upsert.
+	// The stored consolidated aliases, former paths and former names against the meta's lists as written; a meta whose
+	// lists the store normalises (a repeat, its own GUID or path) differs here every time, which costs only a re-upsert.
 	uint32 alias = 0u;
 	bool bDiffers = false;
 	View.ForEachAlias(Record, [&] (const SAssetId& Stored)
@@ -212,6 +273,6 @@ bool MetaRedirectsDiffer (const CRegistryView& View, SRecordId Record, const SAs
 		bDiffers = bDiffers || former >= Meta.FormerPaths.size() || Meta.FormerPaths[former].View() != Stored;
 		++former;
 	});
-	return bDiffers || alias != Meta.Aliases.size() || former != Meta.FormerPaths.size();
+	return bDiffers || alias != Meta.Aliases.size() || former != Meta.FormerPaths.size() || GetStoredFormerNames(View, Record) != Meta.FormerNames;
 }
 }

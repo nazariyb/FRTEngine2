@@ -85,6 +85,11 @@ project "Core"
 	filter "files:**.hlsl"
 		buildaction "None"
 
+	-- One object file with more sections than the plain format holds (65,279) in Debug, where every inline function and
+	-- template instance has a few of its own: C1128 without this.
+	filter "files:**/Assets/Registry/RegistryStore.cpp"
+		buildoptions { "/bigobj" }
+
 	filter {}
 
 	--------------------

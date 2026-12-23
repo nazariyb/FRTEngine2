@@ -152,6 +152,10 @@ struct SAnalyzeResult
 	// type (InvalidTypeId for a data asset), for the registry's main-thread step after the commit.
 	std::shared_ptr<const reflect::CDataTree> DeferredTree;
 	reflect::TypeId DeferredRowType = reflect::InvalidTypeId;
+	// A table's row type once it is accepted, whether or not it has rows (GatherFromTree sets it); a producer that leaves it
+	// out gives the record its first row's type. In what was tail padding, so that a game module built against module ABI v9
+	// still agrees on the layout.
+	reflect::TypeId RowType = reflect::InvalidTypeId;
 
 	void Reset () noexcept { *this = SAnalyzeResult {}; }
 };

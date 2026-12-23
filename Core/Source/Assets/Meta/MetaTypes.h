@@ -46,7 +46,7 @@ struct SAssetMeta
 	reflect::CDataTree Targets;
 	reflect::CDataTree SubAssets;                // Renamed, Remap, Overrides
 	std::vector<FString> Labels;                 // sorted when written
-	std::vector<FString> FormerNames;            // parsed and preserved; nothing indexes them before M10 (§10.2)
+	std::vector<FString> FormerNames;            // names the asset's primary id had: they still find it (§10.2)
 	std::vector<SGuid> Aliases;
 	std::vector<FString> FormerPaths;            // mount paths
 	std::optional<ECookRule> Cook;
