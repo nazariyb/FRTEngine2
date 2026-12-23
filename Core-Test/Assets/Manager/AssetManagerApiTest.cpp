@@ -255,13 +255,19 @@ TEST(AssetManagerApiTest, TheFieldsGetTagRefusesAreTheMultiValueKeys)
 	EXPECT_GE(cooked, 10u);
 }
 
-TEST(AssetManagerApiTest, ATransientThatIsNotBuiltYetIsAnEmptyHandleAndOneError)
+// A type registers through the loader its asset type has in this manager: with none (the test family has no loader for data
+// assets) the call answers an empty handle and one error. TransientEncoderTest.cpp has what it makes.
+TEST(AssetManagerApiTest, ATransientOfATypeThisManagerCannotLoadIsAnEmptyHandleAndOneError)
 {
+	FRT_TEST_MEMORY_POOL();
+	const test::manager::CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	CManagerWorld world;
 	test::CLogCapture capture;
 	const TAssetPtr<SWeapon> weapon = world.Manager.RegisterTransient(SWeapon {}, SDerivedIdentity { "ApiTest", 1u });
 	EXPECT_FALSE(weapon.IsValid());
 	EXPECT_EQ(CountErrors(capture, "RegisterTransient of a ManagerTest.Weapon (ApiTest) from "), 1u);
+	EXPECT_EQ(CountErrors(capture, "no loader of its asset type is registered, so nothing is registered"), 1u);
 }
 
 TEST(AssetManagerApiTest, ATransitionThatIsNotBuiltYetLeavesBothSetsAndSaysSo)
