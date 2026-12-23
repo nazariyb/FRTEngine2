@@ -114,7 +114,7 @@ namespace
 #endif
 
 // The Texture row's GUID (Assets/BuilderVersions.inl): a change of what the builder makes comes with a new one.
-constexpr FStringLiteral TextureRowGuid = "0b202b2cbed844f89551dbbd90adf5d2";
+constexpr FStringLiteral TextureRowGuid = "787b8509ff9a463ca66abbab20dbd8d1";
 
 constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
 
