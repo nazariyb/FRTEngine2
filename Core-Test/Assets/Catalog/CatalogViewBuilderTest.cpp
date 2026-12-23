@@ -438,6 +438,46 @@ TEST(CatalogViewBuilderTest, ACommitMakesOnlyTheTablesOfTheTypesItTouched)
 	EXPECT_EQ(data.View.Revision, revision) << "the content did not change, so nobody has to look again";
 }
 
+// A copy of a file with its meta, before the copy gets a GUID of its own: every lookup by id answers the first by path.
+TEST(CatalogViewBuilderTest, OfTwoFilesWithOneGuidTheOneThatTheIdFindsIsInTheView)
+{
+	FRT_TEST_MEMORY_POOL();
+	CViewWorld world("ViewTwins");
+	SRegistryDelta delta;
+	CViewWorld::Add(delta, "/Project/B.frt", world.Types.Gear, { Int("Armor", 2) });
+	CViewWorld::Add(delta, "/Project/Copy.frt", world.Types.Relic, { Decimal("Power", 3.0) }).Guid = MakeProvisionalGuid("/Project/B.frt");
+	CViewWorld::Add(delta, "/Project/Crown.frt", world.Types.Relic, { Decimal("Power", 1.0) });
+	world.Store.Commit(std::move(delta));
+	SCatalogViewData data;
+	world.Build(data);
+	const uint64 id = IdOf("/Project/B.frt").Value;
+	EXPECT_EQ(ReadValue(data.View, *FindCatalogTypeTable(data.View, world.Types.Gear), id, "Armor"), "2");
+	EXPECT_EQ(FindCatalogTypeTable(data.View, world.Types.Relic)->Ids.size(), 1u) << "the copy is not the asset of that id";
+	const auto expectWhole = [&] (const char* What)
+	{
+		world.Update({ "/Project/B.frt" }, data);
+		SCatalogViewData whole;
+		world.Build(whole);
+		EXPECT_EQ(Describe(data.View), Describe(whole.View)) << What;
+	};
+
+	SRegistryDelta edited;
+	CViewWorld::Add(edited, "/Project/B.frt", world.Types.Gear, { Int("Armor", 5) });
+	world.Store.Commit(std::move(edited));
+	expectWhole("the first one changed");
+	SRegistryDelta earlier;
+	CViewWorld::Add(earlier, "/Project/A.frt", world.Types.Helmet, { Int("Armor", 9) }).Guid = MakeProvisionalGuid("/Project/B.frt");
+	world.Store.Commit(std::move(earlier));
+	expectWhole("one that comes before it");
+	EXPECT_EQ(ReadValue(data.View, *FindCatalogTypeTable(data.View, world.Types.Helmet), id, "Armor"), "9");
+	SRegistryDelta gone;
+	gone.FileRemoves.push_back("/Project/A.frt");
+	gone.FileRemoves.push_back("/Project/B.frt");
+	world.Store.Commit(std::move(gone));
+	expectWhole("the copy alone is left");
+	EXPECT_EQ(ReadValue(data.View, *FindCatalogTypeTable(data.View, world.Types.Relic), id, "Power"), "3");
+}
+
 TEST(CatalogViewBuilderTest, AViewBroughtUpToDateAfterAnyCommitsIsTheOneAWholeBuildMakes)
 {
 	FRT_TEST_MEMORY_POOL();

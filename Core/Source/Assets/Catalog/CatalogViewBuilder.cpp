@@ -103,7 +103,14 @@ public:
 		Out.RowTablesBuilt = rowTables;
 		Out.Aliases = std::move(Aliases);
 
-		View.ForEachRecord([this] (SRecordId File) { AddFile(File); });
+		View.ForEachRecord([this] (SRecordId File)
+		{
+			// Of two files with one GUID the one its id finds, as Update takes it: the ids of the other are not its own.
+			if (const std::optional<SRecordId> found = View.Find(SAssetId64 { Tables.Assets.AssetId64[File.Value] }); found && found->Value == File.Value)
+			{
+				AddFile(File);
+			}
+		});
 		std::vector<reflect::TypeId> types;
 		for (uint32 t = 0u; t < Keys.Types.size(); ++t)
 		{
