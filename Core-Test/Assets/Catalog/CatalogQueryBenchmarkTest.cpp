@@ -24,6 +24,7 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
+#include "Assets/Targets.h"
 #include "Platform/Timestamp.h"
 
 using namespace frt;
@@ -104,7 +105,8 @@ TEST(CatalogQueryBenchmarkTest, ARuntimeQueryAgainstTheQueryEngineAndTheMakingOf
 	const CMountTable mounts = tree.Resolve();
 	CRulesEngine rules(mounts);
 	rules.LoadMountRules();
-	CStoredCookRules cookRules(rules, GetCurrentTarget());
+	// The client target in every build: a Headless package has no textures, which most of the cases ask for.
+	CStoredCookRules cookRules(rules, ETarget::Win64_D3D12);
 	const std::vector<SCookedTagsList> listed { { reflect::core_types::Get().Texture, "frt.Texture", { "Width", "$Labels" } } };
 	const SCookedKeys keys = MakeCookedKeys(listed);
 	SCatalogViewData data;

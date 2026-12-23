@@ -245,19 +245,29 @@ bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Sc
 	return Op == EOp::Eq && Value == Values.Bits[0];
 }
 
-[[nodiscard]] inline bool TestText (EOp Op, const SCompiledValues& Values, FStringView Folded) noexcept
+// One folded text against one folded literal; a scan that knows its operator and keeps the literal at hand calls this one.
+[[nodiscard]] inline bool TestText (EOp Op, FStringView Literal, FStringView Folded) noexcept
 {
 	switch (Op)
 	{
-	case EOp::In:
-		return std::any_of(Values.Texts.begin(), Values.Texts.end(), [&] (const FString& Text) { return Folded == Text.View(); });
+	case EOp::Eq:
+		return Folded == Literal;
 	case EOp::Prefix:
-		return Folded.StartsWith(Values.Texts[0].View());
+		return Folded.StartsWith(Literal);
 	case EOp::Contains:
-		return Folded.Contains(Values.Texts[0].View());
+		return Folded.Contains(Literal);
 	default:
-		return HoldsOrdering(Op, Sign(Folded.Compare(Values.Texts[0].View())));
+		return HoldsOrdering(Op, Sign(Folded.Compare(Literal)));
 	}
+}
+
+[[nodiscard]] inline bool TestText (EOp Op, const SCompiledValues& Values, FStringView Folded) noexcept
+{
+	if (Op == EOp::In)
+	{
+		return std::any_of(Values.Texts.begin(), Values.Texts.end(), [&] (const FString& Text) { return Folded == Text.View(); });
+	}
+	return TestText(Op, Values.Texts[0].View(), Folded);
 }
 
 // Ne is "present and no value equals": the positive test with Eq, negated.

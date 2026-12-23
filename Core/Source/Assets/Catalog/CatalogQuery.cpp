@@ -858,6 +858,28 @@ private:
 		}
 	}
 
+	// A search over one text a row. The operator, the literal and the view's arrays are settled before the rows: read again
+	// for every row, they cost several times what the comparison does.
+	template <EOp Op>
+	void FilterTexts (const SKeyTest& Test, const SCatalogColumn& Column, FMask& InOutMask) const
+	{
+		const SCatalogView view = View;
+		const FStringView literal = Test.Values.Texts[0].View();
+		const std::span<const uint64> cells = Column.Cells;
+		const size_t words = InOutMask.size();
+		for (size_t word = 0u; word < words; ++word)
+		{
+			uint64 kept = 0u;
+			for (uint64 remaining = InOutMask[word] & Column.Present[word]; remaining != 0u; remaining &= remaining - 1u)
+			{
+				const uint32 bit = static_cast<uint32>(std::countr_zero(remaining));
+				const bool bHolds = TestText(Op, literal, ReadString(view, static_cast<uint32>(cells[word * 64u + bit] >> 32u)));
+				kept |= uint64(bHolds ? 1u : 0u) << bit;
+			}
+			InOutMask[word] = kept;
+		}
+	}
+
 	void ApplyPositive (const SKeyTest& Test, const SCatalogTable& Table, FMask& InOutMask) const
 	{
 		const SCatalogColumn* column = Test.Column == ESystemColumn::Type ? nullptr : FindCatalogColumn(Table, Test.Key);
@@ -895,6 +917,16 @@ private:
 		if (!column->bMultiValue && MaskNumbers(Test, column->Type, maskNumbers))
 		{
 			return;
+		}
+		if (!column->bMultiValue && Test.Kind == EValueKind::Text)
+		{
+			switch (Test.Op)
+			{
+			case EOp::Eq: FilterTexts<EOp::Eq>(Test, *column, InOutMask); return;
+			case EOp::Prefix: FilterTexts<EOp::Prefix>(Test, *column, InOutMask); return;
+			case EOp::Contains: FilterTexts<EOp::Contains>(Test, *column, InOutMask); return;
+			default: break;
+			}
 		}
 		// Everything else row by row, only where the mask still holds.
 		const auto foldedText = [this] (uint64 Cell) { return GetCatalogFoldedText(View, Cell); };
