@@ -3845,6 +3845,27 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		return std::all_of(MountQueues.begin(), MountQueues.end(), [] (const SMountQueue& Queue) { return Queue.Requests.empty(); });
 	}
 
+	// The records whose computed tags are not in (TagsPending), counted once per revision of the store. None while a worker
+	// loads the snapshots: the store is that worker's then.
+	[[nodiscard]] uint32 CountPendingRecords () const noexcept
+	{
+		if (bLoading)
+		{
+			return 0u;
+		}
+		const SRegistryTables& tables = GetTables(Store->Live());
+		if (PendingCountRevision != tables.Revision)
+		{
+			PendingCountRevision = tables.Revision;
+			PendingCount = 0u;
+			for (uint32 row = 0u; row < tables.Assets.File.Size(); ++row)
+			{
+				PendingCount += tables.Assets.File[row] != InvalidRow && HasAnyFlags(tables.Assets.Flags[row], ERecordFlags::TagsPending) ? 1u : 0u;
+			}
+		}
+		return PendingCount;
+	}
+
 	void Pump (bool bUnbounded)
 	{
 		if (bQuiesced)
@@ -4291,6 +4312,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::deque<SDeferredGather> DeferredGathers;
 	std::vector<SDeferredGather> DeferredDroppedInRelease;
 	bool bSettling = false;   // inside WaitUntilSettled
+	mutable uint64 PendingCountRevision = ~0ull;   // CountPendingRecords: the revision PendingCount was counted at
+	mutable uint32 PendingCount = 0u;
 	std::optional<SDeferredRun> DeferredCurrent;
 	TStringMap<uint64> DeferredLatest;   // each waiting path's newest SDeferredGather::Generation
 	uint64 DeferredSerial = 0u;
@@ -4371,12 +4394,16 @@ bool CAssetRegistry::WaitForInitialScan (double TimeoutSeconds)
 
 bool CAssetRegistry::AreRecordsSettled () const noexcept
 {
-	return Impl->State == EScanState::Ready && !Impl->HasDeferredWork();
+	return Impl->State == EScanState::Ready && Impl->IsIdle() && Impl->CountPendingRecords() == 0u;
 }
 
 std::vector<FString> CAssetRegistry::GetPendingRecords () const
 {
 	std::vector<FString> paths;
+	if (Impl->bLoading)
+	{
+		return paths;   // the store is the loading worker's: nothing of it is read here
+	}
 	const CRegistryView& view = Impl->Store->Live();
 	const SRegistryTables& tables = GetTables(view);
 	for (uint32 row = 0u; row < tables.Assets.File.Size(); ++row)
@@ -4403,15 +4430,24 @@ bool CAssetRegistry::WaitUntilSettled (double TimeoutSeconds, std::vector<FStrin
 	}
 	const uint64 start = platform::ReadTimestamp();
 	bool bSettled = WaitForInitialScan(TimeoutSeconds);
-	if (bSettled && impl.State == EScanState::Ready && !impl.bQuiesced && impl.HasDeferredWork())
+	if (bSettled && impl.State == EScanState::Ready && !impl.bCommitsPaused && !impl.IsIdle())
 	{
+		// Not for the main-thread steps alone: a record flagged StaleTags while its step waited gets its tags from the scan
+		// that follows, whose own steps come after it.
 		const uint64 settling = platform::ReadTimestamp();
 		const uint64 before = impl.Counters.DeferredGathers;
 		impl.bSettling = true;
-		bSettled = impl.WaitUntil([&] { return AreRecordsSettled(); },
+		bSettled = impl.WaitUntil([&] { return impl.IsIdle(); },
 			TimeoutSeconds >= 0.0 ? std::max(0.0, TimeoutSeconds - MillisecondsSince(start) / 1000.0) : -1.0);
 		impl.bSettling = false;
-		log::Info(LogCategory, "waited {:.1f} ms for the computed tags of {} record(s)", MillisecondsSince(settling), impl.Counters.DeferredGathers - before);
+		if (const uint64 completed = impl.Counters.DeferredGathers - before; completed != 0u)
+		{
+			log::Info(LogCategory, "waited {:.1f} ms for the computed tags of {} record(s)", MillisecondsSince(settling), completed);
+		}
+		else
+		{
+			log::Info(LogCategory, "waited {:.1f} ms for the scans still owed after the initial one", MillisecondsSince(settling));
+		}
 	}
 	std::vector<FString> pending = GetPendingRecords();
 	bSettled = bSettled && pending.empty();

@@ -424,8 +424,101 @@ TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNo
 		orphans.RecordUpserts.push_back(std::move(record));
 	}
 	SAssetRegistryTestAccess::Commit(registry, std::move(orphans));
+	EXPECT_FALSE(registry.AreRecordsSettled()) << "no step is left, and two records still wait";
 	EXPECT_FALSE(registry.WaitUntilSettled(120.0, &pending));
 	EXPECT_EQ(pending, (std::vector<FString> { "/Project/A.frt", "/Project/B.frt" }));
+	registry.ShutDown();
+}
+
+/**
+ * The wait covers the scans the registry owes after its initial one: a record flagged StaleTags while its step waits (what
+ * its validators saw changed) is completed by no step, only by the scan that analyzes it again, and a file asked for again
+ * has the tags of its last scan until then. Both are in when the wait ends, so no reader of the whole registry sees them.
+ */
+TEST(ComputedTagsTest, TheSettledWaitCoversTheScansTheRegistryStillOwes)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<computedtest::SSlow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr FStringView Path = "/Project/Slow/A.frt";
+	const test::rules::CRulesTree tree("Ще один обхід");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Slow/A.frt", "$type: ComputedTest.Slow\nValue: 21\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitUntilSettled(60.0));
+	ASSERT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(42));
+
+	// As a commit leaves a waiting record whose validators saw something else: stale too, its folder's scan asked for.
+	SRegistryDelta stale;
+	stale.RecordUpserts.push_back(MakeRecord(Path, test::CScopedTestTypes::Find<computedtest::SSlow>(), "Document"));
+	stale.RecordUpserts.back().Flags = ERecordFlags::Primary | ERecordFlags::TagsPending | ERecordFlags::StaleTags;
+	SAssetRegistryTestAccess::Commit(registry, std::move(stale));
+	ASSERT_TRUE(registry.RequestAnalyze(Path));
+	EXPECT_FALSE(registry.AreRecordsSettled());
+	std::vector<FString> pending;
+	EXPECT_TRUE(registry.WaitUntilSettled(60.0, &pending)) << "the scan completes it";
+	EXPECT_TRUE(pending.empty());
+	EXPECT_TRUE(registry.AreRecordsSettled());
+	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(42));
+
+	tree.WriteProjectContent("Slow/A.frt", "$type: ComputedTest.Slow\nValue: 500\n");
+	ASSERT_TRUE(registry.RequestAnalyze(Path));
+	EXPECT_TRUE(registry.WaitUntilSettled(60.0));
+	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(1000)) << "a scan asked for before the wait";
+	registry.ShutDown();
+}
+
+/**
+ * While the snapshots load, the store is a worker's: the questions about every record read nothing of it, and nothing is
+ * settled. The pool's one worker is held, so the load is still to come.
+ */
+TEST(ComputedTagsTest, WhileTheSnapshotsLoadNoRecordIsReadAndNoneIsSettled)
+{
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Знімок ще читається");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	{
+		CAssetRegistry writer(desc);
+		writer.Start();
+		ASSERT_TRUE(writer.WaitForInitialScan(60.0));
+		writer.ShutDown();
+	}
+	CAssetRegistry registry(desc);
+	SRegistryDelta waiting = MakeMountsDelta();
+	waiting.FileUpserts.push_back(MakeFile(WeaponPath));
+	waiting.RecordUpserts.push_back(MakePendingWeapon(types, 1.0));
+	SAssetRegistryTestAccess::Commit(registry, std::move(waiting));
+	ASSERT_EQ(registry.GetPendingRecords(), std::vector<FString> { FString(WeaponPath) });
+
+	std::atomic<bool> bHold = true;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bHold]
+	{
+		while (bHold.load())
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	registry.Start();
+	ASSERT_EQ(registry.GetScanState(), EScanState::LoadingSnapshots);
+	EXPECT_TRUE(registry.GetPendingRecords().empty());
+	EXPECT_FALSE(registry.AreRecordsSettled());
+	EXPECT_FALSE(registry.WaitUntilSettled(0.0));
+	bHold = false;
+	EXPECT_TRUE(registry.WaitForInitialScan(60.0));
 	registry.ShutDown();
 }
 
