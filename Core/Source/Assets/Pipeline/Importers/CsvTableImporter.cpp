@@ -626,6 +626,9 @@ public:
 		{
 			return EBuildResult::Failed;
 		}
+		// DataTree.cpp, which writes the form, is a source of this step's row and DataTree.h, which numbers it, is not: a new
+		// number fails here, in a file that is, so the step gets a new version with it.
+		static_assert(reflect::CDataTree::BinaryVersion == 1u, "the stored intermediate has a new form: Translate:DataTable.Csv needs a new version");
 		table.Serialize(Out.Add("Intermediate"));
 		return EBuildResult::Ok;
 	}
@@ -705,8 +708,8 @@ void ReportTranslate (IBuildContext& Context, ESeverity Severity, uint32 Code, F
 /**
  * The effective text of Settings' field Name for Translate, found as ImporterTable.h's FindSettingValue finds it (the field
  * by its name under the portable fold, then its value; empty when there is none). Here because Translate's output depends
- * on the lookup and this file is a source of the DataTable builder (Assets/BuilderVersions.inl), while ImporterTable.cpp,
- * which holds the importer registry's globals, is not.
+ * on the lookup and this file is a source of the Translate step's row (Translate:DataTable.Csv, Assets/BuilderVersions.inl),
+ * while ImporterTable.cpp, which holds the importer registry's globals, is not.
  */
 FStringView FindTranslateSetting (const SResolvedSettings& Settings, FStringView Name) noexcept
 {
