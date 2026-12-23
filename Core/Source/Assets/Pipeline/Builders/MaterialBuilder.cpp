@@ -49,12 +49,11 @@
  * 2'. the intermediate: GetIntermediate("Intermediate") - the Upstream value of the record's own Translate step, by
  *     content (NotReady returns NeedInputs) - read with ReadModelIntermediate; the material is the one whose label's
  *     sub-id (MakeSubId) is the sub-asset's;
- * 3'. its description as a frt.Material tree, as a document would state it: the factors (each scalar float in its
- *     shortest round-trip text, each colour channel in its exact value's, so the stream holds Translate's bits; see
- *     WriteColour), the alpha mode by frt.AlphaMode's name, and each slot's texture through ModelTextureSlots'
- *     variant-first rule (M9a decision 15), or, for a slot whose intermediate names a label (FRMI v2, M9c decision 47: an
- *     embedded image), that sub-asset of the slot's file alone; normal.scale and occlusion.strength, which the glTF import
- *     never reads, are the C++ defaults' layer;
+ * 3'. its description as a frt.Material tree, as a document would state it: the factors (each float in its shortest
+ *     round-trip text, so the stream holds Translate's bits; see WriteNumber), the alpha mode by frt.AlphaMode's name, and
+ *     each slot's texture through ModelTextureSlots' variant-first rule (M9a decision 15), or, for a slot whose
+ *     intermediate names a label (FRMI v2, M9c decision 47: an embedded image), that sub-asset of the slot's file alone;
+ *     normal.scale and occlusion.strength, which the glTF import never reads, are the C++ defaults' layer;
  * 4'. WriteCookedFromTree over [GetDefaultsTree(frt.Material), the description], the import table over the description;
  *     the payload's mask is every leaf (MaterialAllLeavesMask, §14.1): an imported material decides all of them, so a
  *     document whose base it is only changes what it states itself.
@@ -136,7 +135,8 @@ static_assert(static_cast<uint32>(EModelMaterialSlot::BaseColor) == 0u && static
 }
 
 // A float field's text: the shortest that reads back as the same float (Reflect/CanonicalEmitter.h), which a float
-// field's reader parses straight from the text (Reflect/KindConversion.cpp), so every float comes back bit for bit.
+// field's reader and a colour's (Reflect/CustomOps.h) parse straight from the text (Reflect/KindConversion.cpp), so every
+// float comes back bit for bit.
 void WriteNumber (CDataTreeBuilder& Builder, float Value)
 {
 	FString text;
@@ -144,22 +144,14 @@ void WriteNumber (CDataTreeBuilder& Builder, float Value)
 	Builder.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
 }
 
-/**
- * A colour field: SColor's `[r, g, b, a]`, each channel in the shortest text of its exact value as a double. SColor's
- * reader (Reflect/CustomOps.h, ReadFloatSequence) parses a channel as a double and narrows it, so a float's own shortest
- * text rounds twice and misses a few floats: 0x15ae43fd ("7.038531e-26") and its negative read back one ulp up. The
- * double's text names the float's value itself, which both roundings keep (a float field's reader would get the same
- * float from it too). The text is never written anywhere: only the cooked floats are.
- */
+// A colour field: SColor's `[r, g, b, a]`.
 void WriteColour (CDataTreeBuilder& Builder, FStringView Key, float R, float G, float B, float A)
 {
 	Builder.Key(Key, 0u, 0u);
 	Builder.BeginSequence(0u, 0u, reflect::ECollectionStyle::Flow);
 	for (const float channel : { R, G, B, A })
 	{
-		FString text;
-		reflect::AppendCanonicalNumber(text, static_cast<double>(channel));
-		Builder.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
+		WriteNumber(Builder, channel);
 	}
 	Builder.End();
 }

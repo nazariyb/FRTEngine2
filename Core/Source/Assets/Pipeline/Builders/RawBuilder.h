@@ -5,17 +5,20 @@
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Assets/Types/CookedLayout.h"
 #include "Containers/String.h"
 
 
 /**
  * The Raw builder (AssetManager-Design §7.11, §11.3; M6 piece C6): a file that is its own payload - the engine's fonts,
  * a rule file's Raw list - built into two values, chunk 0 Header and chunk 1 Data, the bytes unchanged. Facet None, so
- * one output serves every target. Its row in Assets/BuilderVersions.inl lists this builder's files, the only sources of
- * its output (decision 15); the writer of frt.Raw's format, WriteRawOutputs (Pipeline/Builders/AssetBuilder.h), lives
- * here too, so Core-TestGame's Test.Blob, which writes frt.Raw records, writes them through the same code.
+ * one output serves every target. Its row in Assets/BuilderVersions.inl lists this builder's files and the cooked
+ * container's, the only sources of its output (decision 15); the writer of frt.Raw's format, WriteRawOutputs
+ * (Pipeline/Builders/AssetBuilder.h), lives here too, so Core-TestGame's Test.Blob, which writes frt.Raw records, writes
+ * them through the same code.
  *
- * Header is the §11.3 container, little endian, packed (76 bytes):
+ * Header is the §11.3 container (Assets/Types/CookedLayout.h reads and writes it), its payload right after its one bulk
+ * entry, unpadded; little endian, packed (76 bytes):
  *
  *   offset  0  'F' 'R' 'T' 'C'           magic bytes
  *           4  u16 ContainerVersion 1    6  u16 TypeVersion 1 (Raw's payload layout)
@@ -37,12 +40,9 @@ inline constexpr FStringLiteral RawBuilderName = "Raw";
 inline constexpr FStringLiteral RawBucket = "Raw";
 inline constexpr FStringLiteral RawTypeName = "frt.Raw";
 
-inline constexpr uint16 CookedContainerVersion = 1u;
 inline constexpr uint16 RawTypeVersion = 1u;
-inline constexpr uint32 CookedHeaderBytes = 52u;   // SCookedHeader, packed
-inline constexpr uint32 CookedBulkBytes = 16u;     // SCookedBulk, packed
-inline constexpr uint32 RawHeaderBytes = CookedHeaderBytes + CookedBulkBytes + 8u;
-inline constexpr uint8 RawDataChunkKind = 4u;      // EIoChunkKind::Raw (Assets/Io/IoTypes.h; RawBuilderTest checks it)
+inline constexpr uint32 RawHeaderBytes = CookedLayoutHeaderBytes + CookedBulkEntryBytes + 8u;
+inline constexpr uint8 RawDataChunkKind = CookedBulkKindRaw;   // EIoChunkKind::Raw (Assets/Io/IoTypes.h)
 
 // Raw's builder, a stateless singleton (any thread).
 [[nodiscard]] FRT_CORE_API const IAssetBuilder& GetRawBuilder () noexcept;

@@ -34,17 +34,21 @@ FRT_BUILDER("Shader.Dxil", "6356584acd9c41a18b7b695fe38ea7e2", "3afe533586cc96fe
 	"Core/Source/Graphics/Render/RHI/ShaderCache.*;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
-// frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6).
-FRT_BUILDER("Raw", "519a1b62d6604ec58ff6b19abb540b04", "26a9ca8e77df3fd5",
-	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*")
+// frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6), written
+// through the one container codec: its writer, its little-endian encoding and its type ids.
+FRT_BUILDER("Raw", "1a7836e7f6ba482d8a8e977699b268cb", "37ecf248ed04e2a9",
+	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
+	"Core/Source/Assets/Types/CookedContainer.*")
 
 // frt.DataAsset documents (M6 piece H6): the cooked payload in descriptor order, inline in its §11.3 Header. The sources
-// are everything a document's bytes pass through on their way to the payload: the builder and the cooked container, the
-// YAML parser and the text decoding, the upgraders and the tree edit, the tree <-> cooked walkers with their per-kind
-// encoders, scalar conversions, reference reader and custom value types, the defaults tree (the C++ defaults layer) and
-// the asset ids.
-FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
+// are everything a document's bytes pass through on their way to the payload: the builder and the cooked container
+// (CookedContainer's data chunk and import table over CookedLayout's writer), the YAML parser and the text decoding, the
+// upgraders and the tree edit, the tree <-> cooked walkers with their per-kind encoders, scalar conversions, reference
+// reader and custom value types, the defaults tree (the C++ defaults layer) and the asset ids.
+FRT_BUILDER("DataAsset", "6c1a84dbca3146a8b3562ed5eba2f3ab", "6950adf1728df271",
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"
@@ -60,15 +64,13 @@ FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
 	"Core/Source/Assets/AssetId.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
-// frt.DataTable tables, `.frt` documents and CSV through DataTable.Csv's Translate (M6 piece H6): the table payload of §11.3
-// and §8.13. The DataAsset builder's sources (it shares the reading and cooking), the table builder, the CSV importer's
-// Translate and the CSV codec, and the meta's path (the builder reads the file's .meta for SubAssets.Renamed).
-FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
+// frt.DataTable tables (M6 piece H6): the table payload of §11.3 and §8.13, from a `.frt` document or from the tree a CSV's
+// Translate step wrote (the Translate:DataTable.Csv row). The DataAsset builder's sources (it shares the reading and cooking)
+// and the table builder; the tree's binary form is DataTree.cpp's. The file's row renames come through the build service.
+FRT_BUILDER("DataTable", "1a38804c713d4eba88dc311530db3f9b", "b5b89ff5cafa8913",
 	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
-	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
-	"Core/Source/Reflect/Csv.cpp;"
-	"Core/Source/Assets/Meta/MetaPaths.h;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"
@@ -82,6 +84,17 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Reflect/DefaultsTree.cpp;"
 	"Core/Source/Reflect/Upgrade.cpp;"
 	"Core/Source/Assets/AssetId.cpp;"
+	"Core/Source/Platform/TextDecoding.cpp")
+
+// The DataTable.Csv importer's Translate step: a CSV read by the one codec with the record's settings, its columns mapped to the
+// row type's fields, into a table document's tree in its binary form (DDC bucket Intermediate; the build service keys it by
+// this row, ImporterTable's TranslateBuilder column), which the DataTable builder cooks. The sources are the importer
+// (Translate and the column mapping; Analyze shares the file), the CSV codec, the decoding of a UTF-16 file, and the tree
+// with its binary form.
+FRT_BUILDER("Translate:DataTable.Csv", "8a31294e71ad49019e7740776316f085", "d5b3aefffe7230a0",
+	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
+	"Core/Source/Reflect/Csv.cpp;"
+	"Core/Source/Reflect/DataTree.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
 // frt.Material documents (M7 pieces B7 and C7d): the present mask and SMaterialData's cooked stream, inline in its
@@ -94,7 +107,7 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 // input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built. A model's
 // `material:` sub-assets are built from the model's intermediate (M9a piece B9, decisions 17 and 48): its codec joins the
 // list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only).
-FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
+FRT_BUILDER("Material", "21ab136fc4794a64927fe4a936cd5b9e", "9556cf2594a83967",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
@@ -102,6 +115,7 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 	"Core/Source/Graphics/SColor.*;"
 	"Core/Source/Reflect/CanonicalEmitter.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"
@@ -128,7 +142,7 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 // cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
 // the label may both hold '#' (`image:#0`, `image:Albedo#2`); and a renamed image's label from the first "#image:" (the
 // XF2 review: `image:Panel#image:Detail`).
-FRT_BUILDER("Texture", "0b202b2cbed844f89551dbbd90adf5d2", "788085034fa37cd0",
+FRT_BUILDER("Texture", "be9af95b73a34e3bb11b71e90bddc0a9", "62fe7520bb369221",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
@@ -212,7 +226,7 @@ FRT_BUILDER("Translate:Model.Blender", "4b1dcdbb5944414bb4f7f1aecaa6533f", "9ed3
 // cooked mesh format, the intermediate's codec and the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through). An edit of a runtime reader
 // (MeshTypes.*) moves this row and the Model row only.
-FRT_BUILDER("Mesh", "9ba3c72b665443f9b28c432bad815f32", "a1cac2b77b4568dc",
+FRT_BUILDER("Mesh", "71367aa315db492fa413e3df64e06d91", "088bbd2c9a98a505",
 	"Core/Source/Assets/Pipeline/Builders/MeshBuilder.*;"
 	"Core/Source/Assets/Types/MeshDerived.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
@@ -226,7 +240,7 @@ FRT_BUILDER("Mesh", "9ba3c72b665443f9b28c432bad815f32", "a1cac2b77b4568dc",
 // are the builder, the cooked model format, the intermediate's codec, the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids (MakeSubId of each
 // label, written into the import table).
-FRT_BUILDER("Model", "41227b40e0b348d3bcbbd9eeb8241b4a", "a4d9a0d7be5f736f",
+FRT_BUILDER("Model", "4a248b49491d428687c7f4036d224907", "ad553edd41da0d58",
 	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"

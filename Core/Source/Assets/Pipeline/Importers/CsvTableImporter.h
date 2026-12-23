@@ -49,12 +49,15 @@
  *    MakeCsvTreeKey, never under the content hash alone (that key holds a `.frt` document's parsed YAML), so the Data
  *    Browser's slow columns read a CSV table's rows from a cached tree, the one way they read any table's.
  *
- * Translate (M6 piece H6, §7.1, §7.11): the same steps 1, 3 and 4 over the step's recorded source (IBuildContext::
- * ReadSource) and settings, with the row type taken through IBuildContext::GetType (a recorded Schema input), give the
- * mapped tree in a table document's shape, `{ $type: frt.DataTable, $rowType: <RowType>, Rows: { ... } }`
- * (TranslateCsvTable), which the DataTable builder cooks exactly as an equal `.frt` table; Translate itself writes it as
- * one value, "Intermediate", the tree's binary form (CDataTree::Serialize). It reads nothing but the step's source,
- * settings and the type registry, and reports through the context; any error of the codec fails it, ROW001 included (a
+ * Translate (M6 piece H6, §7.1, §7.11), the record's cached Translate step (CsvTranslateBuilderName; DDC bucket
+ * Intermediate, IBuildContext::GetIntermediate): the same steps 1, 3 and 4 over the step's recorded source (IBuildContext::
+ * ReadSource) and settings, with the row type taken through IBuildContext::GetType (a recorded Schema input: a field of it
+ * renamed or added translates the table again, since headers bind to fields here), give the mapped tree in a table
+ * document's shape, `{ $type: frt.DataTable, $rowType: <RowType>, Rows: { ... } }` (TranslateCsvTable), which the DataTable
+ * builder cooks exactly as an equal `.frt` table; Translate itself writes it as one value, "Intermediate", the tree's
+ * binary form (CDataTree::Serialize), which keeps each cell's line and column, so the builder's problems still name the
+ * CSV's cells. All four settings key the step and none keys the table's. It reads nothing but the step's source, settings
+ * and the type registry, and reports through the context; any error of the codec fails it, ROW001 included (a
  * row without a key or with a repeated key is not in the tree, so the DataTable builder, which checks every key it gets,
  * could not see it). No `.meta` is read: a settings problem is reported at its setting's field path.
  *
@@ -97,6 +100,9 @@ struct SCsvMapping
 [[nodiscard]] FRT_CORE_API hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64 AnalyzeStamp,
 	const hash::SContentHash& RowSchemaHash) noexcept;
 
+// The Assets/BuilderVersions.inl row whose version keys the Translate step (ImporterTable's TranslateBuilder column).
+inline constexpr FStringLiteral CsvTranslateBuilderName = "Translate:DataTable.Csv";
+
 // The most a CSV table is read for (a 50k-row table is a few MB).
 inline constexpr uint64 MaxCsvTableBytes = 256ull * 1024u * 1024u;
 
@@ -108,7 +114,7 @@ struct SBuildOutputs;
  * for the file) and mapped to its RowType, into Out as a table document. False after an error was reported through
  * Context: text that is no UTF-8, a Delimiter or DecimalSeparator the codec cannot read with, no header or key column, any
  * error the codec reports (a row without a key, a repeated or case-only key: ROW001; a ragged row: DATA008), a RowType that
- * names no bound row type. A builder source (the DataTable row of Assets/BuilderVersions.inl); any thread.
+ * names no bound row type. A builder source (the Translate:DataTable.Csv row of Assets/BuilderVersions.inl); any thread.
  */
 [[nodiscard]] FRT_CORE_API bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Settings, reflect::CDataTree& Out);
 

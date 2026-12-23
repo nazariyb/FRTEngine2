@@ -251,7 +251,7 @@ constexpr SImporterTableRow ImporterRows[] = {
 	{ "Input.Legacy", {}, {} },
 	{ "Raw", {}, {} },
 	{ "Document", {}, {} },
-	{ "DataTable.Csv", {}, {} },
+	{ "DataTable.Csv", "Translate:DataTable.Csv", {} },
 
 	{ "Texture.Psd", {}, {} },
 

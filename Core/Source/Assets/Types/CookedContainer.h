@@ -21,8 +21,9 @@ struct SFieldInfo;
 
 /**
  * The cooked container of reflected payloads (AssetManager-Design §11.3; M6 piece H6): the Header chunk that the DataAsset
- * and DataTable builders write and CDataAssetType and CDataTableType decode, the one definition of its bytes. A data
- * payload has no bulk chunk: its payload is inline in the Header chunk. Little endian, packed, every offset explicit:
+ * and DataTable builders write and CDataAssetType and CDataTableType decode (a material's too). It is the cooked container of
+ * Assets/Types/CookedLayout.h, which reads and writes it, with two promises of its own: no bulk chunk - the payload is
+ * inline in the Header chunk - and a payload at a multiple of CookedPayloadAlignment. Little endian, packed:
  *
  *   offset  0  'F' 'R' 'T' 'C'                       magic bytes
  *           4  u16 ContainerVersion 1                6  u16 TypeVersion (the payload layout's version, per type)
@@ -36,16 +37,13 @@ struct SFieldInfo;
  *          ... zero padding to a multiple of CookedPayloadAlignment, then the payload (PayloadOffset)
  *
  * The data asset's payload is the type's cooked stream (Reflect/CookedWriter.h, the Cook variant). The table's payload is
- * STablePayload's layout below. Raw (Pipeline/Builders/RawBuilder.h) writes the same header with one bulk entry; it keeps
- * its own writer and reader, and the constants it shares with this file agree (CookedContainerVersion, the header size).
+ * STablePayload's layout below.
  *
- * Pure functions of their inputs, any thread: a builder source (the DataAsset and DataTable rows of
- * Assets/BuilderVersions.inl list this file) and a decoder's (Assets/Types/), so the two cannot drift apart.
+ * Pure functions of their inputs, any thread: a builder source (the rows of Assets/BuilderVersions.inl that write a cooked
+ * asset list this file) and a decoder's (Assets/Types/), so the two cannot drift apart.
  */
 namespace frt::assets
 {
-inline constexpr uint16 CookedDataContainerVersion = 1u;
-inline constexpr uint32 CookedDataHeaderBytes = 52u;
 inline constexpr uint32 CookedImportBytes = 24u;
 // The payload (and every table section) starts at a multiple of this many bytes from the chunk's start, so in-place rows
 // of an alignment up to 16 are aligned in any block the dispatcher reads into.
@@ -79,7 +77,8 @@ struct SCookedDataHeader
 // The first 8 bytes of a BLAKE3-160 hash, read little endian: the header's SchemaHash and LayoutHash.
 [[nodiscard]] FRT_CORE_API uint64 GetCookedHashPrefix (const hash::SContentHash& Hash) noexcept;
 
-// Appends one Header chunk: the header, the import table, zero padding, the payload.
+// Appends one Header chunk (CookedLayout.h's WriteCookedContainer, no bulk): the header, the import table, zero padding,
+// the payload.
 FRT_CORE_API void WriteCookedDataChunk (const SCookedDataHeader& Header, std::span<const SCookedImport> Imports,
 	std::span<const uint8> Payload, std::vector<uint8>& Out);
 
@@ -96,9 +95,9 @@ struct SCookedDataView
 };
 
 /**
- * Reads a Header chunk written by WriteCookedDataChunk: magic, container version, byte order, zero reserved bytes, no
- * bulk entry, an import table and a payload inside the chunk, the payload aligned. False with OutError saying what is
- * wrong; the caller checks TypeVersion, TypeId and the hashes against what it expects.
+ * Reads a Header chunk written by WriteCookedDataChunk: a cooked container (CookedLayout.h's ReadCookedContainer) with no
+ * bulk entry, its payload aligned. False with OutError saying what is wrong, and an empty Out; the caller checks
+ * TypeVersion, TypeId and the hashes against what it expects.
  */
 [[nodiscard]] FRT_CORE_API bool ReadCookedDataChunk (std::span<const uint8> Chunk, SCookedDataView& Out, FString* OutError = nullptr);
 

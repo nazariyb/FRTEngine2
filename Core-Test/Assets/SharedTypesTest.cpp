@@ -966,7 +966,7 @@ TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepF
 	EXPECT_EQ(FindImporterTableRow("Test.Translated"), nullptr) << "a game importer has no Core row";
 	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Gltf")), "Translate:Model.Gltf");
 	EXPECT_EQ(FStringView(FindImporterTableRow("Model.Gltf")->TranslateBuilder), "Translate:Model.Gltf");
-	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("DataTable.Csv")).IsEmpty()) << "its Translate stays in process until M10";
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("DataTable.Csv")), "Translate:DataTable.Csv");
 
 #if FRT_WITH_DEV_TOOLS
 	static constexpr SImporterDesc game { "Test.Translated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };

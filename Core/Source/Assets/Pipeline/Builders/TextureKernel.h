@@ -51,11 +51,36 @@ struct STextureMips
  * - bytes starting with `8BPS` (a Photoshop file, the Texture.Psd importer's) through the engine's PSD composite reader,
  *   DecodePsdComposite (PsdKernel.h); stb_image's PSD path is compiled out (STBI_NO_PSD);
  * - everything else (PNG, JPEG, TGA, BMP: what the Texture importer claims, and a Krita file's merged PNG) through stb_image's
- *   stbi_load_from_memory, 4 channels - the same decoder as the runtime's stbi_load_from_file.
+ *   stbi_load_from_memory, 4 channels - the same decoder as the runtime's stbi_load_from_file - a PNG only once
+ *   CheckPngChunks passed it.
  * False with Error saying why; then *bOutUnsupported (when given) says whether the image is one the decoders refuse by design
  * - a PSD composite CheckPsdSupported refuses, which the Texture builder reports as IMP011 - rather than a damaged one.
  */
 [[nodiscard]] FRT_CORE_API bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error, bool* bOutUnsupported = nullptr);
+
+// How far CheckPngChunks walks: as far as the stb call it stands before does.
+enum class EPngWalk : uint8
+{
+	Header,   // stbi_info_from_memory: to the chunk that ends its scan (the first tRNS or IDAT)
+	Image,    // stbi_load_from_memory: to IEND
+};
+
+/**
+ * Whether stb_image may see Bytes: true for anything but a PNG, and for a PNG whose chunks lie inside Bytes as far as Walk
+ * goes. False with Error (`PNG chunk ... at byte n says m bytes, k are left`) for a chunk that claims more bytes than are
+ * left - stb allocates what an IDAT claims, up to 1 GiB, before it reads, and steps past the end of any other - for bytes that
+ * end before the chunk the walk is after, and for a critical chunk stb does not know, whose name stb would write into one
+ * static string that every thread reads. Only files stb refuses too, so no image that decodes is lost: a chunk's CRC and
+ * whatever follows IEND are not looked at, and what a chunk holds is stb's to judge. So the IHDR's dimensions still say how
+ * much stb allocates for the texels, bounded by its own cap (1 << 24 a side, 1 GiB in all). Core's own; pure, any thread.
+ *
+ * Bytes may be a file's start: FileBytes is then the file's size, more than Bytes', and a chunk's length is held against what
+ * the file has left. OutMoreMayPass says whether a longer start could pass, so whether reading on makes sense: the walk ran
+ * out of Bytes and not of the file. Any other failure is the file's, however much of it was read.
+ */
+[[nodiscard]] bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Walk, FString& Error, bool& OutMoreMayPass);
+// The same of a whole file.
+[[nodiscard]] bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error);
 
 /**
  * The box mip chain of Image in Space (today's Downsample: colour filtered in linear space, normals renormalised, alpha
