@@ -30,6 +30,7 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -1414,10 +1415,37 @@ SStampedRead ReadStamped (FStringView MountPath, const std::filesystem::path& Pa
 }
 
 /**
- * The meta of a step's file as Analyze reads it, on the step's worker: the file's, else - a Broken or lost one - its last good
+ * The meta the registry paired the file at MountPath with, as it read it: the view's METAS copy of the record's GUID, written
+ * from this file's meta and holding the bytes its row names (MetaHash). False, Out untouched, for a file with no such meta.
+ */
+bool ReadPairedMeta (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out)
+{
+	const std::optional<SStoredFile> stored = FindStoredFile(View, MountPath);
+	const std::optional<SMetaCopyView> copy = stored && stored->Record.IsValid() && stored->MetaState == EMetaState::Paired
+		? View.FindMetaCopy(stored->Guid) : std::nullopt;
+	std::vector<uint8> bytes;
+	if (!copy || copy->SourcePath != MountPath || copy->Hash != stored->MetaHash || !View.ReadMetaCopyBytes(*copy, bytes))
+	{
+		return false;
+	}
+	SMetaParseResult parsed;
+	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), parsed);
+	if (parsed.State != EMetaParseState::Ok || parsed.Meta.Guid != stored->Guid)
+	{
+		return false;
+	}
+	Out = std::move(parsed);
+	return true;
+}
+
+/**
+ * The meta of a step's file as Analyze reads it, on the step's worker: the file's; else - a Broken or lost one - its last good
  * copy's while the record keeps the GUID that meta gave it (§4.6: the registry's conversion takes them from the view's METAS
- * copy, ReadLastGoodMetaOf). Read once per plan of the step, when first asked for, so the settings the step is keyed with, the
- * AnalyzeStamp its entry records and the renames its builder applies are all of one meta.
+ * copy, ReadLastGoodMetaOf); else, when the registry knows no problem of it and yet it cannot be read or parsed now (another
+ * program holds it, it is being saved or was just deleted), the one the registry read (ReadPairedMeta), never "no meta": that
+ * would build with the rules' settings alone and without the renames, and record it as if it were the file's. Read once per
+ * plan of the step, when first asked for, so the settings the step is keyed with, the AnalyzeStamp its entry records and the
+ * renames its builder applies are all of one meta.
  */
 class CRecordMeta
 {
@@ -1448,7 +1476,8 @@ public:
 				}
 			}
 		}
-		if (Meta == nullptr && Plan.View && ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), Parsed))
+		if (Meta == nullptr && Plan.View && (ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), Parsed)
+			|| ReadPairedMeta(*Plan.View, Plan.FileMountPath.View(), Parsed)))
 		{
 			Meta = &Parsed.Meta;
 		}

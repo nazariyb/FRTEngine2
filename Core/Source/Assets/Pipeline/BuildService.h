@@ -72,8 +72,9 @@ class CWorkerPool;
  * well only where the Remap replaces the record's own use of a material it imports, AssetImporter.cpp's
  * ApplySubAssetOverrides: a Remap of the mesh or of a material Assimp does not import is found all the same) and records a
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
- * GetSubAssetRenames answers from the record's meta as Analyze reads it and records a "MetaSection" input: the entries of
- * `SubAssets.Renamed` alone, so no other edit of the meta rebuilds the step. A Translate step of a text source with CRLF line
+ * GetSubAssetRenames answers from the record's meta as Analyze reads it (one that cannot be read just now: as the registry
+ * read it) and records a "MetaSection" input: the entries of `SubAssets.Renamed` alone, so no other edit of the meta
+ * rebuilds the step. A Translate step of a text source with CRLF line
  * endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the steps it feeds build in
  * memory from them, so such a file still loads.
  *

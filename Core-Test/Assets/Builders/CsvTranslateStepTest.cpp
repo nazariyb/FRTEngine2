@@ -12,7 +12,8 @@
 //   names a row of the original (a `.frt` data asset, its original) refers to the original, which refers to itself;
 // - the meta's `SubAssets.Renamed` is the table's one meta input: an edited comment builds nothing and reads nothing, an edit
 //   of another SubAssets section goes to a worker and builds nothing, a renamed row builds the table alone and keeps the
-//   older key's id, and a meta that no longer parses leaves the renames of its last good text;
+//   older key's id, a meta that no longer parses leaves the renames of its last good text, and one another program holds
+//   leaves its settings and its renames as the registry read them;
 // - a CSV with CRLF line endings (VCS001) is translated and built in memory, with the bytes its LF twin is stored with, and
 //   nothing of it reaches the DDC or BuildState;
 // - a `.frt` table with no meta is a main-thread state hit at the next start.
@@ -47,10 +48,13 @@
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -718,5 +722,32 @@ TEST_F(CsvTranslateStepTest, ARuntimeIndexMovedToAnotherFieldBuildsTheTableAgain
 	StartSession();
 	EXPECT_NE(Build(), before) << "the payload lists the rows by Weight now, where the runtime looks";
 	EXPECT_EQ(Service->GetCounters().Builds, 1u);
+}
+
+TEST_F(CsvTranslateStepTest, AMetaAnotherProgramHoldsStillGivesItsSettingsAndRenames)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRow>() };
+	WriteContent(AmmoFile, "Key;Rounds;Caliber\nBox;40;9mm\nTin;;45\n");
+	WriteMeta(AmmoFile, AmmoGuid, "Settings:\n  Delimiter: \";\"\nSubAssets:\n  Renamed:\n    \"row:Box\": \"row:Crate\"\n");
+	StartSession();
+	const std::filesystem::path meta = Tree->Tree.ProjectContent() / FString::Format("{}.meta", AmmoFile).View().ToPath();
+	std::vector<uint8> held;
+	{
+		const HANDLE handle = CreateFileW(meta.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+		held = Build();
+		CloseHandle(handle);
+	}
+	EXPECT_TRUE(HoldsRowId(held, "Crate")) << "the rename of the meta the registry read";
+	EXPECT_EQ(ReadIntermediate().GetRoot().FindChild("Rows").FindChild("Box").FindChild("Rounds").GetText(), FStringView("40"))
+		<< "read with its separator";
+
+	// What it recorded is the file's own state: nothing is built once the file can be read.
+	StartService();
+	ExpectMainThreadHit(AmmoPath, 2u, "the meta readable again");
+	DropBuildState();
+	StartService();
+	EXPECT_EQ(Build(), held);
+	ExpectRuns(0u, 0u, "judged on a worker, with the file's meta");
 }
 #endif
