@@ -1,0 +1,573 @@
+// Runtime queries (Assets/Catalog/CatalogQuery.h; design §10.6) over hand-built views and the fake catalog, with no registry,
+// so in every configuration: what each comparison means, what a name may refer to, what does not compile and the words it is
+// refused with, the scopes of several types, the order, and reads of one tag. That the registry's query engine answers the
+// same is CatalogQueryFuzzTest's.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <optional>
+#include <vector>
+
+#include "Assets/Catalog/CatalogTestTypes.h"
+#include "Assets/Catalog/HandCatalogView.h"
+#include "Assets/Runtime/FakeCatalog.h"
+#include "TestCommon.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/Catalog/CatalogQuery.h"
+#include "Assets/Registry/AssetQuery.h"
+#include "Assets/Registry/QueryEngine.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+using test::CHandCatalogView;
+using test::TestGuid;
+using test::TestId;
+
+
+namespace
+{
+using FValues = CHandCatalogView::FValues;
+
+STagValue Int (int64 Value) { return STagValue::FromInt64(Value); }
+STagValue Decimal (double Value) { return STagValue::FromDouble(Value); }
+STagValue Text (FStringView Value) { return STagValue::FromName(Value); }
+
+constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+
+using FNames = std::vector<FString>;
+
+/**
+ * Three pieces of gear, two helmets, two shields, three relics, a texture with a sub-asset one, two tables with rows whose
+ * type cooks them and one whose does not. "Hidden" is a record of the dev catalog that no view has: an asset that does not ship.
+ */
+class CQueryWorld
+{
+public:
+	CQueryWorld ()
+	{
+		EXPECT_TRUE(Types.IsRegistered());
+		Texture = reflect::core_types::Get().Texture;
+		const reflect::TypeId table = reflect::core_types::Get().DataTable;
+		AddAsset(1u, Types.Gear, "Boots", { { "Armor", { Int(2) } }, { "Weight", { Decimal(1.5) } }, { "Vendor", { Text("Acme") } } });
+		AddAsset(2u, Types.Gear, "Cloak", { { "Armor", { Int(5) } }, { "Weight", { Decimal(NaN) } }, { "Vendor", { Text("acme") } } });
+		AddAsset(3u, Types.Gear, "Gloves", { { "Weight", { Decimal(3.0) } } });
+		AddAsset(4u, Types.Helmet, "Helm", { { "Armor", { Int(5) } }, { "Weight", { Decimal(2.0) } }, { "Vendor", { Text("ACME") } },
+			{ "Element", { CHandCatalogView::Enum(1u) } } });
+		AddAsset(5u, Types.Helmet, "Hood", { { "Armor", { Int(9) } }, { "Weight", { Decimal(0.5) } }, { "Vendor", { Text("Žižka") } },
+			{ "Element", { CHandCatalogView::Enum(2u) } } });
+		AddAsset(6u, Types.Shield, "Buckler", { { "Element", { CHandCatalogView::Enum(0u) } } });
+		AddAsset(7u, Types.Shield, "Kite", { { "Element", { CHandCatalogView::Enum(1u) } } });
+		AddAsset(8u, Types.Relic, "Crown", { { "Title", { Text("Old Crown") } }, { "Traits", { Text("Gold"), Text("Old") } }, { "Power", { Decimal(4.0) } },
+			{ "Worth", { Decimal(40.0) } }, { "bCursed", { STagValue::FromBool(true) } }, { "Holder", { CHandCatalogView::Ref(TestId(4u)) } },
+			{ "Element", { CHandCatalogView::Enum(1u) } } }, false, "TheCrown");
+		AddAsset(9u, Types.Relic, "Idol", { { "Title", { Text("Idol") } }, { "Traits", { Text("Old"), Text("Stone") } }, { "Power", { Decimal(7.0) } },
+			{ "Worth", { Decimal(70.0) } }, { "bCursed", { STagValue::FromBool(false) } }, { "Holder", { CHandCatalogView::Ref(TestId(1u)) } },
+			{ "Element", { CHandCatalogView::Enum(0u) } } }, false, "TheIdol");
+		AddAsset(10u, Types.Relic, "Shard", { { "Title", { Text("idol") } }, { "bCursed", { STagValue::FromBool(false) } } }, false, "TheShard");
+		View.AddType(Texture, { "Width", "$Labels" });
+		AddAsset(11u, Texture, "Rock", { { "Width", { Int(1024) } }, { "$Labels", { Text("Stone"), Text("Big") } } });
+		AddAsset(12u, Texture, "image:Rock", { { "Width", { Int(64) } }, { "$Labels", { Text("Stone") } } }, true);
+		AddAsset(17u, Texture, "Sand", { { "Width", { Int(64) } }, { "$Labels", { Text("Stone") } } });
+
+		AddAsset(20u, table, "Stats", {}, false, "Stats");
+		AddAsset(21u, table, "More", {}, false, "More");
+		AddAsset(22u, table, "Plain", {}, false, "Plain");
+		View.AddTable(TestId(20u), Types.StatRow);
+		View.AddTable(TestId(21u), Types.StatRow);
+		View.AddTable(TestId(22u), Types.PlainRow);
+		View.AddRow(TestId(20u), "Orc", { { "Points", { Int(3) } }, { "Ratio", { Decimal(0.5) } }, { "Title", { Text("Orc") } } });
+		View.AddRow(TestId(20u), "Elf", { { "Points", { Int(8) } }, { "Ratio", { Decimal(NaN) } }, { "Gear", { CHandCatalogView::Ref(TestId(4u)) } } });
+		View.AddRow(TestId(20u), "Ent", { { "Points", { Int(5) } } }, 77u);   // pinned: its id is not its key's
+		View.AddRow(TestId(21u), "Orc", { { "Points", { Int(4) } } });
+		View.AddRow(TestId(22u), "Low", { { "Points", { Int(1) } } });
+
+		Catalog.Add(SAssetId { TestGuid(30u), 0u }, GetDefaultAssetType(Types.Gear), Types.Gear, "/Project/Hidden.frt");
+		Catalog.AddAlias(TestId(40u), TestId(4u));
+		Catalog.AddAlias(TestId(41u), TestId(20u));
+		Use();
+	}
+
+	void AddAsset (uint32 Number, reflect::TypeId Type, FStringView Name, FValues Values, bool bSubAsset = false, FStringView PrimaryName = {})
+	{
+		const EAssetTypeIndex assetType = GetDefaultAssetType(Type);
+		Catalog.Add(SAssetId { TestGuid(Number), 0u }, assetType, Type, FString::Format("/Project/{}.frt", Name));
+		if (!PrimaryName.IsEmpty())
+		{
+			Catalog.AddPrimary(assetType == EAssetTypeIndex::DataTable ? FStringView("DataTable") : FStringView("TestRelic"), PrimaryName, TestId(Number));
+		}
+		View.AddAsset(Type, { TestId(Number), FString(Name), std::move(Values), bSubAsset, FString(PrimaryName) });
+		Names[TestId(Number).Value] = FString(Name);
+	}
+
+	void Use () { Catalog.SetView(View.Finish()); }
+
+	// The names of the assets a query finds, in its order; the failure's text as one name of its own.
+	[[nodiscard]] FNames Run (const SAssetQuery& Query, bool bPathLookup = true) const
+	{
+		std::vector<SAssetId64> ids { TestId(99u) };
+		SDiagnostic error;
+		if (!RunCatalogQuery(*Catalog.GetView(), Catalog, Query, ids, error, bPathLookup))
+		{
+			EXPECT_TRUE(ids.empty()) << "a query that does not compile leaves nothing in Out";
+			return { FString::Format("{}{}", error.Code != 0u ? FormatDiagnosticCode(error.Code) + ": " : FString(), error.Message) };
+		}
+		FNames names;
+		for (const SAssetId64 id : ids)
+		{
+			names.push_back(Names.at(id.Value));
+		}
+		return names;
+	}
+
+	// The same for rows: "Table.Key", the key found by the row's id.
+	[[nodiscard]] FNames RunRows (const SAssetQuery& Query) const
+	{
+		std::vector<SRowKey> rows { SRowKey { TestId(99u), 1u } };
+		SDiagnostic error;
+		if (!RunCatalogQuery(*Catalog.GetView(), Catalog, Query, rows, error))
+		{
+			EXPECT_TRUE(rows.empty());
+			return { FString::Format("{}{}", error.Code != 0u ? FormatDiagnosticCode(error.Code) + ": " : FString(), error.Message) };
+		}
+		FNames names;
+		for (const SRowKey& row : rows)
+		{
+			const SCatalogTable& table = *FindCatalogRowTable(*Catalog.GetView(), row.Table);
+			const uint64 cell = FindCatalogColumn(table, "$Name")->Cells[*FindCatalogRow(table, row.RowId)];
+			names.push_back(FString::Format("{}.{}", Names.at(row.Table.Value), GetCatalogText(*Catalog.GetView(), cell)));
+		}
+		return names;
+	}
+
+	[[nodiscard]] static SAssetQuery Parse (FStringView Text)
+	{
+		SDiagnostic error;
+		const std::optional<SAssetQuery> query = SAssetQuery::Parse(Text, &error);
+		EXPECT_TRUE(query.has_value()) << FString(Text).CStr() << ": " << error.Message.CStr();
+		return query.value_or(SAssetQuery {});
+	}
+
+	// A text's result by name, for the tests that are not about the order.
+	[[nodiscard]] FNames Find (FStringView Text) const { return Sorted(Run(Parse(Text))); }
+	[[nodiscard]] FNames FindRows (FStringView Text) const { return Sorted(RunRows(Parse(Text))); }
+
+	[[nodiscard]] static FNames Sorted (FNames Names)
+	{
+		std::sort(Names.begin(), Names.end());
+		return Names;
+	}
+
+	test::catalog::CCatalogTestTypes Types;
+	reflect::TypeId Texture = reflect::InvalidTypeId;
+	test::CFakeCatalog Catalog;
+	CHandCatalogView View;
+	std::map<uint64, FString> Names;
+};
+
+struct SCase
+{
+	FStringView Text;
+	FNames Expected;
+};
+
+void ExpectAll (const CQueryWorld& World, const std::vector<SCase>& Cases, bool bRows = false)
+{
+	for (const SCase& test : Cases)
+	{
+		EXPECT_EQ(bRows ? World.FindRows(test.Text) : World.Find(test.Text), test.Expected) << FStringView(test.Text).GetData();
+	}
+}
+}
+
+
+TEST(CatalogQueryTest, ATypeTermFindsItsTypeAndTheTypesDerivedFromIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		{ "type:CatalogTest.Gear", { "Boots", "Cloak", "Gloves", "Helm", "Hood" } },
+		{ "type=CatalogTest.Gear", { "Boots", "Cloak", "Gloves" } },
+		{ "type:Helmet", { "Helm", "Hood" } },
+		{ "type:Helmet type:Shield", { "Buckler", "Helm", "Hood", "Kite" } },
+		{ "type:CatalogTest.Gear (type:Helmet or Armor=2)", { "Boots", "Helm", "Hood" } },
+		{ "type:frt.DataTable", { "More", "Plain", "Stats" } },
+	});
+	EXPECT_EQ(world.Find("type:Nope"), FNames { "unknown type 'Nope'" });
+}
+
+TEST(CatalogQueryTest, ComparisonsAreTheSharedRules)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		// Integers, and against a fraction as reals.
+		{ "type:CatalogTest.Gear Armor=5", { "Cloak", "Helm" } },
+		{ "type:CatalogTest.Gear Armor!=5", { "Boots", "Hood" } },
+		{ "type:CatalogTest.Gear Armor>=4.5", { "Cloak", "Helm", "Hood" } },
+		{ "type:CatalogTest.Gear Armor=4.5", {} },
+		{ "type:CatalogTest.Gear Armor in (2, 9)", { "Boots", "Hood" } },
+		// NaN fails every comparison but !=.
+		{ "type:CatalogTest.Gear Weight<1000", { "Boots", "Gloves", "Helm", "Hood" } },
+		{ "type:CatalogTest.Gear Weight>=-1000", { "Boots", "Gloves", "Helm", "Hood" } },
+		{ "type:CatalogTest.Gear Weight!=1.5", { "Cloak", "Gloves", "Helm", "Hood" } },
+		{ "type:CatalogTest.Gear Weight in (1.5, 3)", { "Boots", "Gloves" } },
+		// Text by its fold; ':' is a prefix.
+		{ "type:CatalogTest.Gear Vendor=ACME", { "Boots", "Cloak", "Helm" } },
+		{ "type:CatalogTest.Gear Vendor=ŽIŽKA", { "Hood" } },
+		{ "type:CatalogTest.Gear Vendor:ac", { "Boots", "Cloak", "Helm" } },
+		{ "type:CatalogTest.Gear Vendor!=acme", { "Hood" } },
+		{ "type:Relic Title:old", { "Crown" } },
+		{ "type:Relic Title=IDOL", { "Idol", "Shard" } },
+		// An enum by its entry's name, the name's fold, a former name, its number.
+		{ "type:Helmet Element=Fire", { "Helm" } },
+		{ "type:Helmet Element=fire", { "Helm" } },
+		{ "type:Helmet Element=Burn", { "Helm" } },
+		{ "type:Helmet Element=2", { "Hood" } },
+		{ "type:Helmet Element!=Fire", { "Hood" } },
+		{ "bCursed=true", { "Crown" } },
+		{ "bCursed=false", { "Idol", "Shard" } },
+		// A computed key, absent on one relic.
+		{ "Worth>=40", { "Crown", "Idol" } },
+		{ "Worth<50", { "Crown" } },
+		// Several values: any of them; for != none.
+		{ "Traits=old", { "Crown", "Idol" } },
+		{ "Traits=gold", { "Crown" } },
+		{ "Traits!=gold", { "Idol" } },
+		{ "Traits:st", { "Idol" } },
+		{ "Traits in (Gold, Stone)", { "Crown", "Idol" } },
+	});
+	const auto run = [&world] (FStringView Type, FStringView Key, ECompare Op) { return CQueryWorld::Sorted(world.Run(SAssetQuery().OfType(Type).Where(Key, Op))); };
+	EXPECT_EQ(run("CatalogTest.Gear", "Weight", ECompare::Exists), (FNames { "Boots", "Cloak", "Gloves", "Helm", "Hood" })) << "NaN is a value";
+	EXPECT_EQ(run("CatalogTest.Gear", "Armor", ECompare::Exists), (FNames { "Boots", "Cloak", "Helm", "Hood" }));
+	EXPECT_EQ(run("CatalogTest.Gear", "Armor", ECompare::Missing), FNames { "Gloves" });
+	EXPECT_EQ(run("CatalogTest.Relic", "Worth", ECompare::Missing), FNames { "Shard" });
+	EXPECT_EQ(run("CatalogTest.Relic", "Traits", ECompare::Missing), FNames { "Shard" });
+	EXPECT_EQ(run("CatalogTest.Gear", "Weight", ECompare::Missing), FNames {});
+	EXPECT_EQ(CQueryWorld::Sorted(world.Run(SAssetQuery().OfType("CatalogTest.Gear").Where("Weight", ECompare::Ne, Decimal(NaN)))),
+		(FNames { "Boots", "Cloak", "Gloves", "Helm", "Hood" })) << "nothing equals NaN";
+	EXPECT_EQ(world.Run(SAssetQuery().OfType("CatalogTest.Relic").Where("Title", ECompare::Contains, Text("CROWN"))), FNames { "Crown" });
+}
+
+TEST(CatalogQueryTest, ABareKeyLooksAtTheTypesThatHaveIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		// Helmet's and Relic's enum knows Fire, Shield's does not; Gear has no Element at all.
+		{ "Element=Fire", { "Crown", "Helm" } },
+		{ "Element=Tower", { "Kite" } },
+		// By number every enum has it.
+		{ "Element=1", { "Crown", "Helm", "Kite" } },
+		// Two keys of different types: no record has both.
+		{ "Element=Fire Weight>0", { "Helm" } },
+	});
+	EXPECT_EQ(world.Find("Element=Water"),
+		FNames { "CatalogTest.Helmet.Element is an enum of CatalogTest.Element (None, Fire, Ice): 'Water' is none of them" });
+}
+
+TEST(CatalogQueryTest, SystemColumnsOfAPackage)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		{ "$Name=helm", { "Helm" } },
+		{ "$Name:ho", { "Hood" } },
+		{ "$Type=CatalogTest.Gear", { "Boots", "Cloak", "Gloves" } },
+		{ "$Type!=CatalogTest.Gear type:CatalogTest.Gear", { "Helm", "Hood" } },
+		{ "$PrimaryName=thecrown", { "Crown" } },
+		{ "type:Relic $PrimaryName!=thecrown", { "Idol", "Shard" } },
+		{ "type:Shield $Chunk=0", { "Buckler", "Kite" } },
+		{ "type:Shield $Chunk>0", {} },
+		{ "type:frt.Texture label:stone", { "Rock", "Sand" } },
+		{ "type:frt.Texture label:big", { "Rock" } },
+		{ "type:frt.Texture -label:big", { "Sand" } },
+		{ "type:frt.Texture $Labels=Stone Width>100", { "Rock" } },
+	});
+	EXPECT_EQ(CQueryWorld::Sorted(world.Run(SAssetQuery().OfType("CatalogTest.Gear").Where("$PrimaryName", ECompare::Missing))).size(), 5u)
+		<< "a type without primary names";
+}
+
+TEST(CatalogQueryTest, ASubAssetIsFoundByATypeTermForItsTypeOrByAskingForSubAssets)
+{
+	FRT_TEST_MEMORY_POOL();
+	CQueryWorld world;
+	const reflect::TypeId mesh = reflect::core_types::Get().Mesh;
+	world.View.AddType(world.Texture, { "Width" });
+	world.AddAsset(13u, mesh, "mesh:Rock", {}, true);
+	world.Use();
+	EXPECT_EQ(world.Find("type:frt.Mesh"), FNames { "mesh:Rock" }) << "a type only sub-assets have";
+	EXPECT_EQ(world.Find("$Name:mesh"), FNames {}) << "no term names the type";
+	EXPECT_EQ(world.Find("(type:frt.Mesh or type:Relic) $Name:mesh"), FNames { "mesh:Rock" }) << "the alternative it matches names it";
+	EXPECT_EQ(world.Find("(type:frt.Mesh $Name=Nope or $Type=frt.Mesh)"), FNames {}) << "the one it matches does not";
+	EXPECT_EQ(world.Find("type:frt.Texture"), (FNames { "Rock", "Sand" })) << "a texture is a file of its own as well";
+	EXPECT_EQ(CQueryWorld::Sorted(world.Run(SAssetQuery().Scope(ERecordScope::SubAssets))), (FNames { "image:Rock", "mesh:Rock" }));
+}
+
+TEST(CatalogQueryTest, AReferenceLiteralIsATextFormOfADocument)
+{
+	FRT_TEST_MEMORY_POOL();
+	CQueryWorld world;
+	world.AddAsset(14u, world.Types.Relic, "Bell", { { "Holder", { CHandCatalogView::Ref(TestId(8u)) } } }, false, "TheBell");
+	const SAssetId elf { TestGuid(20u), MakeRowId("Elf") };
+	const SAssetId ent { TestGuid(20u), 77u };
+	world.AddAsset(15u, world.Types.Relic, "Horn", { { "Holder", { CHandCatalogView::Ref(MakeAssetId64(elf)) } } }, false, "TheHorn");
+	world.AddAsset(16u, world.Types.Relic, "Drum", { { "Holder", { CHandCatalogView::Ref(MakeAssetId64(ent)) } } }, false, "TheDrum");
+	world.Catalog.AddFormerPrimary("TestRelic", "OldCrown", TestId(8u));
+	world.Use();
+	ExpectAll(world, {
+		{ "Holder=/Project/Helm.frt", { "Crown" } },
+		{ "Holder=TestRelic:TheCrown", { "Bell" } },
+		{ "Holder=testrelic:thecrown", { "Bell" } },
+		{ "Holder=TestRelic:OldCrown", { "Bell" } },
+		{ "Holder=DataTable:Stats#Elf", { "Horn" } },
+		{ "Holder=DataTable:Stats#Ent", { "Drum" } },
+		{ "Holder in (/Project/Helm.frt, /Project/Boots.frt)", { "Crown", "Idol" } },
+		{ "Holder!=/Project/Helm.frt", { "Bell", "Drum", "Horn", "Idol" } },
+		{ "Holder=/Project/Nope.frt", { "COOK004: CatalogTest.Relic.Holder:/Project/Nope.frt names no asset that ships" } },
+	});
+	// From code: an id, by whichever name it has. One that is no asset's compares, and nothing holds it.
+	const auto byId = [&world] (SAssetId64 Id) { return world.Run(SAssetQuery().Where("Holder", ECompare::Eq, CHandCatalogView::Ref(Id))); };
+	EXPECT_EQ(byId(TestId(4u)), FNames { "Crown" });
+	EXPECT_EQ(byId(TestId(40u)), FNames { "Crown" }) << "an alias";
+	EXPECT_EQ(byId(TestId(98u)), FNames {});
+	EXPECT_EQ(world.Run(SAssetQuery().WithId(SAssetId { TestGuid(40u), 0u })), FNames { "Helm" });
+	EXPECT_EQ(world.Run(SAssetQuery().WithId(SAssetId { TestGuid(98u), 0u })), FNames {});
+	EXPECT_EQ(world.Run(SAssetQuery().WithId(SAssetId { TestGuid(30u), 0u })), FNames {}) << "it does not ship";
+}
+
+TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		// Keys.
+		{ "type:Relic Secret=1", { "COOK004: `Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`" } },
+		{ "type:Relic order:Secret", { "COOK004: `Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`" } },
+		{ "Armor=5", { "COOK004: `Armor` is not cooked for `CatalogTest.Shield`: cook it, or narrow the query with `OfType`" } },
+		{ "type:Relic type:Shield order:Armor", { "COOK004: `Armor` is not cooked for `CatalogTest.Shield`: cook it, or narrow the query with `OfType`" } },
+		{ "type:frt.Texture Height=1", { "COOK004: `Height` is not cooked for `frt.Texture`: list it under `Cook.CookedTags`" } },
+		{ "type:Relic label:Old", { "COOK004: `$Labels` is not cooked for `CatalogTest.Relic`: list it under `Cook.CookedTags`" } },
+		{ "type:Relic type:frt.Texture -label:Old",
+			{ "COOK004: `$Labels` is not cooked for `CatalogTest.Relic`: list it under `Cook.CookedTags`, or narrow the query with `OfType`" } },
+		// Editor scopes.
+		{ "dir:/Project/Data", { "COOK004: `dir:/Project/Data` is an editor scope: a package has no folders" } },
+		{ "crown", { "COOK004: the text \"crown\" is an editor scope: a package has no paths to search" } },
+		{ "ref:Crown", { "COOK004: `ref:` is an editor scope: a package has no reference graph" } },
+		{ "dep:Crown", { "COOK004: `dep:` is an editor scope: a package has no reference graph" } },
+		{ "is:unused", { "COOK004: `is:unused` is an editor scope: a package has no registry" } },
+		{ "$Folder=/Project", { "COOK004: `$Folder` is an editor scope: a package has no folders" } },
+		{ "$Path:/Project", { "COOK004: `$Path` is an editor scope: a package has no paths to compare" } },
+		{ "$Size>1", { "COOK004: `$Size` is an editor scope: a package has no source files" } },
+		{ "$ImportStatus=Analyzed", { "COOK004: `$ImportStatus` is an editor scope: a package has no imports" } },
+		{ "$Problems>0", { "COOK004: `$Problems` is an editor scope: a package has no diagnostics" } },
+		{ "$Referencers=0", { "COOK004: `$Referencers` is an editor scope: a package has no reference graph" } },
+		{ "$Dependencies=0", { "COOK004: `$Dependencies` is an editor scope: a package has no reference graph" } },
+		{ "$CookRule=Auto", { "COOK004: `$CookRule` is an editor scope: a package has no rule files" } },
+		{ "type:Relic order:$Path", { "COOK004: `$Path` is an editor scope: a package has no paths to compare" } },
+		// In an alternative too.
+		{ "type:Relic (bCursed=true or Secret=1)", { "COOK004: `Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`" } },
+		// References.
+		{ "Holder=Helm", { "COOK004: CatalogTest.Relic.Holder:Helm is a bare name, an editor form: write a mount path or Alias:Name" } },
+		{ "Holder=/Project/Hidden.frt", { "COOK004: CatalogTest.Relic.Holder:/Project/Hidden.frt names no asset that ships" } },
+		{ "Holder=TestRelic:None", { "COOK004: CatalogTest.Relic.Holder:TestRelic:None names no asset that ships" } },
+		{ "Holder=DataTable:Stats#None", { "COOK004: CatalogTest.Relic.Holder:DataTable:Stats#None names no row that ships" } },
+		// Rows of the other call.
+		{ "rows", { "the query asks for table rows, which `QueryRows` answers: `Query` answers assets and sub-assets" } },
+		{ "type:StatRow", { "`StatRow` is a row type: `Query` answers assets, `QueryRows` table rows" } },
+	});
+	// The editor's own messages, for what no executor takes. A former name compiles in none.
+	ExpectAll(world, {
+		{ "type:Relic Nope=1", { "no type in scope (CatalogTest.Relic) has a tag 'Nope'" } },
+		{ "type=CatalogTest.Gear Defence=1", { "no type in scope (CatalogTest.Gear) has a tag 'Defence': `Armor` is its name now" } },
+		{ "$Nope=1", { "unknown column $Nope (known: $Type, $Name, $Path, $Folder, $Labels, $Size, $ImportStatus, $Problems, $Referencers, "
+			"$Dependencies, $CookRule, $Chunk, $PrimaryName)" } },
+		{ "type:Relic bCursed>true", { "CatalogTest.Relic.bCursed has no order: it takes =, !=, ':' or in" } },
+		{ "type:Relic Power=high", { "CatalogTest.Relic.Power compares numbers: 'high' is not one" } },
+	});
+	EXPECT_EQ(world.Run(CQueryWorld::Parse("Holder=/Project/Helm.frt"), false),
+		FNames { "COOK004: CatalogTest.Relic.Holder:/Project/Helm.frt is a path, and the package has no paths (`Cook.PathLookup: false`): write Alias:Name" });
+	EXPECT_EQ(world.Run(CQueryWorld::Parse("Holder=TestRelic:TheCrown"), false), FNames {});
+	EXPECT_EQ(world.Run(SAssetQuery().Scope(ERecordScope::All)),
+		FNames { "the query asks for table rows, which `QueryRows` answers: `Query` answers assets and sub-assets" });
+}
+
+// What compiles is decided by the executable's types, never by what happens to ship.
+TEST(CatalogQueryTest, AnEmptyPackageCompilesTheSameQueries)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::catalog::CCatalogTestTypes types;
+	test::CFakeCatalog catalog;
+	CHandCatalogView empty;
+	for (const reflect::TypeId type : { types.Gear, types.Helmet, types.Shield, types.Relic, types.StatRow })
+	{
+		empty.AddType(type);
+	}
+	std::vector<SAssetId64> ids;
+	std::vector<SRowKey> rows;
+	SDiagnostic error;
+	const SCatalogView& view = empty.Finish();
+	EXPECT_TRUE(RunCatalogQuery(view, catalog, CQueryWorld::Parse("type:Relic Worth>1 order:Power"), ids, error)) << error.Message.CStr();
+	EXPECT_TRUE(ids.empty());
+	EXPECT_TRUE(RunCatalogQuery(view, catalog, CQueryWorld::Parse("rows type:StatRow Points>1"), rows, error)) << error.Message.CStr();
+	EXPECT_FALSE(RunCatalogQuery(view, catalog, CQueryWorld::Parse("type:Relic Secret>1"), ids, error));
+	EXPECT_EQ(error.Message, "`Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`");
+	EXPECT_EQ(error.Column, 12u) << "the term's place in the text";
+	EXPECT_EQ(error.Line, 1u);
+	EXPECT_EQ(error.Severity, ESeverity::Error);
+}
+
+TEST(CatalogQueryTest, RowsAreFoundByTableTypeAndKey)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		{ "rows type:StatRow", { "More.Orc", "Stats.Elf", "Stats.Ent", "Stats.Orc" } },
+		{ "type:StatRow table:Stats", { "Stats.Elf", "Stats.Ent", "Stats.Orc" } },
+		{ "table:stats", { "Stats.Elf", "Stats.Ent", "Stats.Orc" } },
+		{ "table:DataTable:Stats Points>=5", { "Stats.Elf", "Stats.Ent" } },
+		{ "table:/Project/More.frt", { "More.Orc" } },
+		{ "table:Stats table:More Points<5", { "More.Orc", "Stats.Orc" } },
+		{ "table:Stats Ratio<1", { "Stats.Orc" } },
+		{ "table:Stats Ratio!=0.5", { "Stats.Elf" } },
+		{ "table:Stats Gear=/Project/Helm.frt", { "Stats.Elf" } },
+		{ "table:Stats $Name=ent", { "Stats.Ent" } },
+		// What a row's type or table does not allow.
+		{ "table:Stats Cost=1", { "COOK004: `Cost` is not cooked for `CatalogTest.StatRow`: add `meta::CookTag`" } },
+		{ "table:Plain", { "COOK004: rows of `CatalogTest.PlainRow` are not cooked: add `meta::CookRowTags`" } },
+		{ "rows type:PlainRow", { "COOK004: rows of `CatalogTest.PlainRow` are not cooked: add `meta::CookRowTags`" } },
+		{ "rows type:PlainRow Points=1", { "COOK004: rows of `CatalogTest.PlainRow` are not cooked: add `meta::CookRowTags`" } },
+		{ "table:Nope", { "COOK004: table:Nope names no asset that ships" } },
+		{ "table:TestRelic:TheCrown", { "COOK004: table:TestRelic:TheCrown names no table that ships" } },
+		{ "rows type:Relic", { "`Relic` is no row type: `QueryRows` answers table rows, `Query` assets" } },
+	}, true);
+	// Built in code, the query need not say that it is about rows: the call does.
+	EXPECT_EQ(CQueryWorld::Sorted(world.RunRows(SAssetQuery().OfType("CatalogTest.StatRow").Where("Points", ECompare::Le, Int(4)))),
+		(FNames { "More.Orc", "Stats.Orc" }));
+	EXPECT_EQ(world.RunRows(SAssetQuery().RowsOf(SAssetId { TestGuid(41u), 0u }).Where("Points", ECompare::Eq, Int(5))), FNames { "Stats.Ent" })
+		<< "the table by an alias";
+	EXPECT_EQ(world.RunRows(SAssetQuery().OfType("CatalogTest.StatRow").WithId(SAssetId { TestGuid(20u), 77u })), FNames { "Stats.Ent" });
+	EXPECT_EQ(world.RunRows(SAssetQuery().Scope(ERecordScope::All)), FNames { "QueryRows answers table rows alone: the query asks for other records too" });
+	EXPECT_EQ(world.Run(SAssetQuery().RowsOf("Stats").Scope(ERecordScope::Assets)),
+		FNames { "a table's rows are what `QueryRows` answers: `Query` answers assets and sub-assets" });
+}
+
+TEST(CatalogQueryTest, AlternativesAreOrAndMayNest)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	ExpectAll(world, {
+		{ "Element=Fire or Element=Tower", { "Crown", "Helm", "Kite" } },
+		{ "type:CatalogTest.Gear (Armor=2 or Armor=9)", { "Boots", "Hood" } },
+		{ "type:CatalogTest.Gear (Armor=2 or (Weight<3 (Vendor=acme or Vendor=žižKA)))", { "Boots", "Helm", "Hood" } },
+		{ "type:CatalogTest.Gear (Armor=2 or Armor=9) (Weight<1 or Vendor=nobody)", { "Hood" } },
+		{ "(type:Shield or type:Relic bCursed=true) $Name!=Kite", { "Buckler", "Crown" } },
+	});
+	const auto nest = [] (uint32 Groups)
+	{
+		SAssetQuery query = SAssetQuery().OfType("CatalogTest.Gear").Where("Armor", ECompare::Eq, Int(2));
+		for (uint32 i = 0u; i < Groups; ++i)
+		{
+			query = SAssetQuery().AnyOf(std::vector<SAssetQuery> { query });
+		}
+		return query;
+	};
+	EXPECT_EQ(world.Run(nest(MaxGroupDepth)), FNames { "Boots" });
+	EXPECT_EQ(world.Run(nest(MaxGroupDepth + 2u)), FNames { FString::Format("groups nested deeper than {}", MaxGroupDepth) });
+	EXPECT_EQ(world.Run(nest(2000u)), FNames { FString::Format("groups nested deeper than {}", MaxGroupDepth) }) << "refused, not walked";
+}
+
+TEST(CatalogQueryTest, TheOrderIsTheKeyThenTheIdAndAbsentValuesAreLast)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	const auto run = [&world] (FStringView Text) { return world.Run(CQueryWorld::Parse(Text)); };
+	// By id without a key, and among equals.
+	const auto byId = [&world] (std::vector<uint32> Numbers)
+	{
+		std::sort(Numbers.begin(), Numbers.end(), [] (uint32 A, uint32 B) { return TestId(A) < TestId(B); });
+		FNames names;
+		for (const uint32 number : Numbers)
+		{
+			names.push_back(world.Names.at(TestId(number).Value));
+		}
+		return names;
+	};
+	const auto join = [] (std::initializer_list<FNames> Parts)
+	{
+		FNames all;
+		for (const FNames& part : Parts)
+		{
+			all.insert(all.end(), part.begin(), part.end());
+		}
+		return all;
+	};
+	EXPECT_EQ(run("type:CatalogTest.Gear"), byId({ 1u, 2u, 3u, 4u, 5u }));
+	EXPECT_EQ(run("type:CatalogTest.Gear order:Armor"), join({ byId({ 1u }), byId({ 2u, 4u }), byId({ 5u }), byId({ 3u }) }));
+	EXPECT_EQ(run("type:CatalogTest.Gear order:Armor desc"), join({ byId({ 5u }), byId({ 2u, 4u }), byId({ 1u }), byId({ 3u }) }));
+	EXPECT_EQ(run("type:CatalogTest.Gear order:Weight"), (FNames { "Hood", "Boots", "Helm", "Gloves", "Cloak" })) << "NaN sorts as absent";
+	EXPECT_EQ(run("type:CatalogTest.Gear order:Weight desc"), (FNames { "Gloves", "Helm", "Boots", "Hood", "Cloak" }));
+	EXPECT_EQ(run("type:Relic order:Worth desc"), (FNames { "Idol", "Crown", "Shard" })) << "a computed key";
+	EXPECT_EQ(run("type:CatalogTest.Gear Vendor=acme order:Vendor"), (FNames { "Helm", "Boots", "Cloak" })) << "one fold: by the bytes, ACME, Acme, acme";
+	EXPECT_EQ(run("type:CatalogTest.Gear Vendor=acme order:Vendor desc"), (FNames { "Cloak", "Boots", "Helm" }));
+	EXPECT_EQ(run("type:Relic order:Title"), (FNames { "Idol", "Shard", "Crown" }));
+	EXPECT_EQ(run("type:Relic order:Traits"), (FNames { "Crown", "Idol", "Shard" })) << "by the first value";
+	EXPECT_EQ(run("type:Relic order:Element desc"), (FNames { "Crown", "Idol", "Shard" })) << "an enum by its number";
+	EXPECT_EQ(run("type:Relic type:Shield order:$Type"), join({ byId({ 8u, 9u, 10u }), byId({ 6u, 7u }) })) << "by the type's name";
+	EXPECT_EQ(run("type:Relic type:Shield order:Power"), join({ { "Crown", "Idol" }, byId({ 6u, 7u, 10u }) })) << "a type without the key comes last";
+	EXPECT_EQ(run("type:CatalogTest.Gear order:$Name"), (FNames { "Boots", "Cloak", "Gloves", "Helm", "Hood" }));
+	EXPECT_EQ(run("type:CatalogTest.Gear order:$Name limit:2"), (FNames { "Boots", "Cloak" }));
+	EXPECT_EQ(world.Run(SAssetQuery().OfType("CatalogTest.Gear").OrderBy("$Name").Limit(2u, 1u)), (FNames { "Cloak", "Gloves" }));
+	EXPECT_EQ(world.Run(SAssetQuery().OfType("CatalogTest.Gear").OrderBy("$Name").Limit(0u, 3u)), (FNames { "Helm", "Hood" }));
+	EXPECT_EQ(world.Run(SAssetQuery().OfType("CatalogTest.Gear").OrderBy("$Name").Limit(5u, 9u)), FNames {});
+	EXPECT_EQ(run("type:Relic order:$Nope"), FNames { "unknown column $Nope to order by" });
+	EXPECT_EQ(run("type:Relic order:Nope"), FNames { "no type in scope has a tag 'Nope' to order by" });
+
+	// Rows: the key, the table's id, the row's.
+	const FString first = TestId(20u) < TestId(21u) ? "Stats" : "More";
+	const FNames rows = world.RunRows(CQueryWorld::Parse("rows type:StatRow"));
+	ASSERT_EQ(rows.size(), 4u);
+	EXPECT_TRUE(rows.front().View().StartsWith(first)) << rows.front().CStr();
+	EXPECT_EQ(world.RunRows(CQueryWorld::Parse("rows type:StatRow order:Points limit:3")), (FNames { "Stats.Orc", "More.Orc", "Stats.Ent" }));
+	EXPECT_EQ(world.RunRows(CQueryWorld::Parse("table:Stats order:Ratio desc limit:1")), FNames { "Stats.Orc" });
+}
+
+TEST(CatalogQueryTest, OneTagIsReadAsTheRecordTypeThatDeclaresIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	const SCatalogView& view = *world.Catalog.GetView();
+	SDiagnostic error;
+	const auto read = [&] (uint32 Number, reflect::TypeId Type, FStringView Key)
+	{
+		STagValue value = Text("untouched");
+		return ReadCatalogTag(view, world.Catalog, TestId(Number), Type, Key, value, error) ? FormatColumnValue(value) : FString("none: ") + value.Text;
+	};
+	EXPECT_EQ(read(1u, world.Types.Gear, "Armor"), "2");
+	EXPECT_EQ(read(4u, world.Types.Gear, "Armor"), "5") << "a helmet is a piece of gear";
+	EXPECT_EQ(read(40u, world.Types.Helmet, "Element"), "1") << "through an alias";
+	EXPECT_EQ(read(8u, world.Types.Relic, "Title"), "Old Crown") << "as it was written";
+	EXPECT_EQ(read(8u, world.Types.Relic, "Worth"), "40") << "a computed key";
+	EXPECT_EQ(read(8u, world.Types.Relic, "Traits"), "Gold") << "the first of several";
+	EXPECT_EQ(error.Code, 0u);
+	for (const auto& [number, type, key] : std::initializer_list<std::tuple<uint32, reflect::TypeId, FStringView>> {
+		{ 1u, world.Types.Helmet, "Armor" },      // a base's record is none of the derived type's
+		{ 8u, world.Types.Gear, "Armor" },        // another type
+		{ 3u, world.Types.Gear, "Armor" },        // absent
+		{ 30u, world.Types.Gear, "Armor" },       // it does not ship
+		{ 98u, world.Types.Gear, "Armor" } })     // no such asset
+	{
+		EXPECT_EQ(read(number, type, key), "none: untouched") << number;
+		EXPECT_EQ(error.Code, 0u) << number;
+	}
+	EXPECT_EQ(read(8u, world.Types.Relic, "Secret"), "none: untouched");
+	EXPECT_EQ(error.Code, Cook004);
+	EXPECT_EQ(error.Message, "`Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`");
+	EXPECT_EQ(read(98u, world.Types.Shield, "Armor"), "none: untouched") << "whichever asset is asked for";
+	EXPECT_EQ(error.Code, Cook004);
+}

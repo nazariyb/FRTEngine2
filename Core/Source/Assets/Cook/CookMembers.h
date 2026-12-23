@@ -14,6 +14,7 @@
 namespace frt::assets
 {
 class CMountTable;
+class CRulesEngine;
 
 // A file's cook rule for the cook's target: the rule files with that target's Targets: blocks, then its meta (importer
 // default < rules < meta, as explain resolves them), with the provenance of the rule. Its Chunk: is not read: cook v0
@@ -32,12 +33,37 @@ enum class ECookMembership : uint8
 	TargetExcluded,   // left out because its builder needs an RHI that the target has not
 };
 
+/**
+ * The cook rules of one target for a host that asks about every revision of its registry (the dev catalog). The registry's
+ * CookRule column is the answer as long as no rule file gives a target or a type a rule of its own
+ * (CRulesEngine::IsCookRuleSameForEveryTarget); where one does, the rule is resolved as the cook resolves it, once per
+ * revision of the record. It keeps the rule files it read: make a new one when one of them changes. RegistryRules, the
+ * registry's own engine, outlives it. Not thread safe.
+ */
+class FRT_CORE_API CStoredCookRules final
+{
+public:
+	CStoredCookRules (const CRulesEngine& RegistryRules, ETarget Target);
+	~CStoredCookRules ();
+
+	CStoredCookRules (const CStoredCookRules&) = delete;
+	CStoredCookRules& operator= (const CStoredCookRules&) = delete;
+
+	// How many rules were resolved in full so far.
+	[[nodiscard]] uint32 GetResolvedCount () const noexcept;
+
+private:
+	friend class CCookMembers;
+	struct SImpl;
+	std::unique_ptr<SImpl> Impl;
+};
+
 // One asset or sub-asset of a kind the cook converts, and what the cook does with it.
 struct SCookMember
 {
 	SAssetData Data;
 	ECookMembership Membership = ECookMembership::Member;
-	SCookRule Rule;    // its file's cook rule; set for Member and Unavailable
+	SCookRule Rule;    // its file's cook rule; set for Member and Unavailable (without its Source from CStoredCookRules)
 	FString Reason;    // why it is no Member, as the cook's report prints it (Unavailable: IMP010's text without its code)
 };
 
@@ -55,6 +81,8 @@ class FRT_CORE_API CCookMembers final
 public:
 	// bDevelopmentContent: DevelopmentOnly assets are members too (--development-content).
 	CCookMembers (const CMountTable& Mounts, const CRegistryView& View, ETarget Target, bool bDevelopmentContent);
+	// The same answers for the target of Rules, which outlives this and keeps what it read for the next revision's object.
+	CCookMembers (const CRegistryView& View, CStoredCookRules& Rules, bool bDevelopmentContent);
 	~CCookMembers ();
 
 	CCookMembers (const CCookMembers&) = delete;

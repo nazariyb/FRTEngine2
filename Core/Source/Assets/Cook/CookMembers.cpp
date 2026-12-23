@@ -19,6 +19,7 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Platform/FileSystem.h"
 
 
@@ -48,22 +49,27 @@ namespace
 class CCookRules
 {
 public:
-	CCookRules (const CMountTable& InMounts, const CRegistryView& InView, ETarget Target)
+	CCookRules (const CMountTable& InMounts, ETarget Target)
 		: Mounts(InMounts)
-		, View(InView)
 		, Rules(InMounts, SRulesOptions { FString(GetTargetDesc(Target).Name) })
 	{}
 
-	const SCookRule& Get (const SAssetData& Data)
+	const SCookRule& Get (const CRegistryView& View, const SAssetData& Data)
 	{
 		if (const auto it = Cache.find(Data.MountPath); it != Cache.end())
 		{
 			return it->second;
 		}
+		return Cache.emplace(Data.MountPath, Resolve(View, Data, true)).first->second;
+	}
+
+	// The rule files, then the meta. bProvenance: with its Source.
+	[[nodiscard]] SCookRule Resolve (const CRegistryView& View, const SAssetData& Data, bool bProvenance)
+	{
 		SFileFacts facts;
 		facts.Type = Data.Type;
 		SMetaParseResult meta;
-		if (ReadMeta(Data.MountPath, meta) && meta.State == EMetaParseState::Ok)
+		if (ReadMeta(View, Data.MountPath, meta) && meta.State == EMetaParseState::Ok)
 		{
 			facts.Meta = &meta.Meta;
 		}
@@ -71,8 +77,12 @@ public:
 		SCookRule rule;
 		if (scope)
 		{
-			const SEffectiveFileSettings settings = Rules.ResolveFile(*scope, Data.MountPath, facts, true);
+			const SEffectiveFileSettings settings = Rules.ResolveFile(*scope, Data.MountPath, facts, bProvenance);
 			rule.Rule = settings.CookRule;
+			if (!bProvenance)
+			{
+				return rule;
+			}
 			const SProvenance* source = nullptr;
 			for (const auto& [field, provenance] : settings.Provenance)
 			{
@@ -87,7 +97,14 @@ public:
 		{
 			rule.Source = "default";
 		}
-		return Cache.emplace(Data.MountPath, std::move(rule)).first->second;
+		return rule;
+	}
+
+	// Whether the registry's column holds the rule of a file of Data's folder and type for this target too.
+	[[nodiscard]] bool IsStored (const SAssetData& Data)
+	{
+		const std::shared_ptr<const SScanScope>& scope = GetScope(GetMountPathParent(Data.MountPath));
+		return scope == nullptr || Rules.IsCookRuleSameForEveryTarget(*scope, Data.Type);
 	}
 
 	// A validator result's severity as `validate` gives it (Validation: lists, the deepest rule file first): those of its
@@ -121,7 +138,7 @@ private:
 		return project != mounts.end() ? project->GetRootMountPath() : mounts.empty() ? FString("/Project") : mounts.front().GetRootMountPath();
 	}
 
-	bool ReadMeta (FStringView MountPath, SMetaParseResult& Out) const
+	bool ReadMeta (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out) const
 	{
 		const std::optional<uint32> row = View.FindFile(GetMetaPath(MountPath));
 		SFileData file;
@@ -144,7 +161,6 @@ private:
 	}
 
 	const CMountTable& Mounts;
-	const CRegistryView& View;
 	CRulesEngine Rules;
 	FString UnheldResultRoot = GetUnheldResultRoot(Mounts);
 	std::unordered_map<FString, std::shared_ptr<const SScanScope>> Scopes;
@@ -234,30 +250,83 @@ std::optional<SBuildExclusion> FindBuildExclusion (const SRecordBuilds& Builds, 
 }
 
 
-struct CCookMembers::SImpl
+struct CStoredCookRules::SImpl
 {
-	SImpl (const CMountTable& Mounts, const CRegistryView& InView, ETarget InTarget, bool bInDevelopmentContent)
-		: View(InView)
+	SImpl (const CRulesEngine& InRegistryRules, ETarget InTarget)
+		: RegistryRules(InRegistryRules)
 		, Target(InTarget)
-		, bDevelopmentContent(bInDevelopmentContent)
-		, Rules(Mounts, InView, InTarget)
+		, Rules(InRegistryRules.GetMounts(), InTarget)
 	{}
 
+	[[nodiscard]] SCookRule Get (const CRegistryView& View, const SAssetData& Data, bool bAllStored)
+	{
+		if (bAllStored || Rules.IsStored(Data))
+		{
+			return SCookRule { GetTables(View).Assets.CookRule[Data.Record.Value], FString() };   // Data is a file's record: its row
+		}
+		const auto [it, bInserted] = Resolved.try_emplace(Data.Id64.Value);
+		if (bInserted || it->second.Revision != Data.Revision)
+		{
+			it->second = { Data.Revision, Rules.Resolve(View, Data, false).Rule };
+			++ResolvedCount;
+		}
+		return SCookRule { it->second.Rule, FString() };
+	}
+
+	struct SResolved
+	{
+		uint64 Revision = 0u;                          // the one that last changed the record
+		ECookRule Rule = ECookRule::Auto;
+	};
+
+	const CRulesEngine& RegistryRules;
+	ETarget Target;
+	CCookRules Rules;                                  // for the target
+	std::unordered_map<uint64, SResolved> Resolved;    // by the file's asset id
+	uint32 ResolvedCount = 0u;
+};
+
+CStoredCookRules::CStoredCookRules (const CRulesEngine& RegistryRules, ETarget Target)
+	: Impl(std::make_unique<SImpl>(RegistryRules, Target))
+{}
+
+CStoredCookRules::~CStoredCookRules () = default;
+
+uint32 CStoredCookRules::GetResolvedCount () const noexcept
+{
+	return Impl->ResolvedCount;
+}
+
+
+struct CCookMembers::SImpl
+{
 	const CRegistryView& View;
 	ETarget Target;
 	bool bDevelopmentContent = false;
-	CCookRules Rules;
+	std::unique_ptr<CCookRules> OwnRules;              // null with Stored
+	CStoredCookRules::SImpl* Stored = nullptr;
+	bool bAllStored = false;                           // no rule file in the registry makes a rule depend on the target
+
+	[[nodiscard]] CCookRules& GetRules () noexcept { return Stored != nullptr ? Stored->Rules : *OwnRules; }
+	[[nodiscard]] SCookRule GetRule (const SAssetData& File)
+	{
+		return Stored != nullptr ? Stored->Get(View, File, bAllStored) : OwnRules->Get(View, File);
+	}
 };
 
 CCookMembers::CCookMembers (const CMountTable& Mounts, const CRegistryView& View, ETarget Target, bool bDevelopmentContent)
-	: Impl(std::make_unique<SImpl>(Mounts, View, Target, bDevelopmentContent))
+	: Impl(new SImpl { View, Target, bDevelopmentContent, std::make_unique<CCookRules>(Mounts, Target) })
+{}
+
+CCookMembers::CCookMembers (const CRegistryView& View, CStoredCookRules& Rules, bool bDevelopmentContent)
+	: Impl(new SImpl { View, Rules.Impl->Target, bDevelopmentContent, nullptr, Rules.Impl.get(), Rules.Impl->RegistryRules.IsCookRuleSameForEveryTarget() })
 {}
 
 CCookMembers::~CCookMembers () = default;
 
 void CCookMembers::ApplyValidation (SDiagnostic& Result)
 {
-	Impl->Rules.ApplyValidation(Result);
+	Impl->GetRules().ApplyValidation(Result);
 }
 
 void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Member)> Visit)
@@ -287,7 +356,7 @@ void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Me
 		return;
 	}
 	const std::optional<SRecordBuilds> builds = GetRecordBuilds(view, File, file);
-	const SCookRule* fileRule = nullptr;   // read once, for the first member that gets that far
+	std::optional<SCookRule> fileRule;     // read once, for the first member that gets that far
 	for (SAssetData& data : members)
 	{
 		const bool bSub = data.Record.IsSubEntry();
@@ -314,9 +383,9 @@ void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Me
 			exclude("its type is excluded (Types.Exclude)", false);
 			continue;
 		}
-		if (fileRule == nullptr)
+		if (!fileRule)
 		{
-			fileRule = &Impl->Rules.Get(file);
+			fileRule = Impl->GetRule(file);
 		}
 		const SCookRule& rule = *fileRule;
 		if (rule.Rule == ECookRule::Never || rule.Rule == ECookRule::EditorOnly
