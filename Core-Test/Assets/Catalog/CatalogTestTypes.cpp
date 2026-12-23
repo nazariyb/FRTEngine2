@@ -49,6 +49,7 @@ FRT_REFLECT_STRUCT(frt::test::catalog::SRelic, meta::Primary("TestRelic"),
 	FRT_FIELD(Holder, meta::CookTag)
 	FRT_FIELD(Element, meta::CookTag)
 	FRT_FIELD(Secret)
+	FRT_FIELD(Notes, meta::EditorOnly)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::test::catalog::SStatRow, meta::TableRow, meta::CookRowTags)

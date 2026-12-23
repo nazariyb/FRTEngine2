@@ -78,6 +78,12 @@ namespace
 [[nodiscard]] FString DescribeUncooked (reflect::TypeId Type, FStringView Key, bool bSeveral)
 {
 	const FStringView type = GetTypeName(Type);
+	const std::optional<uint32> key = FindTagKey(Type, Key);
+	if (key && HasAnyFlags(GetTagKeys(Type)[*key].Flags, ETagFlags::EditorOnly))
+	{
+		return bSeveral ? FString::Format("`{}` of `{}` is EditorOnly, so a package does not have it: narrow the query with `OfType`", Key, type)
+			: FString::Format("`{}` of `{}` is EditorOnly: a package does not have it", Key, type);
+	}
 	if (Key.StartsWith('$') || IsEngineType(Type))
 	{
 		return FString::Format("`{}` is not cooked for `{}`: list it under `Cook.CookedTags`{}", Key, type,

@@ -356,6 +356,10 @@ TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
 		{ "type:Relic label:Old", { "COOK004: `$Labels` is not cooked for `CatalogTest.Relic`: list it under `Cook.CookedTags`" } },
 		{ "type:Relic type:frt.Texture -label:Old",
 			{ "COOK004: `$Labels` is not cooked for `CatalogTest.Relic`: list it under `Cook.CookedTags`, or narrow the query with `OfType`" } },
+		// An EditorOnly key can be neither marked nor listed.
+		{ "type:Relic Notes=old", { "COOK004: `Notes` of `CatalogTest.Relic` is EditorOnly: a package does not have it" } },
+		{ "type:Relic order:Notes", { "COOK004: `Notes` of `CatalogTest.Relic` is EditorOnly: a package does not have it" } },
+		{ "Notes=old", { "COOK004: `Notes` of `CatalogTest.Relic` is EditorOnly, so a package does not have it: narrow the query with `OfType`" } },
 		// Editor scopes.
 		{ "dir:/Project/Data", { "COOK004: `dir:/Project/Data` is an editor scope: a package has no folders" } },
 		{ "crown", { "COOK004: the text \"crown\" is an editor scope: a package has no paths to search" } },

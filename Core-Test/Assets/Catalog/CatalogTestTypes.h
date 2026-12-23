@@ -16,7 +16,7 @@
  *   derived type's. Armor was called Defence.
  * - CatalogTest.Shield, unrelated: it has an Armor that is not cooked, and an Element of another enum.
  * - CatalogTest.Relic, primary ("TestRelic"): text, a multi-value key, a real, a bool, a reference, an enum, a key that is not
- *   cooked and a cooked computed one.
+ *   cooked, a cooked computed one and an EditorOnly one.
  * - CatalogTest.StatRow, a row type with meta::CookRowTags; CatalogTest.PlainRow, one without.
  */
 namespace frt::test::catalog
@@ -51,6 +51,7 @@ struct SRelic
 	assets::TAssetRef<SGear> Holder;
 	EElement Element = EElement::None;
 	int32 Secret = 0;
+	FString Notes;
 };
 
 struct SStatRow
