@@ -15,9 +15,9 @@ void ValidateInputActionKinds (const CRegistryView& View, SRecordId Record, cons
 {
 	SAssetData map;
 	const reflect::HDataNode actions = Document.GetRoot().FindChild("Actions");
-	if (actions.GetCount() == 0u || !View.GetRecord(Record, map))
+	if (!actions.IsMap() || actions.GetCount() == 0u || !View.GetRecord(Record, map))
 	{
-		return;
+		return;   // no actions, or a list of them, which the import reports (DATA009)
 	}
 	// Each entry's action as the registry resolved it, whatever form the reference is written in.
 	std::map<FString, SRecordId> targets;
@@ -36,7 +36,7 @@ void ValidateInputActionKinds (const CRegistryView& View, SRecordId Record, cons
 		{
 			continue;   // none, or a name the import reports (DATA004)
 		}
-		const FString name = actions.IsMap() ? FString(actions.GetChild(i).Key) : FString::Format("{}", i);
+		const FStringView name = actions.GetKey(i);
 		const auto target = targets.find(FString::Format("Actions.{}.Action", name));
 		SAssetData action;
 		STagValue own;

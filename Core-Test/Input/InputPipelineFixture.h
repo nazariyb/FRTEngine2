@@ -130,6 +130,12 @@ public:
 	// The validation's DATA010 results, over the whole project or limited to Paths.
 	[[nodiscard]] std::vector<SDiagnostic> ValidateKinds (std::optional<std::vector<FString>> Paths = std::nullopt, bool bQuick = false) const
 	{
+		return ValidateFor(assets::Data010, std::move(Paths), bQuick);
+	}
+
+	// The validation's results of one code.
+	[[nodiscard]] std::vector<SDiagnostic> ValidateFor (uint32 Code, std::optional<std::vector<FString>> Paths = std::nullopt, bool bQuick = false) const
+	{
 		assets::SValidateOptions options;
 		options.Mounts = Mounts.get();
 		options.Scope = { assets::ProjectMountId };
@@ -137,7 +143,7 @@ public:
 		options.bQuick = bQuick;
 		std::vector<SDiagnostic> problems;
 		assets::RunValidation(Registry->Live(), options, problems);
-		std::erase_if(problems, [] (const SDiagnostic& Problem) { return Problem.Code != assets::Data010; });
+		std::erase_if(problems, [Code] (const SDiagnostic& Problem) { return Problem.Code != Code; });
 		return problems;
 	}
 

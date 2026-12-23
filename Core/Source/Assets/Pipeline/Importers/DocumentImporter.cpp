@@ -59,22 +59,34 @@ double Lap (uint64& Start) noexcept
 
 /**
  * The binding texts of an input map's document (Input/InputBindingText.h), each a DATA007 at its own line: an error for one
- * that is no binding, a warning for an option that counts for nothing. Core's types declare no validators of their own
+ * that is no binding, a warning for the options that count for nothing. Core's types declare no validators of their own
  * (TypeRegistry.cpp), so the check is the importer's, over the tree, where the lines still are.
  */
 void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In, SAnalyzeResult& Out)
 {
 	const reflect::HDataNode actions = Tree.GetRoot().FindChild("Actions");
+	if (actions.IsSequence())
+	{
+		// The gatherer walks a keyed array written so, but the cook takes only a map by its key (CookArray, TreeWalkers.cpp).
+		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString("expected a map keyed by Name, found a sequence"), Data009);
+		diagnostic.FieldPath = "Actions";
+		diagnostic.Line = actions.GetLine();
+		diagnostic.Column = actions.GetColumn();
+		Out.Diagnostics.push_back(std::move(diagnostic));
+		return;
+	}
+	if (!actions.IsMap())
+	{
+		return;   // none, or something the gatherer reports
+	}
 	for (uint32 i = 0u; i < actions.GetCount(); ++i)
 	{
-		// A keyed array is written as a map by its key, or as a sequence of maps that hold it.
-		const reflect::HDataNode action = actions.GetValue(i);
-		const reflect::HDataNode bindings = action.FindChild("Bindings");
+		const reflect::HDataNode bindings = actions.GetValue(i).FindChild("Bindings");
 		if (!bindings.IsSequence())
 		{
 			continue;
 		}
-		const FString owner = actions.IsMap() ? FString(actions.GetChild(i).Key) : FString::Format("{}", i);
+		const FStringView owner = actions.GetKey(i);
 		for (uint32 b = 0u; b < bindings.GetCount(); ++b)
 		{
 			const reflect::HDataNode node = bindings.GetValue(b);

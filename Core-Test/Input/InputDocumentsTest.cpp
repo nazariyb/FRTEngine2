@@ -6,7 +6,7 @@
 //   the fly camera's documents (FlyInputFiles.h) are theirs already;
 // - maps are found by their actions' names and assets, actions by their kind;
 // - a binding that does not parse is an error at its own line and column (DATA007), an option that counts for nothing a
-//   warning there, in the map form and the sequence form; an entry without an action is DATA001;
+//   warning there; actions written as a list, which no build takes, are DATA009; an entry without an action is DATA001;
 // - validate reports every KindOverride (Input.ActionKinds, DATA010), whether it differs from its action's kind or repeats
 //   it, also when a run is limited to the path of the action or of the map, and none for a map without one;
 // - the build key of an asset whose asset type has a document type of its own holds that type's schema: another field order
@@ -213,12 +213,30 @@ TEST(InputDocumentsTest, ABindingThatDoesNotParseIsAnErrorAtItsLineAndAnIgnoredO
 		EXPECT_EQ(it->Column, c.Column);
 		EXPECT_TRUE(it->Message.View().Contains(c.Text)) << it->Message.CStr();
 	}
+}
 
-	// A keyed array may be written as a sequence of entries that hold their key.
-	tree.Write("Input/Sequence.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n"
-		"  - { Name: Fire, Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }, Bindings: [ Mouse Left ] }\n");
-	const SAnalyzeResult sequence = tree.Analyze("Input/Sequence.frt");
-	EXPECT_EQ(test::importers::CountDiagnostics(sequence, ESeverity::Error, Data007), 1u) << test::importers::DescribeDiagnostics(sequence).CStr();
+// The gatherer walks a keyed array that is written as a list, but the cook takes only a map by its key: without a word at the
+// import, such a map would validate clean and then not load.
+TEST(InputDocumentsTest, ActionsWrittenAsAListAreAnErrorAsNoBuildTakesThem)
+{
+	test::CInputPipeline project("Дії списком");
+	project.Write("Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write("Input/List.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  - { Name: Fire, Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }, KindOverride: Axis, Bindings: [ Mouse Left ] }\n",
+		"1b0c2d3e4f5a46b7889900aabbccdd02");
+	project.Scan();
+	const std::vector<SDiagnostic> problems = project.ValidateFor(Data009);
+	ASSERT_EQ(problems.size(), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
+	EXPECT_EQ(problems[0].Severity, ESeverity::Error);
+	EXPECT_EQ(problems[0].Subject, "/Project/Input/List.frt");
+	EXPECT_EQ(problems[0].FieldPath, "Actions");
+	EXPECT_EQ(problems[0].Line, 4u);
+	EXPECT_TRUE(problems[0].Message.View().Contains("expected a map keyed by Name")) << problems[0].Message.CStr();
+#if FRT_WITH_DEV_TOOLS
+	project.StartService();
+	const FString why = project.Build(project.IdOf("/Project/Input/List.frt"));
+	EXPECT_TRUE(why.Contains("expected a keyed map, found a sequence")) << why.CStr();
+#endif
 }
 
 TEST(InputDocumentsTest, AnEntryWithoutAnActionIsData001)
