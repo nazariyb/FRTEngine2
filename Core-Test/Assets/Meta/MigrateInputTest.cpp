@@ -15,7 +15,8 @@
 //   another legacy file's too, and one with no meta are refused with their line and left as they are, while the others move;
 //   an action is made for no refused map, and no operation is left half done;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
-//   finding its actions where they moved to.
+//   finding its actions where they moved to;
+// - an action whose name has a dot is the file of that name.
 // Every tree holds at most fourteen files, in temp directories with non-ASCII names. Dev only: the migration is a dev tool.
 #include <gtest/gtest.h>
 
@@ -658,6 +659,37 @@ TEST(MigrateInputTest, AnActionWhoseMetaWouldHaveTooLongANameIsNotMade)
 	EXPECT_EQ(project.Read(FString::Format("Input/{}.frt", name(246u))), ButtonDocument);
 	EXPECT_TRUE(project.ReadMeta(FString::Format("Input/{}.frt", name(246u))).Guid.IsValid());
 	EXPECT_FALSE(rig.Writer()->GetUnfinished().has_value());
+}
+
+// A name with a dot has an extension already, so the version 1 path of the action is no `.frtinputaction` file; the document
+// the name means is the one a file of that name becomes all the same, in the run that moves it as in a later one.
+TEST(MigrateInputTest, AnActionWithADotInItsNameIsTheFileThatBecomesItsDocument)
+{
+	CInputProject project("Крапка в імені");
+	project.WriteAsset("Input/Move.Forward.frtinputaction", "version: 1\naction: Move.Forward\ntype: Axis\n", JumpGuid);
+	project.WriteAsset("Input/Map.frtinputmap", "version: 1\naction: Move.Back\ntype: Axis\nbind: Key S\naction: Move.Forward\ntype: Axis\nbind: Key W\n", MapGuid);
+	const SMigrateResult result = Migrate(project);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 3u) << "the action, the map, and Move.Back, which had no file";
+	EXPECT_EQ(project.Read("Input/Move.Forward.frt"), AxisDocument);
+	EXPECT_EQ(project.ReadMeta("Input/Move.Forward.frt").Guid.ToString(), FStringView(JumpGuid));
+	EXPECT_EQ(project.Read("Input/Move.Back.frt"), AxisDocument);
+	EXPECT_EQ(project.Read("Input/Map.frt"), FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  Move.Back:\n    Action: {{ $asset: {}, path: /Project/Input/Move.Back.frt }}\n    Bindings:\n      - Key S\n"
+		"  Move.Forward:\n    Action: {{ $asset: {}, path: /Project/Input/Move.Forward.frt }}\n    Bindings:\n      - Key W\n",
+		project.ReadMeta("Input/Move.Back.frt").Guid.ToString(), FStringView(JumpGuid)));
+
+	// Not when that file stays, and not when it is a map.
+	CInputProject other("Крапка й відмова");
+	other.WriteAsset("Input/Move.Forward.frtinputaction", "version: 1\ntype: Trigger\n", JumpGuid);
+	other.WriteAsset("Input/Map.frtinputmap", "version: 1\naction: Move.Forward\n", MapGuid);
+	other.WriteAsset("Input/Other.frtinputmap", "version: 1\naction: Map\n", OtherMapGuid);
+	const SMigrateResult refused = Migrate(other);
+	EXPECT_EQ(refused.Refused.size(), 3u) << Describe(refused).CStr();
+	EXPECT_NE(FindProblem(refused, "/Project/Input/Map.frtinputmap", "is /Project/Input/Move.Forward.frtinputaction, which this run leaves as it is"), nullptr)
+		<< Describe(refused).CStr();
+	EXPECT_NE(FindProblem(refused, "/Project/Input/Other.frtinputmap",
+		"has no file, and /Project/Input/Map.frt, where it would get one, is taken by /Project/Input/Map.frtinputmap"), nullptr) << Describe(refused).CStr();
 }
 
 TEST(MigrateInputTest, AFileWhoseDocumentIsTakenAndWhateverNeedsOneThatStaysAreRefused)

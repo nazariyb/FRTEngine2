@@ -680,6 +680,13 @@ private:
 				}
 				record = View().FindByPath(document);
 			}
+			const auto claimed = Claimed.find(document.FoldCase());
+			if (!record.has_value() && claimed != Claimed.end() && importers::IsLegacyInputActionPath(claimed->second->MountPath))
+			{
+				// A name with a dot is no `.frtinputaction` path of its own (MakeActionMountPath), but a file of that name becomes
+				// the document it means.
+				record = claimed->second->Record;
+			}
 			if (record.has_value())
 			{
 				if (FString why; !UseAction(*record, entry, why))
@@ -693,9 +700,10 @@ private:
 				refuse(FString::Format("has no file, and none can be made for it: {}", why));
 				continue;
 			}
-			else if (Claimed.contains(document.FoldCase()) || Exists(document) || Exists(GetMetaPath(document)))
+			else if (claimed != Claimed.end() || Exists(document) || Exists(GetMetaPath(document)))
 			{
-				refuse(FString::Format("has no file, and {}, where it would get one, is taken", ToDisplayText(document)));
+				refuse(FString::Format("has no file, and {}, where it would get one, is taken{}", ToDisplayText(document),
+					claimed != Claimed.end() ? FString::Format(" by {}", ToDisplayText(claimed->second->MountPath)) : FString()));
 				continue;
 			}
 			else
