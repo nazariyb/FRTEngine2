@@ -207,6 +207,10 @@ void CInputMapEvaluator::Evaluate (const CInputSystem* Device, WindowId Window)
 	{
 		Impl->Resolve();
 	}
+	if (Device == nullptr)
+	{
+		Impl->Held.clear();   // released with the rest, though the map that has them still loads
+	}
 	for (size_t i = 0u; i < Impl->Actions.size(); ++i)
 	{
 		const SImpl::SAction& action = Impl->Actions[i];

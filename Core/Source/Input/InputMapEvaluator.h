@@ -25,7 +25,8 @@
  *   map's entry overrides it.
  * - It resolves names, kinds and binding texts once, and again when the content version of the map or of any action it
  *   names changes: an edited or reloaded file takes effect at the next Evaluate. An action that is held through such a
- *   change, or through SetMap to a map that has it too, stays held: neither bPressed nor bReleased is set.
+ *   change, or through SetMap to a map that has it too, stays held: neither bPressed nor bReleased is set. That holds over
+ *   the frames the new map still loads, unless an Evaluate without a device releases it meanwhile.
  * - An empty handle gives no actions, and so does a map while it loads or once it has failed (LOAD001 said why). An action
  *   that failed to load counts as a Button, its type's default. A binding that does not parse counts for nothing (the
  *   import reported it, DATA007).

@@ -7,7 +7,8 @@
 // - no device releases every action, no map has none, a binding that does not parse counts for nothing, an override decides
 //   over the action's kind, two evaluators of one map keep their own states;
 // - an edited map or an edited action takes effect at the next Evaluate; an action held through that, or through SetMap,
-//   stays held, with no press and no release.
+//   stays held, with no press and no release, also while the new map still loads, unless the device goes meanwhile or that
+//   map fails.
 #include <gtest/gtest.h>
 
 #include <bit>
@@ -202,6 +203,14 @@ public:
 		return map;
 	}
 	[[nodiscard]] TAssetPtr<SInputActionMapData> LoadMap (uint32 N) { return Load(test::TestId(N)); }
+
+	// The asset N asked for and not loaded yet: the next Pumps load it. Its request stays in OutRequest.
+	[[nodiscard]] TAssetPtr<SInputActionMapData> BeginLoadMap (uint32 N, CStreamableHandle& OutRequest)
+	{
+		const SAssetId64 id = test::TestId(N);
+		OutRequest = World.Get().Request(std::span<const SAssetId64>(&id, 1u));
+		return TAssetPtr<SInputActionMapData>::FromSlot(OutRequest.GetSlot());
+	}
 
 	// The asset N saved again as Document: published, reloaded and swapped in. Whoever holds it is told by its version alone.
 	void Edit (uint32 N, FStringView Document)
@@ -680,6 +689,79 @@ TEST(InputMapEvaluatorTest, AnActionHeldThroughAReloadOrAnotherMapStaysHeld)
 
 	// No map in between: what it held is over, so the action is pressed again under the next.
 	input.SetMap({});
+	input.SetMap(first);
+	input.Evaluate(device.Tick());
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), JustPressed);
+}
+
+
+// While the next map loads there are no actions, so what was held is only remembered: until that map is there, or until
+// something ends it - no device, or a map that will never come.
+TEST(InputMapEvaluatorTest, AnActionHeldWhileTheNextMapLoadsStaysHeldUntilTheDeviceGoesOrTheMapFails)
+{
+	FRT_TEST_MEMORY_POOL();
+	CInputWorld world;
+	world.AddAction(1u, EInputActionKind::Button);
+	constexpr uint32 maps[] = { 10u, 11u, 12u, 13u };
+	for (const uint32 map : maps)
+	{
+		world.AddMap(map, MapDocument({ MapEntry("IA_Fire", 1u, { "Key W" }) }), { 1u });
+	}
+	constexpr uint32 broken = 14u;
+	world.World.AddAsset(test::TestId(broken), EAssetTypeIndex::InputActionMap, { FString("no map") }, EChunkCodec::None,
+		reflect::core_types::Get().InputActionMap);
+
+	SDevice device;
+	SendKey(KeyCode::W, true);
+	CInputMapEvaluator input { world.LoadMap(10u) };
+	const TAssetPtr<SInputActionMapData> first = input.GetMap();
+	std::vector<CStreamableHandle> requests;
+	// The player holds IA_Fire on the first map and is given map N, which is not loaded.
+	const auto switchTo = [&] (uint32 N)
+	{
+		input.SetMap(first);
+		SendKey(KeyCode::W, true);
+		input.Evaluate(device.Tick());
+		EXPECT_TRUE(input.FindActionState("IA_Fire")->bDown);
+		input.SetMap(world.BeginLoadMap(N, requests.emplace_back()));
+		ASSERT_TRUE(input.GetMap().IsValid() && !input.GetMap().IsReady());
+		input.Evaluate(device.Tick());
+		EXPECT_TRUE(input.GetActionStates().empty()) << "no actions while it loads";
+	};
+	const auto finishLoad = [&]
+	{
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			world.World.Pump();
+			return input.GetMap().IsReady() || input.GetMap().HasFailed();
+		}));
+	};
+
+	ASSERT_NO_FATAL_FAILURE(switchTo(11u));
+	ASSERT_NO_FATAL_FAILURE(finishLoad());
+	input.Evaluate(device.Tick());
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), HeldDown) << "held all along";
+
+	// The player's device goes while the map loads: every action is released, the ones that wait for their map too.
+	ASSERT_NO_FATAL_FAILURE(switchTo(12u));
+	input.Evaluate(nullptr);
+	ASSERT_NO_FATAL_FAILURE(finishLoad());
+	input.Evaluate(device.Tick());
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), JustPressed) << "the device is back with the key down: a new press";
+
+	ASSERT_NO_FATAL_FAILURE(switchTo(13u));
+	input.Evaluate(nullptr);
+	SendKey(KeyCode::W, false);
+	ASSERT_NO_FATAL_FAILURE(finishLoad());
+	input.Evaluate(device.Tick());
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), Up) << "no second release";
+
+	// A map that fails is no map: what waited for it is over.
+	ASSERT_NO_FATAL_FAILURE(switchTo(broken));
+	ASSERT_NO_FATAL_FAILURE(finishLoad());
+	EXPECT_TRUE(input.GetMap().HasFailed());
+	input.Evaluate(device.Tick());
+	EXPECT_TRUE(input.GetActionStates().empty());
 	input.SetMap(first);
 	input.Evaluate(device.Tick());
 	EXPECT_EQ(BitsOf(input.FindActionState("IA_Fire")), JustPressed);
