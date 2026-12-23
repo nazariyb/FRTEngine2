@@ -1842,16 +1842,15 @@ private:
 	 * bulk adoption derives them for every adopted record (FinishAdoption), so an image's tags never outlive what its
 	 * edges resolve to here.
 	 */
-	int32 FindReferenceTagKey (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource)
+	int32 FindReferenceTagKey (reflect::TypeId Type, FStringView Path)
 	{
-		const FStringView path = StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource);
 		TStringMap<int32>& cache = ReferenceTagKeys[Type];
-		if (const auto found = cache.find(path); found != cache.end())
+		if (const auto found = cache.find(Path); found != cache.end())
 		{
 			return found->second;
 		}
-		const int32 key = ComputeReferenceTagKey(Type, path);
-		cache.emplace(FString(path), key);
+		const int32 key = ComputeReferenceTagKey(Type, Path);
+		cache.emplace(FString(Path), key);
 		return key;
 	}
 
@@ -1877,8 +1876,9 @@ private:
 
 	/**
 	 * The reference tags the text-form edges of the live record Row give (see FindReferenceTagKey): Visit(Type, Key,
-	 * TypeRow, Bits) once per key that edges name, Bits nullopt when the tag is absent. FindKey(Type, FieldPathName,
-	 * bRowSource) names the key. A key one edge names takes what that edge resolves to (nullopt: unresolved). A key several
+	 * TypeRow, Bits) once per key that edges name, Bits nullopt when the tag is absent. FindKey(Type, Path) names the key,
+	 * Path being the field's in Type (StripRowFieldHead). A key one edge names takes what that edge resolves to (nullopt:
+	 * unresolved). A key several
 	 * edges name (a single-valued field written twice: no importer of the engine does it, a test's delta may) holds a value
 	 * only when every one of them resolves to the same id, else none, so the answer never depends on the order the edges
 	 * are stored in: a commit's replay and an image's bulk adoption, which store them in different orders, agree (M7: the
@@ -1930,6 +1930,7 @@ private:
 			}
 			reflect::TypeId type = assets.Type[Row];
 			uint32 typeRow = assets.TypeRow[Row];
+			FStringView rowKey;
 			if (edge.FromSub != 0u)
 			{
 				if (edge.FromSub > assets.NumSubs[Row])
@@ -1939,12 +1940,13 @@ private:
 				const uint32 sub = assets.FirstSub[Row] + edge.FromSub - 1u;
 				type = T.SubEntries.Type[sub];
 				typeRow = T.SubEntries.TypeRow[sub];
+				rowKey = T.Names.Get(T.SubEntries.Key[sub]);
 			}
 			if (type == reflect::InvalidTypeId || typeRow == InvalidRow)
 			{
 				return;
 			}
-			const int32 key = FindKey(type, edge.FieldPath, edge.FromSub != 0u);
+			const int32 key = FindKey(type, StripRowFieldHead(T.Names.Get(edge.FieldPath), edge.FromSub != 0u, rowKey));
 			if (key < 0)
 			{
 				return;
@@ -2008,7 +2010,7 @@ private:
 	void WriteReferenceTags (uint32 Row)
 	{
 		ForEachReferenceTag(Row,
-			[&] (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource) { return FindReferenceTagKey(Type, FieldPathName, bRowSource); },
+			[&] (reflect::TypeId Type, FStringView Path) { return FindReferenceTagKey(Type, Path); },
 			[&] (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits) { WriteReferenceTag(Type, Key, TypeRow, Bits); });
 	}
 
@@ -5170,7 +5172,8 @@ public:
 					// Written where the expected type was missing (stored as none): the field's reference names it here.
 					const bool bRow = edgeRow.FromSub != 0u;
 					const reflect::TypeId source = bRow ? subs.Type[firstSub + edgeRow.FromSub - 1u] : assets.Type[row];
-					edgeRow.ExpectedType = FindReferenceTarget(source, fieldPath, bRow);
+					edgeRow.ExpectedType = FindReferenceTarget(source, fieldPath, bRow,
+						bRow ? T.Names.Get(subs.Key[firstSub + edgeRow.FromSub - 1u]) : FStringView());
 				}
 				const std::span<const SEdgeRow> kept(edges.data() + edgeBegin, edges.size() - edgeBegin);
 				if (unique.Add(edgeRow, kept))
@@ -5941,7 +5944,7 @@ private:
 		std::vector<std::vector<SReferenceTagWrite>> chunkTags(recordChunks.size());
 		RunChunks(AdoptPool, recordChunks, [&] (uint32 Chunk, uint32 Begin, uint32 End)
 		{
-			std::unordered_map<uint64, int32> keyCache;   // (type, field path name, row source) -> ComputeReferenceTagKey
+			std::unordered_map<reflect::TypeId, TStringMap<int32>> keyCache;   // by the path in the type: ComputeReferenceTagKey
 			for (uint32 row = Begin; row < End; ++row)
 			{
 				if (T.Assets.File[row] == InvalidRow)
@@ -5955,15 +5958,11 @@ private:
 				// The text forms' reference tags as a commit derives them: an image holds what its store had, which for a
 				// record that waited pending there is the gatherer's tags alone, and a target the image's store resolved may
 				// not resolve here (another set of snapshot files). Only the tags that differ are written, after the chunks.
-				ForEachReferenceTag(row, [&] (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource)
+				ForEachReferenceTag(row, [&] (reflect::TypeId Type, FStringView Path)
 				{
-					const uint64 cacheKey = (uint64(Type) << 32u) | (uint64(FieldPathName) << 1u) | (bRowSource ? 1u : 0u);
-					const auto [it, bInserted] = keyCache.try_emplace(cacheKey, -1);
-					if (bInserted)
-					{
-						it->second = ComputeReferenceTagKey(Type, StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource));
-					}
-					return it->second;
+					TStringMap<int32>& keys = keyCache[Type];
+					const auto found = keys.find(Path);
+					return found != keys.end() ? found->second : keys.emplace(FString(Path), ComputeReferenceTagKey(Type, Path)).first->second;
 				}, [&] (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits)
 				{
 					if (!HoldsReferenceTag(Type, Key, TypeRow, Bits))
@@ -6462,7 +6461,8 @@ private:
 		}
 		const uint32 source = GetEdgeSourceSub(T, Row, Edge);
 		const reflect::TypeId sourceType = source != InvalidRow ? T.SubEntries.Type[source] : T.Assets.Type[Row];
-		const std::vector<reflect::TypeId>& allowed = FindAllowedTypes(sourceType, Edge.FieldPath, source != InvalidRow);
+		const FStringView rowKey = source != InvalidRow ? T.Names.Get(T.SubEntries.Key[source]) : FStringView();
+		const std::vector<reflect::TypeId>& allowed = FindAllowedTypes(sourceType, StripRowFieldHead(T.Names.Get(Edge.FieldPath), source != InvalidRow, rowKey));
 		if (allowed.empty() || std::any_of(allowed.begin(), allowed.end(), [&] (reflect::TypeId Type) { return IsTypeOrDerived(actual, Type); }))
 		{
 			return;
@@ -6483,25 +6483,21 @@ private:
 
 #if FRT_WITH_EDITOR_DATA
 	/**
-	 * DATA005's list: the meta::AllowedTypes of the reference field an edge's FieldPath names in SourceType (a row's path
-	 * "Rows.<key>.<field...>" in its row type, without the "Rows.<key>" or "Defaults" head), resolved to TypeIds; empty for
-	 * none. The path matches a reference field (STypeInfo::References) when its field names come in order and the keys or
-	 * indices of containers stand between them ("FireModes.Burst.Tracer" is FireModes.Tracer). Cached per commit by source
-	 * type and the path without its row head, so the rows of a table share their entries.
+	 * DATA005's list: the meta::AllowedTypes of the reference field that FieldPath, an edge's path in SourceType
+	 * (StripRowFieldHead's for a row), names (FindReferenceField), resolved to TypeIds; empty for none. Cached per commit by
+	 * source type and path, so the rows of a table share their entries.
 	 */
-	const std::vector<reflect::TypeId>& FindAllowedTypes (reflect::TypeId SourceType, uint32 FieldPathName, bool bRowSource)
+	const std::vector<reflect::TypeId>& FindAllowedTypes (reflect::TypeId SourceType, FStringView FieldPath)
 	{
-		const FStringView path = StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource);
 		TStringMap<std::vector<reflect::TypeId>>& cache = AllowedTypesCache[SourceType];
-		const auto found = cache.find(path);
+		const auto found = cache.find(FieldPath);
 		if (found != cache.end())
 		{
 			return found->second;
 		}
-		return cache.emplace(FString(path), ComputeAllowedTypes(SourceType, path)).first->second;
+		return cache.emplace(FString(FieldPath), ComputeAllowedTypes(SourceType, FieldPath)).first->second;
 	}
 
-	// FieldPath: the path in SourceType (StripRowFieldHead's for a row).
 	static std::vector<reflect::TypeId> ComputeAllowedTypes (reflect::TypeId SourceType, FStringView FieldPath)
 	{
 		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
@@ -7789,7 +7785,8 @@ public:
 			}
 			const bool bRow = edge.FromSub != 0u && edge.FromSub <= T.Assets.NumSubs[Row];
 			const reflect::TypeId source = bRow ? T.SubEntries.Type[T.Assets.FirstSub[Row] + edge.FromSub - 1u] : T.Assets.Type[Row];
-			const reflect::TypeId expected = FindReferenceTarget(source, T.Names.Get(edge.FieldPath), bRow);
+			const FStringView rowKey = bRow ? T.Names.Get(T.SubEntries.Key[T.Assets.FirstSub[Row] + edge.FromSub - 1u]) : FStringView();
+			const reflect::TypeId expected = FindReferenceTarget(source, T.Names.Get(edge.FieldPath), bRow, rowKey);
 			if (expected == reflect::InvalidTypeId)
 			{
 				return;

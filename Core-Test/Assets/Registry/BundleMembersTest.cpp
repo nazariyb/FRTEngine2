@@ -52,6 +52,62 @@ struct SKitTwo
 };
 }
 
+// Fields whose names keys of the map may have (Parts), and a row of a table.
+namespace frt::test::bundle_members
+{
+struct SSocketSkin
+{
+	assets::TSoftAssetRef<manager::SPart> Icon;
+};
+
+struct SSocket
+{
+	assets::TSoftAssetRef<manager::SPart> Icon;
+	assets::TSoftAssetRef<manager::SPart> Mesh;
+	SSocketSkin Skin;
+};
+
+struct SRack
+{
+	TStringMap<SSocket> Parts;
+	std::optional<SSocketSkin> Cover;
+};
+
+struct SRackRow
+{
+	assets::TSoftAssetRef<manager::SPart> Icon;
+	TArray<assets::TSoftAssetRef<manager::SPart>> Stickers;
+	assets::TSoftAssetRef<manager::SPart> Manual;
+};
+}
+
+FRT_DECLARE_TYPE(frt::test::bundle_members::SSocketSkin, "BundleTest.SocketSkin");
+FRT_DECLARE_TYPE(frt::test::bundle_members::SSocket, "BundleTest.Socket");
+FRT_DECLARE_TYPE(frt::test::bundle_members::SRack, "BundleTest.Rack");
+FRT_DECLARE_TYPE(frt::test::bundle_members::SRackRow, "BundleTest.RackRow");
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::SSocketSkin)
+	FRT_FIELD(Icon)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::SSocket)
+	FRT_FIELD(Icon, meta::Bundle("UI"))
+	FRT_FIELD(Mesh, meta::Bundle("World"))
+	FRT_FIELD(Skin, meta::Bundle("Voice"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::SRack, meta::Primary("TestRack"))
+	FRT_FIELD(Parts)
+	FRT_FIELD(Cover, meta::Bundle("Cover"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::SRackRow, meta::TableRow)
+	FRT_FIELD(Icon, meta::Bundle("UI"))
+	FRT_FIELD(Stickers, meta::Bundle("World"))
+	FRT_FIELD(Manual)
+FRT_REFLECT_END()
+
+
 FRT_DECLARE_TYPE(frt::test::bundle_members::SKitOne, "BundleTest.Kit");
 FRT_DECLARE_TYPE(frt::test::bundle_members::SKitTwo, "BundleTest.Kit");
 
@@ -203,6 +259,69 @@ TEST(BundleMembersTest, AnEditorOnlyReferenceAndATypeThatIsNotPrimaryHaveNoMembe
 	delta.RecordUpserts.back().Bundles = { SBundleDecl { "UI", "Weight", 0u } };
 	store.Commit(std::move(delta));
 	EXPECT_TRUE(Members(store.Live(), "/Project/Parts/Plain.frt").empty());
+}
+
+/**
+ * A key is never taken for a field: a map's key may be the name of a field of its struct, or hold dots, and so may a row's.
+ * What the path spells decides the reference, so each member has the bundle of its own field, from a document as it is
+ * gathered and from the snapshot, and the reference tag of a row whose key has a dot is there too.
+ */
+TEST(BundleMembersTest, AKeyThatReadsLikeAFieldOrHoldsADotLeavesEachMemberInItsFieldsBundle)
+{
+	FRT_TEST_MEMORY_POOL();
+	using namespace frt::test::bundle_members;
+	const test::CScopedTestTypes types { test::TypeDescOf<test::manager::SPart>(), test::TypeDescOf<SRack>(), test::TypeDescOf<SRackRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::STypeInfo* rack = reflect::CTypeRegistry::Get().Get(test::CScopedTestTypes::Find<SRack>());
+	const reflect::TypeId row = test::CScopedTestTypes::Find<SRackRow>();
+	const auto bundleOf = [&] (FStringView Path)
+	{
+		const reflect::SReferenceInfo* reference = FindReferenceField(*rack, Path);
+		return reference != nullptr ? FString::Format("{} {}", reference->Path, reference->Bundle) : FString("none");
+	};
+	EXPECT_EQ(bundleOf("Parts.Left.Icon"), "Parts.Icon UI");
+	EXPECT_EQ(bundleOf("Parts.Icon.Mesh"), "Parts.Mesh World") << "the key Icon";
+	EXPECT_EQ(bundleOf("Parts.Skin.Icon"), "Parts.Icon UI") << "the key Skin";
+	EXPECT_EQ(bundleOf("Parts.Skin.Skin.Icon"), "Parts.Skin.Icon Voice");
+	EXPECT_EQ(bundleOf("Parts.Left.Mesh.Icon"), "Parts.Icon UI") << "the key Left.Mesh";
+	EXPECT_EQ(bundleOf("Cover.Icon"), "Cover.Icon Cover");
+	EXPECT_EQ(bundleOf("Cover.Mesh"), "none");
+	EXPECT_EQ(FindReferenceField(*reflect::CTypeRegistry::Get().Get(row), "Stickers.0")->Path, "Stickers");
+
+	const test::rules::CRulesTree tree("Ключі як поля");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	for (const FStringView part : { "A", "B", "C", "D" })
+	{
+		tree.WriteProjectContent(FString::Format("Parts/{}.frt", part).View(), "$type: ManagerTest.Part\n");
+	}
+	tree.WriteProjectContent("Racks/Wall.frt", "$type: BundleTest.Rack\nParts:\n  Icon: { Mesh: /Project/Parts/A.frt }\n"
+		"  Skin: { Icon: /Project/Parts/B.frt }\n  Left.Mesh: { Skin: { Icon: /Project/Parts/C.frt } }\nCover: { Icon: /Project/Parts/D.frt }\n");
+	tree.WriteProjectContent("Data/Racks.frt", "$type: frt.DataTable\n$rowType: BundleTest.RackRow\nDefaults:\n  Icon: /Project/Parts/A.frt\nRows:\n"
+		"  Cal.50:\n    Stickers: [ /Project/Parts/B.frt, /Project/Parts/C.frt ]\n    Manual: /Project/Parts/A.frt\n"
+		"  Plain:\n    Icon: /Project/Parts/D.frt\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	for (const bool bCold : { true, false })
+	{
+		SCOPED_TRACE(bCold ? "a cold start" : "from the snapshot");
+		CAssetRegistry registry(MakeWriter(tree, pool));
+		registry.Start();
+		ASSERT_TRUE(registry.WaitUntilSettled(60.0));
+		EXPECT_EQ(registry.GetCounters().Analyzed, bCold ? 6u : 0u);
+		const CRegistryView& view = registry.Live();
+		EXPECT_EQ(Members(view, "/Project/Racks/Wall.frt"), (std::vector<FString> { "Cover Cover.Icon -> /Project/Parts/D.frt",
+			"UI Parts.Skin.Icon -> /Project/Parts/B.frt", "Voice Parts.Left.Mesh.Skin.Icon -> /Project/Parts/C.frt",
+			"World Parts.Icon.Mesh -> /Project/Parts/A.frt" }));
+		EXPECT_EQ(Members(view, "/Project/Data/Racks.frt"), (std::vector<FString> { "UI Rows.Cal.50.Icon -> /Project/Parts/A.frt",
+			"UI Rows.Plain.Icon -> /Project/Parts/D.frt", "World Rows.Cal.50.Stickers.0 -> /Project/Parts/B.frt",
+			"World Rows.Cal.50.Stickers.1 -> /Project/Parts/C.frt" })) << "what the rows name, each in its row field's bundle";
+		const std::optional<SRecordId> caliber = view.FindRow(FindRecord(view, "/Project/Data/Racks.frt"), "Cal.50");
+		STagValue icon;
+		ASSERT_TRUE(caliber.has_value());
+		EXPECT_TRUE(view.GetTag(*caliber, "Icon", icon)) << "a text reference's tag follows its edge";
+		EXPECT_EQ(icon.Bits, MakeAssetId64(SAssetId { GuidOf("/Project/Parts/A.frt"), 0u }).Value);
+		registry.ShutDown();
+	}
 }
 
 // ---------------- What they survive ----------------

@@ -50,32 +50,162 @@ FStringView StripRowFieldHead (FStringView Path, bool bRowSource) noexcept
 	return Path;
 }
 
+FStringView StripRowFieldHead (FStringView Path, bool bRowSource, FStringView RowKey) noexcept
+{
+	constexpr FStringView Rows = "Rows.";
+	if (bRowSource && !RowKey.IsEmpty() && Path.StartsWith(Rows))
+	{
+		const FStringView rest = Path.RightChop(Rows.Len());
+		if (rest == RowKey)
+		{
+			return FStringView();
+		}
+		if (rest.StartsWith(RowKey) && rest.GetData()[RowKey.Len()] == '.')
+		{
+			return rest.RightChop(RowKey.Len() + 1u);
+		}
+	}
+	return StripRowFieldHead(Path, bRowSource);
+}
+
+namespace
+{
+[[nodiscard]] std::vector<FStringView> SplitFieldPath (FStringView Path)
+{
+	std::vector<FStringView> segments;
+	uint32 start = 0u;
+	for (uint32 i = 0u; i <= Path.Len(); ++i)
+	{
+		if (i == Path.Len() || Path.GetData()[i] == '.')
+		{
+			segments.push_back(Path.Mid(start, i - start));
+			start = i + 1u;
+		}
+	}
+	return segments;
+}
+
+// One part of the path the gatherer writes for a reference: a field's name, an array's index, or a key (of a keyed array or
+// a map), which takes one or more of the path's segments.
+struct SFieldPathPart
+{
+	enum class EKind : uint8 { Field, Index, Key };
+
+	EKind Kind = EKind::Field;
+	FStringView Name;
+};
+
+// The parts of the paths of a reference of Type; none when its walk cannot be followed (a type it goes through is gone).
+[[nodiscard]] std::vector<SFieldPathPart> MakeFieldPathParts (const reflect::STypeInfo& Type, const reflect::SReferenceInfo& Reference)
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	std::vector<SFieldPathPart> parts;
+	const reflect::STypeInfo* owner = &Type;
+	for (const uint16 step : Reference.FieldPath)
+	{
+		if (owner == nullptr)
+		{
+			return {};
+		}
+		if (step == reflect::FieldPathBaseStep)
+		{
+			owner = types.Get(owner->Base);
+			continue;
+		}
+		if (step >= owner->Fields.size())
+		{
+			return {};
+		}
+		const reflect::SFieldInfo& field = owner->Fields[step];
+		parts.push_back(SFieldPathPart { SFieldPathPart::EKind::Field, field.Name });
+		// What the containers of the field add, down to the type they hold. meta::Keyed keys the field's own array only.
+		bool bFieldLevel = true;
+		owner = types.Get(field.Type);
+		while (owner != nullptr && reflect::detail::IsContainerKind(owner->Kind))
+		{
+			if (owner->Kind != reflect::EKind::Optional)
+			{
+				const bool bKey = owner->Kind == reflect::EKind::StringMap || (bFieldLevel && !field.KeyField.IsEmpty());
+				parts.push_back(SFieldPathPart { bKey ? SFieldPathPart::EKind::Key : SFieldPathPart::EKind::Index, {} });
+				bFieldLevel = false;
+			}
+			owner = types.Get(owner->Element);
+		}
+	}
+	return parts;
+}
+
+// The fewest characters of keys with which Parts spell all of Segments; nullopt when they do not.
+[[nodiscard]] std::optional<uint32> MatchFieldPathParts (std::span<const SFieldPathPart> Parts, std::span<const FStringView> Segments)
+{
+	constexpr uint32 None = ~0u;
+	std::vector<uint32> reached(Segments.size() + 1u, None);   // by segments spelled so far: the characters of keys in them
+	std::vector<uint32> next;
+	reached[0] = 0u;
+	for (const SFieldPathPart& part : Parts)
+	{
+		next.assign(Segments.size() + 1u, None);
+		for (size_t begin = 0u; begin < Segments.size(); ++begin)
+		{
+			if (reached[begin] == None)
+			{
+				continue;
+			}
+			const FStringView segment = Segments[begin];
+			if (part.Kind == SFieldPathPart::EKind::Key)
+			{
+				uint32 cost = reached[begin];
+				for (size_t end = begin; end < Segments.size(); ++end)
+				{
+					cost += Segments[end].Len() + 1u;
+					next[end + 1u] = std::min(next[end + 1u], cost);
+				}
+				continue;
+			}
+			const bool bFits = part.Kind == SFieldPathPart::EKind::Field ? segment == part.Name
+				: !segment.IsEmpty() && std::all_of(segment.GetData(), segment.GetData() + segment.Len(), [] (char C) { return C >= '0' && C <= '9'; });
+			if (bFits)
+			{
+				next[begin + 1u] = std::min(next[begin + 1u], reached[begin]);
+			}
+		}
+		reached.swap(next);
+	}
+	return reached.back() != None ? std::optional<uint32>(reached.back()) : std::nullopt;
+}
+}
+
 const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath)
 {
 	if (Type.References.empty() || FieldPath.IsEmpty())
 	{
 		return nullptr;
 	}
-	const auto split = [] (FStringView Path)
-	{
-		std::vector<FStringView> segments;
-		uint32 start = 0u;
-		for (uint32 i = 0u; i <= Path.Len(); ++i)
-		{
-			if (i == Path.Len() || Path.GetData()[i] == '.')
-			{
-				segments.push_back(Path.Mid(start, i - start));
-				start = i + 1u;
-			}
-		}
-		return segments;
-	};
-	const std::vector<FStringView> segments = split(FieldPath);
+	const std::vector<FStringView> segments = SplitFieldPath(FieldPath);
 	const reflect::SReferenceInfo* found = nullptr;
-	size_t foundFields = 0u;   // the most specific one: a segment that is a field of the type is no key of a field above it
+	uint32 foundKeys = 0u;
 	for (const reflect::SReferenceInfo& reference : Type.References)
 	{
-		const std::vector<FStringView> fields = split(reference.Path);
+		const std::vector<SFieldPathPart> parts = MakeFieldPathParts(Type, reference);
+		if (parts.empty() || parts.front().Name != segments.front())
+		{
+			continue;
+		}
+		if (const std::optional<uint32> keys = MatchFieldPathParts(parts, segments); keys.has_value() && (found == nullptr || *keys < foundKeys))
+		{
+			found = &reference;
+			foundKeys = *keys;
+		}
+	}
+	if (found != nullptr)
+	{
+		return found;
+	}
+	// By the field names alone: the most specific one, a segment that is a field of the type being no key of a field above.
+	size_t foundFields = 0u;
+	for (const reflect::SReferenceInfo& reference : Type.References)
+	{
+		const std::vector<FStringView> fields = SplitFieldPath(reference.Path);
 		uint32 matched = 0u;
 		bool bFailed = false;
 		for (uint32 i = 0u; i < segments.size() && !bFailed; ++i)
@@ -101,19 +231,30 @@ const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Typ
 
 reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource)
 {
+	return FindReferenceTarget(SourceType, FieldPath, bRowSource, {});
+}
+
+reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource, FStringView RowKey)
+{
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(SourceType);
 	if (info == nullptr || !info->bBound)
 	{
 		return reflect::InvalidTypeId;
 	}
-	const reflect::SReferenceInfo* reference = FindReferenceField(*info, StripRowFieldHead(FieldPath, bRowSource));
+	const reflect::SReferenceInfo* reference = FindReferenceField(*info, StripRowFieldHead(FieldPath, bRowSource, RowKey));
 	return reference != nullptr && IsRecordType(reference->Target) ? reference->Target : reflect::InvalidTypeId;
 }
 
 namespace
 {
-// The type that declares an edge's reference field: the record's, or for an edge from a sub-entry that sub-entry's (none
-// for a SubId the record does not declare).
+// What declares an edge's reference field: the record's type, or for an edge from a sub-entry that sub-entry's (none for a
+// SubId the record does not declare) with its label, a row's key.
+struct SEdgeSource
+{
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	FStringView Label;
+};
+
 class CEdgeSourceTypes
 {
 public:
@@ -121,28 +262,33 @@ public:
 		: Record(InRecord)
 	{}
 
-	[[nodiscard]] reflect::TypeId Get (const SEdgeDecl& Edge)
+	[[nodiscard]] SEdgeSource Get (const SEdgeDecl& Edge)
 	{
 		if (Edge.FromSub == 0u)
 		{
-			return Record.Type;
+			return SEdgeSource { Record.Type, {} };
 		}
-		if (SubTypes.empty())
+		if (Subs.empty())
 		{
-			SubTypes.reserve(Record.SubEntries.size());
-			for (const SSubEntryDecl& sub : Record.SubEntries)
+			Subs.reserve(Record.SubEntries.size());
+			for (uint32 i = 0u; i < Record.SubEntries.size(); ++i)
 			{
-				SubTypes.emplace_back(sub.SubId, sub.Type);
+				Subs.emplace_back(Record.SubEntries[i].SubId, i);
 			}
-			std::sort(SubTypes.begin(), SubTypes.end());
+			std::sort(Subs.begin(), Subs.end());
 		}
-		const auto found = std::lower_bound(SubTypes.begin(), SubTypes.end(), std::pair(Edge.FromSub, reflect::TypeId(0u)));
-		return found != SubTypes.end() && found->first == Edge.FromSub ? found->second : reflect::InvalidTypeId;
+		const auto found = std::lower_bound(Subs.begin(), Subs.end(), std::pair(Edge.FromSub, 0u));
+		if (found == Subs.end() || found->first != Edge.FromSub)
+		{
+			return {};
+		}
+		const SSubEntryDecl& sub = Record.SubEntries[found->second];
+		return SEdgeSource { sub.Type, sub.Label.View() };
 	}
 
 private:
 	const SRecordUpsert& Record;
-	std::vector<std::pair<uint64, reflect::TypeId>> SubTypes;   // (SubId, type), sorted when first needed
+	std::vector<std::pair<uint64, uint32>> Subs;   // (SubId, index in SubEntries), sorted when first needed
 };
 }
 
@@ -153,7 +299,8 @@ void RestoreExpectedTypes (SRecordUpsert& Record)
 	{
 		if (edge.ExpectedType == reflect::InvalidTypeId && !edge.FieldPath.IsEmpty() && HasAnyFlags(edge.Flags, EDepFlags::Declared))
 		{
-			edge.ExpectedType = FindReferenceTarget(sources.Get(edge), edge.FieldPath, edge.FromSub != 0u);
+			const SEdgeSource source = sources.Get(edge);
+			edge.ExpectedType = FindReferenceTarget(source.Type, edge.FieldPath, edge.FromSub != 0u, source.Label);
 		}
 	}
 }
@@ -176,8 +323,8 @@ void SetBundleDecls (SRecordUpsert& Record)
 		{
 			continue;
 		}
-		const reflect::TypeId source = sources.Get(edge);
-		const auto [it, bNew] = bundles.try_emplace(std::pair(source, StripRowFieldHead(edge.FieldPath, edge.FromSub != 0u)));
+		const auto [source, label] = sources.Get(edge);
+		const auto [it, bNew] = bundles.try_emplace(std::pair(source, StripRowFieldHead(edge.FieldPath, edge.FromSub != 0u, label)));
 		if (bNew)
 		{
 			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(source);

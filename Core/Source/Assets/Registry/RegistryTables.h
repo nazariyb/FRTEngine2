@@ -1259,10 +1259,18 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
 // A row's field path without its "Rows.<key>" or "Defaults" head (bRowSource: the path of a row's or a table default's
 // field, in its row type); any other path as it is.
 [[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource) noexcept;
-// The reference field of Type that a field path names (StripRowFieldHead's for a row): its fields in order, array indices
-// and map keys between them skipped, ending at the reference field or at an element of it (an array or a map of
-// references: "Decals.0"); of several that fit, the one with the most fields (a path "A.X.B" is the field A.X.B, not A.B
-// under a key "X"). Null when none matches.
+// The same for the path of a row whose key is known: a key may hold dots ("Rows.Cal.50.Icon" is the field Icon of the row
+// "Cal.50"), which the path alone does not tell. A path under another key is read as above, by its first dot.
+[[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource, FStringView RowKey) noexcept;
+/**
+ * The reference field of Type that a field path names (StripRowFieldHead's for a row), read as the gatherer writes one: the
+ * fields in order, an array's index or a keyed array's or a map's key after the container it is in, to the reference or to
+ * an element of it ("Decals.0"). A key is never taken for a field: "Parts.Icon.Mesh" is the field Parts.Mesh under the key
+ * "Icon". A key may hold dots; where a path can then be read in two ways ("Parts.A.Skin.Icon": Parts.Skin.Icon under "A", or
+ * Parts.Icon under "A.Skin"), the reading with the fewest characters in keys counts. A path no reference spells whole - of a
+ * struct inside itself, whose walk stops where it repeats, or one written without its indices - is matched by its field
+ * names alone, whatever stands between them. Null when none matches.
+ */
 [[nodiscard]] FRT_CORE_API const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath);
 /**
  * The type an edge's reference field names (SReferenceInfo::Target), from the field path the edge records and the type
@@ -1272,6 +1280,8 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
  * missing), and binding a pending record does for its edges, so REF003 and DATA005 see the type again.
  */
 [[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource);
+// The same for the path of a row whose key is known (StripRowFieldHead).
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource, FStringView RowKey);
 // FindReferenceTarget for each declared edge of a decoded record that holds no expected type (its row's type for an edge
 // from a sub-entry): what a snapshot's or a journal's decode calls once a record's types resolve.
 FRT_CORE_API void RestoreExpectedTypes (SRecordUpsert& Record);
