@@ -17,7 +17,9 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Assets/Catalog/CatalogQuery.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Diagnostics/Diagnostics.h"
@@ -168,6 +170,39 @@ public:
 	test::CFakeCatalog Catalog;
 	CHandCatalogView View;
 	std::map<uint64, FString> Names;
+};
+
+// A catalog that may not be asked for a record: a dev catalog compares from then on what the asset loads from (Find).
+class CNoFindCatalog final : public ICatalog
+{
+public:
+	explicit CNoFindCatalog (const test::CFakeCatalog& InCatalog) noexcept
+		: Catalog(InCatalog)
+	{}
+
+	[[nodiscard]] std::optional<SCatalogEntry> Find (SAssetId64 Id) const override
+	{
+		ADD_FAILURE() << "a query asked for a record";
+		return Catalog.Find(Id);
+	}
+	[[nodiscard]] SAssetId64 ResolveAlias (SAssetId64 Id) const override { return Catalog.ResolveAlias(Id); }
+	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override { Catalog.ForEachHardDependency(Id, Visit); }
+	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override { return Catalog.ResolvePath(MountPath); }
+	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override { return Catalog.ResolvePrimary(Alias, Name); }
+	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override { return Catalog.ResolveRow(Table, RowKey); }
+	void GetDebugName (SAssetId64 Id, FString& Out) const override { Catalog.GetDebugName(Id, Out); }
+	[[nodiscard]] bool IsInitialScanComplete () const override { return Catalog.IsInitialScanComplete(); }
+	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override { return Catalog.FindAssetId(Id); }
+	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
+	{
+		return Catalog.ForEachBundleMember(Id, Bundle, Visit);
+	}
+	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override { Catalog.ForEachPrimary(Alias, Visit); }
+	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override { return Catalog.GetPrimaryId(Id, Out); }
+	[[nodiscard]] const SCatalogView* GetView () const override { return Catalog.GetView(); }
+
+private:
+	const test::CFakeCatalog& Catalog;
 };
 
 struct SCase
@@ -577,4 +612,25 @@ TEST(CatalogQueryTest, OneTagIsReadAsTheRecordTypeThatDeclaresIt)
 	EXPECT_EQ(error.Message, "`Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`");
 	EXPECT_EQ(read(98u, world.Types.Shield, "Armor"), "none: untouched") << "whichever asset is asked for";
 	EXPECT_EQ(error.Code, Cook004);
+}
+
+TEST(CatalogQueryTest, AQueryReadsTheViewAndLoadsNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	const CNoFindCatalog catalog(world.Catalog);
+	const SCatalogView& view = *world.Catalog.GetView();
+	SDiagnostic error;
+	std::vector<SAssetId64> ids;
+	EXPECT_TRUE(RunCatalogQuery(view, catalog, CQueryWorld::Parse("Holder in (/Project/Helm.frt, TestRelic:TheCrown)"), ids, error)) << error.Message.CStr();
+	EXPECT_EQ(ids, std::vector<SAssetId64> { TestId(8u) });
+	EXPECT_FALSE(RunCatalogQuery(view, catalog, CQueryWorld::Parse("Holder=/Project/Hidden.frt"), ids, error)) << "it does not ship";
+	EXPECT_TRUE(RunCatalogQuery(view, catalog, SAssetQuery().WithId(SAssetId { TestGuid(40u), 0u }), ids, error)) << error.Message.CStr();
+	EXPECT_EQ(ids, std::vector<SAssetId64> { TestId(4u) });
+	std::vector<SRowKey> rows;
+	EXPECT_TRUE(RunCatalogQuery(view, catalog, CQueryWorld::Parse("table:Stats Gear=/Project/Helm.frt"), rows, error)) << error.Message.CStr();
+	EXPECT_EQ(rows, (std::vector<SRowKey> { { TestId(20u), MakeRowId("Elf") } }));
+	STagValue value;
+	EXPECT_TRUE(ReadCatalogTag(view, catalog, TestId(4u), world.Types.Gear, "Armor", value, error)) << error.Message.CStr();
+	EXPECT_EQ(value.AsInt64(), 5);
 }

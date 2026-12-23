@@ -74,6 +74,45 @@ namespace
 	return table != nullptr && FindCatalogColumn(*table, Key) != nullptr;
 }
 
+// Whether Type is Base or derives from it.
+[[nodiscard]] bool IsOfType (reflect::TypeId Type, reflect::TypeId Base) noexcept
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::STypeInfo* type = types.Get(Type);
+	for (uint32 depth = 0u; type != nullptr && type->Id != Base && depth < types.GetCount(); ++depth)
+	{
+		type = types.Get(type->Base);
+	}
+	return type != nullptr && type->Id == Base;
+}
+
+// A shipped asset: its type's table, and its place there.
+struct SShippedAsset
+{
+	const SCatalogTable* Table = nullptr;
+	uint32 Row = 0u;
+};
+
+/**
+ * The shipped asset with this canonical id, of the type Base or one derived from it if a Base is given. The view is asked and
+ * never ICatalog::Find, which is the loader's: a dev catalog compares what the asset loads from after every later commit.
+ */
+[[nodiscard]] std::optional<SShippedAsset> FindShippedAsset (const SCatalogView& View, SAssetId64 Id, reflect::TypeId Base = reflect::InvalidTypeId) noexcept
+{
+	for (const SCatalogTable& table : View.Types)
+	{
+		if (Base != reflect::InvalidTypeId && !IsOfType(table.Type, Base))
+		{
+			continue;
+		}
+		if (const std::optional<uint32> row = FindCatalogRow(table, Id.Value))
+		{
+			return SShippedAsset { &table, *row };
+		}
+	}
+	return std::nullopt;
+}
+
 // Why a key of a type is not in the view, and what to do about it. bSeveral: the query's scope has more types.
 [[nodiscard]] FString DescribeUncooked (reflect::TypeId Type, FStringView Key, bool bSeveral)
 {
@@ -581,13 +620,6 @@ private:
 		return true;
 	}
 
-	[[nodiscard]] bool Ships (SAssetId64 Id) const
-	{
-		const std::optional<SCatalogEntry> entry = Catalog.Find(Id);
-		const SCatalogTable* table = entry ? FindCatalogTypeTable(View, entry->Type) : nullptr;
-		return table != nullptr && FindCatalogRow(*table, Id.Value).has_value();
-	}
-
 	/**
 	 * A name in one of the text forms of §4.4: the shipped asset or row it names. bTable: a bare name is a table's. What it
 	 * names is checked against the view, not the catalog, since a dev catalog knows the records that do not ship as well.
@@ -637,7 +669,7 @@ private:
 				return true;
 			}
 		}
-		if (!found || !Ships(*found))
+		if (!found || !FindShippedAsset(View, *found))
 		{
 			return FailUncooked(Column, FString::Format("{}:{} names no asset that ships", What, Text));
 		}
@@ -1069,21 +1101,13 @@ bool ReadCatalogTag (const SCatalogView& View, const ICatalog& Catalog, SAssetId
 			: FString::Format("`{}` has no key '{}'", GetTypeName(RecordType), Key);
 		return false;
 	}
-	const std::optional<SCatalogEntry> entry = Catalog.Find(Catalog.ResolveAlias(Id));
-	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-	const reflect::STypeInfo* type = entry ? types.Get(entry->Type) : nullptr;
-	for (uint32 depth = 0u; type != nullptr && type->Id != RecordType && depth < types.GetCount(); ++depth)
-	{
-		type = types.Get(type->Base);
-	}
-	const SCatalogTable* table = type != nullptr && type->Id == RecordType ? FindCatalogTypeTable(View, entry->Type) : nullptr;
-	const SCatalogColumn* column = table != nullptr ? FindCatalogColumn(*table, GetTagKeys(RecordType)[*key].Name) : nullptr;
-	const std::optional<uint32> row = column != nullptr ? FindCatalogRow(*table, Catalog.ResolveAlias(Id).Value) : std::nullopt;
-	if (!row || !TestBit(column->Present, *row))
+	const std::optional<SShippedAsset> asset = FindShippedAsset(View, Catalog.ResolveAlias(Id), RecordType);
+	const SCatalogColumn* column = asset ? FindCatalogColumn(*asset->Table, GetTagKeys(RecordType)[*key].Name) : nullptr;
+	if (column == nullptr || !TestBit(column->Present, asset->Row))
 	{
 		return false;
 	}
-	Out = ReadCell(View, *column, column->Cells[*row]);
+	Out = ReadCell(View, *column, column->Cells[asset->Row]);
 	return true;
 }
 
