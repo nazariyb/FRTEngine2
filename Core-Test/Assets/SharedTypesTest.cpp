@@ -774,6 +774,9 @@ TEST(SharedTypesTest, DiagnosticCodesSpellTheSpecsCodes)
 	EXPECT_EQ(FormatDiagnosticCode(Ref004), "REF004");
 	EXPECT_EQ(FormatDiagnosticCode(Ref009), "REF009");
 	EXPECT_EQ(FormatDiagnosticCode(Name001), "NAME001");
+	EXPECT_EQ(FormatDiagnosticCode(Name003), "NAME003");
+	EXPECT_EQ(FormatDiagnosticCode(Rule003), "RULE003");
+	EXPECT_EQ(FormatDiagnosticCode(Cook004), "COOK004");
 	EXPECT_EQ(FormatDiagnosticCode(Meta010), "META010");
 }
 

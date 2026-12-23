@@ -1,14 +1,21 @@
 #pragma once
 
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
+#include <span>
+#include <type_traits>
 #include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
+#include "Assets/AssetRef.h"
 #include "Assets/AssetRefConst.h"
+#include "Assets/Manager/TransientEncoder.h"
+#include "Assets/PrimaryAssetId.h"
+#include "Assets/Registry/AssetQuery.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
@@ -20,12 +27,18 @@
  * and ResolveRow, so it resolves the same in dev and in a package (the cook writes PATHS, FormerPaths included, and
  * PRIMARY). SGameContext::Assets is a reference to it.
  *
- * M6's surface (decision 4): Resolve (an FRT_ASSET constant, or the three text forms of §4.4 - a mount path with an
- * optional "#label", "Alias:Name", "DataTable:Name#Row"), LoadNow and TryGet, ReadRaw, the streamable manager, the
- * catalog, IsIdle, DumpLoaded and ExplainResidency. M10 adds Resolve(SPrimaryAssetId), GetPrimaryAssetIds, Query,
- * QueryRows, GetTag, LoadPrimary*, LoadByQuery, LoadRows and ChangeBundles as further exported non-virtual members (no ABI
- * change). A GUID constant resolves to GetIdOf(Ref) with no lookup; dev builds check its path hint once and log a stale
- * one (`[assets]`). No inline member touches data. Main thread.
+ * - The directory: Resolve takes an FRT_ASSET constant, the three text forms of §4.4 (a mount path with an optional
+ *   "#label", "Alias:Name", "DataTable:Name#Row") or an SPrimaryAssetId. A GUID constant resolves to GetIdOf(Ref) with no
+ *   lookup; dev builds check its path hint once and log a stale one (`[assets]`).
+ * - Metadata: GetPrimaryAssetIds, Query, QueryRows and GetTag see what a package holds, in dev too (§10.6): the records the
+ *   cook ships and the keys it ships of them (meta::CookTag, and the system columns $Type, $Name, $PrimaryName and
+ *   $Chunk). So a query that works in Play works in the package, and one that names anything else is refused in the editor
+ *   first (COOK004).
+ * - Loading: one request type, the CStreamableHandle, whichever call makes it (§10.4). What a request loads stays loaded
+ *   while the caller holds the handle, and no other request's bundles or release changes that.
+ *
+ * Main thread (asserted by the calls of this class). Every member is exported and not virtual; an inline one only forwards
+ * and touches no data, so members are added without an ABI change.
  */
 namespace frt::assets
 {
@@ -55,8 +68,76 @@ public:
 	// ---- Directory (no I/O) ----
 	[[nodiscard]] std::optional<SAssetId64> Resolve (SAssetRefConst Ref) const;
 	[[nodiscard]] std::optional<SAssetId64> Resolve (FStringView Text) const;
+	// The primary asset of that name, by its current name or a former one; nullopt when there is none. In dev it resolves an
+	// asset the cook leaves out too, which a package answers LOAD003 for.
+	[[nodiscard]] std::optional<SAssetId64> Resolve (const SPrimaryAssetId& Id) const;
+	// Every shipped primary asset of an alias ("Weapon", in any case) by its current name, ordered by folded name, then id.
+	// Out is replaced; an unknown alias leaves it empty.
+	void GetPrimaryAssetIds (FStringView Alias, std::vector<SPrimaryAssetId>& Out) const;
+
+	// ---- Runtime queries (no I/O; §10.6) ----
+	/**
+	 * The shipped assets and sub-assets Query matches, replacing Out, and how many. Ordered by the query's order key, then
+	 * by id, in dev as in a package. A query that does not compile - a key the cook does not ship, an editor scope (a
+	 * folder, a label, text, `ref:`), rows, a reference literal that names no shipped asset, groups nested deeper than
+	 * MaxGroupDepth - returns 0 with Out empty and OutError (when given) filled, and logs its message once.
+	 */
+	uint32 Query (const SAssetQuery& Query, std::vector<SAssetId64>& Out, SDiagnostic* OutError = nullptr) const;
+	// The same over the rows of the tables whose row type has meta::CookRowTags, ordered by the order key, the table's id,
+	// then the row's. A query of assets does not compile here.
+	uint32 QueryRows (const SAssetQuery& Query, std::vector<SRowKey>& Out, SDiagnostic* OutError = nullptr) const;
+	/**
+	 * The cooked tag of the reflected field Field of asset Id, without loading it: `GetTag(Id, &SWeapon::Damage, Out)`, or
+	 * `GetTag<SWeapon>(Id, &SItem::Price, Out)` for a field of a base. Out is the field's own type - a bool, a number, a
+	 * reflected enum, an FString - or an SAssetId64 for an asset reference. A field that holds many values, and any other
+	 * type, does not compile. False, Out untouched: Id's type is not the record type or derived from it, the asset has no
+	 * value for the field, or the cook does not ship it (COOK004, said once).
+	 */
+	template <typename TRecord = void, typename B, typename M, typename TOut>
+		requires typed_query::CTagReadableAs<M, TOut> && typed_query::CRecordOf<TRecord, B>
+	bool GetTag (SAssetId64 Id, M B::* Field, TOut& Out) const
+	{
+		using TType = typed_query::TRecordOf<TRecord, B>;
+		const FString key = typed_query::GetFieldKey(static_cast<M TType::*>(Field));
+		STagValue value;
+		return GetTagValue(Id, reflect::TTypeTraits<TType>::Name, key, value) && typed_query::ReadTagValue(value, Out);
+	}
 
 	// ---- Loading ----
+	/**
+	 * One request for a primary asset and the named bundles of it (§10.3, §10.4). A bundle's members that are primary bring
+	 * the members of their bundle of the same name, and so on. Entry 0 is the asset itself (`Handle.Get<SWeapon>()`), the
+	 * members follow, each once. Names compare under the portable fold; one that the type does not declare is a warning.
+	 * An asset that is not there, or is not primary, gives a completed handle whose entry 0 failed (LOAD001; LOAD003 in a
+	 * package), never a null handle. A request made before the initial scan ends, or during a module barrier, is not complete
+	 * before it has been expanded. At Normal and below it waits while a pool it needs is over its budget: a caller about to
+	 * wait asks for High. A plain asset is loaded by CStreamableManager::Request or a load set.
+	 */
+	CStreamableHandle LoadPrimary (const SPrimaryAssetId& Id, std::initializer_list<FStringView> Bundles = {},
+		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
+	CStreamableHandle LoadPrimary (SAssetId64 Id, std::initializer_list<FStringView> Bundles = {},
+		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
+	// The same for several assets, of one type or of many: entries 0 to n - 1 are Ids in order - a null, unknown or non-primary
+	// one as a failed entry, a repeated one at each of its places - and the bundles' members follow, each once.
+	CStreamableHandle LoadPrimaries (std::span<const SAssetId64> Ids, std::initializer_list<FStringView> Bundles,
+		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
+	// One request for what Query answers, in its order. The query runs once, when the request resolves: assets that match
+	// later are not added. Nothing found is a completed handle; a query that does not compile is one with a failure (COOK004).
+	CStreamableHandle LoadByQuery (const SAssetQuery& Query, ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current());
+	// One request for the tables of these rows, each table once, in the order they first appear.
+	CStreamableHandle LoadRows (std::span<const SRowKey> Rows, ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current());
+	/**
+	 * Makes Request, a request of LoadPrimary or LoadPrimaries, one for its bundles with Add added and then Remove taken
+	 * away. The handle keeps its value. What both targets share stays loaded throughout and keeps its payload; what is only
+	 * in the new one loads (IsComplete is false meanwhile); what is only in the old one is let go once the new part has
+	 * loaded or failed. Entries 0 to n - 1 stay the primary assets; the members' indices change. Callbacks still pending run
+	 * once, when the request next completes. No difference: nothing happens. Any other handle - of a plain request, a query
+	 * or a combined one, empty, released or cancelled - is refused with one error and stays as it is.
+	 */
+	void ChangeBundles (CStreamableHandle& Request, std::initializer_list<FStringView> Add, std::initializer_list<FStringView> Remove);
+
 	// Explicit, accounted synchronous loads (§8.11): the payload when Ready, the Failed placeholder after a failure;
 	// empty when the reference does not resolve or names another type.
 	template <typename T>
@@ -75,14 +156,48 @@ public:
 	{
 		return TAssetPtr<T>::FromSlot(TryGetSlot(Ref));
 	}
+	// The same by primary name: Resolve, then TryGet. Empty when the name resolves to nothing or its asset is not resident.
+	template <typename T>
+	TAssetPtr<T> TryGet (const SPrimaryAssetId& Id) const
+	{
+		return TAssetPtr<T>::FromSlot(TryGetSlot(Id));
+	}
 	// A Raw asset's bytes (fonts, JSON): LoadNow, a copy into Out, the release (the slot drops to the soft cache). False,
 	// Out empty, when it does not resolve, failed or is not frt.Raw.
 	bool ReadRaw (SAssetRefConst Ref, std::vector<uint8>& Out, std::source_location Where = std::source_location::current());
+
+	/**
+	 * An asset made at run time (§8.14): Payload - a value of a reflected DataAsset type, or a graphics::SMaterial - as a slot
+	 * of its own, Ready on return, which lives while something holds it. Payload is moved from and what the slot serves never
+	 * changes afterwards. Nothing else compiles (TransientEncoder.h); geometry is registered through SRenderModel::FromMesh.
+	 *
+	 * Identity names the content, not the call: Generator says what made it, ParamsHash is a hash of everything the payload
+	 * depends on. The same identity with equal content gives the slot that is still held, and this payload is dropped;
+	 * with other content it registers apart and logs one "transient identity collision". So a wrong identity costs a share
+	 * and never gives a wrong asset.
+	 *
+	 * Each hard reference in Payload must name an asset with a file that is loaded now; the slot keeps it loaded. One that is
+	 * not, or that names a transient, is refused: one LOAD001 that names the field and Where, and an empty handle.
+	 *
+	 * Main thread; never from Finalize, Unload, a pool tick or a registry callback (asserted).
+	 */
+	template <typename T>
+		requires (!std::is_reference_v<T> && !std::is_const_v<T>) && CTransientPayload<T>
+	TAssetPtr<T> RegisterTransient (T&& Payload, const SDerivedIdentity& Identity, std::source_location Where = std::source_location::current())
+	{
+		return RegisterTransientPayload(reflect::TTypeTraits<T>::Name, &Payload, Identity, Where).template Get<T>();
+	}
 
 	// The untyped halves of the templates above.
 	HAsset LoadNowSlot (SAssetRefConst Ref, std::source_location Where = std::source_location::current());
 	HAsset LoadNowSlot (FStringView Text, std::source_location Where = std::source_location::current());
 	[[nodiscard]] HAsset TryGetSlot (SAssetRefConst Ref) const;
+	[[nodiscard]] HAsset TryGetSlot (const SPrimaryAssetId& Id) const;
+	// The stored value of the cooked key Key of asset Id, when Id's type is TypeName or derived from it.
+	bool GetTagValue (SAssetId64 Id, FStringView TypeName, FStringView Key, STagValue& Out) const;
+	// Payload: an object of the C++ type whose reflected name is TypeName, which the call may move from. A completed request
+	// that holds the slot, or an empty handle when nothing was registered.
+	CStreamableHandle RegisterTransientPayload (FStringView TypeName, void* Payload, const SDerivedIdentity& Identity, std::source_location Where);
 
 	// ---- Mechanism and audit ----
 	[[nodiscard]] CStreamableManager& GetStreamableManager ();

@@ -305,6 +305,13 @@ void CLoadSet::Clear ()
 	Impl->Slots.clear();
 }
 
+void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetId64> NewIds, std::initializer_list<FStringView> /*Bundles*/,
+	std::source_location Where)
+{
+	log::Error(log::Assets, "transition from load set {} to {} ({} assets) from {}:{}: not built yet, both stay as they are", Old.GetName(),
+		New.GetName(), NewIds.size(), Where.file_name(), Where.line());
+}
+
 FStringView CLoadSet::GetName () const noexcept
 {
 	return Impl->Name;

@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <unordered_set>
+#include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
@@ -111,6 +112,16 @@ struct CAssetManager::SImpl
 		const bool bDev = CStreamableManager::SImpl::Of(*Desc.Streamable).Provider != nullptr;
 		log::Error(log::Assets, "{} LoadNow(\"{}\"): the name names no asset the catalog holds", FormatDiagnosticCode(bDev ? Load001 : Load003),
 			Text);
+	}
+
+	// A call whose requests are not built yet: one error, and a completed handle of Count entries, each failed.
+	CStreamableHandle RefuseNotBuilt (FStringView Call, uint64 Count, ELoadPriority Priority, const std::source_location& Where)
+	{
+		log::Error(log::Assets, "{} from {}:{}: not built yet, nothing is loaded", Call, Where.file_name(), Where.line());
+		SRequestEntry failed;
+		failed.bResolved = true;   // to no slot: what a request counts as a failure
+		const std::vector<SRequestEntry> entries(Count, failed);
+		return CStreamableManager::SImpl::Of(*Desc.Streamable).MakeRequest(entries, Priority, Where.file_name(), Where.line());
 	}
 };
 
@@ -227,6 +238,47 @@ HAsset CAssetManager::TryGetSlot (SAssetRefConst Ref) const
 	// The slot table maps canonical ids (decision 22): a consolidated GUID's constant finds its asset's slot.
 	const SAssetId64 canonical = Impl->Catalog().ResolveAlias(*id);
 	return detail::FindResident(canonical.IsValid() ? canonical : *id);
+}
+
+HAsset CAssetManager::TryGetSlot (const SPrimaryAssetId& Id) const
+{
+	const std::optional<SAssetId64> id = Resolve(Id);   // a name resolves to a canonical id
+	return id.has_value() ? detail::FindResident(*id) : HAsset {};
+}
+
+CStreamableHandle CAssetManager::LoadPrimary (const SPrimaryAssetId& Id, std::initializer_list<FStringView> /*Bundles*/, ELoadPriority Priority,
+	std::source_location Where)
+{
+	FString text;
+	Id.AppendText(text);
+	return Impl->RefuseNotBuilt(FString::Format("LoadPrimary({})", text), 1u, Priority, Where);
+}
+
+CStreamableHandle CAssetManager::LoadPrimary (SAssetId64 Id, std::initializer_list<FStringView> /*Bundles*/, ELoadPriority Priority,
+	std::source_location Where)
+{
+	return Impl->RefuseNotBuilt(FString::Format("LoadPrimary({:016x})", Id.Value), 1u, Priority, Where);
+}
+
+CStreamableHandle CAssetManager::LoadPrimaries (std::span<const SAssetId64> Ids, std::initializer_list<FStringView> /*Bundles*/,
+	ELoadPriority Priority, std::source_location Where)
+{
+	return Impl->RefuseNotBuilt(FString::Format("LoadPrimaries of {} assets", Ids.size()), Ids.size(), Priority, Where);
+}
+
+CStreamableHandle CAssetManager::LoadByQuery (const SAssetQuery& Query, ELoadPriority Priority, std::source_location Where)
+{
+	return Impl->RefuseNotBuilt(FString::Format("LoadByQuery({})", Query.Describe()), 1u, Priority, Where);
+}
+
+CStreamableHandle CAssetManager::LoadRows (std::span<const SRowKey> Rows, ELoadPriority Priority, std::source_location Where)
+{
+	return Impl->RefuseNotBuilt(FString::Format("LoadRows of {} rows", Rows.size()), Rows.size(), Priority, Where);
+}
+
+void CAssetManager::ChangeBundles (CStreamableHandle& Request, std::initializer_list<FStringView> /*Add*/, std::initializer_list<FStringView> /*Remove*/)
+{
+	log::Error(log::Assets, "ChangeBundles of the request from {}: not built yet, the request stays as it is", Request.GetDebugName());
 }
 
 CStreamableManager& CAssetManager::GetStreamableManager ()
