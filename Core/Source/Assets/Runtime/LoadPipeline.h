@@ -568,12 +568,12 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] bool PrepareExpansion (SRequest& Request);
 	/**
 	 * Expands Request again and makes it hold that instead of what it holds (see the header comment). NewPlace: the request's
-	 * index, when it takes a new place in the issue order (a change of a request that was resolved, never inside a wait: a
-	 * deterministic wait finalizes only up to the newest place it knew); None keeps the one it has (a request that still
-	 * waits to be resolved). True when anything changed; then ResolveEntries loads what is new.
+	 * index, when it takes a new place in the issue order (a change of a request that was resolved); None keeps the one it has
+	 * (a request that still waits to be resolved). True when anything changed; then ResolveEntries loads what is new.
 	 */
 	bool RetargetRequest (SRequest& Request, uint32 NewPlace);
-	// A new Sequence and IssueFrame for the request at Index, which every open loading phase waits for from now on.
+	// A new Sequence and IssueFrame for the request at Index, which every open loading phase waits for from now on. A wait for it
+	// that runs now follows: a deterministic one finalizes only up to the newest place it knows.
 	void TakeNewPlace (SRequest& Request, uint32 Index);
 	// CAssetManager::ChangeBundles. Null, or why the request cannot change.
 	[[nodiscard]] const char* ChangeRequestBundles (const CStreamableHandle& Handle, std::span<const FStringView> Add, std::span<const FStringView> Remove);

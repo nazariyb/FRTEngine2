@@ -1076,6 +1076,12 @@ void CStreamableManager::SImpl::TakeNewPlace (SRequest& Request, uint32 Index)
 			phase.Requests.push_back(key);
 		}
 	}
+	if (std::find(WaitTargets.begin(), WaitTargets.end(), key) != WaitTargets.end())
+	{
+		// Changed while a wait for it runs, by a type's Finalize or a registry callback: the wait goes up to the new place, or a
+		// deterministic one would never finalize what the change added.
+		WaitMaxKey = std::max(WaitMaxKey, SIssueOrder { Request.Sequence, ~0ull });
+	}
 }
 
 bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPlace)

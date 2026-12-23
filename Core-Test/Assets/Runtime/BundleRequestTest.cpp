@@ -1262,6 +1262,44 @@ TEST(BundleRequest, ADeterministicWaitForAChangedRequestEnds)
 	}
 }
 
+// The same for a change made while the wait runs, where no wait may be but a request may change: in a type's Finalize, and in a
+// registry callback.
+TEST(BundleRequest, ADeterministicWaitForARequestThatChangesInsideItEnds)
+{
+	for (const bool bInFinalize : { true, false })
+	{
+		CBundleWorld world(SStreamableWorldDesc { .MaxDelayMs = 1.0 });
+		AddRifle(world);
+		world.AddBlobs(20u, 21u);
+		world.World.Engine().SetDeterministic(true, 2u);
+		CStreamableHandle handle = world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" });
+		CStreamableHandle between = world.World.Get().Request(std::vector<SAssetId64> { TestId(20u) });
+		uint32 changes = 0u;
+		const auto change = [&]
+		{
+			if (changes++ == 0u)
+			{
+				world.Manager.ChangeBundles(handle, { "World" }, {});
+			}
+		};
+		if (bInFinalize)
+		{
+			world.World.Types.Blob.FinalizeHook = [&] (const SFinalizeContext& /*Ctx*/) { change(); };
+		}
+		else
+		{
+			world.World.Catalog.OnTick = [&] (EPumpScope /*Scope*/) { change(); };
+		}
+		EXPECT_TRUE(handle.WaitUntilComplete(10.0)) << bInFinalize;
+		world.World.Types.Blob.FinalizeHook = nullptr;
+		world.World.Catalog.OnTick = nullptr;
+		EXPECT_GE(changes, 1u);
+		EXPECT_EQ(NumbersOf(handle), Join({ { 1u }, ById({ 2u, 3u }), { 4u } }));
+		EXPECT_EQ(world.StateOf(4u), EAssetState::Ready) << bInFinalize;
+		EXPECT_TRUE(between.IsComplete()) << "asked for before the change, so issued before it";
+	}
+}
+
 // Release drops every ref and pin the request has, a leaving member's too, and the next Pump stops the load nothing holds any
 // more, whose own refs go with it; Cancel does all of it at once; the handle's end is a Release.
 TEST(BundleRequest, EndingARequestDuringAChangeLetsEverythingGo)
