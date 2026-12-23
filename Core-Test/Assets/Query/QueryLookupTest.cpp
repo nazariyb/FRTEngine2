@@ -913,7 +913,8 @@ TEST(QueryLookupTest, AnEnumNameComparesWithinEachTypesOwnEnumWhenTwoTypesShareT
 	EXPECT_EQ(Query(view, "rows Kind=1"), List({ "/Project/Data/Ammo.frt#Pistol9mm", "/Project/Data/Perks.frt#Cloak" })) << "numbers compare in both";
 	const SDiagnostic error = QueryError(view, "rows Kind=Plasma");
 	EXPECT_EQ(error.Column, 6u);
-	EXPECT_TRUE(error.Message.View().Contains("Kinetic, Fire, Shock")) << error.Message.CStr();
+	EXPECT_TRUE(error.Message.View().Contains("frt.InputAction.Kind is an enum of frt.InputActionKind (Button, Axis)"))
+		<< "Core's type comes first: " << error.Message.CStr();
 }
 
 TEST(QueryLookupTest, TypeTermsResolveReflectedTypesWithTheirDerivedTypesThenAssetTypesAndShortNamesAcrossBoth)
