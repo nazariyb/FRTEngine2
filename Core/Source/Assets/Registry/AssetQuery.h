@@ -273,6 +273,9 @@ struct SQueryOrder
 	uint32 Column = 0u;
 };
 
+// How deep groups may nest: the parser refuses a deeper text.
+inline constexpr uint32 MaxGroupDepth = 32u;
+
 struct SAssetQuery;
 
 // One OR group: at least one alternative holds.
