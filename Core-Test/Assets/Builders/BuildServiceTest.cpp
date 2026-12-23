@@ -123,8 +123,8 @@ constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
 constexpr FStringLiteral DocumentExtensions[] = { ".tdoc" };
 constexpr FStringLiteral FlakyExtensions[] = { ".flaky" };
 
-// "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - as the DataTable
-// builder reads its row renames - and the file beside its source named "<source>.side", which no importer claims; then its
+// "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - a file with no
+// record of its own - and the file beside its source named "<source>.side", which no importer claims; then its
 // source. Header = "reader:" + the source + "|" + the meta's bytes + "|" + the side file's ("-" for one it cannot read).
 // Reading the files before the source puts them before the ReadSource hook, so a held step has read them.
 class CReaderTestBuilder final : public test::CTestBuilderBase
@@ -1307,9 +1307,9 @@ TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRan
 }
 
 // The same on the in-memory path (its source has CRLF, VCS001: no main-thread fast path), for a step that reads files that
-// have neither a record nor a companion row - its own meta, as the DataTable builder reads its row renames, and a file no
-// importer claims: another file saved during each of its steps plans it again, in memory again, so it stays Building while
-// the saves keep coming (§7.9's known limit); the first step no save overlaps makes it Ready over the same bytes.
+// have neither a record nor a companion row - its own meta and a file no importer claims: another file saved during each of
+// its steps plans it again, in memory again, so it stays Building while the saves keep coming (§7.9's known limit); the
+// first step no save overlaps makes it Ready over the same bytes.
 TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsIsPlannedAgainWhileAnotherFileIsSavedDuringItsStepsAndBecomesReadyOnceTheyStop)
 {
 	constexpr FStringView guid = "5a4b3c2d1e0f49a8b7c6d5e4f3a2b1c0";

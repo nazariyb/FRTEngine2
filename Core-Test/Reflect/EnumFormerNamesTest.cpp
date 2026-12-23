@@ -1275,7 +1275,7 @@ TEST(EnumFormerNamesTest, AddingAFormerNameChangesTheGatherHashAndNoOtherHashOfT
 	const SSchemaRecord without = record(*test::TypeDescOf<enumformer::SItemBare>());
 	ASSERT_TRUE(with.GatherHash.IsValid() && without.GatherHash.IsValid());
 	EXPECT_NE(with.GatherHash, without.GatherHash) << "gathering accepts other names: the tag schema moves";
-	EXPECT_EQ(with.SchemaHashDev, without.SchemaHashDev) << "an enum cooks as its value: no payload rebuilds";
+	EXPECT_EQ(with.SchemaHashDev, without.SchemaHashDev) << "an enum cooks as its value: no cooked stream changes";
 	EXPECT_EQ(with.SchemaHashCook, without.SchemaHashCook);
 	EXPECT_EQ(with.LayoutHash, without.LayoutHash);
 	EXPECT_EQ(with.DefaultsHash, without.DefaultsHash);

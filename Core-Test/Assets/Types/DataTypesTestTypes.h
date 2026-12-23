@@ -301,12 +301,23 @@ public:
 	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
 	bool IsCancelled () const override { return false; }
 	const assets::SBuildAssetInfo& GetAsset () const override { return Asset; }
-	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
-	assets::EInputResult GetIntermediate (FStringView /*Value*/, assets::SBlobView& Out) override
+	// The record's Translate step, when Intermediates gives it one: its values by name.
+	assets::EInputResult GetIntermediate (FStringView Value, assets::SBlobView& Out) override
 	{
 		Out = assets::SBlobView {};
+		for (const auto& [name, bytes] : Intermediates.value_or(std::vector<std::pair<FString, std::vector<uint8>>>()))
+		{
+			if (name.View() == Value)
+			{
+				IntermediateRead = bytes;   // the view stays valid as long as the context
+				Out.Bytes = IntermediateRead;
+				Out.Hash = hash::HashContent(IntermediateRead);
+				return assets::EInputResult::Ok;
+			}
+		}
 		return assets::EInputResult::Missing;
 	}
+	// M9a's appended member (AssetBuilder.h): this fake has no SubAssets.Remap.
 	bool GetSubAssetRemap (FStringView /*Label*/, assets::SAssetId& Out, assets::EAssetTypeIndex& OutAssetType) override
 	{
 		Out = assets::SAssetId {};
@@ -314,7 +325,7 @@ public:
 		return false;
 	}
 
-	// M9c (decision 50): no tool runs here, and the record has no Translate step.
+	// M9c (decision 50): no tool runs here.
 	assets::EInputResult RunTool (const assets::SToolRequest& /*Request*/, assets::SToolResult& /*Out*/) override
 	{
 		return assets::EInputResult::Missing;
@@ -322,7 +333,14 @@ public:
 
 	bool HasTranslate () const override
 	{
-		return false;
+		return Intermediates.has_value();
+	}
+
+	// The meta's SubAssets.Renamed: Renames, by label.
+	void GetSubAssetRenames (std::vector<std::pair<FString, FString>>& Out) override
+	{
+		++RenamesAsked;
+		Out = Renames;
 	}
 
 	[[nodiscard]] bool HasCode (uint32 Code) const
@@ -351,7 +369,11 @@ public:
 	assets::SBuildAssetInfo Asset;
 	assets::STargetView Target;
 	std::vector<std::pair<FString, assets::SAssetId>> Paths;
-	std::vector<std::pair<FString, FString>> Files;   // what ReadInputFile reads, by mount path (a meta beside the source)
+	std::vector<std::pair<FString, FString>> Files;   // what ReadInputFile reads, by mount path (a file beside the source)
+	std::optional<std::vector<std::pair<FString, std::vector<uint8>>>> Intermediates;   // set: the record has a Translate step
+	std::vector<uint8> IntermediateRead;
+	std::vector<std::pair<FString, FString>> Renames;   // label -> the older label whose id it keeps
+	uint32 RenamesAsked = 0u;
 	// An upstream's output value, by asset and value name, and what GetUpstream answers for it (NotReady: the build service's
 	// answer before the upstream's step built; Ok: Bytes, with their content hash).
 	struct SUpstream
