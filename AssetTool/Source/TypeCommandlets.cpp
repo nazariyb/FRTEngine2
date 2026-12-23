@@ -261,6 +261,10 @@ FString DescribeTypeLine (const STypeInfo& Info, const CTypeRegistry& Registry)
 	{
 		line.AppendFormat(", formerly {}", JoinNames(ToStrings(Info.FormerTypeNames)));
 	}
+	if (Info.Flags != reflect::EFieldFlags::None)
+	{
+		line.AppendFormat(", {}", enum_::FormatFlags(Info.Flags));
+	}
 	return line;
 }
 
@@ -322,6 +326,10 @@ void PrintTypesMarkdown (const CCommandletContext& Context, const CTypeRegistry&
 		{
 			about.AppendFormat("; formerly {}", JoinNames(ToStrings(info->FormerTypeNames), "`"));
 		}
+		if (info->Flags != reflect::EFieldFlags::None)
+		{
+			about.AppendFormat("; {}", enum_::FormatFlags(info->Flags, ' '));
+		}
 		about += '.';
 		if (const FStringView tooltip = GetTooltip(*info, nullptr); !tooltip.IsEmpty())
 		{
@@ -380,10 +388,12 @@ void PrintTypesJson (const CCommandletContext& Context, const CTypeRegistry& Reg
 		}
 		const std::vector<FString> formerNames = ToStrings(info->FormerTypeNames);
 		const std::vector<FString> entries = GetEntryNames(*info);
+		const std::vector<FString> typeFlags = enum_::GetFlagNames(info->Flags);
 		Context.PrintJson(CJsonObject().AddString("kind", "type").AddString("name", info->Name).AddString("typeKind", enum_::ToString(info->Kind))
 			.AddString("role", enum_::ToString(info->Role)).AddUInt("version", info->Version).AddString("module", info->Module)
 			.AddString("base", info->Base != reflect::InvalidTypeId ? GetTypeName(Registry, info->Base) : FStringView())
-			.AddStringArray("formerNames", formerNames).AddObjectArray("fields", fields).AddStringArray("entries", entries)
+			.AddStringArray("flags", typeFlags).AddStringArray("formerNames", formerNames).AddObjectArray("fields", fields)
+			.AddStringArray("entries", entries)
 			.AddObjectArray("computedTags", tags));
 	}
 }

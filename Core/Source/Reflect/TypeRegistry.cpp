@@ -2287,6 +2287,12 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 	}
 
+	if (HasAnyFlags(Desc.Flags, EFieldFlags::CookRowTags) && Desc.Role != ETypeRole::TableRow)
+	{
+		s.Fail("type '{}': meta::CookRowTags on a {} type: only a TableRow type has rows to ship", name, enum_::ToString(Desc.Role));
+		return refuse();
+	}
+
 	const uint32 formerTypeNameCount = static_cast<uint32>(Desc.FormerTypeNames.size());
 	FStringView* formerTypeNameSlots = s.NameLists.Take(entry.FormerTypeNameSlots, formerTypeNameCount);
 	if ((formerTypeNameSlots == nullptr && formerTypeNameCount != 0u)
