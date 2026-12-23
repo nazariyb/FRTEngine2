@@ -11,9 +11,9 @@
 //   project of one salt; a map that disagrees gets an override and a line; actions in another order than by name, unknown
 //   keys and comments are reported line by line;
 // - a map with an empty, repeated or `$` action name, one with a line that cannot be told the meaning of, one whose action
-//   is refused or is no input action, or has no file and a name no file can have, a file whose `.frt` exists or is
+//   is refused, ambiguous or no input action, or has no file and a name no file can have, a file whose `.frt` exists or is
 //   another legacy file's too, and one with no meta are refused with their line and left as they are, while the others move;
-//   an action is made for no refused map, and no operation is left half done;
+//   an action is made for no refused map, and no operation is left half done; a document past the journal's limit stops the root;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
 //   finding its actions where they moved to;
 // - an action whose name has a dot is the file of that name.
@@ -598,6 +598,7 @@ TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftF
 	constexpr SCase cases[] =
 	{
 		{ "version: 1\naction:\nbind: Key W\n", 2u, "names no action" },
+		{ "version: 1\naction:\nbind: Key W\naction:\nbind: Key E\n", 4u, "lines 2 and 4 name no action" },
 		{ "version: 1\naction: Jump\nbind: Key W\naction: Fire\naction: Jump\nbind: Key E\n", 5u, "lines 2 and 5 both name the action 'Jump'" },
 		{ "version: 1\naction: $asset\nbind: Key W\n", 2u, "starts with '$'" },
 		{ "version: 1\naction: Jump\ntype: Trigger\n", 3u, "'Trigger' is neither Button nor Axis" },
@@ -690,6 +691,52 @@ TEST(MigrateInputTest, AnActionWithADotInItsNameIsTheFileThatBecomesItsDocument)
 		<< Describe(refused).CStr();
 	EXPECT_NE(FindProblem(refused, "/Project/Input/Other.frtinputmap",
 		"has no file, and /Project/Input/Map.frt, where it would get one, is taken by /Project/Input/Map.frtinputmap"), nullptr) << Describe(refused).CStr();
+}
+
+// What the registry cannot tell the run is not guessed: two files that differ in case alone where the name leads (a
+// case-sensitive folder holds both), and a file there that is no asset.
+TEST(MigrateInputTest, AnActionThatIsAmbiguousOrNoAssetIsLeftForAPerson)
+{
+	CInputProject project("Двозначна дія");
+	const bool bCaseSensitive = test::discovery::MakeCaseSensitive(project.Tree.Tree.ProjectContent());
+	if (bCaseSensitive)
+	{
+		project.WriteAsset("Input/Jump.frtinputaction", "version: 1\n", JumpGuid);
+		project.WriteAsset("Input/jump.frtinputaction", "version: 1\n", FireGuid);
+		project.WriteAsset("Input/Ambiguous.frtinputmap", "version: 1\naction: Jump\n", MapGuid);
+	}
+	project.Write("Input/Notes.unknown", "no asset");
+	project.WriteAsset("Input/NoAsset.frtinputmap", "version: 1\naction: Notes.unknown\n", OtherMapGuid);
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	const SMigrateResult result = Migrate(project);
+	EXPECT_EQ(result.Refused.size(), bCaseSensitive ? 4u : 1u) << Describe(result).CStr();
+	EXPECT_EQ(FindProblem(result, "/Project/Input/Ambiguous.frtinputmap", "line 2: the action 'Jump' is ambiguous: ") != nullptr, bCaseSensitive)
+		<< Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/NoAsset.frtinputmap", "is /Project/Input/Notes.unknown, a file that is no asset"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+	if (!bCaseSensitive)
+	{
+		GTEST_SKIP() << "this volume cannot make a directory case-sensitive (NTFS, and on some Windows versions WSL, is needed): no ambiguous name";
+	}
+}
+
+// The journal holds a step's bytes, up to a limit: a document past it stops the root before anything is written.
+TEST(MigrateInputTest, ADocumentPastTheJournalsLimitStopsTheRootBeforeAnythingIsWritten)
+{
+	CInputProject project("Завелика мапа");
+	project.WriteFlyInput();
+	std::vector<uint8> blanks(17u * 1024u * 1024u, uint8(' '));
+	FString text("version: 1\naction: IA_MoveUp\nbind: Key Space");
+	text += FStringView(reinterpret_cast<const char*>(blanks.data()), static_cast<uint32>(blanks.size()));
+	text += "scale=2\n";
+	project.WriteAsset("Input/IAM_Large.frtinputmap", text, MapGuid);
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	const SMigrateResult result = Migrate(project);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_TRUE(result.Error.View().Contains("/Project/Input/IAM_Large.frt would be past what the operation journal holds in one step; nothing in /Project was written"))
+		<< result.Error.CStr();
+	EXPECT_TRUE(SnapshotFiles(project.Root()) == before);
 }
 
 TEST(MigrateInputTest, AFileWhoseDocumentIsTakenAndWhateverNeedsOneThatStaysAreRefused)
