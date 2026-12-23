@@ -402,17 +402,18 @@ TEST(LoadedAssetsPanelTest, TheRequestsShowTheirPrimaryAssetsBundlesAndWhatThese
 
 #if !defined(FRT_HEADLESS)
 	{
-		// The section and the request's own node open, as a user opens them.
+		// The section and the request's own node open, as a user opens them; the node is still that request's when an earlier one
+		// has gone from the list.
 		CImGuiFrames frames;
 		ui::CLoadedAssetsPanel panel;
 		bool bOpen = true;
 		const int closed = frames.DrawFrame(panel, &world.Get(), bOpen);
 		(void)frames.DrawFrame(panel, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
-		(void)frames.DrawFrame(panel, &world.Get(), bOpen, []
+		(void)frames.DrawFrame(panel, &world.Get(), bOpen, [&changed]
 		{
 			if (ImGui::BeginChild("##requests"))
 			{
-				ImGui::PushID(2);
+				ImGui::PushID(static_cast<int>(changed.Key));
 				ImGui::GetStateStorage()->SetInt(ImGui::GetID("##request"), 1);
 				ImGui::PopID();
 			}
@@ -420,18 +421,35 @@ TEST(LoadedAssetsPanelTest, TheRequestsShowTheirPrimaryAssetsBundlesAndWhatThese
 		});
 		const int opened = frames.DrawFrame(panel, &world.Get(), bOpen);
 		EXPECT_GT(opened, closed) << "the requests and one's assets are drawn";
+
+		plain.Release();
+		(void)frames.DrawFrame(panel, &world.Get(), bOpen);
+		const int still = frames.DrawFrame(panel, &world.Get(), bOpen);
+		CImGuiFrames otherFrames;
+		ui::CLoadedAssetsPanel other;   // the same window with every node closed
+		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen);
+		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
+		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen);
+		const int withoutAssets = otherFrames.DrawFrame(other, &world.Get(), bOpen);
+		EXPECT_GT(still, withoutAssets) << "its assets are listed though it is the second request now";
 	}
 #endif
+	plain.Release();
+	model.Refresh(world.Get());
+	ASSERT_EQ(model.GetRequestCount(), 2u);
+	EXPECT_NE(changed.Key, 0u);
+	EXPECT_EQ(model.DescribeRequest(1u).Key, changed.Key);
+	EXPECT_NE(model.DescribeRequest(0u).Key, changed.Key);
 
 	ASSERT_TRUE(finish(rifle));
 	model.Refresh(world.Get());
-	EXPECT_EQ(model.DescribeRequest(2u).State, "complete");
-	EXPECT_EQ(model.DescribeRequest(2u).Leaving, 0u);
+	EXPECT_EQ(model.DescribeRequest(1u).State, "complete");
+	EXPECT_EQ(model.DescribeRequest(1u).Leaving, 0u);
 	rifle.Release();
-	EXPECT_EQ(model.DescribeRequest(2u).Sequence, 0u) << "released since: nothing of it is read";
-	EXPECT_TRUE(model.DescribeRequestEntries(2u).empty());
+	EXPECT_EQ(model.DescribeRequest(1u).Sequence, 0u) << "released since: nothing of it is read";
+	EXPECT_TRUE(model.DescribeRequestEntries(1u).empty());
 	model.Refresh(world.Get());
-	EXPECT_EQ(model.GetRequestCount(), 2u);
+	EXPECT_EQ(model.GetRequestCount(), 1u);
 }
 
 TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeavesNoRequestOpen)

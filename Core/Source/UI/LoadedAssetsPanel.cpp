@@ -1036,6 +1036,7 @@ SLoadedAssetRequest CLoadedAssetsModel::DescribeRequest (uint32 Index) const
 		return line;
 	}
 	const CStreamableManager::SImpl& impl = *Impl->GetManagerImpl();
+	line.Key = request->Generation.load(std::memory_order_relaxed);
 	line.Sequence = request->Sequence;
 	line.Requester = FString::Format("{}:{}", request->RequesterFile, request->RequesterLine);
 	line.Set = request->SetTag != 0u ? assets::detail::GetLoadSetName(request->SetTag) : FString();
@@ -1539,7 +1540,7 @@ void DrawRequests (CLoadedAssetsModel& Model)
 				line.AppendFormat(", set {}", request.Set);
 			}
 			line.AppendFormat(", from {}", ShortRequester(request.Requester));
-			ImGui::PushID(static_cast<int>(i));
+			ImGui::PushID(static_cast<int>(request.Key));   // an opened request stays the one that is open when an earlier one goes
 			if (ImGui::TreeNode("##request", "%s", line.CStr()))
 			{
 				int row = 0;

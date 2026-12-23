@@ -95,7 +95,8 @@ struct SLoadedAssetSet
 // An open request of the manager, as the window lists it.
 struct SLoadedAssetRequest
 {
-	uint64 Sequence = 0u;            // its place in issue order
+	uint32 Key = 0u;                 // the request's own while it is open, wherever it stands in the list (its handle's generation)
+	uint64 Sequence = 0u;            // its place in issue order: another one after a change of its bundles
 	FString Requester;               // "file:line"
 	FString Set;                     // the load set that holds it; empty for a handle's
 	FString State;                   // "complete", "complete with failures", "loading (40%)", "held by admission control", ...
