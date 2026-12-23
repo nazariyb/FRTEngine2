@@ -10,7 +10,8 @@
 // - The caller's line is the slot's first requester: the leak report and a LOAD001 of the slot name it.
 // - After a module reload a held transient is built again from what was registered, by the new module's code, in its slot;
 //   what only it held is still there. When its type's schema changed it stays Unbound, with one LOAD001. The same content
-//   registered while the slot is Unbound brings it back; other content gets a slot of its own, and no collision line.
+//   registered while the slot is Unbound, or before a frame finished its new load, is that slot, Ready on return; other
+//   content registered while it is Unbound gets a slot of its own, and no collision line.
 // Every wait is bounded (10 s).
 #include <gtest/gtest.h>
 
@@ -929,6 +930,52 @@ TEST(AssetManagerTransientBarrier, TheSameContentRegisteredWhileUnboundRevivesTh
 		EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u) << DescribeLines(capture).CStr();
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
 	}
+}
+
+// The same content registered once the load is announced and before a frame passed: the held slot is loading again, and the
+// registration ends that load at once and shares the slot. It is made again once, and what the worker had begun is dropped.
+TEST(AssetManagerTransientBarrier, TheSameContentRegisteredRightAfterTheLoadIsSharedReadyOnReturn)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes parts;
+	test::CScopedTestTypes module { test::TypeDescOf<SGadget>() };
+	ASSERT_TRUE(parts.IsRegistered() && module.IsRegistered());
+	CTransientWorld world;
+	const CStreamableHandle part = world.LoadPart(1u, 17);
+	const SDerivedIdentity identity { "Test.Gadget", 1u };
+	const TAssetPtr<SGadget> gadget = world.Manager.RegisterTransient(MakeGadget(5, "five", TestId(1u)), identity);
+	ASSERT_TRUE(gadget.IsReady());
+	const HAsset slot = gadget.GetSlot();
+	world.World.Pump();
+	test::CLogCapture capture;
+
+	module.Release();
+	const test::CScopedTestTypes rebuilt { test::TypeDescOf<SGadgetRebuilt>() };
+	ASSERT_TRUE(rebuilt.IsRegistered());
+	world.World.Engine().OnModuleLoaded();
+	ASSERT_FALSE(gadget.IsReady()) << "no frame finished its load";
+	SGadgetRebuilt payload;
+	payload.Count = 5;
+	payload.Label = "five";
+	payload.Part.Id = TestId(1u);
+	const TAssetPtr<SGadgetRebuilt> again = world.Manager.RegisterTransient(std::move(payload), identity);
+	ASSERT_TRUE(again.IsReady());
+	EXPECT_EQ(again.GetSlot(), slot);
+	EXPECT_EQ(again->Count, 5);
+	EXPECT_EQ(again->Build, 2) << "made by the new module's code";
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), 2u);
+	uint32 reloaded = 0u;
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		(void)world.World.Get().PumpUntil([&] { return world.Manager.GetStreamableManager().IsIdle(); }, 10.0);
+		world.World.Pump();
+		reloaded += CountChanges(world, slot, EAssetChange::Reloaded);
+	}
+	EXPECT_EQ(reloaded, 1u);
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), 2u) << "and not again by the decode that was under way";
+	EXPECT_EQ(world.World.CountOf(part.GetSlot(), ESlotCount::Private), 1u);
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
 }
 
 // Deterministic streaming over registrations: what publishes in which frame is a function of the calls and their frames

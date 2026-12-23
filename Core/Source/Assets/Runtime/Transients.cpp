@@ -360,9 +360,10 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 	// apart, outside the index, as every registration did in M9a.
 	//
 	// A held slot a module barrier left Unbound serves nobody until it loads again. An identical registration loads it now,
-	// when its type is bound again, and shares it. Any other one gets its own slot and the identity with it, without a
-	// collision line: the Unbound slot shows no content that could be mistaken for the new one's, and what the module
-	// registers from now on is compared with the slot that works.
+	// when its type is bound again, and shares it; so does a Now one while the resume's load of it is under way. Any other
+	// registration under the identity of an Unbound slot gets its own slot and the identity
+	// with it, without a collision line: that slot shows no content that could be mistaken for the new one's, and what the
+	// module registers from now on is compared with the slot that works.
 	bool bIndexed = true;
 	if (const auto found = impl.TransientByIdentity.find(id.Value); found != impl.TransientByIdentity.end())
 	{
@@ -388,6 +389,15 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 					started.push_back(candidate);
 					(void)impl.AdvanceLoads(started);
 				}
+				state = impl.Table.GetState(candidate);
+			}
+			else if (Publish == ETransientPublish::Now && match == ERegistrationMatch::Identical && IsLoadingState(state) && kept->bRebind && !impl.bGated)
+			{
+				// The resume has started it and no frame finished it: its load ends here, from the same chunks. A slot of its own
+				// would serve this content twice for as long as both are held.
+				impl.StopInFlight(candidate, *kept);
+				impl.StartLoad(candidate, Priority);
+				impl.PublishTransientNow(candidate);
 				state = impl.Table.GetState(candidate);
 			}
 			const bool bSettled = state == EAssetState::Ready || state == EAssetState::Failed;
