@@ -575,7 +575,54 @@ TEST(BundleMembersTest, ATypeWithoutASearchKeyGathersItsDocumentsAgainWhenABundl
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 0u), std::vector<FString>()) << "and nothing is left to compare";
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 1u), inUi);
 	(void)start(nullptr, 0u);
-	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "nor does a record that waited for its type keep it";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "also after a process that lacked the type";
+}
+
+/**
+ * The same for records loaded before their type registered (a module loaded after the snapshots): they wait with the hash
+ * they were gathered under, and bind only when the type's is that one, whatever the type gathers now.
+ */
+TEST_F(SnapshotTest, ARecordThatWaitedForATypeWithoutSearchKeysBindsUnderTheSchemaItWasGatheredWithOnly)
+{
+	FRT_TEST_MEMORY_POOL();
+	using frt::test::bundle_members::TPlain;
+	const reflect::STypeDesc* const versions[] = { test::TypeDescOf<TPlain<1u>>(), test::TypeDescOf<TPlain<2u>>(), test::TypeDescOf<TPlain<4u>>() };
+	constexpr FStringView Path = "/Project/Plain/One.frt";
+	for (uint32 written = 0u; written < 3u; ++written)
+	{
+		const std::filesystem::path path = Dir / FString::Format("Plain{}.snapshot", written).ToPath();
+		const SGuid projectId = SGuid::NewRandom();
+		{
+			const test::CScopedTestTypes types { test::TypeDescOf<test::manager::SPart>(), versions[written] };
+			SRegistryDelta delta = MakeMountsDelta();
+			AddAsset(delta, "/Project/Parts/Star.frt", test::CScopedTestTypes::Find<test::manager::SPart>());
+			std::vector<SEdgeDecl> edges;
+			if (written != 2u)
+			{
+				edges.push_back(MakeSoft("/Project/Parts/Star.frt", "Badge"));
+			}
+			AddAsset(delta, Path, test::CScopedTestTypes::Find<TPlain<1u>>(), std::move(edges));
+			CRegistryStore store;
+			store.Commit(std::move(delta));
+			ASSERT_TRUE(WriteSnapshot(store.Live(), {}, path, projectId, 0u));
+		}
+		for (uint32 now = 0u; now < 3u; ++now)
+		{
+			SCOPED_TRACE(FString::Format("written with {}, bound to {}", written, now).CStr());
+			const SSnapshotSource sources[] = { SSnapshotSource { path, projectId } };
+			CRegistryStore loaded;
+			ASSERT_TRUE(LoadSnapshots(loaded, sources).AnyLoaded());
+			const test::CScopedTestTypes types { test::TypeDescOf<test::manager::SPart>(), versions[now] };
+			const SStoreTypeRefresh refresh = loaded.RefreshAllTypeTables();
+			// Written without a field that gathers, its snapshot has no hash: a type that gathers something gathers it.
+			EXPECT_EQ(std::count(refresh.StaleFiles.begin(), refresh.StaleFiles.end(), FString(Path)), written == now ? 0 : 1);
+			if (written == now)
+			{
+				EXPECT_EQ(Members(loaded.Live(), Path), now == 2u ? std::vector<FString>()
+					: std::vector<FString> { FString::Format("{} Badge -> /Project/Parts/Star.frt", now == 0u ? "UI" : "World") });
+			}
+		}
+	}
 }
 
 // A DEPS section of the layout before this one (which had no bundle block), one cut short inside its bundle block and one

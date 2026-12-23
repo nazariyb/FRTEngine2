@@ -471,6 +471,7 @@ TEST(ComputedTagsTest, TheSettledWaitCoversTheScansTheRegistryStillOwes)
 
 	tree.WriteProjectContent("Slow/A.frt", "$type: ComputedTest.Slow\nValue: 500\n");
 	ASSERT_TRUE(registry.RequestAnalyze(Path));
+	EXPECT_FALSE(registry.AreRecordsSettled()) << "no record waits, and one is about to change";
 	EXPECT_TRUE(registry.WaitUntilSettled(60.0));
 	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(1000)) << "a scan asked for before the wait";
 	registry.ShutDown();
