@@ -780,7 +780,6 @@ struct SCookedQueries
 {
 	std::unique_ptr<assets::CRegistryCatalog> Catalog;
 	assets::SCatalogViewData Data;
-	bool bPathLookup = true;
 };
 
 // Computed tags follow the scan (CAssetRegistry::WaitUntilSettled): a verb that answers by them sees every record's, or says
@@ -831,7 +830,6 @@ int32 MakeCookedQueries (const CCommandletContext& Context, FStringView Verb, as
 	assets::CCookMembers members(Registry.Live(), cookRules, false);
 	assets::BuildCatalogView(Registry.Live(), members, assets::MakeCookedKeys(rules.GetCookedTags()), Out.Data);
 	Out.Catalog = std::make_unique<assets::CRegistryCatalog>(Registry);
-	Out.bPathLookup = rules.IsPathLookupCooked();
 	for (const assets::SCatalogViewData::SError& error : Out.Data.Errors)
 	{
 		Context.PrintError(FString::Format("error: {}", error.Diagnostic.Message));
@@ -912,7 +910,7 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 	if (Query.Records == assets::ERecordScope::Rows)
 	{
 		std::vector<assets::SRowKey> rows;
-		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, rows, error, cooked.bPathLookup))
+		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, rows, error))
 		{
 			return fail();
 		}
@@ -933,7 +931,7 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 	else
 	{
 		std::vector<assets::SAssetId64> ids;
-		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, ids, error, cooked.bPathLookup))
+		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, ids, error))
 		{
 			return fail();
 		}

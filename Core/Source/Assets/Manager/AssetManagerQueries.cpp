@@ -71,7 +71,7 @@ uint32 RunQuery (FStringView Call, const ICatalog& Catalog, const SAssetQuery& Q
 	AssertMainThread();
 	Out.clear();
 	SDiagnostic error;
-	if (!RunCatalogQuery(GetQueryView(Catalog), Catalog, Query, Out, error, Catalog.HasPathLookup()))
+	if (!RunCatalogQuery(GetQueryView(Catalog), Catalog, Query, Out, error))
 	{
 		Report(Call, error, OutError);
 		return 0u;

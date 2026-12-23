@@ -50,15 +50,15 @@ class ICatalog;
 
 /**
  * The shipped assets (and imported sub-assets) Query matches, replacing Out. False with Out empty and OutError filled when the
- * query does not compile; COOK004 is its code when a package lacks what the query names, else it has none.
- * bPathLookup: the package keeps its paths (Cook.PathLookup); without them a path literal does not compile.
+ * query does not compile; COOK004 is its code when a package lacks what the query names, else it has none. A path literal
+ * compiles only where the package keeps its paths (ICatalog::HasPathLookup).
  */
 FRT_CORE_API bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SAssetId64>& Out,
-	SDiagnostic& OutError, bool bPathLookup = true);
+	SDiagnostic& OutError);
 
 // The same over the rows of the shipped tables whose row type has meta::CookRowTags.
 FRT_CORE_API bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SRowKey>& Out,
-	SDiagnostic& OutError, bool bPathLookup = true);
+	SDiagnostic& OutError);
 
 /**
  * One value of a cooked key of a shipped asset, read as the record type RecordType: the asset's type must be it or derive from

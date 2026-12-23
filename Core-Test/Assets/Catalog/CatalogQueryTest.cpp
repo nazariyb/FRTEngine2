@@ -135,11 +135,11 @@ public:
 	void Use () { Catalog.SetView(View.Finish()); }
 
 	// The names of the assets a query finds, in its order; the failure's text as one name of its own.
-	[[nodiscard]] FNames Run (const SAssetQuery& Query, bool bPathLookup = true) const
+	[[nodiscard]] FNames Run (const SAssetQuery& Query) const
 	{
 		std::vector<SAssetId64> ids { TestId(99u) };
 		SDiagnostic error;
-		if (!RunCatalogQuery(*Catalog.GetView(), Catalog, Query, ids, error, bPathLookup))
+		if (!RunCatalogQuery(*Catalog.GetView(), Catalog, Query, ids, error))
 		{
 			EXPECT_TRUE(ids.empty()) << "a query that does not compile leaves nothing in Out";
 			return { FString::Format("{}{}", error.Code != 0u ? FormatDiagnosticCode(error.Code) + ": " : FString(), error.Message) };
@@ -585,7 +585,7 @@ TEST(CatalogQueryTest, ManyFormerRowIdsAreFoundWithoutALookAtEveryRowForEach)
 TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
 {
 	FRT_TEST_MEMORY_POOL();
-	const CQueryWorld world;
+	CQueryWorld world;
 	ExpectAll(world, {
 		// Keys.
 		{ "type:Relic Secret=1", { "COOK004: `Secret` is not cooked for `CatalogTest.Relic`: add `meta::CookTag`" } },
@@ -635,9 +635,10 @@ TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
 		{ "type:Relic bCursed>true", { "CatalogTest.Relic.bCursed has no order: it takes =, !=, ':' or in" } },
 		{ "type:Relic Power=high", { "CatalogTest.Relic.Power compares numbers: 'high' is not one" } },
 	});
-	EXPECT_EQ(world.Run(CQueryWorld::Parse("Holder=/Project/Helm.frt"), false),
+	world.Catalog.SetPathLookup(false);
+	EXPECT_EQ(world.Run(CQueryWorld::Parse("Holder=/Project/Helm.frt")),
 		FNames { "COOK004: CatalogTest.Relic.Holder:/Project/Helm.frt is a path, and the package has no paths (`Cook.PathLookup: false`): write Alias:Name" });
-	EXPECT_EQ(world.Run(CQueryWorld::Parse("Holder=TestRelic:TheCrown"), false), FNames {});
+	EXPECT_EQ(world.Run(CQueryWorld::Parse("Holder=TestRelic:TheCrown")), FNames {});
 	EXPECT_EQ(world.Run(SAssetQuery().Scope(ERecordScope::All)),
 		FNames { "the query asks for table rows, which `QueryRows` answers: `Query` answers assets and sub-assets" });
 }

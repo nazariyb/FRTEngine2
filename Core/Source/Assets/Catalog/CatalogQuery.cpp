@@ -196,11 +196,10 @@ struct SCatalogPlan
 class CCatalogQueryCompiler
 {
 public:
-	CCatalogQueryCompiler (const SCatalogView& InView, const ICatalog& InCatalog, bool bInPathLookup, SCatalogPlan& InPlan) noexcept
+	CCatalogQueryCompiler (const SCatalogView& InView, const ICatalog& InCatalog, SCatalogPlan& InPlan) noexcept
 		: View(InView)
 		, Catalog(InCatalog)
 		, Plan(InPlan)
-		, bPathLookup(bInPathLookup)
 	{
 	}
 
@@ -255,7 +254,6 @@ private:
 	SCatalogPlan& Plan;
 	SQueryError Error;
 	uint32 Code = 0u;
-	bool bPathLookup = true;
 
 	// The shipped rows by an id of the whole asset space: the row's own, or the one its key alone would give (KeyIds).
 	struct SRowIndex
@@ -745,7 +743,7 @@ private:
 		std::optional<SAssetId64> found;
 		if (Text[0] == '/')
 		{
-			if (!bPathLookup)
+			if (!Catalog.HasPathLookup())
 			{
 				return FailUncooked(Column, FString::Format("{}:{} is a path, and the package has no paths (`Cook.PathLookup: false`): write Alias:Name",
 					What, Text));
@@ -1148,12 +1146,12 @@ private:
 	std::vector<std::unique_ptr<FString>> FoldedNames;     // the type names hits order by
 };
 
-bool Run (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, bool bRows, bool bPathLookup,
-	std::vector<SCatalogHit>& Out, SDiagnostic& OutError)
+bool Run (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, bool bRows, std::vector<SCatalogHit>& Out,
+	SDiagnostic& OutError)
 {
 	SCatalogPlan plan;
 	plan.bRows = bRows;
-	CCatalogQueryCompiler compiler(View, Catalog, bPathLookup, plan);
+	CCatalogQueryCompiler compiler(View, Catalog, plan);
 	if (!compiler.Compile(Query))
 	{
 		compiler.FillError(OutError);
@@ -1166,11 +1164,11 @@ bool Run (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& 
 
 
 bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SAssetId64>& Out,
-	SDiagnostic& OutError, bool bPathLookup)
+	SDiagnostic& OutError)
 {
 	Out.clear();
 	std::vector<SCatalogHit> hits;
-	if (!Run(View, Catalog, Query, false, bPathLookup, hits, OutError))
+	if (!Run(View, Catalog, Query, false, hits, OutError))
 	{
 		return false;
 	}
@@ -1183,11 +1181,11 @@ bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const S
 }
 
 bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SRowKey>& Out,
-	SDiagnostic& OutError, bool bPathLookup)
+	SDiagnostic& OutError)
 {
 	Out.clear();
 	std::vector<SCatalogHit> hits;
-	if (!Run(View, Catalog, Query, true, bPathLookup, hits, OutError))
+	if (!Run(View, Catalog, Query, true, hits, OutError))
 	{
 		return false;
 	}
