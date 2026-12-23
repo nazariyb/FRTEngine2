@@ -88,7 +88,8 @@ struct SBundleMemberView
 {
 	FStringView Bundle;
 	FStringView FieldPath;
-	SRecordId To;                       // what it names now (a row: the row's sub-entry); invalid while it names no record
+	SRecordId To;                       // what it names now (a row: the row's sub-entry, or its table once the row is gone);
+	                                    // invalid while it names no record, or a sub-asset its file does not have
 	SAssetId TargetId;                  // the id it was declared by, or its record's for a path that resolves; else invalid
 	FStringView TargetPath;             // the path or name the source wrote; an id's hint
 };

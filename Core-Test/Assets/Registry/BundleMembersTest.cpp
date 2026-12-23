@@ -513,6 +513,61 @@ std::vector<SAssetId64> IdsOf (std::initializer_list<FStringView> Paths)
 }
 }
 
+// A bundle that names a sub-asset loads that sub-asset. Once its file has none of that id, the member finds nothing - not
+// the file's main asset - and the catalog names it among those a request leaves out. A row that is gone still loads its table.
+TEST(BundleMembersTest, AMemberWhoseSubAssetIsGoneFindsNothingAndIsNamedAsLeftOut)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Підресурс зник");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	const CRegistryCatalog catalog(registry);
+	constexpr FStringView Hero = "/Project/Hero.gltf";
+	const uint64 body = MakeSubId("mesh:Body");
+	const auto commit = [&] (bool bBody, bool bRow)
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeStatFile(Hero, 100u, bBody ? 1u : 2u));
+		SRecordUpsert hero = MakeRecord(Hero, reflect::core_types::Get().Model, "Model.Gltf");
+		if (bBody)
+		{
+			hero.SubEntries.push_back(SSubEntryDecl { "mesh:Body", body, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+		}
+		delta.RecordUpserts.push_back(std::move(hero));
+		AddAsset(delta, "/Project/Data/Ammo.frt", reflect::core_types::Get().DataTable);
+		delta.RecordUpserts.back().RowType = types.AmmoRow;
+		if (bRow)
+		{
+			delta.RecordUpserts.back().SubEntries.push_back(SSubEntryDecl { "9mm", MakeRowId("9mm"), types.AmmoRow, ERecordFlags::None, {} });
+		}
+		SEdgeDecl byId = MakeSoft(Hero, "Icon", body);
+		byId.Flags &= ~EDepFlags::Row;
+		AddAsset(delta, RiflePath, types.Weapon, { byId, MakePathEdge("/Project/Hero.gltf#mesh:Body", EDepFlags::Bundle | EDepFlags::Declared | EDepFlags::Path, "Mesh"),
+			MakeSoft("/Project/Data/Ammo.frt", "Ammo", MakeRowId("9mm")) });
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	};
+	const SAssetId64 bodyId = MakeAssetId64(SAssetId { GuidOf(Hero), body });
+	commit(true, true);
+	EXPECT_EQ(Members(registry.Live(), RiflePath), (std::vector<FString> { "UI Icon -> /Project/Hero.gltf#mesh:Body", "World Ammo -> /Project/Data/Ammo.frt#9mm",
+		"World Mesh -> /Project/Hero.gltf#mesh:Body" }));
+	EXPECT_EQ(BundleOf(catalog, RiflePath, "UI"), std::vector<SAssetId64> { bodyId });
+	EXPECT_TRUE(OmittedOf(catalog, RiflePath, "UI").empty());
+
+	commit(false, false);
+	EXPECT_EQ(Members(registry.Live(), RiflePath), (std::vector<FString> { "UI Icon -> nothing", "World Ammo -> /Project/Data/Ammo.frt", "World Mesh -> nothing" }));
+	EXPECT_TRUE(BundleOf(catalog, RiflePath, "UI").empty()) << "never the model in its mesh's place";
+	EXPECT_EQ(OmittedOf(catalog, RiflePath, "UI"), std::vector<SAssetId64> { bodyId });
+	EXPECT_EQ(BundleOf(catalog, RiflePath, "World"), IdsOf({ "/Project/Data/Ammo.frt" })) << "the table is there without the row";
+	registry.ShutDown();
+}
+
 TEST(BundleMembersTest, TheCatalogListsABundlesMembersByIdAndDrainChangedNamesARecordWhoseBundlesAloneChanged)
 {
 	FRT_TEST_MEMORY_POOL();

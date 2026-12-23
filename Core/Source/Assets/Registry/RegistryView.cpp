@@ -1771,7 +1771,11 @@ void CRegistryView::ForEachBundleMember (SRecordId Record, TFunctionRef<void (co
 		SBundleMemberView member;
 		member.Bundle = Tables.Names.Get(row.Bundle);
 		member.FieldPath = row.Field != InvalidRow ? Tables.Names.Get(row.Field) : FStringView();
-		member.To = target.To;
+		// A sub-asset the file has no more is none of its others: To is the file's main asset then, which no bundle named. A
+		// row that went leaves its table, which is what loads for a row.
+		const bool bLostSub = target.TargetSub != 0u && target.To.IsValid() && !target.To.IsSubEntry()
+			&& Tables.Assets.AssetType[target.To.Value] != EAssetTypeIndex::DataTable;
+		member.To = bLostSub ? SRecordId {} : target.To;
 		member.TargetId = target.TargetId;
 		member.TargetPath = target.TargetPath;
 		Visit(member);
