@@ -471,18 +471,38 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	};
 	if (Table.IsLive(slot))
 	{
-		// The slot an earlier request made, or an earlier entry of this one: asking again stays silent until the asset changes. It
-		// keeps its place in the issue order, which is before the owner's when it is a dependency.
+		// The slot another request made, or an earlier entry of this one: asking again stays silent until the asset changes. It
+		// keeps its place in the issue order, which is before the owner's when it is a dependency, unless this request was asked
+		// for earlier (admission held it meanwhile): as in WalkClosure, the earliest place counts, for a deterministic wait
+		// finalizes nothing past the request it waits for.
+		SSlotLoad* const load = LoadOf(slot);
+		const bool bEarlier = load != nullptr && load->bActive && Key < load->OrderKey;
+		if (bEarlier && !load->Deps.empty())
+		{
+			// An asset whose record went while that other request loads it: what it needs moves with it, and stays before it.
+			return WalkClosure(Request, static_cast<uint32>(Key.Local >> 32u), Id, Started);
+		}
 		Table.AddRef(slot, ESlotCount::InFlight);
 		Request.Pins.push_back(slot);
 		Request.bPinsHeld = true;
-		if (SSlotLoad* load = LoadOf(slot); load != nullptr && load->bReserved)
+		if (load != nullptr && load->bReserved)
 		{
 			// A held request's reserved slot whose asset went while the request was held (decision 20): it never loaded,
 			// so it fails now as unknown - in issue order, like any failure - and the requests holding it complete.
+			if (Key < load->OrderKey)
+			{
+				load->OrderKey = Key;
+				load->IssueFrame = Request.IssueFrame;
+			}
 			StartLoad(slot, Request.Priority);
 			PendFailure(slot, *load, Provider != nullptr ? Load001 : Load003, why(), EFailCause::Unknown);
 			Started.push_back(slot);
+		}
+		else if (bEarlier)
+		{
+			load->OrderKey = Key;
+			load->IssueFrame = Request.IssueFrame;
+			RaiseSlotPriority(slot, Request.Priority);
 		}
 		return slot;
 	}

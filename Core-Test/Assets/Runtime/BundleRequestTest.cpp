@@ -1548,6 +1548,66 @@ TEST(BundleRequest, AnUnknownDependencyAskedForAgainStaysAheadOfItsOwner)
 	}
 }
 
+// Admission holds the first request, so a later, urgent one is the first to load what both ask for. A wait for the first one
+// takes that to the first one's place, whatever the catalog says of the asset by then: a deterministic wait finalizes nothing
+// asked for later.
+TEST(BundleRequest, AWaitForAHeldRequestTakesWhatALaterOneLoadsToItsPlace)
+{
+	enum class EAsset : uint8
+	{
+		UnknownName,   // no primary asset is called that
+		UnknownId,
+		Reserved,      // known only while a later request, held too, reserved its slot
+		Loading,       // known only until the later one loaded it, with what it needs
+	};
+	for (const EAsset asset : { EAsset::UnknownName, EAsset::UnknownId, EAsset::Reserved, EAsset::Loading })
+	{
+		SCOPED_TRACE(static_cast<uint32>(asset));
+		CBundleWorld world(SStreamableWorldDesc { .CpuDataBudgetBytes = 1u });
+		world.AddBlobs(1u, 1u);
+		world.World.Engine().SetDeterministic(true, 2u);
+		CStreamableHandle full = world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) }, ELoadPriority::High);
+		ASSERT_TRUE(world.Finish(full));
+
+		const auto ask = [&] (ELoadPriority Priority)
+		{
+			return asset == EAsset::UnknownName ? world.Manager.LoadPrimary(Weapon("Sword"), { "UI" }, Priority)
+				: world.World.Get().Request(std::vector<SAssetId64> { TestId(4u) }, Priority);
+		};
+		CStreamableHandle first = ask(ELoadPriority::Normal);
+		CStreamableHandle later;
+		if (asset == EAsset::Reserved)
+		{
+			world.AddBlobs(4u, 4u);
+			later = ask(ELoadPriority::Normal);
+			ASSERT_EQ(world.World.Get().GetStats().AdmissionWaiting, 2u);
+			ASSERT_TRUE(world.World.Table.IsLive(world.SlotOf(4u)));
+		}
+		else
+		{
+			if (asset == EAsset::Loading)
+			{
+				world.AddBlobs(5u, 5u);
+				world.AddModel(4u, { 5u });
+			}
+			later = ask(ELoadPriority::High);
+			ASSERT_EQ(world.World.Get().GetStats().AdmissionWaiting, 1u);
+			ASSERT_FALSE(later.IsComplete());
+		}
+		world.World.Catalog.Remove(TestId(4u));
+		std::vector<uint32> finalized;
+		world.World.Types.Model.FinalizeHook = [&] (const SFinalizeContext& Ctx) { finalized.push_back(NumberOf(Ctx.Id)); };
+		world.World.Types.Blob.FinalizeHook = world.World.Types.Model.FinalizeHook;
+
+		EXPECT_TRUE(first.WaitUntilComplete(10.0));
+		world.World.Types.Model.FinalizeHook = nullptr;
+		world.World.Types.Blob.FinalizeHook = nullptr;
+		EXPECT_EQ(first.HasFailures(), asset != EAsset::Loading);
+		EXPECT_EQ(finalized, asset == EAsset::Loading ? std::vector<uint32>({ 5u, 4u }) : std::vector<uint32>()) << "what it needs, then itself";
+		later.Cancel();
+	}
+}
+
 // ---------------- Synchronous loads ----------------
 
 // A wait on something unfinished, outside a loading phase: one synchronous load, reported where the request was made. A wait

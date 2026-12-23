@@ -710,7 +710,8 @@ struct CStreamableManager::SImpl
 	// A slot leaving Unbound: its closure as its types have it in the module loaded now (a reload may drop a nested type).
 	void RefreshCodeTypeClosure (HAsset Slot, const SSlotLoad& Load);
 	// The Failed slot of an id the catalog does not hold once its scan is complete (the one already made, or a new one
-	// whose failure is published in issue order, at Key), pinned for Request.
+	// whose failure is published in issue order, at Key; one that still loads moves to Key when that is earlier), pinned for
+	// Request.
 	HAsset CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, SIssueOrder Key, std::vector<HAsset>& Started);
 	// The path resolves now: its unknown slot is forgotten, and freed when nothing holds it (else at its zero refs).
 	void ForgetUnknownPath (const FString& Path);
