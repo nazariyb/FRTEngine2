@@ -241,6 +241,22 @@ void FinishNumbers (EValueKind& Kind, SCompiledValues& Values)
 	}
 }
 
+// Orders a long In list, so that each row looks its value up. A short one is walked, as fast, and stays as it was written.
+void FinishList (EOp Op, SCompiledValues& Values)
+{
+	constexpr size_t MaxWalked = 16u;
+	if (Op != EOp::In || (std::max)({ Values.Ints.size(), Values.Reals.size(), Values.Bits.size(), Values.Texts.size() }) <= MaxWalked)
+	{
+		return;
+	}
+	std::erase_if(Values.Reals, [] (double Value) { return Value != Value; });   // it equals nothing, and has no place in an order
+	std::sort(Values.Ints.begin(), Values.Ints.end());
+	std::sort(Values.Reals.begin(), Values.Reals.end());
+	std::sort(Values.Bits.begin(), Values.Bits.end());
+	std::sort(Values.Texts.begin(), Values.Texts.end(), [] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
+	Values.bSorted = true;
+}
+
 // One of a predicate's values for a key of KeyType read as Kind.
 bool ConvertValue (uint32 Column, FStringView Key, ETagType KeyType, reflect::TypeId EnumType, const STagValue& Value, EValueKind Kind,
 	FResolveReference ResolveReference, SCompiledValues& Out, SQueryError& OutError, bool* bOutEnumNameMissing)
@@ -597,6 +613,7 @@ bool CompileKeyValues (const SQueryPredicate& Predicate, FStringView Key, ETagTy
 		}
 	}
 	FinishNumbers(kind, Out.Values);
+	FinishList(Out.Op, Out.Values);
 	Out.Kind = kind;
 	return true;
 }
@@ -685,6 +702,7 @@ bool CompileSystemValues (const SQueryPredicate& Predicate, ESystemColumn Column
 		}
 	}
 	FinishNumbers(kind, Out.Values);
+	FinishList(Out.Op, Out.Values);
 	Out.Kind = kind;
 	return true;
 }

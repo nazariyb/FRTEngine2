@@ -292,6 +292,40 @@ TEST(CatalogQueryTest, ComparisonsAreTheSharedRules)
 	EXPECT_EQ(world.Run(SAssetQuery().OfType("CatalogTest.Relic").Where("Title", ECompare::Contains, Text("CROWN"))), FNames { "Crown" });
 }
 
+// A list past a length is ordered at compile, and each row looks its value up there: the answers are a short list's.
+TEST(CatalogQueryTest, ALongInListAnswersAsAShortOne)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CQueryWorld world;
+	const auto run = [&world] (FStringView Type, FStringView Key, std::vector<STagValue> Values, auto&& Filler)
+	{
+		const auto find = [&] { return CQueryWorld::Sorted(world.Run(SAssetQuery().OfType(Type).WhereIn(Key, Values))); };
+		const FNames few = find();
+		// Descending and on both sides of the values, so that nothing is in order by chance; one value twice.
+		Values.push_back(Values.front());
+		for (int32 i = 40; i > 0; --i)
+		{
+			Values.insert(i % 2 == 0 ? Values.begin() : Values.end(), Filler(i));
+		}
+		EXPECT_EQ(find(), few) << FString(Key).CStr();
+		return few;
+	};
+	const auto numbers = [] (int32 I) { return Int(I % 2 == 0 ? 1000 + I : -1000 - I); };
+	EXPECT_EQ(run("CatalogTest.Gear", "Armor", { Int(9), Int(2) }, numbers), (FNames { "Boots", "Hood" }));
+	EXPECT_EQ(run("CatalogTest.Gear", "Armor", { Decimal(9.0), Int(2), Decimal(4.5) }, numbers), (FNames { "Boots", "Hood" })) << "as reals";
+	// Cloak's weight is NaN, and so are half of the list's values.
+	const auto reals = [] (int32 I) { return Decimal(I % 2 == 0 ? NaN : -1000.0 + I); };
+	EXPECT_EQ(run("CatalogTest.Gear", "Weight", { Decimal(3.0), Decimal(NaN), Decimal(0.5) }, reals), (FNames { "Gloves", "Hood" }));
+	EXPECT_EQ(run("CatalogTest.Gear", "Weight", { Decimal(NaN) }, [] (int32) { return Decimal(NaN); }), FNames {});
+	const auto texts = [] (int32 I) { return Text(FString::Format("{}{}", I % 2 == 0 ? "A" : "z", I)); };
+	EXPECT_EQ(run("CatalogTest.Gear", "Vendor", { Text("ŽIŽKA"), Text("aCME") }, texts), (FNames { "Boots", "Cloak", "Helm", "Hood" })) << "folded";
+	EXPECT_EQ(run("CatalogTest.Relic", "Traits", { Text("stone"), Text("gold") }, texts), (FNames { "Crown", "Idol" })) << "any of several";
+	EXPECT_EQ(run("CatalogTest.Helmet", "Element", { CHandCatalogView::Enum(2u) }, [] (int32 I) { return CHandCatalogView::Enum(100u + static_cast<uint32>(I)); }),
+		FNames { "Hood" });
+	EXPECT_EQ(run("CatalogTest.Relic", "Holder", { CHandCatalogView::Ref(TestId(40u)), CHandCatalogView::Ref(TestId(1u)) },
+		[] (int32 I) { return CHandCatalogView::Ref(TestId(1000u + static_cast<uint32>(I))); }), (FNames { "Crown", "Idol" })) << "one by its former id";
+}
+
 TEST(CatalogQueryTest, ABareKeyLooksAtTheTypesThatHaveIt)
 {
 	FRT_TEST_MEMORY_POOL();

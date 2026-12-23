@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -54,6 +55,7 @@ struct SCompiledValues
 	std::vector<double> Reals;
 	std::vector<uint64> Bits;       // Bool, Bits, TypeId
 	std::vector<FString> Texts;     // folded
+	bool bSorted = false;           // an In list too long to be walked for every row: ascending, without NaN
 };
 
 // One comparison of a key's or a system column's values, compiled.
@@ -210,12 +212,24 @@ bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Sc
 	}
 }
 
+// Whether an In list has Value; IsLess orders the list's values and Value alike. Value is not NaN.
+template <typename TListed, typename TValue, typename TLess>
+[[nodiscard]] bool IsListed (const std::vector<TListed>& List, bool bSorted, const TValue& Value, TLess&& IsLess) noexcept
+{
+	if (!bSorted)
+	{
+		return std::any_of(List.begin(), List.end(), [&] (const TListed& Listed) { return Listed == Value; });
+	}
+	const auto it = std::lower_bound(List.begin(), List.end(), Value, IsLess);
+	return it != List.end() && *it == Value;
+}
+
 // One present value against the compiled values: Eq, the orderings, In, Prefix, Contains (Ne is "not Eq": HoldsForRow).
 [[nodiscard]] inline bool TestInt (EOp Op, const SCompiledValues& Values, int64 Value) noexcept
 {
 	if (Op == EOp::In)
 	{
-		return std::find(Values.Ints.begin(), Values.Ints.end(), Value) != Values.Ints.end();
+		return IsListed(Values.Ints, Values.bSorted, Value, std::less<int64>());
 	}
 	const int64 other = Values.Ints[0];
 	return HoldsOrdering(Op, (Value > other) - (Value < other));
@@ -223,14 +237,18 @@ bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Sc
 
 [[nodiscard]] inline bool TestReal (EOp Op, const SCompiledValues& Values, double Value) noexcept
 {
-	if (Op == EOp::In)
-	{
-		return std::find(Values.Reals.begin(), Values.Reals.end(), Value) != Values.Reals.end();
-	}
-	const double other = Values.Reals[0];
-	if (Value != Value || other != other)
+	if (Value != Value)
 	{
 		return false;   // NaN compares with nothing
+	}
+	if (Op == EOp::In)
+	{
+		return IsListed(Values.Reals, Values.bSorted, Value, std::less<double>());
+	}
+	const double other = Values.Reals[0];
+	if (other != other)
+	{
+		return false;
 	}
 	return HoldsOrdering(Op, (Value > other) - (Value < other));
 }
@@ -240,7 +258,7 @@ bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Sc
 {
 	if (Op == EOp::In || (Op == EOp::Eq && Values.Bits.size() > 1u))
 	{
-		return std::find(Values.Bits.begin(), Values.Bits.end(), Value) != Values.Bits.end();
+		return IsListed(Values.Bits, Values.bSorted, Value, std::less<uint64>());
 	}
 	return Op == EOp::Eq && Value == Values.Bits[0];
 }
@@ -265,7 +283,7 @@ bool CompileKeyPredicate (const SQueryPredicate& Predicate, const STypeScope& Sc
 {
 	if (Op == EOp::In)
 	{
-		return std::any_of(Values.Texts.begin(), Values.Texts.end(), [&] (const FString& Text) { return Folded == Text.View(); });
+		return IsListed(Values.Texts, Values.bSorted, Folded, [] (const FString& A, FStringView B) { return A.View().Compare(B) < 0; });
 	}
 	return TestText(Op, Values.Texts[0].View(), Folded);
 }
