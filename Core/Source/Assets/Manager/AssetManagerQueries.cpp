@@ -53,15 +53,6 @@ void Report (FStringView Call, const SDiagnostic& Error, SDiagnostic* OutError)
 	}
 }
 
-/**
- * Whether the package keeps its paths (Cook.PathLookup), so that a query may name an asset by one. The catalog knows: in dev
- * from the project's rule file, in a package from what was cooked. It has no question for it yet, so this says the default.
- */
-[[nodiscard]] bool HasPathLookup (const ICatalog& /*Catalog*/) noexcept
-{
-	return true;
-}
-
 // The catalog's view, with one line while the registry's first scan still runs: the answer is over what is known so far.
 [[nodiscard]] const SCatalogView& GetQueryView (const ICatalog& Catalog)
 {
@@ -80,7 +71,7 @@ uint32 RunQuery (FStringView Call, const ICatalog& Catalog, const SAssetQuery& Q
 	AssertMainThread();
 	Out.clear();
 	SDiagnostic error;
-	if (!RunCatalogQuery(GetQueryView(Catalog), Catalog, Query, Out, error, HasPathLookup(Catalog)))
+	if (!RunCatalogQuery(GetQueryView(Catalog), Catalog, Query, Out, error, Catalog.HasPathLookup()))
 	{
 		Report(Call, error, OutError);
 		return 0u;

@@ -189,6 +189,23 @@ TEST(AssetManagerQueriesTest, AQueryReplacesOutAndAnErrorEmptiesItFillsOutErrorA
 	EXPECT_EQ(CountLines(capture, log::ELevel::Error, "Query: COOK004 `Rating` is not cooked"), bFirst ? 1u : 0u);
 }
 
+TEST(AssetManagerQueriesTest, APathNamesAnAssetOnlyWhereThePackageKeepsItsPaths)
+{
+	FRT_TEST_MEMORY_POOL();
+	CQueriesWorld world;
+	SDiagnostic error;
+	const std::optional<SAssetQuery> query = SAssetQuery::Parse("type:Weapon Frame=/Project/Stock.frt", &error);
+	ASSERT_TRUE(query.has_value()) << error.Message.CStr();
+	std::vector<SAssetId64> ids;
+	EXPECT_EQ(world.Manager.Query(*query, ids, &error), 1u) << error.Message.CStr();
+	world.World.Catalog.SetPathLookup(false);
+	EXPECT_EQ(world.Manager.Query(*query, ids, &error), 0u);
+	EXPECT_TRUE(error.Message.Contains("PathLookup")) << error.Message.CStr();
+	std::vector<SRowKey> rows;
+	EXPECT_EQ(world.Manager.QueryRows(SAssetQuery().OfType<SAmmoRow>().RowsOf("/Project/Ammo.frt"), rows, &error), 0u);
+	EXPECT_TRUE(error.Message.Contains("PathLookup")) << error.Message.CStr();
+}
+
 TEST(AssetManagerQueriesTest, QueryRowsAnswersTheRowsOfTypesThatCookTheirTags)
 {
 	FRT_TEST_MEMORY_POOL();

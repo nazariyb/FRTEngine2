@@ -149,5 +149,10 @@ public:
 		(void)Bundle;
 		(void)Visit;
 	}
+	/**
+	 * Whether the package keeps its mount paths (Cook.PathLookup), so that ResolvePath can answer there: a runtime query that
+	 * names an asset by its path is an error where it cannot, in dev too (§10.6). Default: it does.
+	 */
+	[[nodiscard]] virtual bool HasPathLookup () const { return true; }
 };
 }

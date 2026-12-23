@@ -986,6 +986,11 @@ void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bu
 	(void)Impl->VisitBundle(Id, Bundle, true, Visit);
 }
 
+bool CRegistryCatalog::HasPathLookup () const
+{
+	return Impl->DevView.HasPathLookup();
+}
+
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept
 {
 	return Impl->Registry;

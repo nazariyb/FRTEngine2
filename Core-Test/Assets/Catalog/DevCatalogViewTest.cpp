@@ -7,6 +7,7 @@
 // - an asset whose importer's tool is missing here is in the view, since the package needs it: the cook fails on it (IMP010);
 // - the view is made at the first question after a commit, and only the touched types' tables; an edited rule file makes all
 //   of it, and a rule that depends on the target is resolved once per change of its record;
+// - whether a query may name an asset by its path is what the project's rule file says (Cook.PathLookup);
 // - `validate` reports a primary asset outside its type's directories (RULE003).
 #include "BuildConfig.h"
 
@@ -34,6 +35,7 @@
 #include "Assets/Catalog/CatalogViewBuilder.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Catalog/DevCatalogView.h"
+#include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/Cook/CookMembers.h"
 #include "Assets/DerivedDataCache.h"
@@ -459,6 +461,13 @@ TEST_F(DevCatalogViewTest, ATypeThatRegistersWithNoCommitCounts)
 	EXPECT_EQ(dev.GetCounters().WholeBuilds, wholeBuilds + 1u);
 	(void)dev.GetView();
 	EXPECT_EQ(dev.GetCounters().WholeBuilds, wholeBuilds + 1u) << "once";
+}
+
+TEST_F(DevCatalogViewTest, TheCatalogKnowsFromTheRuleFileThatThePackageHasNoPaths)
+{
+	Tree->WriteProjectRules("FormatVersion: 1\nCook:\n  PathLookup: false\n");
+	StartRegistry();
+	EXPECT_FALSE(CRegistryCatalog(*Registry).HasPathLookup());
 }
 
 TEST_F(DevCatalogViewTest, ValidateReportsAPrimaryAssetOutsideItsTypesDirectories)
