@@ -15,7 +15,7 @@
 //   refused with their line and left as they are, while the others move; an action is made for no refused map;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
 //   finding its actions where they moved to.
-// Every tree holds at most ten files, in temp directories with non-ASCII names. Dev only: the migration is a dev tool.
+// Every tree holds at most fourteen files, in temp directories with non-ASCII names. Dev only: the migration is a dev tool.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -650,6 +650,16 @@ TEST(MigrateInputTest, AFileWhoseDocumentIsTakenAndWhateverNeedsOneThatStaysAreR
 		<< Describe(result).CStr();
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+
+	// The new file counts before it has a meta, too (a writer that repairs would give it one, so this run is a dry one).
+	CInputProject late("Без мети поруч");
+	late.WriteAsset("Input/Late.frtinputaction", "version: 1\naction: Late\n", JumpGuid);
+	late.Write("Input/Late.frt", AxisDocument);
+	CMigrateRig dry(late, false);
+	const SMigrateResult planned = dry.Run();
+	EXPECT_EQ(planned.Refused, (std::vector<FString> { "/Project/Input/Late.frtinputaction" })) << Describe(planned).CStr();
+	EXPECT_NE(FindProblem(planned, "/Project/Input/Late.frtinputaction", "it would become /Project/Input/Late.frt, which exists already"), nullptr)
+		<< Describe(planned).CStr();
 }
 
 // `migrate metas` comes first: a file without an identity would get a new one at its new path, and its references none.
