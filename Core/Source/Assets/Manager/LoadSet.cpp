@@ -401,7 +401,10 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 	if (manager == nullptr)
 	{
 		Old.Clear();
-		New.Preload(NewIds, ELoadPriority::High, Where);   // which says that nothing runs to load it
+		if (!NewIds.empty())
+		{
+			New.Preload(NewIds, ELoadPriority::High, Where);   // which says that nothing runs to load it
+		}
 		return;
 	}
 	CSlotTable& table = manager->Table;
@@ -505,7 +508,11 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 		}
 	}
 
-	// 5. New's request, which finds what stayed; then the pins go.
+	// 5. New's request, which finds what stayed; then the pins go. No ids: nothing to ask for, and New stays as empty as it was.
+	if (NewIds.empty())
+	{
+		return;
+	}
 	if (part.Bundles.empty())
 	{
 		New.Preload(NewIds, ELoadPriority::High, Where);

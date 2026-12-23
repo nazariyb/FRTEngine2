@@ -265,6 +265,7 @@ TEST(LoadSetTransition, TheSharedAssetsStayAndNoChargeExceedsTheLargerSet)
 			EXPECT_EQ(world.World.Get().GetStats().SyncLoadsInGameplay, 0u) << "it starts loads and waits for none";
 			CLoadSet::Transition(y, x, {});
 			EXPECT_EQ(world.World.Table.GetLiveCount(), 0u) << "to nothing: every asset of the old set leaves its pool";
+			EXPECT_TRUE(x.IsEmpty()) << "nothing was asked for";
 		}
 		if (bGpu)
 		{
@@ -445,6 +446,21 @@ TEST(LoadSetTransition, TheNewSetKeepsWhatItHeldAndMayBeTheOldOne)
 	EXPECT_EQ(world.StateOf(3u), EAssetState::Registered);
 	EXPECT_TRUE(old.IsComplete());
 	EXPECT_EQ(world.World.Table.GetLiveCount(), 0u);
+	EXPECT_TRUE(old.IsEmpty());
+
+	// The same from a set to itself, with a bundle name, and to a set that holds something, which keeps it.
+	old.Preload(Ids({ 1u }));
+	ASSERT_TRUE(world.Finish(old));
+	CLoadSet::Transition(old, old, {}, { "UI" });
+	EXPECT_TRUE(old.IsEmpty());
+	EXPECT_EQ(world.World.Table.GetLiveCount(), 0u);
+	EXPECT_EQ(world.World.Get().GetStats().Requests, 0u) << "no empty request stays open";
+	next.Preload(Ids({ 9u }));
+	CLoadSet::Transition(old, next, {});
+	ASSERT_TRUE(world.Finish(next));
+	EXPECT_FALSE(next.IsEmpty());
+	EXPECT_EQ(world.StateOf(9u), EAssetState::Ready);
+	EXPECT_EQ(world.World.Get().GetStats().Requests, 1u);
 }
 
 // 2 is held by a handle beside the old set, 7 was let go by another user just now and waits for the next Pump: neither is the
