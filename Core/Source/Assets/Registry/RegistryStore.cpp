@@ -7443,6 +7443,57 @@ public:
 		}
 	}
 
+	/**
+	 * The live records the primary directory does not hold as their types have it now: filed under another alias, filed
+	 * though their type is primary no more, or not filed though it is. A module reload may change a type's alias and nothing
+	 * else, which changes no TagSchemaHash (a record gathers nothing from it) and no schema, so no list of types names it:
+	 * every record is compared, one pass over the directory and one over the records.
+	 */
+	[[nodiscard]] std::vector<uint32> FindRealiasedRecords () const
+	{
+		std::vector<uint32> filed(T.Assets.File.Size(), InvalidRow);   // by ASSETS row: the alias it is filed under
+		for (uint32 entry = 0u; entry < T.Primaries.Record.Size(); ++entry)
+		{
+			if (T.Primaries.Record[entry] != InvalidRow)
+			{
+				filed[T.Primaries.Record[entry]] = T.Primaries.Alias[entry];
+			}
+		}
+		std::vector<uint32> rows;
+		std::unordered_map<uint64, FStringView> aliasOf;   // (asset type, type) -> GetPrimaryAlias
+		for (uint32 row = 0u; row < T.Assets.File.Size(); ++row)
+		{
+			if (T.Assets.File[row] == InvalidRow)
+			{
+				continue;
+			}
+			const uint64 key = (static_cast<uint64>(T.Assets.AssetType[row]) << 32u) | T.Assets.Type[row];
+			const auto [it, bNew] = aliasOf.try_emplace(key);
+			if (bNew)
+			{
+				it->second = GetPrimaryAlias(T.Assets.AssetType[row], T.Assets.Type[row]);
+			}
+			const FStringView alias = it->second;
+			const bool bFiled = filed[row] != InvalidRow;
+			if (bFiled ? T.Names.Get(filed[row]) != alias : !alias.IsEmpty() && GetPrimaryNameId(T, row) != InvalidRow)
+			{
+				rows.push_back(row);
+			}
+		}
+		return rows;
+	}
+
+	// Files the records of FindRealiasedRecords anew, their former names with them; FinishTypeNames follows the keys.
+	void RefileRecords (std::span<const uint32> Rows)
+	{
+		for (const uint32 row : Rows)
+		{
+			Touch(row, true);
+			UpdatePrimary(row, false);
+			T.Assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
+		}
+	}
+
 	// The types among Types (every type with a table when bAll) whose table's TagSchemaHash is not its type's now, or
 	// whose running configuration's recorded stamp is not the type's stamp now (decision 9).
 	[[nodiscard]] std::vector<reflect::TypeId> FindChangedTypeTables (std::span<const reflect::TypeId> Types, bool bAll) const
@@ -8092,19 +8143,22 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 	SRegistryTables& tables = LiveView.Tables;
 	bool bBindable = false;
 	std::vector<reflect::TypeId> renamed;
+	std::vector<uint32> realiased;
 	{
 		const CWriter probe(*this, tables.Revision);
 		result.Dropped = probe.FindChangedTypeTables(Types, bAll);
 		bBindable = probe.HasResolvablePending();   // pending entries whose names are still unknown change nothing
 		renamed = probe.FindRenamedTypeTables();     // every table: a rename alone changes no TagSchemaHash
+		realiased = probe.FindRealiasedRecords();    // every record: neither does another primary alias
 	}
-	if (result.Dropped.empty() && !bBindable && renamed.empty())
+	if (result.Dropped.empty() && !bBindable && renamed.empty() && realiased.empty())
 	{
 		return result;
 	}
 	tables.Revision += 1u;
 	CWriter writer(*this, tables.Revision);
 	writer.MarkRenamedTypes(renamed);
+	writer.RefileRecords(realiased);
 	writer.DropTypeTables(result.Dropped, result.StaleFiles);
 	result.Bound = writer.BindPending(result.StaleFiles);
 	writer.FinishTypeNames();

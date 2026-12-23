@@ -36,6 +36,33 @@ using namespace frt::assets::snapshot_test;
 using frt::test::manager::CManagerTestTypes;
 
 
+// Three versions of one type that differ in their primary alias alone, the last with none.
+namespace frt::test::former_names
+{
+template <uint32 Version>
+struct TNamed
+{
+	int32 Value = 1;
+};
+}
+
+FRT_DECLARE_TYPE(frt::test::former_names::TNamed<1u>, "FormerNamesTest.Named");
+FRT_DECLARE_TYPE(frt::test::former_names::TNamed<2u>, "FormerNamesTest.Named");
+FRT_DECLARE_TYPE(frt::test::former_names::TNamed<3u>, "FormerNamesTest.Named");
+
+FRT_REFLECT_STRUCT(frt::test::former_names::TNamed<1u>, meta::Primary("AliasOne"))
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::former_names::TNamed<2u>, meta::Primary("AliasTwo"))
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::former_names::TNamed<3u>, meta::DataAsset)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+
 namespace
 {
 constexpr FStringView WeaponAlias = "TestWeapon";
@@ -443,6 +470,58 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 		adopted.Commit(std::move(again));
 		ASSERT_EQ(DescribeNames(adopted.Live(), pool), DescribeNames(store.Live(), pool));
 	}
+}
+
+// A module reload that changes a type's primary alias and nothing else changes no schema, so no record is gathered again
+// for it: the records' names, current and former, are filed under the alias the type has now, what named them by the new
+// one resolves, and the old one finds nothing. A type that is primary no more leaves the directory, and comes back to it.
+TEST(FormerNamesTest, AReloadThatChangesATypesAliasAloneFilesItsRecordsUnderTheNewOne)
+{
+	FRT_TEST_MEMORY_POOL();
+	using frt::test::former_names::TNamed;
+	std::optional<test::CScopedTestTypes> types;
+	types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<TNamed<1u>>() });
+	ASSERT_TRUE(types->IsRegistered());
+	const reflect::TypeId type = test::CScopedTestTypes::Find<TNamed<1u>>();
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	SRegistryDelta delta;
+	Add(delta, MakeNamed("/Project/K/Blade.frt", type, { "Knife" }));
+	Add(delta, MakeRecord("/Project/K/Uses.frt", reflect::core_types::Get().Unknown, "Document"));
+	delta.RecordUpserts.back().Edges = { MakeNameEdge("AliasTwo:Knife", "Edge") };
+	store.Commit(std::move(delta));
+	const auto usesTarget = [&]
+	{
+		const std::vector<SDependencyView> edges = GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/K/Uses.frt"));
+		return edges.size() == 1u ? PathOf(store.Live(), edges[0].To.IsValid() ? std::optional<SRecordId>(edges[0].To) : std::nullopt) : FString("?");
+	};
+	EXPECT_EQ(Named(store.Live(), "Blade", "AliasOne"), "/Project/K/Blade.frt");
+	EXPECT_EQ(Named(store.Live(), "Knife", "AliasOne"), "/Project/K/Blade.frt former");
+	EXPECT_EQ(usesTarget(), "nothing");
+
+	const auto reload = [&] (const reflect::STypeDesc* Desc)
+	{
+		types.emplace(std::initializer_list<const reflect::STypeDesc*> { Desc });
+		EXPECT_EQ(reflect::CTypeRegistry::Get().Find("FormerNamesTest.Named").Type, type);
+		const SStoreTypeRefresh refresh = store.RefreshTypeTables({});   // what OnModuleLoaded calls when no schema changed
+		EXPECT_TRUE(refresh.Dropped.empty() && refresh.StaleFiles.empty()) << "nothing is gathered again";
+	};
+	reload(test::TypeDescOf<TNamed<2u>>());
+	EXPECT_EQ(Named(store.Live(), "Blade", "AliasTwo"), "/Project/K/Blade.frt");
+	EXPECT_EQ(Named(store.Live(), "Knife", "AliasTwo"), "/Project/K/Blade.frt former");
+	EXPECT_EQ(Named(store.Live(), "Blade", "AliasOne"), "nothing");
+	EXPECT_EQ(Named(store.Live(), "Knife", "AliasOne"), "nothing");
+	EXPECT_EQ(usesTarget(), "/Project/K/Blade.frt");
+	const uint64 revision = store.GetRevision();
+	reload(test::TypeDescOf<TNamed<2u>>());
+	EXPECT_EQ(store.GetRevision(), revision) << "the same alias: no revision";
+
+	reload(test::TypeDescOf<TNamed<3u>>());
+	EXPECT_EQ(Named(store.Live(), "Blade", "AliasTwo"), "nothing") << "primary no more";
+	EXPECT_EQ(usesTarget(), "nothing");
+	reload(test::TypeDescOf<TNamed<1u>>());
+	EXPECT_EQ(Named(store.Live(), "Blade", "AliasOne"), "/Project/K/Blade.frt");
+	EXPECT_EQ(Named(store.Live(), "Knife", "AliasOne"), "/Project/K/Blade.frt former");
 }
 
 TEST_F(SnapshotTest, FormerNamesSurviveASnapshotAJournalAndAnImage)
