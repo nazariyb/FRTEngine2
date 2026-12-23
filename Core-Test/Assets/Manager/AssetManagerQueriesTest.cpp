@@ -240,6 +240,7 @@ TEST(AssetManagerQueriesTest, TheIdsOfAnAliasAreItsAssetsByNameAndNoneForAnAlias
 	EXPECT_EQ(namesOf("TestWeapon"), (std::vector<FString> { "Musket", "Rifle" }));
 	EXPECT_EQ(namesOf("testweapon"), (std::vector<FString> { "Musket", "Rifle" })) << "in any case";
 	EXPECT_EQ(namesOf("DataTable"), (std::vector<FString> { "Ammo", "Loot" }));
+	EXPECT_EQ(namesOf("InputMap"), std::vector<FString> {}) << "an alias without an asset";
 	EXPECT_EQ(namesOf("NobodysAlias"), std::vector<FString> {});
 	EXPECT_EQ(namesOf("TestCharacter"), (std::vector<FString> { "Hero" }));
 }
