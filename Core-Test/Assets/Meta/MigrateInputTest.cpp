@@ -5,7 +5,7 @@
 //   GUID kept, the old path in FormerPaths), an action whose file says another name reported, an override written where a
 //   map's kind is not its action's; a second run writes nothing, a dry run writes nothing and prints the same plan;
 // - stopped after any journalled step and rolled forward by the next process, the files are those of a run that was not
-//   stopped, and the run after it finds nothing to do;
+//   stopped, and the run after it finds nothing to do; what the documents leave out of the old files was said by then;
 // - a document that names a moved map or action gets its new path as the hint, and nothing else of it changes;
 // - an action a map names that has no file is made, with the kind of the first map by path and the same GUID in every
 //   project of one salt; a map that disagrees gets an override and a line; actions in another order than by name, unknown
@@ -372,10 +372,12 @@ TEST(MigrateInputTest, TheFlyCamerasFilesBecomeTheirDocumentsInOneMoveAndASecond
 			EXPECT_TRUE(rig.Output.Has(FString::Format("'{}' is Axis here and its action /Project/Input/{}.frt is Button: KindOverride: Axis", moved, moved)))
 				<< said.CStr();
 		}
-		EXPECT_FALSE(rig.Output.Has("'IA_EnableMove' is") || rig.Output.Has("dropped") || rig.Output.Has("order ")) << said.CStr();
-		ASSERT_EQ(rig.Output.Json.size(), 5u);
-		EXPECT_TRUE(rig.Output.Json[2].Contains("\"nameIsStem\":false")) << rig.Output.Json[2].CStr();
-		EXPECT_TRUE(rig.Output.Json[4].Contains("\"overrides\":[\"IA_MoveForward\",\"IA_MoveLeft\",\"IA_MoveUp\"]")) << rig.Output.Json[4].CStr();
+		EXPECT_FALSE(rig.Output.Has("'IA_EnableMove' is") || rig.Output.Has("the comment") || rig.Output.Has("order ")) << said.CStr();
+		ASSERT_EQ(rig.Output.Json.size(), 6u) << "what one document omits, and the five files";
+		EXPECT_TRUE(rig.Output.Json[0].Contains("\"kind\":\"omits\"") && rig.Output.Json[0].Contains("\"lines\":[\"4: it says 'IA_MoveRight'"))
+			<< rig.Output.Json[0].CStr();
+		EXPECT_TRUE(rig.Output.Json[3].Contains("\"nameIsStem\":false")) << rig.Output.Json[3].CStr();
+		EXPECT_TRUE(rig.Output.Json[5].Contains("\"overrides\":[\"IA_MoveForward\",\"IA_MoveLeft\",\"IA_MoveUp\"]")) << rig.Output.Json[5].CStr();
 
 		const auto isMove = [] (const CRecordingVcsProvider::SCall& Call) { return Call.Name == "Move"; };
 		const std::vector<CRecordingVcsProvider::SCall> writes = rig.Vcs.GetWriteCalls();
@@ -437,7 +439,7 @@ TEST(MigrateInputTest, StoppedAfterAnyStepTheNextProcessFinishesTheMigration)
 	{
 		Project.WriteFlyInput();
 		// Every kind of step: moves, writes over them, an action made in a folder that is not there, and a refreshed hint.
-		Project.WriteAsset("Input/IAM_Пілот.frtinputmap", "version: 1\naction: Літак/IA_Jump\nbind: Key Space\n", MapGuid);
+		Project.WriteAsset("Input/IAM_Пілот.frtinputmap", "version: 1\n# лише для пілота\naction: Літак/IA_Jump\nbind: Key Space\naction: IA_MoveUp\nbind: Key E\n", MapGuid);
 		Project.WriteAsset("Дані/Пілот.frt", FString::Format("$type: MigrateInputTest.Pilot\nMap: {{ $asset: {}, path: /Project/Input/IAM_Editor.frtinputmap }}\n",
 			FStringView(flyinput::Map.Guid)), PilotGuid);
 	};
@@ -466,6 +468,12 @@ TEST(MigrateInputTest, StoppedAfterAnyStepTheNextProcessFinishesTheMigration)
 			}
 			EXPECT_EQ(stopped.Changed, 0u) << Describe(stopped).CStr();
 			EXPECT_EQ(rig.Output.Has("renamed"), false) << "a run that did not finish says nothing it did not do";
+			// Nobody can read it any more once the next process has finished the op, and that one does not know it.
+			EXPECT_TRUE(rig.Output.Has("omits     /Project/Input/IAM_Пілот.frtinputmap:2: the comment '# лише для пілота'")) << rig.Output.Joined().CStr();
+			EXPECT_TRUE(rig.Output.Has("IA_MoveLeft.frtinputaction:4: it says 'IA_MoveRight'")) << rig.Output.Joined().CStr();
+			EXPECT_TRUE(rig.Output.Has("order     /Project/Input/IAM_Пілот.frtinputmap: ")) << rig.Output.Joined().CStr();
+			ASSERT_FALSE(rig.Output.Json.empty());
+			EXPECT_TRUE(rig.Output.Json.back().Contains("\"lines\":[\"2: the comment '# лише для пілота'\"]")) << rig.Output.Json.back().CStr();
 		}
 		{
 			CMigrateRig next(project, true);
@@ -555,7 +563,7 @@ TEST(MigrateInputTest, AnActionWithoutAFileIsMadeWithTheFirstMapsKindAndAMapThat
 
 // What the version 1 reader skipped is said, line by line, and leaves the documents: a person's comment, a key the format does
 // not have, a binding's option that says nothing. The engine writer's own comment is its header, not a person's.
-TEST(MigrateInputTest, CommentsAndLinesThatCountForNothingAreReportedAndDropped)
+TEST(MigrateInputTest, CommentsAndLinesThatCountForNothingAreReportedAndLeftOut)
 {
 	CInputProject project("Коментарі");
 	project.WriteAsset("Input/Jump.frtinputaction", "version: 1\n# FRT input action\n# стрибок\naction: Jump\nicon: jump.png\ntype: button\n", JumpGuid);
@@ -565,11 +573,13 @@ TEST(MigrateInputTest, CommentsAndLinesThatCountForNothingAreReportedAndDropped)
 	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
 	EXPECT_EQ(result.Changed, 2u);
 	const FString said = output.Joined();
-	EXPECT_TRUE(output.Has("dropped   /Project/Input/Jump.frtinputaction:3: the comment '# стрибок'")) << said.CStr();
-	EXPECT_TRUE(output.Has("dropped   /Project/Input/Jump.frtinputaction:5: 'icon' is no key of this format")) << said.CStr();
-	EXPECT_TRUE(output.Has("dropped   /Project/Input/Map.frtinputmap:4: the comment '// пробіл'")) << said.CStr();
-	EXPECT_TRUE(output.Has("dropped   /Project/Input/Map.frtinputmap:5: the binding 'Key Space scale=2 turbo=1': 'turbo' is no option")) << said.CStr();
-	EXPECT_EQ(std::count_if(output.Lines.begin(), output.Lines.end(), [] (const FString& Line) { return Line.Contains("dropped"); }), 4);
+	EXPECT_TRUE(output.Has("omits     /Project/Input/Jump.frtinputaction:3: the comment '# стрибок'")) << said.CStr();
+	EXPECT_TRUE(output.Has("omits     /Project/Input/Jump.frtinputaction:5: 'icon' is no key of this format")) << said.CStr();
+	EXPECT_TRUE(output.Has("omits     /Project/Input/Map.frtinputmap:4: the comment '// пробіл'")) << said.CStr();
+	EXPECT_TRUE(output.Has("omits     /Project/Input/Map.frtinputmap:5: the binding 'Key Space scale=2 turbo=1': 'turbo' is no option")) << said.CStr();
+	EXPECT_EQ(std::count_if(output.Lines.begin(), output.Lines.end(), [] (const FString& Line) { return Line.Contains("omits"); }), 4);
+	ASSERT_EQ(output.Json.size(), 4u) << "what each of the two documents omits, then the files";
+	EXPECT_TRUE(output.Json[0].Contains("\"lines\":[\"3: the comment '# стрибок'\",\"5: 'icon' is no key of this format\"]")) << output.Json[0].CStr();
 	EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument);
 	EXPECT_TRUE(project.Read("Input/Map.frt").Contains("    Bindings:\n      - Key Space scale=2\n")) << project.Read("Input/Map.frt").CStr();
 }

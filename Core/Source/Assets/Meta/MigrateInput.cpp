@@ -12,7 +12,9 @@
  * 3. each document's text, parsed again and read as the runtime reads it, against what the reader gave for the old file;
  * 4. the op (PlanMoveAssets' Moves and meta rewrites, the documents over the moved files, the new actions with their metas,
  *    the hint refreshes), then a scan of what it touched, so the next part and the ledger's record see it.
- * What it says about a file is printed only once that is true: after the op, or when a dry run's plan is complete.
+ * What it says it did to a file is printed only once that is true: after the op, or when a dry run's plan is complete. What a
+ * document leaves out of its old file is printed before the op: once the file is overwritten nobody can read that any more, and
+ * a process that finishes an op left by a crash does not know it.
  */
 #if FRT_WITH_DEV_TOOLS
 
@@ -399,7 +401,7 @@ public:
 		{
 			return Finish();
 		}
-		PrintReports();
+		Print(Reports);
 		return Finish();
 	}
 
@@ -420,12 +422,18 @@ private:
 
 	// ---- What the run reports ----
 
+	struct SReport
+	{
+		FString Line;
+		std::optional<json::CJsonObject> Json;
+	};
+
 	void Report (FString Line) { Reports.push_back({ std::move(Line), std::nullopt }); }
 	void Report (json::CJsonObject Object) { Reports.push_back({ FString(), std::move(Object) }); }
 
-	void PrintReports () const
+	void Print (std::span<const SReport> Printed) const
 	{
-		for (const SReport& report : Reports)
+		for (const SReport& report : Printed)
 		{
 			if (Context.Output == nullptr)
 			{
@@ -796,13 +804,28 @@ private:
 		return true;
 	}
 
-	void ReportDropped (const SInputFile& File, std::span<const importers::SLegacyInputNote> Notes, std::vector<FString>& Dropped)
+	// What File's document leaves out: Said, a line of its own that is one of them (empty: none), and the notes of its reader.
+	void ReportOmitted (const SInputFile& File, FString Said, std::span<const importers::SLegacyInputNote> Notes)
 	{
+		std::vector<FString> lines;
+		if (!Said.IsEmpty())
+		{
+			lines.push_back(std::move(Said));
+		}
 		for (const importers::SLegacyInputNote& note : Notes)
 		{
-			Report(FString::Format("  dropped   {}:{}: {}", ToDisplayText(File.MountPath), note.Line, note.Text));
-			Dropped.push_back(FString::Format("{}: {}", note.Line, note.Text));
+			lines.push_back(FString::Format("{}: {}", note.Line, note.Text));
 		}
+		if (lines.empty())
+		{
+			return;
+		}
+		for (const FString& line : lines)
+		{
+			Omitted.push_back({ FString::Format("  omits     {}:{}", ToDisplayText(File.MountPath), line), std::nullopt });
+		}
+		Omitted.push_back({ FString(), json::CJsonObject().AddString("kind", "omits").AddString("step", Step).AddString("path", File.MountPath)
+			.AddStringArray("lines", lines).AddBool("dryRun", Context.bDryRun) });
 	}
 
 	[[nodiscard]] json::CJsonObject MakeJson (const SInputFile& File, FStringView Kind) const
@@ -825,22 +848,17 @@ private:
 			Report(FString::Format("{} {} -> {} ({})", renamed, ToDisplayText(action.MountPath), ToDisplayText(action.NewPath), enum_::ToString(action.Kind)));
 			const FStringView stem = GetDocumentStem(action.NewPath);
 			const bool bNameIsStem = !action.Read.Name.has_value() || GetMountPathLeaf(*action.Read.Name) == stem;
-			if (!bNameIsStem)
-			{
-				Report(FString::Format("  name      {}:{}: it says '{}', but an action is named by its file: '{}'", ToDisplayText(action.MountPath),
-					action.Read.NameLine, *action.Read.Name, stem));
-			}
-			std::vector<FString> dropped;
-			ReportDropped(action, action.Read.Notes, dropped);
+			ReportOmitted(action, bNameIsStem ? FString() : FString::Format("{}: it says '{}', but an action is named by its file: '{}'", action.Read.NameLine,
+				*action.Read.Name, stem), action.Read.Notes);
 			Report(MakeJson(action, "action").AddString("inputKind", enum_::ToString(action.Kind)).AddString("name", action.Read.Name.value_or(FString(stem)))
-				.AddBool("nameIsStem", bNameIsStem).AddStringArray("dropped", dropped).AddBool("created", false).AddBool("dryRun", Context.bDryRun));
+				.AddBool("nameIsStem", bNameIsStem).AddBool("created", false).AddBool("dryRun", Context.bDryRun));
 		}
 		for (const auto& [folded, action] : Created)
 		{
 			Report(FString::Format("  {} {} ({}): {} names it, and it had no file", Context.bDryRun ? FStringView("would create") : FStringView("created  "),
 				ToDisplayText(action.NewPath), enum_::ToString(action.Kind), ToDisplayText(action.MadeFor)));
 			Report(MakeJson(action, "action").AddString("inputKind", enum_::ToString(action.Kind)).AddString("name", GetDocumentStem(action.NewPath))
-				.AddBool("nameIsStem", true).AddStringArray("dropped", std::vector<FString>()).AddBool("created", true).AddBool("dryRun", Context.bDryRun));
+				.AddBool("nameIsStem", true).AddBool("created", true).AddBool("dryRun", Context.bDryRun));
 		}
 		for (const SMapFile& map : Maps)
 		{
@@ -853,8 +871,8 @@ private:
 				[] (const SLegacyInputMap::SAction& A, const SLegacyInputMap::SAction& B) { return A.Name.View() < B.Name.View(); });
 			if (bReordered)
 			{
-				Report(FString::Format("  order     {}: its actions stood in another order; the document, and what reads it, has them by name",
-					ToDisplayText(map.MountPath)));
+				Omitted.push_back({ FString::Format("  order     {}: its actions stood in another order; the document, and what reads it, has them by name",
+					ToDisplayText(map.MountPath)), std::nullopt });
 			}
 			std::vector<FString> overrides;
 			for (const SMapEntry& entry : map.Entries)
@@ -866,10 +884,9 @@ private:
 					overrides.push_back(entry.Read->Name);
 				}
 			}
-			std::vector<FString> dropped;
-			ReportDropped(map, map.Read.Notes, dropped);
+			ReportOmitted(map, FString(), map.Read.Notes);
 			Report(MakeJson(map, "map").AddUInt("actions", map.Entries.size()).AddStringArray("overrides", overrides).AddBool("reordered", bReordered)
-				.AddStringArray("dropped", dropped).AddBool("dryRun", Context.bDryRun));
+				.AddBool("dryRun", Context.bDryRun));
 		}
 	}
 
@@ -906,6 +923,7 @@ private:
 		const uint32 changed = static_cast<uint32>(planned.size() + Created.size() + hints.size());
 		if (Context.bDryRun)
 		{
+			Print(Omitted);
 			Out.Changed = changed;
 			return true;
 		}
@@ -965,6 +983,7 @@ private:
 			touched.push_back(hint.Path);
 			op.Steps.push_back(std::move(hint));
 		}
+		Print(Omitted);
 		const SAssetCommandResult result = RunAssetOp(*Context.Writer, std::move(op));
 		Out.Problems.insert(Out.Problems.end(), result.Problems.begin(), result.Problems.end());
 		if (result.IsOk() || result.Report.bChangedDisk)
@@ -979,19 +998,14 @@ private:
 		return true;
 	}
 
-	struct SReport
-	{
-		FString Line;
-		std::optional<json::CJsonObject> Json;
-	};
-
 	const SMigrateContext& Context;
 	SMigrateResult Out;
 	std::vector<SActionFile> Actions;
 	std::vector<SMapFile> Maps;
 	std::map<FString, SInputFile*> Claimed;   // the legacy files, by the folded path of the document each becomes
 	std::map<FString, SActionFile> Created;   // by folded document path
-	std::vector<SReport> Reports;
+	std::vector<SReport> Reports;             // printed once they are true
+	std::vector<SReport> Omitted;             // printed before the op: what the documents do not keep of the old files
 };
 }
 
