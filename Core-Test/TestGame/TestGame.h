@@ -16,7 +16,8 @@
  * nothing loads a game DLL.
  *
  * Its GameInstance builds nothing. Its RegisterTypes reads FRT_TEST_GAME_VARIANT (base, default, insert, renamed, layout, rules,
- * field: the variants of the M5 brief's conventions; gone: M6's, without TestGame.Weapon) and registers the variant's
+ * field: the variants of the M5 brief's conventions; gone: M6's, without TestGame.Weapon; bundles: with TestGame.Kit, whose
+ * references are in bundles) and registers the variant's
  * types: TestGame.Weapon (a primary data
  * asset with a reference of each kind to every Core asset type that has a reflected type, frt.Transform and frt.Color
  * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type with

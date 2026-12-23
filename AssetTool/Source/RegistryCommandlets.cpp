@@ -783,6 +783,19 @@ struct SCookedQueries
 	bool bPathLookup = true;
 };
 
+// Computed tags follow the scan (CAssetRegistry::WaitUntilSettled): a verb that answers by them sees every record's, or says
+// whose it misses. OpenRegistry's report about metas waits for them too, but only on its way, and it does not say what is missing.
+int32 WaitForComputedTags (const CCommandletContext& Context, FStringView Verb, assets::CAssetRegistry& Registry)
+{
+	std::vector<FString> pending;
+	if (!Registry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		return Context.Fail(ExitInternalError, FString::Format("{}: {} still waits for its computed tags ({} record(s) in all)", Verb,
+			ToDisplayText(pending.front()), pending.size()));
+	}
+	return ExitSuccess;
+}
+
 [[nodiscard]] bool AsksForCooked (const CCommandletContext& Context)
 {
 	return Context.HasOption("cooked") || Context.FindOption("cooked").has_value();
@@ -804,9 +817,15 @@ std::optional<assets::ETarget> FindCookedTarget (const CCommandletContext& Conte
 	return target;
 }
 
-// Every record that is not in the view as it should be is an error of its own; ExitProblems then, once the verb printed.
-int32 MakeCookedQueries (const CCommandletContext& Context, assets::CAssetRegistry& Registry, assets::ETarget Target, SCookedQueries& Out)
+// Every record that is not in the view as it should be is an error of its own; ExitProblems then, once the verb printed. Any
+// other failure: Out.Catalog null, nothing to print.
+int32 MakeCookedQueries (const CCommandletContext& Context, FStringView Verb, assets::CAssetRegistry& Registry, assets::ETarget Target,
+	SCookedQueries& Out)
 {
+	if (const int32 result = WaitForComputedTags(Context, Verb, Registry); result != ExitSuccess)
+	{
+		return result;
+	}
 	const assets::CRulesEngine& rules = Registry.GetRules();
 	assets::CStoredCookRules cookRules(rules, Target);
 	assets::CCookMembers members(Registry.Live(), cookRules, false);
@@ -874,7 +893,11 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 		return result;
 	}
 	SCookedQueries cooked;
-	const int32 exitCode = MakeCookedQueries(Context, *run.Registry, Target, cooked);
+	const int32 exitCode = MakeCookedQueries(Context, "query", *run.Registry, Target, cooked);
+	if (cooked.Catalog == nullptr)
+	{
+		return exitCode;
+	}
 	const assets::SCatalogView& view = cooked.Data.View;
 	SDiagnostic error;
 	std::vector<SCookedResult> results;
@@ -1096,6 +1119,10 @@ int32 RunQuery (CCommandletContext& Context)
 
 	SRegistryRun run;
 	if (const int32 result = OpenRegistry(Context, "query", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	if (const int32 result = WaitForComputedTags(Context, "query", *run.Registry); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -1546,6 +1573,7 @@ int32 RunExplain (CCommandletContext& Context)
 	metaJson.AddString("state", enum_::ToString(meta.State));
 	std::vector<FString> aliases;
 	std::vector<FString> formerPaths;
+	std::vector<FString> formerNames;
 	if (bRecord)
 	{
 		view.ForEachAlias(record.Record, [&] (const assets::SAssetId& Alias)
@@ -1561,6 +1589,11 @@ int32 RunExplain (CCommandletContext& Context)
 		{
 			Context.Print(FString::Format("  formerly  {}", ToDisplayText(path)));
 		}
+		view.ForEachFormerName(record.Record, [&] (FStringView Name, assets::EFormerNameSource Source, bool bResolves)
+		{
+			formerNames.emplace_back(Name);
+			Context.Print(FString::Format("  formerly  {} ({}{})", Name, assets::DescribeFormerNameSource(Source), bResolves ? "" : "; finds nothing or another asset, NAME003"));
+		});
 		Context.Print(FString::Format("  registry: {}, importer {}, id {{{}}}{}", TypeNameOf(view, record.Record), view.GetImporterName(record.Record),
 			record.Id.Guid.ToString(), meta.State == assets::EMetaState::PendingMeta ? " (provisional: no meta yet)" : ""));
 	}
@@ -1570,7 +1603,7 @@ int32 RunExplain (CCommandletContext& Context)
 	}
 	json.AddObjectArray("chain", chain).AddStringArray("notes", explanation.Notes).AddBool("record", bRecord)
 		.AddString("recordType", bRecord ? TypeNameOf(view, record.Record) : FStringView()).AddObject("meta", metaJson)
-		.AddStringArray("aliases", aliases).AddStringArray("formerPaths", formerPaths);
+		.AddStringArray("aliases", aliases).AddStringArray("formerPaths", formerPaths).AddStringArray("formerNames", formerNames);
 	Context.PrintJson(json);
 	return ExitSuccess;
 }
@@ -2396,7 +2429,11 @@ int32 DumpTypes (CCommandletContext& Context)
 	}
 
 	SCookedQueries cooked;
-	const int32 exitCode = MakeCookedQueries(Context, *run.Registry, *target, cooked);
+	const int32 exitCode = MakeCookedQueries(Context, "dump types", *run.Registry, *target, cooked);
+	if (cooked.Catalog == nullptr)
+	{
+		return exitCode;
+	}
 	const assets::SCatalogView& view = cooked.Data.View;
 	const auto print = [&] (const assets::SCatalogTable& Table, FStringView Kind, FStringView Counted, size_t Assets, size_t Others, bool bKeys)
 	{

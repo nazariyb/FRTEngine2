@@ -1,7 +1,10 @@
 // AssetTool's verbs over what a package would hold (design §10.6, §13.1), on a scratch project whose rule file ships two of
 // the engine's keys: `query --cooked` answers a runtime query as the package does - its records, its columns, its order, its
 // refusals - for this executable's target or a named one, `dump types` tells which keys ship and `--cooked` what ships of
-// them, and `dump bundles` refuses an asset that is not primary. Release builds no AssetTool: skipped there.
+// them, and `dump bundles` refuses an asset that is not primary. With the test game's types besides: `dump bundles` prints a
+// bundle's members, what a member brings by its own bundle and what the package leaves out; `query`, with --cooked and
+// without, and `dump types --cooked` answer with every record's computed tags; a name an asset had before finds it in a query,
+// and `explain` lists those names. Release builds no AssetTool: skipped there.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "TestCommon.h"
+#include "TestGame/TestGame.h"
 #include "TestProcess.h"
 
 #include "BuildConfig.h"
@@ -69,11 +73,16 @@ protected:
 		Tree.reset();
 	}
 
-	void Write (FStringView Relative, FStringView Text) const
+	[[nodiscard]] static FString GuidOf (FStringView Relative)
+	{
+		return assets::MakeDerivedGuid(assets::SGuid {}, "cooked-query-verb", Relative).ToString();
+	}
+
+	void Write (FStringView Relative, FStringView Text, FStringView MoreMeta = {}) const
 	{
 		Tree->WriteProjectContent(Relative, Text);
 		Tree->WriteProjectContent(FString::Format("{}.meta", Relative).View(),
-			FString::Format("FormatVersion: 1\nGuid: {}\n", assets::MakeDerivedGuid(assets::SGuid {}, "cooked-query-verb", Relative).ToString()).View());
+			FString::Format("FormatVersion: 1\nGuid: {}\n{}", GuidOf(Relative), MoreMeta).View());
 	}
 
 	// An uncompressed 32-bit TGA of Width x 1 texels.
@@ -111,6 +120,45 @@ protected:
 	std::unique_ptr<test::rules::CRulesTree> Tree;
 	std::optional<test::CScopedEnvironment> UserData;
 	std::optional<test::CScopedEnvironment> Ddc;
+};
+
+// The same project with the test game as its module, in the variant whose TestGame.Kit declares bundles.
+class CookedQueryGameTest : public CookedQueryVerbTest
+{
+protected:
+	void SetUp () override
+	{
+		CookedQueryVerbTest::SetUp();
+		if (IsSkipped() || HasFatalFailure())
+		{
+			return;
+		}
+		const std::filesystem::path project = Tree->Tree.ProjectDir();
+		const std::filesystem::path built = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+		ASSERT_TRUE(platform::Stat(built).has_value()) << "the test game is not built: " << FString::FromPath(built).CStr();
+		const std::filesystem::path binaries = project / "Binaries" / test_game::GetTestBinariesDir().filename();
+		std::error_code ec;
+		std::filesystem::create_directories(binaries, ec);
+		std::filesystem::copy_file(built, test_game::GetModuleFile(binaries, "TestGame"), std::filesystem::copy_options::overwrite_existing, ec);
+		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+		ASSERT_TRUE(platform::WriteFileText(project / "CookedQuery.frtproject", FString::Format("[Project]\nName=CookedQuery\nModule=TestGame\nEngine={}\n",
+			FString::FromPath(paths::GetEngineDir()))));
+		Variant.emplace("FRT_TEST_GAME_VARIANT", "bundles");
+		Tree->WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"/Project/Never/**\", Cook: Never }\n");
+	}
+
+	void TearDown () override
+	{
+		Variant.reset();
+		CookedQueryVerbTest::TearDown();
+	}
+
+	[[nodiscard]] static FString RefTo (FStringView Relative)
+	{
+		return FString::Format("{{ $asset: {}, path: /Project/{} }}", GuidOf(Relative), Relative);
+	}
+
+	std::optional<test::CScopedEnvironment> Variant;
 };
 }
 
@@ -174,4 +222,74 @@ TEST_F(CookedQueryVerbTest, DumpBundlesRefusesAnAssetThatIsNotPrimary)
 	EXPECT_EQ(bundles.ExitCode, 2);
 	EXPECT_TRUE(bundles.Errors.Contains("/Project/Art/Rock.tga is no primary asset, so it has no bundles")) << bundles.Errors.CStr();
 	EXPECT_EQ(Run({ "dump", "bundles", "/Project/Art/Nope.tga" }).ExitCode, 2);
+}
+
+// The kit's UI bundle has a gadget and two kits, one of which the package leaves out; the other kit's UI bundle has a gadget of
+// its own and the first kit again. Its World bundle is empty.
+TEST_F(CookedQueryGameTest, DumpBundlesPrintsTheMembersWhatAMembersOwnBundleBringsAndWhatIsLeftOut)
+{
+	Write("Gadgets/Badge.frt", "$type: TestGame.Gadget\n");
+	Write("Gadgets/Buckle.frt", "$type: TestGame.Gadget\n");
+	Write("Never/Spare.frt", "$type: TestGame.Kit\n");
+	Write("Kits/Belt.frt", FString::Format("$type: TestGame.Kit\nEmblem: {}\nParts:\n  - {}\n", RefTo("Gadgets/Buckle.frt"), RefTo("Kits/Hero.frt")));
+	Write("Kits/Hero.frt", FString::Format("$type: TestGame.Kit\nEmblem: {}\nParts:\n  - {}\n  - {}\n", RefTo("Gadgets/Badge.frt"),
+		RefTo("Kits/Belt.frt"), RefTo("Never/Spare.frt")));
+
+	const test::SProcessResult text = Run({ "dump", "bundles", "/Project/Kits/Hero.frt" });
+	ASSERT_EQ(text.ExitCode, 0) << text.Errors.CStr();
+	std::vector<FString> lines = LinesOf(text.Output);
+	ASSERT_EQ(lines.size(), 7u) << text.Output.CStr();
+	std::sort(lines.begin() + 2, lines.begin() + 4);   // the two direct members, in the order of their ids
+	EXPECT_EQ(lines, (std::vector<FString> {
+		"/Project/Kits/Hero.frt (Kit:Hero, TestGame.Kit): 2 bundle(s)",
+		"  UI: 2 member(s), 3 asset(s) in all",
+		"    TestGame.Gadget:Badge",
+		"    TestGame.Kit:Belt",
+		"    TestGame.Gadget:Buckle  (through a member's own bundle)",
+		"    TestGame.Kit:Spare  (left out of the package)",
+		"  World: 0 member(s), 0 asset(s) in all" })) << text.Output.CStr();
+
+	const test::SProcessResult json = Run({ "dump", "bundles", "/Project/Kits/Hero.frt", "--json" });
+	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
+	lines = LinesOf(json.Output);
+	ASSERT_EQ(lines.size(), 2u) << json.Output.CStr();
+	EXPECT_TRUE(lines[0].Contains("\"primaryId\":\"Kit:Hero\"") && lines[0].Contains("\"bundle\":\"UI\"")) << lines[0].CStr();
+	EXPECT_TRUE(lines[0].Contains("\"omitted\":[\"TestGame.Kit:Spare\"]")) << lines[0].CStr();
+	EXPECT_TRUE(lines[0].Contains("\"TestGame.Gadget:Buckle\"]")) << "the expansion ends with it: " << lines[0].CStr();
+	EXPECT_TRUE(lines[1].Contains("\"bundle\":\"World\",\"members\":[],\"omitted\":[],\"expansion\":[]")) << lines[1].CStr();
+}
+
+// A kit's PartCount is computed by the game's code after the scan, on the main thread, one kit at a time.
+TEST_F(CookedQueryGameTest, AVerbThatAnswersByComputedTagsWaitsForThem)
+{
+	Write("Kits/Belt.frt", "$type: TestGame.Kit\n");
+	Write("Kits/Hero.frt", FString::Format("$type: TestGame.Kit\nParts:\n  - {}\n", RefTo("Kits/Belt.frt")));
+	Write("Kits/Pouch.frt", "$type: TestGame.Kit\n");
+	const test::SProcessResult project = Run({ "query", "type:TestGame.Kit order:$Name", "--columns=$Name,PartCount" });
+	EXPECT_EQ(project.ExitCode, 0) << project.Errors.CStr();
+	EXPECT_EQ(LinesOf(project.Output), (std::vector<FString> { "$Name  PartCount", "Belt   0", "Hero   1", "Pouch  0", "3 of 3 record(s)" }));
+	const test::SProcessResult cooked = Run({ "query", "type:TestGame.Kit order:$Name", "--columns=$Name,PartCount", "--cooked" });
+	EXPECT_EQ(cooked.ExitCode, 0) << cooked.Errors.CStr();
+	EXPECT_EQ(LinesOf(cooked.Output), (std::vector<FString> { "$Name  PartCount", "Belt   0", "Hero   1", "Pouch  0", "3 record(s)" }));
+	const test::SProcessResult types = Run({ "dump", "types", "--cooked" });
+	EXPECT_EQ(types.ExitCode, 0) << types.Errors.CStr();
+	EXPECT_EQ(LineAfter(types.Output, "TestGame.Kit: 3 asset(s), 0 sub-asset(s)"), "  $Name Name, $PrimaryName Name, PartCount Int64") << types.Output.CStr();
+}
+
+TEST_F(CookedQueryGameTest, ANameAnAssetHadBeforeFindsItAndExplainListsIt)
+{
+	Write("Weapons/Rifle.frt", "$type: TestGame.Weapon\n$version: 2\n", "FormerNames: [ Carbine, Musket ]\n");
+	Write("Weapons/Blunderbuss.frt", "$type: TestGame.Weapon\n$version: 2\n", "FormerNames: [ Musket ]\n");
+	Write("Gadgets/Sling.frt", FString::Format("$type: TestGame.Gadget\nWeapon: {}\n", RefTo("Weapons/Rifle.frt")));
+	const test::SProcessResult query = Run({ "query", "ref:Weapon:Carbine", "--columns=$Path" });
+	ASSERT_EQ(query.ExitCode, 0) << query.Errors.CStr();
+	EXPECT_EQ(LinesOf(query.Output), (std::vector<FString> { "$Path", "/Project/Gadgets/Sling.frt", "1 of 1 record(s)" }));
+	EXPECT_EQ(Run({ "query", "ref:Weapon:Musket" }).ExitCode, 2) << "two assets had it";
+
+	const test::SProcessResult text = Run({ "explain", "/Project/Weapons/Rifle.frt" });
+	ASSERT_EQ(text.ExitCode, 0) << text.Errors.CStr();
+	EXPECT_EQ(LineAfter(text.Output, "  formerly  Carbine (its meta's FormerNames)"),
+		"  formerly  Musket (its meta's FormerNames; finds nothing or another asset, NAME003)") << text.Output.CStr();
+	const test::SProcessResult json = Run({ "explain", "/Project/Weapons/Rifle.frt", "--json" });
+	EXPECT_TRUE(json.Output.Contains("\"formerNames\":[\"Carbine\",\"Musket\"]")) << json.Output.CStr();
 }
