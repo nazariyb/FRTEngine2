@@ -13,6 +13,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/DevCatalogView.h"
 #include "Assets/PrimaryAssetId.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -418,13 +419,14 @@ struct CRegistryCatalog::SImpl
 	 * What the asset Id loads from, hashed (decision 37; NoRecord when the view has none): everything of its record and its
 	 * file the build service reads to plan and key its build (BuildService.cpp MakePlan) and the manager to make its slot
 	 * and walk its closure - its asset type, reflected type, the flags its producer set, a table's row type (Find's), a
-	 * sub-entry's label, its edges as they resolve now, and of its file's asset record the importer, its types and flags,
-	 * the AnalyzeStamp (the importer's version and the AnalyzeHash of its settings, from the rule files and the meta) and
-	 * the import status, of the file's row the stat (a save gives another write time, size or identity) and the meta's
-	 * hash, and of each companion the file's record declares (§7.6) its presence and stat. Not its tags, problems, labels,
-	 * paths or cook rule: a tag-only edit, a problem or a move changes no load. Code
-	 * changes (a type's schema, a builder) reach a slot through the module barrier (decision 24), not through this.
-	 * Owners, when given, caches the file part by asset row within one view.
+	 * sub-entry's label, its edges as they resolve now, a primary asset's bundle members (which bundle a target is in: a
+	 * type whose field moved to another bundle changes that alone), and of its file's asset record the importer, its
+	 * types and flags, the AnalyzeStamp (the importer's version and the AnalyzeHash of its settings, from the rule files
+	 * and the meta) and the import status, of the file's row the stat (a save gives another write time, size or identity)
+	 * and the meta's hash, and of each companion the file's record declares (§7.6) its presence and stat. Not its tags,
+	 * problems, labels, paths or cook rule: a tag-only edit, a problem or a move changes no load. Code changes (a type's
+	 * schema, a builder) reach a slot through the module barrier (decision 24), not through this. Owners, when given,
+	 * caches the file part by asset row within one view.
 	 *
 	 * Its upstreams' too (M7 decision 13): its build reads their outputs (a material's base, and its base's in turn), so
 	 * the own part (OwnInputsOf) of every record its resolved upstream edges reach, transitively, is folded in - a base's
@@ -486,8 +488,19 @@ struct CRegistryCatalog::SImpl
 		}
 		else
 		{
-			const uint32 count = tables.Assets.NumSubs[Record.Value];
-			words.Add(count != 0u ? static_cast<uint64>(tables.SubEntries.Type[tables.Assets.FirstSub[Record.Value]]) : 0u);   // row type
+			words.Add(static_cast<uint64>(view.GetRowType(Record)));
+			uint64 bundleSum = 0u;   // in any order, as the edges below
+			view.ForEachBundleMember(Record, [&] (const SBundleMemberView& Member)
+			{
+				CWords member;
+				member.Add(HashPortable(Member.Bundle));
+				member.AddBytes(Member.TargetId.Guid.Bytes);
+				member.Add(Member.TargetId.SubId);
+				member.Add(IdOf(Member.To).Value);
+				member.AddText(Member.TargetPath);
+				bundleSum += member.Hash();
+			});
+			words.Add(bundleSum);
 		}
 		// Its edges, as they resolve now, in any order (a compaction may reorder them): a resolution that changed changes its
 		// closure and its build's path inputs. What the source wrote changes with the source, which the file's stat covers.
@@ -594,33 +607,84 @@ struct CRegistryCatalog::SImpl
 		const CRegistryView& view = View();
 		AliasRevision = view.GetRevision();
 		Aliases.clear();
-		view.ForEachRecord([&] (SRecordId Record)
+		std::vector<std::pair<SGuid, SRecordId>> whole;
+		view.ForEachRetiredId([&] (const SAssetId& Alias)
 		{
-			view.ForEachAlias(Record, [&] (const SAssetId& Alias)
+			// The view's own alias lookup picks the record (and sub-entry) the alias resolves to now.
+			const std::optional<SRecordId> target = view.Find(Alias);
+			const SAssetId64 canonical = target ? IdOf(*target) : SAssetId64 {};
+			if (!canonical.IsValid())
 			{
-				// The view's own alias lookup picks the record (and sub-entry) the alias resolves to now.
-				const std::optional<SRecordId> target = view.Find(Alias);
-				const SAssetId64 canonical = target ? IdOf(*target) : SAssetId64 {};
-				if (!canonical.IsValid())
-				{
-					return;
-				}
-				Aliases.emplace(MakeAssetId64(Alias).Value, canonical.Value);
-				if (Alias.SubId != 0u || target->IsSubEntry())
-				{
-					return;
-				}
-				// A whole-GUID alias (a consolidated asset): {Alias.Guid, s} is the record's sub-entry s.
-				view.ForEachSubEntry(*target, [&] (SRecordId Sub)
-				{
-					SAssetData sub;
-					if (view.GetRecord(Sub, sub))
-					{
-						Aliases.emplace(MakeAssetId64(SAssetId { Alias.Guid, sub.Id.SubId }).Value, sub.Id64.Value);
-					}
-				});
-			});
+				return;
+			}
+			Aliases.emplace(MakeAssetId64(Alias).Value, canonical.Value);
+			if (Alias.SubId == 0u && !target->IsSubEntry())
+			{
+				whole.emplace_back(Alias.Guid, *target);
+			}
 		});
+		// A whole-GUID alias (a consolidated asset): {Alias.Guid, s} is the record's sub-entry s, after every alias that
+		// names {Alias.Guid, s} itself, which wins (ResolveAlias, RegistryView.cpp).
+		for (const auto& [guid, record] : whole)
+		{
+			view.ForEachSubEntry(record, [&] (SRecordId Sub)
+			{
+				SAssetData sub;
+				if (view.GetRecord(Sub, sub))
+				{
+					Aliases.emplace(MakeAssetId64(SAssetId { guid, sub.Id.SubId }).Value, sub.Id64.Value);
+				}
+			});
+		}
+	}
+
+	/**
+	 * The direct members of Id's bundle, by id, each once: those the cook ships, or with bOmitted the others - a record it
+	 * does not ship, and an id that finds no record. A row is its table. False: no primary asset, or no such bundle.
+	 */
+	bool VisitBundle (SAssetId64 Id, FStringView Bundle, bool bOmitted, TFunctionRef<void (SAssetId64 Member)> Visit) const
+	{
+		const CRegistryView& view = View();
+		const std::optional<SRecordId> record = view.Find(Id);
+		if (!record || record->IsSubEntry())
+		{
+			return false;
+		}
+		const SRegistryTables& tables = GetTables(view);
+		bool bFound = false;
+		std::vector<uint64> members;
+		view.ForEachBundleMember(*record, [&] (const SBundleMemberView& Member)
+		{
+			if (!EqualPortable(Member.Bundle, Bundle))
+			{
+				return;
+			}
+			bFound = true;
+			if (!Member.To.IsValid())
+			{
+				if (bOmitted && Member.TargetId.IsValid())
+				{
+					members.push_back(MakeAssetId64(Member.TargetId).Value);
+				}
+				return;
+			}
+			const SRecordId owner = view.GetOwner(Member.To);
+			const SRecordId member = tables.Assets.AssetType[owner.Value] == EAssetTypeIndex::DataTable ? owner : Member.To;
+			if (DevView.IsShipped(member) != bOmitted)
+			{
+				members.push_back(IdOf(member).Value);
+			}
+		});
+		std::sort(members.begin(), members.end());
+		members.erase(std::unique(members.begin(), members.end()), members.end());
+		for (const uint64 member : members)
+		{
+			if (member != 0u)
+			{
+				Visit(SAssetId64 { member });
+			}
+		}
+		return bFound;
 	}
 };
 
@@ -669,18 +733,7 @@ std::optional<SCatalogEntry> CRegistryCatalog::Find (SAssetId64 Id) const
 	entry.AssetType = data.AssetType;
 	entry.Type = data.Type;
 	entry.Index = record->Value;
-	if (data.AssetType == EAssetTypeIndex::DataTable && !record->IsSubEntry())
-	{
-		// The first row's type, as the build service keys a table (an empty table has none).
-		view.ForEachSubEntry(*record, [&] (SRecordId Sub)
-		{
-			SAssetData sub;
-			if (entry.RowType == reflect::InvalidTypeId && view.GetRecord(Sub, sub))
-			{
-				entry.RowType = sub.Type;
-			}
-		});
-	}
+	entry.RowType = view.GetRowType(*record);
 	return entry;
 }
 
@@ -729,7 +782,7 @@ std::optional<SAssetId64> CRegistryCatalog::ResolveRow (SAssetId64 Table, FStrin
 {
 	const CRegistryView& view = Impl->View();
 	const std::optional<SRecordId> table = view.Find(ResolveAlias(Table));
-	const std::optional<SRecordId> row = table ? view.FindRow(*table, RowKey) : std::nullopt;
+	const std::optional<SRecordId> row = table ? view.FindRowRedirected(*table, RowKey) : std::nullopt;
 	const SAssetId64 id = row ? Impl->IdOf(*row) : SAssetId64 {};
 	return id.IsValid() ? std::optional<SAssetId64>(id) : std::nullopt;
 }
@@ -853,17 +906,69 @@ std::optional<SAssetId> CRegistryCatalog::FindAssetId (SAssetId64 Id) const
 	return data.Id;
 }
 
-bool CRegistryCatalog::ForEachBundleMember (SAssetId64 /*Id*/, FStringView /*Bundle*/, TFunctionRef<void (SAssetId64 Member)> /*Visit*/) const
+bool CRegistryCatalog::ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
 {
-	return false;
+	return Impl->VisitBundle(Id, Bundle, false, Visit);
 }
 
-void CRegistryCatalog::ForEachPrimary (FStringView /*Alias*/, TFunctionRef<void (FStringView Name, SAssetId64 Id)> /*Visit*/) const
-{}
-
-bool CRegistryCatalog::GetPrimaryId (SAssetId64 /*Id*/, SPrimaryAssetId& /*Out*/) const
+void CRegistryCatalog::ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const
 {
-	return false;
+	struct SPrimary
+	{
+		FString Folded;
+		FStringView Name;
+		uint64 Id = 0u;
+	};
+	const SRegistryTables& tables = GetTables(Impl->View());
+	std::vector<SPrimary> primaries;
+	uint32 aliasName = InvalidRow;   // the last entry's alias, whose comparison bAlias holds: a type's entries share it
+	bool bAlias = false;
+	for (uint32 entry = 0u; entry < tables.Primaries.Record.Size(); ++entry)
+	{
+		const uint32 row = tables.Primaries.Record[entry];
+		if (row == InvalidRow)
+		{
+			continue;
+		}
+		if (tables.Primaries.Alias[entry] != aliasName)
+		{
+			aliasName = tables.Primaries.Alias[entry];
+			bAlias = EqualPortable(tables.Names.Get(aliasName), Alias);
+		}
+		if (bAlias && Impl->DevView.IsShipped(SRecordId { row, static_cast<uint32>(tables.Revision) }))
+		{
+			const FStringView name = tables.Names.Get(tables.Primaries.Name[entry]);
+			primaries.push_back(SPrimary { FString(name).FoldCase(), name, tables.Assets.AssetId64[row] });
+		}
+	}
+	std::sort(primaries.begin(), primaries.end(), [] (const SPrimary& A, const SPrimary& B)
+	{
+		return A.Folded != B.Folded ? A.Folded < B.Folded : A.Id < B.Id;
+	});
+	for (const SPrimary& primary : primaries)
+	{
+		Visit(primary.Name, SAssetId64 { primary.Id });
+	}
+}
+
+bool CRegistryCatalog::GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const
+{
+	const CRegistryView& view = Impl->View();
+	const std::optional<SRecordId> record = view.Find(Id);
+	if (!record || record->IsSubEntry())
+	{
+		return false;
+	}
+	const SRegistryTables& tables = GetTables(view);
+	const FStringView name = GetPrimaryName(view, *record);
+	const std::optional<uint32> alias = FindPrimaryAlias(GetPrimaryAlias(tables.Assets.AssetType[record->Value], tables.Assets.Type[record->Value]));
+	if (name.IsEmpty() || !alias)
+	{
+		return false;
+	}
+	Out.AliasId = *alias;
+	Out.Name = FString(name);
+	return true;
 }
 
 const SCatalogView* CRegistryCatalog::GetView () const
@@ -871,8 +976,10 @@ const SCatalogView* CRegistryCatalog::GetView () const
 	return Impl->DevView.GetView();
 }
 
-void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 /*Id*/, FStringView /*Bundle*/, TFunctionRef<void (SAssetId64 Member)> /*Visit*/) const
-{}
+void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+{
+	(void)Impl->VisitBundle(Id, Bundle, true, Visit);
+}
 
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept
 {

@@ -459,7 +459,7 @@ void AppendLostIdentity (std::optional<STombstone>&& Tombstone, SRegistryDelta& 
 
 // A record of a file whose meta is gone keeps what its meta gave it (§4.6: a lost meta never changes identity), until
 // the lifecycle restores the meta: with no last good copy to take its values from (ReadLastGoodMeta), at least the
-// stored consolidated aliases and former paths.
+// stored consolidated aliases, former paths and former names.
 void KeepStoredRedirects (const CRegistryView& View, SRecordId Record, SRecordUpsert& Upsert)
 {
 	View.ForEachAlias(Record, [&] (const SAssetId& Alias)
@@ -470,6 +470,7 @@ void KeepStoredRedirects (const CRegistryView& View, SRecordId Record, SRecordUp
 		}
 	});
 	View.ForEachFormerPath(Record, [&] (FStringView FormerPath) { Upsert.FormerPaths.push_back(FString(FormerPath)); });
+	Upsert.FormerNames = GetStoredFormerNames(View, Record);
 }
 
 /**
@@ -542,6 +543,7 @@ struct SAnalyzeRequest
 	std::optional<SMetaCopy> MetaCopy;                  // METAS: the Ok meta read from the file, when the view's copy differs
 	std::vector<SAssetId> KeptAliases;                  // a lost meta's: the stored consolidated aliases (KeepStoredRedirects)
 	std::vector<FString> KeptFormerPaths;
+	std::vector<FString> KeptFormerNames;
 };
 
 /**
@@ -727,6 +729,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		{
 			record.Aliases.insert(record.Aliases.end(), request.KeptAliases.begin(), request.KeptAliases.end());
 			record.FormerPaths = std::move(request.KeptFormerPaths);
+			record.FormerNames = std::move(request.KeptFormerNames);
 		}
 		AppendLostIdentity(std::move(request.LostIdentity), file.Delta);
 		if (request.MetaCopy.has_value())
@@ -1260,6 +1263,7 @@ SConversion ConvertBatch (SConvertInput& In)
 					KeepStoredRedirects(view, stored->Record, kept);
 					request.KeptAliases = std::move(kept.Aliases);
 					request.KeptFormerPaths = std::move(kept.FormerPaths);
+					request.KeptFormerNames = std::move(kept.FormerNames);
 				}
 				request.Meta = std::move(read);
 				request.MetaColumns = metaColumns;
@@ -2159,12 +2163,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	}
 
 	/**
-	 * The id ledgers into the store's alias index (SRegistryDelta::IdLedgers): each owner root's file, read where a mount of
-	 * the root has Safety.IdLedger on, an empty set where none has (never on, or switched off). At the start (once the
-	 * snapshots are loaded), whenever the watcher reports the file and whenever the rules change. A file that does not
-	 * parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner). Only the roots whose
-	 * set differs from the one last sent go in the delta, and no delta at all when none does: a registry with no ledger
-	 * commits nothing for it.
+	 * The id ledgers into the store's alias index and former names (SRegistryDelta::IdLedgers): each owner root's file,
+	 * read where a mount of the root has Safety.IdLedger on, an empty set where none has (never on, or switched off). At
+	 * the start (once the snapshots are loaded), whenever the watcher reports the file and whenever the rules change. A
+	 * file that does not parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner).
+	 * Only the roots whose set differs from the one last sent go in the delta, and no delta at all when none does: a
+	 * registry with no ledger commits nothing for it.
 	 */
 	void ReloadIdLedgers ()
 	{
@@ -2181,6 +2185,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				if (ReadIdLedger(root.Path, ledger, &error))
 				{
 					set.Aliases = GetLedgerAliases(ledger);
+					set.Names = GetLedgerNames(ledger);
 				}
 				else
 				{
@@ -2189,11 +2194,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				}
 			}
 			const auto last = LastLedgerSets.find(set.Root);
-			if (last == LastLedgerSets.end() ? set.Aliases.empty() : last->second == set.Aliases)
+			if (last == LastLedgerSets.end() ? set.Aliases.empty() && set.Names.empty()
+				: last->second.Aliases == set.Aliases && last->second.Names == set.Names)
 			{
 				continue;
 			}
-			LastLedgerSets[set.Root] = set.Aliases;
+			LastLedgerSets[set.Root] = set;
 			delta.IdLedgers.push_back(std::move(set));
 		}
 		if (!delta.IdLedgers.empty())
@@ -4225,7 +4231,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::vector<SWatchEvent> WatchEvents;
 	bool bMountRulesChanged = false;
 	bool bIdLedgerChanged = false;   // the watcher saw an owner root's Schemas/Ids.lock.yml change
-	TStringMap<std::vector<SIdLedgerAlias>> LastLedgerSets;   // ReloadIdLedgers: the set last sent per root (none: empty)
+	TStringMap<SIdLedgerSet> LastLedgerSets;   // ReloadIdLedgers: the set last sent per root (none: empty)
 	FString SourceChangedForTest;    // CAssetRegistry::SetSourceChangedForTest
 	FStringSet AnalyzeRequests;      // CAssetRegistry::RequestAnalyze, until a conversion covers them
 	void (*AnalyzeHookForTest) (FStringView MountPath) = nullptr;   // CAssetRegistry::SetAnalyzeHookForTest

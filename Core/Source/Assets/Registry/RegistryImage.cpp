@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/RegistryBinary.h"
@@ -96,8 +97,8 @@ private:
 /**
  * The image of the given mounts, read straight from the tables (row by row, column by column) rather than through
  * the record accessors, with every text added to the image's tables through CImageTexts. The order of first uses -
- * folders in pre-order, files, rule files, then each record's primary name, labels, tags, sub-entries, edges and
- * companions, then problems - fixes the image's indices, as before.
+ * folders in pre-order, files, rule files, then each record's row type, primary name, labels, tags, sub-entries, edges,
+ * companions, former paths and names and bundle members, then problems - fixes the image's indices, as before.
  */
 SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) const
 {
@@ -390,6 +391,14 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, assets.AssetId64[row]);
 		record.Type = pending != nullptr ? pendingTypeOf(*pending) : typeOf(assets.Type[row]);
 		record.AssetType = assetTypeOf(assets.AssetType[row]);
+		if (const FStringView pendingRowType = FindPendingRowType(tables, assets.AssetId64[row]); !pendingRowType.IsEmpty())
+		{
+			record.RowType = static_cast<uint16>(typeNames.AddText(pendingRowType));
+		}
+		else if (assets.RowType[row] != reflect::InvalidTypeId)
+		{
+			record.RowType = typeOf(assets.RowType[row]);
+		}
 		const uint16 importer = assets.Importer[row];
 		record.Importer = importer < tables.Importers->size() && !(*tables.Importers)[importer].IsEmpty()
 			? static_cast<uint16>(importerNames.Add(importerIds, importer, (*tables.Importers)[importer]))
@@ -497,6 +506,31 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			}
 			record.Aliases.Count = aliases.Count;
 			record.FormerPaths.Count = former.Count;
+			const SPoolRange formerNames = tables.Redirects.FormerNames[redirect];
+			record.FormerNames = SPoolRange { static_cast<uint32>(image.FormerNames.size()), formerNames.Count };
+			for (uint32 i = 0u; i < formerNames.Count; ++i)
+			{
+				image.FormerNames.push_back(nameOf(tables.FormerNames[formerNames.Begin + i]));
+			}
+			// A member names its target by an edge of the record: the first one there (each has at least one, written
+			// with it).
+			const SPoolRange bundles = tables.Redirects.Bundles[redirect];
+			record.Bundles = SPoolRange { static_cast<uint32>(image.Bundles.size()), 0u };
+			if (bundles.Count != 0u)
+			{
+				std::unordered_map<uint32, uint32> edgeByTarget;
+				uint32 edgeIndex = 0u;
+				ForEachLiveEdge(tables, row, [&] (uint32 EdgeRef) { edgeByTarget.try_emplace(GetEdgeRow(tables, EdgeRef).Target, edgeIndex++); });
+				for (uint32 i = 0u; i < bundles.Count; ++i)
+				{
+					const SBundleRow& member = tables.Bundles[bundles.Begin + i];
+					if (const auto found = edgeByTarget.find(member.Target); found != edgeByTarget.end())
+					{
+						image.Bundles.push_back(SImageBundle { nameOf(member.Bundle), member.Field != InvalidRow ? nameOf(member.Field) : ~0u, found->second });
+					}
+				}
+				record.Bundles.Count = static_cast<uint32>(image.Bundles.size()) - record.Bundles.Begin;
+			}
 		}
 
 		image.Records.push_back(record);
@@ -826,6 +860,13 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		{
 			record.Pending = pendingOf(image.Type);   // the store adds Schemaless | StaleTags, and knows they are its own
 		}
+		if (image.RowType < Image.TypeNames.size())
+		{
+			const std::optional<reflect::TypeId> rowType = findType(image.RowType);
+			record.RowType = rowType.value_or(reflect::InvalidTypeId);
+			record.PendingRowType = rowType ? FString() : Image.TypeNames[image.RowType];
+			record.Flags |= redirectOf(image.RowType);
+		}
 		record.Importer = image.Importer < Image.ImporterNames.size() ? Image.ImporterNames[image.Importer] : FString();
 		record.CookRule = image.CookRule;
 		record.Chunk = image.Chunk;
@@ -880,6 +921,15 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		for (uint32 i = image.FormerPaths.Begin; i < image.FormerPaths.Begin + image.FormerPaths.Count && i < Image.FormerPaths.size(); ++i)
 		{
 			record.FormerPaths.push_back(FString(text(Image.FormerPaths[i])));
+		}
+		for (uint32 i = image.FormerNames.Begin; i < image.FormerNames.Begin + image.FormerNames.Count && i < Image.FormerNames.size(); ++i)
+		{
+			record.FormerNames.push_back(FString(name(Image.FormerNames[i])));
+		}
+		for (uint32 i = image.Bundles.Begin; i < image.Bundles.Begin + image.Bundles.Count && i < Image.Bundles.size(); ++i)
+		{
+			const SImageBundle& bundle = Image.Bundles[i];
+			record.Bundles.push_back(SBundleDecl { FString(name(bundle.Bundle)), FString(name(bundle.FieldPath)), bundle.Edge });
 		}
 		delta.RecordUpserts.push_back(std::move(record));
 	}

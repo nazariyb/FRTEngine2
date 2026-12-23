@@ -398,6 +398,16 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 		AppendLittleEndian(Out, alias.SubId, 8u);
 	}
 	AppendTexts(Out, Record.FormerPaths);
+	AppendTexts(Out, Record.FormerNames);
+	// The row type by its name alone (no hash: nothing was gathered under it but the rows, which carry their own type).
+	AppendText(Out, Record.RowType != reflect::InvalidTypeId ? GetTypeName(Record.RowType) : Record.PendingRowType.View());
+	AppendVarint(Out, Record.Bundles.size());
+	for (const SBundleDecl& bundle : Record.Bundles)
+	{
+		AppendText(Out, bundle.Bundle);
+		AppendText(Out, bundle.FieldPath);
+		AppendVarint(Out, bundle.Edge);
+	}
 }
 
 // A record's types by ApplyDecodedType; an asset-type name this process lacks is frt.Unknown. A record whose type, or one
@@ -473,7 +483,33 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 			return false;
 		}
 	}
-	return ReadTexts(Reader, Out.FormerPaths);
+	FString rowType;
+	uint32 bundleCount = 0u;
+	if (!ReadTexts(Reader, Out.FormerPaths) || !ReadTexts(Reader, Out.FormerNames) || !Reader.ReadText(rowType) || !ReadCount(Reader, 3u, bundleCount))
+	{
+		return false;
+	}
+	if (!rowType.IsEmpty())
+	{
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(rowType); IsBoundRecordType(found.Type))
+		{
+			Out.RowType = found.Type;
+			Out.Flags |= found.bThroughRedirect ? ERecordFlags::LoadedThroughRedirect : ERecordFlags::None;
+		}
+		else
+		{
+			Out.PendingRowType = std::move(rowType);
+		}
+	}
+	Out.Bundles.resize(bundleCount);
+	for (SBundleDecl& bundle : Out.Bundles)
+	{
+		if (!Reader.ReadText(bundle.Bundle) || !Reader.ReadText(bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge) || bundle.Edge >= Out.Edges.size())
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 /**

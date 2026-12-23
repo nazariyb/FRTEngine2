@@ -273,7 +273,13 @@ struct CRegistryStore::SWriterState
 	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. LedgerByRecord indexes the
 	// entries by Record, LedgerByRetiredGuid the bound ones (an alias index entry) by HashGuid(Retired.Guid), and
 	// LedgerRetiredIds holds every Retired id.
-	std::map<FString, std::vector<SIdLedgerAlias>, SStringLess> LedgerByRoot;
+	struct SLedgerLists
+	{
+		std::vector<SIdLedgerAlias> Aliases;
+		std::vector<SIdLedgerName> Names;
+		bool operator== (const SLedgerLists&) const = default;
+	};
+	std::map<FString, SLedgerLists, SStringLess> LedgerByRoot;
 	struct SLedgerAlias
 	{
 		SIdLedgerAlias Alias;
@@ -284,6 +290,15 @@ struct CRegistryStore::SWriterState
 	std::unordered_multimap<uint32, uint32> LedgerByRecord;
 	std::unordered_multimap<uint64, uint32> LedgerByRetiredGuid;
 	std::set<SAssetId> LedgerRetiredIds;
+	// The former primary names the ledgers keep (SIdLedgerName), each once, in root order, with the record its asset is now
+	// (InvalidRow for none), and the entries by that record: UpdateFormerNames puts them beside the record's own.
+	struct SLedgerName
+	{
+		SIdLedgerName Name;
+		uint32 Record = InvalidRow;
+	};
+	std::vector<SLedgerName> LedgerNames;
+	std::unordered_multimap<uint32, uint32> LedgerNamesByRecord;
 	// The rows a referenced table record lost (M5, REF002's "did `Rifle` become `Rifle556`?"): (ASSETS row, RowId) -> the
 	// key that row had and the keys that appeared in the same change (one list per change, shared by every row it lost).
 	// Dropped when the id comes back or the record goes; in memory only, so after a restart a dangling reference names no
@@ -427,6 +442,42 @@ private:
 	}
 
 	CPagedHashIndex Seen;
+};
+
+/**
+ * A record's bundle members as SBundleRow: one per distinct (bundle, target), the first one's field kept. Bundle names
+ * compare under the portable fold, and a bundle keeps the spelling of its first member. A record has few bundles; a table
+ * may have thousands of members.
+ */
+class CBundleRowSet
+{
+public:
+	explicit CBundleRowSet (const CNamePool& InNames) noexcept
+		: Names(InNames)
+	{}
+
+	void Add (SBundleRow Row, std::vector<SBundleRow>& Rows)
+	{
+		const auto found = std::find_if(Bundles.begin(), Bundles.end(),
+			[&] (uint32 Bundle) { return Bundle == Row.Bundle || EqualPortable(Names.Get(Bundle), Names.Get(Row.Bundle)); });
+		if (found != Bundles.end())
+		{
+			Row.Bundle = *found;
+		}
+		else
+		{
+			Bundles.push_back(Row.Bundle);
+		}
+		if (Seen.insert((static_cast<uint64>(Row.Bundle) << 32u) | Row.Target).second)
+		{
+			Rows.push_back(Row);
+		}
+	}
+
+private:
+	const CNamePool& Names;
+	std::vector<uint32> Bundles;
+	std::unordered_set<uint64> Seen;
 };
 }
 
@@ -2040,6 +2091,7 @@ private:
 		assets.BaseEdgesMasked.Grow(row + 1u, Epoch);
 		assets.OverflowEdges.Append(SPoolRange {}, Epoch);
 		assets.Redirect.Append(InvalidRow, Epoch);
+		assets.RowType.Append(reflect::InvalidTypeId, Epoch);
 		return row;
 	}
 
@@ -2246,15 +2298,73 @@ private:
 			ErasePending(id64);
 		}
 		SetPendingAdded(id64, addedFlags);
+		SetRowType(row, id64, assetType, Upsert, path);
 		const bool bRowsChanged = WriteSubEntries(row, guid, subPlan, path, bKeepSubEntries);
 		WriteEdges(row, Upsert.Edges, path, bKeepSubEntries);
 		SetCompanions(row, Upsert.Companions, path);
-		SetRedirects(row, guid, Upsert.Aliases, Upsert.FormerPaths, path);
+		SetRedirects(row, guid, SRecordLists { Upsert.Aliases, Upsert.FormerPaths, Upsert.FormerNames, MakeBundleRows(Upsert, path) }, path);
 		UpdatePrimary(row, bRowsChanged);
 		if (bTracksRows)
 		{
 			NoteRowChanges(row, rowsBefore);
 		}
+	}
+
+	/**
+	 * A table's row type (SAssetsTable::RowType), or by name while this process lacks it (SPendingTypeTags::RowTypes; the
+	 * caller erased the record's entry). A producer that gives neither - a table built by hand - has its first row's type;
+	 * any other record has none.
+	 */
+	void SetRowType (uint32 Row, uint64 Id64, EAssetTypeIndex AssetType, const SRecordUpsert& Upsert, FStringView Path)
+	{
+		const bool bTable = AssetType == EAssetTypeIndex::DataTable;
+		reflect::TypeId rowType = bTable ? Upsert.RowType : reflect::InvalidTypeId;
+		FStringView pending = bTable ? Upsert.PendingRowType.View() : FStringView();
+		if (bTable && rowType == reflect::InvalidTypeId && pending.IsEmpty() && !Upsert.SubEntries.empty())
+		{
+			const SSubEntryDecl& first = Upsert.SubEntries.front();
+			pending = first.Pending.Name;
+			rowType = pending.IsEmpty() && IsRecordType(first.Type) ? first.Type : reflect::InvalidTypeId;
+		}
+		if (rowType != reflect::InvalidTypeId && !IsRecordType(rowType))
+		{
+			Violation(Path, FString::Format("row type {} is not a registered struct type: dropped", rowType));
+			rowType = reflect::InvalidTypeId;
+		}
+		T.Assets.RowType.SetIfChanged(Row, rowType, Epoch);
+		if (rowType == reflect::InvalidTypeId && !pending.IsEmpty())
+		{
+			EditPending().RowTypes[Id64] = FString(pending);
+		}
+	}
+
+	/**
+	 * An upsert's bundle members as rows, after WriteEdges made the targets of its edges: one per distinct (bundle, target),
+	 * a bundle's name in the spelling its first member gives it. A member whose edge was dropped is left out with it.
+	 */
+	std::vector<SBundleRow> MakeBundleRows (const SRecordUpsert& Upsert, FStringView Path)
+	{
+		std::vector<SBundleRow> rows;
+		CBundleRowSet unique(T.Names);
+		for (const SBundleDecl& bundle : Upsert.Bundles)
+		{
+			if (bundle.Edge >= Upsert.Edges.size() || bundle.Bundle.IsEmpty())
+			{
+				Violation(Path, FString::Format("a member of bundle '{}' names edge {} of {}: dropped", bundle.Bundle, bundle.Edge, Upsert.Edges.size()));
+				continue;
+			}
+			const SEdgeDecl& edge = Upsert.Edges[bundle.Edge];
+			SBundleRow row;
+			row.Target = !edge.TargetName.IsEmpty() ? FindNameTarget(edge.TargetName) : FindTarget(edge.Target, edge.TargetPath);
+			if (row.Target == InvalidRow)
+			{
+				continue;
+			}
+			row.Bundle = T.Names.Intern(bundle.Bundle, Epoch);
+			row.Field = bundle.FieldPath.IsEmpty() ? InvalidRow : T.Names.Intern(bundle.FieldPath, Epoch);
+			unique.Add(row, rows);
+		}
+		return rows;
 	}
 
 	// ---------------- The main-thread step's computed tags (M5 decision 11, RegistryDelta.h SComputedTagsSet) ----------------
@@ -2490,8 +2600,9 @@ private:
 		}
 	}
 
-	// Takes a record's aliases and former paths out of the indices; the targets they could name re-resolve. The lists
-	// stay behind as garbage (few records have any).
+	// Takes a record's aliases and former paths out of the indices; the targets they could name re-resolve. The lists - the
+	// former names and the bundle members too, which UpdateFormerNames and the edges' targets index - stay behind as garbage
+	// (few records have any).
 	void DropRedirects (uint32 Row)
 	{
 		const uint32 redirect = T.Assets.Redirect[Row];
@@ -2513,18 +2624,31 @@ private:
 			T.Indices.RecordsByFormerPath.Erase(HashPortable(formerPath), Row, Epoch);
 			TouchedRecordPaths.insert(FString(formerPath));
 		}
-		T.GarbagePoolItems += aliases.Count + former.Count + 1u;   // the lists and the REDIRECTS row
+		T.GarbagePoolItems += aliases.Count + former.Count + T.Redirects.FormerNames[redirect].Count + T.Redirects.Bundles[redirect].Count
+			+ 1u;   // the lists and the REDIRECTS row
 		T.Assets.Redirect.Set(Row, InvalidRow, Epoch);
 	}
 
-	/**
-	 * A record's alias index entries and former paths (RegistryDelta.h). An alias of the record's own GUID names one of
-	 * its sub-entries by its label's id (MakeLabelSubId) and resolves to that sub-entry's SubId; one that names no
-	 * sub-entry, or one whose sub-entry has that very id, needs no entry. Former paths equal to the record's path, or to one listed before them
-	 * under the portable fold, are left out. Lists equal to the stored ones change nothing.
-	 */
-	void SetRedirects (uint32 Row, const SGuid& Guid, std::span<const SAssetId> Aliases, std::span<const FString> FormerPaths, FStringView Path)
+	// The lists few records have (SRedirectsTable), as a producer gives them; the bundle members as rows (MakeBundleRows).
+	struct SRecordLists
 	{
+		std::span<const SAssetId> Aliases;
+		std::span<const FString> FormerPaths;
+		std::span<const FString> FormerNames;
+		const std::vector<SBundleRow>& Bundles;
+	};
+
+	/**
+	 * A record's alias index entries, former paths, former names and bundle members (RegistryDelta.h). An alias of the
+	 * record's own GUID names one of its sub-entries by its label's id (MakeLabelSubId) and resolves to that sub-entry's
+	 * SubId; one that names no sub-entry, or one whose sub-entry has that very id, needs no entry. Former paths equal to the
+	 * record's path, or to one listed before them under the portable fold, are left out; so is a former name listed before
+	 * (one equal to the current name stays in the list: the name may change back without the meta). Lists equal to the
+	 * stored ones change nothing.
+	 */
+	void SetRedirects (uint32 Row, const SGuid& Guid, const SRecordLists& Lists, FStringView Path)
+	{
+		const std::span<const SAssetId> Aliases = Lists.Aliases;
 		std::vector<SAliasEntry> entries;
 		std::vector<std::pair<uint64, uint64>> underived;
 		bool bUnderived = false;
@@ -2562,7 +2686,7 @@ private:
 			}
 		}
 		std::vector<FStringView> formerPaths;
-		for (const FString& formerPath : FormerPaths)
+		for (const FString& formerPath : Lists.FormerPaths)
 		{
 			if (!IsWellFormedMountPath(formerPath) || !HasRelativePart(formerPath))
 			{
@@ -2575,13 +2699,30 @@ private:
 				formerPaths.push_back(formerPath.View());
 			}
 		}
+		std::vector<uint32> formerNames;
+		for (const FString& formerName : Lists.FormerNames)
+		{
+			if (formerName.IsEmpty())
+			{
+				Violation(Path, "an empty former name: dropped");
+				continue;
+			}
+			if (std::none_of(formerNames.begin(), formerNames.end(), [&] (uint32 Other) { return EqualPortable(T.Names.Get(Other), formerName); }))
+			{
+				formerNames.push_back(T.Names.Intern(formerName, Epoch));
+			}
+		}
+		const std::vector<SBundleRow>& bundles = Lists.Bundles;
 
 		const uint32 current = T.Assets.Redirect[Row];
 		if (current != InvalidRow)
 		{
 			const SPoolRange aliases = T.Redirects.Aliases[current];
 			const SPoolRange former = T.Redirects.FormerPaths[current];
-			bool bSame = aliases.Count == entries.size() && former.Count == formerPaths.size();
+			const SPoolRange names = T.Redirects.FormerNames[current];
+			const SPoolRange members = T.Redirects.Bundles[current];
+			bool bSame = aliases.Count == entries.size() && former.Count == formerPaths.size() && names.Count == formerNames.size()
+				&& members.Count == bundles.size();
 			for (uint32 i = 0u; bSame && i < entries.size(); ++i)
 			{
 				const SAliasEntry& stored = T.AliasEntries[aliases.Begin + i];
@@ -2591,17 +2732,26 @@ private:
 			{
 				bSame = T.Paths.Get(T.FormerPaths[former.Begin + i]) == formerPaths[i];
 			}
+			for (uint32 i = 0u; bSame && i < formerNames.size(); ++i)
+			{
+				bSame = T.FormerNames[names.Begin + i] == formerNames[i];
+			}
+			for (uint32 i = 0u; bSame && i < bundles.size(); ++i)
+			{
+				bSame = T.Bundles[members.Begin + i] == bundles[i];
+			}
 			if (bSame)
 			{
 				return;
 			}
 		}
-		else if (entries.empty() && formerPaths.empty())
+		const bool bEmpty = entries.empty() && formerPaths.empty() && formerNames.empty() && bundles.empty();
+		if (current == InvalidRow && bEmpty)
 		{
 			return;
 		}
 		DropRedirects(Row);
-		if (entries.empty() && formerPaths.empty())
+		if (bEmpty)
 		{
 			return;
 		}
@@ -2623,6 +2773,10 @@ private:
 		const uint32 pathBegin = pathIds.empty() ? 0u : T.FormerPaths.Append(pathIds, Epoch);
 		const uint32 redirect = T.Redirects.Aliases.Append(SPoolRange { entries.empty() ? 0u : aliasBegin, static_cast<uint32>(entries.size()) }, Epoch);
 		T.Redirects.FormerPaths.Append(SPoolRange { pathBegin, static_cast<uint32>(pathIds.size()) }, Epoch);
+		const uint32 nameBegin = formerNames.empty() ? 0u : T.FormerNames.Append(formerNames, Epoch);
+		T.Redirects.FormerNames.Append(SPoolRange { nameBegin, static_cast<uint32>(formerNames.size()) }, Epoch);
+		const uint32 bundleBegin = bundles.empty() ? 0u : T.Bundles.Append(bundles, Epoch);
+		T.Redirects.Bundles.Append(SPoolRange { bundleBegin, static_cast<uint32>(bundles.size()) }, Epoch);
 		T.Assets.Redirect.Set(Row, redirect, Epoch);
 	}
 
@@ -2645,18 +2799,20 @@ private:
 
 	void SetIdLedger (SIdLedgerSet& Set)
 	{
+		SWriterState::SLedgerLists lists { std::move(Set.Aliases), std::move(Set.Names) };
+		const bool bEmpty = lists.Aliases.empty() && lists.Names.empty();
 		const auto found = W.LedgerByRoot.find(Set.Root);
-		if (found == W.LedgerByRoot.end() ? Set.Aliases.empty() : found->second == Set.Aliases)
+		if (found == W.LedgerByRoot.end() ? bEmpty : found->second == lists)
 		{
 			return;
 		}
-		if (Set.Aliases.empty())
+		if (bEmpty)
 		{
 			W.LedgerByRoot.erase(found);
 		}
 		else
 		{
-			W.LedgerByRoot[Set.Root] = std::move(Set.Aliases);
+			W.LedgerByRoot[Set.Root] = std::move(lists);
 		}
 		bLedgerChanged = true;
 	}
@@ -2770,13 +2926,88 @@ private:
 		}
 	}
 
-	/**
-	 * Finish's first step: the ledger's alias index entries follow the ledger (a new set rebuilds them all) and the records
-	 * of their Canonical GUIDs (one upserted or removed in this commit moves its entries), so an id the ledger retired
-	 * resolves through the alias index (§5.2) in either commit order.
-	 */
-	void SyncLedgerAliases ()
+	// Puts ledger name Index at the record its asset is now, and both records' former names after it.
+	void BindLedgerName (uint32 Index)
 	{
+		SWriterState::SLedgerName& name = W.LedgerNames[Index];
+		const uint32 before = name.Record;
+		const uint32 now = FindGuidRecord(name.Name.Asset);
+		if (before == now)
+		{
+			return;
+		}
+		if (before != InvalidRow)
+		{
+			EraseIndexed(W.LedgerNamesByRecord, before, Index);
+		}
+		name.Record = now;
+		if (now != InvalidRow)
+		{
+			W.LedgerNamesByRecord.emplace(now, Index);
+		}
+		for (const uint32 record : { before, now })
+		{
+			if (record != InvalidRow)
+			{
+				UpdateFormerNames(record, false);
+			}
+		}
+	}
+
+	// The ledger's former names as SyncLedger rebuilds or follows them (every (alias, name, asset) once).
+	void SyncLedgerNames (bool bRebuild)
+	{
+		if (bRebuild)
+		{
+			std::vector<uint32> bound;
+			for (const SWriterState::SLedgerName& name : W.LedgerNames)
+			{
+				if (name.Record != InvalidRow)
+				{
+					bound.push_back(name.Record);
+				}
+			}
+			W.LedgerNames.clear();
+			W.LedgerNamesByRecord.clear();
+			for (const auto& [root, lists] : W.LedgerByRoot)
+			{
+				for (const SIdLedgerName& name : lists.Names)
+				{
+					if (name.Asset.IsValid() && !name.Alias.IsEmpty() && !name.Name.IsEmpty()
+						&& std::none_of(W.LedgerNames.begin(), W.LedgerNames.end(), [&] (const SWriterState::SLedgerName& Other) { return Other.Name == name; }))
+					{
+						W.LedgerNames.push_back(SWriterState::SLedgerName { name });
+					}
+				}
+			}
+			for (uint32 i = 0u; i < W.LedgerNames.size(); ++i)
+			{
+				BindLedgerName(i);
+			}
+			for (const uint32 record : bound)
+			{
+				UpdateFormerNames(record, false);   // a record whose last ledger name went
+			}
+			return;
+		}
+		for (uint32 i = 0u; i < W.LedgerNames.size(); ++i)
+		{
+			if (TouchedGuids.contains(HashGuid(W.LedgerNames[i].Name.Asset)))
+			{
+				BindLedgerName(i);
+			}
+		}
+	}
+
+	/**
+	 * Finish's first step: the ledger's alias index entries and former names follow the ledger (a new set rebuilds them all)
+	 * and the records of their assets' GUIDs (one upserted or removed in this commit moves its entries), so an id the ledger
+	 * retired resolves through the alias index (§5.2), and a former name through the former-name table (§10.2), in either
+	 * commit order.
+	 */
+	void SyncLedger ()
+	{
+		SyncLedgerNames(bLedgerChanged);
 		if (bLedgerChanged)
 		{
 			bLedgerChanged = false;
@@ -2791,9 +3022,9 @@ private:
 			W.LedgerRetiredIds.clear();
 			// Every pair once: B -> A and B -> C both stay (A consolidated into C after B into A), and the live one resolves.
 			std::set<std::pair<SAssetId, SAssetId>> pairs;
-			for (const auto& [root, aliases] : W.LedgerByRoot)
+			for (const auto& [root, lists] : W.LedgerByRoot)
 			{
-				for (const SIdLedgerAlias& alias : aliases)
+				for (const SIdLedgerAlias& alias : lists.Aliases)
 				{
 					if (alias.Retired.IsValid() && alias.Canonical.IsValid() && alias.Retired != alias.Canonical
 						&& pairs.emplace(alias.Retired, alias.Canonical).second)
@@ -3205,11 +3436,12 @@ private:
 	// A row no longer pending: its entry and the store's marks go (its flags are its producer's from now on).
 	void ErasePending (uint64 Id64)
 	{
-		if (T.Pending != nullptr && (T.Pending->Entries.contains(Id64) || T.Pending->Added.contains(Id64)))
+		if (T.Pending != nullptr && (T.Pending->Entries.contains(Id64) || T.Pending->Added.contains(Id64) || T.Pending->RowTypes.contains(Id64)))
 		{
 			SPendingTypeTags& pending = EditPending();
 			pending.Entries.erase(Id64);
 			pending.Added.erase(Id64);
+			pending.RowTypes.erase(Id64);
 		}
 	}
 
@@ -3570,16 +3802,10 @@ private:
 	 * (ResolveTarget), and is listed in NameTargetsByKey under the primary it names, so a commit that adds, removes or
 	 * upserts a record of that Alias:Name re-resolves it. A text that is no "Alias:Name[#Row]" stays Unresolved.
 	 */
-	uint32 GetOrCreateNameTarget (FStringView Name, FStringView Path)
+	uint32 FindNameTarget (FStringView Name) const
 	{
-		if (Name.IsEmpty() || Name.StartsWith('/'))
-		{
-			Violation(Path, FString::Format("name target '{}' is empty or a path: dropped", Name));
-			return InvalidRow;
-		}
-		const uint64 key = HashExact(Name) ^ NameTargetSalt;
 		uint32 found = InvalidRow;
-		T.Graph.TargetsByKey.ForEach(key, [&] (uint32 Row)
+		T.Graph.TargetsByKey.ForEach(HashExact(Name) ^ NameTargetSalt, [&] (uint32 Row)
 		{
 			const STargetRow& target = T.Graph.Targets[Row];
 			if (target.Kind == ETargetKind::Name && T.Paths.Get(target.Text) == Name)
@@ -3589,7 +3815,17 @@ private:
 			}
 			return true;
 		});
-		if (found != InvalidRow)
+		return found;
+	}
+
+	uint32 GetOrCreateNameTarget (FStringView Name, FStringView Path)
+	{
+		if (Name.IsEmpty() || Name.StartsWith('/'))
+		{
+			Violation(Path, FString::Format("name target '{}' is empty or a path: dropped", Name));
+			return InvalidRow;
+		}
+		if (const uint32 found = FindNameTarget(Name); found != InvalidRow)
 		{
 			return found;
 		}
@@ -3599,7 +3835,7 @@ private:
 		const uint32 row = T.Graph.Targets.Append(target, Epoch);
 		NewTargets.insert(row);
 		T.Graph.OverflowReverseHead.Append(InvalidRow, Epoch);
-		T.Graph.TargetsByKey.Insert(key, row, Epoch);
+		T.Graph.TargetsByKey.Insert(HashExact(Name) ^ NameTargetSalt, row, Epoch);
 		FStringView alias;
 		FStringView primary;
 		FStringView rowKey;
@@ -3613,8 +3849,8 @@ private:
 
 	// ---------------- Primary names (§10.2, decision 18; M5) ----------------
 
-	// Remembers that the records named like a primary entry changed: its name targets re-resolve and its duplicates'
-	// NAME001 is recomputed at Finish.
+	// Remembers that the records named like a primary entry changed: its name targets re-resolve, and its duplicates' NAME001
+	// and its former claimants' NAME003 are recomputed at Finish.
 	void TouchPrimaryKey (uint32 Entry)
 	{
 		TouchedPrimaryKeys.insert(HashPrimaryKey(T.Names.Get(T.Primaries.Alias[Entry]), T.Names.Get(T.Primaries.Name[Entry])));
@@ -3634,13 +3870,19 @@ private:
 
 	/**
 	 * A record's place in the primary directory after its upsert or removal: its alias (GetPrimaryAlias of its asset and
-	 * reflected types) and name (PrimaryName, else its stem), or no entry. A key is touched (its name targets re-resolve,
-	 * its NAME001 is recomputed) only when the directory changes under it - the entry added, removed, renamed or given
-	 * another alias - or when bRowsChanged says the record's row keys may differ (WriteSubEntries), which a target
-	 * "Alias:Name#Row" must see. A value-only re-upsert (a table with one row's Damage edited) touches nothing, so its
-	 * commit does not re-resolve every name target into it.
+	 * reflected types) and name (GetPrimaryNameId), or no entry; then its former names' (UpdateFormerNames). A key is
+	 * touched (its name targets re-resolve, its NAME001 is recomputed) only when the directory changes under it - the
+	 * entry added, removed, renamed or given another alias - or when bRowsChanged says the record's row keys may differ
+	 * (WriteSubEntries), which a target "Alias:Name#Row" must see. A value-only re-upsert (a table with one row's Damage
+	 * edited) touches nothing, so its commit does not re-resolve every name target into it.
 	 */
 	void UpdatePrimary (uint32 Row, bool bRowsChanged)
+	{
+		UpdateCurrentName(Row, bRowsChanged);
+		UpdateFormerNames(Row, bRowsChanged);
+	}
+
+	void UpdateCurrentName (uint32 Row, bool bRowsChanged)
 	{
 		SPrimaryTable& primaries = T.Primaries;
 		uint32 aliasId = InvalidRow;
@@ -3651,7 +3893,7 @@ private:
 			if (!alias.IsEmpty())
 			{
 				aliasId = T.Names.Intern(alias, Epoch);
-				nameId = T.Assets.PrimaryName[Row] != InvalidRow ? T.Assets.PrimaryName[Row] : T.Assets.Name[Row];
+				nameId = GetPrimaryNameId(T, Row);
 			}
 		}
 		const uint32 entry = FindPrimaryEntry(T, Row);
@@ -3676,6 +3918,196 @@ private:
 		{
 			TouchPrimaryKey(AddPrimaryEntry(Row, aliasId, nameId));
 			PresenceChanged.insert(Row);
+		}
+	}
+
+	/**
+	 * A record's claims in SFormerNameTable after its current name was filed (UpdateCurrentName), its meta's list set
+	 * (SetRedirects) or the ledger's names bound (BindLedgerName): its meta's former names, then the ledger's for the same
+	 * alias that the meta does not list, none of them its current name. A key whose claims change - or any of them when the
+	 * record's row keys may (bRowsChanged: "Alias:FormerName#Row") - is touched as a current name's is. While no record has a
+	 * former name, a record that has none costs one test.
+	 */
+	void UpdateFormerNames (uint32 Row, bool bRowsChanged)
+	{
+		SFormerNameTable& former = T.FormerPrimaries;
+		const uint32 redirect = T.Assets.Redirect[Row];
+		const SPoolRange metaNames = redirect != InvalidRow ? T.Redirects.FormerNames[redirect] : SPoolRange {};
+		if (former.Live == 0u && metaNames.Count == 0u && W.LedgerNamesByRecord.empty())
+		{
+			return;
+		}
+		struct SClaim { uint32 Alias; uint32 Name; EFormerNameSource Source; };
+		std::vector<SClaim> claims;
+		const uint32 current = FindPrimaryEntry(T, Row);
+		if (current != InvalidRow)
+		{
+			const uint32 alias = T.Primaries.Alias[current];
+			const FStringView name = T.Names.Get(T.Primaries.Name[current]);
+			const auto claim = [&] (uint32 NameId, EFormerNameSource Source)
+			{
+				const FStringView text = T.Names.Get(NameId);
+				if (!EqualPortable(text, name)
+					&& std::none_of(claims.begin(), claims.end(), [&] (const SClaim& Other) { return EqualPortable(T.Names.Get(Other.Name), text); }))
+				{
+					claims.push_back(SClaim { alias, NameId, Source });
+				}
+			};
+			for (uint32 i = metaNames.Begin; i < metaNames.Begin + metaNames.Count; ++i)
+			{
+				claim(T.FormerNames[i], EFormerNameSource::Meta);
+			}
+			if (!W.LedgerNamesByRecord.empty())
+			{
+				std::vector<uint32> kept;
+				const auto [begin, end] = W.LedgerNamesByRecord.equal_range(Row);
+				for (auto it = begin; it != end; ++it)
+				{
+					kept.push_back(it->second);
+				}
+				std::sort(kept.begin(), kept.end());
+				for (const uint32 index : kept)
+				{
+					const SIdLedgerName& ledger = W.LedgerNames[index].Name;
+					if (EqualPortable(ledger.Alias, T.Names.Get(alias)))
+					{
+						claim(T.Names.Intern(ledger.Name, Epoch), EFormerNameSource::Ledger);
+					}
+				}
+			}
+		}
+		std::vector<uint32> entries;
+		if (former.Live != 0u)
+		{
+			T.Indices.FormerNamesByRecord.ForEach(MixRegistryKey(Row), [&] (uint32 Entry)
+			{
+				if (former.Record[Entry] == Row)
+				{
+					entries.push_back(Entry);
+				}
+				return true;
+			});
+			std::sort(entries.begin(), entries.end());
+		}
+		const auto keyOf = [&] (uint32 Alias, uint32 Name) { return HashPrimaryKey(T.Names.Get(Alias), T.Names.Get(Name)); };
+		bool bSame = entries.size() == claims.size();
+		for (size_t i = 0u; bSame && i < entries.size(); ++i)
+		{
+			bSame = former.Alias[entries[i]] == claims[i].Alias && former.Name[entries[i]] == claims[i].Name && former.Source[entries[i]] == claims[i].Source;
+		}
+		if (bSame && !bRowsChanged)
+		{
+			return;
+		}
+		for (const uint32 entry : entries)
+		{
+			TouchedPrimaryKeys.insert(keyOf(former.Alias[entry], former.Name[entry]));
+		}
+		if (bSame)
+		{
+			return;
+		}
+		for (const uint32 entry : entries)
+		{
+			T.Indices.FormerNamesByName.Erase(keyOf(former.Alias[entry], former.Name[entry]), entry, Epoch);
+			T.Indices.FormerNamesByRecord.Erase(MixRegistryKey(Row), entry, Epoch);
+			former.Record.Set(entry, InvalidRow, Epoch);
+			--former.Live;
+		}
+		for (const SClaim& claim : claims)
+		{
+			const uint32 entry = former.Record.Append(Row, Epoch);
+			former.Alias.Append(claim.Alias, Epoch);
+			former.Name.Append(claim.Name, Epoch);
+			former.Source.Append(claim.Source, Epoch);
+			++former.Live;
+			const uint64 key = keyOf(claim.Alias, claim.Name);
+			T.Indices.FormerNamesByName.Insert(key, entry, Epoch);
+			T.Indices.FormerNamesByRecord.Insert(MixRegistryKey(Row), entry, Epoch);
+			TouchedPrimaryKeys.insert(key);
+		}
+		if (T.Assets.File[Row] != InvalidRow)
+		{
+			MarkDirty(Row);   // its NAME003, also for a claim that went
+		}
+	}
+
+	// "a", "a, b", "a, b, c, ..." of Paths, in byte order.
+	static FString ListPaths (std::vector<FStringView>& Paths)
+	{
+		std::sort(Paths.begin(), Paths.end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
+		FString list;
+		for (size_t i = 0u; i < Paths.size() && i < 3u; ++i)
+		{
+			list += i == 0u ? "" : ", ";
+			list += Paths[i];
+		}
+		if (Paths.size() > 3u)
+		{
+			list += ", ...";
+		}
+		return list;
+	}
+
+	/**
+	 * NAME003 (§10.2) for each former name in a record's meta that finds nothing or finds another asset: one that a live
+	 * asset has as its name now, or that another asset claims too. A name only the id ledger keeps reports nothing at its
+	 * own record: nobody can edit it away there, and the other claimant's report names the record.
+	 */
+	void AppendFormerNameProblems (uint32 Row, FStringView Path, std::vector<SDiagnostic>& Out) const
+	{
+		const SFormerNameTable& former = T.FormerPrimaries;
+		if (former.Live == 0u)
+		{
+			return;
+		}
+		std::vector<uint32> entries;
+		T.Indices.FormerNamesByRecord.ForEach(MixRegistryKey(Row), [&] (uint32 Entry)
+		{
+			if (former.Record[Entry] == Row && former.Source[Entry] == EFormerNameSource::Meta)
+			{
+				entries.push_back(Entry);
+			}
+			return true;
+		});
+		std::sort(entries.begin(), entries.end());
+		for (const uint32 entry : entries)
+		{
+			const FStringView alias = T.Names.Get(former.Alias[entry]);
+			const FStringView name = T.Names.Get(former.Name[entry]);
+			const SPrimaryNameMatch match = ResolvePrimaryName(T, alias, name);
+			if (match.bFormer && match.Row == Row)
+			{
+				continue;
+			}
+			std::vector<FStringView> others;
+			const auto collect = [&] (const CPagedHashIndex& Index, const auto& Table)
+			{
+				Index.ForEach(HashPrimaryKey(alias, name), [&] (uint32 Other)
+				{
+					const uint32 record = Table.Record[Other];
+					if (record != InvalidRow && record != Row && EqualPortable(T.Names.Get(Table.Name[Other]), name)
+						&& EqualPortable(T.Names.Get(Table.Alias[Other]), alias))
+					{
+						others.push_back(GetRecordPath(record));
+					}
+					return true;
+				});
+			};
+			if (match.LiveCount != 0u)
+			{
+				collect(T.Indices.PrimaryByName, T.Primaries);
+			}
+			else
+			{
+				collect(T.Indices.FormerNamesByName, former);
+			}
+			const FString list = ListPaths(others);
+			SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Warning, Name003, Path, match.LiveCount != 0u
+				? FString::Format("former name '{}:{}' is the name of {} now: it finds that asset, never this one", alias, name, list)
+				: FString::Format("former name '{}:{}' is also a former name of {}: it finds none of them until one drops it", alias, name, list));
+			diagnostic.FieldPath = FString::Format("FormerNames[{}]", name);
+			Out.push_back(std::move(diagnostic));
 		}
 	}
 
@@ -3704,17 +4136,10 @@ private:
 		{
 			return std::nullopt;
 		}
-		std::sort(others.begin(), others.end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
-		FString list;
-		for (size_t i = 0u; i < others.size() && i < 3u; ++i)
-		{
-			list += i == 0u ? "" : ", ";
-			list += others[i];
-		}
+		const FString list = ListPaths(others);
 		return MakeRegistryDiagnostic(ESeverity::Error, Name001, Path, FString::Format(
-			"primary name '{}:{}' is also the name of {} ({}{}): neither resolves by name until one is renamed",
-			alias, name, others.size() == 1u ? FString("another asset") : FString::Format("{} other assets", others.size()), list,
-			others.size() > 3u ? ", ..." : ""));
+			"primary name '{}:{}' is also the name of {} ({}): neither resolves by name until one is renamed",
+			alias, name, others.size() == 1u ? FString("another asset") : FString::Format("{} other assets", others.size()), list));
 	}
 
 	// ---------------- Row referrers (§5.2; M5) ----------------
@@ -4060,30 +4485,27 @@ private:
 		result.FilePartLength = 0u;
 		if (Current.Kind == ETargetKind::Name)
 		{
-			// The primary directory (a duplicate name resolves nowhere: NAME001), then the table's row by its key, else the
-			// pinned row whose pin is that key's id - the key it had before a rename (§4.3), a redirect (REF006); a row
-			// the table lacks leaves the target Unresolved (a dangling row reference, REF002).
+			// The primary asset of that name now or, for none, before (ResolvePrimaryName; a duplicate name resolves nowhere:
+			// NAME001), then the table's row by its key, else the pinned row whose pin is that key's id - the key it had
+			// before a rename (§4.3, FindTableRowRedirected). A former name or key is a redirect (REF006); a row the
+			// table lacks leaves the target Unresolved (a dangling row reference, REF002).
 			result.TargetSub = 0u;
 			FStringView alias;
 			FStringView name;
 			FStringView rowKey;
-			uint32 primary = InvalidRow;
-			if (!SplitPrimaryText(T.Paths.Get(Current.Text), alias, name, rowKey) || FindPrimaryRows(T, alias, name, primary) != 1u)
+			if (!SplitPrimaryText(T.Paths.Get(Current.Text), alias, name, rowKey))
 			{
 				return result;
 			}
+			const SPrimaryNameMatch primary = ResolvePrimaryName(T, alias, name);
+			if (primary.Row == InvalidRow)
+			{
+				return result;
+			}
+			bool bFormerKey = false;
 			if (!rowKey.IsEmpty())
 			{
-				uint32 sub = FindTableRow(T, primary, rowKey);
-				if (sub == InvalidRow && !rowKey.Contains(':'))
-				{
-					sub = FindSubEntryRow(T, primary, MakeRowId(rowKey));
-					if (sub == InvalidRow || T.Names.Get(T.SubEntries.Key[sub]).Contains(':'))
-					{
-						return result;
-					}
-					result.bRedirected = true;
-				}
+				const uint32 sub = FindTableRowRedirected(T, primary.Row, rowKey, bFormerKey);
 				if (sub == InvalidRow)
 				{
 					return result;
@@ -4091,7 +4513,8 @@ private:
 				result.TargetSub = T.SubEntries.SubId[sub];
 			}
 			result.State = ETargetState::Resolved;
-			result.Resolved = primary;
+			result.Resolved = primary.Row;
+			result.bRedirected = primary.bFormer || bFormerKey;
 			return result;
 		}
 		if (Current.Kind == ETargetKind::Guid)
@@ -4475,6 +4898,10 @@ public:
 				return false;
 			}
 			++rowsOfIndex[record.Type];
+			if (record.RowType != 0xFFFFu && (record.RowType >= typeOf.size() || typeOf[record.RowType] < 0))
+			{
+				return false;   // kept by name (SPendingTypeTags::RowTypes)
+			}
 		}
 		for (const SImageSubEntry& sub : Image.SubEntries)
 		{
@@ -4550,6 +4977,8 @@ public:
 		std::vector<uint32> companions;
 		std::vector<uint64> subIds;
 		std::vector<std::pair<uint64, uint32>> subPositions;
+		std::vector<uint32> bundleTargets;                                                  // the TARGETS row of each of a record's image edges
+		std::vector<std::pair<uint32, std::vector<SBundleRow>>> bundlesOf;                  // (record, its bundle members), records ascending
 		CEdgeDeduplicator unique;
 		SImageKeys keys(T.Types.size());
 		for (uint32 r = 0u; r < recordCount; ++r)
@@ -4589,6 +5018,7 @@ public:
 					? ERecordFlags::LoadedThroughRedirect : ERecordFlags::None;
 			};
 			flags |= redirectOf(image.Type);
+			flags |= image.RowType != 0xFFFFu ? redirectOf(image.RowType) : ERecordFlags::None;
 			const SPoolRange subRange = ClampRange(image.SubEntries, Image.SubEntries.size());
 			for (uint32 i = subRange.Begin; i < subRange.Begin + subRange.Count; ++i)
 			{
@@ -4685,6 +5115,11 @@ public:
 			assets.FirstSub.Set(row, subRange.Count > 0u ? firstSub : 0u, Epoch);
 			assets.NumSubs.Set(row, subRange.Count, Epoch);
 			RankSubEntries(row);
+			// A table whose image names no row type has its first row's (SetRowType).
+			const bool bTable = assets.AssetType[row] == EAssetTypeIndex::DataTable;
+			const bool bFirstRowType = image.RowType == 0xFFFFu && subRange.Count > 0u;
+			assets.RowType.Set(row, !bTable ? reflect::InvalidTypeId : image.RowType != 0xFFFFu ? typeIdOf(image.RowType)
+				: bFirstRowType ? subs.Type[firstSub] : reflect::InvalidTypeId, Epoch);
 
 			// Edges straight into the base CSR, one per distinct (FromSub, target, flags).
 			const uint32 edgeBegin = static_cast<uint32>(edges.size());
@@ -4742,6 +5177,29 @@ public:
 				{
 					edges.push_back(edgeRow);
 				}
+				if (image.Bundles.Count != 0u)
+				{
+					bundleTargets.push_back(edgeRow.Target);
+				}
+			}
+			if (image.Bundles.Count != 0u)
+			{
+				// The members name the image's edges by index: their targets, before an edge the store would drop shifts
+				// them.
+				const SPoolRange bundleRange = ClampRange(image.Bundles, Image.Bundles.size());
+				std::vector<SBundleRow>& rows = bundlesOf.emplace_back(r, std::vector<SBundleRow>()).second;
+				CBundleRowSet uniqueBundles(T.Names);
+				for (uint32 i = bundleRange.Begin; i < bundleRange.Begin + bundleRange.Count; ++i)
+				{
+					const SImageBundle& bundle = Image.Bundles[i];
+					if (bundle.Edge >= bundleTargets.size() || nameAt(bundle.Bundle).IsEmpty())
+					{
+						return false;   // the replay reports it
+					}
+					const bool bField = !nameAt(bundle.FieldPath).IsEmpty();
+					uniqueBundles.Add(SBundleRow { nameIds[bundle.Bundle], bundleTargets[bundle.Edge], bField ? nameIds[bundle.FieldPath] : InvalidRow }, rows);
+				}
+				bundleTargets.clear();
 			}
 			edgeRanges.push_back(SPoolRange { edgeBegin, static_cast<uint32>(edges.size()) - edgeBegin });
 
@@ -4830,16 +5288,21 @@ public:
 			}
 		}
 
-		// Aliases and former paths (few records have any; before the targets resolve), then TOMBSTONES and METAS as the
-		// replay applies them: a tombstone of a GUID a record holds goes (the record's upsert clears it).
+		// Aliases, former paths and names, bundle members (few records have any; before the targets resolve), then TOMBSTONES
+		// and METAS as the replay applies them: a tombstone of a GUID a record holds goes (the record's upsert clears it).
 		std::vector<SAssetId> aliases;
 		std::vector<FString> formerPaths;
+		std::vector<FString> formerNames;
+		const std::vector<SBundleRow> noBundles;
+		size_t nextBundles = 0u;
 		for (uint32 r = 0u; r < recordCount; ++r)
 		{
 			const SImageRecord& image = Image.Records[r];
 			const SPoolRange aliasRange = ClampRange(image.Aliases, Image.Aliases.size());
 			const SPoolRange formerRange = ClampRange(image.FormerPaths, Image.FormerPaths.size());
-			if (aliasRange.Count == 0u && formerRange.Count == 0u)
+			const SPoolRange nameRange = ClampRange(image.FormerNames, Image.FormerNames.size());
+			const bool bBundles = nextBundles < bundlesOf.size() && bundlesOf[nextBundles].first == r;
+			if (aliasRange.Count == 0u && formerRange.Count == 0u && nameRange.Count == 0u && !bBundles)
 			{
 				continue;
 			}
@@ -4849,7 +5312,15 @@ public:
 			{
 				formerPaths.emplace_back(textAt(Image.FormerPaths[i]));
 			}
-			SetRedirects(r, assets.Guid[r], aliases, formerPaths, T.Paths.Get(T.Files.Path[assets.File[r]]));
+			formerNames.clear();
+			for (uint32 i = nameRange.Begin; i < nameRange.Begin + nameRange.Count; ++i)
+			{
+				formerNames.emplace_back(nameAt(Image.FormerNames[i]));
+			}
+			SetRedirects(r, assets.Guid[r], SRecordLists { aliases, formerPaths, formerNames, bBundles ? bundlesOf[nextBundles].second : noBundles },
+				T.Paths.Get(T.Files.Path[assets.File[r]]));
+			nextBundles += bBundles ? 1u : 0u;
+			UpdateFormerNames(r, false);
 		}
 		T.Indices.TombstonesByGuid.Reserve(static_cast<uint32>(Image.Tombstones.size()), Epoch);
 		for (const SImageTombstone& image : Image.Tombstones)
@@ -5138,6 +5609,7 @@ private:
 		assets.BaseEdgesMasked.Grow(size, Epoch);
 		assets.OverflowEdges.Grow(size, Epoch);
 		assets.Redirect.Grow(size, Epoch);   // each record sets its own (InvalidRow, or SetRedirects')
+		assets.RowType.Grow(size, Epoch);    // too (InvalidTypeId, or a table's)
 	}
 
 	void GrowSubEntryRows (uint32 Count)
@@ -5344,7 +5816,7 @@ private:
 			{
 				continue;
 			}
-			const uint32 nameId = assets.PrimaryName[row] != InvalidRow ? assets.PrimaryName[row] : assets.Name[row];
+			const uint32 nameId = GetPrimaryNameId(T, row);
 			if (nameId == InvalidRow)
 			{
 				continue;
@@ -5448,6 +5920,14 @@ private:
 			if (record != InvalidRow && FindPrimaryRows(T, T.Names.Get(T.Primaries.Alias[entry]), T.Names.Get(T.Primaries.Name[entry]), first) > 1u)
 			{
 				sources.push_back(record);
+			}
+		}
+		// NAME003 of the adopted former names (the few that claim nothing for their record; the check itself decides).
+		for (uint32 entry = 0u; entry < T.FormerPrimaries.Record.Size(); ++entry)
+		{
+			if (T.FormerPrimaries.Record[entry] != InvalidRow)
+			{
+				sources.push_back(T.FormerPrimaries.Record[entry]);
 			}
 		}
 		// M5's checks (Registry problems are never stored in an image): the records whose edges they read - typed and row
@@ -5574,13 +6054,32 @@ private:
 		return subRow != InvalidRow ? FString::Format("{}#{}", OnDisk, T.Names.Get(T.SubEntries.Key[subRow])) : FString(OnDisk);
 	}
 
-	// What a redirected target resolved through (REF006): a former path; a row's `$id` pin (a name target's old key, or the
-	// id of a pinned row's current key); a renamed sub-asset or CSV row (SubAssets.Renamed); a consolidated GUID.
-	FStringView DescribeRedirect (const STargetRow& Target) const
+	// What a redirected target resolved through (REF006): a former path; a former primary name; a row's `$id` pin (a name
+	// target's old key, or the id of a pinned row's current key); a renamed sub-asset or CSV row (SubAssets.Renamed); a
+	// consolidated GUID.
+	FString DescribeRedirect (const STargetRow& Target) const
 	{
 		if (Target.Kind == ETargetKind::Path)
 		{
 			return "its former path (FormerPaths)";
+		}
+		if (Target.Kind == ETargetKind::Name)
+		{
+			FStringView alias;
+			FStringView name;
+			FStringView rowKey;
+			(void)SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey);
+			const SPrimaryNameMatch match = ResolvePrimaryName(T, alias, name);
+			bool bFormerKey = false;
+			if (match.Row != InvalidRow && !rowKey.IsEmpty())
+			{
+				(void)FindTableRowRedirected(T, match.Row, rowKey, bFormerKey);
+			}
+			if (match.bFormer)
+			{
+				return FString::Format("a former name of '{}:{}' ({}){}", alias, T.Names.Get(GetPrimaryNameId(T, match.Row)),
+					DescribeFormerNameSource(match.Source), bFormerKey ? " and the row's $id pin" : "");
+			}
 		}
 		const uint64 sub = GetResolvedSub(T, Target);
 		const uint32 subRow = sub != 0u ? FindSubEntryRow(T, Target.Resolved, sub) : InvalidRow;
@@ -5709,6 +6208,7 @@ private:
 		{
 			HardSeeds.insert(Row);   // only edges that changed, or whose targets resolved anew, can make or break a cycle
 		}
+		AppendFormerNameProblems(Row, path, diagnostics);
 		AppendCycleProblem(Row, path, diagnostics);
 		if (ref009Edge != nullptr)
 		{
@@ -5730,7 +6230,7 @@ private:
 	// computed again; every other code in a Registry list is a contract problem of the record's last upsert.
 	[[nodiscard]] static bool IsRecomputedRegistryCode (uint32 Code) noexcept
 	{
-		return Code == Path001 || Code == Ref006 || Code == Name001 || Code == Ref002 || Code == Ref003 || Code == Ref004 || Code == Ref009
+		return Code == Path001 || Code == Ref006 || Code == Name001 || Code == Name003 || Code == Ref002 || Code == Ref003 || Code == Ref004 || Code == Ref009
 			|| Code == Data005;
 	}
 
@@ -5900,9 +6400,12 @@ private:
 			FStringView alias;
 			FStringView name;
 			FStringView rowKey;
-			uint32 table = InvalidRow;
-			if (!SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey) || rowKey.IsEmpty()
-				|| FindPrimaryRows(T, alias, name, table) != 1u)
+			if (!SplitPrimaryText(T.Paths.Get(Target.Text), alias, name, rowKey) || rowKey.IsEmpty())
+			{
+				return;
+			}
+			const uint32 table = ResolvePrimaryName(T, alias, name).Row;
+			if (table == InvalidRow)
 			{
 				return;
 			}
@@ -6530,8 +7033,8 @@ private:
 		}
 	}
 
-	// The name targets of the primary names this commit touched, and every live record with such a name (NAME001 is
-	// recomputed for duplicates and for the record a duplicate left alone).
+	// The name targets of the primary names this commit touched, and every live record with such a name, now or before
+	// (NAME001 is recomputed for duplicates and for the record a duplicate left alone, NAME003 for the claimants).
 	void ResolveTouchedPrimaryKeys ()
 	{
 		for (const uint64 key : TouchedPrimaryKeys)
@@ -6549,6 +7052,17 @@ private:
 				}
 				return true;
 			});
+			if (T.FormerPrimaries.Live != 0u)
+			{
+				T.Indices.FormerNamesByName.ForEach(key, [&] (uint32 Entry)
+				{
+					if (T.FormerPrimaries.Record[Entry] != InvalidRow)
+					{
+						MarkDirty(T.FormerPrimaries.Record[Entry]);
+					}
+					return true;
+				});
+			}
 		}
 		TouchedPrimaryKeys.clear();
 	}
@@ -6707,7 +7221,7 @@ private:
 
 	void Finish ()
 	{
-		SyncLedgerAliases();
+		SyncLedger();
 		RecheckChangedTypeChains();
 		// Targets whose candidate records changed, and the new ones.
 		for (const FString& path : TouchedRecordPaths)
@@ -7084,9 +7598,16 @@ public:
 	// Whether some pending entry's type name resolves now (BindPending would change something).
 	[[nodiscard]] bool HasResolvablePending () const
 	{
-		if (T.Pending == nullptr || T.Pending->Entries.empty())
+		if (T.Pending == nullptr || T.Pending->IsEmpty())
 		{
 			return false;
+		}
+		for (const auto& [id64, name] : T.Pending->RowTypes)
+		{
+			if (IsBoundRecordType(reflect::CTypeRegistry::Get().Find(name).Type))
+			{
+				return true;
+			}
 		}
 		const std::vector<int32> typeOf = ResolvePendingTypes();
 		for (const auto& [id64, entry] : T.Pending->Entries)
@@ -7105,14 +7626,16 @@ public:
 	 * store added for it (Added); its record loses the store's StaleTags once nothing of it is pending. Flags the entry
 	 * was stored with stay, and a record left StaleTags that way has its file appended to OutStale (to be analyzed). An
 	 * entry whose name resolves with another hash is dropped and its record stays StaleTags, its file appended to
-	 * OutStale; a name still unknown stays pending. Returns how many entries were bound.
+	 * OutStale; a name still unknown stays pending. Returns how many entries were bound. The row types kept by name are
+	 * bound first (BindRowTypes), uncounted.
 	 */
 	uint32 BindPending (std::vector<FString>& OutStale)
 	{
-		if (T.Pending == nullptr || T.Pending->Entries.empty())
+		if (T.Pending == nullptr || T.Pending->IsEmpty())
 		{
 			return 0u;
 		}
+		BindRowTypes();
 		std::vector<uint8> throughRedirect;
 		const std::vector<int32> typeOf = ResolvePendingTypes(&throughRedirect);
 		std::vector<std::pair<uint64, SPendingTypeTags::SEntry>> entries;
@@ -7218,6 +7741,34 @@ public:
 			ReferenceTagRecords.insert(owner);
 		}
 		return bound;
+	}
+
+	// The tables whose row type's name resolves now (SPendingTypeTags::RowTypes) get it; one bound through a former type name
+	// is read through a redirect, as a decode with the type registered flags it.
+	void BindRowTypes ()
+	{
+		std::vector<std::pair<uint64, reflect::STypeLookup>> bound;
+		for (const auto& [id64, name] : T.Pending->RowTypes)
+		{
+			if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(name); IsBoundRecordType(found.Type))
+			{
+				bound.emplace_back(id64, found);
+			}
+		}
+		std::sort(bound.begin(), bound.end(), [] (const auto& A, const auto& B) { return A.first < B.first; });
+		for (const auto& [id64, found] : bound)
+		{
+			EditPending().RowTypes.erase(id64);
+			const uint32 row = FindRecordValueById64(T, id64);
+			if (row == InvalidRow || (row & SubEntryBit) != 0u)
+			{
+				continue;
+			}
+			Touch(row, true);
+			T.Assets.RowType.Set(row, found.Type, Epoch);
+			T.Assets.Flags.SetIfChanged(row, T.Assets.Flags[row] | (found.bThroughRedirect ? ERecordFlags::LoadedThroughRedirect : ERecordFlags::None), Epoch);
+			T.Assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
+		}
 	}
 
 	/**
@@ -7355,7 +7906,7 @@ private:
 	// by its field path without a row head (-1: none).
 	std::unordered_set<uint32> ReferenceTagRecords;
 	std::unordered_map<reflect::TypeId, TStringMap<int32>> ReferenceTagKeys;
-	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedgerAliases)
+	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedger)
 	std::unordered_set<uint32> EdgesChanged;         // records whose edges this commit rewrote, or whose targets resolved anew
 	std::unordered_set<uint32> HardSeeds;            // of those, the ones RecomputeRegistryProblems found with resolved hard edges (REF004)
 	// DATA005: source type -> the field path without its row head (StripRowHead) -> AllowedTypes.
@@ -7850,7 +8401,8 @@ bool CRegistryStore::RecordTablesNeedCompaction () const noexcept
 	// Identity state (M4): dead METAS and TOMBSTONES rows, replaced alias and former-path lists, replaced copies' bytes.
 	rows += tables.MetaCopies.Guid.Size() + tables.Tombstones.Guid.Size();
 	deadRows += (tables.MetaCopies.Guid.Size() - tables.LiveMetaCopies) + (tables.Tombstones.Guid.Size() - tables.LiveTombstones);
-	poolItems += static_cast<uint64>(tables.AliasEntries.Size()) + tables.FormerPaths.Size() + tables.Redirects.Aliases.Size();
+	poolItems += static_cast<uint64>(tables.AliasEntries.Size()) + tables.FormerPaths.Size() + tables.Redirects.Aliases.Size()
+		+ tables.FormerNames.Size() + tables.Bundles.Size();
 	const uint64 garbage = tables.GarbagePoolItems;
 	return (deadRows >= 4096u && deadRows * 4u >= rows) || (garbage >= 16384u && garbage * 4u >= poolItems)
 		|| (tables.GarbageMetaBytes >= MetaBytesGarbageThreshold && tables.GarbageMetaBytes * 4u >= tables.MetaRawBytes);
@@ -7906,10 +8458,10 @@ void CRegistryStore::RunCompaction (bool bGraph, bool bTables)
 
 /**
  * Rebuilds SUBENTRY, the type tables, the label, companion, Multi and STRINGS pools and the AssetId64 index
- * from the live rows, then remaps FirstSub and TypeRow; and the identity state (M4): ALIASES, FORMERPATHS and
- * REDIRECTS with the alias index (Redirect remapped), METAS with its bytes and TOMBSTONES, each with its GUID
- * index. New columns are built (as CompactGraphTables does), so views that hold the old ones keep them; Names
- * and Paths stay (NAMES is interned, PATHS ids are stable).
+ * from the live rows, then remaps FirstSub and TypeRow; and the identity state (M4): ALIASES, FORMERPATHS, the former
+ * names, the bundle members and REDIRECTS with the alias index (Redirect remapped), METAS with its bytes and TOMBSTONES,
+ * each with its GUID index. New columns are built (as CompactGraphTables does), so views that hold the old ones keep
+ * them; Names and Paths stay (NAMES is interned, PATHS ids are stable).
  */
 void CRegistryStore::CompactRecordTables ()
 {
@@ -8063,11 +8615,23 @@ void CRegistryStore::CompactRecordTables ()
 		}
 	}
 
-	// Identity state (M4): each live record's alias and former-path lists (a new REDIRECTS row each, the alias index
-	// rebuilt; RecordsByFormerPath names ASSETS rows, which stay), and the live METAS and TOMBSTONES rows with their
-	// indices and the live copies' bytes.
+	// Identity state (M4): each live record's alias, former-path, former-name and bundle lists (a new REDIRECTS row each, the
+	// alias index rebuilt; RecordsByFormerPath and SFormerNameTable name ASSETS rows, which stay), and the live METAS and
+	// TOMBSTONES rows with their indices and the live copies' bytes.
 	CPagedColumn<SAliasEntry> aliasEntries;
 	CPagedPool<uint32> formerPaths;
+	CPagedPool<uint32> formerNames;
+	CPagedPool<SBundleRow> bundles;
+	const auto repackList = [epoch] (SPoolRange Range, const auto& From, auto& To, auto& Scratch) -> SPoolRange
+	{
+		Scratch.clear();
+		for (uint32 i = Range.Begin; i < Range.Begin + Range.Count; ++i)
+		{
+			Scratch.push_back(From[i]);
+		}
+		return SPoolRange { Scratch.empty() ? 0u : To.Append(Scratch, epoch), Range.Count };
+	};
+	std::vector<SBundleRow> bundleItems;
 	SRedirectsTable redirects;
 	CPagedHashIndex aliasIndex;
 	for (uint32 row = 0u; row < assetRows; ++row)
@@ -8089,15 +8653,10 @@ void CRegistryStore::CompactRecordTables ()
 			const SAliasEntry& entry = tables.AliasEntries[i];
 			aliasIndex.Insert(HashAliasKey(entry.Id), aliasEntries.Append(entry, epoch), epoch);
 		}
-		const SPoolRange former = tables.Redirects.FormerPaths[redirect];
-		items.resize(former.Count);
-		for (uint32 i = 0u; i < former.Count; ++i)
-		{
-			items[i] = tables.FormerPaths[former.Begin + i];
-		}
-		const uint32 formerBegin = items.empty() ? 0u : formerPaths.Append(items, epoch);
 		const uint32 compacted = redirects.Aliases.Append(SPoolRange { aliases.Count > 0u ? aliasBegin : 0u, aliases.Count }, epoch);
-		redirects.FormerPaths.Append(SPoolRange { formerBegin, former.Count }, epoch);
+		redirects.FormerPaths.Append(repackList(tables.Redirects.FormerPaths[redirect], tables.FormerPaths, formerPaths, items), epoch);
+		redirects.FormerNames.Append(repackList(tables.Redirects.FormerNames[redirect], tables.FormerNames, formerNames, items), epoch);
+		redirects.Bundles.Append(repackList(tables.Redirects.Bundles[redirect], tables.Bundles, bundles, bundleItems), epoch);
 		assets.Redirect.SetIfChanged(row, compacted, epoch);
 	}
 	SMetaCopiesTable metaCopies;
@@ -8145,6 +8704,8 @@ void CRegistryStore::CompactRecordTables ()
 	tables.Indices.UnderivedRowsByKey = std::move(underivedRows);
 	tables.AliasEntries = std::move(aliasEntries);
 	tables.FormerPaths = std::move(formerPaths);
+	tables.FormerNames = std::move(formerNames);
+	tables.Bundles = std::move(bundles);
 	tables.Redirects = std::move(redirects);
 	tables.Indices.Aliases = std::move(aliasIndex);
 	tables.MetaCopies = std::move(metaCopies);

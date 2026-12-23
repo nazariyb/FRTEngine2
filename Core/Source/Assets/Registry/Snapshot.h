@@ -32,7 +32,10 @@
  * (SImageTypeSchema; RegistryDelta.h SPendingType) until the type registers. M6 (decision 9) put TYPETABLES at layout 5:
  * each table's (configuration id, CodeStamp) pairs (RegistryTables.h STypeStamps) after its TagSchemaHash, which mixes no
  * CodeStamp any more; a table is taken when its hash is this build's and the running configuration's pair is the type's
- * stamp now, and its pairs travel with its type either way. Every other section is at layout 4:
+ * stamp now, and its pairs travel with its type either way. ASSETS 7 holds a table's row type (a TYPES index) in each
+ * record and, after the records, the former names of those that have any (NAMES); DEPS 6 the bundle members after the
+ * companions, per record with any: the bundle, the declaring field path (NAMES) and which of the record's edges holds the
+ * target. Every other section is at layout 4:
  * M4 filled ALIASES and FORMERPATHS (per record, sparse), METAS and TOMBSTONES (pruned at write after 30 days) at
  * layout 2; layout 3 writes a meta of a file of the image as that file's index (SImageFile::MetaSource), no folder and
  * no name; layout 4 writes METAS as the store keeps it, the copies' blocks of about 64 KiB, each a zstd frame
@@ -48,7 +51,7 @@
  *	  them; §5.3's "FILES survives everything except a FILES layout change" holds for code and config changes,
  *	  which leave those sections alone, not for a layout change or damage in NAMES or FOLDERS.
  *	- ASSETS lost: files keep their stat and hashes (no re-hash) but have no records: F3 analyzes them.
- *	- Analyze outputs lost - SUBENTRY, DEPS (edges and companions), a type table (TYPETABLES, per type: one
+ *	- Analyze outputs lost - SUBENTRY, DEPS (edges, companions, bundle members), a type table (TYPETABLES, per type: one
  *	  bad table drops only its type; a TagSchemaHash that differs from this build's drops it too, and so does
  *	  another recorded CodeStamp for the running configuration; TYPETABLES of an older layout go whole), TYPES or
  *	  PROBLEMS: the records that had them are flagged ERecordFlags::StaleTags with AnalyzeStamp 0, the state
@@ -112,12 +115,12 @@ enum class ESnapshotSection : uint32
 	Folders = 4,
 	Files = 5,
 	RuleFiles = 6,       // mount, folder and RulesHash only
-	Assets = 7,          // records (and the importer-name table)
+	Assets = 7,          // records (and the importer-name table before them, former names after)
 	SubEntry = 8,
 	Labels = 9,
 	Types = 10,          // per-file type index -> stable type name
 	TypeTables = 11,     // per type: name, TagSchemaHash, (configuration id, CodeStamp) pairs, keys by name, columns
-	Deps = 12,           // edges and companions
+	Deps = 12,           // edges, companions and bundle members
 	Aliases = 13,        // per record with any: its aliases (M4; empty in M3)
 	FormerPaths = 14,    // per record with any: its former paths (STRINGS)
 	Metas = 15,          // meta copies by GUID: hash, source path, bytes (one zstd frame)

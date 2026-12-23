@@ -1,0 +1,459 @@
+// The bundle members of a primary asset (Assets/Registry/RegistryTables.h SBundleRow, §10.3): which reference field, in
+// which bundle, names what. Gathering derives them from the edges a bundle holds; the store keeps them beside the edges, one
+// per distinct (bundle, target), and drops and writes them again with their record. Invariants:
+// - nested structs inherit the outer field's bundle, a field's own bundle wins, a reference without a bundle and a hard one
+//   are no members, a table's row is a member by its row; bundle names compare under the fold and show the first spelling;
+// - a record of a type that is not primary answers none, and an EditorOnly reference is none;
+// - they survive a restart from the snapshot, a journal's replay, a compaction, an image adopted in bulk or replayed, and a
+//   rename of their target (nothing of the referrer is analyzed again for it);
+// - a type whose field moved to another bundle has its records gathered again, with no file saved;
+// - a DEPS section of the layout before, or one whose bundle block is cut short, is dropped whole and never half read;
+// - the catalog lists the shipped members of one bundle by id, a row as its table, and the ones it leaves out apart; and
+//   DrainChanged names a record whose bundles alone changed.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <optional>
+#include <vector>
+
+#include "../Manager/ManagerTestTypes.h"
+#include "../Rules/RulesTestUtils.h"
+#include "../Snapshot/SnapshotTestUtils.h"
+#include "AssetRegistryTestAccess.h"
+#include "TestCommon.h"
+#include "TestProcess.h"
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Jobs/WorkerPool.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::assets::snapshot_test;
+using frt::test::manager::CManagerTestTypes;
+
+
+// Two versions of one primary type: Badge moves from the bundle "UI" to "World", nothing else changes.
+namespace frt::test::bundle_members
+{
+struct SKitOne
+{
+	assets::TSoftAssetRef<manager::SPart> Badge;
+	assets::TSoftAssetRef<manager::SPart> Body;
+};
+
+struct SKitTwo
+{
+	assets::TSoftAssetRef<manager::SPart> Badge;
+	assets::TSoftAssetRef<manager::SPart> Body;
+};
+}
+
+FRT_DECLARE_TYPE(frt::test::bundle_members::SKitOne, "BundleTest.Kit");
+FRT_DECLARE_TYPE(frt::test::bundle_members::SKitTwo, "BundleTest.Kit");
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::SKitOne, meta::Primary("TestKit"))
+	FRT_FIELD(Badge, meta::Bundle("UI"))
+	FRT_FIELD(Body, meta::Bundle("World"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::SKitTwo, meta::Primary("TestKit"))
+	FRT_FIELD(Badge, meta::Bundle("World"))
+	FRT_FIELD(Body, meta::Bundle("World"))
+FRT_REFLECT_END()
+
+
+namespace
+{
+using frt::test::bundle_members::SKitOne;
+using frt::test::bundle_members::SKitTwo;
+
+constexpr FStringView RiflePath = "/Project/Weapons/Rifle.frt";
+
+// "<bundle> <field> -> <what it names>", sorted.
+std::vector<FString> Members (const CRegistryView& View, FStringView Path)
+{
+	std::vector<FString> members;
+	View.ForEachBundleMember(FindRecord(View, Path), [&] (const SBundleMemberView& Member)
+	{
+		SAssetData target;
+		const bool bTarget = Member.To.IsValid() && View.GetRecord(Member.To, target);
+		members.push_back(FString::Format("{} {} -> {}", Member.Bundle, Member.FieldPath, bTarget ? target.MountPath.View() : FStringView("nothing")));
+	});
+	std::sort(members.begin(), members.end());
+	return members;
+}
+
+SGuid GuidOf (FStringView Path)
+{
+	return MakeProvisionalGuid(Path);
+}
+
+SEdgeDecl MakeSoft (FStringView Target, FStringView Field, uint64 Sub = 0u)
+{
+	SEdgeDecl edge;
+	edge.Target = SAssetId { GuidOf(Target), Sub };
+	edge.TargetPath = FString(Target);
+	edge.Flags = EDepFlags::Bundle | EDepFlags::Declared | (Sub != 0u ? EDepFlags::Row : EDepFlags {});
+	edge.FieldPath = FString(Field);
+	return edge;
+}
+
+void AddAsset (SRegistryDelta& Delta, FStringView Path, reflect::TypeId Type, std::vector<SEdgeDecl> Edges = {})
+{
+	Delta.FileUpserts.push_back(MakeStatFile(Path, 100u, static_cast<uint32>(Delta.FileUpserts.size())));
+	SRecordUpsert record = MakeRecord(Path, Type, "Document");
+	record.Edges = std::move(Edges);
+	SetBundleDecls(record);
+	Delta.RecordUpserts.push_back(std::move(record));
+}
+
+// The parts, a table with one row and the rifle of every store test, whose members are RifleMembers.
+SRegistryDelta MakeArms (const CManagerTestTypes& Types)
+{
+	SRegistryDelta delta = MakeMountsDelta();
+	for (const FStringView part : { "Icon", "Mesh", "Decal", "Reticle", "Sticker", "Manual" })
+	{
+		AddAsset(delta, FString::Format("/Project/Parts/{}.frt", part), Types.Part);
+	}
+	AddAsset(delta, "/Project/Data/Ammo.frt", reflect::core_types::Get().DataTable);
+	delta.RecordUpserts.back().RowType = Types.AmmoRow;
+	delta.RecordUpserts.back().SubEntries.push_back(SSubEntryDecl { "9mm", MakeRowId("9mm"), Types.AmmoRow, ERecordFlags::None, {} });
+	SEdgeDecl manual = MakeSoft("/Project/Parts/Manual.frt", "Manual");
+	manual.Flags = EDepFlags::Declared;
+	AddAsset(delta, RiflePath, Types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Mesh.frt", "Mesh"),
+		MakeSoft("/Project/Parts/Decal.frt", "Skin.Decal"), MakeSoft("/Project/Parts/Reticle.frt", "Skin.Reticle"),
+		MakeSoft("/Project/Parts/Sticker.frt", "Skin.Stickers.0"), MakeSoft("/Project/Data/Ammo.frt", "Ammo", MakeRowId("9mm")), manual });
+	return delta;
+}
+
+const std::vector<FString> RifleMembers {
+	"UI Icon -> /Project/Parts/Icon.frt",
+	"UI Skin.Reticle -> /Project/Parts/Reticle.frt",
+	"World Ammo -> /Project/Data/Ammo.frt#9mm",
+	"World Mesh -> /Project/Parts/Mesh.frt",
+	"World Skin.Decal -> /Project/Parts/Decal.frt",
+	"World Skin.Stickers.0 -> /Project/Parts/Sticker.frt",
+};
+
+SAssetRegistryDesc MakeWriter (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool)
+{
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
+	desc.Pool = &Pool;
+	desc.bWriter = true;
+	return desc;
+}
+
+bool Settle (jobs::CWorkerPool& Pool, CAssetRegistry& Registry)
+{
+	return test::WaitUntil([&] { Pool.PumpCompletions(); Registry.Pump(); return Registry.IsIdle(); }, std::chrono::seconds(60));
+}
+}
+
+
+// ---------------- What a member is ----------------
+
+TEST(BundleMembersTest, AMemberIsAReferenceInItsFieldsBundleAndARowIsOneByItsRow)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeArms(types));
+	const CRegistryView& view = store.Live();
+	EXPECT_EQ(Members(view, RiflePath), RifleMembers);
+	EXPECT_TRUE(Members(view, "/Project/Parts/Icon.frt").empty());
+	const FString dump = Dump(view);
+	EXPECT_TRUE(dump.Contains(" field=Icon bundle=UI Resolved\n")) << dump.CStr();
+	EXPECT_TRUE(dump.Contains(" field=Skin.Stickers.0 bundle=World Resolved\n")) << dump.CStr();
+	EXPECT_TRUE(dump.Contains(" field=Manual Resolved\n")) << dump.CStr();
+
+	// Written again with other references: the old rows are gone, and one target in two bundles is a member of each.
+	SRegistryDelta again;
+	AddAsset(again, RiflePath, types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Icon.frt", "Mesh"),
+		MakeSoft("/Project/Parts/Icon.frt", "Skin.Decal"), MakeSoft("/Project/Parts/Gone.frt", "Skin.Reticle") });
+	store.Commit(std::move(again));
+	EXPECT_EQ(Members(store.Live(), RiflePath), (std::vector<FString> { "UI Icon -> /Project/Parts/Icon.frt", "UI Skin.Reticle -> nothing",
+		"World Mesh -> /Project/Parts/Icon.frt" })) << "one row per bundle and target, under the first field that names it";
+}
+
+TEST(BundleMembersTest, AnEditorOnlyReferenceAndATypeThatIsNotPrimaryHaveNoMembers)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	SRecordUpsert record = MakeRecord(RiflePath, types.Weapon, "Document");
+	record.Edges = { MakeSoft("/Project/Parts/Icon.frt", "Icon"), MakeSoft("/Project/Parts/Mesh.frt", "Mesh") };
+	record.Edges[1].Flags |= EDepFlags::EditorOnly;
+	SetBundleDecls(record);
+	ASSERT_EQ(record.Bundles.size(), 1u);
+	EXPECT_EQ(record.Bundles[0].Bundle, "UI");
+	EXPECT_EQ(record.Bundles[0].FieldPath, "Icon");
+	EXPECT_EQ(record.Bundles[0].Edge, 0u);
+
+	// The skin declares a bundle, but only a primary asset has any (§10.3).
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	AddAsset(delta, "/Project/Parts/Icon.frt", types.Part);
+	AddAsset(delta, "/Project/Parts/Plain.frt", types.Part, { MakeSoft("/Project/Parts/Icon.frt", "Weight") });
+	delta.RecordUpserts.back().Bundles = { SBundleDecl { "UI", "Weight", 0u } };
+	store.Commit(std::move(delta));
+	EXPECT_TRUE(Members(store.Live(), "/Project/Parts/Plain.frt").empty());
+}
+
+// ---------------- What they survive ----------------
+
+TEST(BundleMembersTest, AJournalsReplayAnImageACompactionAndARenamedTargetKeepTheMembers)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const SRegistryDelta content = MakeArms(types);
+	CRegistryStore store;
+	store.Commit(SRegistryDelta(content));
+	const FString dump = Dump(store.Live());
+
+	std::vector<uint8> bytes;
+	EncodeRegistryDelta(content, bytes);
+	std::optional<SRegistryDelta> decoded = DecodeRegistryDelta(bytes);
+	ASSERT_TRUE(decoded.has_value());
+	CRegistryStore replayed;
+	replayed.Commit(std::move(*decoded));
+	EXPECT_EQ(Members(replayed.Live(), RiflePath), RifleMembers) << "the journal";
+	EXPECT_EQ(Dump(replayed.Live()), dump);
+
+	CRegistryStore bulk;
+	bulk.AdoptImage(store.Live().ExportImage({}), 5u);
+	EXPECT_FALSE(bulk.GetLastCommitStats().bReplayedImage);
+	EXPECT_EQ(Members(bulk.Live(), RiflePath), RifleMembers) << "a bulk adoption";
+	CRegistryStore byDelta;
+	byDelta.Commit(MakeMountsDelta());
+	byDelta.AdoptImage(store.Live().ExportImage({}), 5u);
+	EXPECT_TRUE(byDelta.GetLastCommitStats().bReplayedImage);
+	EXPECT_EQ(Members(byDelta.Live(), RiflePath), RifleMembers) << "a replayed image";
+	EXPECT_EQ(Dump(byDelta.Live()), Dump(bulk.Live()));
+
+	// The target moves (another path, the same GUID): the member follows its edge, with no upsert of the rifle.
+	SRegistryDelta move;
+	move.FileRemoves = { "/Project/Parts/Icon.frt" };
+	AddAsset(move, "/Project/Parts/Badge.frt", types.Part);
+	move.RecordUpserts.back().Guid = GuidOf("/Project/Parts/Icon.frt");
+	store.Commit(std::move(move));
+	std::vector<FString> renamed = RifleMembers;
+	renamed[0] = "UI Icon -> /Project/Parts/Badge.frt";
+	EXPECT_EQ(Members(store.Live(), RiflePath), renamed);
+
+	// Lists that later upserts replaced go in a compaction; the live one stays.
+	const uint32 rows = GetTables(store.Live()).Bundles.Size();
+	for (uint32 i = 0u; i < 4u; ++i)
+	{
+		SRegistryDelta again;
+		AddAsset(again, RiflePath, types.Weapon, { MakeSoft("/Project/Parts/Icon.frt", i % 2u == 0u ? "Mesh" : "Icon") });
+		store.Commit(std::move(again));
+	}
+	const std::vector<FString> before = Members(store.Live(), RiflePath);
+	ASSERT_EQ(before, std::vector<FString> { "UI Icon -> /Project/Parts/Badge.frt" });
+	EXPECT_GT(GetTables(store.Live()).Bundles.Size(), rows);
+	store.CompactTables();
+	EXPECT_EQ(Members(store.Live(), RiflePath), before);
+	EXPECT_EQ(GetTables(store.Live()).Bundles.Size(), 1u);
+}
+
+TEST(BundleMembersTest, ARestartKeepsADocumentsMembersAndAFieldInAnotherBundleGathersItsDocumentsAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::rules::CRulesTree tree("Набори 组");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Parts/Star.frt", "$type: ManagerTest.Part\nWeight: 3\n");
+	tree.WriteProjectContent("Parts/Hull.frt", "$type: ManagerTest.Part\n");
+	tree.WriteProjectContent("Kits/Basic.frt", "$type: BundleTest.Kit\nBadge: /Project/Parts/Star.frt\nBody: /Project/Parts/Hull.frt\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	const std::vector<FString> first { "UI Badge -> /Project/Parts/Star.frt", "World Body -> /Project/Parts/Hull.frt" };
+
+	const auto start = [&] (const reflect::STypeDesc* Kit, uint64 ExpectedAnalyzed)
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<test::manager::SPart>(), Kit };
+		EXPECT_TRUE(types.IsRegistered());
+		CAssetRegistry registry(MakeWriter(tree, pool));
+		registry.Start();
+		EXPECT_TRUE(registry.WaitForInitialScan(60.0));
+		EXPECT_TRUE(Settle(pool, registry));
+		EXPECT_EQ(registry.GetCounters().Analyzed, ExpectedAnalyzed);
+		const std::vector<FString> members = Members(registry.Live(), "/Project/Kits/Basic.frt");
+		registry.ShutDown();
+		return members;
+	};
+	EXPECT_EQ(start(test::TypeDescOf<SKitOne>(), 3u), first) << "a cold start";
+	EXPECT_EQ(start(test::TypeDescOf<SKitOne>(), 0u), first) << "from the snapshot: nothing is analyzed";
+	EXPECT_EQ(start(test::TypeDescOf<SKitTwo>(), 1u), (std::vector<FString> { "World Badge -> /Project/Parts/Star.frt", "World Body -> /Project/Parts/Hull.frt" }))
+		<< "the kit alone is analyzed again, with no file saved";
+}
+
+// A DEPS section of the layout before this one (which had no bundle block), one cut short inside its bundle block and one
+// whose block names an edge its record does not have: each is dropped whole, said in the file's line, and its records are
+// analyzed again. A field path and a bundle that were half read would name the wrong member.
+TEST_F(SnapshotTest, ADepsSectionWithoutAWholeBundleBlockIsDroppedAndItsRecordsAreAnalyzedAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeArms(types));
+	const std::filesystem::path path = Dir / "AssetRegistry.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	ASSERT_TRUE(WriteSnapshot(store.Live(), {}, path, projectId, 0u));
+	const std::vector<uint8> written = ReadBytes(path);
+
+	enum class EDamage { None, OlderLayout, CutShort, NoSuchEdge };
+	for (const EDamage damage : { EDamage::None, EDamage::OlderLayout, EDamage::CutShort, EDamage::NoSuchEdge })
+	{
+		SCOPED_TRACE(static_cast<int>(damage));
+		std::vector<uint8> bytes = written;
+		const uint64 count = binary::ReadLittleEndianAt(bytes, 12u, 4u);
+		bool bFound = false;
+		for (uint64 i = 0u; i < count; ++i)
+		{
+			const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
+			if (static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u)) != ESnapshotSection::Deps)
+			{
+				continue;
+			}
+			bFound = true;
+			ASSERT_EQ(binary::ReadLittleEndianAt(bytes, entry + 4u, 4u), 6u);
+			const size_t offset = static_cast<size_t>(binary::ReadLittleEndianAt(bytes, entry + 8u, 8u));
+			size_t size = static_cast<size_t>(binary::ReadLittleEndianAt(bytes, entry + 16u, 8u));
+			if (damage == EDamage::OlderLayout)
+			{
+				binary::WriteLittleEndianAt(bytes, entry + 4u, 5u, 4u);
+			}
+			else if (damage == EDamage::CutShort)
+			{
+				--size;
+				binary::WriteLittleEndianAt(bytes, entry + 16u, size, 8u);
+			}
+			else if (damage == EDamage::NoSuchEdge)
+			{
+				bytes[offset + size - 1u] = 0x7Fu;   // the last member's edge, the section's last byte
+			}
+			// The checksum is right: what refuses the section is what it holds.
+			binary::WriteLittleEndianAt(bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes).subspan(offset, size)), 8u);
+		}
+		ASSERT_TRUE(bFound);
+		WriteBytes(path, bytes);
+
+		const SSnapshotSource sources[] = { SSnapshotSource { path, projectId } };
+		CRegistryStore loaded;
+		const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+		ASSERT_EQ(result.Files.size(), 1u);
+		EXPECT_TRUE(result.AnyLoaded());
+		const bool bWhole = damage == EDamage::None;
+		EXPECT_EQ(HasDropped(result.Files[0], ESnapshotSection::Deps), !bWhole) << result.Files[0].Message.CStr();
+		EXPECT_EQ(result.Files[0].Message.View().Contains("DEPS"), !bWhole) << result.Files[0].Message.CStr();
+		EXPECT_EQ(Members(loaded.Live(), RiflePath), bWhole ? RifleMembers : std::vector<FString>());
+		EXPECT_EQ(HasAnyFlags(GetData(loaded.Live(), RiflePath).Flags, ERecordFlags::StaleTags), !bWhole);
+		if (bWhole)
+		{
+			EXPECT_EQ(Dump(loaded.Live()), Dump(store.Live()));
+		}
+	}
+}
+
+// ---------------- The catalog ----------------
+
+namespace
+{
+std::vector<SAssetId64> BundleOf (const ICatalog& Catalog, FStringView Path, FStringView Bundle, bool bExpected = true)
+{
+	std::vector<SAssetId64> members;
+	EXPECT_EQ(Catalog.ForEachBundleMember(MakeAssetId64(SAssetId { GuidOf(Path), 0u }), Bundle, [&] (SAssetId64 Member) { members.push_back(Member); }),
+		bExpected) << FString(Bundle).CStr();
+	return members;
+}
+
+std::vector<SAssetId64> OmittedOf (const ICatalog& Catalog, FStringView Path, FStringView Bundle)
+{
+	std::vector<SAssetId64> members;
+	Catalog.ForEachOmittedBundleMember(MakeAssetId64(SAssetId { GuidOf(Path), 0u }), Bundle, [&] (SAssetId64 Member) { members.push_back(Member); });
+	return members;
+}
+
+std::vector<SAssetId64> IdsOf (std::initializer_list<FStringView> Paths)
+{
+	std::vector<SAssetId64> ids;
+	for (const FStringView path : Paths)
+	{
+		ids.push_back(MakeAssetId64(SAssetId { GuidOf(path), 0u }));
+	}
+	std::sort(ids.begin(), ids.end(), [] (SAssetId64 A, SAssetId64 B) { return A.Value < B.Value; });
+	return ids;
+}
+}
+
+TEST(BundleMembersTest, TheCatalogListsABundlesMembersByIdAndDrainChangedNamesARecordWhoseBundlesAloneChanged)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Каталог наборів");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	SRegistryDelta arms = MakeArms(types);
+	arms.Mounts.clear();
+	SAssetRegistryTestAccess::Commit(registry, std::move(arms));
+
+	EXPECT_EQ(BundleOf(catalog, RiflePath, "UI"), IdsOf({ "/Project/Parts/Icon.frt", "/Project/Parts/Reticle.frt" }));
+	EXPECT_EQ(BundleOf(catalog, RiflePath, "world"), IdsOf({ "/Project/Data/Ammo.frt", "/Project/Parts/Mesh.frt", "/Project/Parts/Decal.frt",
+		"/Project/Parts/Sticker.frt" })) << "another case of the name; a row is its table";
+	EXPECT_TRUE(OmittedOf(catalog, RiflePath, "World").empty());
+	EXPECT_TRUE(BundleOf(catalog, RiflePath, "Voice", false).empty()) << "no such bundle";
+	EXPECT_TRUE(BundleOf(catalog, "/Project/Parts/Icon.frt", "UI", false).empty()) << "no primary asset";
+	EXPECT_TRUE(BundleOf(catalog, "/Project/Nowhere.frt", "UI", false).empty()) << "no record";
+
+	// The parts go: the members are named, as those a request leaves out.
+	SRegistryDelta remove;
+	remove.FileRemoves = { "/Project/Parts/Icon.frt", "/Project/Parts/Reticle.frt" };
+	SAssetRegistryTestAccess::Commit(registry, std::move(remove));
+	EXPECT_TRUE(BundleOf(catalog, RiflePath, "UI").empty()) << "the bundle is there, all its members are left out";
+	EXPECT_EQ(OmittedOf(catalog, RiflePath, "UI"), IdsOf({ "/Project/Parts/Icon.frt", "/Project/Parts/Reticle.frt" }));
+
+	// A type whose field moved to another bundle: the same file, the same edges, another bundle.
+	const SAssetId64 rifle = MakeAssetId64(SAssetId { GuidOf(RiflePath), 0u });
+	ASSERT_TRUE(catalog.Find(rifle).has_value());   // the loader asked about it: only what it loads from lists it now
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	const auto commit = [&] (FStringView MeshBundle)
+	{
+		SRegistryDelta delta = MakeArms(types);
+		SRecordUpsert record = std::move(delta.RecordUpserts.back());
+		for (SBundleDecl& member : record.Bundles)
+		{
+			member.Bundle = member.FieldPath == "Mesh" ? FString(MeshBundle) : member.Bundle;
+		}
+		SRegistryDelta again;
+		again.RecordUpserts.push_back(std::move(record));
+		SAssetRegistryTestAccess::Commit(registry, std::move(again));
+	};
+	commit("World");
+	EXPECT_TRUE(drain().empty()) << "written again as it was";
+	commit("UI");
+	EXPECT_EQ(drain(), std::vector<SAssetId64> { rifle }) << "only a member's bundle changed";
+	EXPECT_EQ(BundleOf(catalog, RiflePath, "UI"), IdsOf({ "/Project/Parts/Mesh.frt" }));
+	registry.ShutDown();
+}

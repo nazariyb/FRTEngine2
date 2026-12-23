@@ -38,8 +38,10 @@ constexpr uint32 SectionLayoutVersion = 4u;
 // used: their ASSETS may hold a two-dot primary name (before decision 21's first-dot stem) and their ALIASES the pinned
 // rows' aliases under layout 4 (K5). A file of an older layout loses those sections and what depends on them
 // (Snapshot.h): its records are analyzed once again, as a BASE (M4) file's are.
-constexpr uint32 AssetsLayoutVersion = 6u;
-constexpr uint32 DepsLayoutVersion = 5u;
+// ASSETS 7 holds a table's row type in each record and the records' former names after them; DEPS 6 the bundle members
+// after the companions.
+constexpr uint32 AssetsLayoutVersion = 7u;
+constexpr uint32 DepsLayoutVersion = 6u;
 constexpr uint32 AliasesLayoutVersion = 5u;
 // M6 (decision 9) bumps TYPETABLES alone to 5: each table carries its (configuration id, CodeStamp) pairs after its
 // TagSchemaHash, which mixes no CodeStamp any more. A file of an older layout loses its type tables (counted:
@@ -131,10 +133,10 @@ size_t EstimateSectionBytes (const SRegistryImage& Image, ESnapshotSection Secti
 	case ESnapshotSection::Names: return textBytes(Image.Names);
 	case ESnapshotSection::Folders: return 16u + Image.Folders.size() * 13u;
 	case ESnapshotSection::Files: return 16u + Image.Files.size() * 96u;
-	case ESnapshotSection::Assets: return textBytes(Image.ImporterNames) + Image.Records.size() * 80u;
+	case ESnapshotSection::Assets: return textBytes(Image.ImporterNames) + Image.Records.size() * 81u + Image.FormerNames.size() * 15u;
 	case ESnapshotSection::SubEntry: return 16u + Image.SubEntries.size() * 26u;
 	case ESnapshotSection::Labels: return 16u + Image.Labels.size() * 5u;
-	case ESnapshotSection::Deps: return 32u + Image.Edges.size() * 48u + Image.Companions.size() * 5u;
+	case ESnapshotSection::Deps: return 32u + Image.Edges.size() * 48u + Image.Companions.size() * 5u + Image.Bundles.size() * 25u;
 	case ESnapshotSection::TypeTables:
 		return 64u + Image.Tags.size() * 15u + (Image.Records.size() + Image.SubEntries.size()) * 6u + Image.TypeNames.size() * 96u;
 	case ESnapshotSection::Tombstones: return 16u + Image.Tombstones.size() * 72u;
@@ -148,6 +150,33 @@ size_t EstimateSectionBytes (const SRegistryImage& Image, ESnapshotSection Secti
 		return 32u + Image.Metas.size() * 36u + blocks;
 	}
 	default: return 256u;
+	}
+}
+
+// A list few records have: how many records do, then each of them by record index, increasing, with its count and its
+// entries (AppendEntry writes the one at an index of the image's pool).
+template <typename TAppend>
+void AppendSparse (CFastByteWriter& Out, const std::vector<SImageRecord>& Records, SPoolRange SImageRecord::* Range, TAppend&& AppendEntry)
+{
+	uint32 count = 0u;
+	for (const SImageRecord& record : Records)
+	{
+		count += (record.*Range).Count != 0u ? 1u : 0u;
+	}
+	Out.Varint(count);
+	for (uint32 i = 0u; count != 0u && i < Records.size(); ++i)
+	{
+		const SPoolRange range = Records[i].*Range;
+		if (range.Count == 0u)
+		{
+			continue;
+		}
+		Out.Varint(i);
+		Out.Varint(range.Count);
+		for (uint32 k = range.Begin; k < range.Begin + range.Count; ++k)
+		{
+			AppendEntry(k);
+		}
 	}
 }
 
@@ -344,7 +373,8 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		break;
 	case ESnapshotSection::Assets:
 		// The importer-name table first (only ASSETS refers to it), then the records. A record's labels,
-		// sub-entries, edges and companions follow its predecessor's in their sections: counts only.
+		// sub-entries, edges and companions follow its predecessor's in their sections: counts only. Last the former names
+		// of the records that have any.
 		AppendTextTable(out, Image.ImporterNames);
 		out.Varint(Image.Records.size());
 		for (const SImageRecord& record : Image.Records)
@@ -360,11 +390,13 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 			out.OptionalIndex(record.PrimaryName);
 			out.Enum(record.ImportStatus);
 			out.LittleEndian(record.AnalyzeStamp, 8u);
+			out.OptionalIndex(record.RowType == 0xFFFFu ? ~0u : record.RowType);
 			out.Varint(record.Labels.Count);
 			out.Varint(record.SubEntries.Count);
 			out.Varint(record.Edges.Count);
 			out.Varint(record.Companions.Count);
 		}
+		AppendSparse(out, Image.Records, &SImageRecord::FormerNames, [&] (uint32 Index) { out.Varint(Image.FormerNames[Index]); });
 		break;
 	case ESnapshotSection::SubEntry:
 		out.Varint(Image.SubEntries.size());
@@ -408,6 +440,13 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		{
 			out.Varint(companion);
 		}
+		AppendSparse(out, Image.Records, &SImageRecord::Bundles, [&] (uint32 Index)
+		{
+			const SImageBundle& bundle = Image.Bundles[Index];
+			out.Varint(bundle.Bundle);
+			out.OptionalIndex(bundle.FieldPath);
+			out.Varint(bundle.Edge);
+		});
 		break;
 	case ESnapshotSection::Problems:
 		out.Varint(Image.Problems.size());
@@ -580,40 +619,15 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		break;
 	}
 	case ESnapshotSection::Aliases:
-	case ESnapshotSection::FormerPaths:
-	{
-		// Sparse (few records have any): the records that do by record index, increasing, then their entries.
-		const bool bAliases = Section == ESnapshotSection::Aliases;
-		uint32 records = 0u;
-		for (const SImageRecord& record : Image.Records)
+		AppendSparse(out, Image.Records, &SImageRecord::Aliases, [&] (uint32 Index)
 		{
-			records += (bAliases ? record.Aliases.Count : record.FormerPaths.Count) != 0u ? 1u : 0u;
-		}
-		out.Varint(records);
-		for (uint32 i = 0u; i < Image.Records.size(); ++i)
-		{
-			const SPoolRange range = bAliases ? Image.Records[i].Aliases : Image.Records[i].FormerPaths;
-			if (range.Count == 0u)
-			{
-				continue;
-			}
-			out.Varint(i);
-			out.Varint(range.Count);
-			for (uint32 k = range.Begin; k < range.Begin + range.Count; ++k)
-			{
-				if (bAliases)
-				{
-					out.Guid(Image.Aliases[k].Guid);
-					out.LittleEndian(Image.Aliases[k].SubId, 8u);
-				}
-				else
-				{
-					out.Varint(Image.FormerPaths[k]);
-				}
-			}
-		}
+			out.Guid(Image.Aliases[Index].Guid);
+			out.LittleEndian(Image.Aliases[Index].SubId, 8u);
+		});
 		break;
-	}
+	case ESnapshotSection::FormerPaths:
+		AppendSparse(out, Image.Records, &SImageRecord::FormerPaths, [&] (uint32 Index) { out.Varint(Image.FormerPaths[Index]); });
+		break;
 	case ESnapshotSection::Metas:
 		EncodeMetas(Image, out);
 		break;
@@ -743,6 +757,7 @@ private:
 	std::vector<SRecordCounts> Counts;
 	std::vector<std::pair<uint32, SPoolRange>> AliasRanges;        // ALIASES: (record, its range in Aliases)
 	std::vector<std::pair<uint32, SPoolRange>> FormerPathRanges;   // FORMERPATHS: (record, its range in FormerPaths)
+	std::vector<std::pair<uint32, SPoolRange>> BundleRanges;       // DEPS: (record, its range in Bundles)
 	SGuid ProjectId;
 	bool bStringsParsed = false;            // STRINGS parsed (Decode)
 	bool bTypesParsed = false;              // TYPES parsed (Decode)
@@ -1007,7 +1022,7 @@ private:
 		const auto parseAssets = [&] { bAssets = Parse(ESnapshotSection::Assets, [&] (CByteReader& Reader)
 		{
 			uint32 count = 0u;
-			if (!ReadTextTable(Reader, image.ImporterNames) || !ReadCount(Reader, 34u, count))
+			if (!ReadTextTable(Reader, image.ImporterNames) || !ReadCount(Reader, 35u, count))
 			{
 				return false;
 			}
@@ -1018,21 +1033,36 @@ private:
 				SImageRecord& record = image.Records[i];
 				SRecordCounts& counts = Counts[i];
 				uint32 importer = ~0u;
+				uint32 rowType = ~0u;
 				if (!ReadU32Varint(Reader, record.File) || !ReadGuid(Reader, record.Guid) || !ReadU16Varint(Reader, record.Type)
 					|| !ReadU16Varint(Reader, record.AssetType) || !ReadOptionalIndex(Reader, importer) || !ReadFlags(Reader, record.Flags) || !ReadEnum(Reader, ECookRule::DevelopmentOnly, record.CookRule)
 					|| !ReadU16Varint(Reader, record.Chunk) || !ReadOptionalIndex(Reader, record.PrimaryName)
 					|| !ReadEnum(Reader, EImportStatus::ImporterUnavailable, record.ImportStatus) || !ReadU64(Reader, record.AnalyzeStamp)
-					|| !ReadU32Varint(Reader, counts.Labels) || !ReadU32Varint(Reader, counts.SubEntries) || !ReadU32Varint(Reader, counts.Edges)
-					|| !ReadU32Varint(Reader, counts.Companions) || record.File >= image.Files.size()
+					|| !ReadOptionalIndex(Reader, rowType) || !ReadU32Varint(Reader, counts.Labels) || !ReadU32Varint(Reader, counts.SubEntries)
+					|| !ReadU32Varint(Reader, counts.Edges) || !ReadU32Varint(Reader, counts.Companions) || record.File >= image.Files.size()
 					|| (bTypes && (record.Type >= image.TypeNames.size() || record.AssetType >= image.TypeNames.size()))
+					|| (rowType != ~0u && rowType >= (bTypes ? image.TypeNames.size() : size_t(0xFFFFu)))
 					|| (importer != ~0u && importer >= image.ImporterNames.size())
 					|| (record.PrimaryName != ~0u && record.PrimaryName >= image.Names.size()))
 				{
 					return false;
 				}
 				record.Importer = importer == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(importer);
+				record.RowType = rowType == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(rowType);
 			}
-			return true;
+			return ReadSparse(Reader, count, 1u, [&] (uint32 Record, uint32 Count)
+			{
+				image.Records[Record].FormerNames = SPoolRange { static_cast<uint32>(image.FormerNames.size()), Count };
+				for (uint32 k = 0u; k < Count; ++k)
+				{
+					uint32& name = image.FormerNames.emplace_back(0u);
+					if (!ReadU32Varint(Reader, name) || name >= image.Names.size())
+					{
+						return false;
+					}
+				}
+				return true;
+			});
 		}); };
 		{
 			const TFunctionRef<void ()> tasks[] = { parseAssets, parseRuleFiles };
@@ -1041,6 +1071,7 @@ private:
 		if (!bAssets)
 		{
 			image.Records.clear();
+			image.FormerNames.clear();
 			image.ImporterNames.clear();
 			Counts.clear();
 			Drop(ESnapshotSection::Assets);
@@ -1139,7 +1170,22 @@ private:
 					return false;
 				}
 			}
-			return true;
+			// The bundle members: each names an edge its record has.
+			return ReadSparse(Reader, static_cast<uint32>(image.Records.size()), 3u, [&] (uint32 Record, uint32 Count)
+			{
+				BundleRanges.emplace_back(Record, SPoolRange { static_cast<uint32>(image.Bundles.size()), Count });
+				for (uint32 k = 0u; k < Count; ++k)
+				{
+					SImageBundle& bundle = image.Bundles.emplace_back();
+					if (!ReadU32Varint(Reader, bundle.Bundle) || !ReadOptionalIndex(Reader, bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge)
+						|| bundle.Bundle >= image.Names.size() || (bundle.FieldPath != ~0u && bundle.FieldPath >= image.Names.size())
+						|| bundle.Edge >= Counts[Record].Edges)
+					{
+						return false;
+					}
+				}
+				return true;
+			});
 		}); };
 		bool bAliases = false;
 		bool bFormerPaths = false;
@@ -1150,26 +1196,11 @@ private:
 			const bool bIsAliases = Section == ESnapshotSection::Aliases;
 			return bAssets && (bIsAliases || bStrings) && Parse(Section, [&] (CByteReader& Reader)
 			{
-				uint32 records = 0u;
-				if (!ReadCount(Reader, 3u, records))
-				{
-					return false;
-				}
 				std::vector<std::pair<uint32, SPoolRange>>& ranges = bIsAliases ? AliasRanges : FormerPathRanges;
-				ranges.reserve(records);
-				uint32 previous = ~0u;
-				for (uint32 r = 0u; r < records; ++r)
+				return ReadSparse(Reader, static_cast<uint32>(image.Records.size()), bIsAliases ? 24u : 1u, [&] (uint32 Record, uint32 Count)
 				{
-					uint32 record = 0u;
-					uint32 count = 0u;
-					if (!ReadU32Varint(Reader, record) || record >= image.Records.size() || (previous != ~0u && record <= previous)
-						|| !ReadCount(Reader, bIsAliases ? 24u : 1u, count) || count == 0u)
-					{
-						return false;
-					}
-					previous = record;
-					ranges.emplace_back(record, SPoolRange { static_cast<uint32>(bIsAliases ? image.Aliases.size() : image.FormerPaths.size()), count });
-					for (uint32 k = 0u; k < count; ++k)
+					ranges.emplace_back(Record, SPoolRange { static_cast<uint32>(bIsAliases ? image.Aliases.size() : image.FormerPaths.size()), Count });
+					for (uint32 k = 0u; k < Count; ++k)
 					{
 						if (bIsAliases)
 						{
@@ -1189,8 +1220,8 @@ private:
 							image.FormerPaths.push_back(path);
 						}
 					}
-				}
-				return true;
+					return true;
+				});
 			});
 		};
 		const auto parseAliases = [&] { bAliases = parseRedirects(ESnapshotSection::Aliases); };
@@ -1384,6 +1415,12 @@ private:
 		{
 			image.Edges.clear();
 			image.Companions.clear();
+			image.Bundles.clear();
+			BundleRanges.clear();
+		}
+		for (const auto& [record, range] : BundleRanges)
+		{
+			image.Records[record].Bundles = range;
 		}
 		if (!bProblems)
 		{
@@ -1405,6 +1442,7 @@ private:
 			// An edge may name one of the record's sub-entries: without them, its edges go too.
 			const bool bEdges = bDeps && (bSubs || counts.SubEntries == 0u);
 			record.Edges = bEdges ? SPoolRange { edgeAt, counts.Edges } : SPoolRange {};
+			record.Bundles = bEdges ? record.Bundles : SPoolRange {};
 			record.Companions = bDeps ? SPoolRange { companionAt, counts.Companions } : SPoolRange {};
 			record.Tags = SPoolRange {};
 			labelAt += counts.Labels;
@@ -1425,6 +1463,7 @@ private:
 			{
 				record.Type = 0u;
 				record.AssetType = 0u;
+				record.RowType = 0xFFFFu;
 			}
 			for (SImageEdge& edge : image.Edges)
 			{
@@ -1966,6 +2005,8 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	const uint32 companionBase = static_cast<uint32>(Into.Companions.size());
 	const uint32 aliasBase = static_cast<uint32>(Into.Aliases.size());
 	const uint32 formerPathBase = static_cast<uint32>(Into.FormerPaths.size());
+	const uint32 formerNameBase = static_cast<uint32>(Into.FormerNames.size());
+	const uint32 bundleBase = static_cast<uint32>(Into.Bundles.size());
 	const auto shift = [] (uint32 Index, uint32 Base) { return Index != ~0u ? Index + Base : ~0u; };
 	const auto moveAll = [] (auto& To, auto& Items)
 	{
@@ -2029,6 +2070,9 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 		record.Companions.Begin += companionBase;
 		record.Aliases.Begin += aliasBase;
 		record.FormerPaths.Begin += formerPathBase;
+		record.FormerNames.Begin += formerNameBase;
+		record.Bundles.Begin += bundleBase;
+		record.RowType = record.RowType != 0xFFFFu ? static_cast<uint16>(record.RowType + typeBase) : uint16(0xFFFFu);
 		Into.Records.push_back(record);
 	}
 	for (const uint32 label : From.Labels)
@@ -2075,6 +2119,14 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	for (const uint32 path : From.FormerPaths)
 	{
 		Into.FormerPaths.push_back(path + stringBase);
+	}
+	for (const uint32 name : From.FormerNames)
+	{
+		Into.FormerNames.push_back(name + nameBase);
+	}
+	for (const SImageBundle& bundle : From.Bundles)
+	{
+		Into.Bundles.push_back(SImageBundle { bundle.Bundle + nameBase, shift(bundle.FieldPath, nameBase), bundle.Edge });   // its edge is of its record
 	}
 	const uint32 blockBase = static_cast<uint32>(Into.MetaBlocks.size());
 	moveAll(Into.MetaBlocks, From.MetaBlocks);

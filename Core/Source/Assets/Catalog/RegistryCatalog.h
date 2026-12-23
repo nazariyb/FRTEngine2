@@ -14,31 +14,37 @@
  * resolves, walks closures and follows edits through the same interface a package's cooked registry answers.
  *
  * - Ids: canonical through the view's id64 index; otherwise through the alias index - an alias's id64 (a consolidated
- *   GUID, a renamed sub-asset's former label, a row pin) and every sub-entry of a consolidated asset addressed by its
- *   former GUID map to the canonical id64. The alias map is rebuilt from the view only when a lookup misses and the
+ *   GUID, a renamed sub-asset's former label, a row pin; the id ledger's entries too while Safety.IdLedger is on, as the
+ *   cook takes them) and every sub-entry of a consolidated asset addressed by its former GUID map to the canonical id64.
+ *   The alias map is rebuilt from the view only when a lookup misses and the
  *   registry's revision moved since the last build (aliases are few).
- * - Records: an asset record or a sub-entry; a table's RowType is its first row's type (what the build service keys by).
+ * - Records: an asset record or a sub-entry; a table's RowType is the row type its file declares, with rows or without.
  *   FindAssetId answers the record's own SAssetId (a sub-entry's: its asset's GUID and its SubId) from the view.
  * - Hard edges: the record's (an asset record: its whole file's) resolved edges with EDepFlags::Hard and neither
  *   EditorOnly nor Build; a Row edge names its table, the row's owner. Unresolved targets are not visited.
+ * - Primary assets: a name resolves to any primary asset, shipped or not, by its current name or by one it had before
+ *   (CRegistryView::FindPrimary); a row by its key or by the key it had before a rename (FindRowRedirected). Lists hold
+ *   what a package holds: ForEachPrimary and ForEachBundleMember leave out what the cook does not ship
+ *   (CDevCatalogView::IsShipped), and ForEachOmittedBundleMember names those members. A member the source names by a path
+ *   or a name that finds nothing has no id, so neither of the two can visit it; REF002 reports it.
  * - The initial scan (decision 52): complete once the registry's is, or once the registry is quiesced, whose scan state
  *   never moves again (requests waiting on it then resolve, or fail as unknown, instead of waiting for good).
  * - Commits: Tick(Frame) is the registry's Pump, Tick(Wait) its PumpUnbounded (whole deltas, no budget), and
  *   GetNextDeadline the registry's next settle-window retry or a runnable main-thread slice.
  * - DrainChanged (decision 37): every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or
  *   removed since the last drain, each once - but an id the loader asked about (Find) only when what it loads from
- *   changed: its types, a sub-entry's label, its edges as they resolve, its file's importer, AnalyzeStamp (the importer's
- *   settings) and import status, the file's stat and meta hash, and the presence, stat and content hash of each companion
- *   the file's record declares (§7.6: Analyze's Companions, a Build input of the record - a glTF's buffers, which its
- *   Translate step reads). A tag-only edit, a problem, a move, a compaction and a commit of other file rows alone list nothing. The
- *   registry's bRefreshAll covers both a window its ring cannot list and one in which no record changed; the catalog asks
- *   the ring for its own window to tell them apart, and after one it cannot list compares every id it follows and names
- *   every record of the view it does not. Code changes reach a slot through the module barrier (decision 24) instead.
- *   Settings enter through the AnalyzeStamp alone, which holds the AnalyzeRelevant ones: every key setting of the kinds
- *   loaded through the manager is - the data tables' (DataTableBuilder.h) and, since M8, every field of
- *   frt.TextureSettings (M8 decision 25), so a rule or meta edit of a texture's ColorSpace, Mips, Compression, MaxSize or
- *   Variants lists a loaded texture; a kind with key settings that are not must add them here before it loads through the
- *   manager.
+ *   changed: its types, a sub-entry's label, its edges as they resolve, a primary asset's bundles, its file's importer,
+ *   AnalyzeStamp (the importer's settings) and import status, the file's stat and meta hash, and the presence, stat and
+ *   content hash of each companion the file's record declares (§7.6: Analyze's Companions, a Build input of the record -
+ *   a glTF's buffers, which its Translate step reads). A tag-only edit, a problem, a move, a compaction and a commit of
+ *   other file rows alone list nothing. The registry's bRefreshAll covers both a window its ring cannot list and one in
+ *   which no record changed; the catalog asks the ring for its own window to tell them apart, and after one it cannot
+ *   list compares every id it follows and names every record of the view it does not. Code changes reach a slot through
+ *   the module barrier (decision 24) instead. Settings enter through the AnalyzeStamp alone, which holds the
+ *   AnalyzeRelevant ones: every key setting of the kinds loaded through the manager is - the data tables'
+ *   (DataTableBuilder.h) and, since M8, every field of frt.TextureSettings (M8 decision 25), so a rule or meta edit of a
+ *   texture's ColorSpace, Mips, Compression, MaxSize or Variants lists a loaded texture; a kind with key settings that
+ *   are not must add them here before it loads through the manager.
  * - Companions (M9a, the G3 amendment): a companion's file row rewritten, there again or gone changes no record - its
  *   owner is not analyzed again - so the store lists the companion's path in a bounded history of its own, apart from the
  *   record ring (CAssetRegistry::ForEachCompanionChangeSince), in a commit of file rows alone or beside other records'
@@ -90,13 +96,11 @@ public:
 	[[nodiscard]] double GetNextDeadline () const override;
 	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
 	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
-	// Not built yet: no asset has a bundle, a name or a primary id to list here.
 	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
 	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override;
 	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
 	// CDevCatalogView's (DevCatalogView.h), which also says which records the cook ships.
 	[[nodiscard]] const SCatalogView* GetView () const override;
-	// Not built yet, like the bundles themselves.
 	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;
