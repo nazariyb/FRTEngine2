@@ -63,16 +63,6 @@ constexpr uint32 NoOffset = ~0u;
 	return reflect::InvalidTypeId;
 }
 
-/**
- * The NAMES id of a record's primary name, InvalidRow for a record without one: what the primary directory lists it under. It
- * must be what every other place calls the record (the registry's one function for it, once there is one).
- */
-[[nodiscard]] uint32 GetPrimaryNameId (const SRegistryTables& Tables, uint32 AssetRow) noexcept
-{
-	const uint32 entry = FindPrimaryEntry(Tables, AssetRow);
-	return entry != InvalidRow ? Tables.Primaries.Name[entry] : InvalidRow;
-}
-
 // A row to be: an asset (or a table's row) and where the registry has it.
 struct SRow
 {

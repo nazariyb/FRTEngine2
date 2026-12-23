@@ -89,7 +89,16 @@
  *	  type's table is made with its first record; tag keys match the table's keys by name under the portable fold. An
  *	  upsert or sub-entry with Pending set keeps its tags, by key name, in the store's pending table (SPendingTypeTags)
  *	  instead, the entry frt.Unknown with Schemaless | StaleTags; a later upsert of the same record replaces them.
- *	- An edge with TargetName is a name target (ETargetKind::Name): kept unresolved, one target per distinct name.
+ *	- An edge with TargetName is a name target (ETargetKind::Name), one per distinct text. It resolves by the primary
+ *	  directory (ResolvePrimaryName): a live name, else the one record that had the name before (FormerNames, the id
+ *	  ledger), which adds REF006 like an alias.
+ *	- FormerNames are the meta's: names the record's primary id had. One equal to the current name under the portable fold
+ *	  claims nothing; one that another record claims too, or that a live record has, resolves to nothing or to the live
+ *	  record, and its claimants get NAME003.
+ *	- Bundles name edges of the record by index (SetBundleDecls). They are kept apart from the edges (SBundleRow), are
+ *	  dropped and written again with the record, and are read for primary records only.
+ *	- RowType is a table's (AssetType frt.DataTable), stored whether it has rows or not; one a producer leaves out is the
+ *	  first row's type.
  *	- ComputedTags (M5 decision 11) apply after RecordUpserts: each writes the computed columns of a record that waits
  *	  for its main-thread step (TagsPending, not StaleTags, of the type it names) and of its rows in place, and clears
  *	  TagsPending on the record and every sub-entry; nothing else of the record changes (no re-upsert of its rows, edges
@@ -216,6 +225,20 @@ struct SComputedTagsSet
 	std::vector<SComputedTagRow> Rows;                  // each row's (RowType valid)
 	bool bReplayed = false;
 };
+// A bundle member of a record (§10.3): the target of the record's edge Edge (an index into SRecordUpsert::Edges)
+// is in bundle Bundle, declared by the field at FieldPath.
+struct SBundleDecl
+{
+	FString Bundle;          // the spelling of the type's first declaration (GetDeclaredBundles)
+	FString FieldPath;
+	uint32 Edge = 0u;
+};
+// Whether a bundle holds an edge with these flags: declared in one, and followed by the cook. Only such an edge gives a
+// member (SetBundleDecls); a member that names another one is damage or a producer's mistake, wherever it is read.
+[[nodiscard]] constexpr bool IsBundleEdge (EDepFlags Flags) noexcept
+{
+	return HasAnyFlags(Flags, EDepFlags::Bundle) && !HasAnyFlags(Flags, EDepFlags::EditorOnly);
+}
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
 	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
@@ -232,6 +255,10 @@ struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, la
 	std::vector<SAssetId> Aliases;                   // ids that resolve to this record: {B,0} consolidated, {own GUID,XXH3(new label)} renamed sub-asset
 	std::vector<FString> FormerPaths;                // the meta's: mount paths path lookups and path edges still resolve through
 	SPendingType Pending;                            // M5: the record's reflected type name this process lacks (see SPendingType)
+	reflect::TypeId RowType = reflect::InvalidTypeId;   // a table's row type; Invalid for any other record
+	FString PendingRowType;                          // a decode's: the name of a row type this process lacks (RowType Invalid)
+	std::vector<FString> FormerNames;                // the meta's: names Alias:Name lookups still find the record by
+	std::vector<SBundleDecl> Bundles;                // SetBundleDecls
 };
 /**
  * METAS (§5.3): the raw bytes of a meta's last Ok parse, verified by Hash (MetaFile.h HashMetaBytes, the source row's
@@ -252,7 +279,8 @@ struct SProblemsClear { FString MountPath; EProblemSource Source = EProblemSourc
 /**
  * The redirects of one owner root's id ledger (Meta/IdLedger.h, §4.6, decision 16; M5): Retired resolves to Canonical
  * through the alias index when Retired is no live id, and a vanished row id the ledger holds as a Canonical is REF002
- * even with no referrer. Root names the root by its main mount ("Engine", "Project"). A set replaces that root's
+ * even with no referrer; Names are its former primary names (SIdLedgerName). Root names the root by its main mount
+ * ("Engine", "Project"). A set replaces that root's
  * previous one, and an empty one drops it (no ledger, or Safety.IdLedger off). Applied after the record upserts; never
  * journaled (CAssetRegistry reads the file again at every start).
  */
@@ -262,10 +290,20 @@ struct SIdLedgerAlias
 	SAssetId Canonical;
 	bool operator== (const SIdLedgerAlias&) const = default;
 };
+// A former primary name the ledger keeps ("Alias:Name", its asset): a claim like one of the asset's own FormerNames, once
+// the meta lists it no more. It counts only while the asset still has that alias.
+struct SIdLedgerName
+{
+	FString Alias;
+	FString Name;
+	SGuid Asset;
+	bool operator== (const SIdLedgerName&) const = default;
+};
 struct SIdLedgerSet
 {
 	FString Root;
 	std::vector<SIdLedgerAlias> Aliases;
+	std::vector<SIdLedgerName> Names;
 };
 
 // SRegistryDelta::ValidatedAtRevision of a replayed delta whose validators looked things up before some earlier commit

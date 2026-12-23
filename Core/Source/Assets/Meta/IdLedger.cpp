@@ -122,6 +122,24 @@ struct SEntryLess
 	}
 };
 
+// The former names of a record's meta that find it now, as ledger entries (CollectLiveRedirects); those only the ledger
+// keeps are in it already.
+void AppendRecordNames (const CRegistryView& View, SRecordId Record, std::vector<SIdLedgerEntry>& Out)
+{
+	const SRegistryTables& tables = GetTables(View);
+	View.ForEachFormerName(Record, [&] (FStringView Name, EFormerNameSource Source, bool bResolves)
+	{
+		if (Source == EFormerNameSource::Meta && bResolves)
+		{
+			SIdLedgerEntry entry;
+			entry.Kind = EIdLedgerKind::FormerName;
+			entry.RetiredName = FString::Format("{}:{}", GetPrimaryAlias(tables.Assets.AssetType[Record.Value], tables.Assets.Type[Record.Value]), Name);
+			entry.Canonical = SAssetId { tables.Assets.Guid[Record.Value], 0u };
+			Out.push_back(std::move(entry));
+		}
+	});
+}
+
 // The ids a record's alias entries redirect, as ledger entries (CollectLiveRedirects).
 void AppendRecordRedirects (const SRegistryTables& Tables, uint32 Row, std::vector<SIdLedgerEntry>& Out)
 {
@@ -380,6 +398,7 @@ std::vector<SIdLedgerEntry> CollectLiveRedirects (const CRegistryView& View, std
 		if (std::find(Mounts.begin(), Mounts.end(), mount) != Mounts.end())
 		{
 			AppendRecordRedirects(tables, row, live);
+			AppendRecordNames(View, SRecordId { row, static_cast<uint32>(tables.Revision) }, live);
 		}
 	}
 	SortIdLedger(live);
@@ -411,7 +430,7 @@ SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringVie
 		gap.Message = FString::Format("{} cannot be checked (Safety.IdLedger is on): {}", IdLedgerFile, Failure);
 		return gap;
 	}
-	gap.Message = FString::Format("{} lacks {} of the live aliases and row pins (Safety.IdLedger is on), the first {} -> {}; run {}",
+	gap.Message = FString::Format("{} lacks {} of the live aliases, row pins and former names (Safety.IdLedger is on), the first {} -> {}; run {}",
 		IdLedgerFile, Missing.size(), FormatLedgerRetired(Missing[0]), FormatLedgerId(Missing[0].Canonical),
 		bEngine ? FStringView("FRT.bat assets fix --engine") : FStringView("FRT.bat assets fix"));
 	if (!Failure.IsEmpty())
@@ -494,6 +513,22 @@ std::vector<SIdLedgerAlias> GetLedgerAliases (const SIdLedger& Ledger)
 		}
 	}
 	return aliases;
+}
+
+std::vector<SIdLedgerName> GetLedgerNames (const SIdLedger& Ledger)
+{
+	std::vector<SIdLedgerName> names;
+	for (const SIdLedgerEntry& entry : Ledger.Entries)
+	{
+		FStringView alias;
+		FStringView name;
+		FStringView row;
+		if (entry.Kind == EIdLedgerKind::FormerName && entry.Canonical.IsValid() && SplitPrimaryText(entry.RetiredName, alias, name, row) && row.IsEmpty())
+		{
+			names.push_back(SIdLedgerName { FString(alias), FString(name), entry.Canonical.Guid });
+		}
+	}
+	return names;
 }
 
 std::optional<SRowPinFix> FindRowPinFix (const CRegistryView& View, const SDiagnostic& Problem)
