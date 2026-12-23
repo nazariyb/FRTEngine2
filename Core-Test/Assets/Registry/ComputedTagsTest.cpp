@@ -88,6 +88,7 @@ SRecordUpsert MakePendingWeapon (const query_bench::CBenchTypes& Types, double D
 {
 	SRecordUpsert record = MakeRecord(WeaponPath, Types.Weapon, "Document");
 	record.Flags = ERecordFlags::Primary | ERecordFlags::TagsPending;
+	record.AnalyzeStamp = 0x77u;   // as Analyze leaves one: 0 is a record a snapshot lost part of, which no step's result completes
 	record.Tags = { STagDecl { "Damage", STagValue::FromDouble(Damage) }, STagDecl { "Rate", STagValue::FromDouble(600.0) } };
 	return record;
 }
@@ -97,6 +98,7 @@ SRecordUpsert MakePendingTable (const query_bench::CBenchTypes& Types, uint32 Ro
 {
 	SRecordUpsert record = MakeRecord(TablePath, reflect::core_types::Get().DataTable, "Document");
 	record.Flags = ERecordFlags::Primary | ERecordFlags::TagsPending;
+	record.AnalyzeStamp = 0x77u;
 	for (uint32 i = 0u; i < Rows; ++i)
 	{
 		const FString key = FString::Format("Row_{}", i);

@@ -2399,7 +2399,9 @@ private:
 	 * The computed columns of a record that waits for its main-thread step, and of its rows, written in place, and its
 	 * TagsPending cleared (with the StaleTags a journal stored it as, for a replayed item): the record's other columns, its
 	 * sub-entry rows, edges, labels and indices stay as they are, so a 5k-row table's follow-up writes one column per row
-	 * instead of upserting every row again. A record that no longer waits is left alone.
+	 * instead of upserting every row again. A record that no longer waits is left alone, and so is one a snapshot lost part
+	 * of (AnalyzeStamp 0, Snapshot.h): the journal's copy of the result would call it complete, and nothing would gather
+	 * its edges again while its file stays the same.
 	 */
 	void ApplyComputedTags (const SComputedTagsSet& Set)
 	{
@@ -2412,7 +2414,7 @@ private:
 		}
 		const ERecordFlags flags = T.Assets.Flags[row];
 		const bool bWaits = Set.bReplayed
-			? HasAnyFlags(flags, ERecordFlags::StaleTags)
+			? HasAnyFlags(flags, ERecordFlags::StaleTags) && T.Assets.AnalyzeStamp[row] != 0u
 				&& !HasAnyFlags(GetPendingAddedFlags(T.Pending.get(), T.Assets.AssetId64[row]), ERecordFlags::StaleTags)
 			: HasAnyFlags(flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::StaleTags);
 		if (!bWaits)

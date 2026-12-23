@@ -572,6 +572,65 @@ TEST_F(SnapshotTest, ADepsSectionWithoutAWholeBundleBlockIsDroppedAndItsRecordsA
 	}
 }
 
+/**
+ * A record whose step was still to run is stored stale, and the journal's copy of the step's result completes it. When the
+ * snapshot lost some of what Analyze gave the record (here its DEPS, so its edges and members), the result completes
+ * nothing: the record stays stale, or nothing would ever gather its edges again from a file that did not change.
+ */
+TEST_F(SnapshotTest, AStepsResultInTheJournalDoesNotCompleteARecordWhoseEdgesTheSnapshotLost)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	SRegistryDelta arms = MakeArms(types);
+	for (SRecordUpsert& record : arms.RecordUpserts)
+	{
+		record.AnalyzeStamp = 0x77u;
+	}
+	arms.RecordUpserts.back().Flags |= ERecordFlags::TagsPending;
+	CRegistryStore store;
+	store.Commit(std::move(arms));
+	const std::filesystem::path path = Dir / "AssetRegistry.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	ASSERT_TRUE(WriteSnapshot(store.Live(), {}, path, projectId, 0u));
+	{
+		SRegistryDelta step;
+		SComputedTagsSet& computed = step.ComputedTags.emplace_back();
+		computed.FileMountPath = FString(RiflePath);
+		computed.Type = types.Weapon;
+		computed.Tags = { STagDecl { "DPS", STagValue::FromDouble(20.0) } };
+		CRegistryJournal journal;
+		FString error;
+		ASSERT_TRUE(journal.Open(GetJournalPath(path), projectId, store.GetRevision(), {}, &error)) << error.CStr();
+		ASSERT_TRUE(journal.Append(step, store.GetRevision() + 1u));
+		journal.Close();
+	}
+	const std::vector<uint8> written = ReadBytes(path);
+	for (const bool bLost : { false, true })
+	{
+		SCOPED_TRACE(bLost ? "DEPS lost" : "whole");
+		std::vector<uint8> bytes = written;
+		const uint64 count = binary::ReadLittleEndianAt(bytes, 12u, 4u);
+		for (uint64 i = 0u; i < count && bLost; ++i)
+		{
+			const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
+			if (static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u)) == ESnapshotSection::Deps)
+			{
+				binary::WriteLittleEndianAt(bytes, entry + 24u, 1u, 8u);   // its checksum is another one
+			}
+		}
+		WriteBytes(path, bytes);
+		const SSnapshotSource sources[] = { SSnapshotSource { path, projectId } };
+		CRegistryStore loaded;
+		const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+		ASSERT_TRUE(result.AnyLoaded());
+		ASSERT_TRUE(result.Files[0].bJournalUsed) << result.Files[0].JournalMessage.CStr();
+		EXPECT_EQ(HasDropped(result.Files[0], ESnapshotSection::Deps), bLost);
+		EXPECT_EQ(HasAnyFlags(GetData(loaded.Live(), RiflePath).Flags, ERecordFlags::StaleTags), bLost);
+		EXPECT_EQ(Members(loaded.Live(), RiflePath), bLost ? std::vector<FString>() : RifleMembers);
+	}
+}
+
 // ---------------- The catalog ----------------
 
 namespace
