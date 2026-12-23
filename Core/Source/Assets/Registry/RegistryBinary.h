@@ -264,7 +264,6 @@ bool ReadSparse (CByteReader& Reader, uint32 Records, uint64 MinEntryBytes, TRea
 	return true;
 }
 
-
 /**
  * The encodings above written through a pointer into a vector grown ahead (snapshot sections run to tens of
  * megabytes: a push_back and a capacity check per byte were most of the encode). Each write makes room for its
