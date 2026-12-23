@@ -16,6 +16,7 @@
 
 #include "Assets/AssetId.h"
 #include "Assets/Catalog/Catalog.h"
+#include "Assets/Catalog/CatalogView.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
@@ -111,6 +112,15 @@ public:
 
 	// ToMaterialFields names a texture by its mount path alone: no persistent id is asked for.
 	std::optional<assets::SAssetId> FindAssetId (assets::SAssetId64) const override { return std::nullopt; }
+	bool ForEachBundleMember (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const override { return false; }
+	void ForEachPrimary (FStringView, TFunctionRef<void (FStringView, assets::SAssetId64)>) const override {}
+	bool GetPrimaryId (assets::SAssetId64, assets::SPrimaryAssetId&) const override { return false; }
+
+	const assets::SCatalogView* GetView () const override
+	{
+		static const assets::SCatalogView empty;
+		return &empty;
+	}
 };
 
 // This payload supplies the authored fields of MakeRecord.

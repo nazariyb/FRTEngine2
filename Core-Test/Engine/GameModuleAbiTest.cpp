@@ -5,7 +5,8 @@
 // interfaces' virtual signatures with every type they pass; within 9, from M7 (M7 decision 1), SMaterial and the material
 // façade's LoadOrCreateMaterial; since version 10 (M9a decisions 1-8) the payloads SRenderModel, SMesh, SMeshSection and
 // SMaterial's v10 layout, Comp_RenderModel, TAssetSpan, MakeMesh, FromMesh and the façades' TAssetPtr signatures,
-// IAssetType's vtable and every layout it passes, and IBuildContext's two appended members - has its size and member
+// IAssetType's vtable and every layout it passes, and IBuildContext's two appended members; within 10, ICatalog's four
+// virtuals after FindAssetId with SPrimaryAssetId and SCatalogView, and EFieldFlags::CookRowTags - has its size and member
 // offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are references offsetof
 // cannot name, fails its test instead) until the version is bumped with it - or, for a change within one ABI version (an
 // S0 amendment), ReflectLayoutVersion is or the merge's migration note names it - and this file is updated in the same
@@ -31,12 +32,14 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRefConst.h"
 #include "Assets/Catalog/Catalog.h"
+#include "Assets/Catalog/CatalogView.h"
 #include "Assets/KeyWriter.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Runtime/AssetHandle.h"
 #include "Assets/Runtime/AssetPtr.h"
@@ -91,7 +94,8 @@ static_assert(static_cast<uint32>(EKind::EntityRef) == 23u && static_cast<uint32
 	&& static_cast<uint32>(EKind::GameplayTagContainer) == 25u);
 static_assert(sizeof(ETypeRole) == 1u && static_cast<uint32>(ETypeRole::ImporterSettings) == 3u
 	&& static_cast<uint32>(ETypeRole::Component) == 4u);
-static_assert(sizeof(EFieldFlags) == 4u && static_cast<uint32>(EFieldFlags::TagAsName) == (1u << 14u));
+static_assert(sizeof(EFieldFlags) == 4u && static_cast<uint32>(EFieldFlags::TagAsName) == (1u << 14u)
+	&& static_cast<uint32>(EFieldFlags::CookRowTags) == (1u << 15u));
 static_assert(sizeof(EUiHint) == 1u && sizeof(ESeverity) == 1u);
 
 // ---- Descriptors ----
@@ -370,6 +374,28 @@ static_assert(sizeof(std::optional<assets::SCatalogEntry>) == 16u && sizeof(std:
 static_assert(std::is_same_v<decltype(&assets::ICatalog::FindAssetId),
 	std::optional<assets::SAssetId> (assets::ICatalog::*) (assets::SAssetId64) const>);
 static_assert(sizeof(std::optional<assets::SAssetId>) == 32u);   // SAssetId itself: below, with the pipeline's types
+// Appended within v10, in this order after FindAssetId: bundles, primary names and what runtime queries read. The slots
+// themselves are held by GameModuleAbiTest.ICatalogsVtableKeepsItsSlotOrder below.
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachBundleMember),
+	bool (assets::ICatalog::*) (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachPrimary),
+	void (assets::ICatalog::*) (FStringView, TFunctionRef<void (FStringView, assets::SAssetId64)>) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::GetPrimaryId),
+	bool (assets::ICatalog::*) (assets::SAssetId64, assets::SPrimaryAssetId&) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::GetView), const assets::SCatalogView* (assets::ICatalog::*) () const>);
+static_assert(sizeof(assets::SPrimaryAssetId) == 32u && alignof(assets::SPrimaryAssetId) == 8u);
+static_assert(offsetof(assets::SPrimaryAssetId, AliasId) == 0u && offsetof(assets::SPrimaryAssetId, Name) == 8u);
+static_assert(sizeof(assets::SCatalogView) == 56u && offsetof(assets::SCatalogView, Types) == 0u && offsetof(assets::SCatalogView, Rows) == 16u
+	&& offsetof(assets::SCatalogView, Strings) == 32u && offsetof(assets::SCatalogView, Revision) == 48u);
+static_assert(sizeof(assets::SCatalogTable) == 88u && offsetof(assets::SCatalogTable, Type) == 0u && offsetof(assets::SCatalogTable, Owner) == 8u
+	&& offsetof(assets::SCatalogTable, bRowColumns) == 16u && offsetof(assets::SCatalogTable, Ids) == 24u
+	&& offsetof(assets::SCatalogTable, SubAssets) == 40u && offsetof(assets::SCatalogTable, Columns) == 56u
+	&& offsetof(assets::SCatalogTable, KeyIds) == 72u);
+static_assert(sizeof(assets::SCatalogColumn) == 88u && offsetof(assets::SCatalogColumn, Name) == 0u && offsetof(assets::SCatalogColumn, Type) == 16u
+	&& offsetof(assets::SCatalogColumn, bMultiValue) == 17u && offsetof(assets::SCatalogColumn, Cells) == 24u
+	&& offsetof(assets::SCatalogColumn, Present) == 40u && offsetof(assets::SCatalogColumn, Ranges) == 56u
+	&& offsetof(assets::SCatalogColumn, Pool) == 72u);
+static_assert(sizeof(assets::SCatalogKeyId) == 16u && offsetof(assets::SCatalogKeyId, KeyHash) == 0u && offsetof(assets::SCatalogKeyId, RowId) == 8u);
 
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 
@@ -935,6 +961,107 @@ TEST(GameModuleAbiTest, IAssetTypesVtableKeepsTheSlotOrderVersion10Froze)
 	EXPECT_EQ(reached(), "GetPool");
 	(void)frozen.GetReloadCost(nullptr);
 	EXPECT_EQ(reached(), "GetReloadCost");
+}
+
+// The same for ICatalog, which Core implements and game code calls through GetCatalog: a module built before a virtual was
+// appended still calls the slots before it. The frozen copy lists every slot in order; a virtual that goes anywhere but
+// last shows here.
+namespace
+{
+namespace frozen_v10
+{
+class ICatalog
+{
+public:
+	virtual ~ICatalog () = default;
+	virtual assets::SAssetId64 ResolveAlias (assets::SAssetId64 Id) const = 0;
+	virtual std::optional<assets::SCatalogEntry> Find (assets::SAssetId64 Id) const = 0;
+	virtual void ForEachHardDependency (assets::SAssetId64 Id, TFunctionRef<void (assets::SAssetId64, bool)> Visit) const = 0;
+	virtual std::optional<assets::SAssetId64> ResolvePath (FStringView MountPath) const = 0;
+	virtual std::optional<assets::SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const = 0;
+	virtual std::optional<assets::SAssetId64> ResolveRow (assets::SAssetId64 Table, FStringView RowKey) const = 0;
+	virtual void GetDebugName (assets::SAssetId64 Id, FString& Out) const = 0;
+	virtual bool IsInitialScanComplete () const = 0;
+	virtual void Tick (assets::EPumpScope Scope) = 0;
+	virtual double GetNextDeadline () const = 0;
+	virtual void DrainChanged (TFunctionRef<void (assets::SAssetId64)> Visit) = 0;
+	virtual std::optional<assets::SAssetId> FindAssetId (assets::SAssetId64 Id) const = 0;
+	virtual bool ForEachBundleMember (assets::SAssetId64 Id, FStringView Bundle, TFunctionRef<void (assets::SAssetId64)> Visit) const = 0;
+	virtual void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView, assets::SAssetId64)> Visit) const = 0;
+	virtual bool GetPrimaryId (assets::SAssetId64 Id, assets::SPrimaryAssetId& Out) const = 0;
+	virtual const assets::SCatalogView* GetView () const = 0;
+};
+}
+
+class CCatalogProbe final : public assets::ICatalog
+{
+public:
+	assets::SAssetId64 ResolveAlias (assets::SAssetId64) const override { Called = "ResolveAlias"; return {}; }
+	std::optional<assets::SCatalogEntry> Find (assets::SAssetId64) const override { Called = "Find"; return {}; }
+	void ForEachHardDependency (assets::SAssetId64, TFunctionRef<void (assets::SAssetId64, bool)>) const override { Called = "ForEachHardDependency"; }
+	std::optional<assets::SAssetId64> ResolvePath (FStringView) const override { Called = "ResolvePath"; return {}; }
+	std::optional<assets::SAssetId64> ResolvePrimary (FStringView, FStringView) const override { Called = "ResolvePrimary"; return {}; }
+	std::optional<assets::SAssetId64> ResolveRow (assets::SAssetId64, FStringView) const override { Called = "ResolveRow"; return {}; }
+	void GetDebugName (assets::SAssetId64, FString&) const override { Called = "GetDebugName"; }
+	bool IsInitialScanComplete () const override { Called = "IsInitialScanComplete"; return true; }
+	void Tick (assets::EPumpScope) override { Called = "Tick"; }
+	double GetNextDeadline () const override { Called = "GetNextDeadline"; return -1.0; }
+	void DrainChanged (TFunctionRef<void (assets::SAssetId64)>) override { Called = "DrainChanged"; }
+	std::optional<assets::SAssetId> FindAssetId (assets::SAssetId64) const override { Called = "FindAssetId"; return {}; }
+	bool ForEachBundleMember (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const override { Called = "ForEachBundleMember"; return false; }
+	void ForEachPrimary (FStringView, TFunctionRef<void (FStringView, assets::SAssetId64)>) const override { Called = "ForEachPrimary"; }
+	bool GetPrimaryId (assets::SAssetId64, assets::SPrimaryAssetId&) const override { Called = "GetPrimaryId"; return false; }
+	const assets::SCatalogView* GetView () const override { Called = "GetView"; return nullptr; }
+
+	mutable const char* Called = "";
+};
+}
+
+TEST(GameModuleAbiTest, ICatalogsVtableKeepsItsSlotOrder)
+{
+	CCatalogProbe probe;
+	frozen_v10::ICatalog& frozen = *reinterpret_cast<frozen_v10::ICatalog*>(static_cast<assets::ICatalog*>(&probe));
+	const auto expect = [&probe] (const char* Name)
+	{
+		EXPECT_STREQ(probe.Called, Name);
+		probe.Called = "";
+	};
+	const assets::SAssetId64 id;
+	const auto visitId = [] (assets::SAssetId64) {};
+	(void)frozen.ResolveAlias(id);
+	expect("ResolveAlias");
+	(void)frozen.Find(id);
+	expect("Find");
+	frozen.ForEachHardDependency(id, [] (assets::SAssetId64, bool) {});
+	expect("ForEachHardDependency");
+	(void)frozen.ResolvePath("/Project/A.frt");
+	expect("ResolvePath");
+	(void)frozen.ResolvePrimary("Weapon", "Rifle");
+	expect("ResolvePrimary");
+	(void)frozen.ResolveRow(id, "Row");
+	expect("ResolveRow");
+	FString text;
+	frozen.GetDebugName(id, text);
+	expect("GetDebugName");
+	(void)frozen.IsInitialScanComplete();
+	expect("IsInitialScanComplete");
+	frozen.Tick(assets::EPumpScope::Frame);
+	expect("Tick");
+	(void)frozen.GetNextDeadline();
+	expect("GetNextDeadline");
+	frozen.DrainChanged(visitId);
+	expect("DrainChanged");
+	(void)frozen.FindAssetId(id);
+	expect("FindAssetId");
+	(void)frozen.ForEachBundleMember(id, "UI", visitId);
+	expect("ForEachBundleMember");
+	frozen.ForEachPrimary("Weapon", [] (FStringView, assets::SAssetId64) {});
+	expect("ForEachPrimary");
+	assets::SPrimaryAssetId primary;
+	(void)frozen.GetPrimaryId(id, primary);
+	expect("GetPrimaryId");
+	(void)frozen.GetView();
+	expect("GetView");
 }
 
 TEST(GameModuleAbiTest, CKeyWriterKeepsItsErrorWhereInlineCodeReadsIt)

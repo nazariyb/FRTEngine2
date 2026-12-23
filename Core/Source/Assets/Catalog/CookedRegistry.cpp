@@ -6,6 +6,8 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/CatalogView.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -937,6 +939,25 @@ void CCookedRegistry::GetDebugName (SAssetId64 Id, FString& Out) const
 		return;
 	}
 	Out.AppendFormat("{:016x}", Id.Value);
+}
+
+bool CCookedRegistry::ForEachBundleMember (SAssetId64 /*Id*/, FStringView /*Bundle*/, TFunctionRef<void (SAssetId64 Member)> /*Visit*/) const
+{
+	return false;
+}
+
+void CCookedRegistry::ForEachPrimary (FStringView /*Alias*/, TFunctionRef<void (FStringView Name, SAssetId64 Id)> /*Visit*/) const
+{}
+
+bool CCookedRegistry::GetPrimaryId (SAssetId64 /*Id*/, SPrimaryAssetId& /*Out*/) const
+{
+	return false;
+}
+
+const SCatalogView* CCookedRegistry::GetView () const
+{
+	static const SCatalogView empty;
+	return &empty;
 }
 
 FStringView CCookedRegistry::GetTargetName () const noexcept
