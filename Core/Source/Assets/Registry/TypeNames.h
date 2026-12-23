@@ -34,7 +34,7 @@ struct STypeInfo;
  *   registration never hides the live type renamed from its name), the short-name step counts both, and each goes in
  *   TypeId order. Every caller resolves through it: `resave --type` and `--drop-unknown`
  *   (ResolveDocumentTypeName: bound struct types), a rule file's type (FindRuleType: bound record types, through
- *   FindTypeByName) and the query engine's `type:`, `t:` and `$Type` (QueryEngine.cpp: record types the view can
+ *   FindTypeByName) and the queries' `type:`, `t:` and `$Type` (QueryValues.cpp: record types the view can
  *   query, released stubs with a table included, and asset types), so a name means the same type in each wherever their
  *   scopes overlap.
  */

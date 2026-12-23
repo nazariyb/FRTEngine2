@@ -2,22 +2,22 @@
 
 #include <algorithm>
 #include <bit>
-#include <cmath>
 #include <cstring>
 #include <iterator>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Registry/QueryValues.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
-#include "Assets/Registry/TypeNames.h"
 #include "Platform/Timestamp.h"
-#include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
 {
+using namespace query_values;
+
 namespace
 {
 constexpr FStringLiteral SystemColumnNames[] = {
@@ -52,41 +52,17 @@ std::optional<ESystemColumn> FindSystemColumn (FStringView Name) noexcept
 
 namespace
 {
-/**
- * How a compiled comparison reads a value. Int and Real compare numbers (an Int64 key against a fractional literal
- * compares as Real), Bool and Bits compare for equality (Bits: enums, references and the enum system columns as
- * ordinals), TypeId compares $Type by id, Text compares folded text bytes (FString::FoldCase on both sides).
- */
-enum class EValueKind : uint8 { Int, Real, Bool, Bits, TypeId, Text };
-
-// ECompare without Match (lowered by type at compile).
-enum class EOp : uint8 { Eq, Ne, Lt, Le, Gt, Ge, In, Prefix, Contains, Exists, Missing };
-
-struct SCompiledValues
-{
-	std::vector<int64> Ints;
-	std::vector<double> Reals;
-	std::vector<uint64> Bits;       // Bool, Bits, TypeId
-	std::vector<FString> Texts;     // folded
-};
-
 // A tag predicate bound to one type's key.
-struct SColumnTest
+struct SColumnTest : SCompiledTest
 {
 	uint32 Key = 0u;
 	ETagType KeyType = ETagType::None;
 	bool bMulti = false;
-	EOp Op = EOp::Eq;
-	EValueKind Kind = EValueKind::Int;
-	SCompiledValues Values;
 };
 
-struct SSystemTest
+struct SSystemTest : SCompiledTest
 {
 	ESystemColumn Column = ESystemColumn::Type;
-	EOp Op = EOp::Eq;
-	EValueKind Kind = EValueKind::Int;
-	SCompiledValues Values;
 	bool bCheap = false;            // one value read straight from a column: tested in the scan loop (IsCheapColumn)
 };
 
@@ -144,11 +120,7 @@ struct SQueryNode
 {
 	std::vector<uint8> AllowedTypes;
 	std::vector<uint8> AdmittedSubAssets;
-	// Decision 28: type terms naming an asset type (type:frt.DataAsset) match ASSETS.AssetType. When a node has any,
-	// AssetTypes holds them (by EAssetTypeIndex) and OwnTypes the reflected types its other type terms named; a record
-	// passes the node when its asset type is in AssetTypes or its reflected type in OwnTypes. Empty: no asset-type term.
-	std::vector<uint8> AssetTypes;
-	std::vector<uint8> OwnTypes;
+	SAssetTypeTerms TypeTerms;          // its terms naming an asset type (type:frt.DataAsset), tested against ASSETS.AssetType
 	std::vector<std::vector<SColumnTest>> TypeTests;
 	std::vector<SSystemTest> SystemTests;
 	std::vector<SFolderRange> Folders;
@@ -193,93 +165,6 @@ struct SQueryPlan
 
 namespace
 {
-// Every reflected TypeId this process assigned: the query engine's per-type arrays (scopes, tests) are indexed by them.
-[[nodiscard]] uint32 GetTypeCount () noexcept
-{
-	return reflect::CTypeRegistry::Get().GetCount();
-}
-
-[[nodiscard]] FString Fold (FStringView Text)
-{
-	return FString(Text).FoldCase();
-}
-
-// A sub-entry is a table row when its label holds no ':' (row keys never do, §3.6); importer labels are "kind:name".
-[[nodiscard]] bool IsRowLabel (FStringView Label) noexcept
-{
-	return !Label.Contains(':');
-}
-
-[[nodiscard]] FStringLiteral GetOpName (EOp Op) noexcept
-{
-	switch (Op)
-	{
-	case EOp::Eq: return "Eq";
-	case EOp::Ne: return "Ne";
-	case EOp::Lt: return "Lt";
-	case EOp::Le: return "Le";
-	case EOp::Gt: return "Gt";
-	case EOp::Ge: return "Ge";
-	case EOp::In: return "In";
-	case EOp::Prefix: return "Prefix";
-	case EOp::Contains: return "Contains";
-	case EOp::Exists: return "Exists";
-	case EOp::Missing: return "Missing";
-	}
-	return "?";
-}
-
-void AppendValues (FString& Out, EValueKind Kind, const SCompiledValues& Values)
-{
-	const auto separator = [&] (size_t Index) { Out += Index == 0u ? " " : ","; };
-	switch (Kind)
-	{
-	case EValueKind::Int:
-		for (size_t i = 0u; i < Values.Ints.size(); ++i)
-		{
-			separator(i);
-			Out.AppendNumber(Values.Ints[i]);
-		}
-		return;
-	case EValueKind::Real:
-		for (size_t i = 0u; i < Values.Reals.size(); ++i)
-		{
-			separator(i);
-			Out += "real:";
-			Out.AppendNumber(Values.Reals[i]);
-		}
-		return;
-	case EValueKind::Bool:
-		for (size_t i = 0u; i < Values.Bits.size(); ++i)
-		{
-			separator(i);
-			Out += Values.Bits[i] != 0u ? "true" : "false";
-		}
-		return;
-	case EValueKind::Bits:
-		for (size_t i = 0u; i < Values.Bits.size(); ++i)
-		{
-			separator(i);
-			Out.AppendFormat("bits:{}", Values.Bits[i]);
-		}
-		return;
-	case EValueKind::TypeId:
-		for (size_t i = 0u; i < Values.Bits.size(); ++i)
-		{
-			separator(i);
-			Out += GetTypeName(static_cast<reflect::TypeId>(Values.Bits[i]));
-		}
-		return;
-	case EValueKind::Text:
-		for (size_t i = 0u; i < Values.Texts.size(); ++i)
-		{
-			separator(i);
-			Out.AppendFormat("\"{}\"", Values.Texts[i]);
-		}
-		return;
-	}
-}
-
 void AppendSeparator (FString& Out)
 {
 	if (!Out.IsEmpty())
@@ -290,14 +175,6 @@ void AppendSeparator (FString& Out)
 
 
 // ---------------- Compiler ----------------
-
-// The types a node's terms resolve against: its own type terms and its ancestors' (all types when none names one).
-struct STypeScope
-{
-	std::vector<uint8> Types;
-	std::vector<uint8> Admitted;    // sub-asset-only types named by the node or an ancestor (SQueryNode::AdmittedSubAssets)
-	bool bExplicit = false;
-};
 
 class CQueryCompiler
 {
@@ -326,11 +203,8 @@ public:
 		}
 
 		Plan.Description.AppendFormat("records:{}", enum_::ToString(Query.Records));
-		STypeScope all;
-		all.Types.assign(typeCount, 1u);
-		all.Admitted.assign(typeCount, 0u);
 		STypeScope rootScope;
-		if (!CompileNode(Query, all, Plan.Root, Plan.Description, rootScope))
+		if (!CompileNode(Query, MakeFullScope(), 0u, Plan.Root, Plan.Description, rootScope))
 		{
 			return false;
 		}
@@ -356,8 +230,8 @@ public:
 		Out = SDiagnostic {};
 		Out.Severity = ESeverity::Error;
 		Out.Line = 1u;
-		Out.Column = ErrorColumn;
-		Out.Message = ErrorMessage;
+		Out.Column = Error.Column;
+		Out.Message = Error.Message;
 	}
 
 private:
@@ -365,14 +239,11 @@ private:
 	const SRegistryTables& Tables;
 	SQueryPlan& Plan;
 	std::vector<SDiagnostic>& Notes;
-	uint32 ErrorColumn = 0u;
-	FString ErrorMessage;
+	SQueryError Error;
 
 	bool Fail (uint32 Column, FString Message)
 	{
-		ErrorColumn = Column;
-		ErrorMessage = std::move(Message);
-		return false;
+		return Error.Set(Column, std::move(Message));
 	}
 
 	// A tag key as this view's table of the type holds it: Run indexes that table's columns, so the index, value type and
@@ -429,71 +300,24 @@ private:
 		Notes.push_back(std::move(note));
 	}
 
-	bool CompileNode (const SAssetQuery& Query, const STypeScope& Parent, SQueryNode& Out, FString& Describe, STypeScope& OutScope)
+	// Depth: how many groups Query lies in.
+	bool CompileNode (const SAssetQuery& Query, const STypeScope& Parent, uint32 Depth, SQueryNode& Out, FString& Describe, STypeScope& OutScope)
 	{
+		if (!CheckGroupDepth(Query, Depth, Error))
+		{
+			return false;
+		}
 		const uint32 typeCount = GetTypeCount();
 
 		// Types: a node's own terms OR together and AND with its ancestors'.
 		STypeScope scope = Parent;
-		if (!Query.Types.empty())
+		if (!CompileTypeTerms(Query.Types, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, scope, Out.TypeTerms, &Describe, Error))
 		{
-			std::vector<uint8> own(typeCount, 0u);
-			std::vector<uint8> ownReflected(typeCount, 0u);
-			std::vector<uint8> ownAssets;
-			AppendSeparator(Describe);
-			Describe += "types:";
-			for (size_t i = 0u; i < Query.Types.size(); ++i)
-			{
-				const SQueryType& term = Query.Types[i];
-				SResolvedType resolved;
-				if (!ResolveType(term, resolved))
-				{
-					return false;
-				}
-				Describe += i == 0u ? "" : ",";
-				Describe += resolved.Name;
-				if (resolved.AssetType != EAssetTypeIndex::Invalid)
-				{
-					// An asset type: its records' reflected types are in scope (each record type's default asset type
-					// says which), and the node checks the record's asset type itself.
-					ownAssets.resize(CAssetTypeRegistry::Get().GetCount(), 0u);
-					for (const EAssetTypeIndex assetType : resolved.AssetTypes)
-					{
-						ownAssets[static_cast<uint32>(assetType)] = 1u;
-					}
-					for (uint32 t = 0u; t < typeCount; ++t)
-					{
-						const reflect::TypeId type = static_cast<reflect::TypeId>(t);
-						if (IsQueryableType(type) && std::find(resolved.AssetTypes.begin(), resolved.AssetTypes.end(), GetDefaultAssetType(type))
-							!= resolved.AssetTypes.end())
-						{
-							own[t] = 1u;
-						}
-					}
-					continue;
-				}
-				for (const reflect::TypeId type : resolved.Types)
-				{
-					own[type] = 1u;
-					ownReflected[type] = 1u;
-					if (IsSubAssetOnlyType(type))
-					{
-						scope.Admitted[type] = 1u;
-					}
-				}
-			}
-			if (!ownAssets.empty())
-			{
-				Out.AssetTypes = std::move(ownAssets);
-				Out.OwnTypes = std::move(ownReflected);
-			}
-			for (uint32 t = 0u; t < typeCount; ++t)
-			{
-				scope.Types[t] = scope.Types[t] != 0u && own[t] != 0u ? 1u : 0u;
-				scope.Admitted[t] = scope.Admitted[t] != 0u && scope.Types[t] != 0u ? 1u : 0u;
-				Plan.AdmittedSubAssets[t] |= scope.Admitted[t];
-			}
-			scope.bExplicit = true;
+			return false;
+		}
+		for (uint32 t = 0u; t < typeCount; ++t)
+		{
+			Plan.AdmittedSubAssets[t] |= scope.Admitted[t];
 		}
 		OutScope = scope;
 		Out.AllowedTypes = scope.Types;
@@ -604,7 +428,7 @@ private:
 				Describe += i == 0u ? "" : " | ";
 				FString inner;
 				STypeScope innerScope;
-				if (!CompileNode(group.Alternatives[i], scope, alternatives.emplace_back(), inner, innerScope))
+				if (!CompileNode(group.Alternatives[i], scope, Depth + 1u, alternatives.emplace_back(), inner, innerScope))
 				{
 					return false;
 				}
@@ -614,149 +438,27 @@ private:
 		}
 
 		const bool bOtherRowTests = !Out.Folders.empty() || !Out.Labels.empty() || Out.bHasGuids || Out.bHasTables || !Out.Texts.empty()
-			|| !Out.Graph.empty() || !Out.Is.empty() || !Out.AnyOf.empty() || !Out.AssetTypes.empty();
+			|| !Out.Graph.empty() || !Out.Is.empty() || !Out.AnyOf.empty() || !Out.TypeTerms.AssetTypes.empty();
 		const bool bAllCheap = std::all_of(Out.SystemTests.begin(), Out.SystemTests.end(), [] (const SSystemTest& Test) { return Test.bCheap; });
 		Out.bHasRowTests = !Out.SystemTests.empty() || bOtherRowTests;
 		Out.bOnlyCheapRowTests = Out.bHasRowTests && !bOtherRowTests && bAllCheap;
 		return true;
 	}
 
-	// A type term resolved (decision 28): reflected types (the type and, with bIncludeDerived, every record type whose
-	// base chain reaches it), or an asset type (AssetType valid; AssetTypes: it and, derived, the asset types whose
-	// Parent chain reaches it).
-	struct SResolvedType
-	{
-		FString Name;
-		std::vector<reflect::TypeId> Types;
-		EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
-		std::vector<EAssetTypeIndex> AssetTypes;
-	};
-
-	/**
-	 * Decision 28 (§5.8), through ResolveTypeName (Registry/TypeNames.h, the one resolver of a typed type name): a type
-	 * name in reflect::CTypeRegistry first (a record type under the portable fold, then a former type name under the
-	 * fold), matching ASSETS.Type and SUBENTRY.Type, derived types through BaseName unless the term is exact (`type=`);
-	 * else in CAssetTypeRegistry (its name or a former name under the fold), matching ASSETS.AssetType, so
-	 * `type:frt.DataAsset` lists every data asset. Otherwise a short name - the segment after the last dot - resolved
-	 * when exactly one name across both registries has it under the portable fold (frt.Texture's reflected and asset
-	 * types are one name); several are a positioned error listing them.
-	 */
-	bool ResolveType (const SQueryType& Term, SResolvedType& Out)
-	{
-		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-		const CAssetTypeRegistry& assetTypes = CAssetTypeRegistry::Get();
-		const uint32 typeCount = types.GetCount();
-		const uint32 assetTypeCount = assetTypes.GetCount();
-		const FStringView name = Term.Name.View();
-		const auto finishReflected = [&] (reflect::TypeId Type)
-		{
-			Out.Name = FString(GetTypeName(Type));
-			Out.Types.push_back(Type);
-			if (!Term.bIncludeDerived)
-			{
-				return true;
-			}
-			for (uint32 t = 0u; t < typeCount; ++t)
-			{
-				const reflect::TypeId candidate = static_cast<reflect::TypeId>(t);
-				if (candidate == Type || !IsQueryableType(candidate))
-				{
-					continue;
-				}
-				// The base chain, bounded by the type count, so a malformed cycle cannot loop.
-				const reflect::STypeInfo* info = types.Get(candidate);
-				for (uint32 depth = 0u; info != nullptr && info->Base != reflect::InvalidTypeId && depth < typeCount; ++depth)
-				{
-					if (info->Base == Type)
-					{
-						Out.Types.push_back(candidate);
-						break;
-					}
-					info = types.Get(info->Base);
-				}
-			}
-			return true;
-		};
-		const auto finishAsset = [&] (EAssetTypeIndex AssetType)
-		{
-			Out.Name = FString(assetTypes.Get(AssetType).Name);
-			Out.AssetType = AssetType;
-			Out.AssetTypes.push_back(AssetType);
-			if (!Term.bIncludeDerived)
-			{
-				return true;
-			}
-			for (uint32 a = 0u; a < assetTypeCount; ++a)
-			{
-				const EAssetTypeIndex candidate = static_cast<EAssetTypeIndex>(a);
-				FStringView parent = assetTypes.Get(candidate).Parent;
-				for (uint32 depth = 0u; candidate != AssetType && !parent.IsEmpty() && depth < assetTypeCount; ++depth)
-				{
-					const std::optional<EAssetTypeIndex> parentType = assetTypes.FindExact(parent);
-					if (!parentType)
-					{
-						break;
-					}
-					if (*parentType == AssetType)
-					{
-						Out.AssetTypes.push_back(candidate);
-						break;
-					}
-					parent = assetTypes.Get(*parentType).Parent;
-				}
-			}
-			return true;
-		};
-
-		// Decision 28's rule, written once in Registry/TypeNames (as `resave --type` and a rule file resolve a name): the
-		// record types this view can query, released stubs with a table included, then the asset types.
-		STypeNameScope scope;
-		scope.bReleasedStubs = true;
-		scope.bAssetTypes = true;
-		const STypeNameResolution found = ResolveTypeName(name, [this] (const reflect::STypeInfo& Info) { return IsQueryableType(Info.Id); },
-			scope);
-		if (found.Type != reflect::InvalidTypeId)
-		{
-			return finishReflected(found.Type);
-		}
-		if (found.AssetType != EAssetTypeIndex::Invalid)
-		{
-			return finishAsset(found.AssetType);
-		}
-		if (!found.Candidates.empty())
-		{
-			FString list;
-			for (const FStringView full : found.Candidates)
-			{
-				list += list.IsEmpty() ? "" : ", ";
-				list += full;
-			}
-			return Fail(Term.Column, FString::Format("type '{}' names several types ({}): write the dotted name", Term.Name, list));
-		}
-		return Fail(Term.Column, FString::Format("unknown type '{}'", Term.Name));
-	}
-
 	// ---- Predicates ----
 
 	bool CompilePredicate (const SQueryPredicate& Predicate, const STypeScope& Scope, SQueryNode& Out, FString& Describe)
 	{
-		const uint32 typeCount = GetTypeCount();
 		if (Predicate.Key.View().StartsWith('$'))
 		{
 			const std::optional<ESystemColumn> column = FindSystemColumn(Predicate.Key.View());
 			if (!column)
 			{
-				FString names;
-				for (uint32 i = 0u; i < SystemColumnCount; ++i)
-				{
-					names += i == 0u ? "" : ", ";
-					names += SystemColumnNames[i];
-				}
-				return Fail(Predicate.Column, FString::Format("unknown column {} (known: {})", Predicate.Key, names));
+				return Fail(Predicate.Column, DescribeUnknownColumn(Predicate.Key.View()));
 			}
 			SSystemTest test;
 			test.Column = *column;
-			if (!CompileSystemValues(Predicate, *column, test.Op, test.Kind, test.Values))
+			if (!CompileSystemValues(Predicate, *column, [this] (reflect::TypeId Type) { return IsQueryableType(Type); }, test, Error))
 			{
 				return false;
 			}
@@ -768,482 +470,50 @@ private:
 			return true;
 		}
 
-		std::vector<uint8> declares(typeCount, 0u);
-		FString typed;
-		uint32 declaring = 0u;
-		uint32 skippedColumn = 0u;
-		FString skippedMessage;
-		EOp op = EOp::Eq;
-		EValueKind kind = EValueKind::Int;
-		SCompiledValues values;
-		for (uint32 t = 0u; t < typeCount; ++t)
+		SViewKey found;   // FindKey's last: OnTest follows it
+		const auto findKey = [&] (reflect::TypeId Type, SScopedKey& OutKey)
 		{
-			if (Scope.Types[t] == 0u)
-			{
-				continue;
-			}
-			const std::optional<SViewKey> key = FindViewKey(static_cast<reflect::TypeId>(t), Predicate.Key.View());
+			const std::optional<SViewKey> key = FindViewKey(Type, Predicate.Key.View());
 			if (!key)
 			{
-				continue;
-			}
-			const FStringView typeName = GetTypeName(static_cast<reflect::TypeId>(t));
-			const SViewKey& desc = *key;
-			SColumnTest test;
-			test.Key = desc.Index;
-			test.KeyType = desc.Type;
-			test.bMulti = HasAnyFlags(desc.Flags, ETagFlags::MultiValue);
-			EnumType = desc.Type == ETagType::Enum ? FindEnumOfKey(static_cast<reflect::TypeId>(t), desc.Name) : reflect::InvalidTypeId;
-			bEnumNameMissing = false;
-			const bool bCompiled = CompileTagValues(Predicate, FString::Format("{}.{}", typeName, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values);
-			EnumType = reflect::InvalidTypeId;
-			if (!bCompiled)
-			{
-				// A value only this type cannot take drops the type instead of failing the query: an enum name its enum
-				// lacks (two types share the key's name with different enums, `Kind=Epic`), or anything at all for a type
-				// this view has no table of (a released module's type: it has no rows). The first such error stands when
-				// no type takes the value.
-				if (!bEnumNameMissing && FindTypeTable(Tables, static_cast<reflect::TypeId>(t)) != nullptr)
-				{
-					return false;
-				}
-				if (skippedMessage.IsEmpty())
-				{
-					skippedColumn = ErrorColumn;
-					skippedMessage = std::move(ErrorMessage);
-				}
-				continue;
-			}
-			op = test.Op;
-			kind = test.Kind;
-			values = test.Values;
-			declares[t] = 1u;
-			typed += declaring == 0u ? "" : ",";
-			typed.AppendFormat("{}.{}", typeName, desc.Name);
-			++declaring;
-			Out.TypeTests[t].push_back(std::move(test));
-		}
-		if (declaring == 0u && !skippedMessage.IsEmpty())
-		{
-			return Fail(skippedColumn, std::move(skippedMessage));
-		}
-		if (declaring == 0u)
-		{
-			if (Scope.bExplicit)
-			{
-				FString inScope;
-				for (uint32 t = 0u; t < typeCount; ++t)
-				{
-					if (Scope.Types[t] != 0u)
-					{
-						inScope += inScope.IsEmpty() ? "" : ", ";
-						inScope += GetTypeName(static_cast<reflect::TypeId>(t));
-					}
-				}
-				return Fail(Predicate.Column, FString::Format("no type in scope ({}) has a tag '{}'", inScope, Predicate.Key));
-			}
-			return Fail(Predicate.Column, FString::Format("no type has a tag '{}'", Predicate.Key));
-		}
-		for (uint32 t = 0u; t < typeCount; ++t)
-		{
-			Out.AllowedTypes[t] = Out.AllowedTypes[t] != 0u && declares[t] != 0u ? 1u : 0u;
-		}
-		AppendSeparator(Describe);
-		Describe.AppendFormat("where:{} {}", typed, GetOpName(op));
-		AppendValues(Describe, kind, values);
-		return true;
-	}
-
-	[[nodiscard]] static EOp LowerOp (ECompare Op, EValueKind Kind) noexcept
-	{
-		switch (Op)
-		{
-		case ECompare::Eq: return EOp::Eq;
-		case ECompare::Ne: return EOp::Ne;
-		case ECompare::Lt: return EOp::Lt;
-		case ECompare::Le: return EOp::Le;
-		case ECompare::Gt: return EOp::Gt;
-		case ECompare::Ge: return EOp::Ge;
-		case ECompare::In: return EOp::In;
-		case ECompare::Prefix: return EOp::Prefix;
-		case ECompare::Contains: return EOp::Contains;
-		case ECompare::Exists: return EOp::Exists;
-		case ECompare::Missing: return EOp::Missing;
-		case ECompare::Match: return Kind == EValueKind::Text ? EOp::Prefix : EOp::Eq;
-		}
-		return EOp::Eq;
-	}
-
-	// The operator suits the value kind and the predicate holds the right number of values.
-	bool CheckShape (const SQueryPredicate& Predicate, FStringView Key, EOp Op, EValueKind Kind)
-	{
-		const bool bOrdering = Op == EOp::Lt || Op == EOp::Le || Op == EOp::Gt || Op == EOp::Ge;
-		const bool bText = Op == EOp::Prefix || Op == EOp::Contains;
-		if (bText && Kind != EValueKind::Text)
-		{
-			return Fail(Predicate.Column, FString::Format("{} is not text: {} needs a Name or String key", Key, enum_::ToString(Predicate.Op)));
-		}
-		if (bOrdering && (Kind == EValueKind::Bool || Kind == EValueKind::Bits || Kind == EValueKind::TypeId))
-		{
-			return Fail(Predicate.Column, FString::Format("{} has no order: it takes =, !=, ':' or in", Key));
-		}
-		const size_t count = Predicate.Values.size();
-		if (Op == EOp::Exists || Op == EOp::Missing)
-		{
-			if (count != 0u)
-			{
-				return Fail(Predicate.Column, FString::Format("{} {} takes no value", Key, enum_::ToString(Predicate.Op)));
-			}
-		}
-		else if (Op == EOp::In ? count == 0u : count != 1u)
-		{
-			return Fail(Predicate.Column, FString::Format("{} {} takes {} value", Key, enum_::ToString(Predicate.Op), Op == EOp::In ? "at least one" : "one"));
-		}
-		return true;
-	}
-
-	// The enum type of an Enum tag key of a record type (the registry's key of that name; its ValueType), else invalid.
-	[[nodiscard]] static reflect::TypeId FindEnumOfKey (reflect::TypeId Type, FStringView KeyName)
-	{
-		const std::optional<uint32> key = FindTagKey(Type, KeyName);
-		if (!key)
-		{
-			return reflect::InvalidTypeId;
-		}
-		const reflect::STagKeyInfo& info = GetTagKeys(Type)[*key];
-		const reflect::STypeInfo* valueType = reflect::CTypeRegistry::Get().Get(info.ValueType);
-		return info.Type == ETagType::Enum && valueType != nullptr && !valueType->EnumEntries.empty() ? info.ValueType : reflect::InvalidTypeId;
-	}
-
-	// An enum literal by its entry's name (decision: `DamageType=Fire`, M5) or one of the entry's former names (M6 decision
-	// 8), in the settings readers' order (MatchEnumSetting, Pipeline/Rules.cpp): an entry's name byte for byte
-	// (reflect::FindEnumEntry), then under the portable fold, then a former name byte for byte (FindEnumEntry), then under
-	// the fold. Every spelling of an entry's name stays that entry, as it was before any former name was added, and a text
-	// that is a former name in any case is no other entry's name or former name (registration refuses that); a text that
-	// folds to two entries' names and is neither byte for byte finds the first entry declared, as it always has. The
-	// literal compiles to the entry's value as the tag's bits (sign-extended, as gathering stores it).
-	bool ConvertEnumLiteral (const SQueryPredicate& Predicate, FStringView Key, FStringView Text, SCompiledValues& Out)
-	{
-		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(EnumType);
-		bool bFormer = false;
-		const reflect::SEnumEntryInfo* const exact = reflect::FindEnumEntry(*info, Text, &bFormer);
-		const reflect::SEnumEntryInfo* found = exact != nullptr && !bFormer ? exact : nullptr;
-		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
-		{
-			if (found == nullptr && EqualPortable(entry.Name, Text))
-			{
-				found = &entry;
-			}
-		}
-		found = found != nullptr ? found : exact;
-		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
-		{
-			for (const FStringView former : entry.FormerNames)
-			{
-				if (found == nullptr && EqualPortable(former, Text))
-				{
-					found = &entry;
-				}
-			}
-		}
-		if (found != nullptr)
-		{
-			Out.Bits.push_back(static_cast<uint64>(found->Value));
-			return true;
-		}
-		FString names;
-		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
-		{
-			names += names.IsEmpty() ? "" : ", ";
-			names += entry.Name;
-		}
-		bEnumNameMissing = true;
-		return Fail(Predicate.Column, FString::Format("{} is an enum of {} ({}): '{}' is none of them", Key, info->Name, names, Text));
-	}
-
-	reflect::TypeId EnumType = reflect::InvalidTypeId;   // the enum of the tag key CompileTagValues is compiling, if any
-	bool bEnumNameMissing = false;                       // CompileTagValues failed on an enum name EnumType lacks
-
-	// Literal and typed values for a tag key of type KeyType.
-	bool CompileTagValues (const SQueryPredicate& Predicate, FStringView Key, ETagType KeyType, EOp& OutOp, EValueKind& OutKind, SCompiledValues& Out)
-	{
-		EValueKind kind = EValueKind::Int;
-		switch (KeyType)
-		{
-		case ETagType::Int64: kind = EValueKind::Int; break;
-		case ETagType::Double: kind = EValueKind::Real; break;
-		case ETagType::Bool: kind = EValueKind::Bool; break;
-		case ETagType::Name:
-		case ETagType::String: kind = EValueKind::Text; break;
-		case ETagType::Enum:
-		case ETagType::AssetRef:
-		case ETagType::RowRef: kind = EValueKind::Bits; break;
-		case ETagType::None: return Fail(Predicate.Column, FString::Format("{} has no value type", Key));
-		}
-		OutOp = LowerOp(Predicate.Op, kind);
-		if (!CheckShape(Predicate, Key, OutOp, kind))
-		{
-			return false;
-		}
-		for (const STagValue& value : Predicate.Values)
-		{
-			if (!ConvertValue(Predicate, Key, KeyType, value, kind, Out))
-			{
 				return false;
 			}
-		}
-		FinishNumbers(kind, Out);
-		OutKind = kind;
-		return true;
-	}
-
-	bool CompileSystemValues (const SQueryPredicate& Predicate, ESystemColumn Column, EOp& OutOp, EValueKind& OutKind, SCompiledValues& Out)
-	{
-		const FStringView key = GetSystemColumnName(Column);
-		EValueKind kind = EValueKind::Int;
-		switch (Column)
-		{
-		case ESystemColumn::Type:
-			// By id, except prefix and substring, which read the dotted name.
-			kind = Predicate.Op == ECompare::Prefix || Predicate.Op == ECompare::Contains ? EValueKind::Text : EValueKind::TypeId;
-			break;
-		case ESystemColumn::Name:
-		case ESystemColumn::Path:
-		case ESystemColumn::Folder:
-		case ESystemColumn::Labels:
-		case ESystemColumn::PrimaryName:
-			kind = EValueKind::Text;
-			break;
-		case ESystemColumn::ImportStatus:
-		case ESystemColumn::CookRule:
-			kind = EValueKind::Bits;
-			break;
-		case ESystemColumn::Size:
-		case ESystemColumn::Problems:
-		case ESystemColumn::Referencers:
-		case ESystemColumn::Dependencies:
-		case ESystemColumn::Chunk:
-			kind = EValueKind::Int;
-			break;
-		}
-		OutOp = LowerOp(Predicate.Op, kind);
-		if (!CheckShape(Predicate, key, OutOp, kind))
-		{
-			return false;
-		}
-		for (const STagValue& value : Predicate.Values)
-		{
-			if (kind == EValueKind::TypeId)
-			{
-				if (value.Type != ETagType::None && value.Type != ETagType::Name)
-				{
-					return Fail(Predicate.Column, FString::Format("$Type takes a type name, not a {} value", enum_::ToString(value.Type)));
-				}
-				// $Type is equality (no derived types); an asset type stands for the record types whose records have it.
-				SQueryType term { value.Text, false, Predicate.Column };
-				SResolvedType resolved;
-				if (!ResolveType(term, resolved))
-				{
-					return false;
-				}
-				if (resolved.AssetType == EAssetTypeIndex::Invalid)
-				{
-					Out.Bits.push_back(resolved.Types.front());
-					continue;
-				}
-				const size_t before = Out.Bits.size();
-				for (uint32 t = 0u; t < GetTypeCount(); ++t)
-				{
-					if (IsQueryableType(static_cast<reflect::TypeId>(t)) && GetDefaultAssetType(static_cast<reflect::TypeId>(t)) == resolved.AssetType)
-					{
-						Out.Bits.push_back(t);
-					}
-				}
-				if (Out.Bits.size() == before)
-				{
-					Out.Bits.push_back(reflect::InvalidTypeId);   // no record type has it: matches nothing
-				}
-				continue;
-			}
-			if (Column == ESystemColumn::ImportStatus || Column == ESystemColumn::CookRule)
-			{
-				if (!ConvertEnumName(Predicate, Column, value, Out))
-				{
-					return false;
-				}
-				continue;
-			}
-			if (!ConvertValue(Predicate, key, kind == EValueKind::Text ? ETagType::Name : ETagType::Int64, value, kind, Out))
-			{
-				return false;
-			}
-		}
-		FinishNumbers(kind, Out);
-		OutKind = kind;
-		return true;
-	}
-
-	bool ConvertEnumName (const SQueryPredicate& Predicate, ESystemColumn Column, const STagValue& Value, SCompiledValues& Out)
-	{
-		if (Value.Type == ETagType::Int64 || Value.Type == ETagType::Enum)
-		{
-			Out.Bits.push_back(Value.Bits);
+			found = *key;
+			// A type the view has no table of (a released module's type) has no rows here.
+			OutKey = SScopedKey { key->Name, key->Type, FindTypeTable(Tables, Type) != nullptr };
 			return true;
-		}
-		const FStringView text = Value.Text.View();
-		if (Column == ESystemColumn::CookRule)
-		{
-			ECookRule rule = ECookRule::Auto;
-			if (enum_::TryParse(text, &rule))
-			{
-				Out.Bits.push_back(static_cast<uint64>(rule));
-				return true;
-			}
-			return Fail(Predicate.Column, FString::Format("$CookRule takes Auto, Always, Never, EditorOnly or DevelopmentOnly, not '{}'", text));
-		}
-		EImportStatus status = EImportStatus::NotAnalyzed;
-		if (enum_::TryParse(text, &status))
-		{
-			Out.Bits.push_back(static_cast<uint64>(status));
-			return true;
-		}
-		return Fail(Predicate.Column, FString::Format("$ImportStatus takes NotAnalyzed, Analyzed, AnalyzeFailed or ImporterUnavailable, not '{}'", text));
-	}
-
-	// An In list that mixes whole and fractional numbers compares as Real.
-	static void FinishNumbers (EValueKind& Kind, SCompiledValues& Values)
-	{
-		if (Kind == EValueKind::Int && !Values.Reals.empty())
-		{
-			for (const int64 number : Values.Ints)
-			{
-				Values.Reals.push_back(static_cast<double>(number));
-			}
-			Values.Ints.clear();
-			Kind = EValueKind::Real;
-		}
-	}
-
-	bool ConvertValue (const SQueryPredicate& Predicate, FStringView Key, ETagType KeyType, const STagValue& Value, EValueKind Kind, SCompiledValues& Out)
-	{
-		const uint32 column = Predicate.Column;
-		const bool bLiteral = Value.Type == ETagType::None;
-		const FStringView text = Value.Text.View();
-		const auto mismatch = [&] ()
-		{
-			return Fail(column, FString::Format("{} is {}, the value is {}", Key, enum_::ToString(KeyType), enum_::ToString(Value.Type)));
 		};
-		switch (Kind)
+		const auto resolveReference = [this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError&)
 		{
-		case EValueKind::Int:
-		case EValueKind::Real:
-			if (bLiteral)
-			{
-				if (Value.IsQuotedLiteral())
-				{
-					return Fail(column, FString::Format("'{}' is quoted text and {} is a number: write the number unquoted", text, Key));
-				}
-				if (Kind == EValueKind::Int)
-				{
-					if (const std::optional<int64> number = text.ToInt64())
-					{
-						Out.Ints.push_back(*number);
-						return true;
-					}
-				}
-				if (const std::optional<double> number = text.ToDouble())
-				{
-					Out.Reals.push_back(*number);
-					return true;
-				}
-				return Fail(column, FString::Format("{} compares numbers: '{}' is not one", Key, text));
-			}
-			if (Value.Type == ETagType::Int64)
-			{
-				if (Kind == EValueKind::Int)
-				{
-					Out.Ints.push_back(Value.AsInt64());
-				}
-				else
-				{
-					Out.Reals.push_back(static_cast<double>(Value.AsInt64()));
-				}
-				return true;
-			}
-			if (Value.Type == ETagType::Double)
-			{
-				Out.Reals.push_back(Value.AsDouble());
-				return true;
-			}
-			return mismatch();
-		case EValueKind::Bool:
-			if (bLiteral)
-			{
-				if (!Value.IsQuotedLiteral() && text.Equals<ESearchCase::IgnoreCaseAscii>("true"))
-				{
-					Out.Bits.push_back(1u);
-					return true;
-				}
-				if (!Value.IsQuotedLiteral() && text.Equals<ESearchCase::IgnoreCaseAscii>("false"))
-				{
-					Out.Bits.push_back(0u);
-					return true;
-				}
-				return Fail(column, FString::Format("{} is true or false, not '{}'", Key, text));
-			}
-			if (Value.Type == ETagType::Bool)
-			{
-				Out.Bits.push_back(Value.AsBool() ? 1u : 0u);
-				return true;
-			}
-			return mismatch();
-		case EValueKind::Text:
-			if (bLiteral || Value.Type == ETagType::Name || Value.Type == ETagType::String)
-			{
-				Out.Texts.push_back(Fold(text));
-				return true;
-			}
-			return mismatch();
-		case EValueKind::Bits:
-			if (!bLiteral)
-			{
-				if (Value.Type != KeyType && Value.Type != ETagType::Int64)
-				{
-					return mismatch();
-				}
-				Out.Bits.push_back(Value.Bits);
-				return true;
-			}
-			if (KeyType == ETagType::AssetRef || KeyType == ETagType::RowRef)
-			{
-				// A reference literal names its target like ref: does.
-				uint32 record = InvalidRow;
-				if (!ResolveTarget(text, SAssetId {}, column, Key, record))
-				{
-					return false;
-				}
-				Out.Bits.push_back(GetId64(record));
-				return true;
-			}
-			if (const std::optional<uint64> number = Value.IsQuotedLiteral() ? std::nullopt : text.ToUInt64())
-			{
-				Out.Bits.push_back(*number);
-				return true;
-			}
-			if (const std::optional<int64> number = Value.IsQuotedLiteral() ? std::nullopt : text.ToInt64())
-			{
-				Out.Bits.push_back(static_cast<uint64>(*number));   // a negative enum value, sign-extended as stored
-				return true;
-			}
-			if (KeyType == ETagType::Enum && EnumType != reflect::InvalidTypeId)
-			{
-				return ConvertEnumLiteral(Predicate, Key, text, Out);
-			}
-			return Fail(column, FString::Format("{} is an enum of a type this process does not know: compare it by number", Key));
-		case EValueKind::TypeId:
-			break;
+			return ResolveReference(Value, Column, What, OutId64);
+		};
+		const auto onTest = [&] (reflect::TypeId Type, SCompiledTest&& Compiled)
+		{
+			SColumnTest test;
+			static_cast<SCompiledTest&>(test) = std::move(Compiled);
+			test.Key = found.Index;
+			test.KeyType = found.Type;
+			test.bMulti = HasAnyFlags(found.Flags, ETagFlags::MultiValue);
+			Out.TypeTests[Type].push_back(std::move(test));
+		};
+		return CompileKeyPredicate(Predicate, Scope, findKey, resolveReference, onTest, Out.AllowedTypes, &Describe, Error);
+	}
+
+	// A reference value's target. A literal names it like ref: does; an id from code is compared as it is stored.
+	bool ResolveReference (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64)
+	{
+		if (Value.Type != ETagType::None)
+		{
+			OutId64 = Value.Bits;
+			return true;
 		}
-		return mismatch();
+		uint32 record = InvalidRow;
+		if (!ResolveTarget(Value.Text.View(), SAssetId {}, Column, What, record))
+		{
+			return false;
+		}
+		OutId64 = GetId64(record);
+		return true;
 	}
 
 	[[nodiscard]] uint64 GetId64 (uint32 RecordValue) const noexcept
@@ -1470,25 +740,17 @@ private:
 			Plan.Description.AppendFormat(" order:{} {}", GetSystemColumnName(*column), Order.bAscending ? "asc" : "desc");
 			return true;
 		}
-		const uint32 typeCount = GetTypeCount();
 		spec.Kind = EOrderKind::Tag;
-		spec.KeyPerType.assign(typeCount, InvalidRow);
-		bool bAny = false;
-		for (uint32 t = 0u; t < typeCount; ++t)
+		spec.KeyPerType.assign(GetTypeCount(), InvalidRow);
+		const auto findKey = [&] (reflect::TypeId Type)
 		{
-			if (Scope.Types[t] == 0u)
-			{
-				continue;
-			}
-			if (const std::optional<SViewKey> key = FindViewKey(static_cast<reflect::TypeId>(t), Order.Key.View()))
-			{
-				spec.KeyPerType[t] = key->Index;
-				bAny = true;
-			}
-		}
-		if (!bAny)
+			const std::optional<SViewKey> key = FindViewKey(Type, Order.Key.View());
+			spec.KeyPerType[Type] = key ? key->Index : InvalidRow;
+			return key.has_value();
+		};
+		if (!CheckOrderKey(Order, Scope, findKey, Error))
 		{
-			return Fail(Order.Column, FString::Format("no type{} has a tag '{}' to order by", Scope.bExplicit ? " in scope" : "", Order.Key));
+			return false;
 		}
 		Plan.Description.AppendFormat(" order:{} {}", Order.Key, Order.bAscending ? "asc" : "desc");
 		return true;
@@ -1752,129 +1014,28 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 
 // ---------------- Comparisons ----------------
 
-[[nodiscard]] int32 Sign (int32 Value) noexcept
-{
-	return (Value > 0) - (Value < 0);
-}
-
-[[nodiscard]] bool HoldsOrdering (EOp Op, int32 Compared) noexcept
-{
-	switch (Op)
-	{
-	case EOp::Eq: return Compared == 0;
-	case EOp::Ne: return Compared != 0;
-	case EOp::Lt: return Compared < 0;
-	case EOp::Le: return Compared <= 0;
-	case EOp::Gt: return Compared > 0;
-	case EOp::Ge: return Compared >= 0;
-	default: return false;
-	}
-}
-
-// One present value against the compiled values: Eq, the orderings, In, Prefix, Contains (Ne is "not Eq" above).
-[[nodiscard]] bool TestInt (EOp Op, const SCompiledValues& Values, int64 Value) noexcept
-{
-	if (Op == EOp::In)
-	{
-		return std::find(Values.Ints.begin(), Values.Ints.end(), Value) != Values.Ints.end();
-	}
-	const int64 other = Values.Ints[0];
-	return HoldsOrdering(Op, (Value > other) - (Value < other));
-}
-
-[[nodiscard]] bool TestReal (EOp Op, const SCompiledValues& Values, double Value) noexcept
-{
-	if (Op == EOp::In)
-	{
-		return std::find(Values.Reals.begin(), Values.Reals.end(), Value) != Values.Reals.end();
-	}
-	const double other = Values.Reals[0];
-	if (Value != Value || other != other)
-	{
-		return false;   // NaN compares with nothing
-	}
-	return HoldsOrdering(Op, (Value > other) - (Value < other));
-}
-
-// Eq with several values ($Type=<an asset type>: the record types that have it) holds when any is equal.
-[[nodiscard]] bool TestBits (EOp Op, const SCompiledValues& Values, uint64 Value) noexcept
-{
-	if (Op == EOp::In || (Op == EOp::Eq && Values.Bits.size() > 1u))
-	{
-		return std::find(Values.Bits.begin(), Values.Bits.end(), Value) != Values.Bits.end();
-	}
-	return Op == EOp::Eq && Value == Values.Bits[0];
-}
-
-[[nodiscard]] bool TestText (EOp Op, const SCompiledValues& Values, FStringView Folded) noexcept
-{
-	switch (Op)
-	{
-	case EOp::In:
-		return std::any_of(Values.Texts.begin(), Values.Texts.end(), [&] (const FString& Text) { return Folded == Text.View(); });
-	case EOp::Prefix:
-		return Folded.StartsWith(Values.Texts[0].View());
-	case EOp::Contains:
-		return Folded.Contains(Values.Texts[0].View());
-	default:
-		return HoldsOrdering(Op, Sign(Folded.Compare(Values.Texts[0].View())));
-	}
-}
-
-// Ne is "present and no value equals": the positive test with Eq, negated.
-[[nodiscard]] EOp GetPositiveOp (EOp Op) noexcept
-{
-	return Op == EOp::Ne ? EOp::Eq : Op;
-}
-
-[[nodiscard]] bool TestTagBits (const SRegistryTables& Tables, const SColumnTest& Test, EOp Op, uint64 Bits) noexcept
-{
-	switch (Test.Kind)
-	{
-	case EValueKind::Int:
-		return TestInt(Op, Test.Values, static_cast<int64>(Bits));
-	case EValueKind::Real:
-		return TestReal(Op, Test.Values, Test.KeyType == ETagType::Double ? std::bit_cast<double>(Bits) : static_cast<double>(static_cast<int64>(Bits)));
-	case EValueKind::Bool:
-		return TestBits(Op, Test.Values, Bits != 0u ? 1u : 0u);
-	case EValueKind::Bits:
-	case EValueKind::TypeId:
-		return TestBits(Op, Test.Values, Bits);
-	case EValueKind::Text:
-		return TestText(Op, Test.Values, Test.KeyType == ETagType::String ? Tables.Strings.GetFolded(static_cast<uint32>(Bits))
-			: Tables.Names.GetFolded(static_cast<uint32>(Bits)));
-	}
-	return false;
-}
-
 [[nodiscard]] bool TestColumnRow (const SRegistryTables& Tables, const CTypeTable& Table, const SColumnTest& Test, uint32 Row) noexcept
 {
 	frt_assert(Test.Key < Table.Columns.size());   // compiled against this view's table (FindViewKey)
 	const STagColumn& column = Table.Columns[Test.Key];
-	const bool bPresent = column.PresentBits.Test(Row);
-	if (Test.Op == EOp::Exists || Test.Op == EOp::Missing)
+	const auto foldedText = [&] (uint64 Bits)
 	{
-		return bPresent == (Test.Op == EOp::Exists);
-	}
-	if (!bPresent)
+		return Test.KeyType == ETagType::String ? Tables.Strings.GetFolded(static_cast<uint32>(Bits)) : Tables.Names.GetFolded(static_cast<uint32>(Bits));
+	};
+	return HoldsForRow(Test.Op, column.PresentBits.Test(Row), [&] (EOp Op)
 	{
-		return false;
-	}
-	const EOp op = GetPositiveOp(Test.Op);
-	bool bAny = false;
-	if (Test.bMulti)
-	{
+		if (!Test.bMulti)
+		{
+			return TestCell(Test, Test.KeyType, Op, column.Values[Row], foldedText);
+		}
 		const SPoolRange range = column.MultiRanges[Row];
+		bool bAny = false;
 		for (uint32 i = 0u; i < range.Count && !bAny; ++i)
 		{
-			bAny = TestTagBits(Tables, Test, op, column.Multi[range.Begin + i]);
+			bAny = TestCell(Test, Test.KeyType, Op, column.Multi[range.Begin + i], foldedText);
 		}
-	}
-	else
-	{
-		bAny = TestTagBits(Tables, Test, op, column.Values[Row]);
-	}
-	return Test.Op == EOp::Ne ? !bAny : bAny;
+		return bAny;
+	});
 }
 
 [[nodiscard]] bool TestSystem (const SRegistryTables& Tables, const SQueryPlan& Plan, const SSystemTest& Test, const SRowContext& Context, FString& Scratch)
@@ -1885,25 +1046,13 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 	ForEachSystemValue(Tables, &Plan, Context, Test.Column, true, Scratch, [&] (const SCell& Cell)
 	{
 		bPresent = true;
-		if (bAny || Test.Op == EOp::Exists || Test.Op == EOp::Missing)
+		if (!bAny && Test.Op != EOp::Exists && Test.Op != EOp::Missing)
 		{
-			return;
-		}
-		switch (Test.Kind)
-		{
-		case EValueKind::Int: bAny = TestInt(op, Test.Values, static_cast<int64>(Cell.Bits)); break;
-		case EValueKind::Real: bAny = TestReal(op, Test.Values, static_cast<double>(static_cast<int64>(Cell.Bits))); break;
-		case EValueKind::Bool:
-		case EValueKind::Bits:
-		case EValueKind::TypeId: bAny = TestBits(op, Test.Values, Cell.Bits); break;
-		case EValueKind::Text: bAny = TestText(op, Test.Values, Cell.Text); break;
+			// Every number of a system column is a whole one.
+			bAny = TestCell(Test, ETagType::Int64, op, Cell.Bits, [&Cell] (uint64) { return Cell.Text; });
 		}
 	});
-	if (Test.Op == EOp::Exists || Test.Op == EOp::Missing)
-	{
-		return bPresent == (Test.Op == EOp::Exists);
-	}
-	return bPresent && (Test.Op == EOp::Ne ? !bAny : bAny);
+	return HoldsForRow(Test.Op, bPresent, [bAny] (EOp) { return bAny; });
 }
 
 
@@ -1937,8 +1086,6 @@ struct SResult
 };
 
 enum ETextSource : uint8 { TextIsRaw = 0u, TextFromNames = 1u, TextFromStrings = 2u, TextFromColumn = 3u };
-
-enum EOrderClass : uint8 { OrderInt = 0u, OrderReal = 1u, OrderText = 2u, OrderPath = 3u, OrderAbsent = 255u };
 
 /**
  * A thread's working buffers for runs, kept between runs: a result of 70k hits takes megabytes of vectors, which
@@ -2399,13 +1546,15 @@ private:
 		{
 			return true;
 		}
-		if (!Node.AssetTypes.empty())
+		if (!Node.TypeTerms.AssetTypes.empty())
 		{
 			// An asset-type term (decision 28): the record's ASSETS.AssetType (a sub-entry's: its type's default).
 			const EAssetTypeIndex assetType = Context.Sub != InvalidRow ? GetDefaultAssetType(Context.Type) : Tables.Assets.AssetType[Context.Asset];
 			const uint32 index = static_cast<uint32>(assetType);
-			const bool bAsset = index < Node.AssetTypes.size() && Node.AssetTypes[index] != 0u;
-			const bool bOwn = Context.Type < Node.OwnTypes.size() && Node.OwnTypes[Context.Type] != 0u;
+			const std::vector<uint8>& assetTypes = Node.TypeTerms.AssetTypes;
+			const std::vector<uint8>& ownTypes = Node.TypeTerms.OwnTypes;
+			const bool bAsset = index < assetTypes.size() && assetTypes[index] != 0u;
+			const bool bOwn = Context.Type < ownTypes.size() && ownTypes[Context.Type] != 0u;
 			if (!bAsset && !bOwn)
 			{
 				return false;
@@ -2501,44 +1650,9 @@ private:
 				}
 				const uint32 base = word * 64u;
 				const uint32 count = rows - base < 64u ? rows - base : 64u;
-				const uint64* data = values.data() + base;
-				// One byte per row first (no chain through one accumulator), then eight bytes of 0/1 at a time
-				// gathered into eight bits: (b0 + b1 << 8 + ...) * 0x0102040810204080 has b_i at bit 56 + i.
-				alignas(8) uint8 flags[64];
-				for (uint32 i = 0u; i < count; ++i)
-				{
-					flags[i] = Test(data[i]) ? 1u : 0u;
-				}
-				for (uint32 i = count; i < 64u; ++i)
-				{
-					flags[i] = 0u;
-				}
-				static_assert(std::endian::native == std::endian::little, "flags[8 * g] is the low byte of chunk g");
-				uint64 bits = 0u;
-				for (uint32 group = 0u; group < 8u; ++group)
-				{
-					uint64 chunk = 0u;
-					std::memcpy(&chunk, flags + group * 8u, 8u);
-					bits |= ((chunk * 0x0102040810204080ull) >> 56u) << (group * 8u);
-				}
+				const uint64 bits = TestWord(values.data() + base, count, Test);
 				mask &= bits & Column.PresentBits.GetWord(index);
 			}
-		}
-	}
-
-	// A numeric comparison of a single-value column, branch-free per row.
-	template <typename TValue, typename TRead>
-	static bool MaskOrdering (const STagColumn& Column, EOp Op, TValue Other, std::vector<uint64>& Masks, TRead&& Read)
-	{
-		switch (Op)
-		{
-		case EOp::Eq: MaskColumn(Column, Masks, [&] (uint64 Bits) { return Read(Bits) == Other; }); return true;
-		case EOp::Ne: MaskColumn(Column, Masks, [&] (uint64 Bits) { return Read(Bits) != Other; }); return true;
-		case EOp::Lt: MaskColumn(Column, Masks, [&] (uint64 Bits) { return Read(Bits) < Other; }); return true;
-		case EOp::Le: MaskColumn(Column, Masks, [&] (uint64 Bits) { return Read(Bits) <= Other; }); return true;
-		case EOp::Gt: MaskColumn(Column, Masks, [&] (uint64 Bits) { return Read(Bits) > Other; }); return true;
-		case EOp::Ge: MaskColumn(Column, Masks, [&] (uint64 Bits) { return Read(Bits) >= Other; }); return true;
-		default: return false;
 		}
 	}
 
@@ -2554,17 +1668,9 @@ private:
 			}
 			return;
 		}
-		if (!Test.bMulti)
+		if (!Test.bMulti && MaskNumbers(Test, Test.KeyType, [&] (auto&& TestValue) { MaskColumn(column, Masks, TestValue); }))
 		{
-			if (Test.Kind == EValueKind::Int && MaskOrdering(column, Test.Op, Test.Values.Ints[0], Masks, [] (uint64 Bits) { return static_cast<int64>(Bits); }))
-			{
-				return;
-			}
-			if (Test.Kind == EValueKind::Real && Test.KeyType == ETagType::Double
-				&& MaskOrdering(column, Test.Op, Test.Values.Reals[0], Masks, [] (uint64 Bits) { return std::bit_cast<double>(Bits); }))
-			{
-				return;
-			}
+			return;
 		}
 		// Everything else row by row, only where the mask still holds.
 		for (uint32 word = 0u; word < Masks.size(); ++word)
@@ -2960,32 +2066,15 @@ private:
 				if (column.PresentBits.Test(Context.TypeRow))
 				{
 					const uint64 bits = column.Values[Context.TypeRow];   // a MultiValue key's first value
-					switch (table.Keys[key].Type)
+					const ETagType keyType = table.Keys[key].Type;
+					result.Class = GetOrderClass(keyType, bits);
+					result.Bits = result.Class != OrderAbsent ? bits : 0u;
+					if (result.Class == OrderText)
 					{
-					case ETagType::Double:
-						// NaN has no place among numbers (it would make the order non-transitive): it sorts as absent.
-						if (!std::isnan(std::bit_cast<double>(bits)))
-						{
-							result.Class = OrderReal;
-							result.Bits = bits;
-						}
-						break;
-					case ETagType::Name:
-						result.Class = OrderText;
-						result.Bits = bits;
-						result.Text = Tables.Names.GetFolded(static_cast<uint32>(bits));
-						result.TextSource = TextFromNames;
-						break;
-					case ETagType::String:
-						result.Class = OrderText;
-						result.Bits = bits;
-						result.Text = Tables.Strings.GetFolded(static_cast<uint32>(bits));
-						result.TextSource = TextFromStrings;
-						break;
-					default:
-						result.Class = OrderInt;
-						result.Bits = bits;
-						break;
+						const bool bString = keyType == ETagType::String;
+						const uint32 id = static_cast<uint32>(bits);
+						result.Text = bString ? Tables.Strings.GetFolded(id) : Tables.Names.GetFolded(id);
+						result.TextSource = bString ? TextFromStrings : TextFromNames;
 					}
 				}
 			}
@@ -3079,39 +2168,11 @@ private:
 	// The order key alone: absent values sort last in either direction.
 	[[nodiscard]] int32 CompareKeys (const SResult& A, const SResult& B) const noexcept
 	{
-		const auto direction = [this] (int32 Compared) { return Plan.Order.bAscending ? Compared : -Compared; };
-		if (A.Class == OrderAbsent || B.Class == OrderAbsent)
+		if (A.Class == OrderPath && B.Class == OrderPath)
 		{
-			return A.Class == B.Class ? 0 : (A.Class == OrderAbsent ? 1 : -1);
+			return Plan.Order.bAscending ? ComparePaths(A, B) : -ComparePaths(A, B);
 		}
-		if (A.Class == OrderPath)
-		{
-			return direction(ComparePaths(A, B));
-		}
-		const bool bNumberA = A.Class == OrderInt || A.Class == OrderReal;
-		const bool bNumberB = B.Class == OrderInt || B.Class == OrderReal;
-		if (bNumberA && bNumberB)
-		{
-			if (A.Class == OrderInt && B.Class == OrderInt)
-			{
-				const int64 a = static_cast<int64>(A.Bits);
-				const int64 b = static_cast<int64>(B.Bits);
-				return direction((a > b) - (a < b));
-			}
-			const double a = A.Class == OrderInt ? static_cast<double>(static_cast<int64>(A.Bits)) : std::bit_cast<double>(A.Bits);
-			const double b = B.Class == OrderInt ? static_cast<double>(static_cast<int64>(B.Bits)) : std::bit_cast<double>(B.Bits);
-			return direction((a > b) - (a < b));
-		}
-		if (A.Class != B.Class)
-		{
-			return direction(A.Class < B.Class ? -1 : 1);
-		}
-		int32 compared = Sign(A.Text.Compare(B.Text));
-		if (compared == 0)
-		{
-			compared = Sign(GetRawText(A).Compare(GetRawText(B)));
-		}
-		return direction(compared);
+		return CompareOrderKeys(A, B, Plan.Order.bAscending, [this] (const SResult& Result) { return GetRawText(Result); });
 	}
 
 	[[nodiscard]] bool Less (const SResult& A, const SResult& B) const noexcept
