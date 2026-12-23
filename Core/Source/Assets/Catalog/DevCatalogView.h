@@ -40,7 +40,8 @@ public:
 	CDevCatalogView (const CDevCatalogView&) = delete;
 	CDevCatalogView& operator= (const CDevCatalogView&) = delete;
 
-	// The view of the registry's current revision, built at the first call of it. Never null; valid until the registry commits.
+	// The view of the registry's current revision, built at the first call of it. Never null; valid until the next call after the
+	// registry commits or a type registers.
 	[[nodiscard]] const SCatalogView* GetView () const;
 	// Whether the cook would ship Record, a record of the registry's live view: an asset, or a sub-asset (a row: its table).
 	[[nodiscard]] bool IsShipped (SRecordId Record) const;

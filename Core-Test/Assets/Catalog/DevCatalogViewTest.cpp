@@ -439,6 +439,7 @@ TEST_F(DevCatalogViewTest, ATypeThatRegistersWithNoCommitCounts)
 	ASSERT_NE(FindCatalogRowTable(*dev.GetView(), table), nullptr);
 	EXPECT_FALSE(FindCatalogRowTable(*dev.GetView(), table)->bRowColumns);
 	const uint64 revision = Registry->GetRevision();
+	const uint64 viewRevision = dev.GetView()->Revision;
 
 	// The row type again, with meta::CookRowTags.
 	plain.reset();
@@ -449,6 +450,7 @@ TEST_F(DevCatalogViewTest, ATypeThatRegistersWithNoCommitCounts)
 	ASSERT_NE(rows, nullptr);
 	EXPECT_TRUE(rows->bRowColumns);
 	EXPECT_EQ(rows->Columns.size(), 1u) << "$Name";
+	EXPECT_NE(dev.GetView()->Revision, viewRevision) << "the view says that its content changed, though the registry's did not";
 
 	// A type with a cooked key that nothing is of.
 	const uint32 wholeBuilds = dev.GetCounters().WholeBuilds;

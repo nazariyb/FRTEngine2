@@ -71,7 +71,9 @@ public:
 	{
 		const uint32 typeTables = Out.TypeTablesBuilt;
 		const uint32 rowTables = Out.RowTablesBuilt;
+		const uint64 revision = Out.View.Revision;
 		Out = SCatalogViewData {};
+		Out.View.Revision = revision;
 		Out.TypeTablesBuilt = typeTables;
 		Out.RowTablesBuilt = rowTables;
 		Out.Aliases = std::move(Aliases);
@@ -590,7 +592,7 @@ private:
 		{
 			add(table, Out.ViewRows);
 		}
-		Out.View = SCatalogView { Out.ViewTypes, Out.ViewRows, Out.Strings, View.GetRevision() };
+		Out.View = SCatalogView { Out.ViewTypes, Out.ViewRows, Out.Strings, Out.View.Revision + 1u };
 	}
 };
 }

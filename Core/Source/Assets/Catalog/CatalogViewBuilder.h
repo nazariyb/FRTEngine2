@@ -107,7 +107,7 @@ struct SCatalogViewData
 	std::vector<SCatalogTableData> Rows;    // by Owner
 	std::vector<char> Strings;
 	std::vector<SError> Errors;             // by subject, then message; empty: every record was settled
-	SCatalogView View;                      // into the above; Revision: the registry's when a table was last made
+	SCatalogView View;                      // into the above; Revision counts the builds that made a table: types change one with no commit
 
 	// The tables made so far, whole and by UpdateCatalogView.
 	uint32 TypeTablesBuilt = 0u;
