@@ -85,15 +85,18 @@ const void* CDataTable::FindByKey (FStringView Key) const noexcept
 	const uint64 hash = MakeSubId(label.View());
 	// A pinned row's RowId is its pin: its key's hash then names it only through the pinned-alias array. A row found by
 	// the hash is checked against its key, because a pin may equal another key's hash.
-	if (const void* const row = FindById(hash))
+	const void* const hashed = FindById(hash);
+	if (hashed != nullptr)
 	{
-		const uint32 index = static_cast<uint32>((static_cast<const uint8*>(row) - Rows) / Stride);
+		const uint32 index = static_cast<uint32>((static_cast<const uint8*>(hashed) - Rows) / Stride);
 		if (GetKey(index) == Key)
 		{
-			return row;
+			return hashed;
 		}
 	}
-	return FindPinned(hash, Key);
+	// A row with this very key wins; then the row that had it before its rename, whose pin is this key's hash.
+	const void* const pinned = FindPinned(hash, Key);
+	return pinned != nullptr ? pinned : hashed;
 }
 
 const void* CDataTable::FindByRowRef (uint64 RowId) const noexcept

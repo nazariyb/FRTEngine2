@@ -13,7 +13,8 @@
 // WorkerPayload inside Blocks[0], its blocks payloads of the slot's load set, and a discarded output passed to Unload
 // destroys the rows its worker built and frees every block; a row naming an import outside the table is LOAD004; a
 // nested `$version` inside a row's struct value builds and is skipped ([G7]); the builder is facet None and a Core
-// builder with its BuilderVersions.inl row.
+// builder with its BuilderVersions.inl row. A key finds the same row in a loaded table and in the registry, a renamed row by
+// its former key too.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 
 #include "TestCommon.h"
 #include "Assets/BenchmarkBudget.h"
+#include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Types/DataTypeDriver.h"
 #include "Assets/Types/DataTypesTestTypes.h"
 
@@ -200,6 +202,54 @@ TEST(DataTableBuilderTest, RowsAreInKeyOrderTheIdsSortedAndAPinIsFoundByKeyThrou
 	EXPECT_EQ(table.FindById(RowIdOf("Pinned")), nullptr) << "its RowId is the pin";
 	EXPECT_EQ(static_cast<const SLabelRow*>(table.FindByKey("beta"))->Label, FStringView("mid"));
 	EXPECT_EQ(table.FindByKey("Beta"), nullptr) << "keys are case-sensitive";
+}
+
+/**
+ * A key finds one row, the same in a loaded table (FindByKey) and in the registry (FindRowRedirected, what the dev catalog's
+ * ResolveRow asks): the row that has the key now, else the row that had it before its rename, whose pin is that key's hash.
+ * Rows: Renamed (once Old), First and Second, which swapped their keys, Taken, pinned onto the key of the live row Held
+ * (whose own pin is no key's), and Plain without a pin.
+ */
+TEST(DataTableBuilderTest, AKeyFindsTheSameRowInATableAndInTheRegistryThroughRenamesSwapsAndPins)
+{
+	FRT_TEST_MEMORY_POOL();
+	STypes types;
+	CTypeDriver driver;
+	const std::pair<FStringView, uint64> rows[] = { { "Renamed", RowIdOf("Old") }, { "First", RowIdOf("Second") }, { "Second", RowIdOf("First") },
+		{ "Taken", RowIdOf("Held") }, { "Held", 0xabu }, { "Plain", RowIdOf("Plain") } };
+	FString text = "$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows:\n";
+	SRecordUpsert record = registry_test::MakeRecord(TablePath, reflect::core_types::Get().DataTable, "Document");
+	for (const auto& [key, id] : rows)
+	{
+		text.AppendFormat("  {}: {{ {}Label: {} }}\n", key, id != RowIdOf(key) ? FString::Format("$id: ${:016x}, ", id) : FString(), key);
+		record.SubEntries.push_back(SSubEntryDecl { FString(key), id, types.LabelRow, ERecordFlags::None, {} });
+	}
+	CFakeBuildContext context = MakeTable(text, types.LabelRow);
+	const SDriveResult loaded = BuildAndLoad(driver, context, types.LabelRow);
+	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
+	const CDataTable& table = *static_cast<const CDataTable*>(loaded.Payload);
+
+	CRegistryStore store;
+	SRegistryDelta delta = registry_test::MakeMountsDelta();
+	delta.FileUpserts.push_back(registry_test::MakeFile(TablePath));
+	delta.RecordUpserts.push_back(std::move(record));
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const SRecordId tableRecord = registry_test::FindRecord(view, TablePath);
+
+	const std::pair<FStringView, FStringView> expected[] = { { "Renamed", "Renamed" }, { "Old", "Renamed" }, { "First", "First" }, { "Second", "Second" },
+		{ "Taken", "Taken" }, { "Held", "Held" }, { "Plain", "Plain" }, { "old", "" }, { "Nobody", "" } };
+	for (const auto& [key, row] : expected)
+	{
+		SCOPED_TRACE(FString(key).CStr());
+		const auto* const inTable = static_cast<const SLabelRow*>(table.FindByKey(key));
+		EXPECT_EQ(inTable != nullptr ? FString(inTable->Label) : FString(), row);
+		bool bRedirected = false;
+		SAssetData data;
+		const std::optional<SRecordId> inRegistry = view.FindRowRedirected(tableRecord, key, &bRedirected);
+		EXPECT_EQ(inRegistry.has_value() && view.GetRecord(*inRegistry, data) ? data.Name : FString(), row);
+		EXPECT_EQ(bRedirected, !row.IsEmpty() && row != key);
+	}
 }
 
 TEST(DataTableBuilderTest, ABadKeyACaseOnlyTwinAndAnIdCollisionEachFailTheBuildWithRow001)
