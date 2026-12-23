@@ -53,7 +53,8 @@
  *	- ASSETS lost: files keep their stat and hashes (no re-hash) but have no records: F3 analyzes them.
  *	- Analyze outputs lost - SUBENTRY, DEPS (edges, companions, bundle members), a type table (TYPETABLES, per type: one
  *	  bad table drops only its type; a TagSchemaHash that differs from this build's drops it too, and so does
- *	  another recorded CodeStamp for the running configuration; TYPETABLES of an older layout go whole), TYPES or
+ *	  another recorded CodeStamp for the running configuration; TYPETABLES of an older layout go whole. A type whose
+ *	  fields give no key but references has a table without keys, for the hash alone), TYPES or
  *	  PROBLEMS: the records that had them are flagged ERecordFlags::StaleTags with AnalyzeStamp 0, the state
  *	  "Analyze again" has in §5.3. F3 re-analyzes every StaleTags record whose type is known. (A reflected type
  *	  name this process does not know - no module registered it, or only a released stub has it - leaves its

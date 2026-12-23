@@ -7566,9 +7566,10 @@ public:
 	/**
 	 * The pending types' resolution, once each (index into SPendingTypeTags::Types): -1 while the name is unknown (or a
 	 * stub), -2 when it resolves with another TagSchemaHash or, for the running configuration, another recorded stamp than
-	 * the type's now (decision 9; a pending type without pairs, a journal's, records none), else the TypeId. A type whose
-	 * table has no keys has nothing to gather, so an entry of it binds whatever hash and stamps it carries (0 when its
-	 * snapshot wrote no table for it).
+	 * the type's now (decision 9; a pending type without pairs, a journal's, records none), else the TypeId. A type that
+	 * gathers nothing from its fields (HasGatheredFields) has no stamp to compare, and its snapshot wrote no table for it: its
+	 * entry's hash is unknown (0), and it binds. With a hash that is not the type's, the entry was gathered while the type
+	 * had such a field.
 	 */
 	[[nodiscard]] std::vector<int32> ResolvePendingTypes (std::vector<uint8>* OutThroughRedirect = nullptr) const
 	{
@@ -7589,8 +7590,10 @@ public:
 			const reflect::TypeId type = found.Type;
 			if (IsBoundRecordType(type))
 			{
-				const bool bSame = GetTagKeys(type).empty()
-					|| (ComputeTagSchemaHash(type) == pending.Types[i].TagSchemaHash && IsTypeStampCurrent(GetPendingStamps(pending, i), type));
+				const uint64 stored = pending.Types[i].TagSchemaHash;
+				const bool bSame = HasGatheredFields(type)
+					? ComputeTagSchemaHash(type) == stored && IsTypeStampCurrent(GetPendingStamps(pending, i), type)
+					: stored == 0u || ComputeTagSchemaHash(type) == stored;
 				typeOf[i] = bSame ? static_cast<int32>(type) : -2;
 				if (OutThroughRedirect != nullptr)
 				{

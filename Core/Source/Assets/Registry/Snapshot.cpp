@@ -78,11 +78,6 @@ reflect::TypeId FindRecordType (FStringView TypeName) noexcept
 	return IsBoundRecordType(type) ? type : reflect::InvalidTypeId;
 }
 
-bool HasKeys (FStringView TypeName) noexcept
-{
-	return !GetTagKeys(FindRecordType(TypeName)).empty();
-}
-
 // Tag values per key type: numbers and references as 8 bytes, bools and enums as varints, Name and String
 // as indices into NAMES / STRINGS.
 enum class EValueForm : uint8 { Fixed, Varint, Name, String };
@@ -460,8 +455,9 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 	case ESnapshotSection::TypeTables:
 	{
 		/**
-		 * One table per known type with keys that some record or sub-entry of the image has (a table with no
-		 * rows too, so "no table" always means "lost"): its name, TagSchemaHash, its (configuration id, CodeStamp)
+		 * One table per known type that gathers something from its fields (HasGatheredFields: keys, or references alone) and
+		 * that some record or sub-entry of the image has (a table with no keys or no rows too, so "no table" always means
+		 * "lost"): its name, TagSchemaHash, its (configuration id, CodeStamp)
 		 * pairs (layout 5, decision 9: the image's, AppendTypeStamps), then its payload framed with its own size and
 		 * checksum, so one damaged table is dropped alone. Payload: the keys by name, the rows (record index << 1, or
 		 * sub-entry index << 1 | 1, for rows with tags), then column by column the number of values per row and the
@@ -507,11 +503,13 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 			// The keys and TagSchemaHash: a pending type's as the image carries them (SImageTypeSchema), else the type's own.
 			const SImageTypeSchema* pending = t < Image.TypeSchemas.size() && Image.TypeSchemas[t].bPending ? &Image.TypeSchemas[t] : nullptr;
 			uint64 schemaHash = 0u;
+			bool bGathers = false;
 			keyList.clear();
 			if (pending != nullptr)
 			{
 				keyList = pending->Keys;
 				schemaHash = pending->TagSchemaHash;
+				bGathers = schemaHash != 0u;   // the hash its records wait with: a file of this process must not lose it
 			}
 			else if (const reflect::TypeId type = FindRecordType(Image.TypeNames[t]); type != reflect::InvalidTypeId)
 			{
@@ -520,8 +518,9 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 					keyList.push_back(SImageTagKey { FString(key.Name), key.Type, key.Flags });
 				}
 				schemaHash = ComputeTagSchemaHash(type);
+				bGathers = HasGatheredFields(type);
 			}
-			if (used[t] == 0u || keyList.empty())
+			if (used[t] == 0u || !bGathers)
 			{
 				continue;
 			}
@@ -1475,10 +1474,15 @@ private:
 			}
 		}
 
-		const std::vector<uint8> tablesOk = DecodeTypeTables(bTypes, bStrings);
+		const std::vector<ETableUse> tables = DecodeTypeTables(bTypes, bStrings);
 
-		// A record whose type (or one of whose sub-entries' types) has keys but no table lost its tags.
-		const auto lostTags = [&] (uint16 Type) { return Type < tablesOk.size() && tablesOk[Type] == 0u && HasKeys(image.TypeNames[Type]); };
+		// A record whose type (or one of whose sub-entries' types) had a table that is not used holds what other fields gave
+		// it, or lost its tags; one whose type gathers something and has no table did too.
+		const auto lostTags = [&] (uint16 Type)
+		{
+			return Type < tables.size() && (tables[Type] == ETableUse::Refused
+				|| (tables[Type] == ETableUse::Missing && HasGatheredFields(FindRecordType(image.TypeNames[Type]))));
+		};
 		for (uint32 i = 0u; i < image.Records.size(); ++i)
 		{
 			const SImageRecord& record = image.Records[i];
@@ -1536,14 +1540,16 @@ private:
 		}
 	}
 
+	enum class ETableUse : uint8 { Missing, Taken, Refused };
+
 	/**
 	 * TYPETABLES: per table its own checksum, so a section whose checksum fails still gives the tables that are
-	 * intact (its framing permitting). Returns, per image type index, whether that type's table was taken.
+	 * intact (its framing permitting). Returns, per image type index, what became of that type's table.
 	 */
-	std::vector<uint8> DecodeTypeTables (bool bTypes, bool bStrings)
+	std::vector<ETableUse> DecodeTypeTables (bool bTypes, bool bStrings)
 	{
 		SRegistryImage& image = *Image;
-		std::vector<uint8> taken(image.TypeNames.size(), 0u);
+		std::vector<ETableUse> taken(image.TypeNames.size(), ETableUse::Missing);
 		const SSectionSpan& section = Sections[SectionSlot(ESnapshotSection::TypeTables)];
 		if (image.Records.empty())
 		{
@@ -1704,6 +1710,7 @@ private:
 			}
 			if (result.State != STypeTableResult::EState::Decoded)
 			{
+				taken[job.TypeIndex] = ETableUse::Refused;
 				Report.DroppedTypeTables.push_back(job.Name);
 				if (result.State == STypeTableResult::EState::OtherStamp)
 				{
@@ -1735,7 +1742,7 @@ private:
 				const uint32 index = owner >> 1u;
 				((owner & 1u) != 0u ? image.SubEntries[index].Tags : image.Records[index].Tags) = SPoolRange { tagBase + range.Begin, range.Count };
 			}
-			taken[job.TypeIndex] = 1u;
+			taken[job.TypeIndex] = ETableUse::Taken;
 		}
 		// A section checksum that failed while every table passed its own: the damage is in bytes no table owns,
 		// and nothing was lost.

@@ -25,6 +25,12 @@ const SRegistryTables& GetTables (const CRegistryView& View) noexcept
 	return View.Tables;
 }
 
+bool HasGatheredFields (reflect::TypeId Type) noexcept
+{
+	const reflect::STypeInfo* info = IsRecordType(Type) ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
+	return info != nullptr && (!info->TagKeys.empty() || !info->References.empty());
+}
+
 FStringView StripRowFieldHead (FStringView Path, bool bRowSource) noexcept
 {
 	if (!bRowSource)

@@ -740,6 +740,14 @@ inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfigurati
 #endif
 
 /**
+ * Whether a record of Type holds anything its type's fields decide: a tag key's value, or a reference's edge with its
+ * expected type and bundle. A type with neither has nothing a change of its schema would gather anew. A type with
+ * references alone (none of its fields is searchable) has a type table without keys, whose TagSchemaHash tells the next
+ * start whether what its records hold is what its fields declare now.
+ */
+[[nodiscard]] FRT_CORE_API bool HasGatheredFields (reflect::TypeId Type) noexcept;
+
+/**
  * A type table's (configuration id, CodeStamp) pairs, at most one per configuration (decision 9): the build of the
  * type's module each configuration last gathered the table's tags with. TagSchemaHash mixes no CodeStamp ("frt.TagSchema.v7"),
  * so a table is current for the running configuration when its TagSchemaHash is the type's and that configuration's

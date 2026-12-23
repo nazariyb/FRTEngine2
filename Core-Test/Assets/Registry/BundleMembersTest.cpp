@@ -108,6 +108,45 @@ FRT_REFLECT_STRUCT(frt::test::bundle_members::SRackRow, meta::TableRow)
 FRT_REFLECT_END()
 
 
+// Three versions of one primary type with no searchable field: its one reference in "UI", in "World", in no bundle.
+namespace frt::test::bundle_members
+{
+template <uint32 Version>
+struct TPlain
+{
+	assets::TSoftAssetRef<manager::SPart> Badge;
+};
+
+// The fourth: the field is gone, and nothing else gathers anything.
+template <>
+struct TPlain<4u>
+{
+	int32 Number = 0;
+};
+}
+
+FRT_DECLARE_TYPE(frt::test::bundle_members::TPlain<1u>, "BundleTest.Plain");
+FRT_DECLARE_TYPE(frt::test::bundle_members::TPlain<2u>, "BundleTest.Plain");
+FRT_DECLARE_TYPE(frt::test::bundle_members::TPlain<3u>, "BundleTest.Plain");
+FRT_DECLARE_TYPE(frt::test::bundle_members::TPlain<4u>, "BundleTest.Plain");
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::TPlain<1u>, meta::Primary("TestPlain"))
+	FRT_FIELD(Badge, meta::NotSearchable, meta::Bundle("UI"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::TPlain<2u>, meta::Primary("TestPlain"))
+	FRT_FIELD(Badge, meta::NotSearchable, meta::Bundle("World"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::TPlain<3u>, meta::Primary("TestPlain"))
+	FRT_FIELD(Badge, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::bundle_members::TPlain<4u>, meta::Primary("TestPlain"))
+	FRT_FIELD(Number, meta::NotSearchable)
+FRT_REFLECT_END()
+
+
 FRT_DECLARE_TYPE(frt::test::bundle_members::SKitOne, "BundleTest.Kit");
 FRT_DECLARE_TYPE(frt::test::bundle_members::SKitTwo, "BundleTest.Kit");
 
@@ -411,6 +450,57 @@ TEST(BundleMembersTest, ARestartKeepsADocumentsMembersAndAFieldInAnotherBundleGa
 	EXPECT_EQ(start(test::TypeDescOf<SKitOne>(), 0u), first) << "from the snapshot: nothing is analyzed";
 	EXPECT_EQ(start(test::TypeDescOf<SKitTwo>(), 1u), (std::vector<FString> { "World Badge -> /Project/Parts/Star.frt", "World Body -> /Project/Parts/Hull.frt" }))
 		<< "the kit alone is analyzed again, with no file saved";
+}
+
+/**
+ * A type whose fields make no search key has nothing in its tag table, but its records still hold what its fields declare: a
+ * reference that moved to another bundle, or left the last one, while the engine was not running has its documents gathered
+ * again at the next start, also when a process without the type wrote the snapshot between.
+ */
+TEST(BundleMembersTest, ATypeWithoutASearchKeyGathersItsDocumentsAgainWhenABundleOfItMoves)
+{
+	FRT_TEST_MEMORY_POOL();
+	using frt::test::bundle_members::TPlain;
+	const test::rules::CRulesTree tree("Без ключів");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Parts/Star.frt", "$type: ManagerTest.Part\nWeight: 3\n");
+	tree.WriteProjectContent("Plain/One.frt", "$type: BundleTest.Plain\nBadge: /Project/Parts/Star.frt\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	const auto start = [&] (const reflect::STypeDesc* Plain, uint64 ExpectedAnalyzed)
+	{
+		std::optional<test::CScopedTestTypes> types;
+		if (Plain != nullptr)
+		{
+			types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::manager::SPart>(), Plain });
+			EXPECT_TRUE(GetTagKeys(test::CScopedTestTypes::Find<TPlain<1u>>()).empty()) << "or the case is another one";
+		}
+		else
+		{
+			types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::manager::SPart>() });
+		}
+		CAssetRegistry registry(MakeWriter(tree, pool));
+		registry.Start();
+		EXPECT_TRUE(registry.WaitUntilSettled(60.0));
+		EXPECT_TRUE(Settle(pool, registry));
+		EXPECT_EQ(registry.GetCounters().Analyzed, ExpectedAnalyzed);
+		const std::vector<FString> members = Members(registry.Live(), "/Project/Plain/One.frt");
+		registry.ShutDown();
+		return members;
+	};
+	const std::vector<FString> inUi { "UI Badge -> /Project/Parts/Star.frt" };
+	const std::vector<FString> inWorld { "World Badge -> /Project/Parts/Star.frt" };
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 2u), inUi) << "a cold start";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 0u), inUi) << "from the snapshot: nothing is analyzed";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<2u>>(), 1u), inWorld) << "the bundle moved";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<3u>>(), 1u), std::vector<FString>()) << "the last bundle went";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 1u), inUi);
+	(void)start(nullptr, 0u);
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 0u), inUi) << "a process without the type kept what it was gathered under";
+	(void)start(nullptr, 0u);
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<2u>>(), 1u), inWorld) << "and here it is another one";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "the field went: its edge must go too";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 0u), std::vector<FString>()) << "and nothing is left to compare";
 }
 
 // A DEPS section of the layout before this one (which had no bundle block), one cut short inside its bundle block and one
