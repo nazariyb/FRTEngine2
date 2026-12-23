@@ -327,7 +327,7 @@ private:
 		for (const SQueryLabel& label : Query.Labels)
 		{
 			const FStringView column = GetSystemColumnName(ESystemColumn::Labels);
-			if (!CheckCooked(label.Column, column, scope.Types))
+			if (!CheckCooked(label.Column, column, scope.Types, scope.bExplicit))
 			{
 				return false;
 			}
@@ -421,8 +421,16 @@ private:
 		return std::count(Types.begin(), Types.end(), uint8(1u)) > 1;
 	}
 
-	// Every type of Types that has the key cooks it. $Labels is a key every type has.
-	bool CheckCooked (uint32 Column, FStringView Key, const std::vector<uint8>& Types)
+	// Whether a hit can be of a type in scope: of the assets' types, one that no type term names is there with every other, nested
+	// structs, importers' settings and components among them, which have keys and no asset.
+	[[nodiscard]] bool CanBeOfHit (reflect::TypeId Type, bool bExplicit) const
+	{
+		return Plan.bRows || bExplicit || GetDefaultAssetType(Type) != EAssetTypeIndex::Unknown;
+	}
+
+	// Every type of Types that has the key and that a hit can be of cooks it. $Labels is a key every type has. bExplicit: the
+	// scope's (STypeScope).
+	bool CheckCooked (uint32 Column, FStringView Key, const std::vector<uint8>& Types, bool bExplicit)
 	{
 		const bool bLabels = Key == FStringView(GetSystemColumnName(ESystemColumn::Labels));
 		for (uint32 t = 0u; t < Types.size(); ++t)
@@ -442,7 +450,7 @@ private:
 				return FailRows(Column, type, HasSeveral(Types));
 			}
 			const FStringView name = bLabels ? Key : GetTagKeys(type)[*key].Name;
-			if (!IsCooked(View, type, name))
+			if (!IsCooked(View, type, name) && CanBeOfHit(type, bExplicit))
 			{
 				return FailUncooked(Column, DescribeUncooked(type, name, HasSeveral(Types)));
 			}
@@ -452,13 +460,13 @@ private:
 
 	// ---- Predicates ----
 
-	bool CheckSystemColumn (uint32 Column, ESystemColumn SystemColumn, const std::vector<uint8>& Types)
+	bool CheckSystemColumn (uint32 Column, ESystemColumn SystemColumn, const std::vector<uint8>& Types, bool bExplicit)
 	{
 		if (const FStringLiteral missing = GetMissingOfPackage(SystemColumn); !FStringView(missing).IsEmpty())
 		{
 			return FailUncooked(Column, FString::Format("`{}` is an editor scope: a package has no {}", GetSystemColumnName(SystemColumn), missing));
 		}
-		return SystemColumn != ESystemColumn::Labels || CheckCooked(Column, GetSystemColumnName(SystemColumn), Types);
+		return SystemColumn != ESystemColumn::Labels || CheckCooked(Column, GetSystemColumnName(SystemColumn), Types, bExplicit);
 	}
 
 	bool CompilePredicate (const SQueryPredicate& Predicate, const STypeScope& Scope, SCatalogNode& Out)
@@ -471,7 +479,8 @@ private:
 				return Fail(Predicate.Column, DescribeUnknownColumn(Predicate.Key.View()));
 			}
 			SKeyTest test;
-			if (!CheckSystemColumn(Predicate.Column, *column, Scope.Types) || !CompileSystemValues(Predicate, *column, IsQueryable, test, Error))
+			if (!CheckSystemColumn(Predicate.Column, *column, Scope.Types, Scope.bExplicit)
+				|| !CompileSystemValues(Predicate, *column, IsQueryable, test, Error))
 			{
 				return false;
 			}
@@ -481,7 +490,7 @@ private:
 			Out.Tests.push_back(std::move(test));
 			return true;
 		}
-		if (!CheckCooked(Predicate.Column, Predicate.Key.View(), Scope.Types))
+		if (!CheckCooked(Predicate.Column, Predicate.Key.View(), Scope.Types, Scope.bExplicit))
 		{
 			return false;
 		}
@@ -489,7 +498,7 @@ private:
 		const auto findKey = [&] (reflect::TypeId Type, SScopedKey& OutKey)
 		{
 			const std::optional<uint32> key = FindTagKey(Type, Predicate.Key.View());
-			if (!key)
+			if (!key || !CanBeOfHit(Type, Scope.bExplicit))
 			{
 				return false;
 			}
@@ -522,12 +531,15 @@ private:
 		if (Order.Key.View().StartsWith('$'))
 		{
 			Plan.OrderColumn = FindSystemColumn(Order.Key.View());
-			return Plan.OrderColumn ? CheckSystemColumn(Order.Column, *Plan.OrderColumn, Reachable)
+			return Plan.OrderColumn ? CheckSystemColumn(Order.Column, *Plan.OrderColumn, Reachable, Scope.bExplicit)
 				: Fail(Order.Column, FString::Format("unknown column {} to order by", Order.Key));
 		}
 		Plan.OrderKey = Order.Key;
-		return CheckOrderKey(Order, Scope, [&] (reflect::TypeId Type) { return FindTagKey(Type, Order.Key.View()).has_value(); }, Error)
-			&& CheckCooked(Order.Column, Order.Key.View(), Reachable);
+		const auto hasKey = [&] (reflect::TypeId Type)
+		{
+			return FindTagKey(Type, Order.Key.View()).has_value() && CanBeOfHit(Type, Scope.bExplicit);
+		};
+		return CheckOrderKey(Order, Scope, hasKey, Error) && CheckCooked(Order.Column, Order.Key.View(), Reachable, Scope.bExplicit);
 	}
 
 	// ---- Assets by id, and by name ----

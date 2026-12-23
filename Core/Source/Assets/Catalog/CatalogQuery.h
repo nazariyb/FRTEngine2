@@ -32,8 +32,9 @@ struct SDiagnostic;
  * - $Type, $Name, $PrimaryName and $Chunk, and $Labels where Cook.CookedTags lists it.
  * Anything else does not compile, with COOK004: a key that is not cooked, rows of a type without meta::CookRowTags, an editor
  * scope (a folder, a label, text, `ref:`, `is:`, the other system columns), a reference literal that names nothing that ships.
- * A type of the scope without the key drops out, as in the editor; a type that has the key and does not cook it is an error,
- * because the result would depend on what was cooked. The scope is this executable's types, whatever the view holds, so the
+ * A type of the scope without the key drops out, as in the editor; so does, unless a type term names it, one that no asset has
+ * (a nested struct, an importer's settings). A type that has the key and does not cook it is an error, because the result would
+ * depend on what was cooked. The scope is this executable's types, whatever the view holds, so the
  * same query compiles or fails alike in dev and in a package. The other errors are the editor's, word for word.
  *
  * Reference literals are the text forms a document may hold (§4.4): a mount path, "Alias:Name", "Alias:Name#Row". A bare name

@@ -25,6 +25,8 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/QueryValues.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -32,6 +34,27 @@ using namespace frt::assets;
 using test::CHandCatalogView;
 using test::TestGuid;
 using test::TestId;
+
+
+// A struct that lies in assets and is the type of none: it has the names of two of a relic's keys, one as a number, and one
+// key of its own. Nothing of it is cooked.
+namespace nested
+{
+struct SCharm
+{
+	double Power = 0.0;
+	int32 Title = 0;
+	int32 Charge = 0;
+};
+}
+
+FRT_DECLARE_TYPE(nested::SCharm, "CatalogTest.Charm");
+
+FRT_REFLECT_STRUCT(nested::SCharm)
+	FRT_FIELD(Power, meta::Searchable)
+	FRT_FIELD(Title, meta::Searchable)
+	FRT_FIELD(Charge, meta::Searchable)
+FRT_REFLECT_END()
 
 
 namespace
@@ -341,6 +364,35 @@ TEST(CatalogQueryTest, ABareKeyLooksAtTheTypesThatHaveIt)
 	});
 	EXPECT_EQ(world.Find("Element=Water"),
 		FNames { "CatalogTest.Helmet.Element is an enum of CatalogTest.Element (None, Fire, Ice): 'Water' is none of them" });
+}
+
+// The registry has types that no asset is of, with keys of their own. A query that names no type is not about them.
+TEST(CatalogQueryTest, ATypeThatNoAssetIsOfIsOutsideAScopeThatDoesNotNameIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	CQueryWorld world;
+	const test::CScopedTestTypes nested({ test::TypeDescOf<nested::SCharm>() }, "Core-Test.CatalogNested");
+	ASSERT_TRUE(nested.IsRegistered());
+	EXPECT_EQ(world.Find("Power>5"), FNames { "Idol" });
+	EXPECT_EQ(world.Run(CQueryWorld::Parse("Power>1 order:Power desc")), (FNames { "Idol", "Crown" }));
+	EXPECT_EQ(world.Find("Title=Idol"), (FNames { "Idol", "Shard" })) << "a number there, and no asset's";
+	EXPECT_EQ(world.Find("Charge=1"), FNames { "no type has a tag 'Charge'" });
+	EXPECT_EQ(world.Find("$Name:c order:Charge"), FNames { "no type has a tag 'Charge' to order by" });
+	// Where a term names it the query is about it.
+	EXPECT_EQ(world.Find("type:Charm Charge=1"), FNames { "COOK004: `Charge` is not cooked for `CatalogTest.Charm`: add `meta::CookTag`" });
+	EXPECT_EQ(world.Find("(type:Charm Power>5 or bCursed=true)"), FNames { "COOK004: `Power` is not cooked for `CatalogTest.Charm`: add `meta::CookTag`" });
+
+	// A label needs no type, once every type that assets have lists them.
+	for (uint32 t = 0u; t < reflect::CTypeRegistry::Get().GetCount(); ++t)
+	{
+		const reflect::TypeId type = static_cast<reflect::TypeId>(t);
+		if (IsBoundRecordType(type) && GetDefaultAssetType(type) != EAssetTypeIndex::Unknown)
+		{
+			world.View.AddType(type, { "$Labels" });
+		}
+	}
+	world.Use();
+	EXPECT_EQ(world.Find("label:big"), FNames { "Rock" });
 }
 
 TEST(CatalogQueryTest, SystemColumnsOfAPackage)
