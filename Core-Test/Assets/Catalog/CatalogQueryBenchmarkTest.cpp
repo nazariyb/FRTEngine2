@@ -47,13 +47,19 @@ template <class F>
 	return platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 }
 
-// Text by both executors in turn, the best of Rounds each: the same hits, and what each took.
-void Compare (const char* Name, const CRegistryView& Registry, const SCatalogView& View, const ICatalog& Catalog, FStringView Text)
+[[nodiscard]] SAssetQuery Parse (FStringView Text)
 {
 	SDiagnostic error;
 	const std::optional<SAssetQuery> query = SAssetQuery::Parse(Text, &error);
-	ASSERT_TRUE(query.has_value()) << error.Message.CStr();
-	const bool bRows = query->Records == ERecordScope::Rows;
+	EXPECT_TRUE(query.has_value()) << error.Message.CStr();
+	return query.value_or(SAssetQuery {});
+}
+
+// A query by both executors in turn, the best of the rounds each: the same hits, and what each took.
+void Compare (const char* Name, const CRegistryView& Registry, const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query)
+{
+	SDiagnostic error;
+	const bool bRows = Query.Records == ERecordScope::Rows;
 	std::vector<SRecordId> records;
 	std::vector<SAssetId64> ids;
 	std::vector<SRowKey> rows;
@@ -65,18 +71,18 @@ void Compare (const char* Name, const CRegistryView& Registry, const SCatalogVie
 		engineMs = (std::min)(engineMs, Time([&]
 		{
 			SCompiledQuery plan;
-			bCompiled = Registry.Compile(*query, plan, &error);
+			bCompiled = Registry.Compile(Query, plan, &error);
 			Registry.Run(plan, records);
 		}));
 		ASSERT_TRUE(bCompiled) << error.Message.CStr();
 		runtimeMs = (std::min)(runtimeMs, Time([&]
 		{
-			bCompiled = bRows ? RunCatalogQuery(View, Catalog, *query, rows, error) : RunCatalogQuery(View, Catalog, *query, ids, error);
+			bCompiled = bRows ? RunCatalogQuery(View, Catalog, Query, rows, error) : RunCatalogQuery(View, Catalog, Query, ids, error);
 		}));
 		ASSERT_TRUE(bCompiled) << error.Message.CStr();
 	}
-	EXPECT_GT(records.size(), 0u);
-	EXPECT_EQ(bRows ? rows.size() : ids.size(), records.size()) << FString(Text).CStr();
+	EXPECT_GT(records.size(), 0u) << Name;
+	EXPECT_EQ(bRows ? rows.size() : ids.size(), records.size()) << Name;
 	Report(FString::Format("{}Ms", FStringView(Name)).CStr(), runtimeMs, "ms",
 		FString::Format("[{} hits; the query engine {:.4f} ms: {:.2f}x]", records.size(), engineMs, runtimeMs / engineMs).CStr());
 }
@@ -136,11 +142,12 @@ TEST(CatalogQueryBenchmarkTest, ARuntimeQueryAgainstTheQueryEngineAndTheMakingOf
 	{
 		const std::shared_ptr<const CRegistryView> view = store.Acquire();
 		const test::CFakeCatalog catalog;
-		Compare("UnindexedPredicate", *view, data.View, catalog, "type:Texture Width>=8192");
-		Compare("ThreePredicateRow", *view, data.View, catalog, "rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000");
-		Compare("ThreePredicateRowLimit50", *view, data.View, catalog, "rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000 limit:50");
-		Compare("OrderByTagLimit50", *view, data.View, catalog, "type:Texture order:Width desc limit:50");
-		Compare("NameSubstring", *view, data.View, catalog, "type:Texture $Name:rock_detail_1");
+		Compare("UnindexedPredicate", *view, data.View, catalog, Parse("type:Texture Width>=8192"));
+		Compare("ThreePredicateRow", *view, data.View, catalog, Parse("rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000"));
+		Compare("ThreePredicateRowLimit50", *view, data.View, catalog, Parse("rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000 limit:50"));
+		Compare("OrderByTagLimit50", *view, data.View, catalog, Parse("type:Texture order:Width desc limit:50"));
+		Compare("NameSubstring", *view, data.View, catalog,
+			SAssetQuery().OfType("frt.Texture").Where("$Name", ECompare::Contains, STagValue::FromName("rock_detail_1")));
 	}
 
 	// One record changed, as an edit in the editor commits it: only its type's table is made again.
