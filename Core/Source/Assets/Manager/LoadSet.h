@@ -60,7 +60,8 @@ public:
 		std::source_location Where = std::source_location::current());
 
 	// One PumpUntil (escalated) over every request of the set. False at the timeout (negative: none) or when the wait
-	// cannot progress.
+	// cannot progress. While a request of the set is not complete, outside a loading phase, it is one synchronous load in
+	// gameplay: counted, and LOAD002 once per place, which is where that request was made.
 	bool WaitUntilComplete (double TimeoutSeconds = -1.0);
 	[[nodiscard]] bool IsComplete () const;
 	// Bytes-weighted over the set's requests, 0 to 1.
