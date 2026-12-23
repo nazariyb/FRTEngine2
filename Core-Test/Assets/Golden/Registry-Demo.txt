@@ -13,23 +13,23 @@ mount /Project
   folder /Project/Models/Skull/textures
   folder /Project/Models/Sponza
   file /Project/Input/IA_EnableMove.frtinputaction Asset size=66 meta=Paired
-    record guid=a78fae121a544458b39998b4a0757a74 type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ae3217c5d659c9ad cook=Auto chunk=0 flags=-
-    tag ValueType = Button
+    record guid=a78fae121a544458b39998b4a0757a74 type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ca43c86951fffded cook=Auto chunk=0 flags=-
+    tag Kind = 0
   file /Project/Input/IA_MoveForward.frtinputaction Asset size=67 meta=Paired
-    record guid=69260ebe9b61454a892f65cea0e6bcc5 type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ae3217c5d659c9ad cook=Auto chunk=0 flags=-
-    tag ValueType = Button
+    record guid=69260ebe9b61454a892f65cea0e6bcc5 type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ca43c86951fffded cook=Auto chunk=0 flags=-
+    tag Kind = 0
   file /Project/Input/IA_MoveLeft.frtinputaction Asset size=65 meta=Paired
-    record guid=bb4b3f9a10b54232a35144116fd6dada type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ae3217c5d659c9ad cook=Auto chunk=0 flags=-
-    tag ValueType = Button
+    record guid=bb4b3f9a10b54232a35144116fd6dada type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ca43c86951fffded cook=Auto chunk=0 flags=-
+    tag Kind = 0
   file /Project/Input/IA_MoveUp.frtinputaction Asset size=62 meta=Paired
-    record guid=6b90b39f9594436b942c9b1ec6f34456 type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ae3217c5d659c9ad cook=Auto chunk=0 flags=-
-    tag ValueType = Button
+    record guid=6b90b39f9594436b942c9b1ec6f34456 type=frt.InputAction importer=Input.Legacy status=Analyzed stamp=ca43c86951fffded cook=Auto chunk=0 flags=-
+    tag Kind = 0
   file /Project/Input/IAM_Editor.frtinputmap Asset size=351 meta=Paired
-    record guid=7e8d9bb3b8b7450b958b27b53d5f659c type=frt.InputActionMap importer=Input.Legacy status=Analyzed stamp=ae3217c5d659c9ad cook=Auto chunk=0 flags=Primary primary=IAM_Editor
-    tag Actions = IA_EnableMove
-    tag Actions = IA_MoveForward
-    tag Actions = IA_MoveLeft
-    tag Actions = IA_MoveUp
+    record guid=7e8d9bb3b8b7450b958b27b53d5f659c type=frt.InputActionMap importer=Input.Legacy status=Analyzed stamp=ca43c86951fffded cook=Auto chunk=0 flags=Primary primary=IAM_Editor
+    tag Actions.Name = IA_EnableMove
+    tag Actions.Name = IA_MoveForward
+    tag Actions.Name = IA_MoveLeft
+    tag Actions.Name = IA_MoveUp
     edge /Project/Input/IA_EnableMove.frtinputaction sub=0000000000000000 flags=Path field=actions.0.action Resolved
     edge /Project/Input/IA_MoveForward.frtinputaction sub=0000000000000000 flags=Path field=actions.1.action Resolved
     edge /Project/Input/IA_MoveLeft.frtinputaction sub=0000000000000000 flags=Path field=actions.2.action Resolved

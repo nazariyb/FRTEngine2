@@ -22,10 +22,12 @@
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/LegacyInputReader.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/TextAssetIO.h"
 #include "Assets/Validation/DataValidator.h"
+#include "Assets/Validation/InputActionKinds.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
@@ -45,6 +47,8 @@ constexpr FStringLiteral HashedTextExtensions[] = { ".yml", ".frt", ".csv", ".in
 // MIG002 (M7 decision 20): a root whose Schemas/Migrations.yml records this part has no legacy material left.
 constexpr FStringLiteral DocumentsMaterialStep = "documents.material";
 constexpr FStringLiteral LegacyMaterialExtension = ".frtmat.yml";
+// MIG002's input pattern: a root whose Schemas/Migrations.yml records this part has no version 1 input file left.
+constexpr FStringLiteral DocumentsInputStep = "documents.input";
 // The legacy header's `version:` over a canonical body, which `migrate material-refs` leaves and `migrate documents` takes
 // (decision 16); `documents` refuses every other version.
 constexpr int32 LegacyMaterialHeaderVersion = 4;
@@ -166,6 +170,7 @@ public:
 					CheckText(file.MountPath, file.MountPath);
 				}
 				CheckLegacyMaterial(file);
+				CheckLegacyInput(file);
 				if (!Options.bQuick || Options.Paths.has_value())
 				{
 					CheckTextureSpaces(file);
@@ -183,6 +188,7 @@ public:
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
 		CheckDataValidators();
+		CheckInputActionKinds();
 		ApplyValidation();
 
 		// The registry's first: a V-only rule's finding of what the lifecycle already reported (VCS001 of a meta, VCS003 of a
@@ -670,8 +676,9 @@ private:
 
 	// ---- MIG002: a legacy material left in a root that migrated its documents (M7 decision 20) ----
 
-	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, texture-colorspaces, model-materials);
-	// each root's file is read once per run, and one that cannot be read records nothing (its MIG001 says why).
+	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, documents.input,
+	// texture-colorspaces, model-materials); each root's file is read once per run, and one that cannot be read records
+	// nothing (its MIG001 says why).
 	[[nodiscard]] bool RecordsStep (const SMount& Mount, FStringView Step)
 	{
 		auto known = std::find_if(RootLedgers.begin(), RootLedgers.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
@@ -721,6 +728,63 @@ private:
 			: FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate material-refs{}, then "
 				"FRT.bat assets migrate documents{}, to make it a .frt (documents refuses one with a .frt beside it)",
 				ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine, engine));
+	}
+
+	// ---- The input files: MIG002's pattern for version 1 ones, and the documents' kind overrides ----
+
+	// A .frtinputmap or .frtinputaction asset (Input.Legacy's) in a root that migrated its input files.
+	void CheckLegacyInput (const SFileData& File)
+	{
+		if (File.Class != EFileClass::Asset || (!importers::IsLegacyInputMapPath(File.MountPath) && !importers::IsLegacyInputActionPath(File.MountPath)))
+		{
+			return;
+		}
+		const SMount* mount = MountOf(File.MountPath);
+		if (mount == nullptr || !RecordsStep(*mount, DocumentsInputStep))
+		{
+			return;
+		}
+		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: run FRT.bat assets migrate "
+			"documents{} to make it a .frt (it refuses one with a .frt beside it)", ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep,
+			mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView()));
+	}
+
+	/**
+	 * Input.ActionKinds (Validation/InputActionKinds.h) over every input map document of the scope. Its results are about a
+	 * map and an action of it, so a run limited to paths takes them as the cross-asset validators' (IsCrossAssetInScope): a
+	 * commit of the action alone sees the override it made superfluous. Reads the documents: not with bQuick, except for a
+	 * run limited to paths.
+	 */
+	void CheckInputActionKinds ()
+	{
+		if ((Options.bQuick && !Options.Paths.has_value()) || (Options.Paths.has_value() && Options.Paths->empty()))
+		{
+			return;
+		}
+		View.ForEachRecord([&] (SRecordId Record)
+		{
+			SAssetData map;
+			if (!View.GetRecord(Record, map) || map.AssetType != EAssetTypeIndex::InputActionMap || !IsDocumentPath(map.MountPath)
+				|| !IsCrossAssetInScope(map.MountPath))
+			{
+				return;
+			}
+			const std::optional<std::filesystem::path> path = Mounts.FromMountPath(map.MountPath);
+			std::optional<FString> text = path.has_value() ? ReadStable(*path) : std::nullopt;
+			text = text.has_value() ? platform::DecodeTextFile(std::move(*text)) : std::nullopt;
+			reflect::CDataTree tree;
+			if (!text.has_value() || !reflect::ParseYaml(*text, tree))
+			{
+				return;   // the importer's problem
+			}
+			ValidateInputActionKinds(View, Record, tree, [&] (const SDiagnostic& Result)
+			{
+				SDiagnostic& problem = Add(Result.Severity, Result.Code, Result.Subject, Result.Message, Result.FieldPath);
+				problem.File = GetSourceFileOf(Result.Subject);
+				problem.Line = Result.Line;
+				problem.Column = Result.Column;
+			});
+		});
 	}
 
 	// ---- MIG002's colour-space pattern (M8 decision 28) ----

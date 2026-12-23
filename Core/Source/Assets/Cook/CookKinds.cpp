@@ -6,6 +6,15 @@
 
 namespace frt::assets
 {
+namespace
+{
+// The line formats of version 1, which only their own importer reads and no builder takes.
+bool IsLegacyInputFile (FStringView MountPath) noexcept
+{
+	return MountPath.EndsWith<ESearchCase::IgnoreCaseAscii>(".frtinputmap") || MountPath.EndsWith<ESearchCase::IgnoreCaseAscii>(".frtinputaction");
+}
+}
+
 ECookKind GetCookKind (const SAssetData& Data) noexcept
 {
 	switch (Data.AssetType)
@@ -18,9 +27,9 @@ ECookKind GetCookKind (const SAssetData& Data) noexcept
 		case EAssetTypeIndex::Model:      // M9a
 		case EAssetTypeIndex::Mesh:       // M9a
 			return ECookKind::Cooked;
-		case EAssetTypeIndex::InputActionMap:   // M10
-		case EAssetTypeIndex::InputAction:      // M10
-			return ECookKind::Raw;
+		case EAssetTypeIndex::InputActionMap:
+		case EAssetTypeIndex::InputAction:
+			return IsLegacyInputFile(Data.MountPath) ? ECookKind::Raw : ECookKind::Cooked;
 		default:
 			return ECookKind::None;
 	}

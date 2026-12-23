@@ -328,8 +328,10 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 		{ "TriangleCount", ETagType::Int64, ETagFlags::None },
 		{ "BlenderVersion", ETagType::Name, ETagFlags::None } }));   // M9c decision 35: appended, so no key's index moved
 	EXPECT_EQ(keys(core.Mesh), (FKeys { { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } }));
-	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions", ETagType::Name, ETagFlags::MultiValue } }));
-	EXPECT_EQ(keys(core.InputAction), (FKeys { { "ValueType", ETagType::Name, ETagFlags::None } }));
+	// The input types are data assets: their searchable fields are their keys (Input/InputActionData.h).
+	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions.Name", ETagType::Name, ETagFlags::MultiValue },
+		{ "Actions.Action", ETagType::AssetRef, ETagFlags::MultiValue } }));
+	EXPECT_EQ(keys(core.InputAction), (FKeys { { "Kind", ETagType::Enum, ETagFlags::None } }));
 	EXPECT_TRUE(keys(core.Unknown).empty());
 	EXPECT_TRUE(keys(core.Raw).empty());
 	EXPECT_TRUE(keys(core.DataTable).empty());
