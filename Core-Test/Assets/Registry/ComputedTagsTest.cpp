@@ -3,7 +3,8 @@
 // with nothing else of the record upserted again; a record that no longer waits is left alone; the journal replays the
 // result (its own item kind, format 6), and a replay without it leaves the record StaleTags; the asset registry parks a
 // step whose type a module release left a stub until the module loads again. And the edge declarations' hash that lets
-// a re-upserted table with thousands of rows skip comparing its edges one by one finds every change it must.
+// a re-upserted table with thousands of rows skip comparing its edges one by one finds every change it must. The settled
+// wait ends only when no step is left, and names what no step will complete.
 #include <gtest/gtest.h>
 
 #include <optional>
@@ -329,6 +330,62 @@ TEST(ComputedTagsTest, AStepWhoseTypeAReleaseLeftAStubRunsWhenTheModuleLoadsAgai
 	expected.Rate = 300.f;
 	EXPECT_EQ(GetDouble(registry.Live(), after, "DPS"), query_bench::ComputeBenchDps(expected)) << "the computed tag after the load";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), after), ERecordFlags::TagsPending));
+	registry.ShutDown();
+}
+
+/**
+ * The scan is Ready while the steps of what it committed still wait: WaitUntilSettled runs them all, so that a reader of
+ * the whole registry's tags (a cook, a query over the catalog) sees every record's. A record still pending when no step is
+ * left (its type went while it waited) is named, sorted, and the wait answers false and does not hang.
+ */
+TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNoStepWillComplete)
+{
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr uint32 Weapons = 2000u;
+	const test::rules::CRulesTree tree("Усі записи готові");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	for (uint32 i = 0u; i < Weapons; ++i)
+	{
+		tree.WriteProjectContent(FString::Format("Weapons{}/W{}.frt", i % 8u, i).View(),
+			FString::Format("$type: Bench.Weapon\nDamage: {}\nRate: 600\nModes: [1]\n", i + 1u).View());
+	}
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(desc);
+	registry.Start();
+	std::vector<FString> pending { "left from before" };
+	ASSERT_TRUE(registry.WaitUntilSettled(120.0, &pending));
+	EXPECT_TRUE(pending.empty());
+	EXPECT_TRUE(registry.AreRecordsSettled());
+	uint32 complete = 0u;
+	for (uint32 i = 0u; i < Weapons; ++i)
+	{
+		const SRecordId record = FindRecord(registry.Live(), FString::Format("/Project/Weapons{}/W{}.frt", i % 8u, i).View());
+		query_bench::SBenchWeapon expected;
+		expected.Damage = static_cast<float>(i + 1u);
+		expected.Rate = 600.f;
+		complete += GetDouble(registry.Live(), record, "DPS") == std::optional<double>(query_bench::ComputeBenchDps(expected)) ? 1u : 0u;
+	}
+	EXPECT_EQ(complete, Weapons);
+
+	// Two records whose steps were never queued: nothing will complete them.
+	SRegistryDelta orphans;
+	for (const FStringView path : { FStringView("/Project/B.frt"), FStringView("/Project/A.frt") })
+	{
+		SRecordUpsert record = MakePendingWeapon(types, 1.0);
+		record.FileMountPath = FString(path);
+		record.Guid = MakeProvisionalGuid(path);
+		orphans.FileUpserts.push_back(MakeFile(path));
+		orphans.RecordUpserts.push_back(std::move(record));
+	}
+	SAssetRegistryTestAccess::Commit(registry, std::move(orphans));
+	EXPECT_FALSE(registry.WaitUntilSettled(120.0, &pending));
+	EXPECT_EQ(pending, (std::vector<FString> { "/Project/A.frt", "/Project/B.frt" }));
 	registry.ShutDown();
 }
 

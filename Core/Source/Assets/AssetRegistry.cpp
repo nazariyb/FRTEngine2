@@ -3310,6 +3310,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * is over; a step whose type a release left a stub is parked the same way until the next module load.
 	 */
 	static constexpr double DeferredSliceMs = 1.0;
+	// A slice of WaitUntilSettled, where no frame waits: each slice ends with one commit and one published view.
+	static constexpr double SettleSliceMs = 50.0;
 	// What a frame keeps for its own end after the step's slice (the slice's checks fall between rows; the snapshot check
 	// and Broadcast follow it), so that commit and slice together stay inside FrameBudgetMs, also when the machine is
 	// busy: a 5k-row table's first frame (its TagsPending commit, the step's start and rows) ends about here.
@@ -3871,7 +3873,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			const double remaining = Desc.FrameBudgetMs - DeferredFrameMarginMs - MillisecondsSince(frameStart);
 			if (bUnbounded)
 			{
-				RunDeferredSlice(DeferredSliceMs);
+				RunDeferredSlice(bSettling ? SettleSliceMs : DeferredSliceMs);
 			}
 			else if (remaining > 0.0 || !bCommitted)
 			{
@@ -4288,6 +4290,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::unique_ptr<CTreeCache> TreeCache;
 	std::deque<SDeferredGather> DeferredGathers;
 	std::vector<SDeferredGather> DeferredDroppedInRelease;
+	bool bSettling = false;   // inside WaitUntilSettled
 	std::optional<SDeferredRun> DeferredCurrent;
 	TStringMap<uint64> DeferredLatest;   // each waiting path's newest SDeferredGather::Generation
 	uint64 DeferredSerial = 0u;
@@ -4366,6 +4369,59 @@ bool CAssetRegistry::WaitForInitialScan (double TimeoutSeconds)
 	return Impl->WaitUntil([this] { return Impl->State == EScanState::Ready; }, TimeoutSeconds);
 }
 
+bool CAssetRegistry::AreRecordsSettled () const noexcept
+{
+	return Impl->State == EScanState::Ready && !Impl->HasDeferredWork();
+}
+
+std::vector<FString> CAssetRegistry::GetPendingRecords () const
+{
+	std::vector<FString> paths;
+	const CRegistryView& view = Impl->Store->Live();
+	const SRegistryTables& tables = GetTables(view);
+	for (uint32 row = 0u; row < tables.Assets.File.Size(); ++row)
+	{
+		if (tables.Assets.File[row] != InvalidRow && HasAnyFlags(tables.Assets.Flags[row], ERecordFlags::TagsPending))
+		{
+			SAssetData data;
+			if (view.GetRecord(SRecordId { row, static_cast<uint32>(view.GetRevision()) }, data))
+			{
+				paths.push_back(std::move(data.MountPath));
+			}
+		}
+	}
+	std::sort(paths.begin(), paths.end());
+	return paths;
+}
+
+bool CAssetRegistry::WaitUntilSettled (double TimeoutSeconds, std::vector<FString>* OutPending)
+{
+	SImpl& impl = *Impl;
+	if (OutPending != nullptr)
+	{
+		OutPending->clear();
+	}
+	const uint64 start = platform::ReadTimestamp();
+	bool bSettled = WaitForInitialScan(TimeoutSeconds);
+	if (bSettled && impl.State == EScanState::Ready && !impl.bQuiesced && impl.HasDeferredWork())
+	{
+		const uint64 settling = platform::ReadTimestamp();
+		const uint64 before = impl.Counters.DeferredGathers;
+		impl.bSettling = true;
+		bSettled = impl.WaitUntil([&] { return AreRecordsSettled(); },
+			TimeoutSeconds >= 0.0 ? std::max(0.0, TimeoutSeconds - MillisecondsSince(start) / 1000.0) : -1.0);
+		impl.bSettling = false;
+		log::Info(LogCategory, "waited {:.1f} ms for the computed tags of {} record(s)", MillisecondsSince(settling), impl.Counters.DeferredGathers - before);
+	}
+	std::vector<FString> pending = GetPendingRecords();
+	bSettled = bSettled && pending.empty();
+	if (OutPending != nullptr)
+	{
+		*OutPending = std::move(pending);
+	}
+	return bSettled;
+}
+
 double CAssetRegistry::WaitBeforeBuildWorld ()
 {
 	SImpl& impl = *Impl;
@@ -4388,6 +4444,11 @@ double CAssetRegistry::WaitBeforeBuildWorld ()
 			}
 			return false;
 		}, -1.0);
+	}
+	if (std::vector<FString> pending; impl.State == EScanState::Ready && !WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		log::Error(LogCategory, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags", pending.size(),
+			pending.front());
 	}
 	const double waited = MillisecondsSince(start);
 	const SInitialScanReport& report = impl.Initial;
