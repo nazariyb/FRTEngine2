@@ -46,9 +46,47 @@
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Targets.h"
 #include "Jobs/WorkerPool.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
 
 using namespace frt;
 using namespace frt::assets;
+
+
+// Types of a module that comes late: a row type before and after it got meta::CookRowTags, and an asset with a cooked key.
+namespace late
+{
+struct SPlainRow
+{
+	int32 Points = 0;
+};
+
+struct STaggedRow
+{
+	int32 Points = 0;
+};
+
+struct SBanner
+{
+	int32 Height = 0;
+};
+}
+
+FRT_DECLARE_TYPE(late::SPlainRow, "CatalogTest.LateRow");
+FRT_DECLARE_TYPE(late::STaggedRow, "CatalogTest.LateRow");
+FRT_DECLARE_TYPE(late::SBanner, "CatalogTest.LateBanner");
+
+FRT_REFLECT_STRUCT(late::SPlainRow, meta::TableRow)
+	FRT_FIELD(Points)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(late::STaggedRow, meta::TableRow, meta::CookRowTags)
+	FRT_FIELD(Points)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(late::SBanner, meta::DataAsset)
+	FRT_FIELD(Height, meta::CookTag)
+FRT_REFLECT_END()
 
 
 namespace
@@ -383,6 +421,44 @@ TEST_F(DevCatalogViewTest, AMetaEditedAloneCountsWhereTheRuleDependsOnTheTarget)
 	const SDevCatalogViewCounters settled = dev.GetCounters();
 	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), without);
 	EXPECT_EQ(dev.GetCounters().RulesResolved - settled.RulesResolved, 1u) << "a meta that was followed is not asked about again";
+}
+
+// A module that comes, or comes back changed, need not change the registry: no record is of its new type yet, and an attribute
+// that ships what the records hold already makes nothing stale.
+TEST_F(DevCatalogViewTest, ATypeThatRegistersWithNoCommitCounts)
+{
+	Write("Tables/Late.frt", "$type: frt.DataTable\n$rowType: CatalogTest.LateRow\nRows:\n  Orc: { Points: 3 }\n  Elf: { Points: 4 }\n");
+	std::optional<test::CScopedTestTypes> plain(std::in_place, std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<late::SPlainRow>() },
+		"Core-Test.LateRow");
+	ASSERT_TRUE(plain->IsRegistered());
+	StartRegistry();
+	const CDevCatalogView dev(*Registry);
+	const SAssetId64 table = MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "dev-catalog-view", "Tables/Late.frt"), 0u });
+	ASSERT_NE(FindCatalogRowTable(*dev.GetView(), table), nullptr);
+	EXPECT_FALSE(FindCatalogRowTable(*dev.GetView(), table)->bRowColumns);
+	const uint64 revision = Registry->GetRevision();
+
+	// The row type again, with meta::CookRowTags.
+	plain.reset();
+	const test::CScopedTestTypes tagged({ test::TypeDescOf<late::STaggedRow>() }, "Core-Test.LateRow");
+	ASSERT_TRUE(tagged.IsRegistered());
+	ASSERT_EQ(Registry->GetRevision(), revision) << "nothing was committed";
+	const SCatalogTable* rows = FindCatalogRowTable(*dev.GetView(), table);
+	ASSERT_NE(rows, nullptr);
+	EXPECT_TRUE(rows->bRowColumns);
+	EXPECT_EQ(rows->Columns.size(), 1u) << "$Name";
+
+	// A type with a cooked key that nothing is of.
+	const uint32 wholeBuilds = dev.GetCounters().WholeBuilds;
+	const test::CScopedTestTypes asset({ test::TypeDescOf<late::SBanner>() }, "Core-Test.LateAsset");
+	ASSERT_TRUE(asset.IsRegistered());
+	const SCatalogTable* banners = FindCatalogTypeTable(*dev.GetView(), test::CScopedTestTypes::Find<late::SBanner>());
+	ASSERT_NE(banners, nullptr) << "a query on it finds nothing, and is no error";
+	EXPECT_NE(FindCatalogColumn(*banners, "Height"), nullptr);
+	EXPECT_EQ(Registry->GetRevision(), revision);
+	EXPECT_EQ(dev.GetCounters().WholeBuilds, wholeBuilds + 1u);
+	(void)dev.GetView();
+	EXPECT_EQ(dev.GetCounters().WholeBuilds, wholeBuilds + 1u) << "once";
 }
 
 TEST_F(DevCatalogViewTest, ValidateReportsAPrimaryAssetOutsideItsTypesDirectories)

@@ -52,6 +52,7 @@ struct SCookedKeys
 		bool bLabels = false;               // $Labels is listed
 		bool bBound = false;                // a record type of this process
 		bool bPrimary = false;              // its assets have primary names ($PrimaryName)
+		bool bRowTags = false;              // a row type with meta::CookRowTags: its tables have columns, if only $Name's
 
 		[[nodiscard]] bool IsEmpty () const noexcept { return Keys.empty() && !bLabels; }
 		bool operator== (const SType&) const = default;

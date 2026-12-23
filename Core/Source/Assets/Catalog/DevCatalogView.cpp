@@ -13,6 +13,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Targets.h"
 #include "Hash/StableHash.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -30,6 +31,7 @@ struct CDevCatalogView::SImpl
 	std::optional<CStoredCookRules> CookRules;    // null until the first build
 	uint64 Revision = 0u;                         // the registry's that Data is of
 	uint64 RuleFiles = 0u;
+	uint32 TypeGeneration = 0u;                   // the type registry's: a type may register with no commit
 	bool bScanComplete = false;
 	uint32 WholeBuilds = 0u;
 
@@ -51,7 +53,8 @@ struct CDevCatalogView::SImpl
 	void Update ()
 	{
 		const CRegistryView& view = Registry.Live();
-		if (CookRules && Revision == view.GetRevision() && bScanComplete == Registry.IsInitialScanComplete())
+		const uint32 typeGeneration = reflect::CTypeRegistry::Get().GetGeneration();
+		if (CookRules && Revision == view.GetRevision() && TypeGeneration == typeGeneration && bScanComplete == Registry.IsInitialScanComplete())
 		{
 			return;
 		}
@@ -77,6 +80,7 @@ struct CDevCatalogView::SImpl
 		}
 		Revision = view.GetRevision();
 		RuleFiles = ruleFiles;
+		TypeGeneration = typeGeneration;
 		bScanComplete = Registry.IsInitialScanComplete();
 	}
 };

@@ -319,6 +319,7 @@ struct CTypeRegistry::SStorage
 
 	char LastError[512] = {};
 	uint32 ErrorCount = 0u;
+	uint32 Generation = 0u;
 
 	explicit SStorage (const SLimits& InLimits) noexcept
 		: Limits(InLimits)
@@ -2605,6 +2606,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 void CTypeRegistry::Finalize ()
 {
+	++Storage->Generation;
 	CFinalizer(*this, *Storage).Run();
 }
 
@@ -2659,6 +2661,11 @@ uint32 CTypeRegistry::GetCount () const noexcept
 	return Storage->TypeCount;
 }
 
+uint32 CTypeRegistry::GetGeneration () const noexcept
+{
+	return Storage->Generation;
+}
+
 HDataNode CTypeRegistry::GetDefaultsTree (TypeId Type) const noexcept
 {
 	const SStorage& s = *Storage;
@@ -2702,6 +2709,7 @@ void CTypeRegistry::ReleaseModule (const platform::SModuleImage& Image)
 	{
 		return;
 	}
+	++s.Generation;
 	std::vector<uint8> modules(s.Modules.Count, 0u);
 	for (uint32 i = 0u; i < s.Modules.Count; ++i)
 	{

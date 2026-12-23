@@ -632,7 +632,8 @@ SCookedKeys MakeCookedKeys (std::span<const SCookedTagsList> Listed)
 		const reflect::TypeId type = static_cast<reflect::TypeId>(t);
 		SCookedKeys::SType& keys = out.Types[t];
 		keys.bBound = IsBoundRecordType(type);
-		if (!keys.bBound || (IsRowType(type) && !CooksRows(type)))
+		keys.bRowTags = keys.bBound && IsRowType(type) && CooksRows(type);
+		if (!keys.bBound || (IsRowType(type) && !keys.bRowTags))
 		{
 			continue;
 		}
