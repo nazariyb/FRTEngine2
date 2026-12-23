@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/MigrateInput.h"
 #include "Assets/Meta/MigrateMaterials.h"
@@ -135,7 +136,9 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
  * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, once the run
  * is complete, the record of Recorded, or in a dry run, which records nothing, Recorded added to DryRunRecorded instead,
  * the names the functions after it see as recorded (SMigrateContext::DryRunRecorded); a record that cannot be written
- * leaves it incomplete.
+ * leaves it incomplete. Nothing runs while the writer's journal holds an unfinished operation: the host finishes one at its
+ * start, so this one could not be finished. Its files are half way (moved and not written, say), and a step that finds
+ * nothing left to do among them would be recorded over a root that is not migrated.
  */
 SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral Recorded, const SMigrateContext& Context,
 	std::vector<FStringLiteral>& DryRunRecorded)
@@ -144,6 +147,12 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral R
 	if (Run == nullptr)
 	{
 		result.Error = FString::Format("{} has no function", What);
+		return result;
+	}
+	if (const std::optional<SOpJournalEntry> unfinished = Context.Writer != nullptr ? Context.Writer->GetUnfinished() : std::nullopt; unfinished.has_value())
+	{
+		result.Error = FString::Format("{} was not run: the operation '{}' is unfinished in {}. The next start tries to finish it and says what it cannot "
+			"write; nothing else in the root is written until then", What, unfinished->Op.Verb, unicode::ToDisplayText(FString::FromPath(Context.Writer->GetJournalPath())));
 		return result;
 	}
 	SMigrateContext context = Context;

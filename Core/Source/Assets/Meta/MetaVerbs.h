@@ -84,7 +84,9 @@ struct SMigratePlan
  * part's record back; its result merges its parts' and is complete while every part is, and lists each of them (Parts). A
  * part Context.SkipParts names is listed and not run. A step that is not complete is
  * not recorded and the next one still runs (each is its own commit, and a later step refuses what it needs from an
- * earlier one). Each result's bWasRecorded and bRecorded are the file's (every name of the step,
+ * earlier one), except while Context.Writer's journal holds an unfinished operation: then none runs or is recorded, each
+ * with an Error that names it, since its files are half way and the host could not finish it at its start. Each result's
+ * bWasRecorded and bRecorded are the file's (every name of the step,
  * GetMigrationRecordedNames) before and after the step; OnStep sees the result before the next step runs (AssetTool
  * prints it), with WaitsFor null.
  *

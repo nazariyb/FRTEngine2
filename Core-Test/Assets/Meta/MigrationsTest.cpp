@@ -4,7 +4,8 @@
 // the root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root
 // records; the parts of a step that migrates per kind are steps in that: --all runs only the ones the root lacks and lists the
 // others as recorded already, the step by name runs every one; a step is recorded only once it is complete (no file left
-// for a person, whatever its problems) and never by a dry run, and a step left incomplete does not stop the next; a dry
+// for a person, whatever its problems) and never by a dry run, and a step left incomplete does not stop the next, but no
+// step runs or is recorded while the root's journal holds an operation that could not be finished; a dry
 // run writes nothing (every file's bytes and modification time stay), previews no step after one that would write, and
 // tells each step the names its earlier complete steps and parts would have recorded (a run that writes, none); a step
 // this engine cannot run is refused naming its milestone (a test table's: since C9's availability commit every step of
@@ -35,7 +36,9 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/MigrateModels.h"
@@ -834,6 +837,45 @@ TEST_F(MigrationsTest, AllRunsOnlyThePartsTheRootLacksAndTheStepByNameRunsEveryP
 		}
 		EXPECT_EQ(results[0].Changed, changed);
 	}
+}
+
+// An operation the root's journal still holds is one the host could not finish when it started: its files are half way, some
+// moved and not yet written, so a step that finds nothing left to do there says nothing about the root.
+TEST_F(MigrationsTest, AnOperationLeftUnfinishedKeepsEveryStepFromRunningAndFromBeingRecorded)
+{
+	static constexpr SMigrationStep table[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, DocsParts } };
+	SetMigrationStepsForTest(table);
+	CRulesTree tree("Незавершена дія");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	CMigrateRig rig(tree, true);
+	ASSERT_TRUE(rig.bOpened);
+	CCollectedOutput output;
+	const SMigrateContext context = rig.Context(root, output, false);
+	ASSERT_NE(context.Writer, nullptr);
+	tree.WriteProjectContent("a.bin");
+	SCreateMetaRequest request;
+	request.Source = "/Project/a.bin";
+	context.Writer->SetStopAfterStepForTest(0u);
+	(void)CreateMeta(*context.Writer, request);
+	ASSERT_TRUE(context.Writer->GetUnfinished().has_value());
+
+	std::vector<SMigrateResult> results;
+	EXPECT_FALSE(PlanAndRun("", context, &results));
+	ASSERT_EQ(results.size(), 2u);
+	for (const SMigrateResult& result : results)
+	{
+		EXPECT_FALSE(result.bComplete || result.bRecorded);
+		EXPECT_TRUE(result.Error.View().Contains("the operation 'create-meta' is unfinished")) << result.Error.CStr();
+	}
+	EXPECT_TRUE(FakeRuns.empty());
+	EXPECT_FALSE(platform::Stat(GetMigrationsPath(root)).has_value());
+
+	// What the next start does; then both run.
+	FString error;
+	ASSERT_TRUE(context.Writer->RollForward(&error)) << error.CStr();
+	EXPECT_TRUE(PlanAndRun("", context));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "first", "docs" }));
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "first" }));
 }
 
 // A root that records a part-split step under its own name but lacks the available part's Recorded name is behind: the
