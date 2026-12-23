@@ -27,6 +27,7 @@ struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
  *
  * Shipped. ForEachBundleMember, ForEachPrimary and GetView answer for what a package holds, in dev too: a record the cook
  * leaves out (an EditorOnly or excluded asset) is in none of them, though its id, its path and its name resolve in dev.
+ * ForEachOmittedBundleMember names the members left out that way, so that a request can say what it does not load.
  *
  * Ids. Every id a catalog returns is canonical: aliases (consolidated GUIDs, renamed sub-asset labels, row pins, §4.6,
  * §7.3) resolve through ResolveAlias, and ForEachHardDependency yields canonical targets, so a payload's references and
@@ -44,7 +45,7 @@ struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
  *
  * Module ABI v9 (decision 2, Engine/GameModule.h): game code reaches the const queries through CAssetManager::GetCatalog
  * and CStreamableManager::GetCatalog, so ICatalog, which Core implements and the game calls, grows only by appending
- * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the four
+ * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the five
  * after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
  * non-const members are the manager's alone.
  *
@@ -135,5 +136,17 @@ public:
 	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const = 0;
 	// What runtime queries read (§10.6); valid until the next Tick. Never null.
 	[[nodiscard]] virtual const SCatalogView* GetView () const = 0;
+	/**
+	 * Visits the direct members of Id's bundle that ForEachBundleMember leaves out, by id: those the cook does not ship, and
+	 * those that name no record here (Find answers nullopt). A request's expansion logs one line for each (§10.3), and needs
+	 * them named: after ForEachBundleMember alone, a bundle without members, which is no news, looks like one whose members
+	 * were all left out. Default: none (a cooked catalog: its cook said so).
+	 */
+	virtual void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+	{
+		(void)Id;
+		(void)Bundle;
+		(void)Visit;
+	}
 };
 }

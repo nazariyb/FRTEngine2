@@ -341,6 +341,23 @@ TEST(AssetManagerApiTest, TheFakeCatalogAnswersBundlesAndPrimaryIdsAsACatalogMus
 	EXPECT_FALSE(catalog.ForEachBundleMember(TestId(6u), "World", visit)) << "not a primary asset";
 	EXPECT_TRUE(members.empty());
 
+	// A bundle whose members the cook all left out answers as an empty one does, but for the members it names as omitted.
+	catalog.SetOmittedBundleMembers(TestId(5u), "UI", { TestId(8u), TestId(3u) });
+	EXPECT_TRUE(catalog.ForEachBundleMember(TestId(5u), "UI", visit));
+	catalog.ForEachOmittedBundleMember(TestId(5u), "Empty", visit);
+	catalog.ForEachOmittedBundleMember(TestId(5u), "World", visit);
+	catalog.ForEachOmittedBundleMember(TestId(6u), "UI", visit);
+	EXPECT_TRUE(members.empty());
+	catalog.ForEachOmittedBundleMember(TestId(5u), "ui", visit);
+	expected = { TestId(3u), TestId(8u) };
+	std::sort(expected.begin(), expected.end(), [] (SAssetId64 A, SAssetId64 B) { return A.Value < B.Value; });
+	EXPECT_EQ(members, expected);
+	catalog.RemoveBundle(TestId(5u), "UI");
+	members.clear();
+	EXPECT_FALSE(catalog.ForEachBundleMember(TestId(5u), "UI", visit));
+	catalog.ForEachOmittedBundleMember(TestId(5u), "UI", visit);
+	EXPECT_TRUE(members.empty());
+
 	SPrimaryAssetId id;
 	EXPECT_TRUE(catalog.GetPrimaryId(TestId(5u), id));
 	EXPECT_EQ(ToText(id), "ApiTest.Weapon:Rifle");

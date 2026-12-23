@@ -5,7 +5,7 @@
 // interfaces' virtual signatures with every type they pass; within 9, from M7 (M7 decision 1), SMaterial and the material
 // façade's LoadOrCreateMaterial; since version 10 (M9a decisions 1-8) the payloads SRenderModel, SMesh, SMeshSection and
 // SMaterial's v10 layout, Comp_RenderModel, TAssetSpan, MakeMesh, FromMesh and the façades' TAssetPtr signatures,
-// IAssetType's vtable and every layout it passes, and IBuildContext's two appended members; within 10, ICatalog's four
+// IAssetType's vtable and every layout it passes, and IBuildContext's two appended members; within 10, ICatalog's five
 // virtuals after FindAssetId with SPrimaryAssetId and SCatalogView, and EFieldFlags::CookRowTags - has its size and member
 // offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are references offsetof
 // cannot name, fails its test instead) until the version is bumped with it - or, for a change within one ABI version (an
@@ -384,6 +384,8 @@ static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachPrimary),
 static_assert(std::is_same_v<decltype(&assets::ICatalog::GetPrimaryId),
 	bool (assets::ICatalog::*) (assets::SAssetId64, assets::SPrimaryAssetId&) const>);
 static_assert(std::is_same_v<decltype(&assets::ICatalog::GetView), const assets::SCatalogView* (assets::ICatalog::*) () const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachOmittedBundleMember),
+	void (assets::ICatalog::*) (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const>);
 static_assert(sizeof(assets::SPrimaryAssetId) == 32u && alignof(assets::SPrimaryAssetId) == 8u);
 static_assert(offsetof(assets::SPrimaryAssetId, AliasId) == 0u && offsetof(assets::SPrimaryAssetId, Name) == 8u);
 static_assert(sizeof(assets::SCatalogView) == 56u && offsetof(assets::SCatalogView, Types) == 0u && offsetof(assets::SCatalogView, Rows) == 16u
@@ -1004,6 +1006,7 @@ public:
 	virtual void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView, assets::SAssetId64)> Visit) const = 0;
 	virtual bool GetPrimaryId (assets::SAssetId64 Id, assets::SPrimaryAssetId& Out) const = 0;
 	virtual const assets::SCatalogView* GetView () const = 0;
+	virtual void ForEachOmittedBundleMember (assets::SAssetId64 Id, FStringView Bundle, TFunctionRef<void (assets::SAssetId64)> Visit) const = 0;
 };
 }
 
@@ -1026,6 +1029,7 @@ public:
 	void ForEachPrimary (FStringView, TFunctionRef<void (FStringView, assets::SAssetId64)>) const override { Called = "ForEachPrimary"; }
 	bool GetPrimaryId (assets::SAssetId64, assets::SPrimaryAssetId&) const override { Called = "GetPrimaryId"; return false; }
 	const assets::SCatalogView* GetView () const override { Called = "GetView"; return nullptr; }
+	void ForEachOmittedBundleMember (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const override { Called = "ForEachOmittedBundleMember"; }
 
 	mutable const char* Called = "";
 };
@@ -1076,6 +1080,8 @@ TEST(GameModuleAbiTest, ICatalogsVtableKeepsItsSlotOrder)
 	expect("GetPrimaryId");
 	(void)frozen.GetView();
 	expect("GetView");
+	frozen.ForEachOmittedBundleMember(id, "UI", visitId);
+	expect("ForEachOmittedBundleMember");
 }
 
 TEST(GameModuleAbiTest, CKeyWriterKeepsItsErrorWhereInlineCodeReadsIt)

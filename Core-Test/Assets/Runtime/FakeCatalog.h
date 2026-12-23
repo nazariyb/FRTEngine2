@@ -44,8 +44,8 @@
  *   run in every Tick (a registry committing during a wait), a settable next deadline and the view the test built
  *   (SetView). A record added by its SAssetId hands that id out (FindAssetId, so the manager's slot carries it, M9a's S0
  *   amendment O20); one added by its id64 alone has none to hand out, and FindAssetId answers nullopt for it, as M6's
- *   catalogs did for every record. Every primary asset and bundle member counts as shipped: a test of one that is not
- *   leaves it out.
+ *   catalogs did for every record. Every primary asset and bundle member counts as shipped, but the members a test gives
+ *   SetOmittedBundleMembers.
  * - CFakeBuildProvider: an IBuildProvider whose answer per id the test scripts - Ready (the default for an id it was never
  *   told about), Building for a number of ticks (or until Finish), Failed - with the calls it received recorded; a build
  *   that finishes, a rebuild after ReportReadFailure and a Retry run the test's OnBuilt first (to publish the chunks).
@@ -148,7 +148,25 @@ public:
 	{
 		SetBundle(Owner, Bundle, std::span<const SAssetId64>(Members.begin(), Members.size()));
 	}
-	void RemoveBundle (SAssetId64 Owner, FStringView Bundle) { Bundles.erase({ Owner.Value, FString(Bundle).FoldCase() }); }
+	// The members of Owner's bundle Bundle that the cook leaves out: exactly Members, which only ForEachOmittedBundleMember
+	// visits. The bundle is there then, with no other member until SetBundle gives it some.
+	void SetOmittedBundleMembers (SAssetId64 Owner, FStringView Bundle, std::initializer_list<SAssetId64> Members)
+	{
+		const std::pair<uint64, FString> key { Owner.Value, FString(Bundle).FoldCase() };
+		(void)Bundles[key];
+		std::set<uint64>& omitted = OmittedMembers[key];
+		omitted.clear();
+		for (const SAssetId64 member : Members)
+		{
+			omitted.insert(member.Value);
+		}
+	}
+	void RemoveBundle (SAssetId64 Owner, FStringView Bundle)
+	{
+		const std::pair<uint64, FString> key { Owner.Value, FString(Bundle).FoldCase() };
+		Bundles.erase(key);
+		OmittedMembers.erase(key);
+	}
 	// What GetView answers; the test keeps what the view's spans point into.
 	void SetView (const assets::SCatalogView& InView) { View = InView; }
 	void SetInitialScanComplete (bool bComplete) { bScanComplete = bComplete; }
@@ -303,6 +321,19 @@ public:
 
 	[[nodiscard]] const assets::SCatalogView* GetView () const override { return &View; }
 
+	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
+	{
+		const auto it = OmittedMembers.find({ Id.Value, FString(Bundle).FoldCase() });
+		if (it == OmittedMembers.end() || !PrimaryIds.contains(Id.Value))
+		{
+			return;
+		}
+		for (const uint64 member : it->second)
+		{
+			Visit(SAssetId64 { member });
+		}
+	}
+
 private:
 	std::map<uint64, SRecord> Records;
 	std::map<uint64, uint64> Aliases;
@@ -311,8 +342,9 @@ private:
 	std::map<std::pair<uint32, FString>, uint64> Primaries;
 	std::map<std::pair<uint32, FString>, uint64> FormerPrimaries;
 	std::map<uint64, assets::SPrimaryAssetId> PrimaryIds;
-	// (owner, folded bundle name) -> its members, by id.
+	// (owner, folded bundle name) -> its members, by id: the shipped ones, and those left out.
 	std::map<std::pair<uint64, FString>, std::set<uint64>> Bundles;
+	std::map<std::pair<uint64, FString>, std::set<uint64>> OmittedMembers;
 	assets::SCatalogView View;
 	std::vector<SAssetId64> Changed;
 	bool bScanComplete = true;

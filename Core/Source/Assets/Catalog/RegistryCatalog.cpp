@@ -871,6 +871,9 @@ const SCatalogView* CRegistryCatalog::GetView () const
 	return Impl->DevView.GetView();
 }
 
+void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 /*Id*/, FStringView /*Bundle*/, TFunctionRef<void (SAssetId64 Member)> /*Visit*/) const
+{}
+
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept
 {
 	return Impl->Registry;
