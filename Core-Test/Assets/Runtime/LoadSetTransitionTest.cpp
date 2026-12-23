@@ -492,6 +492,38 @@ TEST(LoadSetTransition, OnlyWhatTheOldSetAloneHeldGoes)
 	ASSERT_TRUE(world.Finish(next));
 }
 
+// The ids of the next level are read from an asset only the old set holds, as a level definition's reference to the next one is:
+// unloading that asset takes them away in the middle of the call.
+TEST(LoadSetTransition, TheIdsMayLieInAnAssetOfTheOldSet)
+{
+	for (const bool bBundles : { false, true })
+	{
+		CTransitionWorld world;
+		world.AddBlob(1u);
+		world.AddBlob(2u);
+		world.World.Catalog.AddPrimary("TransitionTest.Level", "Next", TestId(2u));
+		std::vector<SAssetId64> inPayload = Ids({ 2u });
+		uint32 unloads = 0u;
+		world.World.Types.Blob.UnloadHook = [&] (const SUnloadContext& Ctx)
+		{
+			if (Ctx.Id == TestId(1u))
+			{
+				++unloads;
+				inPayload.front() = SAssetId64 {};   // its memory is anybody's from here on
+			}
+		};
+		CLoadSet old("Old");
+		CLoadSet next("Next");
+		old.Preload(Ids({ 1u }));
+		ASSERT_TRUE(world.Finish(old));
+		bBundles ? CLoadSet::Transition(old, next, inPayload, { "UI" }) : CLoadSet::Transition(old, next, inPayload);
+		EXPECT_EQ(unloads, 1u) << "inside the call";
+		ASSERT_TRUE(world.Finish(next));
+		EXPECT_EQ(world.StateOf(2u), EAssetState::Ready) << bBundles;
+		world.World.Types.Blob.UnloadHook = nullptr;
+	}
+}
+
 TEST(LoadSetTransition, AFailureInTheNewSetDoesNotBringTheOldOneBack)
 {
 	CTransitionWorld world;

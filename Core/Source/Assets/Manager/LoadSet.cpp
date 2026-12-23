@@ -397,13 +397,17 @@ void CLoadSet::Clear ()
 void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetId64> NewIds, std::initializer_list<FStringView> Bundles,
 	std::source_location Where)
 {
+	// Copies: the caller may have read them from an asset of Old's (a level names the next one), which does not outlive step 4.
+	const std::vector<SAssetId64> ids(NewIds.begin(), NewIds.end());
+	SRequestPart part;
+	part.Bundles = CStreamableManager::SImpl::CopyBundleNames(std::span<const FStringView>(Bundles.begin(), Bundles.size()));
 	CStreamableManager::SImpl* const manager = CStreamableManager::SImpl::GetCurrent();
 	if (manager == nullptr)
 	{
 		Old.Clear();
-		if (!NewIds.empty())
+		if (!ids.empty())
 		{
-			New.Preload(NewIds, ELoadPriority::High, Where);   // which says that nothing runs to load it
+			New.Preload(ids, ELoadPriority::High, Where);   // which says that nothing runs to load it
 		}
 		return;
 	}
@@ -420,16 +424,14 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 	{
 		(void)manager->PumpUntil([manager] { return manager->Catalog.IsInitialScanComplete(); }, -1.0, EPumpScope::Wait);
 	}
-	SRequestPart part;
-	part.Bundles = CStreamableManager::SImpl::CopyBundleNames(std::span<const FStringView>(Bundles.begin(), Bundles.size()));
 	std::vector<SAssetId64> toVisit;
 	if (part.Bundles.empty())
 	{
-		toVisit.assign(NewIds.begin(), NewIds.end());
+		toVisit = ids;
 	}
 	else
 	{
-		for (const SAssetId64 id : NewIds)
+		for (const SAssetId64 id : ids)
 		{
 			part.Roots.push_back(SRequestRoot { id, {} });
 		}
@@ -509,13 +511,13 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 	}
 
 	// 5. New's request, which finds what stayed; then the pins go. No ids: nothing to ask for, and New stays as empty as it was.
-	if (NewIds.empty())
+	if (ids.empty())
 	{
 		return;
 	}
 	if (part.Bundles.empty())
 	{
-		New.Preload(NewIds, ELoadPriority::High, Where);
+		New.Preload(ids, ELoadPriority::High, Where);
 	}
 	else
 	{
