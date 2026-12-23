@@ -86,7 +86,7 @@ inline constexpr uint8 JournalMagic[8] = { 'F', 'R', 'T', 'A', 'J', 'R', 'N', '1
 // ValidatedAtRevision; 7 (M6 decision 9): each type name, and each computed-tags item's type names, with the (configuration
 // id, CodeStamp) pairs their tags were gathered under beside a TagSchemaHash that mixes no CodeStamp any more (the
 // snapshot's TYPETABLES carry the same pairs). An older journal is dropped, never migrated.
-inline constexpr uint32 JournalFormatVersion = 7u;
+inline constexpr uint32 JournalFormatVersion = 8u;
 inline constexpr uint32 JournalHeaderBytes = 40u;
 
 // The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence and ValidatedAtRevision

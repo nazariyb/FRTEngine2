@@ -492,7 +492,10 @@ struct SAssetsTable
 	CPagedColumn<SPoolRange> BaseEdges;                   // the record's slice of SGraphTables::BaseEdges
 	CPagedBitmap BaseEdgesMasked;                         // the slice is superseded (or the record removed)
 	CPagedColumn<SPoolRange> OverflowEdges;               // the record's edges since the last compaction
-	CPagedColumn<uint32> Redirect;                        // SRedirectsTable row (aliases, former paths), InvalidRow = none
+	CPagedColumn<uint32> Redirect;                        // SRedirectsTable row (the lists few records have), InvalidRow = none
+	// A table's row type (what its rows are, also when it has none), InvalidTypeId for any other record and while this
+	// process lacks the type (SPendingTypeTags::RowTypes).
+	CPagedColumn<reflect::TypeId> RowType;
 };
 
 // SUBENTRY. Owner = InvalidRow: a removed row. A record's sub-entries are FirstSub .. FirstSub + NumSubs.
@@ -525,12 +528,30 @@ struct SAliasEntry
 	uint64 TargetSub = 0u;
 };
 
-// The aliases and former paths of the records that have any (SAssetsTable::Redirect): few do, so one 4-byte column per
-// record instead of two ranges. A replaced list leaves the old one behind (never read again; CompactTables drops it).
+/**
+ * One bundle member of a record (§10.3; SRecordUpsert::Bundles): its reference field Field, declared in bundle
+ * Bundle, names Target. One row per distinct (bundle, target) of a record, in the order of its edges; bundle names compare
+ * under the portable fold and keep the spelling of the type's first declaration (GetDeclaredBundles). The edge itself says
+ * only that some bundle holds it (EDepFlags::Bundle), so SEdgeRow and every graph query stay as they are.
+ */
+struct SBundleRow
+{
+	uint32 Bundle = InvalidRow;         // NAMES
+	uint32 Target = InvalidRow;         // TARGETS row (never renumbered)
+	uint32 Field = InvalidRow;          // NAMES: the field path
+
+	bool operator== (const SBundleRow&) const noexcept = default;
+};
+
+// The lists that few records have (SAssetsTable::Redirect): the aliases, former paths and former names a record is still
+// found by, and its bundle members. One 4-byte column per record instead of four ranges, so a record
+// with none of them costs nothing. A replaced list leaves the old one behind (never read again; CompactTables drops it).
 struct SRedirectsTable
 {
 	CPagedColumn<SPoolRange> Aliases;                     // in SRegistryTables::AliasEntries
 	CPagedColumn<SPoolRange> FormerPaths;                 // in SRegistryTables::FormerPaths (PATHS ids)
+	CPagedColumn<SPoolRange> FormerNames;                 // in SRegistryTables::FormerNames (NAMES ids)
+	CPagedColumn<SPoolRange> Bundles;                     // in SRegistryTables::Bundles
 };
 
 /**
@@ -717,6 +738,14 @@ inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfigurati
 #else
 inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfiguration::None;
 #endif
+
+/**
+ * Whether a record of Type holds anything its type's fields decide: a tag key's value, or a reference's edge with its
+ * expected type and bundle. A type with neither has nothing a change of its schema would gather anew. A type with
+ * references alone (none of its fields is searchable) has a type table without keys, whose TagSchemaHash tells the next
+ * start whether what its records hold is what its fields declare now.
+ */
+[[nodiscard]] FRT_CORE_API bool HasGatheredFields (reflect::TypeId Type) noexcept;
 
 /**
  * A type table's (configuration id, CodeStamp) pairs, at most one per configuration (decision 9): the build of the
@@ -925,6 +954,11 @@ struct SPendingTypeTags
 	// By AssetId64 of a record or sub-entry row: the flags (Schemaless, StaleTags) the store added because the row or,
 	// for a record, one of its sub-entries is pending, that the row's producer did not set. Absent: none.
 	std::unordered_map<uint64, ERecordFlags> Added;
+	// By AssetId64 of a table record: the name of its row type (SRecordUpsert::PendingRowType) while this process lacks it.
+	// It needs no schema hash: the column says only which type the rows are of.
+	std::unordered_map<uint64, FString> RowTypes;
+
+	[[nodiscard]] bool IsEmpty () const noexcept { return Entries.empty() && RowTypes.empty(); }
 };
 
 // The flags the store added to a row (record or sub-entry, by AssetId64) for pending types (SPendingTypeTags::Added).
@@ -944,16 +978,34 @@ struct SPendingTypeTags
 /**
  * The per-commit primary directory (§10.1's core, decision 18): one entry per live record that has a primary alias - its
  * asset type's PrimaryAlias (frt.DataTable "DataTable", frt.InputActionMap "InputMap"), else its reflected type's
- * (meta::Primary("Weapon")) - and its name: the producer's PrimaryName, else the record's stem ($Name, §10.2). Found
- * through SRegistryIndices::PrimaryByName by HashPrimaryKey of the two under the portable fold, so `Weapon:rifle` finds
- * `Weapon:Rifle`; two live entries equal under the fold are a duplicate (NAME001), and neither resolves by name.
- * Record InvalidRow: a removed entry (its record went or lost its alias; garbage, few).
+ * (meta::Primary("Weapon")) - and its name (GetPrimaryNameId: the producer's PrimaryName, else the record's stem $Name,
+ * §10.2). Found through SRegistryIndices::PrimaryByName by HashPrimaryKey of the two under the portable fold, so
+ * `Weapon:rifle` finds `Weapon:Rifle`; two live entries equal under the fold are a duplicate (NAME001), and neither
+ * resolves by name. Record InvalidRow: a removed entry (its record went or lost its alias; garbage, few). The names the
+ * records had before are beside it, in SFormerNameTable.
  */
 struct SPrimaryTable
 {
 	CPagedColumn<uint32> Record;                          // ASSETS row, InvalidRow = removed
 	CPagedColumn<uint32> Alias;                           // NAMES
 	CPagedColumn<uint32> Name;                            // NAMES
+	uint32 Live = 0u;
+};
+
+/**
+ * The former primary names (§10.2): one entry per live record with a primary alias and distinct name it had before - from
+ * its meta's FormerNames, or from the id ledger (SIdLedgerName) for a name the meta no longer lists - except a name equal
+ * to its current one under the portable fold, which is no other name. The entries are claims, found like the current names
+ * (FormerNamesByName, HashPrimaryKey); ResolvePrimaryName alone decides which claim holds. Record InvalidRow: a removed
+ * entry (garbage, few).
+ */
+enum class EFormerNameSource : uint8 { Meta, Ledger };
+struct SFormerNameTable
+{
+	CPagedColumn<uint32> Record;                          // ASSETS row, InvalidRow = removed
+	CPagedColumn<uint32> Alias;                           // NAMES: the record's alias (a former name is one of that alias)
+	CPagedColumn<uint32> Name;                            // NAMES
+	CPagedColumn<EFormerNameSource> Source;
 	uint32 Live = 0u;
 };
 
@@ -1013,6 +1065,8 @@ struct SRegistryIndices
 	CPagedHashIndex TombstonesByGuid;         // TOMBSTONES rows, HashGuid
 	CPagedHashIndex PrimaryByName;            // SPrimaryTable rows, HashPrimaryKey(alias, name) (M5)
 	CPagedHashIndex PrimaryByRecord;          // SPrimaryTable rows, MixRegistryKey(ASSETS row) (M5)
+	CPagedHashIndex FormerNamesByName;        // SFormerNameTable rows, HashPrimaryKey(alias, former name)
+	CPagedHashIndex FormerNamesByRecord;      // SFormerNameTable rows, MixRegistryKey(ASSETS row)
 	CPagedHashIndex RowReferrersByRow;        // SRowReferrerTable rows, HashRowKey(table row, RowId) (M5)
 	// SUBENTRY rows whose key does not give their RowId (IsUnderivedRow: a `$id` pin, a CSV row renamed through the
 	// meta's SubAssets.Renamed), HashRowKey(owner's ASSETS row, MakeRowId(key)): FindTableRow finds any row by its key
@@ -1050,6 +1104,8 @@ struct SRegistryTables
 	SProblemTables Problems;
 	CPagedColumn<SAliasEntry> AliasEntries;
 	CPagedPool<uint32> FormerPaths;                              // PATHS ids
+	CPagedPool<uint32> FormerNames;                              // NAMES ids, as the metas list them
+	CPagedPool<SBundleRow> Bundles;
 	SRedirectsTable Redirects;
 	SMetaCopiesTable MetaCopies;
 	// METAS bytes (raw, not UTF-8 checked): compressed blocks, the last one open while MetaOpenFill < its RawSize.
@@ -1058,6 +1114,7 @@ struct SRegistryTables
 	uint64 MetaRawBytes = 0u;                                    // raw bytes of every copy in a block, dead ones too
 	STombstonesTable Tombstones;
 	SPrimaryTable Primaries;                                     // derived per commit and at load, never persisted (M5)
+	SFormerNameTable FormerPrimaries;                            // derived per commit and at load, never persisted
 	SRowReferrerTable RowReferrers;                              // derived per commit and at load, never persisted (M5)
 	SRegistryIndices Indices;
 
@@ -1069,9 +1126,10 @@ struct SRegistryTables
 	uint32 LiveRuleFiles = 0u;
 	uint32 LiveRecords = 0u;
 	uint32 LiveSubEntries = 0u;
-	// Items of Labels, Companions, the type tables' Multi pools, STRINGS, AliasEntries, FormerPaths and the REDIRECTS
-	// rows that no live row uses any more (replaced lists, dead rows' values): what CRegistryStore::CompactTables
-	// reclaims, with dead METAS and TOMBSTONES rows and the MetaBytes of replaced or removed copies.
+	// Items of Labels, Companions, the type tables' Multi pools, STRINGS, AliasEntries, FormerPaths, FormerNames, Bundles
+	// and the REDIRECTS rows that no live row uses any more (replaced lists, dead rows' values): what
+	// CRegistryStore::CompactTables reclaims, with dead METAS and TOMBSTONES rows and the MetaBytes of replaced or
+	// removed copies.
 	uint32 GarbagePoolItems = 0u;
 	uint64 GarbageMetaBytes = 0u;
 };
@@ -1090,6 +1148,17 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 	}
 	const auto it = Tables.Pending->Entries.find(Id64);
 	return it != Tables.Pending->Entries.end() ? &it->second : nullptr;
+}
+
+// The name of a table record's row type while this process lacks it (SPendingTypeTags::RowTypes); empty for none.
+[[nodiscard]] inline FStringView FindPendingRowType (const SRegistryTables& Tables, uint64 Id64) noexcept
+{
+	if (Tables.Pending == nullptr)
+	{
+		return {};
+	}
+	const auto it = Tables.Pending->RowTypes.find(Id64);
+	return it != Tables.Pending->RowTypes.end() ? it->second.View() : FStringView();
 }
 
 // The type table of a reflected type; null while the store has made none for it (no record of that type yet).
@@ -1198,8 +1267,18 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
 // A row's field path without its "Rows.<key>" or "Defaults" head (bRowSource: the path of a row's or a table default's
 // field, in its row type); any other path as it is.
 [[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource) noexcept;
-// The reference field of Type that a field path names (StripRowFieldHead's for a row): its fields in order, array indices
-// and map keys between them skipped, ending at the reference field. Null when none matches.
+// The same for the path of a row whose key is known: a key may hold dots ("Rows.Cal.50.Icon" is the field Icon of the row
+// "Cal.50"), which the path alone does not tell. A path under another key is read as above, by its first dot.
+[[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource, FStringView RowKey) noexcept;
+/**
+ * The reference field of Type that a field path names (StripRowFieldHead's for a row), read as the gatherer writes one: the
+ * fields in order, an array's index or a keyed array's or a map's key after the container it is in, to the reference or to
+ * an element of it ("Decals.0"). A key is never taken for a field: "Parts.Icon.Mesh" is the field Parts.Mesh under the key
+ * "Icon". A key may hold dots; where a path can then be read in two ways ("Parts.A.Skin.Icon": Parts.Skin.Icon under "A", or
+ * Parts.Icon under "A.Skin"), the reading with the fewest characters in keys counts. A path no reference spells whole - of a
+ * struct inside itself, whose walk stops where it repeats, or one written without its indices - is matched by its field
+ * names alone, whatever stands between them. Null when none matches.
+ */
 [[nodiscard]] FRT_CORE_API const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath);
 /**
  * The type an edge's reference field names (SReferenceInfo::Target), from the field path the edge records and the type
@@ -1209,9 +1288,20 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
  * missing), and binding a pending record does for its edges, so REF003 and DATA005 see the type again.
  */
 [[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource);
+// The same for the path of a row whose key is known (StripRowFieldHead).
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource, FStringView RowKey);
 // FindReferenceTarget for each declared edge of a decoded record that holds no expected type (its row's type for an edge
 // from a sub-entry): what a snapshot's or a journal's decode calls once a record's types resolve.
 FRT_CORE_API void RestoreExpectedTypes (SRecordUpsert& Record);
+/**
+ * A gathered record's bundle members (SRecordUpsert::Bundles) from its edges: each edge a bundle holds
+ * (EDepFlags::Bundle, not of an EditorOnly field) with the bundle its reference field declares (SReferenceInfo::Bundle,
+ * inherited by nested fields), in the spelling of the type's first declaration (GetDeclaredBundles). An edge from a table's
+ * row reads the row type. The edge alone keeps no name: SEdgeDecl and SAnalyzeResult are pinned layouts, and the field path
+ * gives the name back. A type that is not primary gets its rows too, though nothing reads them (GetBundleRows): no hash
+ * gathers a record again when its type becomes primary, so they must be there already.
+ */
+FRT_CORE_API void SetBundleDecls (SRecordUpsert& Record);
 
 // The subject row of a problem subject, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindProblemSubject (const SRegistryTables& Tables, FStringView Subject) noexcept;
@@ -1272,10 +1362,47 @@ FRT_CORE_API bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::
 FRT_CORE_API uint32 FindPrimaryRows (const SRegistryTables& Tables, FStringView Alias, FStringView Name, uint32& OutRow) noexcept;
 // The live SPrimaryTable row of an ASSETS row, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindPrimaryEntry (const SRegistryTables& Tables, uint32 AssetRow) noexcept;
+// What a primary asset is called (NAMES): the name its producer stored, else its file's stem (§10.2). The one place that
+// says so: the store's directory, the view and the cook ask it (GetPrimaryName in RegistryRecords.h gives the text).
+[[nodiscard]] inline uint32 GetPrimaryNameId (const SRegistryTables& Tables, uint32 AssetRow) noexcept
+{
+	const uint32 stored = Tables.Assets.PrimaryName[AssetRow];
+	return stored != InvalidRow ? stored : Tables.Assets.Name[AssetRow];
+}
+
+/**
+ * The record Alias:Name names (§10.2), over the whole registry, shipped or not: what every lookup by primary name asks -
+ * the catalog, the text references (ResolveTarget) and the cook, so that a package never finds a name dev refuses.
+ *
+ * - A record whose current name it is, when exactly one has it. Two or more are NAME001 duplicates: nothing.
+ * - Else the one record that had the name before (SFormerNameTable), whatever its cook rule: bFormer, a redirect (REF006).
+ *   Two or more records claiming it: nothing (NAME003). One step, no chain: the former name's record is the answer, and
+ *   its own current name is never looked up again as anybody's former one.
+ */
+struct SPrimaryNameMatch
+{
+	uint32 Row = InvalidRow;            // the ASSETS row it names; InvalidRow: none
+	uint32 LiveCount = 0u;              // records whose current name it is
+	uint32 FormerCount = 0u;            // records that had it before
+	bool bFormer = false;               // Row holds it as a former name
+	EFormerNameSource Source = EFormerNameSource::Meta;   // bFormer: where that claim comes from
+};
+// "its meta's FormerNames" or "the id ledger", for the messages.
+[[nodiscard]] inline FStringView DescribeFormerNameSource (EFormerNameSource Source) noexcept
+{
+	return Source == EFormerNameSource::Meta ? FStringView("its meta's FormerNames") : FStringView("the id ledger");
+}
+[[nodiscard]] FRT_CORE_API SPrimaryNameMatch ResolvePrimaryName (const SRegistryTables& Tables, FStringView Alias, FStringView Name) noexcept;
 // The SUBENTRY row of a table record's row by its key, byte for byte (row keys are case-sensitive, §3.6): by its derived
 // RowId, else through UnderivedRowsByKey (a pinned or renamed row); InvalidRow for none, and for a key holding ':' (an
 // imported sub-asset's label, never a row's). Two hash probes at most, whatever the table's size.
 [[nodiscard]] FRT_CORE_API uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept;
+// The rule a row's key resolves by everywhere (the catalog, text references, CDataTable::FindByKey): FindTableRow's row, else
+// the row whose RowId is the key's own id, MakeRowId(Key) - a renamed row's pin keeps the id of the key it had
+// (bOutRedirected). A row that has the key now always wins over one that had it.
+[[nodiscard]] FRT_CORE_API uint32 FindTableRowRedirected (const SRegistryTables& Tables, uint32 TableRow, FStringView Key, bool& bOutRedirected) noexcept;
+// The bundle members of a live record in SRegistryTables::Bundles: none unless it is a primary asset (§10.3).
+[[nodiscard]] FRT_CORE_API SPoolRange GetBundleRows (const SRegistryTables& Tables, uint32 AssetRow) noexcept;
 // SRowReferrerTable's count for (table, RowId); 0 for none.
 [[nodiscard]] FRT_CORE_API uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint64 RowId) noexcept;
 // The SubId of a table row's key when no pin overrides it: MakeSubId("row:" + Key) (§4.3).
@@ -1362,7 +1489,7 @@ struct SRegistryMemoryStats
 	uint64 Strings = 0u;          // STRINGS and the path pool
 	uint64 Labels = 0u;           // labels and companions
 	uint64 Problems = 0u;
-	uint64 Identity = 0u;         // aliases, former paths, METAS, TOMBSTONES (M4)
+	uint64 Identity = 0u;         // aliases, former paths and names, bundle members, METAS, TOMBSTONES (M4)
 	uint64 Indices = 0u;
 	uint64 Writer = 0u;           // CRegistryStore::GetMemoryStats only: the writer's lists and maps
 	uint64 ChangeRing = 0u;       // CRegistryStore::GetMemoryStats only
@@ -1474,6 +1601,17 @@ struct SImageRecord
 	SPoolRange Companions;            // into Companions: Strings ids
 	SPoolRange Aliases;               // into Aliases (M4)
 	SPoolRange FormerPaths;           // into FormerPaths: Strings ids (M4)
+	SPoolRange FormerNames;           // into FormerNames: Names ids
+	SPoolRange Bundles;               // into Bundles
+	uint16 RowType = 0xFFFFu;         // TypeNames: a table's row type; 0xFFFF: none
+};
+
+// A bundle member of its record (SBundleRow): the target of the record's edge Edge.
+struct SImageBundle
+{
+	uint32 Bundle = ~0u;              // Names
+	uint32 FieldPath = ~0u;           // Names
+	uint32 Edge = ~0u;                // index within the record's Edges
 };
 
 // A copy's bytes are Size bytes at Offset of the raw bytes of a block of SRegistryImage::MetaBlocks, or (Block ~0u, the
@@ -1543,6 +1681,8 @@ struct SRegistryImage
 	std::vector<SImageProblems> Problems;
 	std::vector<SAssetId> Aliases;
 	std::vector<uint32> FormerPaths;      // Strings ids
+	std::vector<uint32> FormerNames;      // Names ids
+	std::vector<SImageBundle> Bundles;
 	std::vector<SImageMetaCopy> Metas;    // of the image's mounts (by source path)
 	std::vector<std::shared_ptr<const SMetaBlock>> MetaBlocks;   // compressed blocks only, shared with the store
 	std::vector<SImageTombstone> Tombstones;
@@ -1552,8 +1692,9 @@ struct SRegistryImage
  * The delta that recreates an image's contents (what CRegistryStore::AdoptImage commits). Type names resolve at load:
  * a record's Type in reflect::CTypeRegistry (FormerTypeNames honoured), its AssetType in CAssetTypeRegistry. A reflected
  * name this process lacks makes the record (or sub-entry) frt.Unknown with Schemaless | StaleTags and its tags kept as
- * pending (SRecordUpsert::Pending, with TypeSchemas' hash), bound when the type registers; an asset-type name it lacks
- * is frt.Unknown. Out-of-range indices drop the item they appear in.
+ * pending (SRecordUpsert::Pending, with TypeSchemas' hash), bound when the type registers; a table's row type it lacks is
+ * kept by name the same way (PendingRowType); an asset-type name it lacks is frt.Unknown. Out-of-range indices drop the
+ * item they appear in.
  */
 [[nodiscard]] FRT_CORE_API SRegistryDelta MakeImageDelta (SRegistryImage&& Image);
 

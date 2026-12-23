@@ -303,6 +303,36 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 	EXPECT_EQ(GetTablePlaceholderCount(), 2u) << "PodRow's and LabelRow's empty tables served while they loaded";
 }
 
+// A table without rows, built as the build service builds it (no row names its type to the step; the document does), loads
+// as a table of the row type its catalog entry names, for rows in place and for rows in a block of their own.
+TEST(DataTypesLoadTest, AnEmptyTableLoadsAsATableOfItsRowType)
+{
+	FRT_TEST_MEMORY_POOL();
+	STypes types;
+	ASSERT_TRUE(types.Scope.IsRegistered());
+	const STablePlaceholderScope placeholders;
+	const reflect::TypeId tableType = reflect::core_types::Get().DataTable;
+	const std::vector<uint8> pod = BuildTable("$type: frt.DataTable\n$rowType: H6Test.PodRow\n", PodGuid, reflect::InvalidTypeId);
+	const std::vector<uint8> label = BuildTable("$type: frt.DataTable\n$rowType: H6Test.LabelRow\nRows: {}\n", LabelGuid, reflect::InvalidTypeId);
+	ASSERT_FALSE(pod.empty() || label.empty());
+	SDataWorld world;
+	world.AddCooked(IdOfGuid(PodGuid), EAssetTypeIndex::DataTable, tableType, types.PodRow, "/Project/Data/Порожня.frt", pod);
+	world.AddCooked(IdOfGuid(LabelGuid), EAssetTypeIndex::DataTable, tableType, types.LabelRow, "/Project/Data/Порожня 2.frt", label);
+
+	const CStreamableHandle podHandle = world.Load(IdOfGuid(PodGuid));
+	const TAssetPtr<TDataTable<SPodRow>> podTable = podHandle.Get<TDataTable<SPodRow>>();
+	ASSERT_TRUE(podTable.IsReady()) << FString(world.Base.Table.GetErrorText(podTable.GetSlot())).CStr();
+	EXPECT_EQ(podTable->GetCount(), 0u);
+	EXPECT_EQ(podTable->Find("Heavy"), nullptr);
+	EXPECT_EQ(podTable->GetRowTypeId(), types.PodRow);
+
+	const CStreamableHandle labelHandle = world.Load(IdOfGuid(LabelGuid));
+	const TAssetPtr<TDataTable<SLabelRow>> labelTable = labelHandle.Get<TDataTable<SLabelRow>>();
+	ASSERT_TRUE(labelTable.IsReady()) << FString(world.Base.Table.GetErrorText(labelTable.GetSlot())).CStr();
+	EXPECT_EQ(labelTable->GetCount(), 0u);
+	EXPECT_EQ(labelTable->GetRowTypeId(), types.LabelRow);
+}
+
 
 // ---------------- Rows built in Finalize, across Pumps ----------------
 

@@ -237,6 +237,34 @@ inline bool ReadCount (CByteReader& Reader, uint64 MinItemBytes, uint32& Out) no
 
 
 /**
+ * A list few records have, each with its record's index (Snapshot.cpp AppendSparse): how many records do, then each of
+ * them, by increasing index below Records, with its count (not 0) and its entries of at least MinEntryBytes, which
+ * ReadEntries(record, count) reads. False: cut short, out of order or out of range, or ReadEntries said so.
+ */
+template <typename TReadEntries>
+bool ReadSparse (CByteReader& Reader, uint32 Records, uint64 MinEntryBytes, TReadEntries&& ReadEntries)
+{
+	uint32 listed = 0u;
+	if (!ReadCount(Reader, 2u + MinEntryBytes, listed))
+	{
+		return false;
+	}
+	uint32 next = 0u;   // the lowest index the following record may have
+	for (uint32 i = 0u; i < listed; ++i)
+	{
+		uint32 record = 0u;
+		uint32 count = 0u;
+		if (!ReadU32Varint(Reader, record) || record < next || record >= Records || !ReadCount(Reader, MinEntryBytes, count) || count == 0u
+			|| !ReadEntries(record, count))
+		{
+			return false;
+		}
+		next = record + 1u;
+	}
+	return true;
+}
+
+/**
  * The encodings above written through a pointer into a vector grown ahead (snapshot sections run to tens of
  * megabytes: a push_back and a capacity check per byte were most of the encode). Each write makes room for its
  * largest size once; Finish trims the vector to what was written. Byte for byte what the vector helpers write.

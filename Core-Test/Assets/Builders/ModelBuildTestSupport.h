@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -348,6 +349,42 @@ inline FString MeshContentsOf (const std::vector<std::vector<uint8>>& Values, FS
 		*OutCounts = FString::Format("vertices {} indices {} sections {}", view.VertexCount, view.IndexCount, view.SectionCount);
 	}
 	return assets::FormatMeshContentsLine(contents);
+}
+
+/**
+ * How Actual differs from Expected, for a mismatch that may not come back: how many bytes and bits, and the first and the last
+ * such byte, each with its place in an element of Stride bytes. One flipped bit speaks for a memory fault, whole values for code.
+ */
+inline FString DescribeByteDifference (std::span<const uint8> Actual, std::span<const uint8> Expected, size_t Stride)
+{
+	if (Actual.size() != Expected.size() || Stride == 0u)
+	{
+		return FString::Format("{} bytes instead of {}", Actual.size(), Expected.size());
+	}
+	size_t bytes = 0u;
+	size_t bits = 0u;
+	size_t first = 0u;
+	size_t last = 0u;
+	for (size_t i = 0u; i < Actual.size(); ++i)
+	{
+		if (Actual[i] != Expected[i])
+		{
+			first = bytes == 0u ? i : first;
+			last = i;
+			++bytes;
+			bits += static_cast<size_t>(std::popcount(static_cast<uint8>(Actual[i] ^ Expected[i])));
+		}
+	}
+	if (bytes == 0u)
+	{
+		return FString("no difference");
+	}
+	const auto place = [&] (size_t At)
+	{
+		return FString::Format("element {} byte {} ({} instead of {})", At / Stride, At % Stride, static_cast<uint32>(Actual[At]),
+			static_cast<uint32>(Expected[At]));
+	};
+	return FString::Format("{} bytes and {} bits differ; the first: {}; the last: {}", bytes, bits, place(first), place(last));
 }
 
 

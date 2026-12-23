@@ -109,7 +109,8 @@ struct SDumpEdge
 	FString FieldPath;
 	FString From;
 	FStringLiteral State;
-	bool bRedirected = false;   // through an alias or a FormerPath (M4)
+	bool bRedirected = false;   // through an alias, a former path, name or row key
+	std::vector<FStringView> Bundles;   // the bundles its target is a member of (a primary record's)
 };
 
 struct SDumpLabel
@@ -124,6 +125,7 @@ struct SDumpRecord
 	bool bShowGuid = false;   // the GUID is no provisional id (it came from a meta): one never reaches a golden
 	FStringView Type;
 	FStringView AssetType;    // printed only when it is not Type (a data asset: frt.DataAsset beside Game.WeaponData)
+	FStringView RowType;      // a table's, also when it has no rows; empty for any other record
 	FStringView Importer;
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	uint64 Stamp = 0u;
@@ -139,6 +141,7 @@ struct SDumpRecord
 	std::vector<FStringView> Companions;
 	std::vector<FString> Aliases;            // "{guid}" or "{guid}#<sub id hex>", in stored order (M4)
 	std::vector<FStringView> FormerPaths;    // as stored (M4)
+	std::vector<FStringView> FormerNames;    // the meta's, as stored
 };
 
 struct SDumpFile
@@ -341,6 +344,9 @@ struct CRegistryView::SDumpBuilder
 		const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, assets.AssetId64[Row]);
 		Out.Type = pending != nullptr ? tables.Pending->Types[pending->Type].Name.View() : GetTypeName(assets.Type[Row]);
 		Out.AssetType = CAssetTypeRegistry::Get().Get(assets.AssetType[Row]).Name;
+		const FStringView pendingRowType = FindPendingRowType(tables, assets.AssetId64[Row]);
+		Out.RowType = !pendingRowType.IsEmpty() ? pendingRowType
+			: assets.RowType[Row] != reflect::InvalidTypeId ? GetTypeName(assets.RowType[Row]) : FStringView();
 		Out.Importer = View.GetImporterName(record);
 		Out.Status = assets.ImportStatus[Row];
 		Out.Stamp = assets.AnalyzeStamp[Row];
@@ -371,6 +377,8 @@ struct CRegistryView::SDumpBuilder
 			entry.Tags = CollectTags(View, View.MakeRecordId(SubEntryBit | sub), subPending);
 		}
 
+		const uint32 redirect = assets.Redirect[Row];
+		const SPoolRange bundles = GetBundleRows(tables, Row);
 		ForEachLiveEdge(tables, Row, [&] (uint32 EdgeRef)
 		{
 			const SEdgeRow& edgeRow = GetEdgeRow(tables, EdgeRef);
@@ -404,6 +412,17 @@ struct CRegistryView::SDumpBuilder
 			}
 			edge.State = enum_::ToString(target.State);
 			edge.bRedirected = target.State == ETargetState::Resolved && target.bRedirected;
+			if (HasAnyFlags(edgeRow.Flags, EDepFlags::Bundle))
+			{
+				// One row per (bundle, target), so each name comes once.
+				for (uint32 i = bundles.Begin; i < bundles.Begin + bundles.Count; ++i)
+				{
+					if (tables.Bundles[i].Target == edgeRow.Target)
+					{
+						edge.Bundles.push_back(tables.Names.Get(tables.Bundles[i].Bundle));
+					}
+				}
+			}
 			Out.Edges.push_back(std::move(edge));
 		});
 		std::sort(Out.Edges.begin(), Out.Edges.end(), [] (const SDumpEdge& A, const SDumpEdge& B)
@@ -428,6 +447,14 @@ struct CRegistryView::SDumpBuilder
 			Out.Aliases.push_back(std::move(text));
 		});
 		View.ForEachFormerPath(record, [&] (FStringView FormerPath) { Out.FormerPaths.push_back(FormerPath); });
+		if (redirect != InvalidRow)
+		{
+			const SPoolRange former = tables.Redirects.FormerNames[redirect];
+			for (uint32 i = former.Begin; i < former.Begin + former.Count; ++i)
+			{
+				Out.FormerNames.push_back(tables.Names.Get(tables.FormerNames[i]));
+			}
+		}
 	}
 
 	// Calls Visit(SDumpMount&&) per dumped mount, by MountId, then Unmounted(problems no mount took) when every
@@ -569,6 +596,11 @@ void AppendMountText (FString& Out, const SDumpMount& Mount)
 			Out += " assetType=";
 			Out += record.AssetType;
 		}
+		if (!record.RowType.IsEmpty())
+		{
+			Out += " rowtype=";
+			Out += record.RowType;
+		}
 		Out += " importer=";
 		Out += record.Importer.IsEmpty() ? FStringView("-") : record.Importer;
 		Out += " status=";
@@ -629,6 +661,11 @@ void AppendMountText (FString& Out, const SDumpMount& Mount)
 				Out += " from=";
 				Out += edge.From;
 			}
+			for (size_t i = 0u; i < edge.Bundles.size(); ++i)
+			{
+				Out += i == 0u ? " bundle=" : ",";
+				Out += edge.Bundles[i];
+			}
 			Out += ' ';
 			Out += edge.State;
 			if (edge.bRedirected)
@@ -647,6 +684,12 @@ void AppendMountText (FString& Out, const SDumpMount& Mount)
 		{
 			Out += "    formerpath ";
 			AppendShown(Out, formerPath);
+			Out += '\n';
+		}
+		for (const FStringView formerName : record.FormerNames)
+		{
+			Out += "    formername ";
+			Out += formerName;
 			Out += '\n';
 		}
 		for (const FStringView companion : record.Companions)
@@ -744,6 +787,11 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 			{
 				edgeObject.AddBool("redirected", true);
 			}
+			if (!edge.Bundles.empty())
+			{
+				const std::vector<FString> bundles(edge.Bundles.begin(), edge.Bundles.end());
+				edgeObject.AddStringArray("bundles", bundles);
+			}
 			edges.push_back(std::move(edgeObject));
 		}
 		std::vector<FString> companions(record.Companions.begin(), record.Companions.end());
@@ -760,17 +808,22 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 		{
 			recordObject.AddString("assetType", record.AssetType);
 		}
+		if (!record.RowType.IsEmpty())
+		{
+			recordObject.AddString("rowType", record.RowType);
+		}
 		Emit(recordObject
 			.AddString("importer", record.Importer).AddString("status", enum_::ToString(record.Status)).AddString("stamp", Hex64(record.Stamp))
 			.AddString("cook", enum_::ToString(record.Cook)).AddUInt("chunk", record.Chunk).AddStringArray("flags", flags)
 			.AddString("primary", record.Primary).AddStringArray("labels", labels).AddObjectArray("tags", tags)
 			.AddObjectArray("subEntries", subs).AddObjectArray("edges", edges).AddStringArray("companions", companions));
-		if (!record.Aliases.empty() || !record.FormerPaths.empty())
+		if (!record.Aliases.empty() || !record.FormerPaths.empty() || !record.FormerNames.empty())
 		{
 			// A record's redirects only when it has any, so metaless content dumps as it did before M4.
 			const std::vector<FString> formerPaths(record.FormerPaths.begin(), record.FormerPaths.end());
+			const std::vector<FString> formerNames(record.FormerNames.begin(), record.FormerNames.end());
 			Emit(CJsonObject().AddString("kind", "redirects").AddString("mount", mount).AddString("path", file.Path)
-				.AddStringArray("aliases", record.Aliases).AddStringArray("formerPaths", formerPaths));
+				.AddStringArray("aliases", record.Aliases).AddStringArray("formerPaths", formerPaths).AddStringArray("formerNames", formerNames));
 		}
 	}
 	for (const SDumpProblem* problem : Mount.Problems)

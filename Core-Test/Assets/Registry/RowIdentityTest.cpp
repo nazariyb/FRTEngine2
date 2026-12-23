@@ -57,6 +57,7 @@ struct SShop
 {
 	assets::TSoftAssetRef<SItem> Item;
 	assets::TSoftAssetRef<SItem> Gift;
+	TArray<assets::TSoftAssetRef<SItem>> Shelf;
 };
 
 // A row type that holds a hard reference (REF009), and a primary type with a hard row reference (REF009).
@@ -107,6 +108,7 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(rowidtest::SShop, meta::DataAsset)
 	FRT_FIELD(Item, meta::AllowedTypes("RowId.Sword"))
 	FRT_FIELD(Gift)
+	FRT_FIELD(Shelf, meta::AllowedTypes("RowId.Sword"))
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(rowidtest::SLoadoutRow, meta::TableRow)
 	FRT_FIELD(Icon)
@@ -741,6 +743,15 @@ TEST(RowIdentityTest, Data005NamesATargetTheFieldsAllowedTypesDoesNotList)
 	EXPECT_EQ(bad[0].FieldPath, "Item");
 	EXPECT_TRUE(bad[0].Message.View().Contains("RowId.Sword")) << bad[0].Message.CStr();
 	EXPECT_TRUE(ProblemsAt(store.Live(), "/Project/Bad.frt", Ref003).empty()) << "an axe is an item";
+
+	// An array of references: each element has the field's AllowedTypes, though its path ends in an index.
+	SRegistryDelta shelf;
+	AddRecord(shelf, MakeAsset("/Project/Bad.frt", types.Shop, { IdEdge("/Project/Sword.frt", 0u, types.Item, "Shelf.0"),
+		IdEdge("/Project/Axe.frt", 0u, types.Item, "Shelf.1") }));
+	store.Commit(std::move(shelf));
+	const std::vector<SDiagnostic> element = ProblemsAt(store.Live(), "/Project/Bad.frt", Data005);
+	ASSERT_EQ(element.size(), 1u);
+	EXPECT_EQ(element[0].FieldPath, "Shelf.1");
 }
 #endif
 

@@ -3,11 +3,16 @@
 // with nothing else of the record upserted again; a record that no longer waits is left alone; the journal replays the
 // result (its own item kind, format 6), and a replay without it leaves the record StaleTags; the asset registry parks a
 // step whose type a module release left a stub until the module loads again. And the edge declarations' hash that lets
-// a re-upserted table with thousands of rows skip comparing its edges one by one finds every change it must.
+// a re-upserted table with thousands of rows skip comparing its edges one by one finds every change it must. The settled
+// wait ends only when no step is left, and names what no step will complete.
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <optional>
+#include <thread>
 
+#include "../../Reflect/ScopedTestTypes.h"
 #include "../Query/QueryBenchmarkGenerator.h"
 #include "../Rules/RulesTestUtils.h"
 #include "AssetRegistryTestAccess.h"
@@ -17,6 +22,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/ModuleRelease.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectMacros.h"
 #include "RegistryTestFixture.h"
 #include "TestCommon.h"
 
@@ -24,6 +30,35 @@ using namespace frt;
 using namespace frt::assets;
 using namespace frt::assets::registry_test;
 
+
+namespace computedtest
+{
+// A record no worker may construct (a TArray), whose computed tag takes longer than a whole slice of the main-thread step
+// while bSlow is on.
+struct SSlow
+{
+	int32 Value = 0;
+	TArray<int32> Parts;
+};
+
+std::atomic<bool> bSlow = false;
+
+int64 ComputeTwice (const SSlow& Slow)
+{
+	if (bSlow.load())
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return int64 { Slow.Value } * 2;
+}
+}
+
+FRT_DECLARE_TYPE(computedtest::SSlow, "ComputedTest.Slow");
+
+FRT_REFLECT_STRUCT(computedtest::SSlow, meta::DataAsset, meta::ComputedTag<&computedtest::ComputeTwice>("Twice"))
+	FRT_FIELD(Value)
+	FRT_FIELD(Parts)
+FRT_REFLECT_END()
 
 namespace
 {
@@ -53,6 +88,7 @@ SRecordUpsert MakePendingWeapon (const query_bench::CBenchTypes& Types, double D
 {
 	SRecordUpsert record = MakeRecord(WeaponPath, Types.Weapon, "Document");
 	record.Flags = ERecordFlags::Primary | ERecordFlags::TagsPending;
+	record.AnalyzeStamp = 0x77u;   // as Analyze leaves one: 0 is a record a snapshot lost part of, which no step's result completes
 	record.Tags = { STagDecl { "Damage", STagValue::FromDouble(Damage) }, STagDecl { "Rate", STagValue::FromDouble(600.0) } };
 	return record;
 }
@@ -62,6 +98,7 @@ SRecordUpsert MakePendingTable (const query_bench::CBenchTypes& Types, uint32 Ro
 {
 	SRecordUpsert record = MakeRecord(TablePath, reflect::core_types::Get().DataTable, "Document");
 	record.Flags = ERecordFlags::Primary | ERecordFlags::TagsPending;
+	record.AnalyzeStamp = 0x77u;
 	for (uint32 i = 0u; i < Rows; ++i)
 	{
 		const FString key = FString::Format("Row_{}", i);
@@ -329,6 +366,162 @@ TEST(ComputedTagsTest, AStepWhoseTypeAReleaseLeftAStubRunsWhenTheModuleLoadsAgai
 	expected.Rate = 300.f;
 	EXPECT_EQ(GetDouble(registry.Live(), after, "DPS"), query_bench::ComputeBenchDps(expected)) << "the computed tag after the load";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), after), ERecordFlags::TagsPending));
+	registry.ShutDown();
+}
+
+/**
+ * The scan is Ready while the steps of what it committed still wait: WaitUntilSettled runs them all, so that a reader of
+ * the whole registry's tags (a cook, a query over the catalog) sees every record's. A record still pending when no step is
+ * left (its type went while it waited) is named, sorted, and the wait answers false and does not hang.
+ */
+TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNoStepWillComplete)
+{
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const test::CScopedTestTypes slowTypes { test::TypeDescOf<computedtest::SSlow>() };
+	ASSERT_TRUE(slowTypes.IsRegistered());
+	constexpr uint32 Files = 2000u;
+	const test::rules::CRulesTree tree("Усі записи готові");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	for (uint32 i = 0u; i < Files; ++i)
+	{
+		tree.WriteProjectContent(FString::Format("Slow{}/S{}.frt", i % 8u, i).View(), FString::Format("$type: ComputedTest.Slow\nValue: {}\n", i + 1u).View());
+	}
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(desc);
+	registry.Start();
+	// One step per slice while the scan runs: when it is over, most of the records still wait.
+	computedtest::bSlow = true;
+	const bool bScanned = registry.WaitForInitialScan(120.0);
+	computedtest::bSlow = false;
+	ASSERT_TRUE(bScanned);
+	EXPECT_FALSE(registry.AreRecordsSettled());
+	ASSERT_GT(registry.GetPendingRecords().size(), Files / 2u) << "the scan's end alone is not the end of the wait";
+
+	std::vector<FString> pending { "left from before" };
+	EXPECT_TRUE(registry.WaitUntilSettled(120.0, &pending));
+	EXPECT_EQ(pending.size(), 0u);
+	EXPECT_TRUE(registry.AreRecordsSettled());
+	uint32 complete = 0u;
+	for (uint32 i = 0u; i < Files; ++i)
+	{
+		const SRecordId record = FindRecord(registry.Live(), FString::Format("/Project/Slow{}/S{}.frt", i % 8u, i).View());
+		complete += GetInt(registry.Live(), record, "Twice") == std::optional<int64>(int64 { i + 1u } * 2) ? 1u : 0u;
+	}
+	EXPECT_EQ(complete, Files);
+
+	// Two records whose steps were never queued: nothing will complete them.
+	SRegistryDelta orphans;
+	for (const FStringView path : { FStringView("/Project/B.frt"), FStringView("/Project/A.frt") })
+	{
+		SRecordUpsert record = MakePendingWeapon(types, 1.0);
+		record.FileMountPath = FString(path);
+		record.Guid = MakeProvisionalGuid(path);
+		orphans.FileUpserts.push_back(MakeFile(path));
+		orphans.RecordUpserts.push_back(std::move(record));
+	}
+	SAssetRegistryTestAccess::Commit(registry, std::move(orphans));
+	EXPECT_FALSE(registry.AreRecordsSettled()) << "no step is left, and two records still wait";
+	EXPECT_FALSE(registry.WaitUntilSettled(120.0, &pending));
+	EXPECT_EQ(pending, (std::vector<FString> { "/Project/A.frt", "/Project/B.frt" }));
+	registry.ShutDown();
+}
+
+/**
+ * The wait covers the scans the registry owes after its initial one: a record flagged StaleTags while its step waits (what
+ * its validators saw changed) is completed by no step, only by the scan that analyzes it again, and a file asked for again
+ * has the tags of its last scan until then. Both are in when the wait ends, so no reader of the whole registry sees them.
+ */
+TEST(ComputedTagsTest, TheSettledWaitCoversTheScansTheRegistryStillOwes)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<computedtest::SSlow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr FStringView Path = "/Project/Slow/A.frt";
+	const test::rules::CRulesTree tree("Ще один обхід");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Slow/A.frt", "$type: ComputedTest.Slow\nValue: 21\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitUntilSettled(60.0));
+	ASSERT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(42));
+
+	// As a commit leaves a waiting record whose validators saw something else: stale too, its folder's scan asked for.
+	SRegistryDelta stale;
+	stale.RecordUpserts.push_back(MakeRecord(Path, test::CScopedTestTypes::Find<computedtest::SSlow>(), "Document"));
+	stale.RecordUpserts.back().Flags = ERecordFlags::Primary | ERecordFlags::TagsPending | ERecordFlags::StaleTags;
+	SAssetRegistryTestAccess::Commit(registry, std::move(stale));
+	ASSERT_TRUE(registry.RequestAnalyze(Path));
+	EXPECT_FALSE(registry.AreRecordsSettled());
+	std::vector<FString> pending;
+	EXPECT_TRUE(registry.WaitUntilSettled(60.0, &pending)) << "the scan completes it";
+	EXPECT_TRUE(pending.empty());
+	EXPECT_TRUE(registry.AreRecordsSettled());
+	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(42));
+
+	tree.WriteProjectContent("Slow/A.frt", "$type: ComputedTest.Slow\nValue: 500\n");
+	ASSERT_TRUE(registry.RequestAnalyze(Path));
+	EXPECT_FALSE(registry.AreRecordsSettled()) << "no record waits, and one is about to change";
+	EXPECT_TRUE(registry.WaitUntilSettled(60.0));
+	EXPECT_EQ(GetInt(registry.Live(), FindRecord(registry.Live(), Path), "Twice"), std::optional<int64>(1000)) << "a scan asked for before the wait";
+	registry.ShutDown();
+}
+
+/**
+ * While the snapshots load, the store is a worker's: the questions about every record read nothing of it, and nothing is
+ * settled. The pool's one worker is held, so the load is still to come.
+ */
+TEST(ComputedTagsTest, WhileTheSnapshotsLoadNoRecordIsReadAndNoneIsSettled)
+{
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Знімок ще читається");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	{
+		CAssetRegistry writer(desc);
+		writer.Start();
+		ASSERT_TRUE(writer.WaitForInitialScan(60.0));
+		writer.ShutDown();
+	}
+	CAssetRegistry registry(desc);
+	SRegistryDelta waiting = MakeMountsDelta();
+	waiting.FileUpserts.push_back(MakeFile(WeaponPath));
+	waiting.RecordUpserts.push_back(MakePendingWeapon(types, 1.0));
+	SAssetRegistryTestAccess::Commit(registry, std::move(waiting));
+	ASSERT_EQ(registry.GetPendingRecords(), std::vector<FString> { FString(WeaponPath) });
+
+	std::atomic<bool> bHold = true;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bHold]
+	{
+		while (bHold.load())
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	registry.Start();
+	ASSERT_EQ(registry.GetScanState(), EScanState::LoadingSnapshots);
+	EXPECT_TRUE(registry.GetPendingRecords().empty());
+	EXPECT_FALSE(registry.AreRecordsSettled());
+	EXPECT_FALSE(registry.WaitUntilSettled(0.0));
+	bHold = false;
+	EXPECT_TRUE(registry.WaitForInitialScan(60.0));
 	registry.ShutDown();
 }
 
