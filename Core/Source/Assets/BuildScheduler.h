@@ -319,6 +319,14 @@ public:
 
 	// No open request and no step (a cancelled run may still drain: GetStats' Running tells).
 	[[nodiscard]] bool IsIdle () const noexcept { return Requests.empty() && Nodes.empty(); }
+	/**
+	 * A step may be waiting for the end of a run that no completion tells of: a cancelled one that still drains while steps
+	 * are queued (see Cancellation), or one of an older epoch (see Epochs). The pool wakes its owner for that end, but a pump
+	 * that comes between it and the sleep takes the news away and has nothing to deliver. So an owner that pumps between its
+	 * Tick and its sleep must not sleep for long while this holds: the next Tick sees the end. PumpUntil sleeps right after
+	 * its Tick, and needs no such care.
+	 */
+	[[nodiscard]] bool WaitsForUnannouncedEnd () const noexcept { return (!DrainingRuns.empty() && !Queue.empty()) || StaleRuns != 0u; }
 	[[nodiscard]] SBuildSchedulerStats GetStats () const;
 	// The state of the step with Key, while anything holds it; nullopt otherwise.
 	[[nodiscard]] std::optional<EBuildStepState> FindStepState (FStringView Key) const;

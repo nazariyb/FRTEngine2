@@ -2443,6 +2443,56 @@ TEST(BuildSchedulerTest, AStepOfAClassTakesThePlaceOfALessUrgentRunThatWaitsInTh
 }
 
 /**
+ * WaitsForUnannouncedEnd tells an owner that pumps between its Tick and its sleep that the sleep must be short: a queued step
+ * waits for a cancelled run of its key, or a step waits for its own run of an older epoch, and the pump that comes after that
+ * run's end delivers nothing and leaves nothing to wake for. It holds only while a step waits so, and the next Tick starts
+ * that step. Seen failing with either half of it missing.
+ */
+TEST(BuildSchedulerTest, AnOwnerIsToldThatAStepWaitsForTheEndOfARunNoCompletionTellsOf)
+{
+	for (const bool bOlderEpoch : { false, true })
+	{
+		SCOPED_TRACE(bOlderEpoch ? "a run of an older epoch" : "a cancelled run");
+		SStubbornStep stubborn;
+		jobs::CWorkerPool pool(Threads(2));
+		CBuildScheduler scheduler(pool);
+		SOutcomes outcomes;
+		const uint64 first = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+		ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
+		scheduler.Tick();
+		EXPECT_FALSE(scheduler.WaitsForUnannouncedEnd()) << "its completion will tell";
+		if (bOlderEpoch)
+		{
+			pool.BumpEpoch();
+			scheduler.Tick();
+		}
+		else
+		{
+			EXPECT_TRUE(scheduler.Cancel(first));
+			scheduler.Tick();
+			EXPECT_FALSE(scheduler.WaitsForUnannouncedEnd()) << "nothing is queued";
+			scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+			EXPECT_EQ(scheduler.FindStepState("Stubborn"), EBuildStepState::Queued);
+			scheduler.Tick();
+		}
+		EXPECT_TRUE(scheduler.WaitsForUnannouncedEnd());
+
+		stubborn.Gate.bOpen.store(true);
+		ASSERT_TRUE(test::WaitUntil([&] { return pool.GetStats().Running == 0u; }, WorkerTimeout));
+		EXPECT_EQ(pool.PumpCompletions(), 0u);
+		EXPECT_FALSE(pool.WaitForCompletions(0.01)) << "the premise: the pump took the news of the run's end";
+		EXPECT_TRUE(scheduler.WaitsForUnannouncedEnd()) << "nothing else tells the owner to go on";
+		scheduler.Tick();
+		EXPECT_FALSE(scheduler.WaitsForUnannouncedEnd());
+		EXPECT_EQ(scheduler.FindStepState("Stubborn"), EBuildStepState::Running);
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == (bOlderEpoch ? 1u : 2u); }, TestTimeoutSeconds));
+		EXPECT_EQ(outcomes.List.back().Outcome, EBuildOutcome::Succeeded);
+		EXPECT_EQ(stubborn.Runs.load(), 2u);
+		EXPECT_EQ(stubborn.Count.Most.load(), 1u);
+	}
+}
+
+/**
  * What the pool drops when it drains (a module barrier) dies on the owner thread, and may ask the scheduler for work as it
  * goes: here it escalates a request whose run waited in the pool, and requests a new step. The pool takes nothing until the
  * drain is over, so what the scheduler hands over then is gone, with no completion to come. The next Tick queues both steps
@@ -2484,6 +2534,7 @@ TEST(BuildSchedulerTest, WhatIsHandedToAPoolThatDrainsRunsOnceTheDrainIsOver)
 	pool.CancelAllAndDrain();
 	ASSERT_NE(late, 0u) << "the premise: the drain dropped the task";
 	EXPECT_TRUE(log.Get().empty());
+	EXPECT_TRUE(scheduler.WaitsForUnannouncedEnd()) << "nothing tells that the two refused steps are to be queued again";
 	EXPECT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, 10.0)) << "a request never completed";
 	ASSERT_NE(outcomes.Find(waiting), nullptr);
 	ASSERT_NE(outcomes.Find(late), nullptr);
