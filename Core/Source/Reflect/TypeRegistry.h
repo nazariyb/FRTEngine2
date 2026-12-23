@@ -387,8 +387,9 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  *   target, which REF003 checks, by its first former type name if it has one, else its name (a rename through
  *   FormerTypeNames keeps it); a custom type's name; for a struct the kind alone, since the closure covers its
  *   fields, so renaming a nested struct through FormerTypeNames changes nothing), its gather-relevant flags (EditorOnly,
- *   Searchable, NotSearchable, Required, Unique, Instanceable, NoCook, TagAsName; an FRT_TRANSIENT member has no
- *   entry), its bundle, key field and former names; per struct STypeInfo::EditorRulesHash
+ *   Searchable, NotSearchable, Required, Unique, Instanceable, NoCook, TagAsName; and RuntimeIndex, which gathering does
+ *   not read: a cooked table lists that field's values, so a module reload must find the type changed; an FRT_TRANSIENT
+ *   member has no entry), its bundle, key field and former names; per struct STypeInfo::EditorRulesHash
  *   (meta::Range, meta::AllowedTypes); and a byte saying whether the build has editor data. Unlike the others it depends
  *   on the build configuration, by design: it is compared only within one build (a module reload) and through the
  *   registry's TagSchemaHash (a snapshot of this build's), never with a cooked runtime.

@@ -37,9 +37,10 @@ struct SRegisterContext;
  *
  * Module ABI v9 (decision 2). The vtable rule: IBuildContext, which Core implements and the game calls, grows only by
  * appending virtuals, which old modules never call (M9a appends GetIntermediate and GetSubAssetRemap, which the v10 bump
- * pins; M9c appends RunTool, §7.12, with the first external tool, and HasTranslate, within v10: M9c decision 50); IAssetBuilder
- * and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game implements and Core calls, are frozen at v9, and
- * a new virtual that Core calls needs an ABI bump. Never reorder the virtuals: declaration order is vtable order.
+ * pins; M9c appends RunTool, §7.12, with the first external tool, and HasTranslate, within v10: M9c decision 50, and
+ * GetSubAssetRenames follows them); IAssetBuilder and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game
+ * implements and Core calls, are frozen at v9, and a new virtual that Core calls needs an ABI bump. Never reorder the
+ * virtuals: declaration order is vtable order.
  * SAssetBuilderInfo, SBuildOutputs, SBuildOutputValue, SBlobView, SBuildAssetInfo, SBuildRequest, STargetView, the enums
  * here and the virtuals' signatures are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp (an S0 amendment
  * changes them with their pins). Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar,
@@ -238,6 +239,17 @@ public:
 	 * "Image" for a Krita record) and its source where there is none asks it first. True in a Translate step itself.
 	 */
 	[[nodiscard]] virtual bool HasTranslate () const = 0;
+
+	// ---- Appended after them, within v10 too: a v10 module never calls it ----
+
+	/**
+	 * The entries of the `SubAssets.Renamed` section of the record's `.meta`, in the file's order: a label and the older
+	 * label whose id it keeps ("row:GoldPile", "row:Gold"); an entry that names no older label is left out. From the meta
+	 * Analyze reads (a broken or lost one's are its last good copy's), so a builder renames what the registry renames. The
+	 * entries alone are recorded as a key input: an edit of anything else in the meta rebuilds no step that asked. Empty
+	 * for a record with no meta or no such section, and here for a context that has no metas (a test's).
+	 */
+	virtual void GetSubAssetRenames (std::vector<std::pair<FString, FString>>& Out) { Out.clear(); }
 
 protected:
 	~IBuildContext () = default;

@@ -4,14 +4,19 @@
 // and large maps, and the binary form - versioned, round-trip exact, and safe against truncated or corrupted bytes.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <random>
+#include <span>
 #include <vector>
 
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::reflect;
@@ -538,6 +543,37 @@ TEST(DataTreeTest, TruncatedOrCorruptedBinaryFailsCleanly)
 	hostile.insert(hostile.end(), { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F });
 	CDataTree decoded;
 	EXPECT_FALSE(decoded.Deserialize(hostile));
+}
+
+TEST(DataTreeTest, ATextLongerThanAStringHoldsIsRefused)
+{
+	// A scalar, then a key, of 2^31 bytes that are all there: more than a string holds, which ends the process when asked to.
+	// The memory is committed and never touched past the header, so it costs nothing but the address space.
+	constexpr uint64 textBytes = uint64 { string_detail::MaxLength } + 1u;
+	constexpr size_t mappedBytes = static_cast<size_t>(textBytes) + 4096u;
+	struct SMapping
+	{
+		uint8* Bytes = static_cast<uint8*>(VirtualAlloc(nullptr, mappedBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+		~SMapping () { if (Bytes != nullptr) { VirtualFree(Bytes, 0u, MEM_RELEASE); } }
+	} mapping;
+	if (mapping.Bytes == nullptr)
+	{
+		GTEST_SKIP() << "the machine has no 2 GiB to commit";
+	}
+	const std::vector<uint8> scalar = { 1u, static_cast<uint8>(EDataNodeKind::Scalar), 1u, 1u };
+	const std::vector<uint8> key = { 2u, static_cast<uint8>(EDataNodeKind::Map), 1u, 1u, 1u };
+	for (const std::vector<uint8>& nodes : { scalar, key })
+	{
+		std::vector<uint8> bytes = { 'F', 'R', 'T', 'D', 'T', 'R', 'E', 'E', static_cast<uint8>(CDataTree::BinaryVersion) };
+		bytes.insert(bytes.end(), nodes.begin(), nodes.end());
+		bytes.insert(bytes.end(), { 0x80u, 0x80u, 0x80u, 0x80u, 0x08u });   // the varint of 2^31
+		std::copy(bytes.begin(), bytes.end(), mapping.Bytes);
+		CDataTree decoded;
+		SDiagnostic error;
+		EXPECT_FALSE(decoded.Deserialize(std::span<const uint8>(mapping.Bytes, mappedBytes), &error));
+		EXPECT_TRUE(error.Message.Contains("longer than a string holds")) << error.Message.CStr();
+		EXPECT_TRUE(decoded.IsEmpty());
+	}
 }
 
 TEST(DataTreeTest, BinaryNestingPastTheDepthLimitFails)

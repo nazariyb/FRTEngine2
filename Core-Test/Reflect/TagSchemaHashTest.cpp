@@ -56,6 +56,10 @@ struct SItemRenamedNote { int32 Count = 1; FString Note; };
 struct SItemFormerNote { int32 Count = 1; FString Note; };
 struct SItemRequiredNote { int32 Count = 1; FString Note; };
 struct SItemRangedCount { int32 Count = 1; FString Note; };
+
+// Two builds of a row type: the RuntimeIndex moved from one field to the other.
+struct SRowByCount { int32 Count = 1; int32 Weight = 1; };
+struct SRowByWeight { int32 Count = 1; int32 Weight = 1; };
 }
 
 FRT_DECLARE_TYPE(tshtest::SItem, "TagSchemaTest.Item");
@@ -63,10 +67,22 @@ FRT_DECLARE_TYPE(tshtest::SItemRenamedNote, "TagSchemaTest.Item");
 FRT_DECLARE_TYPE(tshtest::SItemFormerNote, "TagSchemaTest.Item");
 FRT_DECLARE_TYPE(tshtest::SItemRequiredNote, "TagSchemaTest.Item");
 FRT_DECLARE_TYPE(tshtest::SItemRangedCount, "TagSchemaTest.Item");
+FRT_DECLARE_TYPE(tshtest::SRowByCount, "TagSchemaTest.Row");
+FRT_DECLARE_TYPE(tshtest::SRowByWeight, "TagSchemaTest.Row");
 
 FRT_REFLECT_STRUCT(tshtest::SItem, meta::DataAsset)
 	FRT_FIELD(Count)
 	FRT_FIELD(Note, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SRowByCount, meta::TableRow)
+	FRT_FIELD(Count, meta::RuntimeIndex)
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SRowByWeight, meta::TableRow)
+	FRT_FIELD(Count)
+	FRT_FIELD(Weight, meta::RuntimeIndex)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(tshtest::SItemRenamedNote, meta::DataAsset)
@@ -250,6 +266,18 @@ TEST(TagSchemaHashTest, WhatGatheringReadsBesidesTheTagKeysChangesTheHash)
 #endif
 	EXPECT_EQ(HashOf<tshtest::SItemRangedTransient>().Hash, ranged.Hash)
 		<< "a leading FRT_TRANSIENT member is layout only: the range is keyed by its field's name, not its index";
+}
+
+TEST(TagSchemaHashTest, ARuntimeIndexMovedToAnotherFieldChangesTheHash)
+{
+	// Gathering does not read the flag, but the cooked table does: the type counts as changed at a module reload, so its loaded
+	// tables are built again rather than served with the old index.
+	FRT_TEST_MEMORY_POOL();
+	const SBuild byCount = HashOf<tshtest::SRowByCount>();
+	const SBuild byWeight = HashOf<tshtest::SRowByWeight>();
+	EXPECT_EQ(byWeight.Type, byCount.Type);
+	EXPECT_NE(byWeight.Hash, byCount.Hash);
+	EXPECT_EQ(byWeight.StubHash, byWeight.Hash);
 }
 
 TEST(TagSchemaHashTest, TheShapeOfAFieldsTypeBelowItsKindChangesTheHash)

@@ -7,10 +7,6 @@
 #include <span>
 #include <vector>
 
-// The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp): this file sees only the
-// declarations (stbi_failure_reason after GetImageInfo, on this thread).
-#include <stb_image.h>
-
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/KritaTranslate.h"
@@ -262,7 +258,8 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	{
 		return EArchive::Fault;
 	}
-	std::optional<SImageInfo> info = prefixRead == EZipRead::Ok ? GetImageInfo(prefix) : std::nullopt;
+	FString reason;   // why GetImageInfo's latest look found no header
+	std::optional<SImageInfo> info = prefixRead == EZipRead::Ok ? GetImageInfo(prefix, reason) : std::nullopt;
 	bool bEmpty = prefixRead == EZipRead::Ok && prefix.empty();
 	// The whole entry when the bounded data does not decide (a stream that needs more of it than any encoder writes), or the
 	// prefix holds no header that a longer one may (a paletted PNG's PLTE or tRNS after large chunks).
@@ -274,20 +271,17 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		{
 			return read == EZipRead::TooLarge ? EArchive::TooLarge : EArchive::Fault;
 		}
-		info = GetImageInfo(whole);
+		info = GetImageInfo(whole, reason);
 		bEmpty = whole.empty();
 	}
 	if (bEmpty)
 	{
-		// GetImageInfo asks stb nothing about no bytes: its failure reason would be whatever this thread's last stb call left.
 		Error = FString::Format("its {} holds no bytes", FStringView(KritaMergedImageName));
 		return EArchive::Fault;
 	}
 	if (!info.has_value())
 	{
-		const char* const reason = stbi_failure_reason();
-		Error = FString::Format("its {} is no image stb_image reads: {}", FStringView(KritaMergedImageName),
-			reason != nullptr ? FStringView(reason) : FStringView("unknown format"));
+		Error = FString::Format("its {} is no image stb_image reads: {}", FStringView(KritaMergedImageName), reason);
 		return EArchive::Fault;
 	}
 	OutInfo = *info;
