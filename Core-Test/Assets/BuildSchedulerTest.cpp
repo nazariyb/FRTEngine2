@@ -2373,10 +2373,79 @@ TEST(BuildSchedulerTest, EscalatingAQueuedRequestTakesTheWaitingRunsPlaceAtOnce)
 }
 
 /**
+ * A step of a class goes to the pool at High whatever its priority, so with every place taken it finds more runs that wait
+ * behind it there: a Background tool step takes a Cook run's place, though the Background step of no class queued before it
+ * cannot (it would go to that run's own queue of the pool), and starts before the pool's Normal work. It takes no place from
+ * a step more urgent than itself, a Visible one's say, though the pool would start it before that one too. Seen failing with
+ * the step's own priority taken for its queue of the pool (it stayed queued, and started after all 8 fillers), with the
+ * search ended by the first step that finds no place, and with the steps' urgency not compared (the Visible run lost its
+ * place).
+ */
+TEST(BuildSchedulerTest, AStepOfAClassTakesThePlaceOfALessUrgentRunThatWaitsInThePool)
+{
+	constexpr uint32 FillerCount = 8u;
+	SStubbornGate busy;
+	SFillers fillers;
+	std::atomic<uint32> fillersAtTool = ~0u;
+	CRunLog log;
+	const auto toolStep = [&]
+	{
+		SBuildStep step = MakeStep("tool", [&] (CBuildStepContext& Context)
+		{
+			fillersAtTool.store(fillers.Done.load());
+			log.Add(Context.GetKey());
+			return SBuildStepResult::Success();
+		});
+		step.Admission = SBuildAdmission { FString("tool:Fake"), 1u };
+		return step;
+	};
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	{
+		jobs::CWorkerPool pool(Threads(1));
+		CBuildScheduler scheduler(pool, nullptr, desc);
+		SOutcomes outcomes;
+		OccupyWorkers(pool, busy);
+		fillers.bGo.store(true);
+		fillers.Submit(pool, FillerCount);
+		scheduler.Request(MakeStep("cook", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
+		scheduler.Request(MakeStep("background", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+		EXPECT_EQ(scheduler.FindStepState("cook"), EBuildStepState::Running);
+		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
+		scheduler.Request(toolStep(), EBuildPriority::Background, outcomes.Collect());
+		EXPECT_EQ(scheduler.FindStepState("tool"), EBuildStepState::Running) << "the pool would start it before the run that has the place";
+		EXPECT_EQ(scheduler.FindStepState("cook"), EBuildStepState::Queued);
+		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
+		EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 1u);
+		EXPECT_EQ(scheduler.GetStats().Runs, 1u);
+		busy.bOpen.store(true);
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
+		EXPECT_EQ(log.Get(), (std::vector<FString> { "tool", "background", "cook" }));
+		EXPECT_EQ(fillersAtTool.load(), 0u) << "the tool step waited behind the pool's Normal work";
+		EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 0u);
+		EXPECT_TRUE(scheduler.IsIdle());
+		EXPECT_TRUE(test::WaitUntil([&] { return fillers.Done.load() == FillerCount; }, WorkerTimeout));
+	}
+	SStubbornGate busyAgain;
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	OccupyWorkers(pool, busyAgain);
+	scheduler.Request(MakeStep("visible", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	scheduler.Request(toolStep(), EBuildPriority::Background, outcomes.Collect());
+	EXPECT_EQ(scheduler.FindStepState("visible"), EBuildStepState::Running) << "it is the more urgent one";
+	EXPECT_EQ(scheduler.FindStepState("tool"), EBuildStepState::Queued);
+	busyAgain.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "tool", "background", "cook", "visible", "tool" }));
+}
+
+/**
  * Requests, cancels, escalations and new epochs at random over a few keys, whose steps now and then ignore their cancel or
- * need another key, on a pool that is busy with other work too: whatever a worker and the owner thread do at the same
- * moment, no key ever has two runs alive and never more steps run than the limit. Every request gets one outcome, and at
- * the end every place is free again: as many steps as the limit allows run at once.
+ * need another key, two of them of one admission class, on a pool that is busy with other work too: whatever a worker and
+ * the owner thread do at the same moment, no key ever has two runs alive, never more steps run than the limit, and never
+ * two of the class. Every request gets one outcome, and at the end every place is free again: as many steps as the limit
+ * allows run at once.
  */
 TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassTheLimitNorLoseAPlace)
 {
@@ -2385,6 +2454,7 @@ TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassThe
 	constexpr uint32 Rounds = 4000u;
 	SClassCount perKey[KeyCount];
 	SClassCount all;
+	SClassCount ofClass;
 	std::atomic<uint32> runs = 0u;
 	SStubbornGate last;
 	jobs::CWorkerPool pool(Threads(5));
@@ -2394,10 +2464,15 @@ TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassThe
 	CBuildScheduler scheduler(pool, [&] (FStringView Key) -> std::optional<SBuildStep>
 	{
 		const uint32 index = static_cast<uint32>(Key.Last() - '0');
-		return MakeStep(Key, [&, index] (CBuildStepContext& Context)
+		const bool bOfClass = index == 4u || index == 5u;
+		SBuildStep step = MakeStep(Key, [&, index, bOfClass] (CBuildStepContext& Context)
 		{
 			all.Enter();
 			perKey[index].Enter();
+			if (bOfClass)
+			{
+				ofClass.Enter();
+			}
 			const uint32 run = runs.fetch_add(1u);
 			const bool bIgnoresCancel = run % 5u == 0u;
 			const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds((run * 2654435761u) % 300u);
@@ -2406,10 +2481,19 @@ TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassThe
 				std::this_thread::yield();
 			}
 			const bool bNeeds = index % 4u == 3u && Context.FindInput(keyOf(index - 1u)) == nullptr;
+			if (bOfClass)
+			{
+				ofClass.Leave();
+			}
 			perKey[index].Leave();
 			all.Leave();
 			return bNeeds ? SBuildStepResult::Need({ keyOf(index - 1u) }) : SBuildStepResult::Success();
 		});
+		if (bOfClass)
+		{
+			step.Admission = SBuildAdmission { FString("class"), 1u };
+		}
+		return step;
 	}, desc);
 	std::map<uint64, uint32> outcomes;
 	std::vector<uint64> made;
@@ -2456,6 +2540,8 @@ TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassThe
 		EXPECT_LE(perKey[i].Most.load(), 1u) << "two runs of k" << i << " at once";
 	}
 	EXPECT_LE(all.Most.load(), Limit) << "more steps ran at once than the limit allows";
+	EXPECT_EQ(ofClass.Most.load(), 1u) << "two steps of the class at once";
+	EXPECT_EQ(scheduler.GetAdmitted("class"), 0u) << "a place of the class was lost";
 	EXPECT_TRUE(scheduler.IsIdle());
 
 	for (uint32 i = 0u; i < Limit + 1u; ++i)

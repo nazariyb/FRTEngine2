@@ -511,11 +511,13 @@ void CBuildScheduler::Enqueue (SNode& Node)
 {
 	Node.State = EBuildStepState::Queued;
 	Queue.emplace(static_cast<uint8>(Node.Priority), Node.Sequence, Node.Id);
+	QueuedOfClasses += Node.Admission.Class.IsEmpty() ? 0u : 1u;
 }
 
 void CBuildScheduler::Dequeue (SNode& Node)
 {
 	Queue.erase(SQueueEntry(static_cast<uint8>(Node.Priority), Node.Sequence, Node.Id));
+	QueuedOfClasses -= Node.Admission.Class.IsEmpty() ? 0u : 1u;
 }
 
 bool CBuildScheduler::HasAdmissionRoom (const SNode& Node) const
@@ -593,18 +595,32 @@ void CBuildScheduler::Admit ()
 	ReleaseDrainedAdmissions();
 	// In (priority, sequence) order; a step whose class is full, or whose key still has a cancelled run on a worker, keeps
 	// its place in the queue, and the steps after it start (see Admission and Cancellation in the class comment).
+	SNode* waiting = nullptr;
+	bool bLook = true;   // for the least urgent waiting run: at first, and again whenever it may be another one
 	for (auto entry = Queue.begin(); entry != Queue.end();)
 	{
 		SNode& node = Nodes.at(std::get<2>(*entry));
-		// With every place taken, only a run that waits in the pool behind this step's queue there can give it one (see The
-		// limit); none for this step is none for the less urgent ones after it.
-		SNode* behind = nullptr;
-		if (InFlight >= MaxInFlight)
+		const bool bFull = InFlight >= MaxInFlight;
+		if (bFull)
 		{
-			behind = FindWaitingBehind(ToWorkPriority(node.Priority));
-			if (behind == nullptr)
+			// Only the least urgent run that waits in the pool can give this step a place (see The limit).
+			if (std::exchange(bLook, false))
 			{
-				break;
+				waiting = FindLeastUrgentWaiting();
+			}
+			if (waiting == nullptr || !IsMoreUrgent(node.Priority, node.Sequence, waiting->Priority, waiting->Sequence))
+			{
+				break;   // nor is any step after this one more urgent than it
+			}
+			if (GetWorkPriority(node) >= waiting->Run->WorkPriority)
+			{
+				// The pool starts that run first. Of the steps after this one, only one of a class would go before it there.
+				if (QueuedOfClasses == 0u)
+				{
+					break;
+				}
+				++entry;
+				continue;
 			}
 		}
 		if (!HasAdmissionRoom(node) || IsDraining(node.Key))
@@ -612,17 +628,26 @@ void CBuildScheduler::Admit ()
 			++entry;
 			continue;
 		}
-		if (behind != nullptr)
+		bLook = true;
+		if (bFull)
 		{
-			if (!TakeBack(*behind))
+			if (!TakeBack(*waiting))
 			{
 				continue;   // a worker started it just now: look for another
 			}
-			Enqueue(*behind);   // after this entry: its priority is lower
+			Enqueue(*waiting);   // after this entry: it is less urgent
 		}
-		entry = Queue.erase(entry);
+		++entry;
+		Dequeue(node);
 		HandOver(node);
 	}
+}
+
+jobs::EWorkPriority CBuildScheduler::GetWorkPriority (const SNode& Node) noexcept
+{
+	// A step of a class holds its class's place from its hand-over, not from its start (see Admission), and every queued
+	// step of its class waits for it whatever their priority: so it waits behind no other work on the pool.
+	return Node.Admission.Class.IsEmpty() ? ToWorkPriority(Node.Priority) : jobs::EWorkPriority::High;
 }
 
 void CBuildScheduler::HandOver (SNode& Node)
@@ -656,16 +681,14 @@ void CBuildScheduler::HandOver (SNode& Node)
 	Node.RunEpoch = Pool.GetEpoch();   // the epoch Submit tags the task with: both on this thread
 	Node.bRunStale = false;
 	CReleaseFlag release(run->ReleasedFlag);
-	// A step of a class holds its class's place from here, not from its start (see Admission), and every queued step of
-	// its class waits for it whatever their priority: so it waits behind no other work on the pool - High, whatever its own.
-	run->WorkPriority = Node.bAdmitted ? jobs::EWorkPriority::High : ToWorkPriority(Node.Priority);
+	run->WorkPriority = GetWorkPriority(Node);
 	if (run->WorkPriority != jobs::EWorkPriority::High)   // nothing goes ahead of High: such a run is never taken back
 	{
 		if (HandedRuns.size() >= 2u * static_cast<size_t>(MaxInFlight))
 		{
 			std::erase_if(HandedRuns, [] (const SHandedRun& Handed) { return Handed.ClaimedFlag->load(std::memory_order_relaxed); });
 		}
-		HandedRuns.push_back(SHandedRun { Node.Id, run->WorkPriority, run->ClaimedFlag });
+		HandedRuns.push_back(SHandedRun { Node.Id, run->ClaimedFlag });
 	}
 	Pool.Submit(run->WorkPriority, Node.CancelGroup,
 		[definition = Node.Definition, context = std::move(context), run, release = std::move(release)] () mutable
@@ -698,23 +721,21 @@ bool CBuildScheduler::TakeBack (SNode& Node)
 	return true;
 }
 
-CBuildScheduler::SNode* CBuildScheduler::FindWaitingBehind (jobs::EWorkPriority WorkPriority)
+CBuildScheduler::SNode* CBuildScheduler::FindLeastUrgentWaiting ()
 {
 	SNode* last = nullptr;
-	std::erase_if(HandedRuns, [this, WorkPriority, &last] (const SHandedRun& Handed)
+	std::erase_if(HandedRuns, [this, &last] (const SHandedRun& Handed)
 	{
 		if (Handed.ClaimedFlag->load(std::memory_order_relaxed))
 		{
 			return true;   // started, taken back or cancelled: never to be found again
 		}
-		if (Handed.WorkPriority > WorkPriority)
+		// Unclaimed: the run is its step's current one, whatever ends a run otherwise claims it. And it waits in the queue of
+		// its step's priority (Raise hands it over again when that changes), so the least urgent is in the lowest of them.
+		SNode& node = Nodes.at(Handed.Node);
+		if (last == nullptr || IsMoreUrgent(last->Priority, last->Sequence, node.Priority, node.Sequence))
 		{
-			// Unclaimed: the run is its step's current one, whatever ends a run otherwise claims it.
-			SNode& node = Nodes.at(Handed.Node);
-			if (last == nullptr || IsMoreUrgent(last->Priority, last->Sequence, node.Priority, node.Sequence))
-			{
-				last = &node;
-			}
+			last = &node;
 		}
 		return false;
 	});

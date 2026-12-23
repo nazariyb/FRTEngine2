@@ -36,14 +36,16 @@
  *
  * The limit. A run takes one of MaxInFlight places when it is handed to the pool and keeps it until its completion is
  * pumped (a cancelled one: until it drains, see Cancellation), so the step functions running at once never exceed the
- * limit. A run that no worker has started yet does not count against a step the pool would start before it: it may wait
- * there behind any amount of other work (the registry's Analyze batches), and a load that blocks must not wait for that
- * too. When every place is taken, the most urgent queued step takes the place of the least urgent such run in a lower
- * queue of the pool, whose step goes back to the scheduler's queue. So a step waits for running functions alone, or
- * behind runs the pool starts first anyway. A run in the same queue of the pool (Cook and Background share the lowest)
- * stays: the pool's queues are first in, first out, and taking it back would only lose its turn there. Likewise a step
- * raised while its run waits in the pool is handed over again at its new priority. One atomic exchange decides whether
- * a worker starts a run or the scheduler takes it back, so a started step is never stopped for a more urgent one.
+ * limit. A run that no worker has started yet does not count against a more urgent step that the pool would start before
+ * it: it may wait there behind any amount of other work (the registry's Analyze batches), and a load that blocks must not
+ * wait for that too. When every place is taken, the most urgent queued step whose run would go to a queue of the pool
+ * before that of the least urgent such run takes its place, and that run's step goes back to the scheduler's queue. So a
+ * step waits for running functions, for steps more urgent than it, or behind runs the pool starts first anyway. A run in
+ * the same queue of the pool (Cook and Background share the lowest) stays: the pool's queues are first in, first out, and
+ * taking it back would only lose its turn there; a step of a class goes to the highest (see Admission), so it finds the
+ * runs of less urgent steps in both others. Likewise a step raised while its run waits in the pool is handed over again at
+ * its new priority. One atomic exchange decides whether a worker starts a run or the scheduler takes it back, so a started
+ * step is never stopped for a more urgent one.
  *
  * Steps. A step's key names it: two requests for the same key share one run (the second joins the first,
  * §7.6 "build once"; but see Stamps), and its run callable gets a CBuildStepContext. A step never spawns tasks and never
@@ -388,7 +390,6 @@ private:
 	struct SHandedRun
 	{
 		uint64 Node = 0u;
-		jobs::EWorkPriority WorkPriority = jobs::EWorkPriority::Low;
 		std::shared_ptr<std::atomic<bool>> ClaimedFlag;
 	};
 
@@ -422,13 +423,16 @@ private:
 	void Enqueue (SNode& Node);
 	void Dequeue (SNode& Node);
 	void Admit ();
+	// The queue of the pool that a run of Node goes to: its priority's, and the highest for a step of a class.
+	[[nodiscard]] static jobs::EWorkPriority GetWorkPriority (const SNode& Node) noexcept;
 	// Gives a queued step (already out of Queue), or one whose run was taken back, a place and hands a run to the pool.
 	void HandOver (SNode& Node);
 	// Takes Node's run back from the pool and its place with it, leaving Node for Enqueue or HandOver. False when a worker
 	// has started it: then it goes on.
 	bool TakeBack (SNode& Node);
-	// The least urgent step whose run waits in a queue of the pool behind WorkPriority's; nullptr when there is none.
-	SNode* FindWaitingBehind (jobs::EWorkPriority WorkPriority);
+	// The least urgent step whose run waits in one of the pool's lower queues, so in the lowest that has any; nullptr when
+	// there is none.
+	SNode* FindLeastUrgentWaiting ();
 	// Node's class has a place free (see Admission): always for a step of no class.
 	[[nodiscard]] bool HasAdmissionRoom (const SNode& Node) const;
 	// Node's run let go of its callable: its class's place is free again.
@@ -466,6 +470,7 @@ private:
 	std::map<uint64, SRequestRecord> Requests;   // open requests, by sequence
 	std::set<uint64> ReadyToCommit;              // requests whose outcome is known
 	std::set<SQueueEntry> Queue;
+	uint32 QueuedOfClasses = 0u;                 // how many steps of Queue have an admission class
 	uint32 InFlight = 0u;                        // places taken under MaxInFlight: every Running step's and DrainingRuns'
 	std::map<FString, uint32> Admitted;          // places held per admission class (see Admission)
 	std::vector<SDrainingRun> DrainingRuns;      // at most one of a key, and at most MaxInFlight
