@@ -6339,7 +6339,10 @@ bool CBuildService::GetFailure (SAssetId64 Id, FString& Out) const
 
 double CBuildService::GetNextDeadline () const
 {
-	return -1.0;   // the scheduler keeps no timers: its steps finish through the pool's completions
+	// The scheduler keeps no timers: its steps finish through the pool's completions. Except for the end of a run that no
+	// completion tells of: a wait that pumps between our Tick and its sleep would sleep past it (WaitsForUnannouncedEnd).
+	constexpr double LookAgainSeconds = 0.05;
+	return Impl->Scheduler->WaitsForUnannouncedEnd() ? platform::TimestampToSeconds(platform::ReadTimestamp()) + LookAgainSeconds : -1.0;
 }
 
 bool CBuildService::IsIdle () const
