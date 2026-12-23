@@ -329,9 +329,11 @@ CStreamableHandle CAssetManager::RegisterTransientPayload (FStringView TypeName,
 	// the process's (a test's does), so the type goes by its name.
 	const bool bMaterial = TypeName == reflect::TTypeTraits<graphics::SMaterial>::Name;
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-	const reflect::TypeId type = types.Find(TypeName).Type;
+	const reflect::STypeLookup found = types.Find(TypeName);
+	const reflect::TypeId type = found.Type;
 	const reflect::STypeInfo* const info = types.Get(type);
-	if (info == nullptr || !info->bBound || !info->bFinalized || info->bRefused)
+	// A type that TypeName is only a former name of is another C++ type, whose fields do not describe Payload.
+	if (info == nullptr || found.bThroughRedirect || !info->bBound || !info->bFinalized || info->bRefused)
 	{
 		return refuse("the type is not registered");
 	}

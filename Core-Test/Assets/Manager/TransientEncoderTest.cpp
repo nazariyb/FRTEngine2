@@ -90,6 +90,17 @@ struct SRig
 	int32 Cache = 3;
 };
 
+// A type renamed since the code that still registers the old one was built.
+struct SBadgeOld
+{
+	int32 Level = 1;
+};
+
+struct SBadge
+{
+	int32 Level = 1;
+};
+
 struct SGadget
 {
 	int32 Count = 1;
@@ -118,6 +129,8 @@ struct SGadgetChanged
 FRT_DECLARE_TYPE(transienttest::SSocket, "TransientTest.Socket");
 FRT_DECLARE_TYPE(transienttest::SLoadout, "TransientTest.Loadout");
 FRT_DECLARE_TYPE(transienttest::SRig, "TransientTest.Rig");
+FRT_DECLARE_TYPE(transienttest::SBadgeOld, "TransientTest.BadgeOld");
+FRT_DECLARE_TYPE(transienttest::SBadge, "TransientTest.Badge");
 FRT_DECLARE_TYPE(transienttest::SGadget, "TransientTest.Gadget");
 FRT_DECLARE_TYPE(transienttest::SGadgetRebuilt, "TransientTest.Gadget");
 FRT_DECLARE_TYPE(transienttest::SGadgetChanged, "TransientTest.Gadget");
@@ -136,6 +149,12 @@ FRT_REFLECT_STRUCT(transienttest::SRig, meta::DataAsset)
 	FRT_FIELD(Draft, meta::NoCook)
 	FRT_FIELD(Preview, meta::EditorOnly)
 	FRT_TRANSIENT(Cache)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(transienttest::SBadgeOld, meta::DataAsset)
+	FRT_FIELD(Level)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(transienttest::SBadge, meta::DataAsset, meta::FormerTypeNames("TransientTest.BadgeOld"))
+	FRT_FIELD(Level)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(transienttest::SGadget, meta::DataAsset)
 	FRT_FIELD(Count)
@@ -156,6 +175,8 @@ FRT_REFLECT_STRUCT(transienttest::SGadgetChanged, meta::DataAsset)
 	FRT_FIELD(Extra)
 FRT_REFLECT_END()
 
+using transienttest::SBadge;
+using transienttest::SBadgeOld;
 using transienttest::SGadget;
 using transienttest::SGadgetChanged;
 using transienttest::SGadgetRebuilt;
@@ -576,7 +597,8 @@ TEST(AssetManagerTransient, ASoftReferenceThatNamesNoAssetWithAFileIsEmptyWithOn
 }
 
 // Only a type's own .cpp says its role, so a table's row and a plain struct compile: each is refused with one error that
-// names the type and the caller, and an empty handle. So is a data asset whose module is not loaded.
+// names the type and the caller, and an empty handle. So is a data asset whose module is not loaded, also when its name is a
+// former one of a registered type: that type's fields do not describe the payload.
 TEST(AssetManagerTransient, AReflectedTypeThatIsNoDataAssetIsRefusedNamingTheTypeAndTheCaller)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -601,6 +623,10 @@ TEST(AssetManagerTransient, AReflectedTypeThatIsNoDataAssetIsRefusedNamingTheTyp
 	check(SSkin {}, "ManagerTest.Skin", "the type is no data asset");
 	types.reset();
 	check(SWeapon {}, "ManagerTest.Weapon", "the type is not registered");
+	const test::CScopedTestTypes renamed { test::TypeDescOf<SBadge>() };
+	ASSERT_TRUE(renamed.IsRegistered());
+	world.World.Engine().OnModuleLoaded();
+	check(SBadgeOld {}, "TransientTest.BadgeOld", "the type is not registered");
 }
 
 #if FRT_ASSERTIONS_ENABLED
