@@ -37,6 +37,9 @@ struct SImageInfo
 [[nodiscard]] FRT_CORE_API std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes) noexcept;
 // The same with OutError saying why there are none: the check's words or stb's. Core's own.
 [[nodiscard]] std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, FString& OutError) noexcept;
+// The same of the first Bytes of a file of FileBytes: OutFinal says that the check refused the file for what no longer read
+// of it can change (a chunk past the file's end, a critical chunk stb does not know). Core's own.
+[[nodiscard]] std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, uint64 FileBytes, FString& OutError, bool& OutFinal) noexcept;
 
 // Whether a prefix GetImageInfo found no header in may hold one further on: a JPEG (its SOF after large APP segments - an
 // EXIF thumbnail, an ICC profile) or a PNG (a paletted one's PLTE / tRNS after large ancillary chunks). Anything else fails

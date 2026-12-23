@@ -244,6 +244,39 @@ TEST(TextureImporterTest, APngWhoseChunksPassTheFilesEndOrAreUnknownFailsNamingT
 	ExpectTexture(tree.Analyze("data.png"), 3, 5, 3, false);
 }
 
+// What no longer read could change is said at once, of a file larger than the read's cap too, by the chunk's name and with the
+// bytes the file has left - not the bytes read of it; a chunk that ends inside the file and past the cap is the cap's failure.
+TEST(TextureImporterTest, ALargePngsBadChunkIsNamedAndNotTakenForAFarHeader)
+{
+	constexpr uint32 paddingBytes = 17u * 1024u * 1024u;
+	const CImporterTree tree("LargePngChunks");
+	const std::vector<uint8> whole = MakePalettedPngHeader(3u, 5u, false, paddingBytes);
+	constexpr size_t afterIhdr = 8u + 8u + 13u + 4u;
+
+	std::vector<uint8> past = whole;
+	past[afterIhdr] = 0x7Fu;   // the padding's length: about 2 GiB
+	tree.WriteBinary("past.png", past);
+	const SAnalyzeResult pastResult = tree.Analyze("past.png");
+	EXPECT_EQ(pastResult.Status, EImportStatus::AnalyzeFailed);
+	const FString text = FString::Format("PNG chunk `tEXt` at byte 33 says {} bytes, {} are left", 0x7F000000u | paddingBytes, past.size() - afterIhdr - 8u);
+	EXPECT_NE(FindDiagnostic(pastResult, text.View()), nullptr) << DescribeDiagnostics(pastResult).CStr();
+
+	std::vector<uint8> unknown = whole;
+	std::vector<uint8> chunk;
+	AppendPngChunk(chunk, "QuIZ", { 1u, 2u });
+	unknown.insert(unknown.begin() + afterIhdr, chunk.begin(), chunk.end());
+	tree.WriteBinary("unknown.png", unknown);
+	const SAnalyzeResult unknownResult = tree.Analyze("unknown.png");
+	EXPECT_EQ(unknownResult.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_NE(FindDiagnostic(unknownResult, "PNG chunk `QuIZ` at byte 33 is critical and unknown"), nullptr)
+		<< DescribeDiagnostics(unknownResult).CStr();
+
+	tree.WriteBinary("far.png", whole);
+	const SAnalyzeResult farResult = tree.Analyze("far.png");
+	EXPECT_EQ(farResult.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_NE(FindDiagnostic(farResult, "at most 16 MiB"), nullptr) << DescribeDiagnostics(farResult).CStr();
+}
+
 // The longer read stops at 16 MiB: a JPEG whose SOF lies beyond is a failure that says why, and a file without a
 // JPEG or PNG signature is never read past its prefix (a large misnamed file fails like a small one).
 TEST(TextureImporterTest, LongerReadsStopAtTheCap)

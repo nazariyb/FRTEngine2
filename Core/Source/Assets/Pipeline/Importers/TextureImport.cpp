@@ -81,13 +81,22 @@ std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes) noexcept
 
 std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, FString& OutError) noexcept
 {
+	bool bFinal = false;
+	return GetImageInfo(Bytes, Bytes.size(), OutError, bFinal);
+}
+
+std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, uint64 FileBytes, FString& OutError, bool& OutFinal) noexcept
+{
+	OutFinal = false;
 	if (Bytes.empty() || Bytes.size() > static_cast<size_t>(INT_MAX))
 	{
 		OutError = FString::Format("it reads 1 to {} bytes, not {}", INT_MAX, Bytes.size());
 		return std::nullopt;
 	}
-	if (!CheckPngChunks(Bytes, EPngWalk::Header, OutError))
+	bool bMoreMayPass = false;
+	if (!CheckPngChunks(Bytes, FileBytes, EPngWalk::Header, OutError, bMoreMayPass))
 	{
+		OutFinal = !bMoreMayPass;
 		return std::nullopt;
 	}
 	SImageInfo info;

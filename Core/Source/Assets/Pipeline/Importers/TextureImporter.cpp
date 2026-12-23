@@ -92,11 +92,12 @@ public:
 			reader.Close();
 			return GetPsdImporter().Analyze(In, Settings, Out);
 		}
-		FString reason;   // why GetImageInfo's latest look found no header
-		std::optional<SImageInfo> info = GetImageInfo(bytes, reason);
-		if (!info && MayNeedMoreThanThePrefix(bytes))
+		FString reason;       // why GetImageInfo's latest look found no header
+		bool bFinal = false;  // and whether no longer read can find one
+		std::optional<SImageInfo> info = GetImageInfo(bytes, size, reason, bFinal);
+		if (!info && !bFinal && MayNeedMoreThanThePrefix(bytes))
 		{
-			for (uint64 length = FirstLongerReadBytes; !info && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
+			for (uint64 length = FirstLongerReadBytes; !info && !bFinal && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
 			{
 				const size_t had = bytes.size();
 				if (!readUpTo(length))
@@ -107,9 +108,9 @@ public:
 				{
 					break;   // the file ended early (it is shrinking)
 				}
-				info = GetImageInfo(bytes, reason);
+				info = GetImageInfo(bytes, size, reason, bFinal);
 			}
-			if (!info && bytes.size() < size)
+			if (!info && !bFinal && bytes.size() < size)
 			{
 				Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format(
 					"stb_image found no image header in the first {} of the image's {} bytes (it reads at most {} MiB for one)",

@@ -243,6 +243,14 @@ void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 
 
 bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error)
 {
+	bool bMoreMayPass = false;
+	return CheckPngChunks(Bytes, Bytes.size(), Walk, Error, bMoreMayPass);
+}
+
+bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Walk, FString& Error, bool& OutMoreMayPass)
+{
+	OutMoreMayPass = false;
+	const uint64 whole = std::max<uint64>(FileBytes, Bytes.size());
 	static constexpr uint8 Signature[] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
 	if (Bytes.size() < std::size(Signature) || !std::equal(std::begin(Signature), std::end(Signature), Bytes.begin()))
 	{
@@ -281,7 +289,7 @@ bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error
 		{
 			return true;
 		}
-		const size_t left = Bytes.size() - at - HeaderBytes;
+		const uint64 left = whole - at - HeaderBytes;
 		if (length > left)
 		{
 			Error = FString::Format("PNG chunk `{}` at byte {} says {} bytes, {} are left", describe(at + 4u), at, length, left);
@@ -295,8 +303,10 @@ bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error
 		}
 		at += HeaderBytes + length + CrcBytes;
 	}
-	Error = FString::Format("the PNG ends after {} bytes, before its {} chunk", Bytes.size(), Walk == EPngWalk::Header ? FStringView("first IDAT")
-		: FStringView("IEND"));
+	const FStringView last = Walk == EPngWalk::Header ? FStringView("first IDAT") : FStringView("IEND");
+	OutMoreMayPass = whole > Bytes.size() && at < whole && whole - at >= HeaderBytes;
+	Error = OutMoreMayPass ? FString::Format("the PNG's {} chunk is not in its first {} of {} bytes", last, Bytes.size(), whole)
+		: FString::Format("the PNG ends after {} bytes, before its {} chunk", whole, last);
 	return false;
 }
 

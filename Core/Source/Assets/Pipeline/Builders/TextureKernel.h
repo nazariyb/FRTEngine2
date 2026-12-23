@@ -61,8 +61,8 @@ struct STextureMips
 // How far CheckPngChunks walks: as far as the stb call it stands before does.
 enum class EPngWalk : uint8
 {
-	Header,   // stbi_info_from_memory: to the chunk that ends its scan (the first tRNS or IDAT); Bytes may be a file's start
-	Image,    // stbi_load_from_memory: to IEND; Bytes are the whole file
+	Header,   // stbi_info_from_memory: to the chunk that ends its scan (the first tRNS or IDAT)
+	Image,    // stbi_load_from_memory: to IEND
 };
 
 /**
@@ -73,7 +73,13 @@ enum class EPngWalk : uint8
  * static string that every thread reads. Only files stb refuses too, so no image that decodes is lost: a chunk's CRC and
  * whatever follows IEND are not looked at, and what a chunk holds is stb's to judge. So the IHDR's dimensions still say how
  * much stb allocates for the texels, bounded by its own cap (1 << 24 a side, 1 GiB in all). Core's own; pure, any thread.
+ *
+ * Bytes may be a file's start: FileBytes is then the file's size, more than Bytes', and a chunk's length is held against what
+ * the file has left. OutMoreMayPass says whether a longer start could pass, so whether reading on makes sense: the walk ran
+ * out of Bytes and not of the file. Any other failure is the file's, however much of it was read.
  */
+[[nodiscard]] bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Walk, FString& Error, bool& OutMoreMayPass);
+// The same of a whole file.
 [[nodiscard]] bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error);
 
 /**
