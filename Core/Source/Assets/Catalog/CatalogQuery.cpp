@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 
 #include "Asserts.h"
@@ -255,6 +256,15 @@ private:
 	SQueryError Error;
 	uint32 Code = 0u;
 	bool bPathLookup = true;
+
+	// The shipped rows by an id of the whole asset space: the row's own, or the one its key alone would give (KeyIds).
+	struct SRowIndex
+	{
+		uint32 Searches = 0u;
+		std::unordered_map<uint64, SRowKey> Rows;   // from the second search on
+	};
+	mutable SRowIndex RowsById;
+	mutable SRowIndex RowsByKeyId;
 
 	bool Fail (uint32 Column, FString Message)
 	{
@@ -590,38 +600,61 @@ private:
 		const SAssetId64 canonical = Catalog.ResolveAlias(Id);
 		if (canonical.IsValid() && canonical != Id)
 		{
-			const std::optional<SRowKey> row = FindRowOf([canonical] (const SCatalogTable& Table, const SGuid& Guid) -> std::optional<uint64>
-			{
-				const auto it = std::find_if(Table.Ids.begin(), Table.Ids.end(),
-					[&] (uint64 RowId) { return MakeAssetId64(SAssetId { Guid, RowId }) == canonical; });
-				return it != Table.Ids.end() ? std::optional<uint64>(*it) : std::nullopt;
-			});
-			if (row)
+			if (const std::optional<SRowKey> row = FindRowIn(RowsById, false, canonical))
 			{
 				return row;
 			}
 		}
-		return FindRowOf([Id] (const SCatalogTable& Table, const SGuid& Guid) -> std::optional<uint64>
-		{
-			const auto it = std::find_if(Table.KeyIds.begin(), Table.KeyIds.end(),
-				[&] (const SCatalogKeyId& Key) { return MakeAssetId64(SAssetId { Guid, Key.KeyHash }) == Id; });
-			return it != Table.KeyIds.end() ? std::optional<uint64>(it->RowId) : std::nullopt;
-		});
+		return FindRowIn(RowsByKeyId, true, Id);
 	}
 
-	// The row that Search answers for a shipped table, given the table asset's GUID.
-	template <typename TSearch>
-	[[nodiscard]] std::optional<SRowKey> FindRowOf (TSearch&& Search) const
+	// A look at every row is cheaper than an index of them, so the query's first id is found by one; a query with more of them
+	// (a save's list of rows, say) makes the index.
+	[[nodiscard]] std::optional<SRowKey> FindRowIn (SRowIndex& Index, bool bKeyIds, SAssetId64 Id) const
+	{
+		if (Index.Searches++ == 0u)
+		{
+			std::optional<SRowKey> found;
+			VisitRowIds(bKeyIds, [&] (SAssetId64 RowId, const SRowKey& Row)
+			{
+				if (RowId == Id)
+				{
+					found = Row;
+				}
+				return !found;
+			});
+			return found;
+		}
+		if (Index.Searches == 2u)
+		{
+			VisitRowIds(bKeyIds, [&Index] (SAssetId64 RowId, const SRowKey& Row)
+			{
+				Index.Rows.emplace(RowId.Value, Row);
+				return true;
+			});
+		}
+		const auto it = Index.Rows.find(Id.Value);
+		return it != Index.Rows.end() ? std::optional<SRowKey>(it->second) : std::nullopt;
+	}
+
+	// Each shipped row by its id among all assets, or (bKeyIds) each one that has another id than its key gives by that one, until
+	// Visit answers false.
+	template <typename TVisit>
+	void VisitRowIds (bool bKeyIds, TVisit&& Visit) const
 	{
 		for (const SCatalogTable& table : View.Rows)
 		{
-			const std::optional<SAssetId> owner = Catalog.FindAssetId(table.Owner);
-			if (const std::optional<uint64> row = owner ? Search(table, owner->Guid) : std::nullopt)
+			const size_t count = bKeyIds ? table.KeyIds.size() : table.Ids.size();
+			const std::optional<SAssetId> owner = count != 0u ? Catalog.FindAssetId(table.Owner) : std::nullopt;
+			for (size_t i = 0u; owner && i < count; ++i)
 			{
-				return SRowKey { table.Owner, *row };
+				const uint64 id = bKeyIds ? table.KeyIds[i].KeyHash : table.Ids[i];
+				if (!Visit(MakeAssetId64(SAssetId { owner->Guid, id }), SRowKey { table.Owner, bKeyIds ? table.KeyIds[i].RowId : id }))
+				{
+					return;
+				}
 			}
 		}
-		return std::nullopt;
 	}
 
 	// `table:` terms: each names a shipped table, and its rows' type is in scope.

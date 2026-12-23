@@ -197,7 +197,8 @@ public:
 	std::map<uint64, FString> Names;
 };
 
-// A catalog that may not be asked for a record: a dev catalog compares from then on what the asset loads from (Find).
+// A catalog that may not be asked for a record: a dev catalog compares from then on what the asset loads from (Find). It counts
+// how often it is asked for a persistent id.
 class CNoFindCatalog final : public ICatalog
 {
 public:
@@ -217,7 +218,11 @@ public:
 	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override { return Catalog.ResolveRow(Table, RowKey); }
 	void GetDebugName (SAssetId64 Id, FString& Out) const override { Catalog.GetDebugName(Id, Out); }
 	[[nodiscard]] bool IsInitialScanComplete () const override { return Catalog.IsInitialScanComplete(); }
-	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override { return Catalog.FindAssetId(Id); }
+	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override
+	{
+		++AssetIdsAsked;
+		return Catalog.FindAssetId(Id);
+	}
 	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
 	{
 		return Catalog.ForEachBundleMember(Id, Bundle, Visit);
@@ -225,6 +230,8 @@ public:
 	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override { Catalog.ForEachPrimary(Alias, Visit); }
 	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override { return Catalog.GetPrimaryId(Id, Out); }
 	[[nodiscard]] const SCatalogView* GetView () const override { return Catalog.GetView(); }
+
+	mutable uint32 AssetIdsAsked = 0u;
 
 private:
 	const test::CFakeCatalog& Catalog;
@@ -532,6 +539,47 @@ TEST(CatalogQueryTest, ARowIsNamedByEveryIdThatLeadsToItInDevAndInAPackage)
 		EXPECT_EQ(byHolder(ent), FNames { "Drum" });
 		EXPECT_EQ(byHolder(entsKey), FNames { "Drum" });
 	}
+}
+
+// A save's list of rows from before a rename: the shipped rows are gone through for the first of them and once more, not for each.
+TEST(CatalogQueryTest, ManyFormerRowIdsAreFoundWithoutALookAtEveryRowForEach)
+{
+	FRT_TEST_MEMORY_POOL();
+	CQueryWorld world;
+	constexpr uint32 Renamed = 100u;
+	SAssetQuery query = SAssetQuery().OfType("CatalogTest.StatRow");
+	SAssetQuery pinned = query;
+	for (uint32 i = 0u; i < Renamed; ++i)
+	{
+		const FString key = FString::Format("New{:03}", i);
+		const uint32 table = i % 2u == 0u ? 20u : 21u;
+		world.View.AddRow(TestId(table), key, {});
+		const SAssetId former { TestGuid(table), MakeRowId(FString::Format("Old{}", i)) };
+		const SAssetId row { TestGuid(table), MakeRowId(key) };
+		world.Catalog.Add(row, EAssetTypeIndex::Unknown, world.Types.StatRow);   // a dev catalog has a record of a row
+		world.Catalog.AddAlias(MakeAssetId64(former), MakeAssetId64(row));
+		query.WithId(former);
+		// A row that keeps an id of its own, by the one its key would give.
+		const FString pin = FString::Format("Pin{:03}", i);
+		world.View.AddRow(TestId(table), pin, {}, 1000u + i);
+		pinned.WithId(SAssetId { TestGuid(table), MakeRowId(pin) });
+	}
+	world.Use();
+	const CNoFindCatalog catalog(world.Catalog);
+	const auto expectAll = [&] (const SAssetQuery& Query, FStringView Prefix)
+	{
+		const FNames found = world.RunRows(Query);
+		EXPECT_EQ(found.size(), Renamed) << FString(Prefix).CStr();
+		EXPECT_TRUE(std::all_of(found.begin(), found.end(), [Prefix] (const FString& Name) { return Name.Contains(Prefix); })) << FString(Prefix).CStr();
+		std::vector<SRowKey> rows;
+		SDiagnostic error;
+		catalog.AssetIdsAsked = 0u;
+		EXPECT_TRUE(RunCatalogQuery(*catalog.GetView(), catalog, Query, rows, error)) << error.Message.CStr();
+		EXPECT_EQ(rows.size(), Renamed);
+		EXPECT_LE(catalog.AssetIdsAsked, 2u * 3u) << "a table's id is needed once each time its rows are gone through; there are three tables";
+	};
+	expectAll(query, ".New");
+	expectAll(pinned, ".Pin");
 }
 
 TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
