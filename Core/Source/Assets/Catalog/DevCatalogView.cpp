@@ -1,7 +1,5 @@
 #include "Assets/Catalog/DevCatalogView.h"
 
-#include "Assets/AssetRegistry.h"
-
 
 // CDevCatalogView (DevCatalogView.h): an empty view and no member rule until the view's builder is there.
 namespace frt::assets
