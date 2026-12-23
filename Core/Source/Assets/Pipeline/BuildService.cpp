@@ -5693,7 +5693,8 @@ struct CBuildService::SImpl
 		}
 		std::shared_ptr<const reflect::CDataTree> again;
 		const auto runIt = Runs.find(Key);
-		if (runIt != Runs.end())
+		// A cancelled build may still be on its worker, which writes its outcome: nothing here reads it.
+		if (runIt != Runs.end() && Outcome.Outcome != EBuildOutcome::Cancelled)
 		{
 			SStepOutcome& out = runIt->second->Outcome;
 			Counters.Builds += out.BuildCount;
@@ -5703,8 +5704,7 @@ struct CBuildService::SImpl
 			// changed. So when any registry commit landed since that plan, the build publishes nothing and records no failure,
 			// and the same edit builds again now, its upstreams planned anew (the scheduler's Stamps); a newer pending edit goes
 			// first (below). Only a build no commit overlapped publishes: never one over older inputs, and once per edit.
-			const bool bOlder = Outcome.Outcome != EBuildOutcome::Cancelled && Outcome.Stamp != 0u && Outcome.Stamp < Desc.Registry->GetRevision()
-				&& Revision > transient.PublishedRevision;
+			const bool bOlder = Outcome.Stamp != 0u && Outcome.Stamp < Desc.Registry->GetRevision() && Revision > transient.PublishedRevision;
 			if (bOlder)
 			{
 				out.Blocks.clear();
@@ -6052,7 +6052,8 @@ struct CBuildService::SImpl
 			SCheckState& done = Checks[Id];
 			const uint32 repairRetries = std::exchange(done.RepairRetries, 0u);
 			const auto runIt = Runs.find(key);
-			SStepOutcome* out = runIt != Runs.end() ? &runIt->second->Outcome : nullptr;
+			// A cancelled check may still be on its worker (Quiesce cancels them running too), which writes its outcome: not read.
+			SStepOutcome* out = runIt != Runs.end() && Outcome.Outcome != EBuildOutcome::Cancelled ? &runIt->second->Outcome : nullptr;
 			if (out != nullptr)
 			{
 				Counters.Builds += out->BuildCount;

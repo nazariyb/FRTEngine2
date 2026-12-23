@@ -2346,6 +2346,27 @@ TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 
 // ---------------- Determinism ----------------
 
+TEST_F(BuildServiceTest, NothingIsReadOfTheOutcomeOfACheckThatQuiesceCancelsWhileItsBuilderRuns)
+{
+	// Quiesce cancels a running check, and its request commits while the worker may still write the run's outcome: the count of
+	// its builds and its lines. So nothing of that outcome is read. (Seen failing with it read: the check's two builds counted.)
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	SServiceOptions inMemory;
+	inMemory.bState = false;
+	CBuildService& service = MakeService(inMemory);
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated, EBuildCheck::Determinism), EEnsureResult::Building);
+	ASSERT_TRUE(test::WaitUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 2u; }, std::chrono::seconds(10)));
+	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: the check is inside its second build";
+	service.Quiesce();
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().Builds, 0u);
+	EXPECT_TRUE(Failure(service, a).Contains("cancelled")) << Failure(service, a).CStr();
+}
+
 TEST_F(BuildServiceTest, TheNondeterministicBuilderFailsBothDeterminismChecksAndTheCountingBuilderPasses)
 {
 	WriteContent("Data/N.nondet", "noise");
