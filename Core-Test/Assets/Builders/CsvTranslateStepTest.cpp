@@ -5,7 +5,9 @@
 //   start translates and builds nothing, each step a main-thread state hit;
 // - a changed separator setting translates again, and a table whose content that leaves as it was is not built again: the
 //   settings are the Translate step's key and not the table's;
-// - a renamed field of the row type translates again (headers bind to fields there) and the table follows;
+// - a renamed field of the row type translates again (headers bind to fields there) and the table follows; so does a former
+//   name given to a field or an enum entry alone, after the rename, in a `.csv` and a `.frt` table alike, and a RuntimeIndex
+//   moved between two fields builds the table again;
 // - byte-identical files stay apart: five copies of a CSV keep their tables over an empty BuildState, and a copy whose cell
 //   names a row of the original (a `.frt` data asset, its original) refers to the original, which refers to itself;
 // - the meta's `SubAssets.Renamed` is the table's one meta input: an edited comment builds nothing and reads nothing, an edit
@@ -69,6 +71,40 @@ struct SRowRenamed
 	FString Caliber;
 };
 
+// The renamed row type before its field was given the former name.
+struct SRowMoved
+{
+	int32 Shots = 12;
+	FString Caliber;
+};
+
+// The row type indexed by one field, and by the other.
+struct SRowByRounds
+{
+	int32 Rounds = 12;
+	int32 Weight = 3;
+};
+
+struct SRowByWeight
+{
+	int32 Rounds = 12;
+	int32 Weight = 3;
+};
+
+// An enum before and after its entry Epic was given a former name, each in a row.
+enum class EGradeBare : uint8 { Common, Epic };
+enum class EGrade : uint8 { Common, Epic };
+
+struct SGradedRowBare
+{
+	EGradeBare Grade = EGradeBare::Common;
+};
+
+struct SGradedRow
+{
+	EGrade Grade = EGrade::Common;
+};
+
 // A row that names a row, and a data asset that names a data asset.
 struct SLinkRow
 {
@@ -85,6 +121,23 @@ struct SLink
 
 FRT_DECLARE_TYPE(csvsteptest::SRow, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SRowRenamed, "CsvStepTest.Row");
+FRT_DECLARE_TYPE(csvsteptest::SRowMoved, "CsvStepTest.Row");
+FRT_DECLARE_TYPE(csvsteptest::SRowByRounds, "CsvStepTest.Row");
+FRT_DECLARE_TYPE(csvsteptest::SRowByWeight, "CsvStepTest.Row");
+
+FRT_DECLARE_ENUM_REFLECTION(csvsteptest::EGradeBare,
+	FRT_ENUM_ENTRY(csvsteptest::EGradeBare, Common),
+	FRT_ENUM_ENTRY(csvsteptest::EGradeBare, Epic));
+FRT_DECLARE_TYPE(csvsteptest::EGradeBare, "CsvStepTest.Grade");
+
+FRT_DECLARE_ENUM_REFLECTION(csvsteptest::EGrade,
+	FRT_ENUM_ENTRY(csvsteptest::EGrade, Common),
+	FRT_ENUM_ENTRY(csvsteptest::EGrade, Epic));
+FRT_ENUM_FORMER_NAMES(csvsteptest::EGrade, Epic, "Legendary");
+FRT_DECLARE_TYPE(csvsteptest::EGrade, "CsvStepTest.Grade");
+
+FRT_DECLARE_TYPE(csvsteptest::SGradedRowBare, "CsvStepTest.Row");
+FRT_DECLARE_TYPE(csvsteptest::SGradedRow, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SLinkRow, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SLink, "CsvStepTest.Link");
 
@@ -96,6 +149,29 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(csvsteptest::SRowRenamed, meta::TableRow)
 	FRT_FIELD(Shots, meta::FormerNames("Rounds"))
 	FRT_FIELD(Caliber)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SRowMoved, meta::TableRow)
+	FRT_FIELD(Shots)
+	FRT_FIELD(Caliber)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SRowByRounds, meta::TableRow)
+	FRT_FIELD(Rounds, meta::RuntimeIndex)
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SRowByWeight, meta::TableRow)
+	FRT_FIELD(Rounds)
+	FRT_FIELD(Weight, meta::RuntimeIndex)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SGradedRowBare, meta::TableRow)
+	FRT_FIELD(Grade)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SGradedRow, meta::TableRow)
+	FRT_FIELD(Grade)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(csvsteptest::SLinkRow, meta::TableRow)
@@ -577,5 +653,70 @@ TEST_F(CsvTranslateStepTest, ACopyThatNamesItsOriginalRefersToTheOriginalAndTheO
 			std::filesystem::remove(Tree->Tree.ProjectContent() / FString::Format("{}.meta", file).View().ToPath(), ec);
 		}
 	}
+}
+
+TEST_F(CsvTranslateStepTest, AFormerNameGivenAfterTheRenameBuildsTheTablesAgain)
+{
+	// The old column (a `.frt` row's old key) names no field while the renamed field has no former name: the table builds with
+	// the field's default. The name given then changes no cooked schema, and must build it again all the same.
+	constexpr FStringLiteral table = "/Project/Дані/Таблиця.frt";
+	WriteContent("Дані/Таблиця.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: { Rounds: 40 }\n");
+	WriteContent("Дані/Таблиця нова.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: { Shots: 40 }\n");
+	WriteContent("Дані/Нові.csv", "Key,Shots,Caliber\nBox,40,9mm\nTin,,45\n");
+	WriteMeta("Дані/Нові.csv", "4a0c5b7a9d2e4c61b8a7f6e5d4c3b2a1");
+	std::vector<uint8> csvBefore;
+	std::vector<uint8> frtBefore;
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRowMoved>() };
+		StartSession();
+		csvBefore = Build();
+		frtBefore = Build(table);
+		EXPECT_NE(csvBefore, Build("/Project/Дані/Нові.csv")) << "the premise: the old column is not read";
+		EndSession();
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRowRenamed>() };
+	StartSession();
+	const std::vector<uint8> csv = Build();
+	ExpectRuns(1u, 1u, "the CSV after its field was given the former name");
+	EXPECT_NE(csv, csvBefore);
+	EXPECT_EQ(csv, Build("/Project/Дані/Нові.csv")) << "the rows of the file that uses the new name";
+	const std::vector<uint8> frt = Build(table);
+	EXPECT_NE(frt, frtBefore);
+	EXPECT_EQ(frt, Build("/Project/Дані/Таблиця нова.frt"));
+}
+
+TEST_F(CsvTranslateStepTest, AFormerNameGivenToAnEnumEntryBuildsTheTableAgain)
+{
+	WriteContent(AmmoFile, "Key,Grade\nBox,Legendary\n");
+	WriteContent("Дані/Нові.csv", "Key,Grade\nBox,Epic\n");
+	WriteMeta("Дані/Нові.csv", "4a0c5b7a9d2e4c61b8a7f6e5d4c3b2a1");
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SGradedRowBare>() };
+		StartSession();
+		EXPECT_EQ(Service->EnsureNow(IdOf(AmmoPath), EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Failed)
+			<< "the premise: no entry has the name";
+		EndSession();
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SGradedRow>() };
+	StartSession();
+	const std::vector<uint8> graded = Build();
+	EXPECT_FALSE(graded.empty()) << "the recorded failure does not outlive its reason";
+	EXPECT_EQ(graded, Build("/Project/Дані/Нові.csv"));
+}
+
+TEST_F(CsvTranslateStepTest, ARuntimeIndexMovedToAnotherFieldBuildsTheTableAgain)
+{
+	WriteContent(AmmoFile, "Key,Rounds,Weight\nBox,40,1\nTin,20,2\n");
+	std::vector<uint8> before;
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRowByRounds>() };
+		StartSession();
+		before = Build();
+		EndSession();
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRowByWeight>() };
+	StartSession();
+	EXPECT_NE(Build(), before) << "the payload lists the rows by Weight now, where the runtime looks";
+	EXPECT_EQ(Service->GetCounters().Builds, 1u);
 }
 #endif

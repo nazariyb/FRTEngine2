@@ -285,9 +285,11 @@ hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type
 	{
 		return writer.Finalize();
 	}
+	// RuntimeIndex for a module reload, which finds a type changed by its record alone: gathering does not read it, but a cooked
+	// table lists the field's values, and no other hash of the record says which fields those are.
 	constexpr EFieldFlags GatherFlags = EFieldFlags::EditorOnly | EFieldFlags::Searchable
 		| EFieldFlags::NotSearchable | EFieldFlags::Required | EFieldFlags::Unique | EFieldFlags::Instanceable
-		| EFieldFlags::NoCook | EFieldFlags::TagAsName;
+		| EFieldFlags::NoCook | EFieldFlags::TagAsName | EFieldFlags::RuntimeIndex;
 	writer.U32(static_cast<uint32>(info->CodeTypeClosure.size()));
 	for (const TypeId member : info->CodeTypeClosure)
 	{

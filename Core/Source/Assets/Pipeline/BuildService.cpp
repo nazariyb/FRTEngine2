@@ -323,13 +323,21 @@ struct SSourceFileStamp
 	}
 };
 
+// A type a document's step is keyed by: its name, its schema record and what a build reads of it besides (HashReadRules).
+struct SKeySchema
+{
+	FString Name;
+	reflect::SSchemaRecord Record;
+	hash::SContentHash ReadRules;
+};
+
 // An unsaved document's transient build in service (RunTransient), over its file as the registry had it then, and the
 // schema records its blocks were built for (its plan's SKeyParts::Schema).
 struct SUnsavedPublication
 {
 	FString FileMountPath;
 	SSourceFileStamp Stamp;
-	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;
+	std::vector<SKeySchema> Schema;
 	bool bRowType = false;   // Schema holds a table's row type (rows decoded in place are checked against its LayoutHash)
 };
 
@@ -348,7 +356,7 @@ struct SKeyParts
 	FString Path;                       // a Translate step's: its source's mount path (see MakeKeyBlob)
 	SAssetId64 DeclaredRecord;          // the step's record, when its key may have to tell it from another (see MakeKeyBlob)
 	bool bSelfRelative = false;         // a document's or a table's: its output tells its own asset from others, so its key always does
-	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
+	std::vector<SKeySchema> Schema;     // documents: the record's type, a table's row type
 };
 
 /**
@@ -760,12 +768,16 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	if (!Parts.Schema.empty())
 	{
 		key.BeginRecord("Schema");
-		for (const auto& [name, schema] : Parts.Schema)
+		for (const SKeySchema& schema : Parts.Schema)
 		{
-			key.BeginRecord(name);
-			key.WriteHash160("SchemaHash", schema.SchemaHashCook);
-			key.WriteHash160("DefaultsHash", schema.DefaultsHash);
-			key.WriteHash160("LayoutHash", schema.LayoutHash);
+			key.BeginRecord(schema.Name);
+			key.WriteHash160("SchemaHash", schema.Record.SchemaHashCook);
+			key.WriteHash160("DefaultsHash", schema.Record.DefaultsHash);
+			key.WriteHash160("LayoutHash", schema.Record.LayoutHash);
+			if (schema.ReadRules.IsValid())
+			{
+				key.WriteHash160("ReadRules", schema.ReadRules);
+			}
 			key.EndRecord();
 		}
 		key.EndRecord();
@@ -794,26 +806,90 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	return spliced;
 }
 
-// A discovered "Schema" input's hash: the type's cook schema and defaults, as a step's GetType recorded them.
-hash::SContentHash HashSchemaInput (const reflect::SSchemaRecord& Schema) noexcept
+/**
+ * What a build reads of Type that the cook hashes of its schema record leave out, because no cooked stream holds it: the
+ * former names of the fields and of the enum entries below it, through which a file written before a rename is read
+ * (FindSerializedField, FindEnumEntry), and which fields a table's payload lists by value (meta::RuntimeIndex). So a former
+ * name added beside a field that already has its new name builds again what was built, or failed, without it. EditorOnly
+ * fields are left out with what only they reach, as the cook SchemaHash leaves them out: a build strips them, and Release
+ * compiles them out, so every configuration gives one hash - which the record's GatherHash, though it covers all of this,
+ * does not. Zero for a type with none of it, and then no part of a key or an input.
+ */
+hash::SContentHash HashReadRules (const reflect::CTypeRegistry& Types, const reflect::STypeInfo& Type)
 {
-	hash::CContentHasher hasher;
-	hasher.Update(std::span<const uint8>(Schema.SchemaHashCook.Bytes));
-	hasher.Update(std::span<const uint8>(Schema.DefaultsHash.Bytes));
-	hasher.Update(std::span<const uint8>(Schema.LayoutHash.Bytes));
-	return hasher.Finalize();
+	std::vector<uint8> bytes;
+	const auto append = [&bytes] (FStringView Owner, FStringView Name, std::span<const FStringView> FormerNames, bool bIndexed)
+	{
+		if (FormerNames.empty() && !bIndexed)
+		{
+			return;
+		}
+		AppendText(bytes, Owner);
+		AppendText(bytes, Name);
+		bytes.push_back(bIndexed ? uint8 { 1u } : uint8 { 0u });
+		AppendVarint(bytes, FormerNames.size());
+		for (const FStringView former : FormerNames)
+		{
+			AppendText(bytes, former);
+		}
+	};
+	// Each type once, in an order the descriptors alone decide: TypeIds are this process's.
+	std::vector<const reflect::STypeInfo*> visited;
+	std::vector<const reflect::STypeInfo*> stack { &Type };
+	while (!stack.empty())
+	{
+		const reflect::STypeInfo* const node = stack.back();
+		stack.pop_back();
+		if (node == nullptr || std::find(visited.begin(), visited.end(), node) != visited.end())
+		{
+			continue;
+		}
+		visited.push_back(node);
+		for (const reflect::SEnumEntryInfo& entry : node->EnumEntries)
+		{
+			append(node->Name, entry.Name, entry.FormerNames, false);
+		}
+		for (const reflect::SFieldInfo& field : node->Fields)
+		{
+			if (!reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient | reflect::EFieldFlags::EditorOnly))
+			{
+				append(node->Name, field.Name, field.FormerNames, reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::RuntimeIndex));
+				stack.push_back(Types.Get(field.Type));
+			}
+		}
+		stack.push_back(Types.Get(node->Element));
+		stack.push_back(Types.Get(node->Base));
+	}
+	return bytes.empty() ? hash::SContentHash {} : hash::HashContent(bytes);
 }
 
-std::optional<reflect::SSchemaRecord> FindSchema (FStringView TypeName)
+// The bound, finalized type named TypeName; null when there is none.
+const reflect::STypeInfo* FindBoundType (FStringView TypeName)
 {
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	const reflect::STypeLookup lookup = types.Find(TypeName);
 	const reflect::STypeInfo* const info = lookup.Type != reflect::InvalidTypeId ? types.Get(lookup.Type) : nullptr;
-	if (info == nullptr || !info->bBound || !info->bFinalized)
+	return info != nullptr && info->bBound && info->bFinalized ? info : nullptr;
+}
+
+// A discovered "Schema" input's hash, as a step's GetType records it and a later run judges it: what the type named TypeName
+// gives a build (its cook schema, defaults and layout, and its read rules). Zero while no such type is bound.
+hash::SContentHash HashSchemaInput (FStringView TypeName)
+{
+	const reflect::STypeInfo* const info = FindBoundType(TypeName);
+	if (info == nullptr)
 	{
-		return std::nullopt;
+		return hash::SContentHash {};
 	}
-	return info->Schema;
+	hash::CContentHasher hasher;
+	hasher.Update(std::span<const uint8>(info->Schema.SchemaHashCook.Bytes));
+	hasher.Update(std::span<const uint8>(info->Schema.DefaultsHash.Bytes));
+	hasher.Update(std::span<const uint8>(info->Schema.LayoutHash.Bytes));
+	if (const hash::SContentHash rules = HashReadRules(reflect::CTypeRegistry::Get(), *info); rules.IsValid())
+	{
+		hasher.Update(std::span<const uint8>(rules.Bytes));
+	}
+	return hasher.Finalize();
 }
 
 // Whether an unsaved build's blocks still decode with the types of now, as far as the decoders check them: each type bound
@@ -823,10 +899,11 @@ std::optional<reflect::SSchemaRecord> FindSchema (FStringView TypeName)
 // reload that changed only those leaves it in service (decision 25) until the dirty-documents hook's build of the edit lands.
 bool StillDecodes (const SUnsavedPublication& Unsaved)
 {
-	for (const auto& [name, schema] : Unsaved.Schema)
+	for (const SKeySchema& schema : Unsaved.Schema)
 	{
-		const std::optional<reflect::SSchemaRecord> now = FindSchema(name);
-		if (!now || now->SchemaHashCook != schema.SchemaHashCook || (Unsaved.bRowType && now->LayoutHash != schema.LayoutHash))
+		const reflect::STypeInfo* const now = FindBoundType(schema.Name);
+		if (now == nullptr || now->Schema.SchemaHashCook != schema.Record.SchemaHashCook
+			|| (Unsaved.bRowType && now->Schema.LayoutHash != schema.Record.LayoutHash))
 		{
 			return false;
 		}
@@ -1583,14 +1660,7 @@ public:
 	reflect::TypeId GetType (FStringView Name) override
 	{
 		const reflect::STypeLookup lookup = reflect::CTypeRegistry::Get().Find(Name);
-		if (const std::optional<reflect::SSchemaRecord> schema = FindSchema(Name))
-		{
-			Inputs.push_back(SDdcInput { "Schema", FString(Name), HashSchemaInput(*schema), 0u });
-		}
-		else
-		{
-			Inputs.push_back(SDdcInput { "Schema", FString(Name), hash::SContentHash {}, 0u });
-		}
+		Inputs.push_back(SDdcInput { "Schema", FString(Name), HashSchemaInput(Name), 0u });
 		return lookup.Type;
 	}
 
@@ -2111,8 +2181,7 @@ bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Ste
 	}
 	if (Input.Kind == "Schema")
 	{
-		const std::optional<reflect::SSchemaRecord> schema = FindSchema(Input.Name);
-		return schema ? HashSchemaInput(*schema) == Input.Hash : !Input.Hash.IsValid();
+		return HashSchemaInput(Input.Name) == Input.Hash;
 	}
 	if (Input.Kind == "Path")
 	{
@@ -3801,7 +3870,7 @@ struct CBuildService::SImpl
 			{
 				if (const reflect::STypeInfo* const typeInfo = type != reflect::InvalidTypeId ? types.Get(type) : nullptr)
 				{
-					parts.Schema.emplace_back(FString(typeInfo->Name), typeInfo->Schema);
+					parts.Schema.push_back(SKeySchema { FString(typeInfo->Name), typeInfo->Schema, HashReadRules(types, *typeInfo) });
 				}
 			}
 		}
@@ -4037,8 +4106,7 @@ struct CBuildService::SImpl
 		const CRegistryView& view = Desc.Registry->Live();
 		if (Input.Kind == "Schema")
 		{
-			const std::optional<reflect::SSchemaRecord> schema = FindSchema(Input.Name);
-			return schema ? HashSchemaInput(*schema) == Input.Hash : !Input.Hash.IsValid();
+			return HashSchemaInput(Input.Name) == Input.Hash;
 		}
 		if (Input.Kind == "Path")
 		{
