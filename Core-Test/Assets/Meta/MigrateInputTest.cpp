@@ -15,6 +15,8 @@
 //   exists, is another legacy file's too or is left out by the rules, one whose GUID another asset has too, and one with no meta
 //   are refused with their line and left as they are, while the others move; an action is made for no refused map, and no
 //   operation is left half done; a document past the journal's limit stops the root;
+// - an action is made in the folder that is there, however the map spells it, and in one folder when two maps spell a new one
+//   in two ways;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
 //   finding its actions where they moved to;
 // - an action whose name has a dot is the file of that name.
@@ -665,6 +667,45 @@ TEST(MigrateInputTest, ADocumentTheRulesLeaveOutIsNeitherMadeNorMovedTo)
 	EXPECT_NE(FindProblem(result, "/Project/Input/MadeRaw.frtinputmap", "'/Project/Input/Raw/Fire.frt' would be no document: the rules give it the importer Raw"), nullptr)
 		<< Describe(result).CStr();
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+}
+
+// NTFS opens a folder whatever the case of its name, but the registry and every scan key a file by the name the disk has.
+TEST(MigrateInputTest, AnActionIsMadeInTheFolderThatIsThereHoweverItsNameIsSpelled)
+{
+	CInputProject project("Написання тек");
+	project.Write("Input/Огляд/Notes.txt", "a folder with something in it");
+	project.WriteAsset("Maps/A.frtinputmap", "version: 1\naction: огляд/IA_B\ntype: Axis\nbind: Key W\naction: new/Deep/One\n", MapGuid);
+	project.WriteAsset("Maps/B.frtinputmap", "version: 1\naction: New/deep/Two\nbind: Key E\n", OtherMapGuid);
+	CMigrateRig rig(project, true);
+	const SMigrateResult result = rig.Run();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 5u);
+	for (const FStringView made : { FStringView("/Project/Input/Огляд/IA_B.frt"), FStringView("/Project/Input/new/Deep/One.frt"),
+		FStringView("/Project/Input/new/Deep/Two.frt") })
+	{
+		const std::optional<SAssetData> data = rig.Resolve(made);
+		ASSERT_TRUE(data.has_value()) << made.ToStdString() << " is not in the live registry";
+		EXPECT_EQ(data->MountPath, made);
+		const FString map = project.Read("Maps/A.frt") + project.Read("Maps/B.frt");
+		EXPECT_TRUE(map.Contains(FString::Format("path: {} }}", made))) << map.CStr();
+	}
+}
+
+// A link is a folder to every program but the scan, which follows none.
+TEST(MigrateInputTest, AnActionIsNotMadeBehindALink)
+{
+	CInputProject project("Посилання");
+	const std::filesystem::path outside = project.Root() / "Elsewhere";
+	test::rules::MakeDirectories(outside);
+	test::rules::MakeDirectories(project.Abs("Input"));
+	if (!test::discovery::MakeJunction(project.Abs("Input/Link"), outside))
+	{
+		GTEST_SKIP() << "no junction can be made here";
+	}
+	project.WriteAsset("Input/Map.frtinputmap", "version: 1\naction: Link/Fire\n", MapGuid);
+	const SMigrateResult result = Migrate(project);
+	EXPECT_NE(FindProblem(result, "/Project/Input/Map.frtinputmap", "'Link' is a link, which no scan follows"), nullptr) << Describe(result).CStr();
+	EXPECT_TRUE(std::filesystem::is_empty(outside));
 }
 
 // The version 1 runtime found an action by its name and never saw a GUID. A document's reference is a GUID, and one that two

@@ -41,6 +41,7 @@
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Containers/StringMap.h"
 #include "Hash/StableHash.h"
 #include "Input/InputActionData.h"
 #include "Input/InputBindingText.h"
@@ -118,11 +119,14 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 
 /**
  * Why no file can be made at DocumentPath: a name on the way there that not every platform takes (PATH002), one too long for a
- * volume once ".meta" stands behind it, or a folder of it that is a file, or has a document's name, which this run may give to
- * a file. Empty when one can. It is asked before the op: the writer finds out only when it writes the file, with the others
- * moved already, and no replay could finish that op.
+ * volume once ".meta" stands behind it, or a folder of it that is a link, or a file, or has a document's name, which this run
+ * may give to a file. Empty when one can. It is asked before the op: the writer finds out only when it writes the file, with the
+ * others moved already, and no replay could finish that op.
+ *
+ * DocumentPath gets each folder that is there as the disk spells it: a scan keys files by that spelling, and refuses a folder
+ * under another one that NTFS would open all the same.
  */
-[[nodiscard]] FString DescribeBadDocumentPath (FStringView DocumentPath, const CMountTable& Mounts)
+[[nodiscard]] FString SettleDocumentPath (FString& DocumentPath, const CMountTable& Mounts)
 {
 	constexpr size_t maxNameUnits = 255u;   // NTFS counts UTF-16 units, the others bytes: what a native path holds
 	FStringView mountName;
@@ -131,6 +135,8 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 	{
 		return FString("it names no file");
 	}
+	FString settled = JoinMountPath(mountName, FStringView());
+	bool bOnDisk = true;   // settled is a folder that is there
 	for (const FStringView name : relative.Split('/'))
 	{
 		if (const FStringView reason = GetNonPortableNameReason(name); !reason.IsEmpty())
@@ -141,22 +147,52 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 		{
 			return FString::Format("'{}' is too long for a file and its meta", ToDisplayText(name));
 		}
-		const uint32 end = static_cast<uint32>(name.GetData() - DocumentPath.GetData()) + name.Len();
-		if (end == DocumentPath.Len())
+		if (name.GetData() + name.Len() == relative.GetData() + relative.Len())
 		{
-			break;   // the document itself
+			settled = MakeChildMountPath(settled, name);   // the document itself
+			break;
 		}
-		const std::optional<std::filesystem::path> folder = Mounts.FromMountPath(DocumentPath.Left(end));
-		const std::optional<platform::SFileStat> stat = folder.has_value() ? platform::Stat(*folder) : std::nullopt;
-		if (stat.has_value() && !stat->bDirectory)
+		// The entry of that very name, else the first one that a volume or the registry takes for it.
+		FString spelling;
+		bool bFolder = false;
+		bool bLink = false;
+		if (bOnDisk)
 		{
-			return FString::Format("'{}' is a file, not a folder", ToDisplayText(name));
+			const FString key = MakePathKey(name);
+			FString error;
+			const std::filesystem::path parent = Mounts.FromMountPath(settled).value_or(std::filesystem::path());
+			const bool bListed = platform::EnumerateDirectory(parent, [&] (const platform::SDirectoryEntry& Entry)
+			{
+				const bool bSame = Entry.Name == name;
+				if (bSame || (spelling.IsEmpty() && (Entry.Name.Equals<ESearchCase::IgnoreCase>(name) || MakePathKey(Entry.Name) == key)))
+				{
+					spelling = FString(Entry.Name);
+					bFolder = Entry.Stat.bDirectory;
+					bLink = Entry.bNameSurrogate;
+				}
+				return !bSame;
+			}, &error);
+			if (!bListed)
+			{
+				return FString::Format("{} cannot be listed: {}", ToDisplayText(settled), error);
+			}
 		}
-		if (!stat.has_value() && FString(name).FoldCase().View().EndsWith(DocumentExtension))
+		bOnDisk = !spelling.IsEmpty();
+		if (bLink)
+		{
+			return FString::Format("'{}' is a link, which no scan follows", ToDisplayText(spelling));
+		}
+		if (bOnDisk && !bFolder)
+		{
+			return FString::Format("'{}' is a file, not a folder", ToDisplayText(spelling));
+		}
+		if (!bOnDisk && FString(name).FoldCase().View().EndsWith(DocumentExtension))
 		{
 			return FString::Format("'{}' is a document's name, not a folder's", ToDisplayText(name));
 		}
+		settled = MakeChildMountPath(settled, bOnDisk ? spelling.View() : name);
 	}
+	DocumentPath = std::move(settled);
 	return FString();
 }
 
@@ -736,7 +772,7 @@ private:
 				refuse(FString("names no file below the Input folder"));
 				continue;
 			}
-			const FString document = GetDocumentPath(*path);
+			FString document = GetDocumentPath(*path);
 			SDiagnostic ambiguous;
 			std::optional<SRecordId> record = View().FindByPath(*path, &ambiguous);
 			if (!record.has_value() && !ambiguous.Message.IsEmpty())
@@ -768,7 +804,7 @@ private:
 					continue;
 				}
 			}
-			else if (const FString why = DescribeBadDocumentPath(document, *Context.Mounts); !why.IsEmpty())
+			else if (const FString why = SettleDocumentPath(document, *Context.Mounts); !why.IsEmpty())
 			{
 				refuse(FString::Format("has no file, and none can be made for it: {}", why));
 				continue;
@@ -878,20 +914,33 @@ private:
 		action.bCreated = true;
 		action.Kind = Kind;
 		action.MadeFor = Map.MountPath;
-		action.NewPath = Document;
+		action.NewPath = UseMadeFolders(Document);
 		FString error;
 		if (!EmitAction(Kind, action.NewText, error))
 		{
 			Out.Error = FString::Format("{} cannot be written: {}", ToDisplayText(Document), error);
 			return nullptr;
 		}
-		action.Guid = MakeCreateMetaGuid(GetMountAssetSalt(*mount, Context.ProjectSalt), Document, hash::HashContent(action.NewText.View().AsBytes()),
+		action.Guid = MakeCreateMetaGuid(GetMountAssetSalt(*mount, Context.ProjectSalt), action.NewPath, hash::HashContent(action.NewText.View().AsBytes()),
 			[&] (const SGuid& Guid)
 			{
 				return View().Find(SAssetId { Guid, 0u }).has_value()
 					|| std::any_of(Created.begin(), Created.end(), [&] (const auto& Other) { return Other.second.Guid == Guid; });
 			});
 		return &Created.emplace(folded, std::move(action)).first->second;
+	}
+
+	// Document with its folders as the first action made in each spells them: one that is not there yet is made once, under one
+	// name, however the maps write it.
+	[[nodiscard]] FString UseMadeFolders (FStringView Document)
+	{
+		FString path;
+		for (const FStringView name : GetMountPathParent(Document).RightChop(1u).Split('/'))
+		{
+			path = MakeChildMountPath(path, name);
+			path = Folders.emplace(path.FoldCase(), path).first->second;
+		}
+		return MakeChildMountPath(path, GetMountPathLeaf(Document));
 	}
 
 	// ---- The documents ----
@@ -1143,9 +1192,10 @@ private:
 	SMigrateResult Out;
 	std::vector<SActionFile> Actions;
 	std::vector<SMapFile> Maps;
-	std::map<SGuid, std::vector<FString>> Guids;   // of every asset with a meta, whatever its kind: the files that have it
+	std::map<SGuid, std::vector<FString>> Guids;   // of every mount's assets with a meta, whatever their kind: the files that have each
 	std::map<FString, SInputFile*> Claimed;   // the legacy files, by the folded path of the document each becomes
 	std::map<FString, SActionFile> Created;   // by folded document path
+	std::map<FString, FString> Folders;       // those of the actions made, as they are spelled, by folded path
 	std::vector<SReport> Reports;             // printed once they are true
 	std::vector<SReport> Omitted;             // printed before the op: what the documents do not keep of the old files
 };

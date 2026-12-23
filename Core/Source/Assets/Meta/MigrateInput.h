@@ -13,8 +13,8 @@
  * - An action's name is its file's stem, whatever its `action:` line says; a map's entry is keyed by the name the map writes.
  *   An entry references the action at the path Input.Legacy gives the name (MakeActionMountPath), found through the registry
  *   and so also where an earlier run moved it. The old code never opened that file: where there is none the run makes it,
- *   with the entry's kind and the GUID `migrate metas` would give it. The first map by path decides the kind of one that
- *   several maps name.
+ *   with the entry's kind and the GUID `migrate metas` would give it, in the folder that is there however the map spells it.
+ *   The first map by path decides the kind of one that several maps name.
  * - The map's kind is what counted, so an entry whose kind is not its action's gets a KindOverride.
  * Each document is parsed and read back, and compared with what was read of the old file, before anything is written; a
  * difference aborts the root. It refuses a file without a meta, one whose GUID another asset has too, one with a line it cannot
