@@ -346,7 +346,8 @@ struct SKeyParts
 	FString TargetName;
 	FString Label;
 	FString Path;                       // a Translate step's: its source's mount path (see MakeKeyBlob)
-	SAssetId64 DeclaredRecord;          // a step fed by its record's Translate step: that record (see MakeKeyBlob)
+	SAssetId64 DeclaredRecord;          // the step's record, when its key may have to tell it from another (see MakeKeyBlob)
+	bool bSelfRelative = false;         // a document's or a table's: its output tells its own asset from others, so its key always does
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
@@ -378,7 +379,8 @@ struct SDeclaredValue
  * worker's (CStepRunner::ReadDeclared) and the main thread's (DeclaredFromEntry) - in the record's value order.
  */
 // The Translate value most steps of a model or a table are fed by: ModelIntermediateValue (Builders/ModelIntermediate.h), the
-// CSV importer's tree (MakeKeyBlob's Declared: a step that keys it needs no record of its own in its key).
+// CSV importer's tree. A model's names its model, so a step that keys it needs no record of its own in its key; a table's
+// names nothing of its file (MakeKeyBlob's Declared).
 constexpr FStringLiteral TranslateIntermediateName = "Intermediate";
 
 [[nodiscard]] bool IsDeclaredValue (FStringView StepLabel, FStringView ValueName) noexcept
@@ -610,6 +612,11 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * in the record instead, as "Record" (Parts.DeclaredRecord; the XF3 review's plan lens 1), so the same image in two
  * records - a kit's shared atlas, a library's material composed into each .blend that links it, a copied .kra - keeps a
  * manifest per record rather than evicting the other's input sets from one.
+ * A data asset's and a table's step has its record there always (Parts.bSelfRelative), a `.frt` one's alone in it, for two
+ * reasons. Its output says which asset it is: an import of the asset itself is written self-relative (CImportTable,
+ * Builders/DataAssetBuilder.h), so of a file and its copy, both referring to the first, only the first's holds its own import.
+ * And byte-identical CSVs translate to one intermediate, so without it their tables would share one manifest. A record
+ * given another GUID builds once more for it: §7.4 keeps an asset's GUID out of the keys that can do without.
  *
  * Path (a Translate step's; S1 amendment, I9's finding B1; M9c's G fix pass): the mount path of its source. What a
  * Translate step reads and probes is named relative to its source's folder (a glTF's buffers and images), and Model.Gltf's
@@ -728,8 +735,8 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	{
 		key.WriteStr("Path", Parts.Path);   // where its source's relative names resolve, and the file its output may name (above)
 	}
-	const bool bKeysRecord = Parts.DeclaredRecord.IsValid() && std::none_of(Declared.begin(), Declared.end(),
-		[] (const SDeclaredValue& Value) { return Value.Name.View() == FStringView(TranslateIntermediateName); });
+	const bool bKeysRecord = Parts.DeclaredRecord.IsValid() && (Parts.bSelfRelative || std::none_of(Declared.begin(), Declared.end(),
+		[] (const SDeclaredValue& Value) { return Value.Name.View() == FStringView(TranslateIntermediateName); }));
 	if (!Declared.empty() || bKeysRecord)
 	{
 		key.BeginRecord("Declared");
@@ -3785,6 +3792,8 @@ struct CBuildService::SImpl
 		}
 		if (IsDataAssetKind(ownerData.AssetType) || ownerData.AssetType == EAssetTypeIndex::DataTable)
 		{
+			parts.DeclaredRecord = ownerData.Id64;
+			parts.bSelfRelative = true;
 			const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 			const reflect::TypeId schemaTypes[] = { IsDataAssetKind(ownerData.AssetType) ? ownerData.Type : reflect::InvalidTypeId,
 				plan.Asset.RowType };

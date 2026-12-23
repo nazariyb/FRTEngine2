@@ -6,6 +6,8 @@
 // - a changed separator setting translates again, and a table whose content that leaves as it was is not built again: the
 //   settings are the Translate step's key and not the table's;
 // - a renamed field of the row type translates again (headers bind to fields there) and the table follows;
+// - byte-identical files stay apart: five copies of a CSV keep their tables over an empty BuildState, and a copy whose cell
+//   names a row of the original (a `.frt` data asset, its original) refers to the original, which refers to itself;
 // - the meta's `SubAssets.Renamed` is the table's one meta input: an edited comment builds nothing and reads nothing, an edit
 //   of another SubAssets section goes to a worker and builds nothing, a renamed row builds the table alone and keeps the
 //   older key's id, and a meta that no longer parses leaves the renames of its last good text;
@@ -28,6 +30,7 @@
 #include "TestProcess.h"
 #include "Assets/Rules/RulesTestUtils.h"
 
+#include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
 #include "Assets/DerivedDataCache.h"
@@ -65,10 +68,25 @@ struct SRowRenamed
 	int32 Shots = 12;
 	FString Caliber;
 };
+
+// A row that names a row, and a data asset that names a data asset.
+struct SLinkRow
+{
+	int32 Rounds = 12;
+	assets::TSoftRowRef<SLinkRow> Next;
+};
+
+struct SLink
+{
+	int32 Rounds = 12;
+	assets::TSoftAssetRef<SLink> Next;
+};
 }
 
 FRT_DECLARE_TYPE(csvsteptest::SRow, "CsvStepTest.Row");
 FRT_DECLARE_TYPE(csvsteptest::SRowRenamed, "CsvStepTest.Row");
+FRT_DECLARE_TYPE(csvsteptest::SLinkRow, "CsvStepTest.Row");
+FRT_DECLARE_TYPE(csvsteptest::SLink, "CsvStepTest.Link");
 
 FRT_REFLECT_STRUCT(csvsteptest::SRow, meta::TableRow)
 	FRT_FIELD(Rounds)
@@ -78,6 +96,16 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(csvsteptest::SRowRenamed, meta::TableRow)
 	FRT_FIELD(Shots, meta::FormerNames("Rounds"))
 	FRT_FIELD(Caliber)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SLinkRow, meta::TableRow)
+	FRT_FIELD(Rounds)
+	FRT_FIELD(Next)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvsteptest::SLink, meta::DataAsset)
+	FRT_FIELD(Rounds)
+	FRT_FIELD(Next)
 FRT_REFLECT_END()
 
 
@@ -105,6 +133,13 @@ bool HoldsRowId (std::span<const uint8> Bytes, FStringView Key)
 		text[i] = static_cast<uint8>(id >> (8u * i));
 	}
 	return std::search(Bytes.begin(), Bytes.end(), std::begin(text), std::end(text)) != Bytes.end();
+}
+
+// Whether Bytes hold Guid's bytes, as an import table writes an asset that is not its own.
+bool HoldsGuid (std::span<const uint8> Bytes, FStringView Guid)
+{
+	const std::optional<SGuid> guid = SGuid::Parse(Guid);
+	return guid && std::search(Bytes.begin(), Bytes.end(), std::begin(guid->Bytes), std::end(guid->Bytes)) != Bytes.end();
 }
 
 class CsvTranslateStepTest : public ::testing::Test
@@ -162,6 +197,14 @@ protected:
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
 		ASSERT_TRUE(Settle());
 		StartService();
+	}
+
+	// BuildState goes, as in another worktree or on a branch switched back: the DDC is all the next service has.
+	void DropBuildState ()
+	{
+		Service.reset();
+		std::error_code ec;
+		ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(Tree->Tree.ProjectDir()), ec)) << ec.message();
 	}
 
 	// A new build service over the running registry.
@@ -469,5 +512,70 @@ TEST_F(CsvTranslateStepTest, AFrtTableWithNoMetaIsAMainThreadStateHitAtTheNextSt
 	ExpectMainThreadHit(path, 1u, "the next start");
 	EXPECT_EQ(Build(path), cold);
 	ExpectRuns(0u, 0u, "the next start");
+}
+
+TEST_F(CsvTranslateStepTest, FiveCopiesOfACsvKeepTheirTablesOverAnEmptyBuildState)
+{
+	// One content, so one intermediate: each table keys its own record beside it, and so has a manifest of its own - a
+	// manifest keeps four input sets, and each table's names its own record's Translate step.
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SRow>() };
+	std::vector<FString> paths;
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		const FString file = FString::Format("Дані/Копія {}.csv", i);
+		WriteContent(file.View(), AmmoText);
+		WriteMeta(file.View(), FString::Format("3f0c5b7a9d2e4c61b8a7f6e5d4c3b2b{}", i).View());
+		paths.push_back(FString::Format("/Project/{}", file));
+	}
+	StartSession();
+	std::vector<std::vector<uint8>> cold;
+	for (const FString& path : paths)
+	{
+		cold.push_back(Build(path.View()));
+	}
+	ExpectRuns(5u, 5u, "cold");
+
+	DropBuildState();
+	StartService();
+	for (size_t i = 0u; i < paths.size(); ++i)
+	{
+		EXPECT_EQ(Build(paths[i].View()), cold[i]) << paths[i].CStr();
+	}
+	ExpectRuns(0u, 0u, "an empty BuildState over the same DDC");
+}
+
+TEST_F(CsvTranslateStepTest, ACopyThatNamesItsOriginalRefersToTheOriginalAndTheOriginalToItself)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<csvsteptest::SLinkRow>(), test::TypeDescOf<csvsteptest::SLink>() };
+	constexpr FStringLiteral original = "6c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f";
+	constexpr FStringLiteral copy = "7d2e3f4a5b6c4d7e9f8a0b1c2d3e4f5a";
+	const struct { FStringView Original; FStringView Copy; FStringView Text; } cases[] = {
+		{ "Дані/Ланка.csv", "Дані/Ланка копія.csv", "Key,Next\nBox,\nTin,DataTable:Ланка#Box\n" },
+		{ "Дані/Ланка.frt", "Дані/Ланка копія.frt", "$type: frt.DataTable\n$rowType: CsvStepTest.Row\nRows:\n  Box: {}\n"
+			"  Tin: { Next: { $asset: 6c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f, row: Box } }\n" },
+		{ "Дані/Коло.frt", "Дані/Коло копія.frt", "$type: CsvStepTest.Link\nNext: /Project/Дані/Коло.frt\n" },
+	};
+	for (const auto& entry : cases)
+	{
+		SCOPED_TRACE(FString(entry.Original).CStr());
+		EndSession();
+		WriteContent(entry.Original, entry.Text);
+		WriteMeta(entry.Original, original);
+		WriteContent(entry.Copy, entry.Text);
+		WriteMeta(entry.Copy, copy);
+		StartSession();
+		const std::vector<uint8> first = Build(FString::Format("/Project/{}", entry.Original).View());
+		EXPECT_FALSE(HoldsGuid(first, original)) << "itself, by no GUID (the import is self-relative)";
+		const std::vector<uint8> second = Build(FString::Format("/Project/{}", entry.Copy).View());
+		EXPECT_TRUE(HoldsGuid(second, original)) << "the copy refers to the original, not to itself";
+		EXPECT_FALSE(HoldsGuid(second, copy));
+		EndSession();
+		for (const FStringView file : { entry.Original, entry.Copy })
+		{
+			std::error_code ec;
+			std::filesystem::remove(Tree->Tree.ProjectContent() / file.ToPath(), ec);
+			std::filesystem::remove(Tree->Tree.ProjectContent() / FString::Format("{}.meta", file).View().ToPath(), ec);
+		}
+	}
 }
 #endif
