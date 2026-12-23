@@ -19,7 +19,8 @@
  * field: the variants of the M5 brief's conventions; gone: M6's, without TestGame.Weapon) and registers the variant's
  * types: TestGame.Weapon (a primary data
  * asset with a reference of each kind to every Core asset type that has a reflected type, frt.Transform and frt.Color
- * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type)
+ * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type with
+ * meta::CookRowTags)
  * and TestGame.Gadget (a data asset with no functions); Game/TestGame.cpp says what each variant changes. Every variant
  * then registers Test.Named (a data asset with one field, DisplayName, whose destructor counts into a module counter),
  * last, so no TypeId of the others moves. Through ABI 9's registrar members (M6 brief, S0 item 9) it also registers, in
