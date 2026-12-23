@@ -290,8 +290,9 @@ private:
 			const SAssetData& data = Member.Data;
 			if (data.AssetType != GetDefaultAssetType(data.Type))
 			{
-				// One table holds one asset type. Only a record without its type, whose module is not here, has another one.
-				frt_assert(!IsBoundRecordType(data.Type));
+				// One table holds one asset type. Only a record whose type's module is not here has another one: the registry
+				// files it under frt.Unknown, or under what is left of the type, until the module comes.
+				frt_assert(data.Type == reflect::core_types::Get().Unknown || !IsBoundRecordType(data.Type));
 				AddError(fileId, data.MountPath, "its type is not registered in this process");
 				return;
 			}

@@ -352,6 +352,33 @@ TEST(CatalogViewBuilderTest, ARecordWhoseComputedTagsArePendingIsAnErrorThatName
 	EXPECT_EQ(ReadValue(data.View, *FindCatalogTypeTable(data.View, world.Types.Relic), IdOf("/Project/Pending.frt").Value, "Worth"), "20");
 }
 
+// A snapshot of a process with another module: the registry files such a record under frt.Unknown, which is a type of this one.
+TEST(CatalogViewBuilderTest, ARecordOfATypeThatIsNotRegisteredHereIsAnErrorThatNamesIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	CViewWorld world("ViewUnknownType");
+	SRegistryDelta delta;
+	CViewWorld::Add(delta, "/Project/Known.frt", world.Types.Gear);
+	SRecordUpsert& lost = CViewWorld::Add(delta, "/Project/Lost.frt", reflect::InvalidTypeId, { Int("Armor", 4) });
+	lost.AssetType = EAssetTypeIndex::DataAsset;
+	lost.Pending = SPendingType { "CatalogTest.Gear", ComputeTagSchemaHash(world.Types.Gear) };
+	world.Store.Commit(std::move(delta));
+	SCatalogViewData data;
+	world.Build(data);
+	ASSERT_EQ(data.Errors.size(), 1u);
+	EXPECT_EQ(data.Errors[0].File, IdOf("/Project/Lost.frt"));
+	EXPECT_EQ(data.Errors[0].Diagnostic.Message,
+		"/Project/Lost.frt cannot go into the runtime queries' view: its type is not registered in this process");
+	EXPECT_EQ(FindCatalogTypeTable(data.View, world.Types.Gear)->Ids.size(), 1u);
+	EXPECT_EQ(FindCatalogTypeTable(data.View, reflect::core_types::Get().Unknown), nullptr);
+
+	// Its module came.
+	ASSERT_EQ(world.Store.RefreshAllTypeTables().Bound, 1u);
+	world.Update({ "/Project/Lost.frt" }, data);
+	EXPECT_TRUE(data.Errors.empty());
+	EXPECT_EQ(ReadValue(data.View, *FindCatalogTypeTable(data.View, world.Types.Gear), IdOf("/Project/Lost.frt").Value, "Armor"), "4");
+}
+
 TEST(CatalogViewBuilderTest, ACommitMakesOnlyTheTablesOfTheTypesItTouched)
 {
 	FRT_TEST_MEMORY_POOL();
