@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assets/Catalog/HandCatalogView.h"
 #include "Assets/Manager/ManagerTestTypes.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Log/LogCapture.h"
@@ -211,12 +212,16 @@ TEST(AssetManagerApiTest, ALoadThatIsNotBuiltYetIsACompletedFailedHandleAndOneEr
 	EXPECT_FALSE(world.World.Table.Find(TestId(1u)).IsValid()) << "nothing is loaded";
 }
 
-TEST(AssetManagerApiTest, AQueryOrATagReadThatIsNotBuiltYetAnswersNothingAndOneError)
+TEST(AssetManagerApiTest, AQueryOrATagReadOfACatalogThatShipsNothingAnswersNothingAndNoError)
 {
 	FRT_TEST_MEMORY_POOL();
 	const test::manager::CManagerTestTypes types;
 	ASSERT_TRUE(types.IsRegistered());
 	CManagerWorld world;
+	test::CHandCatalogView view;   // a package's, with the types it knows and no asset
+	view.AddType(types.Weapon);
+	view.AddType(types.AmmoRow);
+	world.World.Catalog.SetView(view.Finish());
 	test::CLogCapture capture;
 	std::vector<SAssetId64> ids { TestId(1u) };
 	EXPECT_EQ(world.Manager.Query(SAssetQuery().OfType<SWeapon>(), ids), 0u);
@@ -227,8 +232,7 @@ TEST(AssetManagerApiTest, AQueryOrATagReadThatIsNotBuiltYetAnswersNothingAndOneE
 	int32 damage = 7;
 	EXPECT_FALSE(world.Manager.GetTag(TestId(1u), &SWeapon::Damage, damage));
 	EXPECT_EQ(damage, 7) << "untouched";
-	EXPECT_EQ(CountErrors(capture, "not built yet"), 3u);
-	EXPECT_EQ(CountErrors(capture, "ManagerTest.Weapon.Damage"), 1u) << "the field's key and its type, by the member pointer";
+	EXPECT_EQ(CountErrors(capture, ""), 0u);
 }
 
 // The fields GetTag does not compile for are the ones whose keys hold many values, and no others of the weapon's cooked ones.
