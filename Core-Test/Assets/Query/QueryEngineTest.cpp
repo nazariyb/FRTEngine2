@@ -11,11 +11,13 @@
 #include <random>
 #include <thread>
 
+#include "Assets/Catalog/CatalogTestTypes.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "QueryTestFixture.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
+#include "TestCommon.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -305,6 +307,37 @@ TEST_F(QueryEngineTest, NamedTargetsMustBeUnique)
 	EXPECT_EQ(Query(View(), "ref:t_rock"), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 	// A row key names its row.
 	EXPECT_TRUE(Query(View(), "ref:Rifle556").empty());
+}
+
+// A reference key's literal that names no record, or several, is an error at its term in the words of ref:, whether the view
+// has a record of the key's type or none.
+TEST_F(QueryEngineTest, AReferenceLiteralThatNamesNoOneRecordIsAnErrorAtItsTerm)
+{
+	FRT_TEST_MEMORY_POOL();
+	const frt::test::catalog::CCatalogTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	for (const bool bRecord : { false, true })
+	{
+		SCOPED_TRACE(bRecord ? "one relic" : "no relic");
+		if (bRecord)
+		{
+			SRegistryDelta delta;
+			delta.FileUpserts.push_back(MakeFile("/Project/Data/Crown.frt", 60u));
+			delta.RecordUpserts.push_back(MakeRecord("/Project/Data/Crown.frt", types.Relic, "Document"));
+			Store.Commit(std::move(delta));
+		}
+		const auto error = [this] (FStringView Text)
+		{
+			const SDiagnostic found = QueryError(View(), Text);
+			return FString::Format("{}: {}", found.Column, found.Message);
+		};
+		EXPECT_EQ(error("type:Relic Holder=/Project/Nope.frt"), "12: CatalogTest.Relic.Holder:/Project/Nope.frt names no record");
+		EXPECT_EQ(error("Holder=Nope"), "1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
+		EXPECT_EQ(error("Holder in (T_Rock, Nope)"), "1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
+		EXPECT_EQ(error("type:Relic Holder=Readme"), "12: CatalogTest.Relic.Holder:Readme names 2 records (/Project/Misc/A/Readme.txt, "
+			"/Project/Misc/B/Readme.txt): give a mount path");
+		EXPECT_TRUE(Query(View(), "type:Relic Holder=T_Rock").empty()) << "one record: it compiles";
+	}
 }
 
 TEST(QueryEngineCaseTest, ATargetThatMatchesTwoFilesUnderTheFoldIsPath001)
@@ -843,13 +876,17 @@ TEST_F(QueryEngineTest, TheCompiledPlanDescribesTypedTerms)
 
 TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 {
-	// Tokens drawn from the fixture's names, keys and values plus junk, joined at random.
+	// Tokens drawn from the fixture's names, keys and values plus junk, joined at random. A relic's Holder is a reference key.
+	FRT_TEST_MEMORY_POOL();
+	const frt::test::catalog::CCatalogTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	const FStringView tokens[] = { "type:Texture", "type:Mesh", "t:Raw", "type:Bogus", "Width>=1024", "Width<'1'", "Width:abc", "HasAlpha=true",
 		"VertexCount>10", "Actions:J", "ValueType=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
 		"rock", "\"textures/t\"", "ref:T_Rock", "ref:~/Project/Textures/T_Rock.png", "dep:~SM_Rock", "dep:Readme", "ref:/Project/Models/SM_Rock.gltf#mesh:Rock",
 		"is:unused", "is:broken-ref", "is:redirected", "is:problem", "$Size>100", "$Type=Model", "$Name:t", "$Referencers>0", "$Bogus=1",
 		"rows", "table:DT_Ammo", "order:Width", "order:$Size desc", "limit:3", "or", "(", ")", "Width in (1, 2)", "$Labels in (Hero, Environment)",
-		"Bogus=1", "$CookRule=Never", "$ImportStatus in (Analyzed, NotAnalyzed)", "Name:x", "'", "~", "$PrimaryName:imc" };
+		"Bogus=1", "$CookRule=Never", "$ImportStatus in (Analyzed, NotAnalyzed)", "Name:x", "'", "~", "$PrimaryName:imc",
+		"type:Relic", "Holder=T_Rock", "Holder=/Project/Nope.frt", "Holder=Nope", "Holder=Readme" };
 	std::mt19937 random(20261026u);
 	std::uniform_int_distribution<size_t> pick(0u, std::size(tokens) - 1u);
 	std::uniform_int_distribution<uint32> length(1u, 6u);

@@ -483,9 +483,14 @@ private:
 			OutKey = SScopedKey { key->Name, key->Type, FindTypeTable(Tables, Type) != nullptr };
 			return true;
 		};
-		const auto resolveReference = [this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError&)
+		const auto resolveReference = [this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
 		{
-			return ResolveReference(Value, Column, What, OutId64);
+			if (ResolveReference(Value, Column, What, OutId64))
+			{
+				return true;
+			}
+			OutError = Error;   // ResolveTarget fails into the compiler's
+			return false;
 		};
 		const auto onTest = [&] (reflect::TypeId Type, SCompiledTest&& Compiled)
 		{
