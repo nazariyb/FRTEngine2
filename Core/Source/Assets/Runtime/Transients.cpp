@@ -367,9 +367,9 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 	//
 	// A held slot a module barrier left Unbound serves nobody until it loads again. An identical registration loads it now,
 	// when its type is bound again, and shares it; so does a Now one while the resume's load of it is under way. Any other
-	// registration under the identity of an Unbound slot gets its own slot and the identity
-	// with it, without a collision line: that slot shows no content that could be mistaken for the new one's, and what the
-	// module registers from now on is compared with the slot that works.
+	// registration under the identity of an Unbound slot gets a slot of its own and the identity with it, without a collision
+	// line: the Unbound slot shows no content that could be mistaken for the new one's, and what the module registers from now
+	// on is compared with the slot that works.
 	bool bIndexed = true;
 	if (const auto found = impl.TransientByIdentity.find(id.Value); found != impl.TransientByIdentity.end())
 	{

@@ -19,8 +19,8 @@ struct SMaterialData;
  *
  * - a reflected type the DataAsset builder builds (a game's data assets, the engine's input maps), as the cooked stream its
  *   document would give: Transient and EditorOnly fields are left out, so the slot has their defaults, and a keyed array is
- *   sorted by its key. The slot holds what the hard references name, each a loaded asset of the field's type; a soft reference keeps the persistent id of its asset
- *   and is empty, with a warning, when it names none with a file;
+ *   sorted by its key. The slot holds what the hard references name, each a loaded asset of the field's type; a soft
+ *   reference keeps the persistent id of its asset and is empty, with a warning, when it names none with a file;
  * - graphics::SMaterial, as MakeTransientMaterialChunk writes it (Assets/Types/MaterialType.h).
  *
  * The concept decides at compile time what a type's declaration shows. That a reflected type is a DataAsset one is in its
