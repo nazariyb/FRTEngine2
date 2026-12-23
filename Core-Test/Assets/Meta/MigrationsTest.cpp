@@ -2,21 +2,22 @@
 // process over step tables a test sets (SetMigrationStepsForTest) and, for the metas step, a real registry as AssetTool
 // opens one. Invariants: `migrate --all` runs every pending runnable step in the table's order and only those (a step
 // the root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root
-// records; a step is recorded only once it is complete (no file left for a person, whatever its problems) and never by
-// a dry run, and a step left incomplete does not stop the next; a dry run writes nothing (every file's bytes and
-// modification time stay), previews no step after one that would write, and tells each step the names its earlier
-// complete steps and parts would have recorded (a run that writes, none); a step this engine cannot run is refused
-// naming its milestone (a test table's: since C9's availability commit every step of the engine's is planned by name,
-// texture-colorspaces since C8 and model-materials since C9), an unknown
-// one naming the steps, and a runnable step, or an available part of one, without a function is an internal error; a
-// part-split step is recorded once under each available part's Recorded name, never under its own, each part that
-// completes on its own; a root lacking an available step or part is MIG001 in the hosts' gate and in `validate`, while a
-// recorded step this engine marks unavailable is kept and is not behind; the engine's documents entry records
-// documents.material (not documents.input), so a root with no material records both M7 steps (and texture-colorspaces and
-// model-materials by their names); with the M7 steps made available WriteCurrentMigrations gives a root that is not
-// behind, under that table and under today's ("content first, then availability"); the metas step's entry reports what
-// MigrateMetas creates and leaves; --material-uses resolves against the working directory, refuses an empty name or a
-// missing file, and reaches the steps' context. Each tree holds at most four files.
+// records; the parts of a step that migrates per kind are steps in that: --all runs only the ones the root lacks and lists the
+// others as recorded already, the step by name runs every one; a step is recorded only once it is complete (no file left
+// for a person, whatever its problems) and never by a dry run, and a step left incomplete does not stop the next; a dry
+// run writes nothing (every file's bytes and modification time stay), previews no step after one that would write, and
+// tells each step the names its earlier complete steps and parts would have recorded (a run that writes, none); a step
+// this engine cannot run is refused naming its milestone (a test table's: since C9's availability commit every step of
+// the engine's is planned by name, texture-colorspaces since C8 and model-materials since C9), an unknown one naming the
+// steps, and a runnable step, or an available part of one, without a function is an internal error; a part-split step is
+// recorded once under each available part's Recorded name, never under its own, each part that completes on its own; a
+// root lacking an available step or part is MIG001 in the hosts' gate and in `validate`, while a recorded step this
+// engine marks unavailable is kept and is not behind; the engine's documents entry records documents.material (not
+// documents.input), so a root with no material records both M7 steps (and texture-colorspaces and model-materials by
+// their names); with the M7 steps made available WriteCurrentMigrations gives a root that is not behind, under that table
+// and under today's ("content first, then availability"); the metas step's entry reports what MigrateMetas creates and
+// leaves; --material-uses resolves against the working directory, refuses an empty name or a missing file, and reaches
+// the steps' context. Each tree holds at most four files.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -289,6 +290,7 @@ public:
 		context.Writer = Registry->GetRepairs() != nullptr ? Registry->GetRepairs()->GetWriterOf(ProjectMountId) : nullptr;
 		context.bDryRun = bDryRun;
 		context.Output = &Output;
+		context.ProjectSalt = Salt;
 		return context;
 	}
 
@@ -326,15 +328,17 @@ protected:
 		FakeRuns.clear();
 	}
 
-	// Plans Step over Root and runs the plan, collecting what each step gave back in order and, for a step a dry run did not
-	// preview, the step it waits for ("" for one that ran).
+	// Plans Step over Root and runs the plan as AssetTool does, collecting what each step gave back in order and, for a
+	// step a dry run did not preview, the step it waits for ("" for one that ran).
 	bool PlanAndRun (FStringView Step, const SMigrateContext& Context, std::vector<SMigrateResult>* OutResults = nullptr,
 		std::vector<FString>* OutWaitsFor = nullptr)
 	{
 		const SMigratePlan plan = PlanMigrations(Step, Context.Root);
 		EXPECT_TRUE(plan.UsageError.IsEmpty() && plan.Error.IsEmpty() && plan.InternalError.IsEmpty())
 			<< plan.UsageError.CStr() << plan.Error.CStr() << plan.InternalError.CStr();
-		return RunMigrations(plan.Steps, Context, [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
+		SMigrateContext context = Context;
+		context.SkipParts = plan.RecordedParts;
+		return RunMigrations(plan.Steps, context, [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
 		{
 			if (OutResults != nullptr)
 			{
@@ -732,7 +736,7 @@ TEST_F(MigrationsTest, APartIsRecordedOnceUnderItsOwnNameAndNeverUnderItsSteps)
 
 // A step that migrates per kind records each part that is complete on its own (decision 19): the part left for a person
 // is not recorded, the other is, the step's result merges both and is not complete, and the root is behind only for the
-// part left; once that part completes, --all runs the step again and records it beside the other.
+// part left; once that part completes, --all runs it - the recorded one not again - and records it beside the other.
 TEST_F(MigrationsTest, EachPartIsRecordedOnItsOwnSoAPartLeftForAPersonKeepsNoOtherBack)
 {
 	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunRefusing } };
@@ -758,12 +762,78 @@ TEST_F(MigrationsTest, EachPartIsRecordedOnItsOwnSoAPartLeftForAPersonKeepsNoOth
 	FakeRuns.clear();
 	results.clear();
 	EXPECT_TRUE(PlanAndRun({}, FakeContext(root), &results));
-	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "docs", "last" }));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "last" })) << "docs.x is recorded: --all does not run it again";
 	ASSERT_EQ(results.size(), 1u);
 	EXPECT_TRUE(results[0].bComplete);
 	EXPECT_TRUE(results[0].bRecorded);
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "docs.y" }));
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
+}
+
+// --all over a root that records none, one or every part of a step: the parts it lacks run, the others are listed as recorded
+// before and skipped, and a step with every part recorded is no step of the run. The step by name runs every part, whatever
+// the root records. Each part's line has its own counts.
+TEST_F(MigrationsTest, AllRunsOnlyThePartsTheRootLacksAndTheStepByNameRunsEveryPart)
+{
+	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunPlans },
+		{ "z", "docs.z", "M11", false } };
+	static constexpr SMigrationStep table[] = { { "docs", "M7", true, parts } };
+	SetMigrationStepsForTest(table);
+	struct SCase
+	{
+		FStringView Step;                            // empty: --all
+		std::initializer_list<FStringView> Recorded;
+		std::vector<FString> Runs;
+		std::vector<bool> Skipped;                   // per available part; empty: the step is not run
+	};
+	const SCase cases[] =
+	{
+		{ "", {}, { "docs", "plans" }, { false, false } },
+		{ "", { "docs.x" }, { "plans" }, { true, false } },
+		{ "", { "docs.y" }, { "docs" }, { false, true } },
+		{ "", { "docs.x", "docs.y" }, {}, {} },
+		{ "docs", { "docs.x" }, { "docs", "plans" }, { false, false } },
+		{ "docs", { "docs.x", "docs.y" }, { "docs", "plans" }, { false, false } },
+	};
+	for (const SCase& c : cases)
+	{
+		const FString trace = FString::Format("'{}' with {} part(s) recorded", c.Step, c.Recorded.size());
+		SCOPED_TRACE(trace.CStr());
+		CRulesTree tree("Лише нові частини");
+		const std::filesystem::path root = tree.Tree.ProjectDir();
+		if (c.Recorded.size() != 0u)
+		{
+			test::rules::WriteFile(GetMigrationsPath(root), Ledger(c.Recorded));
+		}
+		const SMigratePlan plan = PlanMigrations(c.Step, root);
+		EXPECT_EQ(plan.Recorded.size(), c.Skipped.empty() ? 1u : 0u);
+		FakeRuns.clear();
+		std::vector<SMigrateResult> results;
+		EXPECT_TRUE(PlanAndRun(c.Step, FakeContext(root), &results));
+		EXPECT_EQ(FakeRunNames(), c.Runs);
+		EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "docs.y" }));
+		if (c.Skipped.empty())
+		{
+			EXPECT_TRUE(results.empty());
+			continue;
+		}
+		ASSERT_EQ(results.size(), 1u);
+		EXPECT_TRUE(results[0].bComplete && results[0].bRecorded);
+		ASSERT_EQ(results[0].Parts.size(), 2u) << "the available ones";
+		uint32 changed = 0u;
+		for (size_t i = 0u; i < 2u; ++i)
+		{
+			const SMigratePartResult& part = results[0].Parts[i];
+			EXPECT_EQ(FStringView(part.Recorded), i == 0u ? "docs.x" : "docs.y");
+			EXPECT_EQ(part.bSkipped, c.Skipped[i]);
+			EXPECT_TRUE(part.bComplete && part.bRecorded);
+			const bool bWas = std::find(c.Recorded.begin(), c.Recorded.end(), FStringView(part.Recorded)) != c.Recorded.end();
+			EXPECT_EQ(part.bWasRecorded, bWas);
+			EXPECT_EQ(part.Changed, i == 1u && !part.bSkipped ? 2u : 0u);
+			changed += part.Changed;
+		}
+		EXPECT_EQ(results[0].Changed, changed);
+	}
 }
 
 // A root that records a part-split step under its own name but lacks the available part's Recorded name is behind: the

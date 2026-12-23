@@ -1459,7 +1459,8 @@ TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
 // meta by its path on disk; migrate --all creates the others, skips that one, converts the legacy material's texture path
 // to a reference by GUID (material-refs, M7), renames the material to a .frt document whose meta keeps its GUID and names
 // the old path (documents.material, M7), finds its albedo texture already in the Srgb space its slot needs and writes no
-// meta for it (texture-colorspaces, M8), finds no model and writes nothing (model-materials, M9a) and records the five,
+// meta for it (texture-colorspaces, M8), finds no model and writes nothing (model-materials, M9a) and records the five, each
+// part of a step in the step's summary and a second --all naming it as recorded,
 // while its preview runs metas alone (material-refs, documents, texture-colorspaces and model-materials wait for what metas
 // would write); validate as the owner is then clean of errors; fix restores a lost meta byte for byte from the verified
 // copy the last writer's snapshot holds; resave --metas rewrites a hand-edited meta; status names the provider and the
@@ -1588,6 +1589,38 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 			&& JsonText(line, "complete") == "true" && JsonText(line, "recorded") == "true" ? 1u : 0u;
 	}
 	EXPECT_EQ(modelSummaries, 1u) << migrated.Output.CStr();
+	// A step that migrates per kind lists its parts in its summary, each with its own counts; the others have none.
+	const auto parts = [] (FStringView Output, FStringView Step)
+	{
+		FString text;
+		for (const reflect::CDataTree& line : ParseJsonLines(Output))
+		{
+			if (JsonText(line, "kind") != "summary" || JsonText(line, "step") != Step)
+			{
+				continue;
+			}
+			for (const reflect::SDataChild& part : line.Find("parts").GetChildren())
+			{
+				const auto value = [&part] (FStringView Key) { return FString(part.Value.Find(Key).AsText().value_or("?")); };
+				text.AppendFormat("{} changed={} refused={} complete={} recorded={} skipped={}\n", value("part"), value("changed"), value("refused"),
+					value("complete"), value("recorded"), value("skipped"));
+			}
+		}
+		return text;
+	};
+	EXPECT_EQ(parts(migrated.Output, "documents"), "documents.material changed=1 refused=0 complete=true recorded=true skipped=false\n")
+		<< migrated.Output.CStr();
+	EXPECT_EQ(parts(migrated.Output, "material-refs"), "") << migrated.Output.CStr();
+	const test::SProcessResult again = RunOnProject({ "migrate", "--all", "--json" });
+	ASSERT_EQ(again.ExitCode, 0) << again.Output.CStr() << again.Errors.CStr();
+	EXPECT_EQ(parts(again.Output, "documents"), "documents.material changed=0 refused=0 complete=true recorded=true skipped=true\n")
+		<< again.Output.CStr();
+	const test::SProcessResult text = RunOnProject({ "migrate", "--all" });
+	ASSERT_EQ(text.ExitCode, 0) << text.Output.CStr() << text.Errors.CStr();
+	EXPECT_TRUE(text.Output.Contains("  documents.material: already recorded")) << text.Output.CStr();
+	const test::SProcessResult named = RunOnProject({ "migrate", "documents" });
+	ASSERT_EQ(named.ExitCode, 0) << named.Output.CStr() << named.Errors.CStr();
+	EXPECT_TRUE(named.Output.Contains("  documents.material: 0 file(s) written, 0 refused, recorded before")) << named.Output.CStr();
 
 	const test::SProcessResult owner = RunOnProject({ "validate", "--json" });
 	EXPECT_EQ(owner.ExitCode, 0) << "warnings pass without --ci: " << owner.Output.CStr() << owner.Errors.CStr();

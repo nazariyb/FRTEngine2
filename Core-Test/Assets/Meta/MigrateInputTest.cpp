@@ -1,0 +1,710 @@
+// `migrate documents`, part documents.input (Assets/Meta/MigrateInput.h; AssetManager-Design §14.4, §14.8), in process over
+// small projects through a real registry opened as `migrate` opens it (a writer with the recording provider, or for a dry
+// run a reader). Invariants:
+// - the fly camera's files become the documents of FlyInputFiles.h byte for byte in one op, each file and meta moved (the
+//   GUID kept, the old path in FormerPaths), an action whose file says another name reported, an override written where a
+//   map's kind is not its action's; a second run writes nothing, a dry run writes nothing and prints the same plan;
+// - stopped after any journalled step and rolled forward by the next process, the files are those of a run that was not
+//   stopped, and the run after it finds nothing to do;
+// - a document that names a moved map or action gets its new path as the hint, and nothing else of it changes;
+// - an action a map names that has no file is made, with the kind of the first map by path and the same GUID in every
+//   project of one salt; a map that disagrees gets an override and a line; actions in another order than by name, unknown
+//   keys and comments are reported line by line;
+// - a map with an empty, repeated or `$` action name, one with a line that cannot be told the meaning of, one whose action
+//   is refused or is no input action, a file whose `.frt` exists or is another legacy file's too, and one with no meta are
+//   refused with their line and left as they are, while the others move; an action is made for no refused map;
+// - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
+//   finding its actions where they moved to.
+// Every tree holds at most ten files, in temp directories with non-ASCII names. Dev only: the migration is a dev tool.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+
+#if FRT_WITH_DEV_TOOLS
+#include <algorithm>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <system_error>
+#include <vector>
+
+#include "../../Input/FlyInputFiles.h"
+#include "../Rules/RulesTestUtils.h"
+#include "Assets/Vcs/RecordingVcsProvider.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MigrateInput.h"
+#include "Assets/Meta/Migrations.h"
+#include "Assets/Meta/Validation.h"
+#include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Input/InputActionData.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Reflect/ReflectMacros.h"
+#include "Text/JsonWriter.h"
+
+using namespace frt;
+using namespace frt::assets;
+using frt::test::CRecordingVcsProvider;
+using frt::test::rules::CRulesTree;
+
+
+namespace migrateinputtest
+{
+// A game's data asset that names an input map and an action.
+struct SPilot
+{
+	TSoftAssetRef<input::SInputActionMapData> Map;
+	TSoftAssetRef<input::SInputActionData> Fire;
+};
+}
+
+FRT_DECLARE_TYPE(migrateinputtest::SPilot, "MigrateInputTest.Pilot");
+
+FRT_REFLECT_STRUCT(migrateinputtest::SPilot, meta::DataAsset)
+	FRT_FIELD(Map)
+	FRT_FIELD(Fire)
+FRT_REFLECT_END()
+
+
+namespace
+{
+namespace flyinput = frt::test::flyinput;
+
+constexpr FStringLiteral Salt = "Керування";
+constexpr FStringLiteral MapGuid = "1b0c2d3e4f5a46b7889900aabbccdd11";
+constexpr FStringLiteral OtherMapGuid = "1b0c2d3e4f5a46b7889900aabbccdd12";
+constexpr FStringLiteral JumpGuid = "2c0c2d3e4f5a46b7889900aabbccdd13";
+constexpr FStringLiteral FireGuid = "2c0c2d3e4f5a46b7889900aabbccdd14";
+constexpr FStringLiteral PilotGuid = "3d0c2d3e4f5a46b7889900aabbccdd15";
+
+constexpr FStringLiteral ButtonDocument = "$type: frt.InputAction\n$version: 2\nKind: Button\n";
+constexpr FStringLiteral AxisDocument = "$type: frt.InputAction\n$version: 2\nKind: Axis\n";
+
+FString ReadText (const std::filesystem::path& Path)
+{
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
+	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+}
+
+// Every file below Root but its Local/ (the writer's journal, the registry's state): its bytes and modification time.
+struct SFileState
+{
+	FString Bytes;
+	std::filesystem::file_time_type Time;
+
+	[[nodiscard]] bool operator== (const SFileState& Other) const = default;
+};
+
+std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem::path& Root)
+{
+	std::map<std::filesystem::path, SFileState> files;
+	std::error_code ec;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(Root, ec))
+	{
+		const std::filesystem::path relative = entry.path().lexically_relative(Root);
+		if (entry.is_regular_file(ec) && !relative.empty() && *relative.begin() != FStringView("Local").ToPath())
+		{
+			files[relative] = { ReadText(entry.path()), entry.last_write_time(ec) };
+		}
+	}
+	return files;
+}
+
+// The same without the times, for two trees that should hold the same files.
+std::map<std::filesystem::path, FString> ReadFiles (const std::filesystem::path& Root)
+{
+	std::map<std::filesystem::path, FString> files;
+	for (const auto& [path, state] : SnapshotFiles(Root))
+	{
+		files[path] = state.Bytes;
+	}
+	return files;
+}
+
+class CInputProject
+{
+public:
+	explicit CInputProject (FStringView Name)
+		: Tree(Name)
+	{}
+
+	[[nodiscard]] std::filesystem::path Root () const { return Tree.Tree.ProjectDir(); }
+	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Tree.Tree.ProjectContent() / Relative.ToPath(); }
+
+	void Write (FStringView Relative, FStringView Bytes) const { test::rules::WriteFile(Abs(Relative), Bytes); }
+
+	void WriteAsset (FStringView Relative, FStringView Bytes, FStringView Guid) const
+	{
+		Write(Relative, Bytes);
+		Write(FString::Format("{}.meta", Relative), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid));
+	}
+
+	void WriteFlyInput () const
+	{
+		for (const flyinput::SFlyInputFile& action : flyinput::Actions)
+		{
+			WriteAsset(FString::Format("Input/{}{}", action.Name, action.Extension), action.Text, action.Guid);
+		}
+		WriteAsset(FString::Format("Input/{}{}", flyinput::Map.Name, flyinput::Map.Extension), flyinput::Map.Text, flyinput::Map.Guid);
+	}
+
+	[[nodiscard]] FString Read (FStringView Relative) const { return ReadText(Abs(Relative)); }
+	[[nodiscard]] bool Exists (FStringView Relative) const
+	{
+		std::error_code ec;
+		return std::filesystem::exists(Abs(Relative), ec);
+	}
+
+	[[nodiscard]] SAssetMeta ReadMeta (FStringView Relative) const
+	{
+		SMetaParseResult parsed;
+		ParseMeta(Read(FString::Format("{}.meta", Relative)), parsed);
+		EXPECT_EQ(parsed.State, EMetaParseState::Ok) << Relative.ToStdString();
+		return parsed.Meta;
+	}
+
+	CRulesTree Tree;
+};
+
+class CCollectedOutput final : public IMigrateOutput
+{
+public:
+	void Print (FStringView Line) override { Lines.emplace_back(Line); }
+	void PrintJson (const json::CJsonObject& Object) override { Json.push_back(Object.ToString()); }
+	void PrintError (FStringView Line) override { Lines.emplace_back(Line); }
+
+	[[nodiscard]] bool Has (FStringView Text) const
+	{
+		return std::any_of(Lines.begin(), Lines.end(), [&] (const FString& Line) { return Line.Contains(Text); });
+	}
+
+	[[nodiscard]] FString Joined () const
+	{
+		FString text;
+		for (const FString& line : Lines)
+		{
+			text += line;
+			text += '\n';
+		}
+		return text;
+	}
+
+	std::vector<FString> Lines;
+	std::vector<FString> Json;
+};
+
+jobs::SWorkerPoolDesc MakePoolDesc ()
+{
+	jobs::SWorkerPoolDesc desc;
+	desc.ThreadCount = 2u;
+	desc.Name = "Migrate Input Test";
+	return desc;
+}
+
+// The registry `migrate` opens in AssetTool: a writer that repairs, or for a dry run a reader that writes nothing.
+class CMigrateRig
+{
+public:
+	CMigrateRig (const CInputProject& Project, bool bWriter)
+		: Pool(MakePoolDesc())
+		, Root(Project.Root())
+		, bDryRun(!bWriter)
+	{
+		Lifecycle.Providers = { { ProjectMountId, &Vcs } };
+		Lifecycle.ProjectSalt = FString(Salt);
+		Lifecycle.bRepairs = bWriter;
+		Desc.Mounts = std::make_shared<const CMountTable>(Project.Tree.Resolve());
+		Desc.Pool = &Pool;
+		Desc.bWriter = bWriter;
+		Desc.bLoadSnapshots = false;
+		Desc.bSnapshotAtShutDown = false;
+		Desc.Lifecycle = &Lifecycle;
+		Registry = std::make_unique<CAssetRegistry>(Desc);
+		Registry->Start();
+		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
+		Vcs.ClearCalls();
+	}
+
+	~CMigrateRig () { Registry->ShutDown(); }
+
+	CMigrateRig (const CMigrateRig&) = delete;
+	CMigrateRig& operator= (const CMigrateRig&) = delete;
+
+	[[nodiscard]] CAssetWriter* Writer () const
+	{
+		return Registry->GetRepairs() != nullptr ? Registry->GetRepairs()->GetWriterOf(ProjectMountId) : nullptr;
+	}
+
+	[[nodiscard]] SMigrateResult Run ()
+	{
+		SMigrateContext context;
+		context.Root = Root;
+		context.RootMountPath = "/Project";
+		context.Mounts = Desc.Mounts.get();
+		context.OwnMounts = OwnMounts;
+		context.Registry = Registry.get();
+		context.Provider = &Vcs;
+		context.Writer = Writer();
+		context.bDryRun = bDryRun;
+		context.Output = &Output;
+		context.ProjectSalt = Salt;
+		return MigrateDocumentsInput(context);
+	}
+
+	// The record a mount path resolves to now (through FormerPaths too), as the registry reads the disk after the step.
+	[[nodiscard]] std::optional<SAssetData> Resolve (FStringView MountPath) const
+	{
+		const CRegistryView& view = Registry->Live();
+		const std::optional<SRecordId> record = view.FindByPath(MountPath);
+		SAssetData data;
+		return record.has_value() && view.GetRecord(*record, data) ? std::optional<SAssetData>(data) : std::nullopt;
+	}
+
+	[[nodiscard]] std::vector<SDiagnostic> Validate () const
+	{
+		SValidateOptions options;
+		options.Mounts = Desc.Mounts.get();
+		options.Scope = { ProjectMountId };
+		std::vector<SDiagnostic> problems;
+		RunValidation(Registry->Live(), options, problems);
+		return problems;
+	}
+
+	static constexpr MountId OwnMounts[] = { ProjectMountId };
+	jobs::CWorkerPool Pool;
+	CRecordingVcsProvider Vcs;
+	SLifecycleDesc Lifecycle;
+	SAssetRegistryDesc Desc;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::filesystem::path Root;
+	CCollectedOutput Output;
+	bool bDryRun = false;
+};
+
+// What a result says, for failure messages.
+FString Describe (const SMigrateResult& Result)
+{
+	FString text = FString::Format("changed {}, complete {}, error '{}'", Result.Changed, Result.bComplete, Result.Error);
+	for (const FString& refused : Result.Refused)
+	{
+		text += FString::Format("\n  refused {}", refused);
+	}
+	for (const SDiagnostic& problem : Result.Problems)
+	{
+		text += FString::Format("\n  [{}] {}:{} {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.Line, problem.Message);
+	}
+	return text;
+}
+
+// The problem about Subject that says Text, if any.
+const SDiagnostic* FindProblem (const SMigrateResult& Result, FStringView Subject, FStringView Text)
+{
+	for (const SDiagnostic& problem : Result.Problems)
+	{
+		if (problem.Subject == Subject && problem.Message.View().Contains(Text))
+		{
+			return &problem;
+		}
+	}
+	return nullptr;
+}
+
+// A project's migration with the writer: what one test's assertions start from.
+SMigrateResult Migrate (const CInputProject& Project, CCollectedOutput* OutOutput = nullptr)
+{
+	CMigrateRig rig(Project, true);
+	SMigrateResult result = rig.Run();
+	if (OutOutput != nullptr)
+	{
+		*OutOutput = rig.Output;
+	}
+	return result;
+}
+
+void ExpectFlyDocuments (const CInputProject& Project, FStringView Context = {})
+{
+	const auto expect = [&] (const flyinput::SFlyInputFile& File)
+	{
+		const FString legacy = FString::Format("Input/{}{}", File.Name, File.Extension);
+		const FString document = FString::Format("Input/{}.frt", File.Name);
+		EXPECT_FALSE(Project.Exists(legacy) || Project.Exists(FString::Format("{}.meta", legacy))) << legacy.CStr() << " " << Context.ToStdString();
+		EXPECT_EQ(Project.Read(document), FStringView(File.Document)) << Context.ToStdString();
+		const SAssetMeta meta = Project.ReadMeta(document);
+		EXPECT_EQ(meta.Guid.ToString(), FStringView(File.Guid)) << document.CStr() << " " << Context.ToStdString();
+		EXPECT_EQ(meta.FormerPaths, (std::vector<FString> { FString::Format("/Project/{}", legacy) })) << document.CStr() << " " << Context.ToStdString();
+	};
+	for (const flyinput::SFlyInputFile& action : flyinput::Actions)
+	{
+		expect(action);
+	}
+	expect(flyinput::Map);
+}
+}
+
+
+TEST(MigrateInputTest, TheFlyCamerasFilesBecomeTheirDocumentsInOneMoveAndASecondRunChangesNothing)
+{
+	CInputProject project("Вхідні дії");
+	project.WriteFlyInput();
+	{
+		CMigrateRig rig(project, true);
+		const SMigrateResult result = rig.Run();
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 5u) << Describe(result).CStr();
+		EXPECT_TRUE(result.Problems.empty()) << Describe(result).CStr();
+		ExpectFlyDocuments(project);
+
+		const FString said = rig.Output.Joined();
+		EXPECT_TRUE(rig.Output.Has("renamed   /Project/Input/IA_MoveUp.frtinputaction -> /Project/Input/IA_MoveUp.frt (Button)")) << said.CStr();
+		EXPECT_TRUE(rig.Output.Has("renamed   /Project/Input/IAM_Editor.frtinputmap -> /Project/Input/IAM_Editor.frt (4 action(s))")) << said.CStr();
+		EXPECT_TRUE(rig.Output.Has("IA_MoveLeft.frtinputaction:4: it says 'IA_MoveRight', but an action is named by its file: 'IA_MoveLeft'")) << said.CStr();
+		for (const FStringView moved : { FStringView("IA_MoveForward"), FStringView("IA_MoveLeft"), FStringView("IA_MoveUp") })
+		{
+			EXPECT_TRUE(rig.Output.Has(FString::Format("'{}' is Axis here and its action /Project/Input/{}.frt is Button: KindOverride: Axis", moved, moved)))
+				<< said.CStr();
+		}
+		EXPECT_FALSE(rig.Output.Has("'IA_EnableMove' is") || rig.Output.Has("dropped") || rig.Output.Has("order ")) << said.CStr();
+		ASSERT_EQ(rig.Output.Json.size(), 5u);
+		EXPECT_TRUE(rig.Output.Json[2].Contains("\"nameIsStem\":false")) << rig.Output.Json[2].CStr();
+		EXPECT_TRUE(rig.Output.Json[4].Contains("\"overrides\":[\"IA_MoveForward\",\"IA_MoveLeft\",\"IA_MoveUp\"]")) << rig.Output.Json[4].CStr();
+
+		const auto isMove = [] (const CRecordingVcsProvider::SCall& Call) { return Call.Name == "Move"; };
+		const std::vector<CRecordingVcsProvider::SCall> writes = rig.Vcs.GetWriteCalls();
+		ASSERT_EQ(std::count_if(writes.begin(), writes.end(), isMove), 1) << "one Move call for every file and meta";
+		EXPECT_EQ(std::find_if(writes.begin(), writes.end(), isMove)->Files.size(), 20u) << "from and to of five files and five metas";
+
+		const std::optional<SAssetData> map = rig.Resolve("/Project/Input/IAM_Editor.frtinputmap");
+		ASSERT_TRUE(map.has_value()) << "the old spelling resolves through FormerPaths";
+		EXPECT_EQ(map->MountPath, "/Project/Input/IAM_Editor.frt");
+		EXPECT_EQ(map->AssetType, EAssetTypeIndex::InputActionMap);
+		EXPECT_EQ(rig.Registry->Live().FindPrimary("InputMap", "IAM_Editor"), map->Record);
+	}
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	CMigrateRig again(project, true);
+	const SMigrateResult second = again.Run();
+	EXPECT_TRUE(second.bComplete) << Describe(second).CStr();
+	EXPECT_EQ(second.Changed, 0u);
+	EXPECT_TRUE(again.Output.Lines.empty()) << again.Output.Joined().CStr();
+	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
+	EXPECT_EQ(SnapshotFiles(project.Root()), before) << "a second run writes nothing";
+}
+
+// The run that writes prints what the dry run said it would, in the same order.
+TEST(MigrateInputTest, ADryRunWritesNothingAndPrintsWhatTheRunThenDoes)
+{
+	CInputProject project("Пробний запуск");
+	project.WriteFlyInput();
+	project.WriteAsset("Input/IAM_Пілот.frtinputmap", "version: 1\naction: IA_Jump\ntype: Axis\nbind: Key Space\n", MapGuid);
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	std::vector<FString> planned;
+	{
+		CMigrateRig rig(project, false);
+		const SMigrateResult result = rig.Run();
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 7u) << "five files, another map, and an action made for it";
+		EXPECT_TRUE(rig.Output.Has("would create /Project/Input/IA_Jump.frt (Axis): /Project/Input/IAM_Пілот.frtinputmap names it, and it had no file"))
+			<< rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+		EXPECT_EQ(SnapshotFiles(project.Root()), before);
+		planned = rig.Output.Json;
+	}
+	CCollectedOutput output;
+	const SMigrateResult result = Migrate(project, &output);
+	EXPECT_EQ(result.Changed, 7u) << Describe(result).CStr();
+	ASSERT_EQ(output.Json.size(), planned.size());
+	for (size_t i = 0u; i < planned.size(); ++i)
+	{
+		EXPECT_EQ(output.Json[i], planned[i].Replace("\"dryRun\":true", "\"dryRun\":false"));
+	}
+}
+
+// The op's Begin is on disk before its first step: whichever step the process stops after, the next one that takes the
+// root's lock finishes it, and the tree is the one a run without a crash leaves.
+TEST(MigrateInputTest, StoppedAfterAnyStepTheNextProcessFinishesTheMigration)
+{
+	const test::CScopedTestTypes types({ test::TypeDescOf<migrateinputtest::SPilot>() }, "Core-Test.MigrateInput");
+	ASSERT_TRUE(types.IsRegistered());
+	const auto fill = [] (const CInputProject& Project)
+	{
+		Project.WriteFlyInput();
+		// Every kind of step: moves, writes over them, an action made in a folder that is not there, and a refreshed hint.
+		Project.WriteAsset("Input/IAM_Пілот.frtinputmap", "version: 1\naction: Літак/IA_Jump\nbind: Key Space\n", MapGuid);
+		Project.WriteAsset("Дані/Пілот.frt", FString::Format("$type: MigrateInputTest.Pilot\nMap: {{ $asset: {}, path: /Project/Input/IAM_Editor.frtinputmap }}\n",
+			FStringView(flyinput::Map.Guid)), PilotGuid);
+	};
+	CInputProject whole("Без збою");
+	fill(whole);
+	const SMigrateResult done = Migrate(whole);
+	ASSERT_TRUE(done.bComplete) << Describe(done).CStr();
+	ASSERT_EQ(done.Changed, 8u) << "six files, an action, a hint";
+	const std::map<std::filesystem::path, FString> expected = ReadFiles(whole.Root());
+
+	uint32 stops = 0u;
+	for (; stops < 64u; ++stops)
+	{
+		const FString context = FString::Format("stopped after {} step(s)", stops);
+		SCOPED_TRACE(context.CStr());
+		CInputProject project("Збій");
+		fill(project);
+		{
+			CMigrateRig rig(project, true);
+			ASSERT_NE(rig.Writer(), nullptr);
+			rig.Writer()->SetStopAfterStepForTest(stops);
+			const SMigrateResult stopped = rig.Run();
+			if (stopped.bComplete)
+			{
+				break;   // past the last step
+			}
+			EXPECT_EQ(stopped.Changed, 0u) << Describe(stopped).CStr();
+			EXPECT_EQ(rig.Output.Has("renamed"), false) << "a run that did not finish says nothing it did not do";
+		}
+		{
+			CMigrateRig next(project, true);
+			EXPECT_FALSE(next.Writer()->GetUnfinished().has_value()) << "opening the project rolled the op forward";
+			EXPECT_EQ(ReadFiles(project.Root()), expected);
+			const SMigrateResult rest = next.Run();
+			EXPECT_TRUE(rest.bComplete) << Describe(rest).CStr();
+			EXPECT_EQ(rest.Changed, 0u) << "nothing was left to do";
+		}
+		if (HasFailure())
+		{
+			return;
+		}
+	}
+	EXPECT_GT(stops, 12u) << "six moved files and their metas alone are more steps than that";
+	EXPECT_LT(stops, 64u) << "the loop saw the run complete";
+}
+
+TEST(MigrateInputTest, ADocumentThatNamesAMovedMapOrActionGetsItsNewPathAndNothingElseChanges)
+{
+	const test::CScopedTestTypes types({ test::TypeDescOf<migrateinputtest::SPilot>() }, "Core-Test.MigrateInput");
+	ASSERT_TRUE(types.IsRegistered());
+	CInputProject project("Підказки шляхів");
+	project.WriteFlyInput();
+	const FString pilot = FString::Format("$type: MigrateInputTest.Pilot\n"
+		"Map: {{ $asset: {}, path: /Project/Input/IAM_Editor.frtinputmap }}\n"
+		"Fire: {{ $asset: {}, path: /Project/Input/IA_MoveUp.frtinputaction }}\n", FStringView(flyinput::Map.Guid), FStringView(flyinput::Actions[3].Guid));
+	project.WriteAsset("Дані/Пілот.frt", pilot, PilotGuid);
+	// A map that is a document already names an action that is not one yet.
+	const FString map = FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  Up:\n"
+		"    Action: {{ $asset: {}, path: /Project/Input/IA_MoveUp.frtinputaction }}\n    Bindings:\n      - Key E\n", FStringView(flyinput::Actions[3].Guid));
+	project.WriteAsset("Input/IAM_New.frt", map, MapGuid);
+
+	CCollectedOutput output;
+	const SMigrateResult result = Migrate(project, &output);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 7u) << Describe(result).CStr();
+	EXPECT_EQ(project.Read("Дані/Пілот.frt"), pilot.Replace(".frtinputmap", ".frt").Replace(".frtinputaction", ".frt"));
+	EXPECT_EQ(project.Read("Input/IAM_New.frt"), map.Replace(".frtinputaction", ".frt"));
+	EXPECT_TRUE(output.Has("refreshed /Project/Дані/Пілот.frt")) << output.Joined().CStr();
+	ExpectFlyDocuments(project);
+}
+
+// The version 1 runtime took an action's kind from the map alone and never opened the action's file, so a map may name one
+// that is not there.
+TEST(MigrateInputTest, AnActionWithoutAFileIsMadeWithTheFirstMapsKindAndAMapThatDisagreesOverridesIt)
+{
+	const auto fill = [] (const CInputProject& Project)
+	{
+		Project.WriteAsset("Input/IAM_A.frtinputmap", "version: 1\naction: Shared\ntype: Axis\nbind: Key W\naction: Own\nbind: Key Q\n", MapGuid);
+		Project.WriteAsset("Input/IAM_B.frtinputmap", "version: 1\naction: Shared\ntype: Button\nbind: Key E\naction: Меню/Open\nbind: Key M\n", OtherMapGuid);
+	};
+	CInputProject project("Дії без файлів");
+	fill(project);
+	CCollectedOutput output;
+	const SMigrateResult result = Migrate(project, &output);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 5u) << "two maps and three actions";
+	EXPECT_EQ(project.Read("Input/Shared.frt"), AxisDocument) << "IAM_A comes first";
+	EXPECT_EQ(project.Read("Input/Own.frt"), ButtonDocument);
+	EXPECT_EQ(project.Read("Input/Меню/Open.frt"), ButtonDocument) << "in a folder that was not there";
+	const SGuid shared = project.ReadMeta("Input/Shared.frt").Guid;
+	const SGuid own = project.ReadMeta("Input/Own.frt").Guid;
+	const SGuid open = project.ReadMeta("Input/Меню/Open.frt").Guid;
+	EXPECT_TRUE(shared.IsValid() && own.IsValid() && open.IsValid());
+	EXPECT_TRUE(shared != own && own != open && shared != open);
+	EXPECT_EQ(project.Read("Input/IAM_A.frt"), FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  Own:\n    Action: {{ $asset: {}, path: /Project/Input/Own.frt }}\n    Bindings:\n      - Key Q\n"
+		"  Shared:\n    Action: {{ $asset: {}, path: /Project/Input/Shared.frt }}\n    Bindings:\n      - Key W\n", own.ToString(), shared.ToString()));
+	EXPECT_EQ(project.Read("Input/IAM_B.frt"), FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  Shared:\n    Action: {{ $asset: {}, path: /Project/Input/Shared.frt }}\n    KindOverride: Button\n    Bindings:\n      - Key E\n"
+		"  Меню/Open:\n    Action: {{ $asset: {}, path: /Project/Input/Меню/Open.frt }}\n    Bindings:\n      - Key M\n", shared.ToString(), open.ToString()));
+	const FString said = output.Joined();
+	EXPECT_TRUE(output.Has("/Project/Input/Shared.frt: made Axis as /Project/Input/IAM_A.frtinputmap has it; /Project/Input/IAM_B.frtinputmap has Button"))
+		<< said.CStr();
+	EXPECT_TRUE(output.Has("'Shared' is Button here and its action /Project/Input/Shared.frt is Axis: KindOverride: Button")) << said.CStr();
+	EXPECT_TRUE(output.Has("order     /Project/Input/IAM_A.frtinputmap: its actions stood in another order")) << said.CStr();
+	EXPECT_FALSE(output.Has("order     /Project/Input/IAM_B.frtinputmap")) << "Shared, then Меню/Open: by name already";
+
+	// Another machine's checkout of the same project makes the same actions.
+	CInputProject other("Інший комп'ютер");
+	fill(other);
+	const SMigrateResult same = Migrate(other);
+	EXPECT_TRUE(same.bComplete) << Describe(same).CStr();
+	EXPECT_EQ(ReadFiles(other.Root()), ReadFiles(project.Root()));
+}
+
+// What the version 1 reader skipped is said, line by line, and leaves the documents: a person's comment, a key the format does
+// not have, a binding's option that says nothing. The engine writer's own comment is its header, not a person's.
+TEST(MigrateInputTest, CommentsAndLinesThatCountForNothingAreReportedAndDropped)
+{
+	CInputProject project("Коментарі");
+	project.WriteAsset("Input/Jump.frtinputaction", "version: 1\n# FRT input action\n# стрибок\naction: Jump\nicon: jump.png\ntype: button\n", JumpGuid);
+	project.WriteAsset("Input/Map.frtinputmap", "version: 1\n# FRT input actions\naction: Jump\n// пробіл\nbind: Key Space scale=2 turbo=1\n", MapGuid);
+	CCollectedOutput output;
+	const SMigrateResult result = Migrate(project, &output);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 2u);
+	const FString said = output.Joined();
+	EXPECT_TRUE(output.Has("dropped   /Project/Input/Jump.frtinputaction:3: the comment '# стрибок'")) << said.CStr();
+	EXPECT_TRUE(output.Has("dropped   /Project/Input/Jump.frtinputaction:5: 'icon' is no key of this format")) << said.CStr();
+	EXPECT_TRUE(output.Has("dropped   /Project/Input/Map.frtinputmap:4: the comment '// пробіл'")) << said.CStr();
+	EXPECT_TRUE(output.Has("dropped   /Project/Input/Map.frtinputmap:5: the binding 'Key Space scale=2 turbo=1': 'turbo' is no option")) << said.CStr();
+	EXPECT_EQ(std::count_if(output.Lines.begin(), output.Lines.end(), [] (const FString& Line) { return Line.Contains("dropped"); }), 4);
+	EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument);
+	EXPECT_TRUE(project.Read("Input/Map.frt").Contains("    Bindings:\n      - Key Space scale=2\n")) << project.Read("Input/Map.frt").CStr();
+}
+
+// A map that cannot be a document as it stands is left as it is with a problem at each line at fault; the files beside it move.
+TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftForAPerson)
+{
+	struct SCase
+	{
+		FStringLiteral Text;
+		uint32 Line = 0u;
+		FStringLiteral Message;
+	};
+	constexpr SCase cases[] =
+	{
+		{ "version: 1\naction:\nbind: Key W\n", 2u, "names no action" },
+		{ "version: 1\naction: Jump\nbind: Key W\naction: Fire\naction: Jump\nbind: Key E\n", 5u, "lines 2 and 5 both name the action 'Jump'" },
+		{ "version: 1\naction: $asset\nbind: Key W\n", 2u, "starts with '$'" },
+		{ "version: 1\naction: Jump\ntype: Trigger\n", 3u, "'Trigger' is neither Button nor Axis" },
+		{ "version: 1\naction: Jump\nbind: Key Spacebar9\n", 3u, "does not parse" },
+		{ "version: 1\ntype: Axis\naction: Jump\n", 2u, "stands before the first action" },
+		{ "version: 2\naction: Jump\n", 1u, "is not the one this format has" },
+		{ "version: 1\naction: Jump\njust words\n", 3u, "is no 'key: value' line" },
+		{ "version: 1\naction: ../../Outside\n", 2u, "names no file below the Input folder" },
+	};
+	for (const SCase& c : cases)
+	{
+		SCOPED_TRACE(FStringView(c.Text).ToStdString());
+		CInputProject project("Відмови мап");
+		project.WriteAsset("Input/Jump.frtinputaction", "version: 1\naction: Jump\ntype: Button\n", JumpGuid);
+		project.WriteAsset("Input/Bad.frtinputmap", c.Text, MapGuid);
+		CMigrateRig rig(project, true);
+		const SMigrateResult result = rig.Run();
+		EXPECT_FALSE(result.bComplete);
+		EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Input/Bad.frtinputmap" })) << Describe(result).CStr();
+		const SDiagnostic* problem = FindProblem(result, "/Project/Input/Bad.frtinputmap", c.Message);
+		ASSERT_NE(problem, nullptr) << Describe(result).CStr();
+		EXPECT_EQ(problem->Line, c.Line);
+		EXPECT_EQ(problem->Severity, ESeverity::Error);
+		EXPECT_EQ(project.Read("Input/Bad.frtinputmap"), FStringView(c.Text)) << "left as it is";
+		EXPECT_TRUE(project.Exists("Input/Bad.frtinputmap.meta"));
+		EXPECT_FALSE(project.Exists("Input/Bad.frt") || project.Exists("Input/Fire.frt")) << "no action is made for a map that stays";
+		EXPECT_EQ(result.Changed, 1u);
+		EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument) << "the action beside it moved";
+	}
+}
+
+TEST(MigrateInputTest, AFileWhoseDocumentIsTakenAndWhateverNeedsOneThatStaysAreRefused)
+{
+	CInputProject project("Зайняті імена");
+	// Both an old and a new file of one name.
+	project.WriteAsset("Input/Jump.frtinputaction", "version: 1\naction: Jump\ntype: Button\n", JumpGuid);
+	project.WriteAsset("Input/Jump.frt", AxisDocument, FireGuid);
+	// Two old files of one name.
+	project.WriteAsset("Input/Twin.frtinputaction", "version: 1\naction: Twin\n", "4e0c2d3e4f5a46b7889900aabbccdd21");
+	project.WriteAsset("Input/Twin.frtinputmap", "version: 1\n", "4e0c2d3e4f5a46b7889900aabbccdd22");
+	// A map that names the action which stays, and one whose missing action would take a taken name.
+	project.WriteAsset("Input/UsesJump.frtinputmap", "version: 1\naction: Jump\nbind: Key W\n", MapGuid);
+	project.WriteAsset("Input/Free.frtinputmap", "version: 1\naction: Taken\nbind: Key W\n", OtherMapGuid);
+	project.WriteAsset("Input/Taken.frt", "$type: frt.Material\n$version: 4\nroughness: 0.5\n", "4e0c2d3e4f5a46b7889900aabbccdd23");
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+
+	CMigrateRig rig(project, true);
+	const SMigrateResult result = rig.Run();
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 0u);
+	std::vector<FString> refused = result.Refused;
+	std::sort(refused.begin(), refused.end());
+	EXPECT_EQ(refused, (std::vector<FString> { "/Project/Input/Free.frtinputmap", "/Project/Input/Jump.frtinputaction", "/Project/Input/Twin.frtinputaction",
+		"/Project/Input/Twin.frtinputmap", "/Project/Input/UsesJump.frtinputmap" })) << Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/Jump.frtinputaction", "it would become /Project/Input/Jump.frt, which exists already"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/Twin.frtinputaction", "and so would /Project/Input/Twin.frtinputmap"), nullptr) << Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/Twin.frtinputmap", "and so would /Project/Input/Twin.frtinputaction"), nullptr) << Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/UsesJump.frtinputmap", "which this run leaves as it is: settle that file first"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/Free.frtinputmap", "is /Project/Input/Taken.frt, which is no input action"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+}
+
+// `migrate metas` comes first: a file without an identity would get a new one at its new path, and its references none.
+TEST(MigrateInputTest, AFileWithoutAMetaIsRefusedNamingTheStepThatGivesIt)
+{
+	CInputProject project("Без мети");
+	project.Write("Input/Jump.frtinputaction", "version: 1\naction: Jump\n");
+	CMigrateRig rig(project, false);   // a writer that repairs would make the meta itself
+	const SMigrateResult result = rig.Run();
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_NE(FindProblem(result, "/Project/Input/Jump.frtinputaction", "run FRT.bat assets migrate metas first"), nullptr) << Describe(result).CStr();
+}
+
+// A branch made before the migration brings a version 1 map into a project that migrated: validate says so, and the part
+// runs again over that map alone.
+TEST(MigrateInputTest, AMapThatArrivesAfterTheMigrationIsMig002AndFindsItsActionsWhereTheyMoved)
+{
+	CInputProject project("Пізня мапа");
+	project.WriteFlyInput();
+	const SMigrateResult first = Migrate(project);
+	ASSERT_TRUE(first.bComplete) << Describe(first).CStr();
+	project.WriteAsset("Input/IAM_Пізня.frtinputmap",
+		"version: 1\naction: IA_MoveUp\ntype: Axis\nbind: Key R\naction: IA_EnableMove\ntype: Button\nbind: Key F\n", MapGuid);
+	{
+		CMigrateRig rig(project, false);
+		const auto isMig002 = [] (const SDiagnostic& Problem) { return Problem.Code == Mig002; };
+		std::vector<SDiagnostic> problems = rig.Validate();
+		EXPECT_EQ(std::count_if(problems.begin(), problems.end(), isMig002), 0) << "the root does not say it migrated";
+		FString error;
+		ASSERT_TRUE(RecordMigration(project.Root(), "documents.input", nullptr, &error)) << error.CStr();
+		problems = rig.Validate();
+		ASSERT_EQ(std::count_if(problems.begin(), problems.end(), isMig002), 1) << test::rules::DescribeDiagnostics(problems).CStr();
+		const SDiagnostic& late = *std::find_if(problems.begin(), problems.end(), isMig002);
+		EXPECT_EQ(late.Subject, "/Project/Input/IAM_Пізня.frtinputmap");
+		EXPECT_EQ(late.Severity, ESeverity::Warning);
+		EXPECT_TRUE(late.Message.View().Contains("run FRT.bat assets migrate documents")) << late.Message.CStr();
+	}
+	const SMigrateResult second = Migrate(project);
+	EXPECT_TRUE(second.bComplete) << Describe(second).CStr();
+	EXPECT_EQ(second.Changed, 1u) << "no action is made: both are there, as documents";
+	ExpectFlyDocuments(project, "after the late map");
+	EXPECT_EQ(project.Read("Input/IAM_Пізня.frt"), FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  IA_EnableMove:\n    Action: {{ $asset: {}, path: /Project/Input/IA_EnableMove.frt }}\n    Bindings:\n      - Key F\n"
+		"  IA_MoveUp:\n    Action: {{ $asset: {}, path: /Project/Input/IA_MoveUp.frt }}\n    KindOverride: Axis\n    Bindings:\n      - Key R\n",
+		FStringView(flyinput::Actions[0].Guid), FStringView(flyinput::Actions[3].Guid)));
+	CMigrateRig rig(project, false);
+	const std::vector<SDiagnostic> problems = rig.Validate();
+	EXPECT_TRUE(std::none_of(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Mig002; }));
+}
+
+#else
+
+TEST(MigrateInputTest, IsADevTool)
+{
+	GTEST_SKIP() << "the input migration is a dev tool (FRT_WITH_DEV_TOOLS)";
+}
+
+#endif
