@@ -7,8 +7,12 @@
 // wait ends only when no step is left, and names what no step will complete.
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <optional>
+#include <thread>
 
+#include "../../Reflect/ScopedTestTypes.h"
 #include "../Query/QueryBenchmarkGenerator.h"
 #include "../Rules/RulesTestUtils.h"
 #include "AssetRegistryTestAccess.h"
@@ -18,6 +22,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/ModuleRelease.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectMacros.h"
 #include "RegistryTestFixture.h"
 #include "TestCommon.h"
 
@@ -25,6 +30,35 @@ using namespace frt;
 using namespace frt::assets;
 using namespace frt::assets::registry_test;
 
+
+namespace computedtest
+{
+// A record no worker may construct (a TArray), whose computed tag takes longer than a whole slice of the main-thread step
+// while bSlow is on.
+struct SSlow
+{
+	int32 Value = 0;
+	TArray<int32> Parts;
+};
+
+std::atomic<bool> bSlow = false;
+
+int64 ComputeTwice (const SSlow& Slow)
+{
+	if (bSlow.load())
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return int64 { Slow.Value } * 2;
+}
+}
+
+FRT_DECLARE_TYPE(computedtest::SSlow, "ComputedTest.Slow");
+
+FRT_REFLECT_STRUCT(computedtest::SSlow, meta::DataAsset, meta::ComputedTag<&computedtest::ComputeTwice>("Twice"))
+	FRT_FIELD(Value)
+	FRT_FIELD(Parts)
+FRT_REFLECT_END()
 
 namespace
 {
@@ -343,14 +377,15 @@ TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNo
 	FRT_TEST_MEMORY_POOL();
 	const query_bench::CBenchTypes types;
 	ASSERT_TRUE(types.IsRegistered());
-	constexpr uint32 Weapons = 2000u;
+	const test::CScopedTestTypes slowTypes { test::TypeDescOf<computedtest::SSlow>() };
+	ASSERT_TRUE(slowTypes.IsRegistered());
+	constexpr uint32 Files = 2000u;
 	const test::rules::CRulesTree tree("Усі записи готові");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	for (uint32 i = 0u; i < Weapons; ++i)
+	for (uint32 i = 0u; i < Files; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Weapons{}/W{}.frt", i % 8u, i).View(),
-			FString::Format("$type: Bench.Weapon\nDamage: {}\nRate: 600\nModes: [1]\n", i + 1u).View());
+		tree.WriteProjectContent(FString::Format("Slow{}/S{}.frt", i % 8u, i).View(), FString::Format("$type: ComputedTest.Slow\nValue: {}\n", i + 1u).View());
 	}
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 	SAssetRegistryDesc desc;
@@ -358,20 +393,25 @@ TEST(ComputedTagsTest, TheSettledWaitEndsWithEveryComputedTagInAndNamesARecordNo
 	desc.Pool = &pool;
 	CAssetRegistry registry(desc);
 	registry.Start();
+	// One step per slice while the scan runs: when it is over, most of the records still wait.
+	computedtest::bSlow = true;
+	const bool bScanned = registry.WaitForInitialScan(120.0);
+	computedtest::bSlow = false;
+	ASSERT_TRUE(bScanned);
+	EXPECT_FALSE(registry.AreRecordsSettled());
+	ASSERT_GT(registry.GetPendingRecords().size(), Files / 2u) << "the scan's end alone is not the end of the wait";
+
 	std::vector<FString> pending { "left from before" };
-	ASSERT_TRUE(registry.WaitUntilSettled(120.0, &pending));
-	EXPECT_TRUE(pending.empty());
+	EXPECT_TRUE(registry.WaitUntilSettled(120.0, &pending));
+	EXPECT_EQ(pending.size(), 0u);
 	EXPECT_TRUE(registry.AreRecordsSettled());
 	uint32 complete = 0u;
-	for (uint32 i = 0u; i < Weapons; ++i)
+	for (uint32 i = 0u; i < Files; ++i)
 	{
-		const SRecordId record = FindRecord(registry.Live(), FString::Format("/Project/Weapons{}/W{}.frt", i % 8u, i).View());
-		query_bench::SBenchWeapon expected;
-		expected.Damage = static_cast<float>(i + 1u);
-		expected.Rate = 600.f;
-		complete += GetDouble(registry.Live(), record, "DPS") == std::optional<double>(query_bench::ComputeBenchDps(expected)) ? 1u : 0u;
+		const SRecordId record = FindRecord(registry.Live(), FString::Format("/Project/Slow{}/S{}.frt", i % 8u, i).View());
+		complete += GetInt(registry.Live(), record, "Twice") == std::optional<int64>(int64 { i + 1u } * 2) ? 1u : 0u;
 	}
-	EXPECT_EQ(complete, Weapons);
+	EXPECT_EQ(complete, Files);
 
 	// Two records whose steps were never queued: nothing will complete them.
 	SRegistryDelta orphans;
