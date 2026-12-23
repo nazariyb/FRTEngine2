@@ -573,6 +573,9 @@ TEST(BundleMembersTest, ATypeWithoutASearchKeyGathersItsDocumentsAgainWhenABundl
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<2u>>(), 1u), inWorld) << "and here it is another one";
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "the field went: its edge must go too";
 	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 0u), std::vector<FString>()) << "and nothing is left to compare";
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<1u>>(), 1u), inUi);
+	(void)start(nullptr, 0u);
+	EXPECT_EQ(start(test::TypeDescOf<TPlain<4u>>(), 1u), std::vector<FString>()) << "nor does a record that waited for its type keep it";
 }
 
 // A DEPS section of the layout before this one (which had no bundle block), one cut short inside its bundle block and one
