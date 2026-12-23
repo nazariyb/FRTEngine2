@@ -11,7 +11,8 @@
 // too, and cancelling every request starts none of the steps it cancels; a run that ignores its cancel drains: until it
 // has returned no new step of its key runs beside it, it holds its place under the limit, and a wait until nothing runs
 // waits for it; a run that no worker has started gives its place under the limit to a step the pool would start before it,
-// goes to the pool again when its step is raised, and is never stopped for a more urgent one once it has started; every
+// goes to the pool again when its step is raised, and is never stopped for a more urgent one once it has started; what is
+// handed to the pool while it drains runs once the drain is over; every
 // request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
 // the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
@@ -35,6 +36,7 @@
 #include <optional>
 #include <random>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "TestProcess.h"
@@ -2438,6 +2440,60 @@ TEST(BuildSchedulerTest, AStepOfAClassTakesThePlaceOfALessUrgentRunThatWaitsInTh
 	busyAgain.bOpen.store(true);
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
 	EXPECT_EQ(log.Get(), (std::vector<FString> { "tool", "background", "cook", "visible", "tool" }));
+}
+
+/**
+ * What the pool drops when it drains (a module barrier) dies on the owner thread, and may ask the scheduler for work as it
+ * goes: here it escalates a request whose run waited in the pool, and requests a new step. The pool takes nothing until the
+ * drain is over, so what the scheduler hands over then is gone, with no completion to come. The next Tick queues both steps
+ * again, and each runs once. Seen failing with the pool's answer to Submit not looked at: neither request ever completed.
+ */
+TEST(BuildSchedulerTest, WhatIsHandedToAPoolThatDrainsRunsOnceTheDrainIsOver)
+{
+	struct SWhenDropped
+	{
+		std::function<void ()> Call;
+		explicit SWhenDropped (std::function<void ()> InCall) : Call(std::move(InCall)) {}
+		SWhenDropped (SWhenDropped&& Other) noexcept : Call(std::exchange(Other.Call, nullptr)) {}
+		SWhenDropped& operator= (SWhenDropped&&) = delete;
+		~SWhenDropped ()
+		{
+			if (Call)
+			{
+				Call();
+			}
+		}
+	};
+	SStubbornGate busy;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 2u;   // a place for each of the two steps
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	OccupyWorkers(pool, busy);
+	const uint64 waiting = scheduler.Request(MakeStep("waiting", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+	uint64 late = 0u;
+	(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [dropped = SWhenDropped([&]
+	{
+		EXPECT_TRUE(scheduler.Escalate(waiting, EBuildPriority::Escalated));
+		late = scheduler.Request(MakeStep("late", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+		busy.bOpen.store(true);   // the drain waits for the running task too
+	})] {});
+
+	pool.CancelAllAndDrain();
+	ASSERT_NE(late, 0u) << "the premise: the drain dropped the task";
+	EXPECT_TRUE(log.Get().empty());
+	EXPECT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, 10.0)) << "a request never completed";
+	ASSERT_NE(outcomes.Find(waiting), nullptr);
+	ASSERT_NE(outcomes.Find(late), nullptr);
+	EXPECT_EQ(outcomes.Find(waiting)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(outcomes.Find(late)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(log.Count("waiting"), 1u);
+	EXPECT_EQ(log.Count("late"), 1u);
+	EXPECT_EQ(scheduler.GetStats().Reruns, 2u);
+	EXPECT_EQ(scheduler.GetStats().Running, 0u);
+	EXPECT_TRUE(scheduler.IsIdle());
 }
 
 /**

@@ -690,7 +690,7 @@ void CBuildScheduler::HandOver (SNode& Node)
 		}
 		HandedRuns.push_back(SHandedRun { Node.Id, run->ClaimedFlag });
 	}
-	Pool.Submit(run->WorkPriority, Node.CancelGroup,
+	const uint64 submitted = Pool.Submit(run->WorkPriority, Node.CancelGroup,
 		[definition = Node.Definition, context = std::move(context), run, release = std::move(release)] () mutable
 		{
 			if (Claim(*run->ClaimedFlag))
@@ -702,6 +702,14 @@ void CBuildScheduler::HandOver (SNode& Node)
 		{
 			OnRunFinished(id, group, std::move(run->Result));
 		});
+	if (submitted == 0u)
+	{
+		// The pool drains and takes nothing (CancelAllAndDrain: what it drops may ask for a step as it dies). The run is gone,
+		// with no completion to come, as one of an older epoch is: the next Tick queues its step again (RequeueStaleRuns).
+		(void)Claim(*run->ClaimedFlag);
+		Node.RunEpoch = 0u;   // older than any the pool has
+		++StaleRuns;
+	}
 }
 
 bool CBuildScheduler::TakeBack (SNode& Node)

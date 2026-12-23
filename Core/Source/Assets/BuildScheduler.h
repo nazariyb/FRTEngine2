@@ -98,7 +98,8 @@
  * epoch never reports back. Each Tick looks for such steps: it cancels the run (it may stop early; its
  * result goes unused) and, once the run has let go of the step's callable - returned, or been dropped
  * unstarted - queues the step again, so its requests still complete ("their work re-queued", §5.9) and the
- * callable still never runs twice at once.
+ * callable still never runs twice at once. A run the pool refuses, since it drains and what it drops asks for a
+ * step as it goes, is queued again the same way.
  *
  * Commit order. Every request's OnComplete runs exactly once, in a Tick on the owner thread, with its
  * outcome - Succeeded, Failed or Cancelled - unless the scheduler is destroyed first. Interactively
