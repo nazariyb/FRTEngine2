@@ -461,27 +461,29 @@ public:
 		void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
 
 		/**
-		 * §8.14 for engine use and tests (the public RegisterTransient<T> is M10's, a wrapper over this form; M9a decision
-		 * 34): a slot of AssetType/Type whose chunks are already in memory (Chunks: raw bytes, Header first), decoded and
-		 * finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never cooked,
-		 * and never found by an id lookup (transients stay out of the slot table's id map). A registration identical to one
-		 * still held - the same identity, asset and reflected type, chunk bytes and imports - gets a new handle to that slot
-		 * (M9b decision 19: the manager's one transient index; a Now registration only once the slot is Ready or Failed); any
-		 * other gets a slot of its own. Chunks are handed over: the slot keeps them for its life (its payload may adopt them,
-		 * and a later registration is compared with them), so the caller never writes them afterwards. Imports: its hard
-		 * dependencies by slot (STransientImport), each pinned with a private ref until it unloads. Publish: Pump (M6's form:
-		 * its request walks each import's closure as a request's walk does, so a wait on the handle finalizes them too; one
-		 * that shares a slot still loading pins that slot's closure as it stands) or Now (Ready, or Failed, on return; main
-		 * thread, never nested in Finalize, Unload, a pool tick or a registry callback). The handle holds it; once nothing
-		 * does, the next Pump frees it, Ready or Failed (never Cached: nothing could find it again), and its imports' private
-		 * refs go with it.
+		 * §8.14 for engine use and tests (CAssetManager::RegisterTransient<T> is the public, typed form over this one; M9a
+		 * decision 34): a slot of AssetType/Type whose chunks are already in memory (Chunks: raw bytes, Header first), decoded
+		 * and finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never
+		 * cooked, and never found by an id lookup (transients stay out of the slot table's id map). A registration identical to
+		 * one still held - the same identity, asset and reflected type, chunk bytes and imports - gets a new handle to that slot
+		 * (M9b decision 19: the manager's one transient index; a Now registration only once the slot is Ready or Failed, or
+		 * while a module reload is loading it again, which it then finishes); any other gets a slot of its own. Chunks are
+		 * handed over: the slot keeps them for its life (its payload may adopt them, and a later registration is compared with
+		 * them), so the caller never writes them afterwards. Imports: its hard dependencies by slot (STransientImport), each
+		 * pinned with a private ref until it unloads. Publish: Pump (M6's form: its request walks each import's closure as a
+		 * request's walk does, so a wait on the handle finalizes them too; one that shares a slot still loading pins that slot's
+		 * closure as it stands) or Now (Ready, or Failed, on return; main thread, never nested in Finalize, Unload, a pool tick
+		 * or a registry callback). The handle holds it; once nothing does, the next Pump frees it, Ready or Failed (never
+		 * Cached: nothing could find it again), and its imports' private refs go with it. After a module reload that brings its
+		 * type back with the same schema it loads again in its slot, from these chunks; with another schema it stays Unbound,
+		 * with one LOAD001.
 		 */
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},
 			ETransientPublish Publish = ETransientPublish::Pump, ELoadPriority Priority = ELoadPriority::High);
 		// The same for a caller at Where: the place its handle's request is named by (CStreamableHandle::GetDebugName, and
-		// ExplainResidency's line for an import the request still pins). The form above, an export of game ABI 10 and so without
-		// the parameter, names a place inside the manager.
+		// ExplainResidency's line for an import the request still pins), and a new slot's first requester. The form above, an
+		// export of game ABI 10 and so without the parameter, names a place inside the manager.
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
 			ELoadPriority Priority, std::source_location Where);

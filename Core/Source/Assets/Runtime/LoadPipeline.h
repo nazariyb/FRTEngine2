@@ -129,7 +129,8 @@
  * ReleaseImage unloads every payload of an image type with the old code and points every such slot (its payload or its
  * placeholder) at the Unbound sentinel; the resume after the module load re-loads the held Unbound slots whose types are
  * bound again (their closures taken from the module loaded now), frees the unheld ones, leaves the rest Unbound (LOAD001
- * once, with the reason; none for a transient whose type is back) and re-issues what was remembered. No walk starts an
+ * once, with the reason) and re-issues what was remembered. A transient loads again from the registration it keeps, after
+ * its imports (Transients.h), when its type's schema is still the one its chunk was written for. No walk starts an
  * Unbound slot unless its types are bound again and its record is unchanged.
  */
 namespace frt::assets
@@ -366,7 +367,7 @@ struct SSlotLoad
 	// publish or failure: what a later registration of its identity is compared with, byte for byte, before it shares
 	// the slot. For a mesh the stream blocks are the payload's own (adopted), so it keeps only its Header block more.
 	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks, as registered: a load that starts again (the
-	                                         // pool's epoch moved, a refused submit) decodes them again
+	                                         // pool's epoch moved, a refused submit, a module reload) decodes them again
 	std::vector<STransientImport> TransientImports;      // its imports as registered, the live ones (its Deps, by slot), in
 	                                         // order: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
 	std::vector<HAsset> TransientHolders;    // the transients registered importing it, appended at each one's registration:
