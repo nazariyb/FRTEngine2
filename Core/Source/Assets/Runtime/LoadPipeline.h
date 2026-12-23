@@ -411,6 +411,13 @@ private:
 	std::vector<std::unique_ptr<SSlotLoad[]>> Chunks;
 };
 
+// A slot in this state has a load on its way (Queued to Finalizing).
+[[nodiscard]] inline bool IsLoadingState (EAssetState State) noexcept
+{
+	return State == EAssetState::Queued || State == EAssetState::Building || State == EAssetState::Reading || State == EAssetState::Decoding
+		|| State == EAssetState::WaitingDeps || State == EAssetState::Finalizing;
+}
+
 struct CStreamableManager::SImpl
 {
 	explicit SImpl (const SStreamableDesc& InDesc);
