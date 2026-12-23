@@ -11,6 +11,7 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/Builders/TextureBuilder.h"
+#include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Platform/Platform.h"
@@ -25,9 +26,8 @@ namespace
  * Points Diagnostic (a problem of the settings field Field, FieldPath Settings.<Field>) at the file that sets it, which is
  * what a person edits to fix it: the resolver's provenance when it kept one (`explain` asks for it; a scan's resolution
  * does not), else the file's `.meta` when its Settings hold the field (at the key's line), read only now, on this error
- * path. False when neither says: a rule or the field's default sets it. The CSV importer's LocateSetting is the same
- * rule; it stays there until DataTable.Csv's row is bumped anyway (Pipeline/Importers/CsvTableImporter.* is a source of
- * the DataTable builder, M8 decision 47).
+ * path. False when neither says: a rule or the field's default sets it. The CSV importer has the same rule of its own:
+ * its file is a source of its Translate step (the Translate:DataTable.Csv row), which this one is not.
  */
 bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
 {
@@ -75,13 +75,26 @@ bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, 
 
 std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes) noexcept
 {
+	FString error;
+	return GetImageInfo(Bytes, error);
+}
+
+std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes, FString& OutError) noexcept
+{
 	if (Bytes.empty() || Bytes.size() > static_cast<size_t>(INT_MAX))
+	{
+		OutError = FString::Format("it reads 1 to {} bytes, not {}", INT_MAX, Bytes.size());
+		return std::nullopt;
+	}
+	if (!CheckPngChunks(Bytes, EPngWalk::Header, OutError))
 	{
 		return std::nullopt;
 	}
 	SImageInfo info;
 	if (stbi_info_from_memory(Bytes.data(), static_cast<int>(Bytes.size()), &info.Width, &info.Height, &info.Channels) == 0)
 	{
+		const char* const reason = stbi_failure_reason();
+		OutError = reason != nullptr ? FString(reason) : FString("unknown format");
 		return std::nullopt;
 	}
 	return info;

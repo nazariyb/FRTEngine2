@@ -5,10 +5,6 @@
 #include <span>
 #include <vector>
 
-// The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp, M8 decision 20): this
-// file sees only the declarations (stbi_failure_reason after GetImageInfo, on this thread).
-#include <stb_image.h>
-
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/TextureImport.h"
@@ -96,7 +92,8 @@ public:
 			reader.Close();
 			return GetPsdImporter().Analyze(In, Settings, Out);
 		}
-		std::optional<SImageInfo> info = GetImageInfo(bytes);
+		FString reason;   // why GetImageInfo's latest look found no header
+		std::optional<SImageInfo> info = GetImageInfo(bytes, reason);
 		if (!info && MayNeedMoreThanThePrefix(bytes))
 		{
 			for (uint64 length = FirstLongerReadBytes; !info && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
@@ -110,7 +107,7 @@ public:
 				{
 					break;   // the file ended early (it is shrinking)
 				}
-				info = GetImageInfo(bytes);
+				info = GetImageInfo(bytes, reason);
 			}
 			if (!info && bytes.size() < size)
 			{
@@ -128,9 +125,8 @@ public:
 		}
 		if (!info)
 		{
-			const char* reason = stbi_failure_reason();
 			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("stb_image cannot read the image's header: {}",
-				reason != nullptr ? FStringView(reason) : FStringView("unknown format"))));
+				reason)));
 			return false;
 		}
 

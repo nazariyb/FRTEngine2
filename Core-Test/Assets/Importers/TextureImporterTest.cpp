@@ -211,6 +211,39 @@ TEST(TextureImporterTest, PalettedPngWhosePaletteLiesPastThePrefixIsReadFurther)
 	ExpectTexture(tree.Analyze("late.png"), 3, 5, 4, true);
 }
 
+// A PNG's chunks are walked before stb reads its header: a length past the file's end and a critical chunk stb does not know
+// are the record's error, by the chunk's name. The walk stops where stb's header scan does, so the image data's own length is
+// the build's to refuse (TextureKernelTest), and the record keeps its facts.
+TEST(TextureImporterTest, APngWhoseChunksPassTheFilesEndOrAreUnknownFailsNamingTheChunk)
+{
+	const CImporterTree tree("PngChunks");
+	const std::vector<uint8> whole = MakePalettedPngHeader(3u, 5u, false);
+	constexpr size_t afterIhdr = 8u + 8u + 13u + 4u;
+
+	std::vector<uint8> past = whole;
+	past[afterIhdr] = 0x7Fu;   // PLTE's length: 0x7F000003
+	tree.WriteBinary("past.png", past);
+	const SAnalyzeResult pastResult = tree.Analyze("past.png");
+	EXPECT_EQ(pastResult.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_NE(FindDiagnostic(pastResult, "PNG chunk `PLTE` at byte 33 says 2130706435 bytes, 19 are left"), nullptr)
+		<< DescribeDiagnostics(pastResult).CStr();
+
+	std::vector<uint8> unknown = whole;
+	std::vector<uint8> chunk;
+	AppendPngChunk(chunk, "QuIZ", { 1u, 2u });
+	unknown.insert(unknown.begin() + afterIhdr, chunk.begin(), chunk.end());
+	tree.WriteBinary("unknown.png", unknown);
+	const SAnalyzeResult unknownResult = tree.Analyze("unknown.png");
+	EXPECT_EQ(unknownResult.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_NE(FindDiagnostic(unknownResult, "PNG chunk `QuIZ` at byte 33 is critical and unknown"), nullptr)
+		<< DescribeDiagnostics(unknownResult).CStr();
+
+	std::vector<uint8> data = whole;
+	data[data.size() - 12u] = 0x40u;   // IDAT, the last chunk: 1 GiB
+	tree.WriteBinary("data.png", data);
+	ExpectTexture(tree.Analyze("data.png"), 3, 5, 3, false);
+}
+
 // The longer read stops at 16 MiB: a JPEG whose SOF lies beyond is a failure that says why, and a file without a
 // JPEG or PNG signature is never read past its prefix (a large misnamed file fails like a small one).
 TEST(TextureImporterTest, LongerReadsStopAtTheCap)
