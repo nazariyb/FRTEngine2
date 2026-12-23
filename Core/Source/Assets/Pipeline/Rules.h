@@ -406,9 +406,9 @@ public:
 		bool bProvenance = true) const;
 	/**
 	 * Whether a file's cook rule is the same for every target and without one, as the registry stores it: no rule in reach
-	 * has a Cook: in a Targets: block, and no PrimaryAssetTypes entry (of Type) gives one. The latter follows the type and
-	 * not the text, so a stored rule may predate the type's registration. The first form asks for every rule file read so
-	 * far, the second for the chain of one folder.
+	 * has a Cook: in a Targets: block, and none that selects by a type (Type) decides one, nor does a PrimaryAssetTypes entry.
+	 * The latter follow the type and not the text, so a stored rule may predate the type's registration. The first form asks
+	 * for every rule file read so far, the second for the chain of one folder.
 	 */
 	[[nodiscard]] bool IsCookRuleSameForEveryTarget () const;
 	[[nodiscard]] bool IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflect::TypeId Type) const;

@@ -92,9 +92,9 @@ namespace
 class CViewWorld
 {
 public:
-	explicit CViewWorld (FStringView Name)
+	explicit CViewWorld (FStringView Name, FStringView ProjectRules = {})
 		: Tree(Name)
-		, Mounts(Tree.Resolve())
+		, Mounts(ResolveMounts(Tree, ProjectRules))
 		, Rules(Mounts)
 		, CookRules(Rules, GetCurrentTarget())
 	{
@@ -135,6 +135,15 @@ public:
 		const std::shared_ptr<const CRegistryView> view = Store.Acquire();
 		CCookMembers members(*view, CookRules, false);
 		UpdateCatalogView(*view, members, Keys, Changed, InOut);
+	}
+
+	[[nodiscard]] static CMountTable ResolveMounts (const test::rules::CRulesTree& Tree, FStringView ProjectRules)
+	{
+		if (!ProjectRules.IsEmpty())
+		{
+			Tree.WriteProjectRules(ProjectRules);
+		}
+		return Tree.Resolve();
 	}
 
 	test::catalog::CCatalogTestTypes Types;
@@ -377,6 +386,24 @@ TEST(CatalogViewBuilderTest, ARecordOfATypeThatIsNotRegisteredHereIsAnErrorThatN
 	world.Update({ "/Project/Lost.frt" }, data);
 	EXPECT_TRUE(data.Errors.empty());
 	EXPECT_EQ(ReadValue(data.View, *FindCatalogTypeTable(data.View, world.Types.Gear), IdOf("/Project/Lost.frt").Value, "Armor"), "4");
+}
+
+// The registry evaluated the rule of a record while its type was unknown, and keeps the answer when the type comes.
+TEST(CatalogViewBuilderTest, ARuleOfATypeCountsForARecordThatWasStoredBeforeItsTypeWasKnown)
+{
+	FRT_TEST_MEMORY_POOL();
+	CViewWorld world("ViewLateType", "FormatVersion: 1\nRules:\n  - { Type: CatalogTest.Gear, Cook: Never }\n");
+	SRegistryDelta delta;
+	CViewWorld::Add(delta, "/Project/Kite.frt", world.Types.Shield);
+	SRecordUpsert& late = CViewWorld::Add(delta, "/Project/Late.frt", reflect::InvalidTypeId, { Int("Armor", 4) });
+	late.AssetType = EAssetTypeIndex::DataAsset;
+	late.Pending = SPendingType { "CatalogTest.Gear", ComputeTagSchemaHash(world.Types.Gear) };
+	world.Store.Commit(std::move(delta));
+	ASSERT_EQ(world.Store.RefreshAllTypeTables().Bound, 1u);
+	SCatalogViewData data;
+	world.Build(data);
+	EXPECT_EQ(FindCatalogTypeTable(data.View, world.Types.Shield)->Ids.size(), 1u);
+	EXPECT_EQ(FindCatalogTypeTable(data.View, world.Types.Gear)->Ids.size(), 0u) << "a cook asks the rules with the type it knows, and leaves it out";
 }
 
 TEST(CatalogViewBuilderTest, ACommitMakesOnlyTheTablesOfTheTypesItTouched)

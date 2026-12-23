@@ -3859,9 +3859,16 @@ bool HasTargetCookRules (const CRuleFile::SData& Data) noexcept
 	});
 }
 
-bool HasPrimaryTypeCook (const CRuleFile::SData& Data) noexcept
+// Whether the cook rule of a file with a record of Type follows from the type: a rule or a PrimaryAssetTypes entry of that type
+// gives one, or a Final rule of it keeps out what is weaker. Type nullopt: of any type.
+bool HasTypeCookRules (const CRuleFile::SData& Data, std::optional<reflect::TypeId> Type)
 {
-	return std::any_of(Data.PrimaryTypes.begin(), Data.PrimaryTypes.end(), [] (const SPrimaryTypeDef& Entry) { return Entry.Cook.has_value(); });
+	const auto isOf = [Type] (const STypeRef& Ref) { return !Type.has_value() || MatchesTypeRef(Ref, *Type); };
+	return std::any_of(Data.Rules.begin(), Data.Rules.end(), [&] (const SRuleDef& Rule)
+		{
+			return Rule.Type.has_value() && (Rule.Cook.has_value() || Rule.bFinal) && isOf(*Rule.Type);
+		})
+		|| std::any_of(Data.PrimaryTypes.begin(), Data.PrimaryTypes.end(), [&] (const SPrimaryTypeDef& Entry) { return Entry.Cook.has_value() && isOf(Entry.Type); });
 }
 }
 
@@ -3871,7 +3878,7 @@ bool CRulesEngine::IsCookRuleSameForEveryTarget () const
 	std::scoped_lock lock(Mutex);
 	const auto decides = [] (const SFileState& State)
 	{
-		return State.LastGood != nullptr && (HasTargetCookRules(State.LastGood->GetData()) || HasPrimaryTypeCook(State.LastGood->GetData()));
+		return State.LastGood != nullptr && (HasTargetCookRules(State.LastGood->GetData()) || HasTypeCookRules(State.LastGood->GetData(), std::nullopt));
 	};
 	return std::none_of(MountFiles.begin(), MountFiles.end(), decides)
 		&& std::none_of(FolderFiles.begin(), FolderFiles.end(), [&] (const auto& Entry) { return decides(Entry.second); });
@@ -3882,9 +3889,7 @@ bool CRulesEngine::IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflec
 	const std::vector<std::shared_ptr<const CRuleFile>>& chain = AsScope(Scope).Chain;
 	return std::none_of(chain.begin(), chain.end(), [Type] (const std::shared_ptr<const CRuleFile>& File)
 	{
-		const CRuleFile::SData& data = File->GetData();
-		return HasTargetCookRules(data) || std::any_of(data.PrimaryTypes.begin(), data.PrimaryTypes.end(),
-			[Type] (const SPrimaryTypeDef& Entry) { return Entry.Cook.has_value() && MatchesTypeRef(Entry.Type, Type); });
+		return HasTargetCookRules(File->GetData()) || HasTypeCookRules(File->GetData(), Type);
 	});
 }
 

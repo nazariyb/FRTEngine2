@@ -147,6 +147,23 @@ TEST(RulesCookTest, WhetherTheStoredCookRuleAnswersForATargetIsAskedOfTheFilesTh
 	EXPECT_FALSE(isSame(primary, "/Project/Data", types.Relic));
 	EXPECT_TRUE(isSame(primary, "/Project/Data", types.Shield));
 	EXPECT_FALSE(primary.IsCookRuleSameForEveryTarget());
+
+	// A rule's Type: is the same: whether it matched depends on when the type registered. One without a Cook: decides nothing,
+	// unless it is Final and keeps the weaker ones out.
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Type: CatalogTest.Relic, Cook: Never }\n  - { Type: CatalogTest.Gear, Labels: [ Worn ] }\n"
+		"  - { Match: \"*.frt\", Cook: Always }\n");
+	CRulesEngine typed(tree.Resolve());
+	typed.LoadMountRules();
+	EXPECT_FALSE(isSame(typed, "/Project/Data", types.Relic));
+	EXPECT_TRUE(isSame(typed, "/Project/Data", types.Shield));
+	EXPECT_TRUE(isSame(typed, "/Project/Data", types.Gear)) << "labels alone";
+	EXPECT_FALSE(typed.IsCookRuleSameForEveryTarget());
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Type: CatalogTest.Gear, Labels: [ Worn ], Final: true }\n  - { Match: \"*.frt\", Cook: Always }\n");
+	CRulesEngine closing(tree.Resolve());
+	closing.LoadMountRules();
+	EXPECT_FALSE(isSame(closing, "/Project/Data", types.Helmet)) << "a type derived from the rule's";
+	EXPECT_TRUE(isSame(closing, "/Project/Data", types.Shield));
+	EXPECT_FALSE(closing.IsCookRuleSameForEveryTarget());
 }
 
 TEST(RulesCookTest, AnAssetMissesItsTypesDirectoriesOnlyWhenItLiesInNoneOfThem)
