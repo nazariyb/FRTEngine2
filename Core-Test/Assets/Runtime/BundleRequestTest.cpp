@@ -944,6 +944,39 @@ TEST(BundleRequest, TwoChangesBeforeItIsCompleteCompleteItOnce)
 	EXPECT_EQ(runs, 1u);
 }
 
+// World is added, and UI taken away while World still loads: UI's own member stays until World's is there, as in one call that
+// does both. That the request read its bundles again in between, for a record that changed, makes no difference.
+TEST(BundleRequest, WhatAnEarlierChangeAddedIsWaitedForToo)
+{
+	for (const bool bReadAgain : { false, true })
+	{
+		CBundleWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+		AddRifle(world);
+		world.AddWeapon(3u, "Scope");
+		CStreamableHandle handle = world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" });
+		ASSERT_TRUE(world.FinishByHand(handle));
+		world.Manager.ChangeBundles(handle, { "World" }, {});
+		ASSERT_TRUE(world.WaitForReads(1u));
+		if (bReadAgain)
+		{
+			world.World.Catalog.MarkChanged(TestId(3u));
+			world.World.Pump();
+		}
+		ASSERT_EQ(world.StateOf(4u), EAssetState::Reading);
+		world.Manager.ChangeBundles(handle, {}, { "UI" });
+		for (uint32 frame = 0u; frame < 3u; ++frame)
+		{
+			EXPECT_EQ(world.PublicOf(2u), 1u) << "4 still loads: " << bReadAgain << " " << frame;
+			world.World.Pump();
+		}
+		EXPECT_FALSE(handle.IsComplete());
+		ASSERT_TRUE(world.FinishByHand(handle));
+		EXPECT_EQ(NumbersOf(handle), Join({ { 1u }, ById({ 3u, 4u }) }));
+		EXPECT_EQ(world.PublicOf(2u), 0u);
+		EXPECT_EQ(world.ReadsOf(4u), 1u);
+	}
+}
+
 TEST(BundleRequest, AChangeThatChangesNothingIsNone)
 {
 	CBundleWorld world;

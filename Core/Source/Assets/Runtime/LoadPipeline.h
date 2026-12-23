@@ -239,7 +239,8 @@ struct SEntryOrigin
 	uint32 Root = None;      // the primary asset (its place in the part's Roots) it was first reached through; its own for one
 	uint32 Bundle = None;    // the bundle (its place in the part's Bundles); None: a primary asset itself, a query's answer;
 	                         // Dropped: one the request asks for no more, until it is expanded again (a change in a barrier)
-	bool bAdded = false;     // new in the last target that lacked it: what the leaving entries wait for
+	bool bAdded = false;     // new when the request came to ask for it, and not settled when it last changed: what the leaving
+	                         // entries wait for
 };
 
 /**
@@ -594,6 +595,8 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] static FString DescribeRequester (const SRequest& Request);
 	// Slot answers a request that waits for it: Ready, Cached, Failed, or Unbound with no resume to come.
 	[[nodiscard]] bool HasSettled (HAsset Slot) const;
+	// The same for an entry: its slot does, or it is a place that failed without one.
+	[[nodiscard]] bool HasSettled (const SRequestEntry& Entry) const;
 
 	// Decision 20: true when Request may walk its closure now (admitted, or admitted here); false while it is held.
 	bool AdmitRequest (SRequest& Request);

@@ -1085,7 +1085,6 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	std::vector<SRequestEntry> held = std::move(Request.Entries);
 	std::vector<SEntryOrigin> heldOrigins = std::move(expansion.Origins);
 	const size_t entryCount = held.size();
-	const bool bUnfinished = !expansion.Leaving.empty();   // entries still wait for what an earlier change added
 	held.insert(held.end(), std::make_move_iterator(expansion.Leaving.begin()), std::make_move_iterator(expansion.Leaving.end()));
 	expansion.Leaving.clear();
 	std::vector<bool> bTaken(held.size(), false);
@@ -1123,7 +1122,8 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 		}
 		if (from != held.size())
 		{
-			want.Origin.bAdded = bUnfinished && from < entryCount && heldOrigins[from].bAdded;
+			// What an earlier change added and still loads is waited for like what this one adds.
+			want.Origin.bAdded = from < entryCount && heldOrigins[from].bAdded && !HasSettled(held[from]);
 			bChanged = bChanged || from >= entryCount;
 			Request.Entries.push_back(std::move(held[from]));
 		}
@@ -1154,7 +1154,7 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 		if (held[i].bRefHeld)
 		{
 			// Unsettled: let go at once, its load stops when nothing else wants it. Settled: held until the new part has settled.
-			std::vector<SRequestEntry>& to = held[i].bResolved && HasSettled(held[i].Slot) ? expansion.Leaving : dropped;
+			std::vector<SRequestEntry>& to = HasSettled(held[i]) ? expansion.Leaving : dropped;
 			to.push_back(std::move(held[i]));
 		}
 	}
@@ -1347,8 +1347,7 @@ bool CStreamableManager::SImpl::AreAdditionsSettled (const SRequest& Request) co
 	}
 	for (size_t i = 0u; i < Request.Entries.size(); ++i)
 	{
-		const SRequestEntry& entry = Request.Entries[i];
-		if (expansion.Origins[i].bAdded && (!entry.bResolved || (Table.IsLive(entry.Slot) && !HasSettled(entry.Slot))))
+		if (expansion.Origins[i].bAdded && !HasSettled(Request.Entries[i]))
 		{
 			return false;
 		}
@@ -1382,6 +1381,11 @@ bool CStreamableManager::SImpl::HasSettled (HAsset Slot) const
 {
 	const EAssetState state = Table.GetState(Slot);
 	return IsSettled(state) || (state == EAssetState::Unbound && !bResumePending);
+}
+
+bool CStreamableManager::SImpl::HasSettled (const SRequestEntry& Entry) const
+{
+	return Entry.bResolved && (!Table.IsLive(Entry.Slot) || HasSettled(Entry.Slot));
 }
 
 FString CStreamableManager::SImpl::DescribeRequester (const SRequest& Request)
