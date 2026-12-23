@@ -890,7 +890,7 @@ void CAssetStage::Pump (uint64 Frame)
 		uint32 unknown = 0u;
 		for (const auto& [id, kind] : s.Published)
 		{
-			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
+			data += assets::IsDataAssetKind(kind) || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
 			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
 			material += kind == assets::EAssetTypeIndex::Material ? 1u : 0u;
 			texture += kind == assets::EAssetTypeIndex::Texture ? 1u : 0u;
@@ -1370,6 +1370,13 @@ void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUnique
 assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
 	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports)
 {
+	return RegisterTransient(Manager, Identity, AssetType, Chunks, Imports, std::source_location::current());
+}
+
+assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
+	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports,
+	std::source_location Where)
+{
 	// The asset type by name in the manager's own registry (the process's in a stage; a test world's may hold the Core types at
 	// other indices), and the slot's reflected type the one of that name (frt.Mesh, frt.Model, frt.Material): what a typed
 	// handle of the payload checks it against (TAssetPtr::FromSlot).
@@ -1382,7 +1389,7 @@ assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableMan
 	}
 	const reflect::TypeId type = assets::detail::FindRefTypeId(AssetType);
 	return CStreamableManager::CEngineAccess(Manager).RegisterTransient(Identity, *index, type, Chunks, Imports,
-		assets::ETransientPublish::Now);
+		assets::ETransientPublish::Now, assets::ELoadPriority::High, Where);
 }
 
 void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll)

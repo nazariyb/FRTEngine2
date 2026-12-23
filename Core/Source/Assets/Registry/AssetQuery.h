@@ -9,6 +9,7 @@
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Enum.h"
 #include "Assets/AssetId.h"
 #include "Assets/AssetRef.h"
 #include "Assets/Registry/RegistryTypes.h"
@@ -87,6 +88,18 @@ concept CTagComparable = (std::same_as<M, bool> && std::same_as<V, bool>)
 	|| (std::same_as<M, FString> && std::convertible_to<const V&, FStringView>)
 	|| (TIsAssetRef<M>::value && std::same_as<V, M>);
 
+/**
+ * What CAssetManager::GetTag reads a field of type M into: M itself, or an asset reference's id. M is a type a reflected
+ * field with one value can have, so CTagReadable's looser cases are out:
+ * - a flag enum: its key holds a value for each flag that is set, and one of them is not the field;
+ * - an enum without FRT_DECLARE_ENUM_REFLECTION and FRT_DECLARE_TYPE, and long double: no reflected field is of these types,
+ *   only a transient member, which has no key.
+ */
+template <typename M, typename V>
+concept CTagReadableAs = (std::integral<M> || std::same_as<M, float> || std::same_as<M, double> || std::same_as<M, FString>
+		|| (enum_::ReflectedEnum<M> && reflect::TTypeTraits<M>::bDefined && !flags::IsFlagEnum<M>) || TIsAssetRef<M>::value)
+	&& std::same_as<V, std::conditional_t<TIsAssetRef<M>::value, SAssetId64, M>>;
+
 // TRecord names the record type a member pointer of B's is read through: void (B itself) or a type derived from B.
 template <typename TRecord, typename B>
 concept CRecordOf = std::is_void_v<TRecord> || (std::is_class_v<TRecord> && std::is_base_of_v<B, TRecord>);
@@ -163,6 +176,55 @@ template <typename M, typename V>
 		value.Bits = Value.Id.Value;
 		return value;
 	}
+}
+
+// A stored value read back as V (CTagReadableAs's second type). False, Out untouched, for a value of another kind: an
+// integer or a real reads into any number type, converted.
+template <typename V>
+[[nodiscard]] bool ReadTagValue (const STagValue& Value, V& Out)
+{
+	if constexpr (std::same_as<V, bool>)
+	{
+		if (Value.Type != ETagType::Bool)
+		{
+			return false;
+		}
+		Out = Value.AsBool();
+	}
+	else if constexpr (CTagNumber<V>)
+	{
+		if (Value.Type != ETagType::Int64 && Value.Type != ETagType::Double)
+		{
+			return false;
+		}
+		Out = Value.Type == ETagType::Int64 ? static_cast<V>(Value.AsInt64()) : static_cast<V>(Value.AsDouble());
+	}
+	else if constexpr (std::is_enum_v<V>)
+	{
+		if (Value.Type != ETagType::Enum)
+		{
+			return false;
+		}
+		Out = static_cast<V>(static_cast<std::underlying_type_t<V>>(Value.Bits));
+	}
+	else if constexpr (std::same_as<V, FString>)
+	{
+		if (Value.Type != ETagType::Name && Value.Type != ETagType::String)
+		{
+			return false;
+		}
+		Out = Value.Text;
+	}
+	else
+	{
+		static_assert(std::same_as<V, SAssetId64>);
+		if (Value.Type != ETagType::AssetRef)
+		{
+			return false;
+		}
+		Out = SAssetId64 { Value.Bits };
+	}
+	return true;
 }
 }
 
@@ -272,6 +334,9 @@ struct SQueryOrder
 	bool bAscending = true;
 	uint32 Column = 0u;
 };
+
+// How deep groups may nest: the parser refuses a deeper text.
+inline constexpr uint32 MaxGroupDepth = 32u;
 
 struct SAssetQuery;
 

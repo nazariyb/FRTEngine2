@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <source_location>
 #include <span>
 #include <vector>
 
@@ -278,6 +279,11 @@ public:
 	 */
 	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
 		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {});
+	// The same for a caller at Where, which names the handle's request. The form above, an export of game ABI 10 and so without
+	// the parameter, names a place inside this class.
+	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
+		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports,
+		std::source_location Where);
 
 	// ---- The hosts' services (decisions 25, 27, 52; the stable log lines of piece K6) ----
 	/**

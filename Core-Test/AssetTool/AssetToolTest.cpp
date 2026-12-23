@@ -1946,6 +1946,13 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 		EXPECT_EQ(JsonText(*weapon, "fields.0.name"), "Damage");
 		EXPECT_EQ(JsonText(*weapon, "fields.0.type"), "int32");
 		EXPECT_EQ(JsonText(*weapon, "computedTags.0.key"), "DPS");
+		EXPECT_EQ(JsonText(*weapon, "flags.0"), "") << "it has none";
+	}
+	if (const reflect::CDataTree* ammo = FindJsonLine(lines, "name", test_game::AmmoRowTypeName))
+	{
+		EXPECT_EQ(JsonText(*ammo, "role"), "TableRow");
+		EXPECT_EQ(JsonText(*ammo, "flags.0"), "CookRowTags");
+		EXPECT_EQ(JsonText(*ammo, "flags.1"), "");
 	}
 	if (const reflect::CDataTree* damage = FindJsonLine(lines, "name", test_game::DamageTypeName))
 	{
@@ -2011,6 +2018,25 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(JsonText(checkLines[1], "kind"), "lock");
 	EXPECT_EQ(JsonText(checkLines[1], "state"), "broken");
 	EXPECT_EQ(JsonInt(checkLines[1], "problems"), 1);
+}
+
+// The text and the Markdown that types prints show a type's own flags as its JSON does (the test above): a row type whose
+// CookTag columns ship says so, a type without flags ends its line where it did. Two launches.
+TEST_F(AssetToolTypesTest, TypesShowsATypesFlagsInTextAndInMarkdown)
+{
+	const test::SProcessResult text = RunOnProject({ "types" });
+	ASSERT_EQ(text.ExitCode, 0) << text.Errors.CStr();
+	const FString lines = text.Output.Replace("\r\n", "\n");
+	EXPECT_TRUE(lines.Contains(FString::Format("\n  {}  Struct TableRow v1 {}, CookRowTags\n", test_game::AmmoRowTypeName, GameModule))) << lines.CStr();
+	EXPECT_TRUE(lines.Contains(FString::Format("\n  {}  Struct DataAsset v2 {}\n", test_game::WeaponTypeName, GameModule))) << lines.CStr();
+
+	const test::SProcessResult markdown = RunOnProject({ "types", "--markdown" });
+	ASSERT_EQ(markdown.ExitCode, 0) << markdown.Errors.CStr();
+	const FString page = markdown.Output.Replace("\r\n", "\n");
+	EXPECT_TRUE(page.Contains(FString::Format("\n## `{}`\n\nStruct, role TableRow, version 1, module {}; CookRowTags.", test_game::AmmoRowTypeName,
+		GameModule))) << page.CStr();
+	EXPECT_TRUE(page.Contains(FString::Format("\n## `{}`\n\nStruct, role DataAsset, version 2, module {}.", test_game::WeaponTypeName,
+		GameModule))) << page.CStr();
 }
 
 // fix over a whole project with its game module loaded and Safety.IdLedger on: the ledger holds a row pin the table lost

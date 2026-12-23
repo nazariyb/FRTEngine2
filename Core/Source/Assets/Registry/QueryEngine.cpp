@@ -8,10 +8,9 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
-#include "Assets/Pipeline/ImporterTable.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -209,41 +208,6 @@ namespace
 [[nodiscard]] bool IsRowLabel (FStringView Label) noexcept
 {
 	return !Label.Contains(':');
-}
-
-/**
- * Whether no importer of the table (available or not) reads a file whose main record has the reflected type Type - the
- * types that exist only as imported sub-assets (frt.Mesh). Naming one in a Types term brings its sub-assets into
- * Records Assets; naming a file type (frt.Texture, frt.Material) does not. An importer names its main type as a Core
- * asset type, whose reflected type is a Core type (GetReflectedTypeOf): Core registers those before any query and never
- * releases them, so the main types are found once per process, and every other TypeId (a module's) is sub-asset-only.
- */
-[[nodiscard]] bool IsSubAssetOnlyType (reflect::TypeId Type)
-{
-	static const std::vector<reflect::TypeId> mainTypes = []
-	{
-		std::vector<reflect::TypeId> types;
-		const auto markMain = [&] (EAssetTypeIndex AssetType)
-		{
-			const reflect::TypeId type = GetReflectedTypeOf(AssetType);
-			if (type != reflect::InvalidTypeId && std::find(types.begin(), types.end(), type) == types.end())
-			{
-				types.push_back(type);
-			}
-		};
-		for (const SImporterDesc& importer : GetImporters())
-		{
-			markMain(importer.MainType);
-			for (const FStringLiteral extension : importer.Extensions)
-			{
-				FString name("a");   // GetMainType needs a stem before the extension
-				name += extension;
-				markMain(importer.GetMainType(name.View()));
-			}
-		}
-		return types;
-	}();
-	return std::find(mainTypes.begin(), mainTypes.end(), Type) == mainTypes.end();
 }
 
 [[nodiscard]] FStringLiteral GetOpName (EOp Op) noexcept
@@ -669,7 +633,7 @@ private:
 	};
 
 	/**
-	 * Decision 28 (§5.8), through ResolveTypeName (Pipeline/TypeNames.h, the one resolver of a typed type name): a type
+	 * Decision 28 (§5.8), through ResolveTypeName (Registry/TypeNames.h, the one resolver of a typed type name): a type
 	 * name in reflect::CTypeRegistry first (a record type under the portable fold, then a former type name under the
 	 * fold), matching ASSETS.Type and SUBENTRY.Type, derived types through BaseName unless the term is exact (`type=`);
 	 * else in CAssetTypeRegistry (its name or a former name under the fold), matching ASSETS.AssetType, so
@@ -744,7 +708,7 @@ private:
 			return true;
 		};
 
-		// Decision 28's rule, written once in Pipeline/TypeNames (as `resave --type` and a rule file resolve a name): the
+		// Decision 28's rule, written once in Registry/TypeNames (as `resave --type` and a rule file resolve a name): the
 		// record types this view can query, released stubs with a table included, then the asset types.
 		STypeNameScope scope;
 		scope.bReleasedStubs = true;

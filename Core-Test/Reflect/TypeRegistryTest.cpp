@@ -113,6 +113,11 @@ struct SNode
 	TArray<SNode> Children;   // reaches itself
 };
 
+struct SCookedRow
+{
+	int32 Damage = 0;
+};
+
 struct SItemV1
 {
 	int32 Count = 1;
@@ -326,6 +331,7 @@ FRT_DECLARE_TYPE(regtest::SBrokenRef, "RegTest.BrokenRef");
 FRT_DECLARE_TYPE(regtest::SRowRefToAsset, "RegTest.RowRefToAsset");
 FRT_DECLARE_TYPE(regtest::SNode, "RegTest.Node");
 FRT_DECLARE_TYPE(regtest::SItemV1, "RegTest.Item");
+FRT_DECLARE_TYPE(regtest::SCookedRow, "RegTest.CookedRow");
 FRT_DECLARE_TYPE(regtest::SItemV2, "RegTest.Item");
 FRT_DECLARE_TYPE(regtest::SCounted, "RegTest.Counted");
 FRT_DECLARE_TYPE(regtest::SGappy, "RegTest.Gappy");
@@ -423,6 +429,10 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(regtest::SNode, meta::DataAsset)
 	FRT_FIELD(Name)
 	FRT_FIELD(Children)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SCookedRow, meta::TableRow, meta::CookRowTags)
+	FRT_FIELD(Damage, meta::CookTag)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SItemV1, meta::DataAsset)
@@ -1096,6 +1106,25 @@ TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 		versioned.Version = 2u;
 		versioned.Upgrades = steps;
 		EXPECT_NE(registry->Register(versioned, module.Context), InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	}
+}
+
+TEST(TypeRegistryTest, CookRowTagsIsATableRowTypesAttributeAndRefusedOnAnyOther)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	STypeDesc row = *test::TypeDescOf<regtest::SCookedRow>();
+	EXPECT_EQ(row.Flags, EFieldFlags::CookRowTags);
+	const TypeId id = registry->Register(row, module.Context);
+	ASSERT_NE(id, InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_EQ(registry->Get(id)->Flags, EFieldFlags::CookRowTags) << "what the cook and the runtime query read";
+	for (const ETypeRole role : { ETypeRole::Plain, ETypeRole::DataAsset, ETypeRole::ImporterSettings, ETypeRole::Component })
+	{
+		STypeDesc other = *test::TypeDescOf<regtest::SCookedRow>();
+		other.Name = "RegTest.CookedOther";
+		other.Role = role;
+		EXPECT_EQ(registry->Register(other, module.Context), InvalidTypeId) << enum_::ToString(role);
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::CookRowTags on a")) << FString(registry->GetLastErrorText()).CStr();
 	}
 }
 

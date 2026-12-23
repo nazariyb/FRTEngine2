@@ -10,8 +10,8 @@
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Pipeline/TreeCache.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeEdit.h"
@@ -221,12 +221,11 @@ public:
 		return true;
 	}
 
-	// The routed asset type's DocumentBuilder (M7 decision 21): DataAsset for a data asset (its asset type names no document
-	// type: data assets route by role), else the builder of the asset type that names the document's type - an empty one is
-	// DataAsset too. A document no asset type took (TYPE001's) has none.
+	// The routed asset type's builder (M7 decision 21): DataAsset for every data asset kind (IsDataAssetKind), else the
+	// DocumentBuilder of the asset type that names the document's type. A document no asset type took (TYPE001's) has none.
 	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
-		if (Analysis.AssetType == EAssetTypeIndex::DataAsset)
+		if (IsDataAssetKind(Analysis.AssetType))
 		{
 			Out.push_back(SBuildRequest { DataAssetBuilderName, 0u });
 			return;
@@ -234,7 +233,7 @@ public:
 		const SAssetTypeEntry& entry = CAssetTypeRegistry::Get().Get(Analysis.AssetType);   // frt.Unknown's for Invalid
 		if (!entry.DocumentType.IsEmpty())
 		{
-			Out.push_back(SBuildRequest { entry.DocumentBuilder.IsEmpty() ? FStringView(DataAssetBuilderName) : entry.DocumentBuilder, 0u });
+			Out.push_back(SBuildRequest { entry.DocumentBuilder, 0u });
 		}
 	}
 

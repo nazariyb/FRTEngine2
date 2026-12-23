@@ -180,7 +180,7 @@ struct STypeInfo
 	uint32 Version = 1u;
 	uint32 Size = 0u;
 	uint32 Alignment = 0u;
-	EFieldFlags Flags = EFieldFlags::None;  // type-level (Flow)
+	EFieldFlags Flags = EFieldFlags::None;  // type-level (Flow, CookRowTags)
 	FStringView PrimaryAlias;
 	FStringView Module;                     // the registering module's name ("Core" for Core's types)
 	TypeId Base = InvalidTypeId;

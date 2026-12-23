@@ -182,7 +182,7 @@ FRT_DECLARE_TYPE(frt::test_game::types::SInserted, "TestGame.Inserted");
 FRT_DECLARE_TYPE(frt::test_game::types::SNamed, "Test.Named");
 FRT_DECLARE_TYPE(frt::test_game::types::STallyData, "TestGame.TallyData");
 
-FRT_REFLECT_STRUCT(frt::test_game::types::SAmmoRow, meta::TableRow)
+FRT_REFLECT_STRUCT(frt::test_game::types::SAmmoRow, meta::TableRow, meta::CookRowTags)
 	FRT_FIELD(Damage)
 	FRT_FIELD(Speed)
 	FRT_FIELD(Caliber, meta::TagAsName)

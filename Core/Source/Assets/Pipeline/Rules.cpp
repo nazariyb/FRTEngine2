@@ -11,7 +11,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
-#include "Assets/Pipeline/TypeNames.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Containers/PathGlob.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"

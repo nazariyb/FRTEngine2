@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <optional>
+#include <source_location>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -230,7 +231,7 @@ assets::TAssetPtr<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
 		{
 			const assets::SDerivedIdentity identity { "Material.Default", hash::Xxh3_64(DescribeDefaultDifferences(DefaultMaterial).View()) };
 			assets::CStreamableHandle handle = CAssetStage::RegisterTransient(assets->GetStreamableManager(), identity,
-				FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
+				FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&chunk, 1u), {}, std::source_location::current());
 			transient = handle.Get<SMaterial>(0u);
 		}
 		s.Transients.emplace(key, transient);

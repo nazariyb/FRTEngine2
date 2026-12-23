@@ -25,12 +25,12 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/DocumentWriters.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/TypedQuery.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -957,7 +957,7 @@ TEST(QueryLookupTest, TypeTermsResolveReflectedTypesWithTheirDerivedTypesThenAss
 	EXPECT_EQ(QueryError(view, "$Type=Gadget").Column, 1u);
 }
 
-// One resolver for a type name a person types (Pipeline/TypeNames' ResolveTypeName): the query's `type:` and `resave
+// One resolver for a type name a person types (Registry/TypeNames' ResolveTypeName): the query's `type:` and `resave
 // --type` (ResolveDocumentTypeName) name the same type for the same text - the dotted name in any case (the tools review
 // found `type:game.weapon` answering where `resave --type=game.weapon` failed), a former name in any case, a unique short
 // name in any case - and refuse the same texts, an ambiguous short name with the same candidates. Each keeps its scope:

@@ -1,6 +1,7 @@
 #include "Model.h"
 
 #include <cstring>
+#include <source_location>
 #include <span>
 #include <utility>
 #include <vector>
@@ -195,7 +196,7 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	const uint64 vertexHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(vertices.data()), vertices.size_bytes()));
 	const uint64 meshHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(indices.data()), indices.size_bytes()), vertexHash);
 	assets::CStreamableHandle meshHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh", meshHash },
-		assets::MeshTypeName, chunks);
+		assets::MeshTypeName, chunks, {}, std::source_location::current());
 	const assets::HAsset meshSlot = meshHandle.GetSlot(0u);
 	if (!meshSlot.IsValid())
 	{
@@ -210,7 +211,7 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	{
 		const assets::SAssetHeapBlock materialChunk = assets::MakeTransientMaterialChunk(SMaterial {});
 		materialHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "Material.Default", hash::Xxh3_64(FStringView()) },
-			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u));
+			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u), {}, std::source_location::current());
 		materialSlot = materialHandle.GetSlot(0u);
 	}
 
@@ -237,7 +238,7 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	const uint64 modelHash = hash::Xxh3_64(FString::Format("{:016x}{:016x}", table->GetId64(meshSlot).Value,
 		materialSlot.IsValid() ? table->GetId64(materialSlot).Value : 0u).View());
 	assets::CStreamableHandle modelHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh.Model", modelHash },
-		assets::ModelTypeName, std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports);
+		assets::ModelTypeName, std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports, std::source_location::current());
 	// The model's slot holds its mesh and material now: the handles of both may go.
 	return modelHandle.Get<SRenderModel>(0u);
 }

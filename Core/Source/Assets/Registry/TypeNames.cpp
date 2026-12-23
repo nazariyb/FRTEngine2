@@ -1,4 +1,4 @@
-#include "Assets/Pipeline/TypeNames.h"
+#include "Assets/Registry/TypeNames.h"
 
 #include <algorithm>
 

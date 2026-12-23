@@ -90,6 +90,14 @@ public:
 	[[nodiscard]] double GetNextDeadline () const override;
 	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
 	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
+	// Not built yet: no asset has a bundle, a name or a primary id to list here.
+	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
+	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override;
+	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
+	// CDevCatalogView's (DevCatalogView.h), which also says which records the cook ships.
+	[[nodiscard]] const SCatalogView* GetView () const override;
+	// Not built yet, like the bundles themselves.
+	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;
 

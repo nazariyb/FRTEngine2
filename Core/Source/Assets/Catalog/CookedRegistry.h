@@ -249,6 +249,11 @@ public:
 	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
 	// The record's debug name (NAMES), or "<16 hex digits>" without one.
 	void GetDebugName (SAssetId64 Id, FString& Out) const override;
+	// Not built yet: the format's BUNDLES, TYPETABLES and ROWTABLES are empty, so no bundle, no list and an empty view.
+	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
+	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override;
+	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
+	[[nodiscard]] const SCatalogView* GetView () const override;
 	/**
 	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES - a
 	 * sub-asset's is "file#label" - or nullopt when Id is no record's id (an alias is not followed: ResolveAlias first) or

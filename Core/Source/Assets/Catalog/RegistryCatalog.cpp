@@ -10,6 +10,9 @@
 
 #include "Asserts.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/Catalog/DevCatalogView.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -115,10 +118,13 @@ struct CRegistryCatalog::SImpl
 	// owner's list again; OnChanged maps each companion the store lists to its owners.
 	mutable std::unordered_map<uint64, std::vector<uint64>> OwnerCompanions;
 	mutable std::unordered_map<uint64, std::vector<uint64>> CompanionOwners;
+	// What a package would hold of the registry: the runtime queries' view and the shipped records.
+	CDevCatalogView DevView;
 
 	explicit SImpl (CAssetRegistry& InRegistry)
 		: Registry(InRegistry)
 		, SeenRevision(InRegistry.GetRevision())
+		, DevView(InRegistry)
 	{}
 
 	[[nodiscard]] const CRegistryView& View () const noexcept { return Registry.Live(); }
@@ -744,7 +750,7 @@ void CRegistryCatalog::GetDebugName (SAssetId64 Id, FString& Out) const
 		Out += FString::Format("DataTable:{}", data.Name);
 		return;
 	}
-	if (data.AssetType == EAssetTypeIndex::DataAsset && data.Type != reflect::InvalidTypeId)
+	if (IsDataAssetKind(data.AssetType) && data.Type != reflect::InvalidTypeId)
 	{
 		if (const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(data.Type))
 		{
@@ -846,6 +852,27 @@ std::optional<SAssetId> CRegistryCatalog::FindAssetId (SAssetId64 Id) const
 	}
 	return data.Id;
 }
+
+bool CRegistryCatalog::ForEachBundleMember (SAssetId64 /*Id*/, FStringView /*Bundle*/, TFunctionRef<void (SAssetId64 Member)> /*Visit*/) const
+{
+	return false;
+}
+
+void CRegistryCatalog::ForEachPrimary (FStringView /*Alias*/, TFunctionRef<void (FStringView Name, SAssetId64 Id)> /*Visit*/) const
+{}
+
+bool CRegistryCatalog::GetPrimaryId (SAssetId64 /*Id*/, SPrimaryAssetId& /*Out*/) const
+{
+	return false;
+}
+
+const SCatalogView* CRegistryCatalog::GetView () const
+{
+	return Impl->DevView.GetView();
+}
+
+void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 /*Id*/, FStringView /*Bundle*/, TFunctionRef<void (SAssetId64 Member)> /*Visit*/) const
+{}
 
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept
 {

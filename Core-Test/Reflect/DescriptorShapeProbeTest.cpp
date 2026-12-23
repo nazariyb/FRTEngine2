@@ -632,4 +632,6 @@ TEST(DescriptorShapeProbeTest, TheReflectionEnumsHaveTextNames)
 	EXPECT_EQ(enum_::TEnumTraits<EKind>::Entries.size(), KindCount);
 	EXPECT_EQ(static_cast<uint32>(EFieldFlags::AnalyzeRelevant), 1u << 13u);
 	EXPECT_EQ(static_cast<uint32>(EFieldFlags::TagAsName), 1u << 14u);
+	EXPECT_EQ(enum_::ToString(EFieldFlags::CookRowTags), "CookRowTags");
+	EXPECT_EQ(static_cast<uint32>(EFieldFlags::CookRowTags), 1u << 15u);
 }

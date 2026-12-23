@@ -311,6 +311,35 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "going logs nothing";
 }
 
+// A registration that says where its caller is gives a handle named by that place - each handle of a shared slot by its own -
+// so a line about the request says who made it; one that does not say is named by a place in the manager.
+TEST(StreamableTransient, AHandleIsNamedByThePlaceThatRegisteredIt)
+{
+	CStreamableTestWorld world;
+	const auto at = [&world] (ETransientPublish Publish, std::source_location Where)
+	{
+		SAssetHeapBlock bytes = world.Heap.Allocate(4u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+		std::memcpy(bytes.GetData(), "same", 4u);
+		return world.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", 6u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId,
+			std::span<const SAssetHeapBlock>(&bytes, 1u), {}, Publish, ELoadPriority::High, Where);
+	};
+	const std::source_location made = std::source_location::current();
+	const std::source_location shared = std::source_location::current();
+	ASSERT_NE(made.line(), shared.line());
+	CStreamableHandle first = at(ETransientPublish::Now, made);
+	CStreamableHandle second = at(ETransientPublish::Now, shared);
+	CStreamableHandle third = Register(world, 6u, test::STestAssetTypes::BlobIndex, "same");
+	ASSERT_EQ(first.GetSlot(), second.GetSlot());
+	ASSERT_EQ(first.GetSlot(), third.GetSlot());
+	if (first.GetDebugName().IsEmpty())
+	{
+		GTEST_SKIP() << "a request has no name in this configuration";
+	}
+	EXPECT_EQ(first.GetDebugName(), FString::Format("StreamableTransientTest.cpp:{}", made.line()));
+	EXPECT_EQ(second.GetDebugName(), FString::Format("StreamableTransientTest.cpp:{}", shared.line()));
+	EXPECT_TRUE(third.GetDebugName().StartsWith("Transients.cpp:")) << FString(third.GetDebugName()).CStr();
+}
+
 // M9b decision 19: a registration identical to one still held shares its live slot, Now and Pump alike (the Pump one while it
 // still decodes) - one decode, one Finalize, one payload, a public ref per handle - and no id lookup finds it. Released by
 // one handle it stays; released by both, the next Pump frees it. Seen failing at M9a's RegisterTransient (two slots).
