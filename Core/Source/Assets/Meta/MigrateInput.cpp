@@ -408,6 +408,7 @@ public:
 		{
 			return Fail(FString("it runs over a registry, and this run has none"));
 		}
+		FindGuids();
 		FindFiles(&importers::IsLegacyInputActionPath, Actions);
 		FindFiles(&importers::IsLegacyInputMapPath, Maps);
 		for (SActionFile& action : Actions)
@@ -521,6 +522,42 @@ private:
 
 	// ---- The files ----
 
+	void FindGuids ()
+	{
+		const CRegistryView& view = View();
+		view.ForEachFile([&] (uint32 Row)
+		{
+			SFileData row;
+			SAssetData data;
+			if (view.GetFile(Row, row) && row.MetaState == EMetaState::Paired && row.Record.IsValid() && view.GetRecord(row.Record, data))
+			{
+				Guids[data.Id.Guid].emplace_back(row.MountPath);
+			}
+		});
+	}
+
+	/**
+	 * What keeps a reference from meaning the asset at MountPath alone: another one, in any mount, with its GUID (META003). The
+	 * version 1 files name each other by path, so nothing of theirs showed it. Empty when there is none. While the root is
+	 * behind the migration no verb but `migrate` writes in it, `fix` included, so the way out is a person's edit of a meta.
+	 */
+	[[nodiscard]] FString DescribeSharedGuid (const SGuid& Guid, FStringView MountPath) const
+	{
+		const auto found = Guids.find(Guid);
+		if (found != Guids.end())
+		{
+			for (const FString& other : found->second)
+			{
+				if (other != MountPath)
+				{
+					return FString::Format("{} has its GUID too (META003), so a reference may find either: give the one that is the copy a GUID of its own "
+						"in its .meta (FRT.bat assets newguid makes one)", ToDisplayText(other));
+				}
+			}
+		}
+		return FString();
+	}
+
 	// Every legacy asset of the run's own mounts whose path IsKind takes, in path order.
 	template <typename TFile>
 	void FindFiles (bool (*IsKind) (FStringView) noexcept, std::vector<TFile>& Found) const
@@ -556,6 +593,11 @@ private:
 		if (!File.Guid.IsValid())
 		{
 			Refuse(File, FString("it has no meta: run FRT.bat assets migrate metas first"));
+			return false;
+		}
+		if (FString shared = DescribeSharedGuid(File.Guid, File.MountPath); !shared.IsEmpty())
+		{
+			Refuse(File, std::move(shared));
 			return false;
 		}
 		if (Exists(File.NewPath) || Exists(GetMetaPath(File.NewPath)))
@@ -758,6 +800,11 @@ private:
 		if (!stored.has_value() || stored->MetaState != EMetaState::Paired)
 		{
 			Why = FString::Format("is {}, which has no meta: run FRT.bat assets migrate metas first", ToDisplayText(data.MountPath));
+			return false;
+		}
+		if (const FString shared = DescribeSharedGuid(data.Id.Guid, data.MountPath); !shared.IsEmpty())
+		{
+			Why = FString::Format("is {}, and {}", ToDisplayText(data.MountPath), shared);
 			return false;
 		}
 		Entry.Action = data.Id.Guid;
@@ -1060,6 +1107,7 @@ private:
 	SMigrateResult Out;
 	std::vector<SActionFile> Actions;
 	std::vector<SMapFile> Maps;
+	std::map<SGuid, std::vector<FString>> Guids;   // of every asset with a meta, whatever its kind: the files that have it
 	std::map<FString, SInputFile*> Claimed;   // the legacy files, by the folded path of the document each becomes
 	std::map<FString, SActionFile> Created;   // by folded document path
 	std::vector<SReport> Reports;             // printed once they are true

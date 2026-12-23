@@ -12,7 +12,7 @@
 //   keys and comments are reported line by line;
 // - a map with an empty, repeated or `$` action name, one with a line that cannot be told the meaning of, one whose action
 //   is refused, ambiguous or no input action, or has no file and a name no file can have, a file whose `.frt` exists or is
-//   another legacy file's too, and one with no meta are refused with their line and left as they are, while the others move;
+//   another legacy file's too, one whose GUID another asset has too, and one with no meta are refused with their line and left as they are, while the others move;
 //   an action is made for no refused map, and no operation is left half done; a document past the journal's limit stops the root;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
 //   finding its actions where they moved to;
@@ -635,6 +635,44 @@ TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftF
 		EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument) << "the action beside it moved";
 		EXPECT_FALSE(rig.Writer()->GetUnfinished().has_value()) << "no operation is left half done";
 	}
+}
+
+// The version 1 runtime found an action by its name and never saw a GUID. A document's reference is a GUID, and one that two
+// assets have finds either: the map would be right only until somebody settles the two.
+TEST(MigrateInputTest, AFileWhoseGuidAnotherAssetHasIsLeftUntilEachHasItsOwn)
+{
+	CInputProject project("Спільний GUID");
+	project.WriteAsset("Input/IA_MoveLeft.frtinputaction", "version: 1\ntype: Button\n", JumpGuid);
+	project.WriteAsset("Input/IA_Strafe.frtinputaction", "version: 1\ntype: Axis\n", JumpGuid);   // copied with its meta
+	project.WriteAsset("Input/Both.frtinputmap", "version: 1\naction: IA_MoveLeft\nbind: Key A\naction: IA_Strafe\ntype: Axis\nbind: Key D\n", MapGuid);
+	// The same for an action that is a document already.
+	project.WriteAsset("Input/Fire.frt", ButtonDocument, FireGuid);
+	project.WriteAsset("Input/FireCopy.frt", AxisDocument, FireGuid);
+	project.WriteAsset("Input/Fires.frtinputmap", "version: 1\naction: FireCopy\ntype: Axis\nbind: Key F\n", OtherMapGuid);
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	const SMigrateResult result = Migrate(project);
+	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Input/IA_MoveLeft.frtinputaction", "/Project/Input/IA_Strafe.frtinputaction",
+		"/Project/Input/Both.frtinputmap", "/Project/Input/Fires.frtinputmap" })) << Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/IA_Strafe.frtinputaction", "/Project/Input/IA_MoveLeft.frtinputaction has its GUID too (META003)"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/IA_MoveLeft.frtinputaction", "/Project/Input/IA_Strafe.frtinputaction has its GUID too (META003)"), nullptr)
+		<< Describe(result).CStr();
+	const SDiagnostic* fires = FindProblem(result, "/Project/Input/Fires.frtinputmap", "is /Project/Input/FireCopy.frt, and /Project/Input/Fire.frt has its GUID too");
+	ASSERT_NE(fires, nullptr) << Describe(result).CStr();
+	EXPECT_EQ(fires->Line, 2u);
+	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+
+	// What the message asks for.
+	project.Write("Input/IA_Strafe.frtinputaction.meta", "FormatVersion: 1\nGuid: 4e0c2d3e4f5a46b7889900aabbccdd31\n");
+	project.Write("Input/FireCopy.frt.meta", "FormatVersion: 1\nGuid: 4e0c2d3e4f5a46b7889900aabbccdd32\n");
+	const SMigrateResult settled = Migrate(project);
+	EXPECT_TRUE(settled.bComplete) << Describe(settled).CStr();
+	EXPECT_EQ(settled.Changed, 4u);
+	EXPECT_EQ(project.Read("Input/Both.frt"), FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n"
+		"  IA_MoveLeft:\n    Action: {{ $asset: {}, path: /Project/Input/IA_MoveLeft.frt }}\n    Bindings:\n      - Key A\n"
+		"  IA_Strafe:\n    Action: {{ $asset: 4e0c2d3e4f5a46b7889900aabbccdd31, path: /Project/Input/IA_Strafe.frt }}\n    Bindings:\n      - Key D\n",
+		FStringView(JumpGuid)));
+	EXPECT_TRUE(project.Read("Input/Fires.frt").Contains("$asset: 4e0c2d3e4f5a46b7889900aabbccdd32")) << project.Read("Input/Fires.frt").CStr();
 }
 
 // A volume holds names of 255 units, and the longest one an action needs is its meta's.
