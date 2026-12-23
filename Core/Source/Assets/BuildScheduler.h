@@ -34,6 +34,17 @@
  * a step needs inherit the best (priority, sequence) of whatever waits for them. Escalate raises a
  * waiting request - a load that has become blocking - and everything it needs with it.
  *
+ * The limit. A run takes one of MaxInFlight places when it is handed to the pool and keeps it until its completion is
+ * pumped (a cancelled one: until it drains, see Cancellation), so the step functions running at once never exceed the
+ * limit. A run that no worker has started yet does not count against a step the pool would start before it: it may wait
+ * there behind any amount of other work (the registry's Analyze batches), and a load that blocks must not wait for that
+ * too. When every place is taken, the most urgent queued step takes the place of the least urgent such run in a lower
+ * queue of the pool, whose step goes back to the scheduler's queue. So a step waits for running functions alone, or
+ * behind runs the pool starts first anyway. A run in the same queue of the pool (Cook and Background share the lowest)
+ * stays: the pool's queues are first in, first out, and taking it back would only lose its turn there. Likewise a step
+ * raised while its run waits in the pool is handed over again at its new priority. One atomic exchange decides whether
+ * a worker starts a run or the scheduler takes it back, so a started step is never stopped for a more urgent one.
+ *
  * Steps. A step's key names it: two requests for the same key share one run (the second joins the first,
  * §7.6 "build once"; but see Stamps), and its run callable gets a CBuildStepContext. A step never spawns tasks and never
  * blocks on another step (§7.3, HH 166): when it finds that it needs other steps' outputs, it returns
@@ -220,8 +231,8 @@ using FBuildCompletion = TUniqueFunction<void (const SBuildOutcome& Outcome)>;
 // Where a step is (tests, panels).
 enum class EBuildStepState : uint8
 {
-	Queued,             // waiting for a worker
-	Running,
+	Queued,             // waiting for a place under the limit, or in its admission class
+	Running,            // handed to the pool: on a worker, or waiting there for one (see The limit in the class comment)
 	WaitingForInputs,   // returned Need; restarts once its inputs have finished
 	Succeeded,
 	Failed,
@@ -230,7 +241,7 @@ enum class EBuildStepState : uint8
 
 struct SBuildSchedulerDesc
 {
-	// Steps on workers at once; 0: the pool's thread count.
+	// Steps on workers at once; 0: the pool's thread count (see The limit in the class comment).
 	uint32 MaxInFlight = 0u;
 	// Unset: the pool's, when the scheduler is made (see the class comment).
 	std::optional<jobs::ECommitOrder> CommitOrder;
@@ -241,7 +252,7 @@ struct SBuildSchedulerStats
 {
 	uint64 Requests = 0u;
 	uint64 StepsCreated = 0u;
-	uint64 Runs = 0u;          // step runs started, restarts and reruns included
+	uint64 Runs = 0u;          // step runs handed to the pool and not taken back unstarted, restarts and reruns included
 	uint64 Restarts = 0u;
 	uint64 Reruns = 0u;        // runs queued again: the pool's epoch moved on while they ran, discarding their results
 	uint64 Succeeded = 0u;     // steps
@@ -373,6 +384,14 @@ private:
 		std::shared_ptr<std::atomic<bool>> ReleasedFlag;
 	};
 
+	// A run in one of the pool's lower queues: while its flag is down no worker has started it, and it may be taken back.
+	struct SHandedRun
+	{
+		uint64 Node = 0u;
+		jobs::EWorkPriority WorkPriority = jobs::EWorkPriority::Low;
+		std::shared_ptr<std::atomic<bool>> ClaimedFlag;
+	};
+
 	struct SRequestRecord
 	{
 		FString Key;
@@ -403,13 +422,20 @@ private:
 	void Enqueue (SNode& Node);
 	void Dequeue (SNode& Node);
 	void Admit ();
+	// Gives a queued step (already out of Queue), or one whose run was taken back, a place and hands a run to the pool.
+	void HandOver (SNode& Node);
+	// Takes Node's run back from the pool and its place with it, leaving Node for Enqueue or HandOver. False when a worker
+	// has started it: then it goes on.
+	bool TakeBack (SNode& Node);
+	// The least urgent step whose run waits in a queue of the pool behind WorkPriority's; nullptr when there is none.
+	SNode* FindWaitingBehind (jobs::EWorkPriority WorkPriority);
 	// Node's class has a place free (see Admission): always for a step of no class.
 	[[nodiscard]] bool HasAdmissionRoom (const SNode& Node) const;
 	// Node's run let go of its callable: its class's place is free again.
 	void ReleaseAdmission (SNode& Node);
 	void ReleaseAdmissionPlace (const FString& Class);
-	// Cancels Node's run, which nothing needs any more. Its places are free at once when it has let go of the step's
-	// callable (the pool dropped it unstarted, or it had returned); else it joins DrainingRuns with them.
+	// Cancels Node's run, which nothing needs any more. Its places are free at once when no worker has started it, or it has
+	// returned; else it joins DrainingRuns with them.
 	void DropRun (SNode& Node);
 	// The places and the keys of the cancelled runs that have let go since (ReleasedFlag) are free again.
 	void ReleaseDrainedAdmissions ();
@@ -443,6 +469,7 @@ private:
 	uint32 InFlight = 0u;                        // places taken under MaxInFlight: every Running step's and DrainingRuns'
 	std::map<FString, uint32> Admitted;          // places held per admission class (see Admission)
 	std::vector<SDrainingRun> DrainingRuns;      // at most one of a key, and at most MaxInFlight
+	std::vector<SHandedRun> HandedRuns;          // every run that may be taken back, and claimed ones not swept out yet
 	std::optional<EBuildPriority> ResolvePriority;   // while the resolver runs (GetResolvePriority)
 	uint64 CheckedEpoch = 0u;                    // the pool's epoch when RequeueStaleRuns last looked
 	uint32 StaleRuns = 0u;                       // stale runs it found still holding their step's callable

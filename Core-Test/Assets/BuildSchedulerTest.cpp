@@ -10,7 +10,9 @@
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
 // too, and cancelling every request starts none of the steps it cancels; a run that ignores its cancel drains: until it
 // has returned no new step of its key runs beside it, it holds its place under the limit, and a wait until nothing runs
-// waits for it; every request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
+// waits for it; a run that no worker has started gives its place under the limit to a step the pool would start before it,
+// goes to the pool again when its step is raised, and is never stopped for a more urgent one once it has started; every
+// request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
 // the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
 // module-release listener for its whole life, which cancels every request at the barrier's Gate (its owner does
@@ -1938,6 +1940,472 @@ TEST(BuildSchedulerTest, AKeyIsFreeAgainOnceTheModuleBarrierHasDrainedItsCancell
 	EXPECT_EQ(stubborn.Count.Most.load(), 1u);
 	EXPECT_EQ(scheduler.GetStats().Reruns, 0u) << "the cancelled step was run again";
 	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+// ---- The limit, and the runs that wait in the pool (The limit in BuildScheduler.h) ----
+
+namespace
+{
+// Tasks of the pool that are not the scheduler's, queued at Normal: each waits until bGo (5 s at most, from Submit), then
+// counts itself. What a step finds in Done tells how much of the pool's other work went before it.
+struct SFillers
+{
+	std::atomic<bool> bGo = false;
+	std::atomic<uint32> Done = 0u;
+
+	void Submit (jobs::CWorkerPool& Pool, uint32 Count)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		for (uint32 i = 0u; i < Count; ++i)
+		{
+			(void)Pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [this, deadline]
+			{
+				while (!bGo.load() && std::chrono::steady_clock::now() < deadline)
+				{
+					std::this_thread::sleep_for(std::chrono::microseconds(100));
+				}
+				Done.fetch_add(1u);
+			});
+		}
+	}
+};
+
+// Occupies every worker of Pool until Gate opens.
+void OccupyWorkers (jobs::CWorkerPool& Pool, SStubbornGate& Gate)
+{
+	const uint32 count = Pool.GetThreadCount();
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		(void)Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&Gate] { Gate.Wait(); });
+	}
+	ASSERT_TRUE(test::WaitUntil([&] { return Gate.Reached.load() == count; }, WorkerTimeout));
+}
+}
+
+/**
+ * Steps of one priority under a limit of 2: two hold a place - both running, or with one worker one running and one that
+ * waits in the pool - the others stay queued, and each step that ends admits the next. Never three at once, though the
+ * pool has four workers in the second arm. Seen failing in both arms with a limit that ignores the runs waiting in the
+ * pool (all four steps went to the pool at once).
+ */
+TEST(BuildSchedulerTest, ALimitOfTwoAdmitsTheNextStepWhenOneEnds)
+{
+	constexpr uint32 StepCount = 4u;
+	for (const uint32 workers : { 1u, 4u })
+	{
+		SCOPED_TRACE(workers);
+		SStubbornGate gates[StepCount];
+		SClassCount count;
+		jobs::CWorkerPool pool(Threads(workers));
+		SBuildSchedulerDesc desc;
+		desc.MaxInFlight = 2u;
+		CBuildScheduler scheduler(pool, nullptr, desc);
+		SOutcomes outcomes;
+		for (uint32 i = 0u; i < StepCount; ++i)
+		{
+			scheduler.Request(MakeStep(FString::Format("s{}", i), [&gate = gates[i], &count] (CBuildStepContext&)
+			{
+				count.Enter();
+				gate.Wait();
+				count.Leave();
+				return SBuildStepResult::Success();
+			}), EBuildPriority::Visible, outcomes.Collect());
+		}
+		for (uint32 ended = 0u; ended < StepCount; ++ended)
+		{
+			SCOPED_TRACE(ended);
+			const uint32 placed = std::min(StepCount - ended, 2u);
+			ASSERT_TRUE(test::WaitUntil([&] { return count.Now.load() == std::min(placed, workers); }, WorkerTimeout))
+				<< count.Most.load() << " steps have run at once";
+			const SBuildSchedulerStats stats = scheduler.GetStats();
+			EXPECT_EQ(stats.Running, placed);
+			EXPECT_EQ(stats.Queued, StepCount - ended - placed);
+			EXPECT_EQ(stats.Runs, ended + placed) << "a step that ends admits exactly the next";
+			const jobs::SWorkerPoolStats poolStats = pool.GetStats();
+			EXPECT_EQ(poolStats.Running + poolStats.Queued, placed);
+			gates[ended].bOpen.store(true);
+			ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == ended + 1u; }, TestTimeoutSeconds));
+		}
+		EXPECT_EQ(count.Most.load(), std::min(workers, 2u));
+		EXPECT_TRUE(scheduler.IsIdle());
+	}
+}
+
+/**
+ * Both places of the limit go to Background runs, which wait in the pool behind its other work (Normal tasks that go only
+ * once the third Escalated step is admitted, or after 5 s). Escalated steps take their places, the least urgent run's
+ * first; a third one, and a Visible one, find only runs the pool starts first anyway, and wait. So the Escalated steps
+ * start before any of the other work ends, and never more than two steps run at once. The steps whose runs were taken back
+ * keep their place in the scheduler's order and run once each. Seen failing with the limit counting every run handed to
+ * the pool (the first Escalated step started after all 8 fillers), with a limit that ignores the waiting runs (all went to
+ * the pool, and three ran at once), and with the most urgent waiting run taken back first (b1 lost its place before b2).
+ */
+TEST(BuildSchedulerTest, AnEscalatedStepTakesThePlaceOfARunThatWaitsInThePool)
+{
+	constexpr uint32 FillerCount = 8u;
+	for (const uint32 workers : { 1u, 4u })
+	{
+		SCOPED_TRACE(workers);
+		SStubbornGate busy;
+		SFillers fillers;
+		SClassCount count;
+		CRunLog log;
+		std::atomic<uint32> fillersAtEscalated = 0u;   // the most any of the first two found done
+		jobs::CWorkerPool pool(Threads(workers));
+		SBuildSchedulerDesc desc;
+		desc.MaxInFlight = 2u;
+		CBuildScheduler scheduler(pool, nullptr, desc);
+		SOutcomes outcomes;
+		const auto request = [&] (FStringView Key, EBuildPriority Priority)
+		{
+			scheduler.Request(MakeStep(Key, [&] (CBuildStepContext& Context)
+			{
+				count.Enter();
+				log.Add(Context.GetKey());
+				if (Context.GetKey() == "e1" || Context.GetKey() == "e2")
+				{
+					uint32 most = fillersAtEscalated.load();
+					const uint32 done = fillers.Done.load();
+					while (most < done && !fillersAtEscalated.compare_exchange_weak(most, done))
+					{
+					}
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));   // long enough for one too many to overlap
+				count.Leave();
+				return SBuildStepResult::Success();
+			}), Priority, outcomes.Collect());
+		};
+
+		OccupyWorkers(pool, busy);
+		fillers.Submit(pool, FillerCount);
+		request("b1", EBuildPriority::Background);
+		request("b2", EBuildPriority::Background);
+		request("c", EBuildPriority::Cook);
+		EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Running);
+		EXPECT_EQ(scheduler.FindStepState("b2"), EBuildStepState::Running);
+		EXPECT_EQ(scheduler.FindStepState("c"), EBuildStepState::Queued);
+
+		request("e1", EBuildPriority::Escalated);
+		EXPECT_EQ(scheduler.FindStepState("e1"), EBuildStepState::Running) << "it waits for runs that wait themselves";
+		EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Running);
+		EXPECT_EQ(scheduler.FindStepState("b2"), EBuildStepState::Queued) << "the least urgent waiting run is taken back";
+		request("e2", EBuildPriority::Escalated);
+		EXPECT_EQ(scheduler.FindStepState("e2"), EBuildStepState::Running);
+		EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Queued);
+		request("e3", EBuildPriority::Escalated);
+		request("v", EBuildPriority::Visible);
+		EXPECT_EQ(scheduler.FindStepState("e3"), EBuildStepState::Queued) << "nothing waits in the pool behind it";
+		EXPECT_EQ(scheduler.FindStepState("v"), EBuildStepState::Queued);
+		EXPECT_EQ(scheduler.GetStats().Running, 2u);
+		EXPECT_EQ(scheduler.GetStats().Runs, 2u) << "a run taken back unstarted is no run";
+		EXPECT_EQ(pool.GetStats().Queued, FillerCount + 2u) << "the runs taken back have left the pool";
+
+		busy.bOpen.store(true);
+		ASSERT_TRUE(scheduler.PumpUntil([&]
+		{
+			if (scheduler.FindStepState("e3") != EBuildStepState::Queued)
+			{
+				fillers.bGo.store(true);
+			}
+			return outcomes.List.size() == 7u;
+		}, TestTimeoutSeconds));
+		EXPECT_EQ(fillersAtEscalated.load(), 0u) << "an Escalated step waited behind the pool's Normal work";
+		EXPECT_LE(count.Most.load(), 2u) << "more steps ran at once than the limit allows";
+		std::vector<FString> started = log.Get();
+		if (workers == 1u)
+		{
+			EXPECT_EQ(started, (std::vector<FString> { "e1", "e2", "e3", "v", "b1", "b2", "c" }));
+		}
+		std::sort(started.begin(), started.end());
+		EXPECT_EQ(started, (std::vector<FString> { "b1", "b2", "c", "e1", "e2", "e3", "v" })) << "each step runs once";
+		for (const SBuildOutcome& outcome : outcomes.List)
+		{
+			EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded) << outcome.Key.CStr();
+		}
+		EXPECT_EQ(scheduler.GetStats().Runs, 7u);
+		EXPECT_TRUE(scheduler.IsIdle());
+		EXPECT_TRUE(test::WaitUntil([&] { return fillers.Done.load() == FillerCount; }, WorkerTimeout));
+	}
+}
+
+// A run that has started keeps its place whatever waits for it: the Escalated step stays queued, and the Background one is
+// not cancelled and ends with its output. Seen failing with a started run taken back all the same (it saw a cancel, and ran
+// a second time).
+TEST(BuildSchedulerTest, AStartedRunIsNeverTakenBackForAMoreUrgentStep)
+{
+	SGate gate;
+	CRunLog log;
+	std::atomic<bool> bSawCancel = false;
+	jobs::CWorkerPool pool(Threads(2));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	const uint64 background = scheduler.Request(MakeStep("background", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		gate.Wait();
+		if (CBuildStepContext::IsCancelled())
+		{
+			bSawCancel.store(true);
+		}
+		return SBuildStepResult::Success(Bytes("background"));
+	}), EBuildPriority::Background, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+
+	const uint64 escalated = scheduler.Request(MakeStep("escalated", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
+	EXPECT_TRUE(scheduler.Escalate(background, EBuildPriority::Visible));   // nor when its own step is raised
+	(void)scheduler.PumpUntil([] { return false; }, 0.1);
+	EXPECT_EQ(scheduler.FindStepState("escalated"), EBuildStepState::Queued);
+	EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Running);
+	EXPECT_EQ(scheduler.GetStats().Runs, 1u);
+
+	gate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	EXPECT_FALSE(bSawCancel.load());
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "background", "escalated" }));
+	EXPECT_EQ(outcomes.Find(escalated)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(outcomes.Find(background)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(*outcomes.Find(background)->Output, Bytes("background"));
+}
+
+// A waiting run in the same queue of the pool as the step that wants its place - Cook and Background share the lowest -
+// keeps it: the pool would start it first anyway. Seen failing with every less urgent waiting run taken back.
+TEST(BuildSchedulerTest, AWaitingRunKeepsItsPlaceFromAStepOfTheSameQueueOfThePool)
+{
+	SStubbornGate busy;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	OccupyWorkers(pool, busy);
+	scheduler.Request(MakeStep("cook", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
+	scheduler.Request(MakeStep("background", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+	EXPECT_EQ(scheduler.FindStepState("cook"), EBuildStepState::Running);
+	EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
+	EXPECT_EQ(pool.GetStats().Dropped, 0u);
+	busy.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "cook", "background" }));
+}
+
+/**
+ * A Background step whose run waits in the pool becomes urgent - its request is escalated, or an Escalated request joins
+ * it - and starts before the pool's Normal work, its one run handed over again. A raise that changes no queue of the pool
+ * leaves the run where it is. Seen failing with the raise reaching the scheduler's queue alone (the step started after all
+ * 8 fillers).
+ */
+TEST(BuildSchedulerTest, RaisingAStepWhoseRunWaitsInThePoolMovesItAheadOfThePoolsOtherWork)
+{
+	constexpr uint32 FillerCount = 8u;
+	for (const bool bJoined : { false, true })
+	{
+		SCOPED_TRACE(bJoined ? "an Escalated request joins it" : "its request is escalated");
+		SStubbornGate busy;
+		SFillers fillers;
+		std::atomic<uint32> fillersAtStart = ~0u;
+		CRunLog log;
+		jobs::CWorkerPool pool(Threads(1));
+		CBuildScheduler scheduler(pool);
+		SOutcomes outcomes;
+		OccupyWorkers(pool, busy);
+		fillers.bGo.store(true);
+		fillers.Submit(pool, FillerCount);
+		const auto step = [&] (CBuildStepContext& Context)
+		{
+			log.Add(Context.GetKey());
+			fillersAtStart.store(fillers.Done.load());
+			return SBuildStepResult::Success();
+		};
+		const uint64 request = scheduler.Request(MakeStep("step", step), EBuildPriority::Cook, outcomes.Collect());
+		EXPECT_TRUE(scheduler.Escalate(request, EBuildPriority::Background));
+		EXPECT_EQ(pool.GetStats().Dropped, 0u) << "the same queue of the pool: its run keeps its turn there";
+
+		if (bJoined)
+		{
+			scheduler.Request(MakeStep("step", step), EBuildPriority::Escalated, outcomes.Collect());
+		}
+		else
+		{
+			EXPECT_TRUE(scheduler.Escalate(request, EBuildPriority::Escalated));
+		}
+		EXPECT_EQ(scheduler.FindStepState("step"), EBuildStepState::Running);
+		EXPECT_EQ(scheduler.GetStats().Runs, 1u);
+		busy.bOpen.store(true);
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == (bJoined ? 2u : 1u); }, TestTimeoutSeconds));
+		EXPECT_EQ(fillersAtStart.load(), 0u) << "the raised step waited behind the pool's Normal work";
+		EXPECT_EQ(log.Count("step"), 1u);
+		EXPECT_TRUE(scheduler.IsIdle());
+		EXPECT_TRUE(test::WaitUntil([&] { return fillers.Done.load() == FillerCount; }, WorkerTimeout));
+	}
+}
+
+// The resolver, asked for a step that a running one has just named in its Need, may raise that very step (the build service
+// escalates a record's Translate step there): its run has returned, so there is none to hand over again, and what it needs
+// takes the new priority. Seen failing without the look whether there is a run (an access violation).
+TEST(BuildSchedulerTest, AResolverMayRaiseTheStepWhoseNeedItAnswers)
+{
+	CBuildScheduler* self = nullptr;
+	uint64 request = 0u;
+	uint32 runs = 0u;
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool, [&] (FStringView Key) -> std::optional<SBuildStep>
+	{
+		if (Key == "needed")
+		{
+			EXPECT_TRUE(self->Escalate(request, EBuildPriority::Escalated));
+			return MakeStep(Key, [] (CBuildStepContext&) { return SBuildStepResult::Success(); });
+		}
+		return MakeStep(Key, [&runs] (CBuildStepContext& Context)
+		{
+			++runs;
+			return Context.FindInput("needed") != nullptr ? SBuildStepResult::Success() : SBuildStepResult::Need({ "needed" });
+		});
+	});
+	self = &scheduler;
+	SOutcomes outcomes;
+	request = scheduler.Request("asker", EBuildPriority::Background, outcomes.Collect());
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 1u; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Succeeded) << Join(outcomes.List[0].Diagnostics).CStr();
+	EXPECT_EQ(runs, 2u);
+	EXPECT_EQ(scheduler.GetStats().Runs, 3u);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+// A run that waits in the pool when a new epoch starts is dropped and handed over again; the scheduler looks for a place to
+// take among the new run only, then and after the step has gone. Seen failing with the dropped run still taken for a waiting
+// one (a step that no longer exists was looked up).
+TEST(BuildSchedulerTest, ARunANewEpochDroppedIsNoLongerOneThatWaits)
+{
+	SStubbornGate busy;
+	SStubbornGate busyAgain;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	OccupyWorkers(pool, busy);
+	scheduler.Request(MakeStep("b1", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+	pool.BumpEpoch();
+	scheduler.Tick();
+	EXPECT_EQ(scheduler.GetStats().Reruns, 1u);
+	EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Running) << "handed over again";
+	scheduler.Request(MakeStep("e1", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
+	EXPECT_EQ(scheduler.FindStepState("b1"), EBuildStepState::Queued);
+	EXPECT_EQ(scheduler.FindStepState("e1"), EBuildStepState::Running);
+	busy.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+
+	OccupyWorkers(pool, busyAgain);
+	scheduler.Request(MakeStep("b2", QuickStep(log)), EBuildPriority::Background, outcomes.Collect());
+	scheduler.Request(MakeStep("e2", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
+	busyAgain.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 4u; }, TestTimeoutSeconds));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "e1", "b1", "e2", "b2" }));
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+/**
+ * Requests, cancels, escalations and new epochs at random over a few keys, whose steps now and then ignore their cancel or
+ * need another key, on a pool that is busy with other work too: whatever a worker and the owner thread do at the same
+ * moment, no key ever has two runs alive and never more steps run than the limit. Every request gets one outcome, and at
+ * the end every place is free again: as many steps as the limit allows run at once.
+ */
+TEST(BuildSchedulerTest, RandomCancelsAndRaisesNeverRunAKeyTwiceAtOnceNorPassTheLimitNorLoseAPlace)
+{
+	constexpr uint32 KeyCount = 8u;
+	constexpr uint32 Limit = 3u;
+	constexpr uint32 Rounds = 4000u;
+	SClassCount perKey[KeyCount];
+	SClassCount all;
+	std::atomic<uint32> runs = 0u;
+	SStubbornGate last;
+	jobs::CWorkerPool pool(Threads(5));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = Limit;
+	const auto keyOf = [] (uint32 I) { return FString::Format("k{}", I); };
+	CBuildScheduler scheduler(pool, [&] (FStringView Key) -> std::optional<SBuildStep>
+	{
+		const uint32 index = static_cast<uint32>(Key.Last() - '0');
+		return MakeStep(Key, [&, index] (CBuildStepContext& Context)
+		{
+			all.Enter();
+			perKey[index].Enter();
+			const uint32 run = runs.fetch_add(1u);
+			const bool bIgnoresCancel = run % 5u == 0u;
+			const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds((run * 2654435761u) % 300u);
+			while (std::chrono::steady_clock::now() < end && (bIgnoresCancel || !CBuildStepContext::IsCancelled()))
+			{
+				std::this_thread::yield();
+			}
+			const bool bNeeds = index % 4u == 3u && Context.FindInput(keyOf(index - 1u)) == nullptr;
+			perKey[index].Leave();
+			all.Leave();
+			return bNeeds ? SBuildStepResult::Need({ keyOf(index - 1u) }) : SBuildStepResult::Success();
+		});
+	}, desc);
+	std::map<uint64, uint32> outcomes;
+	std::vector<uint64> made;
+	std::mt19937 random(20261223u);
+	for (uint32 round = 0u; round < Rounds; ++round)
+	{
+		const uint32 what = random() % 100u;
+		if (what < 55u)
+		{
+			made.push_back(scheduler.Request(keyOf(random() % KeyCount), static_cast<EBuildPriority>(random() % BuildPriorityCount),
+				[&outcomes] (const SBuildOutcome& Outcome) { ++outcomes[Outcome.Request]; }));
+		}
+		else if (what < 75u && !made.empty())
+		{
+			(void)scheduler.Cancel(made[made.size() - 1u - random() % std::min<size_t>(made.size(), 12u)]);
+		}
+		else if (what < 85u && !made.empty())
+		{
+			(void)scheduler.Escalate(made[made.size() - 1u - random() % std::min<size_t>(made.size(), 12u)],
+				static_cast<EBuildPriority>(random() % 2u));
+		}
+		else if (what < 90u)
+		{
+			(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [] { std::this_thread::sleep_for(std::chrono::microseconds(100)); });
+		}
+		else if (what < 91u)
+		{
+			pool.BumpEpoch();
+		}
+		else
+		{
+			(void)scheduler.PumpUntil([] { return false; }, 0.0005);
+		}
+		ASSERT_LE(scheduler.GetStats().Running, Limit) << "round " << round;
+	}
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.size() == made.size(); }, TestTimeoutSeconds));
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return scheduler.GetStats().Running == 0u; }, TestTimeoutSeconds));
+	for (const auto& [request, count] : outcomes)
+	{
+		EXPECT_EQ(count, 1u) << "request " << request;
+	}
+	for (uint32 i = 0u; i < KeyCount; ++i)
+	{
+		EXPECT_LE(perKey[i].Most.load(), 1u) << "two runs of k" << i << " at once";
+	}
+	EXPECT_LE(all.Most.load(), Limit) << "more steps ran at once than the limit allows";
+	EXPECT_TRUE(scheduler.IsIdle());
+
+	for (uint32 i = 0u; i < Limit + 1u; ++i)
+	{
+		scheduler.Request(MakeStep(FString::Format("last{}", i), [&last] (CBuildStepContext&)
+		{
+			last.Wait();
+			return SBuildStepResult::Success();
+		}), EBuildPriority::Visible, [&outcomes] (const SBuildOutcome& Outcome) { ++outcomes[Outcome.Request]; });
+	}
+	EXPECT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return last.Reached.load() == Limit; })) << "a place was lost";
+	EXPECT_EQ(scheduler.GetStats().Queued, 1u);
+	last.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return scheduler.IsIdle(); }, TestTimeoutSeconds));
 }
 
 // A step of a class holds its class's place from the moment Admit hands it to the pool, so it must not wait there behind the
