@@ -64,15 +64,12 @@ FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
 	"Core/Source/Assets/AssetId.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
-// frt.DataTable tables, `.frt` documents and CSV through DataTable.Csv's Translate (M6 piece H6): the table payload of §11.3
-// and §8.13. The DataAsset builder's sources (it shares the reading and cooking), the table builder, the CSV importer's
-// Translate and the CSV codec, and the meta's path (the builder reads the file's .meta for SubAssets.Renamed).
+// frt.DataTable tables (M6 piece H6): the table payload of §11.3 and §8.13, from a `.frt` document or from the tree a CSV's
+// Translate step wrote (the Translate:DataTable.Csv row). The DataAsset builder's sources (it shares the reading and cooking)
+// and the table builder; the tree's binary form is DataTree.cpp's. The file's row renames come through the build service.
 FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
-	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
-	"Core/Source/Reflect/Csv.cpp;"
-	"Core/Source/Assets/Meta/MetaPaths.h;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
@@ -87,6 +84,17 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Reflect/DefaultsTree.cpp;"
 	"Core/Source/Reflect/Upgrade.cpp;"
 	"Core/Source/Assets/AssetId.cpp;"
+	"Core/Source/Platform/TextDecoding.cpp")
+
+// The DataTable.Csv importer's Translate step: a CSV read by the one codec with the record's settings, its columns mapped to the
+// row type's fields, into a table document's tree in its binary form (DDC bucket Intermediate; the build service keys it by
+// this row, ImporterTable's TranslateBuilder column), which the DataTable builder cooks. The sources are the importer
+// (Translate and the column mapping; Analyze shares the file), the CSV codec, the decoding of a UTF-16 file, and the tree
+// with its binary form.
+FRT_BUILDER("Translate:DataTable.Csv", "198a71990c85437fb343b6d12a6261aa", "0000000000000000",
+	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
+	"Core/Source/Reflect/Csv.cpp;"
+	"Core/Source/Reflect/DataTree.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
 // frt.Material documents (M7 pieces B7 and C7d): the present mask and SMaterialData's cooked stream, inline in its

@@ -457,6 +457,9 @@ static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetRemap),
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::RunTool),
 	assets::EInputResult (assets::IBuildContext::*) (const assets::SToolRequest&, assets::SToolResult&)>);   // M9c (append)
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::HasTranslate), bool (assets::IBuildContext::*) () const>);   // M9c (append)
+// Appended after them: the renames of SubAssets.Renamed, for a builder that gives its sub-assets their ids.
+static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetRenames),
+	void (assets::IBuildContext::*) (std::vector<std::pair<FString, FString>>&)>);
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::GetInfo), assets::SDataValidatorInfo (assets::IDataValidator::*) () const noexcept>);
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::Validate),
 	void (assets::IDataValidator::*) (const assets::SDataValidatorLookup&, assets::SDataValidateContext&) const>);

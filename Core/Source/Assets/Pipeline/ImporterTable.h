@@ -114,8 +114,7 @@ struct SImporterDesc
  * A Core importer row's columns beyond SImporterDesc, whose layout is module ABI (v9) and stays as it is (M9a decision 12):
  * Importer is the row's name; TranslateBuilder names the Assets/BuilderVersions.inl row whose version keys the importer's
  * cached Translate step (DDC bucket Intermediate, read by builders through IBuildContext::GetIntermediate), or is empty for
- * an importer whose builders read no intermediate. Only Core rows have one (not module ABI): `Model.Gltf` from M9a;
- * DataTable.Csv keeps its in-process Translate call until M10's DataTable bump moves it onto the step. ExternalTool (M9c
+ * an importer whose builders read no intermediate. Only Core rows have one (not module ABI). ExternalTool (M9c
  * decision 51) names the external tool of the code list (Assets/Tools/ExternalTools.h) the importer's Translate runs through
  * IBuildContext::RunTool ("Blender" for Model.Blender), or is empty; readers ask GetExternalTool, never the column.
  */

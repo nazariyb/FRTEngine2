@@ -3,13 +3,13 @@
 // POD row type's table is §11.3's payload with the rows in their in-memory layout, padding zero, byte for byte, and loads
 // in place - the rows point into the decoded block, no copy; `Defaults:` applies under every row; rows are in key order
 // with the (RowId, Index) array sorted, a `$id` pin kept and found by key through the pinned-alias array, and a row the
-// file's meta renames (SubAssets.Renamed, read as a recorded input) keeping its old label's id as a pin; a bad key, a
-// case-only twin and an id collision each fail the build with ROW001, and so do a CSV's repeated key, keyless row and
-// case-only twin, which its codec reports (the first two never reach the builder); FindAll over every RuntimeIndex field
-// kind equals a linear scan, and finds a row whose field a `~` tombstone left at its C++ default by that default; a CSV
-// table and an equal `.frt` table build byte-identical Header chunks; non-POD rows that no worker may
-// construct finalize across several calls with Continue (deterministic steps), their references canonical through the
-// context; a worker-constructible row type is built in Decode; Decode hands every table over as SDecodeOutput's
+// file's meta renames (SubAssets.Renamed, asked of the context: a recorded input) keeping its old label's id as a pin; a bad
+// key, a case-only twin and an id collision each fail the build with ROW001, and so do a CSV's repeated key, keyless row and
+// case-only twin, which its Translate step reports; a CSV's table is built from that step's value alone, and fails without
+// it or over bytes that are no tree; FindAll over every RuntimeIndex field kind equals a linear scan, and finds a row whose
+// field a `~` tombstone left at its C++ default by that default; a CSV table and an equal `.frt` table build byte-identical
+// Header chunks; non-POD rows that no worker may construct finalize across several calls with Continue (deterministic
+// steps), their references canonical through the context; a worker-constructible row type is built in Decode; Decode hands every table over as SDecodeOutput's
 // WorkerPayload inside Blocks[0], its blocks payloads of the slot's load set, and a discarded output passed to Unload
 // destroys the rows its worker built and frees every block; a row naming an import outside the table is LOAD004; a
 // nested `$version` inside a row's struct value builds and is skipped ([G7]); the builder is facet None and a Core
@@ -29,6 +29,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
+#include "Assets/KeyWriter.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/DataTableBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -88,6 +89,28 @@ SResolvedSettings MakeCsvSettings (FStringView RowType)
 		settings.Values.push_back(SSettingValue { i, name == FStringView("RowType") ? FString(RowType) : settings.Table->Fields[i].Default });
 	}
 	return settings;
+}
+
+// Runs DataTable.Csv's Translate over Context's source, as the CSV's Translate step does, and hands its value to the builder,
+// which then has no source to read.
+EBuildResult TranslateCsv (CFakeBuildContext& Context, const SResolvedSettings& Settings)
+{
+	const IAssetImporter* const importer = FindImporterImplementation(*FindImporter("DataTable.Csv"));
+	if (importer == nullptr)
+	{
+		return EBuildResult::Failed;
+	}
+	SBuildOutputs outputs;
+	const EBuildResult result = importer->Translate(Context, Settings, outputs);
+	Context.Intermediates.emplace();
+	for (const SBuildOutputValue& value : outputs.Values)
+	{
+		Context.Intermediates->emplace_back(FString(value.Name), value.Bytes);
+	}
+	Context.Source.clear();
+	Context.SourceReads = 0u;
+	Context.TypesAsked.clear();
+	return result;
 }
 
 const FStringView PodTable =
@@ -224,8 +247,8 @@ TEST(DataTableBuilderTest, ABadKeyACaseOnlyTwinAndAnIdCollisionEachFailTheBuildW
 		EXPECT_TRUE(context.HasCode(Row001)) << context.Describe().CStr();
 	}
 
-	// The same through DataTable.Csv's Translate: a repeated key and a row without a key, which the CSV codec leaves out of
-	// the tree (the builder never sees them), and a case-only twin.
+	// A CSV's own: a repeated key and a row without a key, which the CSV codec leaves out of the tree, and a case-only twin. Its
+	// Translate step fails on each, so its table is never built.
 	const SResolvedSettings settings = MakeCsvSettings("H6Test.LabelRow");
 	ASSERT_NE(settings.Table, nullptr);
 	const FStringView csvCases[] = {
@@ -239,9 +262,7 @@ TEST(DataTableBuilderTest, ABadKeyACaseOnlyTwinAndAnIdCollisionEachFailTheBuildW
 		CFakeBuildContext context = MakeTable(text, types.LabelRow);
 		context.Path = FString("/Project/Data/Ammo.csv");
 		context.Asset.MountPath = context.Path.View();
-		EBuildResult result = EBuildResult::Ok;
-		EXPECT_FALSE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value());
-		EXPECT_EQ(result, EBuildResult::Failed);
+		EXPECT_EQ(TranslateCsv(context, settings), EBuildResult::Failed);
 		EXPECT_TRUE(context.HasCode(Row001)) << context.Describe().CStr();
 	}
 }
@@ -366,19 +387,54 @@ TEST(DataTableBuilderTest, ACsvTableAndAnEqualFrtTableBuildByteIdenticalHeaders)
 	const SResolvedSettings settings = MakeCsvSettings("H6Test.PodRow");
 	ASSERT_NE(settings.Table, nullptr);
 	const std::optional<std::vector<uint8>> fromFrt = BuildHeader(GetDataTableBuilder(), frt);
+	ASSERT_EQ(TranslateCsv(csv, settings), EBuildResult::Ok) << csv.Describe().CStr();
+	ASSERT_EQ(csv.Intermediates->size(), 1u);
+	EXPECT_EQ(csv.Intermediates->front().first, FStringView(TableIntermediateValue));
 	const std::optional<std::vector<uint8>> fromCsv = BuildHeader(GetDataTableBuilder(), csv, settings);
 	ASSERT_TRUE(fromFrt.has_value()) << frt.Describe().CStr();
 	ASSERT_TRUE(fromCsv.has_value()) << csv.Describe().CStr();
 	EXPECT_EQ(*fromCsv, *fromFrt);
-	EXPECT_EQ(csv.TypesAsked, std::vector<FString>({ FString("H6Test.PodRow") }));
+	EXPECT_EQ(csv.TypesAsked, std::vector<FString>({ FString("H6Test.PodRow") })) << "the row type is a recorded Schema input here too";
+	EXPECT_EQ(csv.SourceReads, 0u) << "built from the intermediate alone";
+	EXPECT_EQ(csv.RenamesAsked, 1u);
+	EXPECT_TRUE(csv.FilesAsked.empty());
 
-	// The CSV's settings key the step; a .frt table has none.
-	SBuildOutputs translated;
-	const IAssetImporter* const importer = FindImporterImplementation(*FindImporter("DataTable.Csv"));
-	ASSERT_NE(importer, nullptr);
-	EXPECT_EQ(importer->Translate(csv, settings, translated), EBuildResult::Ok);
-	ASSERT_EQ(translated.Values.size(), 1u);
-	EXPECT_EQ(translated.Values[0].Name, FStringView("Intermediate"));
+	// The settings are in the Translate step's key: the table's own fields say nothing of them.
+	CKeyWriter key;
+	GetDataTableBuilder().WriteKeySettings(settings, STargetView {}, key);
+	EXPECT_EQ(key.Finish(), CKeyWriter().Finish());
+}
+
+TEST(DataTableBuilderTest, ACsvTableFailsWithoutItsIntermediateOrOverBytesThatAreNoTree)
+{
+	FRT_TEST_MEMORY_POOL();
+	STypes types;
+	const SResolvedSettings settings = MakeCsvSettings("H6Test.PodRow");
+	ASSERT_NE(settings.Table, nullptr);
+	CFakeBuildContext context = MakeTable("Key,Damage\nLight,5\n", types.PodRow);
+	context.Path = FString("/Project/Data/Ammo.csv");
+	context.Asset.MountPath = context.Path.View();
+	ASSERT_EQ(TranslateCsv(context, settings), EBuildResult::Ok) << context.Describe().CStr();
+	const std::vector<uint8> whole = context.Intermediates->front().second;
+
+	context.Intermediates->clear();
+	EBuildResult result = EBuildResult::Ok;
+	EXPECT_FALSE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value());
+	EXPECT_EQ(result, EBuildResult::Failed);
+	EXPECT_TRUE(context.HasCode(Build001)) << context.Describe().CStr();
+	EXPECT_TRUE(context.Describe().Contains("the table's intermediate cannot be read")) << context.Describe().CStr();
+
+	// Every length short of the whole value, and other bytes.
+	for (size_t size = 0u; size < whole.size(); ++size)
+	{
+		context.Diagnostics.clear();
+		context.Intermediates->assign(1u, { FString(TableIntermediateValue), std::vector<uint8>(whole.begin(), whole.begin() + static_cast<ptrdiff_t>(size)) });
+		EXPECT_FALSE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value()) << size;
+		ASSERT_EQ(result, EBuildResult::Failed) << size;
+		ASSERT_TRUE(context.HasCode(Build001)) << size << ": " << context.Describe().CStr();
+	}
+	context.Intermediates->assign(1u, { FString(TableIntermediateValue), whole });
+	EXPECT_TRUE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value()) << context.Describe().CStr();
 }
 
 TEST(DataTableBuilderTest, ARowRenamedInTheMetaKeepsItsOldIdAndIsFoundByItsNewKey)
@@ -392,11 +448,13 @@ TEST(DataTableBuilderTest, ARowRenamedInTheMetaKeepsItsOldIdAndIsFoundByItsNewKe
 	context.Path = FString("/Project/Data/Ammo.csv");
 	context.Asset.MountPath = context.Path.View();
 	// GoldPile was Gold; Silver cannot keep Gold's id, which GoldPile now has; Lead names no row.
-	context.Files.emplace_back(FString("/Project/Data/Ammo.csv.meta"), FString::Format("FormatVersion: 1\nGuid: {}\nSubAssets:\n  Renamed:\n"
-		"    \"row:GoldPile\": \"row:Gold\"\n    \"row:Silver\": \"row:Gold\"\n    \"row:Lead\": \"row:Tin\"\n", TableGuid));
+	context.Renames = { { FString("row:GoldPile"), FString("row:Gold") }, { FString("row:Silver"), FString("row:Gold") },
+		{ FString("row:Lead"), FString("row:Tin") } };
+	ASSERT_EQ(TranslateCsv(context, settings), EBuildResult::Ok) << context.Describe().CStr();
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.LabelRow, nullptr, settings);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
-	EXPECT_EQ(context.FilesAsked, std::vector<FString>({ FString("/Project/Data/Ammo.csv.meta") })) << "the meta is a recorded input";
+	EXPECT_EQ(context.RenamesAsked, 1u) << "the renames are a recorded input";
+	EXPECT_TRUE(context.FilesAsked.empty()) << "and the meta itself is none";
 	const auto& table = *static_cast<const TDataTable<SLabelRow>*>(loaded.Payload);
 	const SLabelRow* const gold = table.Find("GoldPile");
 	ASSERT_NE(gold, nullptr) << "by its new key, through the pinned-alias array";
@@ -409,10 +467,11 @@ TEST(DataTableBuilderTest, ARowRenamedInTheMetaKeepsItsOldIdAndIsFoundByItsNewKe
 	ASSERT_NE(table.Find(RowIdOf("Copper")), nullptr);
 	EXPECT_EQ(table.Find(RowIdOf("Copper"))->Label, FStringView("copper"));
 
-	// Without the meta every row has its key's id.
+	// With no rename every row has its key's id.
 	CFakeBuildContext plain = MakeTable("Key,Label\nGoldPile,gold\n", types.LabelRow);
 	plain.Path = context.Path;
 	plain.Asset.MountPath = plain.Path.View();
+	ASSERT_EQ(TranslateCsv(plain, settings), EBuildResult::Ok) << plain.Describe().CStr();
 	const SDriveResult plainLoaded = BuildAndLoad(driver, plain, types.LabelRow, nullptr, settings, 1u);
 	ASSERT_EQ(plainLoaded.Finalize, EFinalizeResult::Done) << plainLoaded.ErrorText.CStr();
 	EXPECT_NE(static_cast<const TDataTable<SLabelRow>*>(plainLoaded.Payload)->Find(RowIdOf("GoldPile")), nullptr);

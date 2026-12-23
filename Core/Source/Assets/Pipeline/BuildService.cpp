@@ -53,6 +53,7 @@ namespace frt::assets
 namespace
 {
 using binary::AppendHash;
+using binary::AppendSized;
 using binary::AppendText;
 using binary::AppendVarint;
 using binary::CByteReader;
@@ -273,6 +274,10 @@ constexpr FStringLiteral IntermediateBucket = "Intermediate";
 // id for none) and its asset type as the registry holds it (Invalid for none, or for a target no record has) - hashed
 // together (HashRemapResolution).
 constexpr FStringLiteral RemapInputKind = "Remap";
+// A discovered input "MetaSection" "SubAssets.Renamed": what GetSubAssetRenames answered - the entries of that section of the
+// record's meta, in the file's order (HashSubAssetRenames; none for a record without one) - and nothing else of the meta.
+constexpr FStringLiteral MetaSectionInputKind = "MetaSection";
+constexpr FStringLiteral RenamedMetaSection = "SubAssets.Renamed";
 
 FString DescribeDiagnostic (const SDiagnostic& Diagnostic)
 {
@@ -827,27 +832,57 @@ bool StillDecodes (const SUnsavedPublication& Unsaved)
 constexpr FStringLiteral AbsentAssetInputKind = "Asset";
 
 // What a step's Output holds for a step that needs it (GetUpstream): the bucket and Key of its record, or, for a step
-// built in memory only (no record to read), why it was.
+// built in memory only (no record to read), why it was. A Translate step built in memory for its source's CRLF line endings
+// hands its values on here (Values), so the steps it feeds build in memory too and still load, as the step of any other
+// CRLF source does; no other step built in memory gives another one its output.
 struct SUpstreamSummary
 {
+	struct SValue
+	{
+		FString Name;
+		std::span<const uint8> Bytes;   // of the summary's own bytes, which live as long as the step that was handed them
+	};
+
 	FString Bucket;
 	hash::SContentHash Key;
-	FString InMemory;   // empty: stored in the DDC under Bucket and Key
+	FString InMemory;             // empty: stored in the DDC under Bucket and Key
+	std::vector<SValue> Values;   // in the order the step wrote them; none but for the case above
 };
 
-std::vector<uint8> EncodeUpstreamSummary (FStringView Bucket, const hash::SContentHash& Key, FStringView InMemory = FStringView())
+std::vector<uint8> EncodeUpstreamSummary (FStringView Bucket, const hash::SContentHash& Key, FStringView InMemory = FStringView(),
+	std::span<const SBuildOutputValue> Values = {})
 {
 	std::vector<uint8> bytes;
 	AppendText(bytes, Bucket);
 	AppendHash(bytes, Key);
 	AppendText(bytes, InMemory);
+	AppendVarint(bytes, Values.size());
+	for (const SBuildOutputValue& value : Values)
+	{
+		AppendText(bytes, value.Name);
+		AppendSized(bytes, value.Bytes);
+	}
 	return bytes;
 }
 
 bool DecodeUpstreamSummary (std::span<const uint8> Bytes, SUpstreamSummary& Out)
 {
 	CByteReader reader(Bytes);
-	return reader.ReadText(Out.Bucket) && reader.ReadHash(Out.Key) && reader.ReadText(Out.InMemory) && reader.IsAtEnd();
+	uint64 count = 0u;
+	if (!reader.ReadText(Out.Bucket) || !reader.ReadHash(Out.Key) || !reader.ReadText(Out.InMemory) || !reader.ReadVarint(count))
+	{
+		return false;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		SUpstreamSummary::SValue value;
+		if (!reader.ReadText(value.Name) || !reader.ReadSized(value.Bytes))
+		{
+			return false;
+		}
+		Out.Values.push_back(std::move(value));
+	}
+	return reader.IsAtEnd();
 }
 
 // A stored upstream output a step could not read: the record its summary names is gone or does not parse, or one of its
@@ -1295,6 +1330,91 @@ SStampedRead ReadStamped (FStringView MountPath, const std::filesystem::path& Pa
 }
 
 /**
+ * The meta of a step's file as Analyze reads it, on the step's worker: the file's, else - a Broken or lost one - its last good
+ * copy's while the record keeps the GUID that meta gave it (§4.6: the registry's conversion takes them from the view's METAS
+ * copy, ReadLastGoodMetaOf). Read once per plan of the step, when first asked for, so the settings the step is keyed with, the
+ * AnalyzeStamp its entry records and the renames its builder applies are all of one meta.
+ */
+class CRecordMeta
+{
+public:
+	explicit CRecordMeta (const SStepPlan& InPlan) noexcept
+		: Plan(InPlan)
+	{}
+
+	// Null for a file with no meta.
+	const SAssetMeta* Get ()
+	{
+		if (bRead)
+		{
+			return Meta;
+		}
+		bRead = true;
+		if (Plan.Mounts != nullptr)
+		{
+			if (const std::optional<std::filesystem::path> path = Plan.Mounts->FromMountPath(GetMetaPath(Plan.FileMountPath)))
+			{
+				if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(*path))
+				{
+					ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), Parsed);
+					if (Parsed.State == EMetaParseState::Ok)
+					{
+						Meta = &Parsed.Meta;
+					}
+				}
+			}
+		}
+		if (Meta == nullptr && Plan.View && ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), Parsed))
+		{
+			Meta = &Parsed.Meta;
+		}
+		return Meta;
+	}
+
+private:
+	const SStepPlan& Plan;
+	SMetaParseResult Parsed;
+	const SAssetMeta* Meta = nullptr;
+	bool bRead = false;
+};
+
+// The entries of Meta's SubAssets.Renamed (IBuildContext::GetSubAssetRenames), in the file's order: the one reading of the
+// section, which the builder's answer and the currency check of the input it recorded share. Meta may be null.
+std::vector<std::pair<FString, FString>> FindSubAssetRenames (const SAssetMeta* Meta)
+{
+	std::vector<std::pair<FString, FString>> renames;
+	if (Meta == nullptr || Meta->SubAssets.IsEmpty())
+	{
+		return renames;
+	}
+	const reflect::HDataNode renamed = Meta->SubAssets.GetRoot().FindChild("Renamed");
+	if (!renamed.IsMap())
+	{
+		return renames;
+	}
+	for (const reflect::SDataChild& entry : renamed.GetChildren())
+	{
+		if (const std::optional<FStringView> older = entry.Value.AsText(); older.has_value() && !older->IsEmpty())
+		{
+			renames.emplace_back(FString(entry.Key), FString(*older));
+		}
+	}
+	return renames;
+}
+
+// A MetaSection input's hash: the entries' labels, each with its length, in order.
+hash::SContentHash HashSubAssetRenames (std::span<const std::pair<FString, FString>> Renames)
+{
+	std::vector<uint8> bytes;
+	for (const auto& [label, older] : Renames)
+	{
+		AppendText(bytes, label);
+		AppendText(bytes, older);
+	}
+	return hash::HashContent(bytes);
+}
+
+/**
  * IBuildContext over one run of a step, on its worker: every input recorded as an SDdcInput (the step's discovered
  * inputs), upstream outputs read from the DDC through the summaries the scheduler hands the restarted step. A step whose
  * key holds no source (SStepPlan::bKeySource false: a step of a record with a Translate step) reads it here, on its first
@@ -1303,9 +1423,10 @@ SStampedRead ReadStamped (FStringView MountPath, const std::filesystem::path& Pa
 class CBuildContext final : public IBuildContext
 {
 public:
-	CBuildContext (const SStepPlan& InPlan, const CBuildStepContext& InStep, std::span<const uint8> InSource)
+	CBuildContext (const SStepPlan& InPlan, const CBuildStepContext& InStep, CRecordMeta& InMeta, std::span<const uint8> InSource)
 		: Plan(InPlan)
 		, StepContext(InStep)
+		, Meta(InMeta)
 		, Source(InSource)
 		, bLazySource(!InPlan.bKeySource && !InPlan.TransientTree)
 	{
@@ -1535,7 +1656,8 @@ public:
 	 * fallback), recorded as the Upstream input "I:<record id64>/<Value>". Missing with BUILD001 for a record whose importer
 	 * has no Translate step, and for a Translate step itself (its own intermediate is what it writes). Missing with nothing
 	 * reported when the Translate step's record holds no value named Value (that step wrote none): recorded as the Upstream
-	 * input with no hash, and the calling builder reports the consequence (one cause, one line).
+	 * input with no hash, and the calling builder reports the consequence (one cause, one line). The values of a Translate step
+	 * built in memory for a CRLF source come with its summary (SUpstreamSummary::Values).
 	 */
 	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
@@ -1566,6 +1688,21 @@ public:
 		{
 			bUnreliable = true;
 			return EInputResult::Failed;
+		}
+		if (!upstream.Values.empty())
+		{
+			for (const SUpstreamSummary::SValue& value : upstream.Values)
+			{
+				if (value.Name == Value)
+				{
+					Out.Bytes = value.Bytes;
+					Out.Hash = hash::HashContent(value.Bytes);
+					Inputs.push_back(SDdcInput { "Upstream", inputName, Out.Hash, value.Bytes.size() });
+					return EInputResult::Ok;
+				}
+			}
+			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
+			return EInputResult::Missing;
 		}
 		if (!upstream.InMemory.IsEmpty())
 		{
@@ -1867,6 +2004,14 @@ public:
 	SToolRunOptions ToolOptions;
 	SToolRun Tool;
 
+	// The record's row renames (FindSubAssetRenames), recorded as the one "MetaSection" input: only that section, so an edit of
+	// anything else in the meta leaves the step current.
+	void GetSubAssetRenames (std::vector<std::pair<FString, FString>>& Out) override
+	{
+		Out = FindSubAssetRenames(Meta.Get());
+		Inputs.push_back(SDdcInput { MetaSectionInputKind, RenamedMetaSection, HashSubAssetRenames(Out), 0u });
+	}
+
 	// M9c decision 11: the record has a Translate step - this step is one, or is fed by one (its plan's TranslateKey).
 	bool HasTranslate () const override
 	{
@@ -1906,6 +2051,7 @@ public:
 
 	const SStepPlan& Plan;
 	const CBuildStepContext& StepContext;
+	CRecordMeta& Meta;
 	std::span<const uint8> Source;
 	const bool bLazySource;              // the source is outside the key: ReadSource reads it as a File input
 	bool bSourceRead = false;
@@ -1926,11 +2072,11 @@ public:
 // ---------------- A step on its worker ----------------
 
 /**
- * Whether a recorded discovered input still has its content, judged on a worker (I/O allowed). OutStamps, when given, gets
- * the stamp of a File input found current (SBuildFileStamp: read whole between two equal stats), so a state or DDC hit
- * records what the main thread judges it by next time.
+ * Whether a recorded discovered input still has its content, judged on a worker (I/O allowed). Meta: the meta the step reads.
+ * OutStamps, when given, gets the stamp of a File input found current (SBuildFileStamp: read whole between two equal stats),
+ * so a state or DDC hit records what the main thread judges it by next time.
  */
-bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Step, const SDdcInput& Input,
+bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Step, CRecordMeta& Meta, const SDdcInput& Input,
 	std::vector<SBuildFileStamp>* OutStamps = nullptr)
 {
 	if (Input.Kind == "File")
@@ -1951,6 +2097,10 @@ bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Ste
 	if (Input.Kind == RemapInputKind)
 	{
 		return Plan.View && HashRemapResolution(FindRemapTarget(*Plan.View, Plan.RecordId, Input.Name.View())) == Input.Hash;
+	}
+	if (Input.Kind == MetaSectionInputKind)
+	{
+		return Input.Name == RenamedMetaSection && HashSubAssetRenames(FindSubAssetRenames(Meta.Get())) == Input.Hash;
 	}
 	if (Input.Kind == "Schema")
 	{
@@ -2144,6 +2294,7 @@ public:
 		// (CBuildContext::ReadSource, a recorded File input). Its stat when it was read stays for RunTool's re-check (decision
 		// 22) and the label index's key (decision 29).
 		SourceStat.reset();
+		Meta.emplace(Plan);
 		std::vector<uint8> source;
 		const hash::SContentHash* sourceHash = nullptr;
 		if (Plan.TransientTree)
@@ -2275,14 +2426,14 @@ public:
 		{
 			return RunCheck(source, settings);
 		}
-		const bool bTransient = Plan.Kind == EStepKind::Transient || Plan.BuilderInfo.Cache == ECachePolicy::Transient
-			|| (!Plan.TransientTree && IsCrLfHashedText(Plan.FileMountPath, source));
+		const bool bCrLf = !Plan.TransientTree && (bFedFromMemory || IsCrLfHashedText(Plan.FileMountPath, source));
+		const bool bTransient = Plan.Kind == EStepKind::Transient || Plan.BuilderInfo.Cache == ECachePolicy::Transient || bCrLf;
 		if (bTransient)
 		{
 			const FString why = Plan.TransientTree ? FString("an unsaved edit")
 				: Plan.BuilderInfo.Cache == ECachePolicy::Transient ? FString::Format("the {} builder keeps its outputs in memory", Plan.BuilderName)
 				: FString::Format("VCS001: its source {} has CRLF line endings", Plan.FileMountPath);
-			return RunTransient(source, settings, why);
+			return RunTransient(source, settings, why, bCrLf && Plan.Translator != nullptr);
 		}
 
 		// 4. BuildState: the recorded entry is still current. A Translate step's File inputs' stamps are taken anew as they are
@@ -2345,7 +2496,7 @@ public:
 			// The stamps of every input set the manifest tried, a Translate step's: kept for the matched set's files.
 			std::vector<SBuildFileStamp> judged;
 			std::vector<SBuildFileStamp>* const judging = RecordsFileStamps(Plan) ? &judged : nullptr;
-			const auto isCurrent = [this, judging] (const SDdcInput& Input) { return IsInputCurrentOnWorker(Plan, Step, Input, judging); };
+			const auto isCurrent = [this, judging] (const SDdcInput& Input) { return IsInputCurrentOnWorker(Plan, Step, *Meta, Input, judging); };
 			std::optional<SDdcRecord> record = Plan.Ddc->Get(Plan.Bucket, Out.Entry.StaticKey, isCurrent, EDdcRead::MetadataOnly, &match);
 			if (record)
 			{
@@ -2489,11 +2640,11 @@ private:
 	/**
 	 * The values of the record's Translate step this step reads (IsDeclaredValue: texture-2), by output hash, into OutDeclared,
 	 * from the summary the scheduler handed this step: its DDC record's metadata, the values in their order (as the main thread
-	 * takes them from its BuildState entry, DeclaredFromEntry). None for a Translate step built in memory only: this step keys
-	 * without them, and its builder's
-	 * GetIntermediate says why it cannot read the value. A record gone or damaged behind the Translate step's current entry
-	 * (M8 decision 2) is reported as GetIntermediate reports it - the Translate step is rebuilt with the repair and this
-	 * step's request runs again - and fails this run: the result returned.
+	 * takes them from its BuildState entry, DeclaredFromEntry). Those of a Translate step built in memory for a CRLF source are in
+	 * its summary, and this step then builds in memory too (bFedFromMemory). None for one built in memory for another reason:
+	 * this step keys without them, and its builder's GetIntermediate says why it cannot read the value. A record gone or
+	 * damaged behind the Translate step's current entry (M8 decision 2) is reported as GetIntermediate reports it - the
+	 * Translate step is rebuilt with the repair and this step's request runs again - and fails this run: the result returned.
 	 */
 	std::optional<SBuildStepResult> ReadDeclared (std::span<const uint8> Summary, std::vector<SDeclaredValue>& OutDeclared)
 	{
@@ -2502,6 +2653,14 @@ private:
 		{
 			Out.bRecordFailure = false;
 			return Fail("its Translate step's summary does not decode");
+		}
+		bFedFromMemory = !upstream.Values.empty();
+		for (const SUpstreamSummary::SValue& value : upstream.Values)
+		{
+			if (IsDeclaredValue(Plan.KeyParts.Label.View(), value.Name.View()))
+			{
+				OutDeclared.push_back(SDeclaredValue { value.Name, hash::HashContent(value.Bytes), value.Bytes.size() });
+			}
 		}
 		if (!upstream.InMemory.IsEmpty())
 		{
@@ -2540,7 +2699,7 @@ private:
 	 * term (M9c decision 29; the cross-piece review's unavailable-1: the labels never depend on the Types filter or Validation,
 	 * which act on Analyze's result), which that Analyze computes alike; unset when the stamp is unknown.
 	 */
-	SResolvedSettings ResolveSettings (uint64& OutStamp, std::optional<uint64>* OutAnalyzeHash = nullptr) const
+	SResolvedSettings ResolveSettings (uint64& OutStamp, std::optional<uint64>* OutAnalyzeHash = nullptr)
 	{
 		OutStamp = 0u;
 		if (Plan.Rules == nullptr)
@@ -2553,31 +2712,12 @@ private:
 		{
 			return {};
 		}
-		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does - a Broken or lost one's are its last good
-		// meta's while the record keeps the GUID that meta gave it (§4.6: the registry's conversion takes them from the view's
-		// METAS copy, ReadLastGoodMetaOf), never the rules' alone, so the step builds with the settings its record was analyzed
-		// with, and a tool step keys the label index as that Analyze reads it (the XF3 review's label lens 4, Codex 3).
-		SMetaParseResult meta;
+		// The meta's Settings beat every rule (§3.5.2): from the meta as Analyze reads it (CRecordMeta: a Broken or lost one's are
+		// its last good meta's), never the rules' alone, so the step builds with the settings its record was analyzed with, and a
+		// tool step keys the label index as that Analyze reads it (the XF3 review's label lens 4, Codex 3).
 		SFileFacts facts;
 		facts.Type = Plan.RecordType;
-		if (Plan.Mounts != nullptr)
-		{
-			if (const std::optional<std::filesystem::path> metaPath = Plan.Mounts->FromMountPath(GetMetaPath(Plan.FileMountPath)))
-			{
-				if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(*metaPath))
-				{
-					ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), meta);
-					if (meta.State == EMetaParseState::Ok)
-					{
-						facts.Meta = &meta.Meta;
-					}
-				}
-			}
-		}
-		if (facts.Meta == nullptr && Plan.View && ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), meta))
-		{
-			facts.Meta = &meta.Meta;
-		}
+		facts.Meta = Meta->Get();
 		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
 		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
 		{
@@ -2722,11 +2862,11 @@ private:
 		FreshLabels.reset();
 	}
 
-	bool AreInputsCurrent (std::span<const SDdcInput> Inputs, std::vector<SBuildFileStamp>* OutStamps) const
+	bool AreInputsCurrent (std::span<const SDdcInput> Inputs, std::vector<SBuildFileStamp>* OutStamps)
 	{
 		for (const SDdcInput& input : Inputs)
 		{
-			if (!IsInputCurrentOnWorker(Plan, Step, input, OutStamps))
+			if (!IsInputCurrentOnWorker(Plan, Step, *Meta, input, OutStamps))
 			{
 				return false;
 			}
@@ -2765,7 +2905,7 @@ private:
 	EBuildResult Build (std::span<const uint8> Source, const SResolvedSettings& Settings, SBuildOutputs& Outputs, std::vector<SDdcInput>& OutInputs,
 		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics, SToolRunOptions ToolOptions = {})
 	{
-		CBuildContext context(Plan, Step, Source);
+		CBuildContext context(Plan, Step, *Meta, Source);
 		// What RunTool needs of the run (M9c decision 22), and afterwards what it did (LastTool).
 		context.KeyedTool = Out.KeyedTool ? &*Out.KeyedTool : nullptr;
 		context.SourceStat = SourceStat;
@@ -2982,8 +3122,10 @@ private:
 		return std::nullopt;
 	}
 
-	// An in-memory build (decisions 25, 46). InMemory says why, for a step that needs this one as its upstream.
-	SBuildStepResult RunTransient (std::span<const uint8> Source, const SResolvedSettings& Settings, FStringView InMemory)
+	// An in-memory build (decisions 25, 46). InMemory says why, for a step that needs this one as its upstream. bHandOn (a
+	// Translate step of a CRLF source): its values go into the summary (SUpstreamSummary::Values) for the steps it feeds, and
+	// into no heap block, since nothing publishes them.
+	SBuildStepResult RunTransient (std::span<const uint8> Source, const SResolvedSettings& Settings, FStringView InMemory, bool bHandOn = false)
 	{
 		Out.bTransient = true;
 		SBuildOutputs outputs;
@@ -3011,6 +3153,12 @@ private:
 		if (const FString why = CheckOutputs(outputs, Plan.Translator == nullptr); !why.IsEmpty())
 		{
 			return Fail(FString::Format("the {} builder's outputs cannot be published: {}", Plan.BuilderName, why));
+		}
+		if (bHandOn)
+		{
+			Out.Entry.Status = EBuildStatus::Ok;
+			Out.bSucceeded = true;
+			return SBuildStepResult::Success(EncodeUpstreamSummary(FStringView(), hash::SContentHash {}, InMemory, outputs.Values));
 		}
 		CAssetHeap& heap = Plan.Heap != nullptr ? *Plan.Heap : CAssetHeap::Get();
 		for (const SBuildOutputValue& value : outputs.Values)
@@ -3051,6 +3199,8 @@ private:
 	SStepOutcome& Out;
 	CBuildStepContext& Step;
 	std::vector<SBuildFileStamp> BuildFileStamps;   // the last Build's File inputs' stamps (CBuildContext::FileStamps)
+	std::optional<CRecordMeta> Meta;                // the file's meta, read at most once per plan of the step (RunKeyed)
+	bool bFedFromMemory = false;                    // its Translate step was built in memory and handed its values on (ReadDeclared)
 	// M9c (decisions 22-24, 29): what the last Build's RunTool did; the re-check's discard that plans the step again
 	// (Execute); the source's stat when this plan's run read it; the AnalyzeHash its record's Analyze sees; and the Labels
 	// value of this run's build, for the label index.
@@ -3867,7 +4017,11 @@ struct CBuildService::SImpl
 	/**
 	 * Whether a recorded input that names no file and no upstream is current on the main thread, now: a Schema input by the
 	 * types; a Path, Remap or absent-asset input by the registry's resolution, as the build recorded it (the one resolution
-	 * ResolvePathText, FindRemapTarget and GetUpstream make). False for any other kind.
+	 * ResolvePathText, FindRemapTarget and GetUpstream make); a MetaSection input by the record's AnalyzeStamp, which covers the
+	 * meta's whole SubAssets (Rules.cpp) for an importer whose settings the step resolved from that meta: the stamp the entry was
+	 * built for is the record's, so are its renames. An importer without settings has only the plain case: no meta in the
+	 * registry, no renames recorded. (Another stamp, or a meta beside such a file: the worker reads it.) False for any other
+	 * kind.
 	 */
 	[[nodiscard]] bool IsResolutionCurrentOnMainThread (const SStepPlan& Plan, const SDdcInput& Input) const
 	{
@@ -3885,6 +4039,14 @@ struct CBuildService::SImpl
 		{
 			return HashRemapResolution(FindRemapTarget(view, Plan.RecordId, Input.Name.View())) == Input.Hash;
 		}
+		if (Input.Kind == MetaSectionInputKind)
+		{
+			if (Plan.bImporterHasSettings)
+			{
+				return Plan.Previous && Plan.Previous->AnalyzeStamp != 0u && Plan.Previous->AnalyzeStamp == Plan.AnalyzeStamp;
+			}
+			return !view.FindMetaOfSource(Plan.FileMountPath) && Input.Hash == HashSubAssetRenames({});
+		}
 		if (Input.Kind == AbsentAssetInputKind)
 		{
 			// It appeared (or the scan cannot tell yet): not current.
@@ -3895,10 +4057,10 @@ struct CBuildService::SImpl
 	}
 
 	/**
-	 * Whether every input Entry recorded can be judged current with no I/O, and is: Schema, Path, Remap and absent-asset
-	 * inputs from the registry and the types; a File input by the registry's hash of it, else - the registry hashes no file
-	 * without a record - by the stamp Entry recorded it at while the registry's stat of the file is still that one; an
-	 * Upstream input by the Upstream rule (JudgeUpstream, M9a decision 12: its step's own entry current by this rule and
+	 * Whether every input Entry recorded can be judged current with no I/O, and is: Schema, Path, Remap, MetaSection and
+	 * absent-asset inputs from the registry and the types; a File input by the registry's hash of it, else - the registry
+	 * hashes no file without a record - by the stamp Entry recorded it at while the registry's stat of the file is still that
+	 * one; an Upstream input by the Upstream rule (JudgeUpstream, M9a decision 12: its step's own entry current by this rule and
 	 * recording the input's hash for the named value). False also when one needs a read: the step runs on a worker then.
 	 * Depth: how many upstream judgements down this is (a guard; the memo already ends a recorded cycle). OutUpstreams gets
 	 * the scheduler keys of the upstream steps found current.
@@ -3908,7 +4070,8 @@ struct CBuildService::SImpl
 		const CRegistryView& view = Desc.Registry->Live();
 		for (const SDdcInput& input : Entry.Inputs)
 		{
-			if (input.Kind == "Schema" || input.Kind == "Path" || input.Kind == RemapInputKind || input.Kind == AbsentAssetInputKind)
+			if (input.Kind == "Schema" || input.Kind == "Path" || input.Kind == RemapInputKind || input.Kind == MetaSectionInputKind
+				|| input.Kind == AbsentAssetInputKind)
 			{
 				if (!IsResolutionCurrentOnMainThread(Plan, input))
 				{

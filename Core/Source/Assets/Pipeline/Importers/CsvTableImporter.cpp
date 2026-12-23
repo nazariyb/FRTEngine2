@@ -15,7 +15,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/Pipeline/TreeCache.h"
-#include "Assets/Pipeline/TypeNames.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Containers/StringMap.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
@@ -605,8 +605,8 @@ public:
 		return true;
 	}
 
-	// The builder of its table (M7 decision 21: Core's importers name their own builds): DataTable, which reads the CSV
-	// through Translate below - for a record of asset type frt.DataTable, as GetImporterBuilds' Core routing named it.
+	// The builder of its table (M7 decision 21: Core's importers name their own builds): DataTable, which reads what the
+	// Translate step below wrote - for a record of asset type frt.DataTable, as GetImporterBuilds' Core routing named it.
 	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		if (Analysis.AssetType == EAssetTypeIndex::DataTable)
