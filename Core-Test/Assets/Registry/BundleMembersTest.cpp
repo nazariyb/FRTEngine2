@@ -854,5 +854,18 @@ TEST(BundleMembersTest, TheCatalogListsABundlesMembersByIdAndDrainChangedNamesAR
 	commit("UI");
 	EXPECT_EQ(drain(), std::vector<SAssetId64> { rifle }) << "only a member's bundle changed";
 	EXPECT_EQ(BundleOf(catalog, RiflePath, "UI"), IdsOf({ "/Project/Parts/Mesh.frt" }));
+
+	// An asset built from the rifle reads the rifle's outputs, never its bundles: they change it no more than a label would.
+	constexpr FStringView ScopedPath = "/Project/Weapons/Scoped.frt";
+	SRegistryDelta scoped;
+	SEdgeDecl base = MakeSoft(RiflePath, "Base");
+	base.Flags = EDepFlags::Declared | EDepFlags::Build;
+	AddAsset(scoped, ScopedPath, types.Weapon, { base });
+	SAssetRegistryTestAccess::Commit(registry, std::move(scoped));
+	const SAssetId64 scopedId = MakeAssetId64(SAssetId { GuidOf(ScopedPath), 0u });
+	ASSERT_TRUE(catalog.Find(scopedId).has_value());
+	(void)drain();
+	commit("World");
+	EXPECT_EQ(drain(), std::vector<SAssetId64> { rifle });
 	registry.ShutDown();
 }

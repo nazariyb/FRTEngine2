@@ -434,7 +434,9 @@ struct CRegistryCatalog::SImpl
 	 * counts once, by its id, and the parts are summed: a visited set ends a cycle, reads a base that several upstreams
 	 * share once (no walk per path, so a lattice of shared upstreams costs its records, not its paths), and leaves no depth
 	 * cap behind which a deep base's edit would go unseen; and the value does not depend on the order the edges are
-	 * visited in. A record without upstream edges has its own part alone (and allocates nothing for the walk).
+	 * visited in. A record without upstream edges has its own part alone (and allocates nothing for the walk). The record's
+	 * own bundle members count, not its upstreams': a build reads no bundle, so a base whose bundles alone change is the only
+	 * one to be named.
 	 */
 	[[nodiscard]] uint64 InputsOf (SAssetId64 Id, std::unordered_map<uint32, uint64>* Owners) const
 	{
@@ -445,7 +447,7 @@ struct CRegistryCatalog::SImpl
 			return NoRecord;
 		}
 		std::vector<SRecordId> frontier;
-		const uint64 own = OwnInputsOf(*record, Owners, frontier);
+		const uint64 own = OwnInputsOf(*record, true, Owners, frontier);
 		if (frontier.empty())
 		{
 			return own;
@@ -462,7 +464,7 @@ struct CRegistryCatalog::SImpl
 			}
 			CWords fold;
 			fold.Add(IdOf(upstream).Value);
-			fold.Add(OwnInputsOf(upstream, Owners, frontier));
+			fold.Add(OwnInputsOf(upstream, false, Owners, frontier));
 			upstreamSum += fold.Hash();
 		}
 		CWords words;
@@ -471,9 +473,9 @@ struct CRegistryCatalog::SImpl
 		return words.Hash() | 1u;   // never NoRecord
 	}
 
-	// InputsOf's own part of one valid record, its upstreams left out (the whole InputsOf of a record without any); the
-	// records its resolved upstream edges reach are added to Upstreams.
-	[[nodiscard]] uint64 OwnInputsOf (SRecordId Record, std::unordered_map<uint32, uint64>* Owners, std::vector<SRecordId>& Upstreams) const
+	// InputsOf's own part of one valid record, its upstreams left out (the whole InputsOf of a record without any), its bundle
+	// members with bBundles; the records its resolved upstream edges reach are added to Upstreams.
+	[[nodiscard]] uint64 OwnInputsOf (SRecordId Record, bool bBundles, std::unordered_map<uint32, uint64>* Owners, std::vector<SRecordId>& Upstreams) const
 	{
 		const CRegistryView& view = View();
 		const SRegistryTables& tables = GetTables(view);
@@ -489,18 +491,21 @@ struct CRegistryCatalog::SImpl
 		else
 		{
 			words.Add(static_cast<uint64>(view.GetRowType(Record)));
-			uint64 bundleSum = 0u;   // in any order, as the edges below
-			view.ForEachBundleMember(Record, [&] (const SBundleMemberView& Member)
+			if (bBundles)
 			{
-				CWords member;
-				member.Add(HashPortable(Member.Bundle));
-				member.AddBytes(Member.TargetId.Guid.Bytes);
-				member.Add(Member.TargetId.SubId);
-				member.Add(IdOf(Member.To).Value);
-				member.AddText(Member.TargetPath);
-				bundleSum += member.Hash();
-			});
-			words.Add(bundleSum);
+				uint64 bundleSum = 0u;   // in any order, as the edges below
+				view.ForEachBundleMember(Record, [&] (const SBundleMemberView& Member)
+				{
+					CWords member;
+					member.Add(HashPortable(Member.Bundle));
+					member.AddBytes(Member.TargetId.Guid.Bytes);
+					member.Add(Member.TargetId.SubId);
+					member.Add(IdOf(Member.To).Value);
+					member.AddText(Member.TargetPath);
+					bundleSum += member.Hash();
+				});
+				words.Add(bundleSum);
+			}
 		}
 		// Its edges, as they resolve now, in any order (a compaction may reorder them): a resolution that changed changes its
 		// closure and its build's path inputs. What the source wrote changes with the source, which the file's stat covers.
