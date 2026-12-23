@@ -172,7 +172,7 @@ struct SCatalogNode
 	std::vector<std::vector<SKeyTest>> TypeTests;   // by TypeId
 	std::vector<SKeyTest> Tests;                // of system columns
 	std::vector<uint64> Ids;                    // assets named by id
-	std::vector<std::pair<uint64, uint64>> RowIds;  // rows named by id: the table, the row
+	std::vector<std::pair<uint64, uint64>> RowIds;  // rows named by id, ascending: the table, the row
 	std::vector<uint64> Tables;
 	std::vector<std::vector<SCatalogNode>> AnyOf;
 	bool bHasIds = false;
@@ -535,27 +535,81 @@ private:
 	void CompileIds (const SAssetQuery& Query, SCatalogNode& Out)
 	{
 		Out.bHasIds = !Query.Guids.empty();
+		// An id that names nothing here matches nothing.
 		for (const SAssetId& id : Query.Guids)
 		{
-			// An id that names nothing here matches nothing.
-			const SAssetId64 canonical = Catalog.ResolveAlias(MakeAssetId64(id));
-			if (!Plan.bRows)
+			if (Plan.bRows)
 			{
-				if (canonical.IsValid())
+				if (const std::optional<SRowKey> row = FindRow(id))
 				{
-					Out.Ids.push_back(canonical.Value);
+					Out.RowIds.emplace_back(row->Table.Value, row->RowId);
 				}
-				continue;
 			}
-			// A row: its table's id and its own SubId, unless the whole id is another's alias.
-			const std::optional<SAssetId> named = canonical.IsValid() ? Catalog.FindAssetId(canonical) : std::nullopt;
-			const SAssetId& row = named ? *named : id;
-			const SAssetId64 table = Catalog.ResolveAlias(MakeAssetId64(SAssetId { row.Guid, 0u }));
-			if (table.IsValid() && row.SubId != 0u)
+			else if (const SAssetId64 canonical = Catalog.ResolveAlias(MakeAssetId64(id)); canonical.IsValid())
 			{
-				Out.RowIds.emplace_back(table.Value, row.SubId);
+				Out.Ids.push_back(canonical.Value);
 			}
 		}
+		std::sort(Out.RowIds.begin(), Out.RowIds.end());
+	}
+
+	// ---- Rows by id ----
+	// The view alone answers for rows: a dev catalog has a record of each, a package's has none, and the aliases that lead to
+	// one are not the same in both (an id made of the key of a row that keeps another id is one in a package alone).
+
+	// A shipped row: by its table's id and its own, by an id it had before, or by the one its key alone would give (KeyIds).
+	[[nodiscard]] std::optional<SRowKey> FindRow (const SAssetId& Id) const
+	{
+		if (Id.SubId == 0u)
+		{
+			return std::nullopt;
+		}
+		const SAssetId64 owner = Catalog.ResolveAlias(MakeAssetId64(SAssetId { Id.Guid, 0u }));
+		const SCatalogTable* table = owner.IsValid() ? FindCatalogRowTable(View, owner) : nullptr;
+		if (table != nullptr && FindCatalogRow(*table, Id.SubId))
+		{
+			return SRowKey { owner, Id.SubId };
+		}
+		return FindRowByOtherId(MakeAssetId64(Id));
+	}
+
+	[[nodiscard]] std::optional<SRowKey> FindRowByOtherId (SAssetId64 Id) const
+	{
+		const SAssetId64 canonical = Catalog.ResolveAlias(Id);
+		if (canonical.IsValid() && canonical != Id)
+		{
+			const std::optional<SRowKey> row = FindRowOf([canonical] (const SCatalogTable& Table, const SGuid& Guid) -> std::optional<uint64>
+			{
+				const auto it = std::find_if(Table.Ids.begin(), Table.Ids.end(),
+					[&] (uint64 RowId) { return MakeAssetId64(SAssetId { Guid, RowId }) == canonical; });
+				return it != Table.Ids.end() ? std::optional<uint64>(*it) : std::nullopt;
+			});
+			if (row)
+			{
+				return row;
+			}
+		}
+		return FindRowOf([Id] (const SCatalogTable& Table, const SGuid& Guid) -> std::optional<uint64>
+		{
+			const auto it = std::find_if(Table.KeyIds.begin(), Table.KeyIds.end(),
+				[&] (const SCatalogKeyId& Key) { return MakeAssetId64(SAssetId { Guid, Key.KeyHash }) == Id; });
+			return it != Table.KeyIds.end() ? std::optional<uint64>(it->RowId) : std::nullopt;
+		});
+	}
+
+	// The row that Search answers for a shipped table, given the table asset's GUID.
+	template <typename TSearch>
+	[[nodiscard]] std::optional<SRowKey> FindRowOf (TSearch&& Search) const
+	{
+		for (const SCatalogTable& table : View.Rows)
+		{
+			const std::optional<SAssetId> owner = Catalog.FindAssetId(table.Owner);
+			if (const std::optional<uint64> row = owner ? Search(table, owner->Guid) : std::nullopt)
+			{
+				return SRowKey { table.Owner, *row };
+			}
+		}
+		return std::nullopt;
 	}
 
 	// `table:` terms: each names a shipped table, and its rows' type is in scope.
@@ -606,9 +660,7 @@ private:
 	{
 		if (Value.Type != ETagType::None)
 		{
-			// An id from code: the column holds canonical ones. One that names nothing stays, as a dangling reference does.
-			const SAssetId64 canonical = Catalog.ResolveAlias(SAssetId64 { Value.Bits });
-			OutId64 = canonical.IsValid() ? canonical.Value : Value.Bits;
+			OutId64 = GetColumnId(SAssetId64 { Value.Bits });
 			return true;
 		}
 		SAssetId64 id;
@@ -618,6 +670,20 @@ private:
 		}
 		OutId64 = id.Value;
 		return true;
+	}
+
+	// An id from code as a reference column holds it: the one its asset or row has now. One that leads to nothing that ships
+	// stays what it is, as a dangling reference does: a package does not know where it leads.
+	[[nodiscard]] uint64 GetColumnId (SAssetId64 Id) const
+	{
+		const SAssetId64 canonical = Catalog.ResolveAlias(Id);
+		if (canonical == Id || (canonical.IsValid() && FindShippedAsset(View, canonical)))
+		{
+			return canonical.Value;
+		}
+		const std::optional<SRowKey> row = FindRowByOtherId(Id);
+		const std::optional<SAssetId> table = row ? Catalog.FindAssetId(row->Table) : std::nullopt;
+		return table ? MakeAssetId64(SAssetId { table->Guid, row->RowId }).Value : Id.Value;
 	}
 
 	/**

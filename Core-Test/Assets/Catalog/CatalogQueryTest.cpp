@@ -377,6 +377,75 @@ TEST(CatalogQueryTest, AReferenceLiteralIsATextFormOfADocument)
 	EXPECT_EQ(world.Run(SAssetQuery().WithId(SAssetId { TestGuid(30u), 0u })), FNames {}) << "it does not ship";
 }
 
+// The columns hold the id an asset has now, whatever becomes of the asset. A dev catalog knows the former ids of assets that do
+// not ship as well; a package's does not, so an id from code that leads to one stays what it is.
+TEST(CatalogQueryTest, AnAliasOfAnAssetThatDoesNotShipFindsNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CQueryWorld world;
+	world.AddAsset(14u, world.Types.Relic, "Bell", { { "Holder", { CHandCatalogView::Ref(TestId(30u)) } } }, false, "TheBell");
+	world.Catalog.AddAlias(TestId(42u), TestId(30u));
+	world.Use();
+	const auto byHolder = [&world] (SAssetId64 Id) { return world.Run(SAssetQuery().Where("Holder", ECompare::Eq, CHandCatalogView::Ref(Id))); };
+	EXPECT_EQ(byHolder(TestId(30u)), FNames { "Bell" }) << "its own id is in the package's column";
+	EXPECT_EQ(byHolder(TestId(42u)), FNames {}) << "its former one is nowhere in the package";
+}
+
+// A row by its own id, by one it had before (an alias), and by the id its key alone would give where it keeps another. A dev
+// catalog has a record of each row and knows no alias for the last; a package's has no row records, and an alias for both.
+TEST(CatalogQueryTest, ARowIsNamedByEveryIdThatLeadsToItInDevAndInAPackage)
+{
+	FRT_TEST_MEMORY_POOL();
+	for (const bool bPackage : { false, true })
+	{
+		SCOPED_TRACE(bPackage ? "package" : "dev");
+		CQueryWorld world;
+		const auto rowOf = [] (uint32 Table, uint64 RowId) { return SAssetId { TestGuid(Table), RowId }; };
+		const SAssetId orc = rowOf(20u, MakeRowId("Orc"));
+		const SAssetId ent = rowOf(20u, 77u);
+		const SAssetId formerOrc = rowOf(20u, MakeRowId("Goblin"));
+		const SAssetId entsKey = rowOf(20u, MakeRowId("Ent"));
+		world.AddAsset(14u, world.Types.Relic, "Bell", { { "Holder", { CHandCatalogView::Ref(MakeAssetId64(orc)) } } }, false, "TheBell");
+		world.AddAsset(15u, world.Types.Relic, "Drum", { { "Holder", { CHandCatalogView::Ref(MakeAssetId64(ent)) } } }, false, "TheDrum");
+		for (const SAssetId& row : { orc, ent })
+		{
+			if (bPackage)
+			{
+				world.Catalog.Add(MakeAssetId64(row), EAssetTypeIndex::Unknown);   // nothing says whose row it is
+			}
+			else
+			{
+				world.Catalog.Add(row, EAssetTypeIndex::Unknown, world.Types.StatRow);
+			}
+		}
+		world.Catalog.AddAlias(MakeAssetId64(formerOrc), MakeAssetId64(orc));
+		if (bPackage)
+		{
+			world.Catalog.AddAlias(MakeAssetId64(entsKey), MakeAssetId64(ent));
+		}
+		world.Use();
+
+		const auto rowsWithId = [&world] (const SAssetId& Id) { return world.RunRows(SAssetQuery().OfType("CatalogTest.StatRow").WithId(Id)); };
+		EXPECT_EQ(rowsWithId(orc), FNames { "Stats.Orc" });
+		EXPECT_EQ(rowsWithId(formerOrc), FNames { "Stats.Orc" });
+		EXPECT_EQ(rowsWithId(ent), FNames { "Stats.Ent" });
+		EXPECT_EQ(rowsWithId(entsKey), FNames { "Stats.Ent" });
+		EXPECT_EQ(rowsWithId(rowOf(41u, orc.SubId)), FNames { "Stats.Orc" }) << "the table by its former id";
+		EXPECT_EQ(rowsWithId(rowOf(20u, MakeRowId("Troll"))), FNames {});
+		EXPECT_EQ(rowsWithId(rowOf(20u, 0u)), FNames {}) << "the table itself";
+		EXPECT_EQ(world.RunRows(SAssetQuery().OfType("CatalogTest.StatRow").WithId(entsKey).WithId(formerOrc).WithId(rowOf(21u, orc.SubId)).WithId(orc)).size(), 3u)
+			<< "each once, of two tables";
+		const auto byHolder = [&world] (const SAssetId& Id)
+		{
+			return world.Run(SAssetQuery().Where("Holder", ECompare::Eq, CHandCatalogView::Ref(MakeAssetId64(Id))));
+		};
+		EXPECT_EQ(byHolder(orc), FNames { "Bell" });
+		EXPECT_EQ(byHolder(formerOrc), FNames { "Bell" });
+		EXPECT_EQ(byHolder(ent), FNames { "Drum" });
+		EXPECT_EQ(byHolder(entsKey), FNames { "Drum" });
+	}
+}
+
 TEST(CatalogQueryTest, WhatAPackageLacksDoesNotCompileAndTheMessageSaysWhatToDo)
 {
 	FRT_TEST_MEMORY_POOL();
