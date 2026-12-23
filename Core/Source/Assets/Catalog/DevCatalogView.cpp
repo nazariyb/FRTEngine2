@@ -71,6 +71,7 @@ struct CDevCatalogView::SImpl
 		}
 		else
 		{
+			CookRules->TakeEditedMetas(view, changed);
 			CCookMembers members(view, *CookRules, false);
 			UpdateCatalogView(view, members, Keys, changed, Data);
 		}

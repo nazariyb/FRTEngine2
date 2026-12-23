@@ -265,17 +265,26 @@ struct CStoredCookRules::SImpl
 			return SCookRule { GetTables(View).Assets.CookRule[Data.Record.Value], FString() };   // Data is a file's record: its row
 		}
 		const auto [it, bInserted] = Resolved.try_emplace(Data.Id64.Value);
-		if (bInserted || it->second.Revision != Data.Revision)
+		const uint64 metaHash = GetMetaHash(View, Data.Record);
+		if (bInserted || it->second.Revision != Data.Revision || it->second.MetaHash != metaHash)
 		{
-			it->second = { Data.Revision, Rules.Resolve(View, Data, false).Rule };
+			it->second = { Data.Revision, metaHash, Rules.Resolve(View, Data, false).Rule };
 			++ResolvedCount;
 		}
 		return SCookRule { it->second.Rule, FString() };
 	}
 
+	// The hash of the meta of File, a file's record, as its FILES row holds it.
+	[[nodiscard]] static uint64 GetMetaHash (const CRegistryView& View, SRecordId File)
+	{
+		const SRegistryTables& tables = GetTables(View);
+		return tables.Files.MetaHash[tables.Assets.File[File.Value]];
+	}
+
 	struct SResolved
 	{
 		uint64 Revision = 0u;                          // the one that last changed the record
+		uint64 MetaHash = 0u;
 		ECookRule Rule = ECookRule::Auto;
 	};
 
@@ -295,6 +304,20 @@ CStoredCookRules::~CStoredCookRules () = default;
 uint32 CStoredCookRules::GetResolvedCount () const noexcept
 {
 	return Impl->ResolvedCount;
+}
+
+void CStoredCookRules::TakeEditedMetas (const CRegistryView& View, std::vector<SAssetId64>& Out)
+{
+	std::erase_if(Impl->Resolved, [&] (const auto& Entry)
+	{
+		const std::optional<SRecordId> file = View.Find(SAssetId64 { Entry.first });
+		if (file && !file->IsSubEntry() && SImpl::GetMetaHash(View, *file) == Entry.second.MetaHash)
+		{
+			return false;
+		}
+		Out.push_back(SAssetId64 { Entry.first });
+		return true;
+	});
 }
 
 

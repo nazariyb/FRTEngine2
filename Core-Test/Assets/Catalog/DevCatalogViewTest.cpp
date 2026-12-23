@@ -344,6 +344,47 @@ TEST_F(DevCatalogViewTest, ACommitThatTouchesOneTypeMakesOneTableAndARuleFileMak
 	EXPECT_EQ(dev.GetCounters().RulesResolved, 0u) << "no rule depends on the target any more";
 }
 
+// Where a rule depends on the target the registry's column is not asked, and an edit of a meta's Cook: that leaves the column
+// as it was changes no record: the file's row alone says that its meta is another.
+TEST_F(DevCatalogViewTest, AMetaEditedAloneCountsWhereTheRuleDependsOnTheTarget)
+{
+	Tree->WriteProjectRules("FormatVersion: 1\nRules:\n"
+		"  - { Match: \"/Project/Ruled/**\", Cook: Always, Targets: { Win64-D3D12: { Cook: Never }, Win64-Headless: { Cook: Never } } }\n");
+	Write("Gear/A.frt", "$type: CatalogTest.Gear\n");
+	Write("Ruled/B.frt", "$type: CatalogTest.Gear\n");
+	Write("Relics/Crown.frt", "$type: CatalogTest.Relic\n");
+	StartRegistry();
+	const CDevCatalogView dev(*Registry);
+	const std::vector<FString> without { "/Project/Gear/A.frt", "/Project/Relics/Crown.frt" };
+	const std::vector<FString> with { "/Project/Gear/A.frt", "/Project/Relics/Crown.frt", "/Project/Ruled/B.frt" };
+	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), without);
+
+	const auto writeCook = [this] (std::optional<ECookRule> Cook)
+	{
+		SAssetMeta meta;
+		meta.Guid = MakeDerivedGuid(SGuid {}, "dev-catalog-view", "Ruled/B.frt");
+		meta.Cook = Cook;
+		FString text;
+		ASSERT_TRUE(EmitMeta(meta, text));
+		Tree->WriteProjectContent("Ruled/B.frt.meta", text.View());
+		Rescan({ "/Project/Ruled" });
+	};
+	const SDevCatalogViewCounters before = dev.GetCounters();
+	writeCook(ECookRule::Always);
+	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), with) << "the meta is stronger than the rule and its block";
+	const SDevCatalogViewCounters after = dev.GetCounters();
+	EXPECT_EQ(after.WholeBuilds, before.WholeBuilds);
+	EXPECT_EQ(after.TypeTables - before.TypeTables, 1u) << "Gear's alone";
+	EXPECT_EQ(after.RulesResolved - before.RulesResolved, 1u) << "its file's alone";
+	writeCook(std::nullopt);
+	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), without) << "the block counts again";
+	Write("Gear/A.frt", "$type: CatalogTest.Gear\nArmor: 3\n");
+	Rescan({ "/Project/Gear" });
+	const SDevCatalogViewCounters settled = dev.GetCounters();
+	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), without);
+	EXPECT_EQ(dev.GetCounters().RulesResolved - settled.RulesResolved, 1u) << "a meta that was followed is not asked about again";
+}
+
 TEST_F(DevCatalogViewTest, ValidateReportsAPrimaryAssetOutsideItsTypesDirectories)
 {
 	Tree->WriteProjectRules("FormatVersion: 1\nPrimaryAssetTypes:\n  - { Type: CatalogTest.Relic, Directories: [ \"/Project/Relics/**\", \"/Project/Old/**\" ] }\n");

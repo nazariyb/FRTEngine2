@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
@@ -37,8 +38,8 @@ enum class ECookMembership : uint8
  * The cook rules of one target for a host that asks about every revision of its registry (the dev catalog). The registry's
  * CookRule column is the answer as long as no rule file gives a target or a type a rule of its own
  * (CRulesEngine::IsCookRuleSameForEveryTarget); where one does, the rule is resolved as the cook resolves it, once per
- * revision of the record. It keeps the rule files it read: make a new one when one of them changes. RegistryRules, the
- * registry's own engine, outlives it. Not thread safe.
+ * revision of the record and of its file's meta. It keeps the rule files it read: make a new one when one of them changes.
+ * RegistryRules, the registry's own engine, outlives it. Not thread safe.
  */
 class FRT_CORE_API CStoredCookRules final
 {
@@ -51,6 +52,12 @@ public:
 
 	// How many rules were resolved in full so far.
 	[[nodiscard]] uint32 GetResolvedCount () const noexcept;
+	/**
+	 * Adds the files whose rule was resolved in full and whose meta is another in View, or that are gone, and forgets them. A
+	 * meta edited alone changes a record only where it changes the registry's own column (CAssetRegistry::ForEachChangeSince
+	 * lists records), so a rule for a target may change with no record changed.
+	 */
+	void TakeEditedMetas (const CRegistryView& View, std::vector<SAssetId64>& Out);
 
 private:
 	friend class CCookMembers;
