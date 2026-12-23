@@ -319,6 +319,7 @@ struct CTypeRegistry::SStorage
 
 	char LastError[512] = {};
 	uint32 ErrorCount = 0u;
+	uint32 Generation = 0u;
 
 	explicit SStorage (const SLimits& InLimits) noexcept
 		: Limits(InLimits)
@@ -1344,13 +1345,15 @@ struct SFieldWalk
 			flags |= assets::ETagFlags::MultiValue;
 		}
 		const EFieldFlags fieldFlags = Field.Flags | Context.Inherited;
-		if (HasAnyFlags(fieldFlags, EFieldFlags::CookTag))
-		{
-			flags |= assets::ETagFlags::CookTag;
-		}
+		// One field with both is refused at registration. A field that gets one of them from an enclosing field is editor data:
+		// a cooked struct's EditorOnly member does not ship, nor does anything of an EditorOnly struct.
 		if (HasAnyFlags(fieldFlags, EFieldFlags::EditorOnly))
 		{
 			flags |= assets::ETagFlags::EditorOnly;
+		}
+		else if (HasAnyFlags(fieldFlags, EFieldFlags::CookTag))
+		{
+			flags |= assets::ETagFlags::CookTag;
 		}
 		key.Info.Flags = flags;
 		key.Name = FString(GetPath());
@@ -2437,6 +2440,11 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 					tag.Key);
 				return refuse();
 			}
+			if (HasAnyFlags(tag.Flags, EFieldFlags::CookTag) && HasAnyFlags(tag.Flags, EFieldFlags::EditorOnly))
+			{
+				s.Fail("type '{}': computed tag '{}': meta::CookTag on an EditorOnly tag: a package does not have the tag", name, tag.Key);
+				return refuse();
+			}
 			const TypeId result = RegisterDescriptor(*tag.Result, Module, Depth + 1u);
 			if (result == InvalidTypeId)
 			{
@@ -2472,6 +2480,11 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			if (field.Offset > Desc.Size || field.Type->Size > Desc.Size - field.Offset)
 			{
 				s.Fail("type '{}': field '{}' lies outside the struct", name, fieldName);
+				return refuse();
+			}
+			if (HasAnyFlags(field.Flags, EFieldFlags::CookTag) && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly))
+			{
+				s.Fail("type '{}': field '{}': meta::CookTag on an EditorOnly field: a package does not have the field", name, fieldName);
 				return refuse();
 			}
 			// (Finalize checks the base chain too, once bases are resolved.)
@@ -2593,6 +2606,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 void CTypeRegistry::Finalize ()
 {
+	++Storage->Generation;
 	CFinalizer(*this, *Storage).Run();
 }
 
@@ -2647,6 +2661,11 @@ uint32 CTypeRegistry::GetCount () const noexcept
 	return Storage->TypeCount;
 }
 
+uint32 CTypeRegistry::GetGeneration () const noexcept
+{
+	return Storage->Generation;
+}
+
 HDataNode CTypeRegistry::GetDefaultsTree (TypeId Type) const noexcept
 {
 	const SStorage& s = *Storage;
@@ -2690,6 +2709,7 @@ void CTypeRegistry::ReleaseModule (const platform::SModuleImage& Image)
 	{
 		return;
 	}
+	++s.Generation;
 	std::vector<uint8> modules(s.Modules.Count, 0u);
 	for (uint32 i = 0u; i < s.Modules.Count; ++i)
 	{

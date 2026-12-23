@@ -172,6 +172,7 @@ public:
 				}
 				CheckLegacyMaterial(file);
 				CheckLegacyInput(file);
+				CheckPrimaryDirectory(file);
 				if (!Options.bQuick || Options.Paths.has_value())
 				{
 					CheckTextureSpaces(file);
@@ -539,6 +540,34 @@ private:
 				CheckText(subject, subject);
 			}
 		});
+	}
+
+	// ---- RULE003: primary directories ----
+
+	TStringMap<std::shared_ptr<const SScanScope>> PrimaryScopes;   // by folder
+
+	// A primary asset outside every directory that PrimaryAssetTypes gives its type.
+	void CheckPrimaryDirectory (const SFileData& File)
+	{
+		SAssetData asset;
+		if (Options.Rules == nullptr || !File.Record.IsValid() || !View.GetRecord(File.Record, asset) || GetPrimaryAlias(asset.AssetType, asset.Type).IsEmpty())
+		{
+			return;
+		}
+		const FString folder(GetMountPathParent(File.MountPath));
+		auto found = PrimaryScopes.find(folder);
+		if (found == PrimaryScopes.end())
+		{
+			std::vector<SDiagnostic> ignored;
+			found = PrimaryScopes.emplace(folder, Options.Rules->OpenFolderScope(folder, ignored)).first;
+		}
+		const std::optional<SPrimaryDirectories> missed = found->second != nullptr
+			? Options.Rules->FindMissedPrimaryDirectories(*found->second, File.MountPath, asset.Type) : std::nullopt;
+		if (missed)
+		{
+			Add(ESeverity::Warning, Rule003, File.MountPath, FString::Format("a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
+				"add its folder to Directories", GetTypeName(asset.Type), missed->Directories, missed->Source));
+		}
 	}
 
 	// ---- VCS003: one StatusOf per provider over every pair in scope ----

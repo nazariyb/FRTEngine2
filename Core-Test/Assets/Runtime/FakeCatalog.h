@@ -321,6 +321,9 @@ public:
 
 	[[nodiscard]] const assets::SCatalogView* GetView () const override { return &View; }
 
+	void SetPathLookup (bool bPaths) noexcept { bPathLookup = bPaths; }
+	[[nodiscard]] bool HasPathLookup () const override { return bPathLookup; }
+
 	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
 	{
 		const auto it = OmittedMembers.find({ Id.Value, FString(Bundle).FoldCase() });
@@ -348,6 +351,7 @@ private:
 	assets::SCatalogView View;
 	std::vector<SAssetId64> Changed;
 	bool bScanComplete = true;
+	bool bPathLookup = true;
 };
 
 class CFakeBuildProvider final : public assets::IBuildProvider

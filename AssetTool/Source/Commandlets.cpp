@@ -20,9 +20,9 @@ int32 RunNewGuid (CCommandletContext& Context);
 int32 RunLock (CCommandletContext& Context);
 
 constexpr FStringLiteral DdcOptions[] = { "max-gb", "ddc" };
-constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit" };
+constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit", "cooked" };
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
-constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target" };
+constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target", "cooked" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run", "material-uses" };
 // No --references (M7 decision 17): `migrate material-refs` converts legacy references, so it is an unknown option.
@@ -58,9 +58,10 @@ constexpr SCommandlet Commandlets[] =
 		"prints what it found and did", true },
 	{ "status", &RunStatus, "status: the registry's problems by code and source, each mount's VCS provider and files waiting for a meta, "
 		"unclaimed files by folder and extension, the scan state and the derived-data cache's size", false },
-	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows]: the registry records a query matches, in the search "
+	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows] [--cooked[=<target>]]: the registry records a query matches, in the search "
 		"syntax (type:Texture Width>=1024 dir:/Project/Textures label:Hero -label:Debug ref:X is:broken-ref order:Width desc ...); --rows "
-		"matches data-table rows instead (rows type:AmmoRow, table:Ammo), its default columns $Name, $Path and the rows' fields; a term "
+		"matches data-table rows instead (rows type:AmmoRow, table:Ammo), its default columns $Name, $Path and the rows' fields; --cooked "
+		"answers as a package of the target would at run time, over what ships alone (COOK004: a key or a scope no package has); a term "
 		"may start with one dash, and every argument after -- is text", false, QueryOptions, true },
 	{ "refs", &RunRefs, "refs <asset>: the edges an asset declares (a mount path, #label for a sub-asset, or a unique name), with flags "
 		"and field paths", false },
@@ -75,7 +76,9 @@ constexpr SCommandlet Commandlets[] =
 		"its payload as a document, for a texture its format, size, colour space, mean colour and mip table (each mip's chunks, offset and "
 		"bands), for a mesh its counts, layouts, bounds, section table and streams (each chunk's raw size and BLAKE3-160), for a model "
 		"its imports in order (the mesh, then the materials); dump chunk <file>: a loose cook's chunk file, each chunk checked against "
-		"the cooked registry beside it; dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
+		"the cooked registry beside it; dump cooked-registry <file>: a cooked registry's deterministic dump; dump bundles <asset>: a primary "
+		"asset's bundles, their members and what a request for each loads; dump types [--cooked[=<target>]]: the types of the records with "
+		"their keys, or what ships of them", false, DumpOptions },
 	// The meta verbs (M4; MetaCommandlets.cpp), each with a lifecycle of its own over the run's mounts (/Project and its plugins,
 	// or /Engine with --engine). They take the writer lock unless read-only; only validate runs as a read-only guest. In a
 	// root behind the engine's migrations (MIG001, while the gate is on) migrate alone writes: every other run that writes,

@@ -121,6 +121,10 @@ struct CRegistryCatalog::SImpl
 	mutable std::unordered_map<uint64, std::vector<uint64>> CompanionOwners;
 	// What a package would hold of the registry: the runtime queries' view and the shipped records.
 	CDevCatalogView DevView;
+	// Each owner whose bundle the loader asked for -> which of its bundles' members ship (ShippedMembersOf), as of its last
+	// listing; and the revision of the view that all of them were last compared at.
+	mutable std::unordered_map<uint64, uint64> BundleOwners;
+	uint64 ComparedView = 0u;
 
 	explicit SImpl (CAssetRegistry& InRegistry)
 		: Registry(InRegistry)
@@ -643,6 +647,61 @@ struct CRegistryCatalog::SImpl
 		}
 	}
 
+	// The record that a bundle's member stands for in a package: a row is its table. Member.To is valid.
+	[[nodiscard]] SRecordId GetBundleMember (const SBundleMemberView& Member) const
+	{
+		const SRecordId owner = View().GetOwner(Member.To);
+		return GetTables(View()).Assets.AssetType[owner.Value] == EAssetTypeIndex::DataTable ? owner : Member.To;
+	}
+
+	// Which members of a record's bundles ship, as one number.
+	[[nodiscard]] uint64 ShippedMembersOf (SRecordId Record) const
+	{
+		uint64 sum = 0u;   // in any order
+		View().ForEachBundleMember(Record, [&] (const SBundleMemberView& Member)
+		{
+			if (Member.To.IsValid())
+			{
+				const SRecordId record = GetBundleMember(Member);
+				CWords member;
+				member.Add(HashPortable(Member.Bundle));
+				member.Add(IdOf(record).Value);
+				member.Add(DevView.IsShipped(record) ? 1u : 0u);
+				sum += member.Hash();
+			}
+		});
+		return sum;
+	}
+
+	// The owners of BundleOwners of whose members others ship now than at their last listing, by id. Nothing is compared while
+	// the view is the same, and none before the initial scan is complete: a request waits for that one.
+	[[nodiscard]] std::vector<uint64> TakeChangedBundleOwners ()
+	{
+		std::vector<uint64> changed;
+		if (BundleOwners.empty() || !Registry.IsInitialScanComplete() || ComparedView == DevView.GetView()->Revision)
+		{
+			return changed;
+		}
+		ComparedView = DevView.GetView()->Revision;
+		for (auto it = BundleOwners.begin(); it != BundleOwners.end();)
+		{
+			const std::optional<SRecordId> record = View().Find(SAssetId64 { it->first });
+			if (!record)
+			{
+				it = BundleOwners.erase(it);   // its removal is a change of its own
+				continue;
+			}
+			if (const uint64 shipped = ShippedMembersOf(*record); shipped != it->second)
+			{
+				it->second = shipped;
+				changed.push_back(it->first);
+			}
+			++it;
+		}
+		std::sort(changed.begin(), changed.end());
+		return changed;
+	}
+
 	/**
 	 * The direct members of Id's bundle, by id, each once: those the cook ships, or with bOmitted the others - a record it
 	 * does not ship, and an id that finds no record. A row is its table. False: no primary asset, or no such bundle.
@@ -655,7 +714,6 @@ struct CRegistryCatalog::SImpl
 		{
 			return false;
 		}
-		const SRegistryTables& tables = GetTables(view);
 		bool bFound = false;
 		std::vector<uint64> members;
 		view.ForEachBundleMember(*record, [&] (const SBundleMemberView& Member)
@@ -673,13 +731,16 @@ struct CRegistryCatalog::SImpl
 				}
 				return;
 			}
-			const SRecordId owner = view.GetOwner(Member.To);
-			const SRecordId member = tables.Assets.AssetType[owner.Value] == EAssetTypeIndex::DataTable ? owner : Member.To;
+			const SRecordId member = GetBundleMember(Member);
 			if (DevView.IsShipped(member) != bOmitted)
 			{
 				members.push_back(IdOf(member).Value);
 			}
 		});
+		if (bFound && !BundleOwners.contains(Id.Value))
+		{
+			BundleOwners.emplace(Id.Value, ShippedMembersOf(*record));   // compared from now on (TakeChangedBundleOwners)
+		}
 		std::sort(members.begin(), members.end());
 		members.erase(std::unique(members.begin(), members.end()), members.end());
 		for (const uint64 member : members)
@@ -877,6 +938,7 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 	changed.swap(impl.Changed);
 	impl.ChangedSet.clear();
 	std::unordered_map<uint32, uint64> owners;
+	std::unordered_set<uint64> visited;
 	for (const uint64 id : changed)
 	{
 		// Decision 37: a followed id is listed only when what it loads from changed (a tag-only edit, a problem or a move is
@@ -894,7 +956,15 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 			// that - so the files whose companions are watched for it may be others now.
 			impl.WatchClosure(SAssetId64 { id }, &watched);
 		}
+		visited.insert(id);
 		Visit(SAssetId64 { id });
+	}
+	for (const uint64 id : impl.TakeChangedBundleOwners())
+	{
+		if (!visited.contains(id))
+		{
+			Visit(SAssetId64 { id });
+		}
 	}
 }
 
@@ -984,6 +1054,11 @@ const SCatalogView* CRegistryCatalog::GetView () const
 void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
 {
 	(void)Impl->VisitBundle(Id, Bundle, true, Visit);
+}
+
+bool CRegistryCatalog::HasPathLookup () const
+{
+	return Impl->DevView.HasPathLookup();
 }
 
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept

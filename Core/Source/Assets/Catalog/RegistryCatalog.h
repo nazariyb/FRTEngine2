@@ -60,6 +60,9 @@
  *   upstream dependents, so the filter lists every loaded one. Cost: the window's companion entries and the owners found,
  *   each once; nothing when no watched owner names a companion; memory: one entry per watched owner and one per companion
  *   it names.
+ * - Bundle owners: what a bundle lists also depends on which of its members the cook ships, and a member's meta, a rule file
+ *   or a type's registration changes that with no change of the owner. So an owner whose bundle was asked for
+ *   (ForEachBundleMember) is listed too once another set of its members ships than at the last listing.
  * - Upstream edges (M7 decision 13): a declared Build edge without Path (a material's `base:`; later a model
  *   material's imported base, an EntityChunk's prefab), what a build step reads through IBuildContext::GetUpstream.
  *   The reverse notes: DrainChanged also lists every record that reaches a changed record through such edges,
@@ -101,6 +104,8 @@ public:
 	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
 	// CDevCatalogView's (DevCatalogView.h), which also says which records the cook ships.
 	[[nodiscard]] const SCatalogView* GetView () const override;
+	// What the project's rule file says (Cook.PathLookup).
+	[[nodiscard]] bool HasPathLookup () const override;
 	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;

@@ -60,12 +60,13 @@ int64 ComputeBenchTagCount (const SBenchRowDeferred& Row)
 
 FRT_DECLARE_TYPE(frt::assets::query_bench::SBenchPadding, "Bench.Padding");
 
-FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRow, meta::TableRow)
-	FRT_FIELD(MeshCount)
-	FRT_FIELD(MaterialCount)
-	FRT_FIELD(ImageCount)
-	FRT_FIELD(VertexCount)
-	FRT_FIELD(TriangleCount)
+// Its keys ship, so the runtime executor answers the same row queries (Catalog/CatalogQueryBenchmarkTest.cpp).
+FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRow, meta::TableRow, meta::CookRowTags)
+	FRT_FIELD(MeshCount, meta::CookTag)
+	FRT_FIELD(MaterialCount, meta::CookTag)
+	FRT_FIELD(ImageCount, meta::CookTag)
+	FRT_FIELD(VertexCount, meta::CookTag)
+	FRT_FIELD(TriangleCount, meta::CookTag)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRichRow, meta::TableRow)
 	FRT_FIELD(Kind)
