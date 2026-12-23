@@ -5,7 +5,7 @@
 // targets, and every call is recorded. Invariants:
 // - the sub-asset whose label's sub-id is the asset's builds from that label's description and nothing else (its source,
 //   the model's file, is never read): every factor lands in the cooked frt.Material bit for bit (awkward floats included,
-//   among them colour channels whose shortest text SColor's double-first reader would round twice; a -0 cooks as +0, the
+//   among them colour channels whose shortest text rounds twice when it is read through a double; a -0 cooks as +0, the
 //   cooked format's rule for every float),
 //   the alpha mode by its frt.AlphaMode name, double-sidedness, normal.scale and occlusion.strength as the C++ defaults,
 //   and each slot's texture as a soft import; the present mask is every leaf (MaterialAllLeavesMask), also for a material
@@ -536,8 +536,8 @@ TEST(MaterialFromModelTest, EveryFactorAndSlotOfItsLabelsDescriptionLandsBitForB
 TEST(MaterialFromModelTest, AColourChannelKeepsItsBitsWhereItsShortestTextReadThroughADoubleWouldNot)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	// SColor's reader (Reflect/CustomOps.h) reads a channel's text as a double and narrows it. For these two floats the
-	// shortest float text rounds twice that way and comes back one ulp up; the builder writes a channel's exact value.
+	// The builder writes a channel's shortest float text. Read as a double and narrowed, that text of these two floats rounds
+	// twice and comes back one ulp up; SColor's reader (Reflect/CustomOps.h) reads it as a float.
 	const float awkward = std::bit_cast<float>(uint32 { 0x15ae43fdu });
 	const float negative = std::bit_cast<float>(uint32 { 0x95ae43fdu });
 	for (const float value : { awkward, negative })
