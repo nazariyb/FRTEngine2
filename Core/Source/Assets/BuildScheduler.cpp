@@ -241,7 +241,7 @@ bool CBuildScheduler::Cancel (uint64 RequestId)
 	{
 		return false;
 	}
-	// A worker the cancelled step freed goes to the next queued step.
+	// A place the cancelled step gave back goes to the next queued step.
 	Admit();
 	return true;
 }
@@ -287,10 +287,10 @@ void CBuildScheduler::CancelAll ()
 	{
 		open.push_back(id);
 	}
-	// No Admit between the cancels, nor after them. Cancelling a running step frees its worker, and admitting then would
-	// hand it to a queued step this loop cancels next: the pool could start that run before the cancel reached it, and at
-	// a module barrier's Gate a step's callable - possibly the module's code - would run once more. With every request
-	// cancelled no step is left to admit; the next Tick admits whatever else there is.
+	// No Admit between the cancels, nor after them. Cancelling a step whose run still waits in the pool frees its place,
+	// and admitting then would hand it to a queued step this loop cancels next: the pool could start that run before the
+	// cancel reached it, and at a module barrier's Gate a step's callable - possibly the module's code - would run once
+	// more. With every request cancelled no step is left to admit; the next Tick admits whatever else there is.
 	for (const uint64 id : open)
 	{
 		CancelRequest(id);
@@ -439,22 +439,7 @@ void CBuildScheduler::Unpin (uint64 Id)
 		}
 		else if (node->State == EBuildStepState::Running)
 		{
-			Pool.Cancel(node->CancelGroup);
-			--InFlight;
-			// Its run may go on to its end (it sees IsCancelled when it polls; a tool's export does not): its class's place
-			// stays taken until the run lets go of the step's callable (see Admission).
-			if (node->bAdmitted)
-			{
-				node->bAdmitted = false;
-				if (node->Run)
-				{
-					DrainingAdmissions.emplace_back(node->Admission.Class, node->Run->ReleasedFlag);
-				}
-				else
-				{
-					ReleaseAdmissionPlace(node->Admission.Class);
-				}
-			}
+			DropRun(*node);
 		}
 		node->State = EBuildStepState::Cancelled;
 		++Totals.Cancelled;
@@ -542,17 +527,40 @@ void CBuildScheduler::ReleaseAdmission (SNode& Node)
 	}
 }
 
+void CBuildScheduler::DropRun (SNode& Node)
+{
+	Pool.Cancel(Node.CancelGroup);
+	if (Node.Run->ReleasedFlag->load(std::memory_order_acquire))
+	{
+		--InFlight;
+		ReleaseAdmission(Node);
+		return;
+	}
+	// It may go on to its end (it sees IsCancelled when it polls; a tool's export does not).
+	DrainingRuns.push_back(SDrainingRun { Node.Key, Node.bAdmitted ? Node.Admission.Class : FString(), Node.Run->ReleasedFlag });
+	Node.bAdmitted = false;
+}
+
 void CBuildScheduler::ReleaseDrainedAdmissions ()
 {
-	std::erase_if(DrainingAdmissions, [this] (const std::pair<FString, std::shared_ptr<std::atomic<bool>>>& Draining)
+	std::erase_if(DrainingRuns, [this] (const SDrainingRun& Draining)
 	{
-		if (!Draining.second->load(std::memory_order_acquire))
+		if (!Draining.ReleasedFlag->load(std::memory_order_acquire))
 		{
 			return false;
 		}
-		ReleaseAdmissionPlace(Draining.first);
+		--InFlight;
+		if (!Draining.Class.IsEmpty())
+		{
+			ReleaseAdmissionPlace(Draining.Class);
+		}
 		return true;
 	});
+}
+
+bool CBuildScheduler::IsDraining (const FString& Key) const
+{
+	return std::any_of(DrainingRuns.begin(), DrainingRuns.end(), [&Key] (const SDrainingRun& Draining) { return Draining.Key == Key; });
 }
 
 uint32 CBuildScheduler::GetAdmitted (FStringView Class) const
@@ -564,13 +572,13 @@ uint32 CBuildScheduler::GetAdmitted (FStringView Class) const
 void CBuildScheduler::Admit ()
 {
 	ReleaseDrainedAdmissions();
-	// In (priority, sequence) order; a step whose class is full keeps its place in the queue, and the steps after it start
-	// (see Admission in the class comment).
+	// In (priority, sequence) order; a step whose class is full, or whose key still has a cancelled run on a worker, keeps
+	// its place in the queue, and the steps after it start (see Admission and Cancellation in the class comment).
 	for (auto entry = Queue.begin(); entry != Queue.end() && InFlight < MaxInFlight;)
 	{
 		const uint64 id = std::get<2>(*entry);
 		SNode& node = Nodes.at(id);
-		if (!HasAdmissionRoom(node))
+		if (!HasAdmissionRoom(node) || IsDraining(node.Key))
 		{
 			++entry;
 			continue;
@@ -1033,8 +1041,8 @@ bool CBuildScheduler::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSecon
 		{
 			return true;
 		}
-		// Nothing open: nothing this loop does can change Done() any more.
-		if (Requests.empty())
+		// Nothing open, and no cancelled run whose end is still to come: nothing this loop does can change Done() any more.
+		if (Requests.empty() && DrainingRuns.empty())
 		{
 			return false;
 		}
@@ -1061,6 +1069,10 @@ SBuildSchedulerStats CBuildScheduler::GetStats () const
 		stats.Queued += node.State == EBuildStepState::Queued ? 1u : 0u;
 		stats.Running += node.State == EBuildStepState::Running ? 1u : 0u;
 		stats.Waiting += node.State == EBuildStepState::WaitingForInputs ? 1u : 0u;
+	}
+	for (const SDrainingRun& draining : DrainingRuns)
+	{
+		stats.Running += draining.ReleasedFlag->load(std::memory_order_acquire) ? 0u : 1u;
 	}
 	stats.OpenRequests = static_cast<uint32>(Requests.size());
 	return stats;

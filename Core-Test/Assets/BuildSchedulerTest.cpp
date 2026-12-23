@@ -8,7 +8,9 @@
 // their outputs; a fourth Need, or steps that need each other, fail with a cycle error instead of waiting
 // forever; a failed or missing input fails its step without another run; cancelling a request cancels its
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
-// too, and cancelling every request starts none of the steps it cancels; every request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
+// too, and cancelling every request starts none of the steps it cancels; a run that ignores its cancel drains: until it
+// has returned no new step of its key runs beside it, it holds its place under the limit, and a wait until nothing runs
+// waits for it; every request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
 // the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
 // module-release listener for its whole life, which cancels every request at the barrier's Gate (its owner does
@@ -1101,33 +1103,51 @@ TEST(BuildSchedulerTest, PumpUntilEndsWhenNothingIsOpenOrTheTimeRunsOut)
 	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Cancelled);
 }
 
-// CancelAll cancels in request order, so the running step goes first and frees its worker. That worker must not go to
-// the queued step the same call cancels next: the pool could start it before its cancel arrives, and at a module
-// barrier's Gate that is the module's code running once more. Nothing reaches the pool, both requests commit
-// Cancelled, and the queued step never runs.
+// CancelAll cancels in request order, so the step the pool holds goes first; when no worker has started it, its place
+// under the limit is free at once. That place must not go to the queued step the same call cancels next: the pool could
+// start it before its cancel arrives, and at a module barrier's Gate that is the module's code running once more. Nothing
+// more reaches the pool, both requests commit Cancelled, and no step runs that was not running. Two arms: the first step
+// waits in the pool behind other work (seen failing with an Admit after each cancel: the queued step was submitted), or
+// it is on its worker, whose place the cancel does not free.
 TEST(BuildSchedulerTest, CancelAllStartsNoneOfTheStepsItCancels)
 {
-	SGate gate;
-	CRunLog log;
-	jobs::CWorkerPool pool(Threads(1));
-	CBuildScheduler scheduler(pool);
-	SOutcomes outcomes;
-	scheduler.Request(MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
-	scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
-	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
-
-	scheduler.CancelAll();
-	EXPECT_EQ(pool.GetStats().Submitted, 1u) << "CancelAll submitted a step it was about to cancel";
-	EXPECT_EQ(scheduler.GetStats().Runs, 1u);
-	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
-	for (const SBuildOutcome& outcome : outcomes.List)
+	for (const bool bStarted : { false, true })
 	{
-		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Cancelled) << outcome.Key.CStr();
+		SCOPED_TRACE(bStarted ? "the first step is on its worker" : "the first step waits in the pool");
+		SGate busy;
+		SGate gate;
+		CRunLog log;
+		jobs::CWorkerPool pool(Threads(1));
+		CBuildScheduler scheduler(pool);
+		SOutcomes outcomes;
+		if (!bStarted)
+		{
+			(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&busy] { busy.Wait(); });
+			ASSERT_TRUE(test::WaitUntil([&] { return busy.bReached.load(); }, WorkerTimeout));
+		}
+		scheduler.Request(MakeStep("First", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+		if (bStarted)
+		{
+			ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+		}
+		EXPECT_EQ(scheduler.FindStepState("Queued"), EBuildStepState::Queued);
+		const uint64 submitted = pool.GetStats().Submitted;
+
+		scheduler.CancelAll();
+		EXPECT_EQ(pool.GetStats().Submitted, submitted) << "CancelAll submitted a step it was about to cancel";
+		EXPECT_EQ(scheduler.GetStats().Runs, 1u);
+		busy.Open();
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+		for (const SBuildOutcome& outcome : outcomes.List)
+		{
+			EXPECT_EQ(outcome.Outcome, EBuildOutcome::Cancelled) << outcome.Key.CStr();
+		}
+		EXPECT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, TestTimeoutSeconds));
+		EXPECT_TRUE(scheduler.IsIdle());
+		EXPECT_EQ(log.Count("First"), bStarted ? 1u : 0u);
+		EXPECT_EQ(log.Count("Queued"), 0u);
 	}
-	EXPECT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, TestTimeoutSeconds));
-	EXPECT_TRUE(scheduler.IsIdle());
-	EXPECT_EQ(log.Count("Running"), 1u);
-	EXPECT_EQ(log.Count("Queued"), 0u);
 }
 
 TEST(BuildSchedulerTest, DestroyingTheSchedulerCancelsItsWorkWithoutCallingBack)
@@ -1730,6 +1750,194 @@ TEST(BuildSchedulerTest, ACancelledRunningStepOfAClassHoldsItsPlaceUntilItReturn
 	EXPECT_EQ(log.Count("tool.dropped"), 0u) << "a cancelled queued step is never started";
 	EXPECT_EQ(count.Most.load(), 1u);
 	EXPECT_TRUE(scheduler.PumpUntil([&] { return scheduler.IsIdle() && scheduler.GetAdmitted("serial") == 0u; }, TestTimeoutSeconds));
+}
+
+// ---- A cancelled run that is still on its worker (Cancellation in BuildScheduler.h) ----
+
+namespace
+{
+// A step whose first run ignores its cancel: it waits at Gate, then says it has returned. Later runs end at once. Count
+// tells how many of its runs are alive, and the most at once; the output names the run.
+struct SStubbornStep
+{
+	SStubbornGate Gate;
+	SClassCount Count;
+	std::atomic<uint32> Runs = 0u;
+	std::atomic<bool> bFirstReturned = false;
+	std::atomic<bool> bStartedBeforeTheFirstReturned = false;
+
+	FFakeStep Make ()
+	{
+		return [this] (CBuildStepContext&)
+		{
+			Count.Enter();
+			const uint32 run = Runs.fetch_add(1u);
+			if (run == 0u)
+			{
+				Gate.Wait();
+				bFirstReturned.store(true);
+			}
+			else if (!bFirstReturned.load())
+			{
+				bStartedBeforeTheFirstReturned.store(true);
+			}
+			Count.Leave();
+			return SBuildStepResult::Success(Bytes(run == 0u ? "first" : "later"));
+		};
+	}
+};
+}
+
+/**
+ * A step that ignores its cancel, let go of and needed again while it still runs, never has two runs alive: the new step
+ * of its key stays queued until the first run returns, and then runs. Meanwhile a step of another key runs beside it. Two
+ * arms: a request holds the step, or a step that needs it does. Seen failing with the run forgotten at the cancel, and
+ * with admission not asking whether a key drains (two runs alive at once in both).
+ */
+TEST(BuildSchedulerTest, AStepThatIgnoresItsCancelNeverRunsBesideTheNextStepOfItsKey)
+{
+	for (const bool bThroughANeed : { false, true })
+	{
+		SCOPED_TRACE(bThroughANeed ? "held by a step that needs it" : "held by a request");
+		SStubbornStep stubborn;
+		CRunLog log;
+		CFakeSteps steps;
+		steps.Add("Stubborn", stubborn.Make());
+		steps.Add("Other", QuickStep(log));
+		for (const char* const user : { "UserA", "UserB" })
+		{
+			steps.Add(user, [] (CBuildStepContext& Context)
+			{
+				const std::vector<uint8>* const input = Context.FindInput("Stubborn");
+				return input != nullptr ? SBuildStepResult::Success(*input) : SBuildStepResult::Need({ "Stubborn" });
+			});
+		}
+		jobs::CWorkerPool pool(Threads(4));
+		CBuildScheduler scheduler(pool, steps.MakeResolver());
+		SOutcomes outcomes;
+
+		const uint64 first = scheduler.Request(bThroughANeed ? "UserA" : "Stubborn", EBuildPriority::Visible, outcomes.Collect());
+		ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return stubborn.Gate.Reached.load() == 1u; }));
+		EXPECT_TRUE(scheduler.Cancel(first));
+		EXPECT_FALSE(scheduler.FindStepState("Stubborn").has_value()) << "nothing needs it";
+		const uint64 second = scheduler.Request(bThroughANeed ? "UserB" : "Stubborn", EBuildPriority::Escalated, outcomes.Collect());
+		const uint64 other = scheduler.Request("Other", EBuildPriority::Cook, outcomes.Collect());
+
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(other) != nullptr; }, TestTimeoutSeconds));
+		EXPECT_EQ(outcomes.Find(other)->Outcome, EBuildOutcome::Succeeded) << "a step of another key waited for the cancelled run";
+		(void)scheduler.PumpUntil([] { return false; }, 0.2);
+		EXPECT_EQ(stubborn.Runs.load(), 1u) << "started beside the cancelled run of its key";
+		EXPECT_EQ(scheduler.FindStepState("Stubborn"), EBuildStepState::Queued);
+		EXPECT_EQ(outcomes.Find(second), nullptr);
+
+		stubborn.Gate.bOpen.store(true);
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(second) != nullptr; }, TestTimeoutSeconds));
+		EXPECT_EQ(outcomes.Find(first)->Outcome, EBuildOutcome::Cancelled);
+		EXPECT_EQ(outcomes.Find(second)->Outcome, EBuildOutcome::Succeeded);
+		ASSERT_NE(outcomes.Find(second)->Output, nullptr);
+		EXPECT_EQ(*outcomes.Find(second)->Output, Bytes("later")) << "the cancelled run's result is dropped";
+		EXPECT_EQ(stubborn.Runs.load(), 2u);
+		EXPECT_EQ(stubborn.Count.Most.load(), 1u) << "two runs of one key at once";
+		EXPECT_FALSE(stubborn.bStartedBeforeTheFirstReturned.load());
+		EXPECT_TRUE(scheduler.IsIdle());
+		EXPECT_EQ(scheduler.GetStats().Running, 0u);
+	}
+}
+
+// A cancelled run on its worker holds its place under the limit until it returns, though the pool has workers to spare: with
+// a limit of 1 the next step starts only then, and with the place back the limit admits as before (a place never given back
+// would leave the last step queued for ever). Seen failing with the place freed at the cancel (the next step ran beside the
+// cancelled one), and with it never freed (nothing ran any more).
+TEST(BuildSchedulerTest, ACancelledRunHoldsItsPlaceUnderTheLimitUntilItReturns)
+{
+	SStubbornStep stubborn;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(4));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+
+	const uint64 running = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
+	const uint64 next = scheduler.Request(MakeStep("Next", QuickStep(log)), EBuildPriority::Escalated, outcomes.Collect());
+	const uint64 last = scheduler.Request(MakeStep("Last", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	EXPECT_TRUE(scheduler.Cancel(running));
+	(void)scheduler.PumpUntil([] { return false; }, 0.2);
+	EXPECT_TRUE(log.Get().empty()) << "a step ran beside the cancelled run, past the limit";
+	EXPECT_EQ(scheduler.GetStats().Queued, 2u);
+	EXPECT_EQ(scheduler.GetStats().Running, 1u) << "the cancelled run";
+
+	stubborn.Gate.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "Next", "Last" }));
+	EXPECT_EQ(outcomes.Find(next)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(outcomes.Find(last)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+/**
+ * The wait CBuildService::Quiesce makes - until no step runs - goes on for a cancelled run though no request is open: it
+ * times out while the run is held, and holds once the run has returned. With nothing open and nothing draining a wait
+ * whose condition does not hold still ends at once. Seen failing with the draining run not counted as Running (the wait
+ * held at once), and with PumpUntil ending when no request is open (it gave up at once).
+ */
+TEST(BuildSchedulerTest, AWaitUntilNothingRunsWaitsForACancelledRunToo)
+{
+	SStubbornStep stubborn;
+	jobs::CWorkerPool pool(Threads(2));
+	CBuildScheduler scheduler(pool);
+	SOutcomes outcomes;
+	const uint64 request = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
+	EXPECT_TRUE(scheduler.Cancel(request));
+	EXPECT_EQ(scheduler.Tick(), 1u);
+	EXPECT_TRUE(scheduler.IsIdle()) << "no request and no step: only the cancelled run is left";
+
+	const auto nothingRuns = [&scheduler] { return scheduler.GetStats().Running == 0u; };
+	EXPECT_FALSE(scheduler.PumpUntil(nothingRuns, 0.1)) << "the cancelled run is still on its worker";
+	std::thread opener([&stubborn]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		stubborn.Gate.bOpen.store(true);
+	});
+	EXPECT_TRUE(scheduler.PumpUntil(nothingRuns, TestTimeoutSeconds)) << "the wait gave up on the cancelled run";
+	EXPECT_TRUE(stubborn.bFirstReturned.load());
+	opener.join();
+	scheduler.Tick();
+	EXPECT_FALSE(scheduler.PumpUntil([] { return false; })) << "nothing is open and nothing drains";
+	EXPECT_EQ(stubborn.Runs.load(), 1u);
+}
+
+// A module barrier's drain ends a cancelled run as its own end does: its key is free again, and the next request for it runs
+// once, in the new epoch, never beside the first.
+TEST(BuildSchedulerTest, AKeyIsFreeAgainOnceTheModuleBarrierHasDrainedItsCancelledRun)
+{
+	SStubbornStep stubborn;
+	jobs::CWorkerPool pool(Threads(2));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return stubborn.Gate.Reached.load() == 1u; }, WorkerTimeout));
+
+	static const uint8 Module[1] = {};
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool, &stubborn]
+	{
+		stubborn.Gate.bOpen.store(true);   // the Gate has cancelled it; the drain waits for its end
+		pool.CancelAllAndDrain();
+	};
+	platform::RunModuleRelease(platform::SModuleImage { Module, Module + 1 }, steps);
+	pool.BumpEpoch();
+	const uint64 second = scheduler.Request(MakeStep("Stubborn", stubborn.Make()), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.Find(second)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(stubborn.Runs.load(), 2u);
+	EXPECT_EQ(stubborn.Count.Most.load(), 1u);
+	EXPECT_EQ(scheduler.GetStats().Reruns, 0u) << "the cancelled step was run again";
+	EXPECT_TRUE(scheduler.IsIdle());
 }
 
 // A step of a class holds its class's place from the moment Admit hands it to the pool, so it must not wait there behind the

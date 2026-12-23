@@ -58,7 +58,12 @@
  * is cancelled only when nothing else needs it - no other request, no step waiting for its output (§7.9:
  * "cancelled only when no other request pins its output"). A cancelled step's queued run is dropped, a
  * running one sees IsCancelled() and its result is discarded, and the steps it needed are released in
- * turn.
+ * turn. A run may go on after its cancel (it polls late, or never, as a tool's export): it drains. Until it
+ * has let go of the step's callable it holds its place under MaxInFlight and its class's (see Admission), and
+ * its key is not admitted: a new step for the key waits in the queue, and steps of other keys pass it. So two
+ * runs of one key never run at once, whether one of them was cancelled or not, and the runs on workers never
+ * exceed the limit. A draining run counts as Running (GetStats), and PumpUntil goes on for it, so who waits
+ * until nothing runs any more waits for it too; it is no step, so IsIdle does not count it.
  *
  * Admission (M9c decision 17; §7.8, §7.3 "the per-tool queue"). A step may carry an admission class
  * (SBuildStep::Admission): the steps of one class run at most its Limit at once - 1 for the serial class of a builder
@@ -67,9 +72,9 @@
  * never queues. Admit starts queued steps in (priority, sequence) order and passes over one whose class is full: it
  * stays queued in its place, and steps of other classes, and of none, start beside it. The one queue for both: no
  * second admission queue exists anywhere. A class's place is held from a step's start until its run has let go of the
- * step's callable, not until the scheduler stops counting it: a running step cancelled because nothing needs it any more
- * (it may go on to its end, as a tool's export does) keeps its class's place until it returns, so two runs of one class
- * never exceed the limit. A cancelled queued step is dropped, never started. A step of a class goes to the pool at High,
+ * step's callable: a running step cancelled because nothing needs it any more (it may go on to its end, as a tool's export
+ * does) drains with its class's place (see Cancellation), so the runs of one class never exceed its limit.
+ * A cancelled queued step is dropped, never started. A step of a class goes to the pool at High,
  * whatever its own priority: its place is taken when it is handed to the pool, not when a worker starts it, so a Background
  * step holding its class's only place must not wait behind the pool's Normal and Low work while an Escalated step of its
  * class waits for it (M9c cross-piece review, admission-1). At most the classes' limits together run so (one per serial
@@ -244,7 +249,7 @@ struct SBuildSchedulerStats
 	uint64 Cancelled = 0u;     // steps
 	uint64 Committed = 0u;     // requests whose OnComplete ran
 	uint32 Queued = 0u;
-	uint32 Running = 0u;
+	uint32 Running = 0u;       // cancelled runs still draining included (see Cancellation in the class comment)
 	uint32 Waiting = 0u;
 	uint32 OpenRequests = 0u;
 };
@@ -290,14 +295,15 @@ public:
 	// many requests it committed.
 	uint32 Tick ();
 	// The wait: pumps the pool's completions and ticks until Done() holds (true), TimeoutSeconds runs out
-	// (negative: no limit) or nothing could change any more - no open request (false). It sleeps between
-	// rounds until the pool has news; a Done() that something else turns true is seen within a second.
+	// (negative: no limit) or nothing could change any more - no open request, and no cancelled run still
+	// draining (false). It sleeps between rounds until the pool has news; a Done() that something else turns
+	// true is seen within a second.
 	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
 
 	void SetCommitOrder (jobs::ECommitOrder Order) noexcept { CommitOrder = Order; }
 	[[nodiscard]] jobs::ECommitOrder GetCommitOrder () const noexcept { return CommitOrder; }
 
-	// No open request and no step.
+	// No open request and no step (a cancelled run may still drain: GetStats' Running tells).
 	[[nodiscard]] bool IsIdle () const noexcept { return Requests.empty() && Nodes.empty(); }
 	[[nodiscard]] SBuildSchedulerStats GetStats () const;
 	// The state of the step with Key, while anything holds it; nullopt otherwise.
@@ -359,6 +365,14 @@ private:
 		bool bAdmitted = false;            // it holds a place of its class: from its start until its run let go of it
 	};
 
+	// A run cancelled while it ran (DropRun), until it has let go of its step's callable (see Cancellation).
+	struct SDrainingRun
+	{
+		FString Key;
+		FString Class;                     // whose place it holds; empty: none
+		std::shared_ptr<std::atomic<bool>> ReleasedFlag;
+	};
+
 	struct SRequestRecord
 	{
 		FString Key;
@@ -394,8 +408,13 @@ private:
 	// Node's run let go of its callable: its class's place is free again.
 	void ReleaseAdmission (SNode& Node);
 	void ReleaseAdmissionPlace (const FString& Class);
-	// The places of cancelled runs that have let go since (ReleasedFlag) are free again.
+	// Cancels Node's run, which nothing needs any more. Its places are free at once when it has let go of the step's
+	// callable (the pool dropped it unstarted, or it had returned); else it joins DrainingRuns with them.
+	void DropRun (SNode& Node);
+	// The places and the keys of the cancelled runs that have let go since (ReleasedFlag) are free again.
 	void ReleaseDrainedAdmissions ();
+	// A cancelled run of Key has not let go yet.
+	[[nodiscard]] bool IsDraining (const FString& Key) const;
 	// Queues again every running step whose run the pool will discard (an older epoch), once that run has
 	// let go of the step's callable.
 	void RequeueStaleRuns ();
@@ -421,10 +440,9 @@ private:
 	std::map<uint64, SRequestRecord> Requests;   // open requests, by sequence
 	std::set<uint64> ReadyToCommit;              // requests whose outcome is known
 	std::set<SQueueEntry> Queue;
-	uint32 InFlight = 0u;
+	uint32 InFlight = 0u;                        // places taken under MaxInFlight: every Running step's and DrainingRuns'
 	std::map<FString, uint32> Admitted;          // places held per admission class (see Admission)
-	// The places of runs cancelled while they ran (Unpin): held until each run has let go of its step's callable.
-	std::vector<std::pair<FString, std::shared_ptr<std::atomic<bool>>>> DrainingAdmissions;
+	std::vector<SDrainingRun> DrainingRuns;      // at most one of a key, and at most MaxInFlight
 	std::optional<EBuildPriority> ResolvePriority;   // while the resolver runs (GetResolvePriority)
 	uint64 CheckedEpoch = 0u;                    // the pool's epoch when RequeueStaleRuns last looked
 	uint32 StaleRuns = 0u;                       // stale runs it found still holding their step's callable
