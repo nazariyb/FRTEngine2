@@ -144,6 +144,10 @@ struct CAssetStage::SImpl
 	uint64 TransientRevision = 0u;       // the stage's own revisions, one per RunTransient: always newer
 	uint64 TransientRegistryRevision = ~0ull;
 
+	// Waits for what follows a complete scan and a module's load: the records' computed tags, which this thread gives them,
+	// and the records of types that changed. A query over the catalog and a primary asset's bundles read them.
+	void SettleRecords (assets::CAssetRegistry& ProjectRegistry) const;
+
 	// Every Published change of the manager's last publication, once each, with its kind (the catalog's).
 	void NotePublished ()
 	{
@@ -1229,6 +1233,12 @@ void CAssetStage::OnModuleLoaded (const CGameModule& Module)
 	// released types' slots Unbound and silent. A second, "loaded" resume would blame each one's type with a LOAD001.
 	if (Impl->bRunning && Module.IsLoaded())
 	{
+		// The records of the types that changed are gathered again on the workers. The requests the resume expands and the
+		// game's next BuildWorld read them.
+		if (assets::CAssetRegistry* const registry = GetAssetRegistry())
+		{
+			Impl->SettleRecords(*registry);
+		}
 		CStreamableManager::CEngineAccess(*Impl->Manager).OnModuleLoaded();
 	}
 }
@@ -1282,6 +1292,16 @@ SAssetStageFigures CAssetStage::GetFigures () const
 	return figures;
 }
 
+void CAssetStage::SImpl::SettleRecords (assets::CAssetRegistry& ProjectRegistry) const
+{
+	std::vector<FString> pending;
+	if (Manager->IsInitialScanComplete() && !ProjectRegistry.IsQuiesced() && !ProjectRegistry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		log::Error(log::Assets, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags",
+			pending.size(), pending.front());
+	}
+}
+
 double CAssetStage::WaitBeforeBuildWorld ()
 {
 	SImpl& s = *Impl;
@@ -1316,13 +1336,7 @@ double CAssetStage::WaitBeforeBuildWorld ()
 			log::Info(log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
 		}
 	}
-	// Then every record's computed tags, which follow the scan on this thread: a query over the catalog reads them.
-	std::vector<FString> pending;
-	if (manager.IsInitialScanComplete() && !registry->IsQuiesced() && !registry->WaitUntilSettled(-1.0, &pending) && !pending.empty())
-	{
-		log::Error(log::Assets, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags",
-			pending.size(), pending.front());
-	}
+	s.SettleRecords(*registry);
 	const double waited = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	const assets::SInitialScanReport& report = registry->GetInitialScanReport();
 	log::Info(log::Assets, "initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})", report.Files,

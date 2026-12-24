@@ -85,8 +85,8 @@ bool CEditor::StartUp ()
 	graphics::CRenderer& renderer = *Engine.GetRenderer();
 
 	// Game code never sees "unknown" (design §5.4): the first world is built once the registry's initial scan is
-	// complete - the asset manager's PumpUntil, with the registry's progress lines (M6 decision 52). A module reload builds
-	// again without waiting, the scan long done.
+	// complete - the asset manager's PumpUntil, with the registry's progress lines (M6 decision 52). A module reload waits
+	// for the records of the types that changed inside CEngine::ReloadGameModule.
 	CAssetStage& stage = *Engine.GetAssetStage();
 	(void)stage.WaitBeforeBuildWorld();
 	const bool bBuilt = BuildEditWorld();
