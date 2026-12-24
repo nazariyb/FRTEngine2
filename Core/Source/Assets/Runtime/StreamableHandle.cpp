@@ -960,7 +960,10 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		{
 			Out.Visited.push_back(watched.Value);
 		}
-		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(Request->Entries[entry.Keep].Slot)))
+		// A primary asset that this request cannot get brings no members: they would be loaded and held for nothing. (Without a
+		// request nobody asks for the slot yet, and who holds it now may have let go by then.)
+		const HAsset slot = entry.Keep != SEntryOrigin::None ? Request->Entries[entry.Keep].Slot : Request != nullptr ? Table.Find(asset) : HAsset {};
+		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(slot)) && !IsHeldAsAnotherAsset(slot))
 		{
 			seen.insert(asset.Value);
 			seen.insert(entry.Id.Value);

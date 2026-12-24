@@ -1039,6 +1039,19 @@ bool CStreamableManager::SImpl::MatchesCatalog (HAsset Slot, const SSlotLoad& Lo
 	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot) && entry->RowType == Load.RowType;
 }
 
+bool CStreamableManager::SImpl::IsHeldAsAnotherAsset (HAsset Slot) const
+{
+	if (!Table.IsLive(Slot) || (Table.GetCount(Slot, ESlotCount::Public) == 0u && Table.GetCount(Slot, ESlotCount::Private) == 0u
+		&& Table.GetCount(Slot, ESlotCount::InFlight) == 0u))
+	{
+		return false;
+	}
+	const EAssetState state = Table.GetState(Slot);
+	const SSlotLoad* const load = LoadOf(Slot);
+	return load != nullptr && state != EAssetState::Ready && state != EAssetState::Cached && state != EAssetState::Unbound
+		&& !MatchesCatalog(Slot, *load);
+}
+
 void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 {
 	SSlotLoad& load = Loads[Slot.Index];

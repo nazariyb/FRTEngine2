@@ -868,6 +868,77 @@ TEST(BundleRequest, LoadPrimaryOfSomethingElseIsACompletedFailedHandle)
 	}
 }
 
+// An id that nothing had when it was asked for keeps its failed entry while anybody holds it, so when its asset appears its
+// bundles stay away too: the request that is there and one made meanwhile load nothing for it. Asked for after both let go, it
+// loads with its members.
+TEST(BundleRequest, AnAssetThatAppearsUnderAHeldUnknownIdBringsNoMembers)
+{
+	CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
+	world.AddBlobs(2u, 4u);
+	world.AddWeapon(3u, "Bow");
+	world.SetBundle(3u, "UI", { 4u });
+	const SAssetId64 ids[] = { TestId(1u), TestId(3u) };
+	uint32 runs = 0u;
+	CStreamableHandle handle = world.Manager.LoadPrimaries(ids, { "UI" });
+	handle.OnComplete([&] (CStreamableHandle&) { ++runs; });
+	ASSERT_TRUE(world.Finish(handle));
+	world.World.Pump();
+	EXPECT_TRUE(handle.HasFailures());
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 3u, 4u }));
+
+	world.AddWeapon(1u, "Rifle");
+	world.SetBundle(1u, "UI", { 2u });
+	world.World.Catalog.MarkChanged(TestId(1u));
+	world.World.Pump();
+	EXPECT_TRUE(handle.IsComplete());
+	EXPECT_TRUE(handle.HasFailures());
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 3u, 4u }));
+	CStreamableHandle meanwhile = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+	ASSERT_TRUE(world.Finish(meanwhile));
+	EXPECT_TRUE(meanwhile.HasFailures());
+	EXPECT_EQ(NumbersOf(meanwhile), (std::vector<uint32> { 1u }));
+	world.World.Pump();
+	EXPECT_EQ(world.ReadsOf(1u), 0u);
+	EXPECT_EQ(world.ReadsOf(2u), 0u) << "a member was loaded for an asset that cannot be";
+	EXPECT_EQ(runs, 1u);
+
+	handle.Release();
+	meanwhile.Release();
+	CStreamableHandle found = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+	ASSERT_TRUE(world.Finish(found));
+	EXPECT_FALSE(found.HasFailures());
+	EXPECT_EQ(NumbersOf(found), (std::vector<uint32> { 1u, 2u }));
+	EXPECT_EQ(world.PublicOf(2u), 1u);
+}
+
+// A primary asset that failed keeps its members, since it loads in its slot once it is mended; one that became another type
+// meanwhile does not load in that slot, and its members go.
+TEST(BundleRequest, AFailedPrimaryAssetOfAnotherTypeLetsItsMembersGo)
+{
+	CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
+	world.AddBlobs(2u, 2u);
+	world.World.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "fail-decode" });
+	world.AddWeapon(1u, "Rifle");
+	world.SetBundle(1u, "UI", { 2u });
+	CStreamableHandle handle = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+	ASSERT_TRUE(world.Finish(handle));
+	EXPECT_EQ(world.StateOf(1u), EAssetState::Failed);
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 2u }));
+	world.World.Catalog.MarkChanged(TestId(1u));
+	world.World.Pump();
+	ASSERT_TRUE(world.Finish(handle));
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 2u })) << "of the same type: it may load yet";
+
+	world.AddModel(1u, {});
+	world.World.Catalog.MarkChanged(TestId(1u));
+	world.World.Pump();
+	ASSERT_TRUE(world.Finish(handle));
+	EXPECT_EQ(world.StateOf(1u), EAssetState::Failed);
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u }));
+	world.World.Pump();
+	EXPECT_EQ(world.PublicOf(2u), 0u);
+}
+
 TEST(BundleRequest, LoadRowsReadsATableOnce)
 {
 	CBundleWorld world;

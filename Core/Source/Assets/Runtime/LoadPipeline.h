@@ -772,6 +772,10 @@ struct CStreamableManager::SImpl
 	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
 	// type - so a load may read it into the slot (its type columns are fixed).
 	[[nodiscard]] bool MatchesCatalog (HAsset Slot, const SSlotLoad& Load) const;
+	// Slot has no payload and gets none while somebody holds it: it was made for its id when no asset, or one of another type, had
+	// it, and is made again only once nobody does (WalkClosure). Not said of a slot that serves an older payload, or that waits for
+	// its module.
+	[[nodiscard]] bool IsHeldAsAnotherAsset (HAsset Slot) const;
 	void RaiseSlotPriority (HAsset Slot, ELoadPriority Priority);
 
 	// Queued and Building loads one step on (Ensure, then one I/O group each, batched per priority): Only's slots, or every
