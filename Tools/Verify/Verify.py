@@ -161,8 +161,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      assets dump chunk), and its chunk files - one per converted asset at its loose path, none besides - texture bytes and
      size are printed (check_package_textures); each packaged run's GpuGeometry exit line shows imports 0 and, with a
      renderer, the template's cooked meshes used (check_packaged_geometry: packaged Release runs no Assimp); and what the
-     game can ask of each package (cooked_queries): assets dump types --cooked lists every type of the cook's report with
-     its counts, and assets query --cooked in the project and query --cooked-registry over the package's AssetRegistry.bin
+     game can ask of each package (cooked_queries): the cook's report lists the types COOKED_TYPES names, assets dump types
+     --cooked lists the same with the report's counts, and assets query --cooked in the project and query --cooked-registry
+     over the package's AssetRegistry.bin
      give the same answers, to a query of each of those types (exactly the report's assets), to COOKED_QUERIES (names, a
      primary name, a primary type's assets, orders, limits) and to REFUSED_COOKED_QUERIES (COOK004 in both);
   8. after the mode's last editor or game run, 'captures with SyncLoadPolicy=Fail', which starts nothing: every such run,
@@ -495,6 +496,12 @@ MESH_STREAM_CHUNKS = (('vb', 1), ('ib', 2), ('rt', 3))
 # as Content/AssetRegistry.bin (Assets/Catalog/CookedRegistry.h's CookedRegistryFileName).
 MODEL_SOURCE_EXTENSIONS = ('.gltf', '.glb', '.bin')
 COOKED_REGISTRY_FILE = Path('Content') / 'AssetRegistry.bin'
+# The types each package ships, by template and cook target: what the cook's report must list and cooked_queries asks one query of
+# each about. A list of its own, not the report's, or a type that stopped shipping would only be a query less.
+COOKED_TYPES = {
+    ('Demo', 'Win64-D3D12'): ('frt.InputAction', 'frt.InputActionMap', 'frt.Material', 'frt.Mesh', 'frt.Model', 'frt.Raw', 'frt.Texture'),
+    ('Blank', 'Win64-D3D12'): ('Blank.SceneData', 'frt.DataTable', 'frt.Material', 'frt.Raw'),
+}
 # What cooked_queries asks of each template, in the project and of its package, beside one query per cooked type: the first
 # letters of names, a primary asset by its name, a primary type's assets in the order of their names, and an order with a
 # limit, over one type and over all. Each must find something.
@@ -5041,9 +5048,9 @@ class Gate:
         """The game's queries in the project and in its Release package, which must answer alike: over Name, `FRT.bat assets
         query --cooked` (what ships, made from the registry as the cook makes it) and query --cooked-registry over the
         package's own AssetRegistry.bin give the same exit code and the same JSON lines, in the same order, for a query of each
-        type the cook's report lists - which must find exactly the report's assets of it, so that two empty answers are no
-        parity -, for COOKED_QUERIES, which must each find something, and for REFUSED_COOKED_QUERIES, which must both be
-        COOK004. And `dump types --cooked` lists every type of the report with as many assets and sub-assets
+        type of COOKED_TYPES - which must find exactly the assets of it that the cook's report lists, so that two empty answers
+        are no parity -, for COOKED_QUERIES, which must each find something, and for REFUSED_COOKED_QUERIES, which must both be
+        COOK004. And the report and `dump types --cooked` list just those types, with as many assets and sub-assets
         (check_cooked_types). In place and read-only (--ci); returns a detail text, or raises StepFailed."""
         target = self.cook_target('Release')
         registry = self.package_dir(name) / COOKED_REGISTRY_FILE
@@ -5088,13 +5095,15 @@ class Gate:
 
     def check_cooked_types(self, log, name, target, report_file, report):
         """What `FRT.bat assets dump types --cooked` of Name lists as shipped for Target against Report, the package's cook
-        report: the same types, each with as many assets and sub-assets, and the row tables' count the report's data tables.
-        Returns {type: (ids of its assets, ids of its sub-assets)} of the report, or raises StepFailed."""
+        report: both the types of COOKED_TYPES, each with as many assets and sub-assets, and the row tables' count the report's
+        data tables. Returns {type: (ids of its assets, ids of its sub-assets)} of the report, or raises StepFailed."""
         types = {}
         for asset in report.get('assetList', []):
             types.setdefault(asset['type'], ([], []))['#' in asset['path']].append(asset['id'])
-        if not types:
-            raise StepFailed(f'{name}: {report_file} lists no asset')
+        shipped = COOKED_TYPES.get((name, target), ())
+        if set(types) != set(shipped):
+            raise StepFailed(f'{name}: {report_file} lists the types {", ".join(sorted(types)) or "of no asset"}, not {", ".join(shipped) or "any"} '
+                             f'(COOKED_TYPES)')
         lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'dump', 'types', f'--cooked={target}', '--json', '--ci'], 0)
         # A type with a cooked key and nothing shipped is listed too, with zeros.
         listed = {line['name']: (line['assets'], line['subAssets']) for line in lines

@@ -2766,9 +2766,11 @@ class SyncLoads(unittest.TestCase):
 
 class CookedQueries(unittest.TestCase):
     """Gate.cooked_queries over a cook's report and AssetTool's answers this test writes: the project (query --cooked) and the
-    package (query --cooked-registry) answer alike, what the report lists, and dump types --cooked lists the report's types."""
+    package (query --cooked-registry) answer alike, what the report lists, and the report and dump types --cooked list the
+    types COOKED_TYPES names."""
 
     NAME = 'Demo'
+    SHIPPED = {(NAME, 'Win64-D3D12'): ('frt.DataTable', 'frt.Material', 'frt.Mesh', 'frt.Texture')}
     REPORT = {'assetList': [{'id': 'a1', 'path': '/Project/Textures/A.png', 'type': 'frt.Texture'},
                             {'id': 'a2', 'path': '/Project/Textures/B.png', 'type': 'frt.Texture'},
                             {'id': 'b1', 'path': '/Project/Models/Duck/Duck.gltf#mesh:#flat', 'type': 'frt.Mesh'},
@@ -2789,7 +2791,7 @@ class CookedQueries(unittest.TestCase):
         ids = {'type:frt.Texture': ['a1', 'a2'], 'type:frt.Mesh': ['b1'], 'type:frt.Material': ['c1'], 'type:frt.DataTable': ['d1']}.get(text, ['a2', 'a1'])
         return 0, [{'id': id_, 'name': id_} for id_ in ids] + [{'shown': len(ids)}]
 
-    def run_step(self, change=None, types=None, packaged=True):
+    def run_step(self, change=None, types=None, packaged=True, report=None):
         """The step with Change(text, whether of the package, the answer) in place of an answer; its detail or its StepFailed.
         self.asked: the scopes each text was asked in."""
         folder = tempfile.TemporaryDirectory()
@@ -2813,7 +2815,8 @@ class CookedQueries(unittest.TestCase):
         with mock.patch.object(verify.Gate, 'assets_json_codes', query), \
                 mock.patch.object(verify.Gate, 'assets_json', lambda gate_, log, command, code: self.types() if types is None else types), \
                 mock.patch.object(verify.Gate, 'package_dir', lambda gate_, name, config='Release-Default': package), \
-                mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), self.REPORT))):
+                mock.patch.object(verify, 'COOKED_TYPES', self.SHIPPED), \
+                mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report or self.REPORT))):
             try:
                 return gate.cooked_queries(Path('log'), self.NAME)
             except verify.StepFailed as failure:
@@ -2874,6 +2877,26 @@ class CookedQueries(unittest.TestCase):
                 failure = self.run_step(types=listed)
                 self.assertIsInstance(failure, verify.StepFailed, str(failure))
                 self.assertIn(expected, str(failure))
+
+    def test_a_type_missing_from_the_report_and_the_dump_alike_fails_and_so_does_one_more(self):
+        assets = self.REPORT['assetList']
+        self.assertIsInstance(self.run_step(report={'assetList': assets}), str)
+        for what, report, listed, expected in (
+                ('one less', assets[2:], self.types()[1:], 'lists the types frt.DataTable, frt.Material, frt.Mesh, not frt.DataTable, frt.Material, '
+                                                           'frt.Mesh, frt.Texture (COOKED_TYPES)'),
+                ('one more', [*assets, {'id': 'e1', 'path': '/Engine/Font.ttf', 'type': 'frt.Raw'}],
+                 [*self.types(), {'kind': 'type', 'name': 'frt.Raw', 'assets': 1, 'subAssets': 0}], 'frt.Raw, frt.Texture, not frt.DataTable'),
+                ('no asset', [], [], 'lists the types of no asset, not frt.DataTable')):
+            with self.subTest(what=what):
+                failure = self.run_step(types=listed, report={'assetList': report})
+                self.assertIsInstance(failure, verify.StepFailed, str(failure))
+                self.assertIn(expected, str(failure))
+                self.assertEqual(self.asked, {})
+
+    def test_every_package_that_is_asked_has_its_types(self):
+        self.assertEqual({key for key in verify.COOKED_TYPES if key[1] == 'Win64-D3D12'}, {(name, 'Win64-D3D12') for name in verify.TEMPLATES})
+        for (name, _), types in verify.COOKED_TYPES.items():
+            self.assertEqual(list(types), sorted(set(types)), name)
 
 
 # Tools/Verify/DccFixturesTest.py's cases run here too (the 'verify self-test' step): the Python DCC writers.
