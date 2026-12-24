@@ -81,7 +81,7 @@ struct SRegistryCommitStats
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
 	// The records whose Registry problems it computed again, and the references it looked up in two views for the validators
-	// of the records it brought: none for that re-upsert.
+	// of the records it brought: for that re-upsert the table alone, and none.
 	uint32 RecordsChecked = 0u;
 	uint32 ReferencesCompared = 0u;
 	// The files whose records the last Commit flagged StaleTags because a validator's DATA007 may be stale (M5): what

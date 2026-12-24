@@ -635,7 +635,7 @@ TEST(ValidatorRecheckTest, AValueEditedInATableComparesNoReferenceOfItsRowsAndCh
 	store.Commit(makeTable(2));
 	const SRegistryCommitStats& stats = store.GetLastCommitStats();
 	EXPECT_EQ(stats.ReferencesCompared, 0u);
-	EXPECT_LE(stats.RecordsChecked, 1u);
+	EXPECT_EQ(stats.RecordsChecked, 1u) << "the table";
 	EXPECT_LE(stats.TargetsResolved, 1u) << "ById's, of the table's GUID";
 	EXPECT_EQ(stats.RowReferenceRecords, 0u);
 	EXPECT_EQ(stats.RevalidateFiles, FPaths {});
