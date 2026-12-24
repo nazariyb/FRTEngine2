@@ -244,9 +244,11 @@ SAssetTypeRegistrar MakeModuleAssetTypeRegistrar (const reflect::SRegisterContex
  * Whether assets of this type are documents that the DataAsset builder builds, and so are loaded, keyed, cooked and named
  * as data assets are: frt.DataAsset, and every asset type that names a DocumentType and leaves DocumentBuilder empty (or
  * names "DataAsset"). frt.DataTable and frt.Material have builders of their own; a type without a DocumentType has no
- * documents. False for an index the registry did not assign.
+ * documents. False for an index the registry did not assign. The index is the process-wide registry's; who holds a
+ * registry of its own (a streamable manager may be given one) asks by the entry.
  */
 [[nodiscard]] FRT_CORE_API bool IsDataAssetKind (EAssetTypeIndex AssetType) noexcept;
+[[nodiscard]] FRT_CORE_API bool IsDataAssetKind (const SAssetTypeEntry& Entry) noexcept;
 /**
  * Whether records of this reflected type exist only inside other files, as imported sub-assets: frt.Mesh, and every type
  * that no asset type of Core's has as its own (a module's types among them). A query of assets that names such a type

@@ -764,12 +764,13 @@ EAssetTypeIndex GetDefaultAssetType (reflect::TypeId Type) noexcept
 bool IsDataAssetKind (EAssetTypeIndex AssetType) noexcept
 {
 	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
-	if (AssetType == EAssetTypeIndex::DataAsset || !registry.IsValid(AssetType))
-	{
-		return AssetType == EAssetTypeIndex::DataAsset;
-	}
-	const SAssetTypeEntry& entry = registry.Get(AssetType);
-	return !entry.DocumentType.IsEmpty() && (entry.DocumentBuilder.IsEmpty() || entry.DocumentBuilder == FStringView("DataAsset"));
+	return AssetType == EAssetTypeIndex::DataAsset || (registry.IsValid(AssetType) && IsDataAssetKind(registry.Get(AssetType)));
+}
+
+bool IsDataAssetKind (const SAssetTypeEntry& Entry) noexcept
+{
+	return Entry.Name == FStringView("frt.DataAsset")
+		|| (!Entry.DocumentType.IsEmpty() && (Entry.DocumentBuilder.IsEmpty() || Entry.DocumentBuilder == FStringView("DataAsset")));
 }
 
 bool IsSubAssetOnlyType (reflect::TypeId Type) noexcept

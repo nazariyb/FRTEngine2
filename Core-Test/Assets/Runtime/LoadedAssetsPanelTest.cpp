@@ -18,7 +18,8 @@
 // - a manager that went is never read again (the model answers as if it had none until the next Refresh), and a selection
 //   made over one manager does not carry over to the next, whose table hands out the same handles;
 // - where editor data is compiled, the payload view of a data asset (H6Test.Simple, built by the real DataAsset builder
-//   and loaded by frt.DataAsset's type) lists its fields with their values, a loading slot's view is its type's
+//   and loaded by frt.DataAsset's type) and of an input action (the same builder, an asset type of its own) lists its
+//   fields with their values, a loading slot's view is its type's
 //   placeholder and says so, a table's view is its selected row (clamped to its rows), and a test blob has none; in
 //   Release there is no payload view;
 // - a material slot's view (M7 decision 27; M9a decisions 4, 33: a material built by the real Material builder and loaded
@@ -615,7 +616,9 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	// Core's data types beside the test family, as in a stage's registry.
 	const EAssetTypeIndex dataAsset = world.Types.Registry.Register(GetDataAssetType().GetInfo());
 	const EAssetTypeIndex dataTable = world.Types.Registry.Register(GetDataTableType().GetInfo());
-	ASSERT_TRUE(world.Types.Registry.IsValid(dataAsset) && world.Types.Registry.IsValid(dataTable));
+	const EAssetTypeIndex inputAction = world.Types.Registry.Register(GetInputActionType().GetInfo());
+	ASSERT_TRUE(world.Types.Registry.IsValid(dataAsset) && world.Types.Registry.IsValid(dataTable) && world.Types.Registry.IsValid(inputAction));
+	ASSERT_NE(dataAsset, EAssetTypeIndex::DataAsset) << "this manager's registry has indices of its own, so the view may not ask the process-wide one";
 
 	const auto build = [] (const IAssetBuilder& Builder, test::datatypes::CFakeBuildContext& Context)
 	{
@@ -639,8 +642,13 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	world.Catalog.Add(table, dataTable, tableType, "/Project/Panel/Ammo.frt", types.PodRow);
 	const SAssetId64 blob = TestId(24u);
 	world.AddAsset(blob, test::STestAssetTypes::BlobIndex, { "a test blob" });
+	const SAssetId64 action = TestId(25u);
+	const reflect::TypeId actionType = reflect::core_types::Get().InputAction;
+	test::datatypes::CFakeBuildContext actionContext("$type: frt.InputAction\n$version: 2\nKind: Axis\n", "/Project/Panel/IA_Fly.frt", TestGuid(25u),
+		actionType);
+	world.AddAsset(action, inputAction, { build(GetDataAssetBuilder(), actionContext) }, EChunkCodec::None, actionType);
 
-	const SAssetId64 loaded[] = { simple, table, blob };
+	const SAssetId64 loaded[] = { simple, table, blob, action };
 	world.Handles.push_back(world.Get().Request(loaded));
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&waiting, 1u)));
 	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
@@ -656,6 +664,13 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	EXPECT_EQ(model.GetPayloadNote(), FStringView("H6Test.Simple"));
 	ASSERT_TRUE(model.DescribePayload(fields));
 	EXPECT_EQ(Fields(fields), "Value=3;Text=Текст;Scale=1;");
+
+	// An input action is a data asset under an asset type of its own.
+	model.Select(world.Table.Find(action));
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("frt.InputAction"));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_TRUE(Fields(fields).Contains("Kind=Axis;")) << Fields(fields).CStr();
 
 	// A loading slot serves its type's default instance, and the view says it is a placeholder.
 	model.Select(world.Table.Find(waiting));

@@ -99,7 +99,6 @@ FStringLiteral GetAssetStateName (EAssetState State) noexcept
 
 namespace
 {
-constexpr FStringView DataAssetTypeName = "frt.DataAsset";
 constexpr FStringView DataTableTypeName = "frt.DataTable";
 constexpr FStringView MaterialTypeName = "frt.Material";
 constexpr FStringView RawTypeName = "frt.Raw";
@@ -676,7 +675,9 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 		PayloadNote = FString::Format("{}{} byte(s) of raw data", prefix, raw->Bytes.size());
 		return;
 	}
-	if (assetType == DataAssetTypeName)
+	// Input maps and actions too: documents the DataAsset builder builds, each with an asset type of its own. Asked by the
+	// manager's own entry, since its registry need not be the process-wide one.
+	if (const assets::EAssetTypeIndex kind = table.GetAssetType(Selection); Impl.Types.IsValid(kind) && assets::IsDataAssetKind(Impl.Types.Get(kind)))
 	{
 		const reflect::TypeId type = table.GetType(Selection);
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(type);
