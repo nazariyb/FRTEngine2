@@ -994,6 +994,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken)));
 				continue;
 			}
+			if (const std::optional<SRecordId> live = view.Find(SAssetId64 { alias }); live && live->IsSubEntry())
+			{
+				continue;   // a row has this id, though the key of another gives it (two that swapped their keys): it is that row's, as in dev
+			}
 			if (const auto [it, bAdded] = aliases.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
 				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired),
