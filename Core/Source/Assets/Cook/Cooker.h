@@ -83,8 +83,10 @@
  * imports of its mesh and materials), which the closure does not judge, is judged so whether an edge reaches it or not
  * (only a NoBuild material a Remap names stays the closure's): a sibling must be cooked itself, and one the registry does
  * not hold (Types.Exclude [frt.Mesh] drops a model's mesh, which its Model builder still imports) is COOK001 too.
- * COOK002: two records of the cook with one SAssetId64, an alias that is another record's id or names two, two different
- * paths or primary names with one hash and different records, two type names or two bundle names with one hash.
+ * COOK002: two records of the cook with one SAssetId64, a live alias (one a meta or a row's pin gives; never the id ledger's
+ * history, which a live one overrides) that is another record's id or names two, two different paths or primary names with one
+ * hash and different records, two type names or two bundle names with one hash. The id that a renamed sub-asset's label gives
+ * is no such alias where another sub-asset of its file has it (renames that follow each other): it is that one's, as in dev.
  *
  * What a package answers of its assets comes from the same registry view as the cook set, by the functions the dev catalog
  * asks: the queries' tables are BuildCatalogView's, a primary asset's name GetPrimaryName's with the former names that lead to
@@ -98,7 +100,11 @@
  * resolves), and each of its FormerPaths that dev resolves to it - no live record is at that path now (a file at an old
  * path takes it over) and, of the records listing it, its file comes first in CompareFileOrder. Moving a file and creating
  * another at its old path is therefore no collision. A cooked sub-asset's are its file's paths by the same rules, each with
- * "#<label>" (M8 decision 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'.
+ * "#<label>" (M8 decision 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'. A package finds it by the
+ * id its label gives first, so two labels of a file that differ only in case need no entry, get none, and are no COOK002. A
+ * label gets none either when it equals, but for the case, the one that a sub-asset which does not ship had before a rename: the
+ * package would answer that one with the wrong sub-asset. A sub-asset without its entry resolves in a package only by its label
+ * as written, a renamed one only by the label it had before; the cook logs those labels, one line a file.
  * Failing problems: every error-severity diagnostic of a cooked asset's record (layers 1-2, as `validate --ci` reports
  * them) and every error of RunDataValidators (layer 3, DATA010) whichever record carries it, each with its code and
  * subject. A validator reports a result about several records once, on one of them (DataValidator.h), which may be a
