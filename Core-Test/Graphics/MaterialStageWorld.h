@@ -224,6 +224,25 @@ public:
 		return attach;
 	}
 
+	/**
+	 * The project's asset at Relative (below Content/), asked for by its path as a game's BuildWorld asks for one: a request
+	 * that WorldAssets, the world's load set, holds until Stop. The slot at once, Ready when the caller's loading phase has
+	 * ended; an empty pointer when no asset has the path or its type is another.
+	 */
+	template <typename T>
+	[[nodiscard]] assets::TAssetPtr<T> Request (FStringView Relative)
+	{
+		const std::optional<assets::SAssetId64> id = Assets().Resolve(FString::Format("/Project/{}", Relative).View());
+		if (!id.has_value())
+		{
+			return {};
+		}
+		assets::CStreamableHandle handle = Manager().Request(std::span<const assets::SAssetId64>(&*id, 1u));
+		assets::TAssetPtr<T> asset = assets::TAssetPtr<T>::FromSlot(handle.GetSlot());
+		WorldAssets.Add(std::move(handle));
+		return asset;
+	}
+
 	[[nodiscard]] graphics::CMaterialLibrary::CEngineAccess MaterialTestAccess () { return CMaterialTestAccess::Engine(Library); }
 
 	// The façade's requests released (as CEngine::UnloadGameModuleForExit releases them) and the façade detached (as
@@ -233,6 +252,7 @@ public:
 	{
 		if (Stage != nullptr)
 		{
+			WorldAssets.Clear();
 			MaterialTestAccess().ReleaseRequests();
 			MaterialTestAccess().Attach({});
 			Stage->ShutDown();
@@ -298,6 +318,7 @@ public:
 	std::filesystem::path ProjectDir;
 	std::unique_ptr<assets::CFileWatcherService> Watcher;
 	std::unique_ptr<CAssetStage> Stage;
+	assets::CLoadSet WorldAssets { "World" };   // what Request asked for, as SGameContext::WorldAssets holds a world's assets
 	// After the stage: what it handed out outlives the stage's shutdown (decision 48), and the library is destroyed first.
 	graphics::CMaterialLibrary Library;
 	uint64 FrameNumber = 0u;

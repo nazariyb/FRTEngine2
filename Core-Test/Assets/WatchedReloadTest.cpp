@@ -9,8 +9,7 @@
 // R7a), the watcher feeding the registry, never the material library: a material document rewritten in a
 // project and the watcher flushed reloads once - a payload swap into the same slot (ContentVersion + 1, the new
 // value; M9a decision 33); a malformed rewrite keeps the values and logs LOAD001 once; a key deleted from the
-// file falls back to SMaterial{}'s value (M9a decision 5: the caller's default is no longer applied); rewriting a
-// base reloads a loaded material whose `base:` names it, once, with the new inherited value, and an unrelated
+// file falls back to SMaterial{}'s value; rewriting a base reloads a loaded material whose `base:` names it, once, with the new inherited value, and an unrelated
 // loaded material does not reload.
 // Textures reload the same way (M8 decision 19): an image rewritten in a project, claimed as the GPU scene claims it, and
 // the watcher flushed reloads its slot once (one Reloaded change, ContentVersion + 1) and the GpuTextures pool (on the
@@ -52,7 +51,7 @@
 #include "EnginePaths.h"
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/LogCapture.h"
-#include "Graphics/Render/MaterialLibrary.h"
+#include "Graphics/Render/Material.h"
 #include "Input/InputActionData.h"
 #include "Input/InputActionLibrary.h"
 #include "Input/InputMapEvaluator.h"
@@ -294,16 +293,6 @@ constexpr FStringLiteral GuidBase = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f103";
 constexpr FStringLiteral GuidInputMap = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f104";
 constexpr FStringLiteral GuidInputAction = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f105";
 
-// What the reload tests load their materials over: values every document overrides, and one no document decides - which
-// since M9a decision 5 holds SMaterial{}'s value, the default only reported (MIG002).
-graphics::SMaterial MakeDefault ()
-{
-	graphics::SMaterial material;
-	material.Roughness = 0.9f;
-	material.Metallic = 0.3f;
-	return material;
-}
-
 // Text written to Path, its write time moved a few seconds on (whatever the file system clock's granularity), then the
 // watcher flushed for its directory and the registry for its commit: the change is in the registry's next delta.
 ::testing::AssertionResult RewriteAndFlush (CMaterialStage& World, const std::filesystem::path& Path, FStringView Text)
@@ -343,7 +332,7 @@ FString LinesWith (const test::CLogCapture& Capture, FStringView Text)
 	return lines;
 }
 
-// The stage with the watcher, Brick and Stone loaded through the façade in a loading phase, as BuildWorld loads them.
+// The stage with the watcher, Brick and Stone loaded in a loading phase, as BuildWorld loads them.
 struct SReloadWorld
 {
 	explicit SReloadWorld (FStringView Name)
@@ -366,8 +355,8 @@ struct SReloadWorld
 			return ::testing::AssertionFailure() << error.CStr();
 		}
 		assets::SLoadingPhaseScope phase = World.Manager().BeginLoadingPhase("BuildWorld");
-		Brick = World.Library.LoadOrCreateMaterial(BrickFile, MakeDefault());
-		Stone = World.Library.LoadOrCreateMaterial(StoneFile, MakeDefault());
+		Brick = World.Request<graphics::SMaterial>("Матеріали/Цегла.frt");
+		Stone = World.Request<graphics::SMaterial>("Матеріали/Камінь.frt");
 		if (!phase.End(30.0) || !World.WaitIdle())
 		{
 			return ::testing::AssertionFailure() << "the materials did not load";
@@ -456,7 +445,7 @@ TEST_F(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheMaterialDefault)
 	ASSERT_TRUE(world.WaitForReapply(world.Brick, version));
 	EXPECT_EQ(world.Brick.GetContentVersion(), version + 1u);
 	EXPECT_FLOAT_EQ(world.Brick->Metallic, graphics::SMaterial {}.Metallic)
-		<< "the deleted key: SMaterial{}'s value (not the caller's default, decision 5), not its last file value";
+		<< "the deleted key: SMaterial{}'s value, not its last file value";
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f);
 }
 

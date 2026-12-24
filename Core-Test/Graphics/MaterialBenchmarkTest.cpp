@@ -1,11 +1,10 @@
 // The material benchmark (AssetManager-Design §8.11, §14.1; M7 decisions 5, 41, 44; M9a decision 35; pieces R7a, R9b):
 // 100 `.frt` materials with two texture references each (two 1x1 PNGs every material shares) and their metas, about 200
-// files under a non-ASCII scratch project with a DDC of its own, loaded through the material façade as BuildWorld loads
-// them - one loading phase,
-// 100 LoadOrCreateMaterial calls, the phase's end - by a new stage per pass over the warm BuildState and DDC. One warm-up
+// files under a non-ASCII scratch project with a DDC of its own, loaded as BuildWorld loads them - one loading
+// phase, a request by path for each of the 100, held by the world's load set, the phase's end - by a new stage per pass over the warm BuildState and DDC. One warm-up
 // pass (the first builds every material, cold), then the median of 5 passes (each material's values checked: since M9a its
-// two textures are its payload's ids). Figures: LoadMs (the phase, calls included), MainThreadUsPerMaterial (the calls
-// alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize, each value decoded first, timed over
+// two textures are its payload's ids). Figures: LoadMs (the phase, requests included), MainThreadUsPerMaterial (the
+// requests alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize, each value decoded first, timed over
 // all 100 into payloads of their own: one warm-up round, then the median of 5 such rounds, each over freshly decoded blocks,
 // its payloads unloaded after). Every pass and round checks every material's values against its
 // document (a pass that loads wrong values fails whatever it costs). Guards in Development only (decision 41: a warm DDC
@@ -85,7 +84,7 @@ struct SPass
 	uint32 Mismatches = 0u;
 };
 
-// One pass: a new stage over the warm BuildState and DDC, the phase, the calls, the phase's end; every value checked.
+// One pass: a new stage over the warm BuildState and DDC, the phase, the requests, the phase's end; every value checked.
 SPass RunPass (CMaterialStage& World, uint32 Count)
 {
 	SPass pass;
@@ -104,7 +103,7 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 		for (uint32 i = 0u; i < Count; ++i)
 		{
 			const auto call = std::chrono::steady_clock::now();
-			materials.push_back(World.Library.LoadOrCreateMaterial(World.Content(MaterialName(i).View()), SMaterial {}));
+			materials.push_back(World.Request<SMaterial>(MaterialName(i).View()));
 			pass.MainThreadUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - call).count();
 		}
 		EXPECT_TRUE(phase.End(120.0));
@@ -250,7 +249,7 @@ SFinalizeRounds MeasureFinalize (CMaterialStage& World, uint32 Count)
 }
 
 
-TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
+TEST(MaterialBenchmarkTest, HundredMaterialsLoadInAPhaseFromAWarmDdc)
 {
 	FRT_TEST_MEMORY_POOL();
 	const uint32 count = assets::bench::FixtureSize(100u);
@@ -291,9 +290,9 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 	// 1.34 us: the three guards hold unchanged. No design target: §5.11 has no material row.
 	const bool bJudge = assets::bench::IsPerfJudged();
 	assets::bench::CheckBudget(Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
-		"one loading phase of the façade's calls, a new stage over the warm DDC", bJudge);
+		"one loading phase of the materials' requests, a new stage over the warm DDC", bJudge);
 	assets::bench::CheckBudget(Prefix, "MainThreadUsPerMaterial", Median(mainUs), assets::bench::SBudget { .Development = 80.0 }, "us",
-		"LoadOrCreateMaterial on the main thread, per material", bJudge);
+		"a request by path on the main thread, per material", bJudge);
 	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalize.Us), assets::bench::SBudget { .Development = 1.5 }, "us",
 		"the material type's Finalize, per material", bJudge);
 	std::printf("%s %u materials, warm-up %.1f ms; passes (ms):", Prefix, count, warmUp.LoadMs);
@@ -309,7 +308,7 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 	std::printf("\n");
 }
 #else
-TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
+TEST(MaterialBenchmarkTest, HundredMaterialsLoadInAPhaseFromAWarmDdc)
 {
 	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 }

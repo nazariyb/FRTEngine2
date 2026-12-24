@@ -634,8 +634,8 @@ SMOKE_TEXTURES = ('Demo',)
 # benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount. M7 adds its materials'
 # tests: the field-equal check over every committed material and recorded use (V1, MaterialFieldEqualTest) with the
 # field golden, the material-use recorder and their shared readers, and the legacy read the golden came from; no
-# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases) and the
-# reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
+# material address reused (V3, MaterialAbaTest); the bridge, materials loaded by path (missing ones, spellings, phases:
+# MaterialLoadTest) and the reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
 # already); the Material builder, base: through the build service and the cooked-to-tree reader; the legacy conversion
 # and reader the migrations compare with, the two migrations and the step table; materials in the cook; the package
 # mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
@@ -690,7 +690,7 @@ SMOKE_TEXTURES = ('Demo',)
 # journal, RulesEngine's semantics hash over each importer's AnalyzeVersion: decision 51's first start), a former GUID
 # handed to another record listing what resolves through it (RegistryCatalog's case; these three and GltfImporterTest's
 # Remap case came with the S1 amendments' review round g12 and are named exactly, as their suites hold much else), the
-# transient meshes against the golden (TransientMeshGoldenTest), the facade (ModelFacadeTest), the GPU scene's
+# transient meshes against the golden (TransientMeshGoldenTest), models loaded by path (ModelLoadTest), the GPU scene's
 # HAsset keys and decision 44's upload count after a rebuild (GpuSceneKeyTest), a companion's rewrite and the reload cutoff
 # (CompanionReload, StreamableReloadCutoff), a world clone sharing handles (the brief's WorldCloneTest is the suite
 # WorldClone) and module-owned game asset types (GameAssetTypeTest). The brief also names
@@ -709,8 +709,8 @@ SMOKE_TEXTURES = ('Demo',)
 # its cross-pool walk, admission, the over-budget line and G4-2 (CpuDataCrossPoolTest, decisions 9-13), and the one BLAS
 # queue with its count and the landing signal (BlasQueueTest, decisions 15-18 and 43 item 6). TransientDedupeTest's
 # DISABLED_RegistrationCost is decision 37's one-off figure, an orchestrator window's, which neither list runs. M9b's
-# changed cases stay in suites this list names already: StreamableTransient.* (the held rule), MaterialLibraryTest.* (the
-# façade's shared default), GpuGeometryPoolTest.* (kept versions, compaction per record), GpuSceneKeyTest.* (inactive
+# changed cases stay in suites this list names already: StreamableTransient.* (the held rule),
+# GpuGeometryPoolTest.* (kept versions, compaction per record), GpuSceneKeyTest.* (inactive
 # instances, a failed BLAS drawn in raster, no emitter over a mesh without an RT stream), LoadedAssetsPanelTest.*,
 # AssetStageTest.* (the BlasBuildsPerFrame key) and the benchmarks MeshStreamingBenchmarkTest.* and
 # StreamableBenchmarkTest.IdlePump*. Its hardware cases (L's LRU release and re-placement inside the three-mesh case, K2's
@@ -762,7 +762,7 @@ REGISTRY_GATE_TESTS = (
     'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
     'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseRecorder.*', 'MaterialGoldens.*',
     'MaterialFieldsTest.*',
-    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialTypeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
+    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialTypeTest.*', 'MaterialLoadTest.*', 'WatchedReloadTest.*',
     'MaterialBuilderTest.*', 'MaterialBuildServiceTest.*', 'ReadCookedTreeTest.*', 'LegacyMaterialTreeTest.*',
     'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
     'DataDocumentTest.*', 'LoadedAssetsPanelTest.*', 'TextAssetVersion.*', 'TextAssetValue.*',
@@ -793,7 +793,7 @@ REGISTRY_GATE_TESTS = (
     'AssetRegistry.AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFromItsJournal',
     'RulesEngine.TheSemanticsHashCoversEachImportersAnalyzeVersion',
     'RegistryCatalog.AFormerGuidHandedToAnotherRecordInOneCommitListsWhatResolvesThroughIt',
-    'TransientMeshGoldenTest.*', 'ModelFacadeTest.*', 'GpuSceneKeyTest.*', 'CompanionReload.*', 'StreamableReloadCutoff.*',
+    'TransientMeshGoldenTest.*', 'ModelLoadTest.*', 'GpuSceneKeyTest.*', 'CompanionReload.*', 'StreamableReloadCutoff.*',
     'WorldClone.*', 'GameAssetTypeTest.*',
     'MigrateModels.*', 'ProblemList.ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002OnceTheRootRecordsModelMaterials',
     'MigrateTextures.AGltfRootWithoutRecordingsIsMigratedFromTheGltfsMaterialSlots', 'CookModelTest.*', 'CookModelVerbTest.*',
