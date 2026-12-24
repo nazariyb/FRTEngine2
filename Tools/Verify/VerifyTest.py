@@ -2712,6 +2712,118 @@ class SyncLoads(unittest.TestCase):
         self.assertIn('no editor or game run in this verify', detail)
 
 
+class CookedQueries(unittest.TestCase):
+    """Gate.cooked_queries over a cook's report and AssetTool's answers this test writes: the project (query --cooked) and the
+    package (query --cooked-registry) answer alike, what the report lists, and dump types --cooked lists the report's types."""
+
+    NAME = 'Demo'
+    REPORT = {'assetList': [{'id': 'a1', 'path': '/Project/Textures/A.png', 'type': 'frt.Texture'},
+                            {'id': 'a2', 'path': '/Project/Textures/B.png', 'type': 'frt.Texture'},
+                            {'id': 'b1', 'path': '/Project/Models/Duck/Duck.gltf#mesh:#flat', 'type': 'frt.Mesh'},
+                            {'id': 'c1', 'path': '/Project/Materials/M.frt', 'type': 'frt.Material'},
+                            {'id': 'c2', 'path': '/Project/Models/Duck/Duck.gltf#material:M', 'type': 'frt.Material'},
+                            {'id': 'd1', 'path': '/Project/Data/T.csv', 'type': 'frt.DataTable'}]}
+
+    def types(self):
+        return [{'kind': 'type', 'name': 'frt.Texture', 'assets': 2, 'subAssets': 0}, {'kind': 'type', 'name': 'frt.Mesh', 'assets': 0, 'subAssets': 1},
+                {'kind': 'type', 'name': 'frt.Material', 'assets': 1, 'subAssets': 1}, {'kind': 'type', 'name': 'frt.DataTable', 'assets': 1, 'subAssets': 0},
+                {'kind': 'type', 'name': 'Game.Unused', 'assets': 0, 'subAssets': 0}, {'kind': 'rowType', 'name': 'Game.Row', 'tables': 1, 'rows': 4}]
+
+    def answer(self, text, package):
+        """What both sides say, unless a test changes it."""
+        del package
+        if text in verify.REFUSED_COOKED_QUERIES:
+            return 2, [{'error': f'COOK004 {text}', 'exitCode': 2, 'column': 1}]
+        ids = {'type:frt.Texture': ['a1', 'a2'], 'type:frt.Mesh': ['b1'], 'type:frt.Material': ['c1'], 'type:frt.DataTable': ['d1']}.get(text, ['a2', 'a1'])
+        return 0, [{'id': id_, 'name': id_} for id_ in ids] + [{'shown': len(ids)}]
+
+    def run_step(self, change=None, types=None, packaged=True):
+        """The step with Change(text, whether of the package, the answer) in place of an answer; its detail or its StepFailed.
+        self.asked: the scopes each text was asked in."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        package = Path(folder.name)
+        if packaged:
+            (package / 'Content').mkdir()
+            (package / verify.COOKED_REGISTRY_FILE).write_bytes(b'')
+        self.asked = {}
+
+        def query(gate, log, command, codes, env=None):
+            text, scope = command[command.index('query') + 1:command.index('query') + 3]
+            self.asked.setdefault(text, []).append(scope)
+            in_package = scope == f'--cooked-registry={package / verify.COOKED_REGISTRY_FILE}'
+            self.assertTrue(in_package or scope == '--cooked=Win64-D3D12', scope)
+            answer = self.answer(text, in_package)
+            code, lines = change(text, in_package, answer) if change else answer
+            self.assertIn(code, codes)
+            return code, lines
+        gate = verify.Gate(verify.parse_options([]))
+        with mock.patch.object(verify.Gate, 'assets_json_codes', query), \
+                mock.patch.object(verify.Gate, 'assets_json', lambda gate_, log, command, code: self.types() if types is None else types), \
+                mock.patch.object(verify.Gate, 'package_dir', lambda gate_, name, config='Release-Default': package), \
+                mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), self.REPORT))):
+            try:
+                return gate.cooked_queries(Path('log'), self.NAME)
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_equal_answers_pass_and_every_type_and_text_is_asked_of_both(self):
+        result = self.run_step()
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn('4 cooked types', result)
+        self.assertIn('type:frt.Texture 2, type:frt.Mesh 1, type:frt.Material 1, type:frt.DataTable 1', result)
+        self.assertEqual(set(self.asked), {'type:frt.Texture', 'type:frt.Mesh', 'type:frt.Material', 'type:frt.DataTable',
+                                           *verify.COOKED_QUERIES[self.NAME], *verify.REFUSED_COOKED_QUERIES})
+        self.assertTrue(all(len(scopes) == 2 and scopes[0] != scopes[1] for scopes in self.asked.values()))
+
+    def test_every_template_asks_for_a_name_a_primary_name_an_order_and_a_limit_and_two_refusals(self):
+        self.assertEqual(set(verify.COOKED_QUERIES), set(verify.TEMPLATES))
+        for name, texts in verify.COOKED_QUERIES.items():
+            for part in ('$Name:', '$PrimaryName=', 'order:$PrimaryName', ' desc ', 'limit:'):
+                self.assertTrue(any(part in text for text in texts), f'{name}: {part}')
+        self.assertEqual(len(verify.REFUSED_COOKED_QUERIES), 2)
+
+    def test_each_slip_fails(self):
+        name = '$PrimaryName=IAM_Editor'
+        refused = verify.REFUSED_COOKED_QUERIES[0]
+
+        def only_package(text_, change):
+            return lambda text, package, answer: change(answer) if package and text == text_ else answer
+
+        def both(text_, change):
+            return lambda text, package, answer: change(answer) if text == text_ else answer
+        for what, change, expected in (
+                ('another order in the package', only_package(name, lambda a: (a[0], [a[1][1], a[1][0], a[1][2]])), 'answered otherwise by the package'),
+                ('a line less in the package', only_package(name, lambda a: (a[0], a[1][:-1])), 'answered otherwise by the package'),
+                ('a column in one of them alone', only_package(name, lambda a: (a[0], [{**a[1][0], 'primaryName': 'x'}, *a[1][1:]])),
+                 'answered otherwise by the package'),
+                ('another exit code', only_package(name, lambda a: (2, a[1])), 'answered otherwise by the package'),
+                ('a type found in neither', both('type:frt.Texture', lambda a: (0, [{'shown': 0}])), 'finds 0 asset(s)'),
+                ('a type found in part by both', both('type:frt.Texture', lambda a: (0, [a[1][0], {'shown': 1}])), 'not the 2 of'),
+                ('nothing found by either', both(name, lambda a: (0, [{'shown': 0}])), 'finds 0 asset(s)'),
+                ('an editor scope answered by both', both(refused, lambda a: (0, [{'id': 'a1'}, {'shown': 1}])), 'not refused with COOK004'),
+                ('refused for another reason', both(refused, lambda a: (2, [{'error': "no type has a tag 'dir'", 'exitCode': 2, 'column': 1}])),
+                 'not refused with COOK004')):
+            with self.subTest(what=what):
+                failure = self.run_step(change)
+                self.assertIsInstance(failure, verify.StepFailed, str(failure))
+                self.assertIn(expected, str(failure))
+        self.assertIsInstance(self.run_step(packaged=False), verify.StepFailed)
+
+    def test_the_listed_types_are_the_report_s(self):
+        types = self.types()
+        for what, listed, expected in (
+                ('a type not listed', types[1:], 'frt.Texture not listed, not (2, 0)'),
+                ('an asset too few', [{**types[0], 'assets': 1}, *types[1:]], 'frt.Texture (1, 0), not (2, 0)'),
+                ('its sub-assets not counted', [*types[:2], {**types[2], 'subAssets': 0}, *types[3:]], 'frt.Material (1, 0), not (1, 1)'),
+                ('a type that ships nothing', [*types, {'kind': 'type', 'name': 'frt.Raw', 'assets': 1, 'subAssets': 0}], 'frt.Raw (1, 0), not there'),
+                ('no rows', types[:-1], 'the rows of 0 table(s), not 1')):
+            with self.subTest(what=what):
+                failure = self.run_step(types=listed)
+                self.assertIsInstance(failure, verify.StepFailed, str(failure))
+                self.assertIn(expected, str(failure))
+
+
 # Tools/Verify/DccFixturesTest.py's cases run here too (the 'verify self-test' step): the Python DCC writers.
 from DccFixturesTest import Archives as DccArchives, Pixels as DccPixels, Png as DccPng, Psd as DccPsd, Stage as DccStageFiles  # noqa: E402,F401
 

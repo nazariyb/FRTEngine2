@@ -160,7 +160,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      .bin buffer; check_package_models; each cooked mesh's chunks today's bytes, MESH_GOLDEN's vb, ib and rt, read by
      assets dump chunk), and its chunk files - one per converted asset at its loose path, none besides - texture bytes and
      size are printed (check_package_textures); each packaged run's GpuGeometry exit line shows imports 0 and, with a
-     renderer, the template's cooked meshes used (check_packaged_geometry: packaged Release runs no Assimp);
+     renderer, the template's cooked meshes used (check_packaged_geometry: packaged Release runs no Assimp); and what the
+     game can ask of each package (cooked_queries): assets dump types --cooked lists every type of the cook's report with
+     its counts, and assets query --cooked in the project and query --cooked-registry over the package's AssetRegistry.bin
+     give the same answers, to a query of each of those types (exactly the report's assets), to COOKED_QUERIES (names, a
+     primary name, a primary type's assets, orders, limits) and to REFUSED_COOKED_QUERIES (COOK004 in both);
   8. after the mode's last editor or game run, 'captures with SyncLoadPolicy=Fail', which starts nothing: every such run,
      from steps 5-7 and the nightly, has SYNC_LOAD_ARGUMENTS on its command line (-Assets:SyncLoadPolicy=Fail: a
      synchronous load outside a loading phase is the error LOAD002) and must have left, checked by its own step
@@ -491,6 +495,18 @@ MESH_STREAM_CHUNKS = (('vb', 1), ('ib', 2), ('rt', 3))
 # as Content/AssetRegistry.bin (Assets/Catalog/CookedRegistry.h's CookedRegistryFileName).
 MODEL_SOURCE_EXTENSIONS = ('.gltf', '.glb', '.bin')
 COOKED_REGISTRY_FILE = Path('Content') / 'AssetRegistry.bin'
+# What cooked_queries asks of each template, in the project and of its package, beside one query per cooked type: the first
+# letters of names, a primary asset by its name, a primary type's assets in the order of their names, and an order with a
+# limit, over one type and over all. Each must find something.
+COOKED_QUERIES = {
+    'Demo': ('$Name:Sponza_ order:$Name', '$PrimaryName=IAM_Editor', 'type:frt.InputActionMap order:$PrimaryName',
+             'type:frt.Material order:$Name desc limit:5', 'order:$Name limit:7'),
+    'Blank': ('$Name:Sha order:$Name', '$PrimaryName=BlankShapes', 'type:frt.DataTable order:$PrimaryName',
+              'type:frt.Material order:$Name desc limit:2', 'order:$Name limit:7'),
+}
+# And what a package cannot answer, so that neither may (COOK004): an editor scope, and a field no cook rule or type lists as
+# a cooked tag.
+REFUSED_COOKED_QUERIES = ('dir:/Project', 'type:frt.Material roughness>0.5')
 # The cook targets that convert textures (the ones whose games have a renderer: Assets/Targets.inl).
 TEXTURE_COOK_TARGETS = ('Win64-D3D12',)
 # The image files a package never holds once textures are cooked (M8 decision 29): no source image under its Content/.
@@ -5013,6 +5029,78 @@ class Gate:
                              f'compiles shaders')
         return f'Engine/Content holds {", ".join(found) or "no directory"} (no Shaders)'
 
+    def cooked_queries(self, log, name):
+        """The game's queries in the project and in its Release package, which must answer alike: over Name, `FRT.bat assets
+        query --cooked` (what ships, made from the registry as the cook makes it) and query --cooked-registry over the
+        package's own AssetRegistry.bin give the same exit code and the same JSON lines, in the same order, for a query of each
+        type the cook's report lists - which must find exactly the report's assets of it, so that two empty answers are no
+        parity -, for COOKED_QUERIES, which must each find something, and for REFUSED_COOKED_QUERIES, which must both be
+        COOK004. And `dump types --cooked` lists every type of the report with as many assets and sub-assets
+        (check_cooked_types). In place and read-only (--ci); returns a detail text, or raises StepFailed."""
+        target = self.cook_target('Release')
+        registry = self.package_dir(name) / COOKED_REGISTRY_FILE
+        if not registry.is_file():
+            raise StepFailed(f'no {registry}')
+        report_file, report = self.cook_report(name, target)
+        types = self.check_cooked_types(log, name, target, report_file, report)
+
+        def ask(text):
+            """The one answer of the project and the package to Text: (exit code, JSON objects)."""
+            project, package = (self.assets_json_codes(log, [FRT, 'assets', f'-Project=Templates/{name}', 'query', text, scope, '--json', '--ci'],
+                                                       (0, 2)) for scope in (f'--cooked={target}', f'--cooked-registry={registry}'))
+            if project != package:
+                pairs = zip([project[0], *project[1], None], [package[0], *package[1], None])
+                first = next(pair for pair in pairs if pair[0] != pair[1])
+                raise StepFailed(f'{name}: `{text}` is answered otherwise by the package: {json.dumps(first[0])[:200]} in the project, '
+                                 f'{json.dumps(first[1])[:200]} in the package (log: {log})')
+            return project
+
+        for type_name, (main, sub) in types.items():
+            # A query names main records, and the sub-assets of a type that has no others.
+            expected = sorted(main or sub)
+            code, lines = ask(f'type:{type_name}')
+            found = sorted(line['id'] for line in lines if 'id' in line)
+            if code != 0 or found != expected:
+                raise StepFailed(f'{name}: `type:{type_name}` finds {len(found)} asset(s) (exit code {code}), not the {len(expected)} of {report_file}: '
+                                 f'{json.dumps(lines[:1])[:160]} (log: {log})')
+        found = []
+        for text in COOKED_QUERIES[name]:
+            code, lines = ask(text)
+            count = sum('id' in line for line in lines)
+            if code != 0 or not count:
+                raise StepFailed(f'{name}: `{text}` finds {count} asset(s) (exit code {code}): {json.dumps(lines[:1])[:160]} (log: {log})')
+            found.append(f'`{text}` {count}')
+        for text in REFUSED_COOKED_QUERIES:
+            code, lines = ask(text)
+            if code != 2 or len(lines) != 1 or not str(lines[0].get('error', '')).startswith('COOK004 '):
+                raise StepFailed(f'{name}: `{text}` is not refused with COOK004 (exit code {code}): {json.dumps(lines[:1])[:160]} (log: {log})')
+        return (f'{len(types)} cooked types listed as cooked; the project and the package answer alike: '
+                + ', '.join(f'type:{type_name} {len(main or sub)}' for type_name, (main, sub) in types.items()) + ', ' + ', '.join(found)
+                + ', ' + ' and '.join(f'`{text}`' for text in REFUSED_COOKED_QUERIES) + ' COOK004')
+
+    def check_cooked_types(self, log, name, target, report_file, report):
+        """What `FRT.bat assets dump types --cooked` of Name lists as shipped for Target against Report, the package's cook
+        report: the same types, each with as many assets and sub-assets, and the row tables' count the report's data tables.
+        Returns {type: (ids of its assets, ids of its sub-assets)} of the report, or raises StepFailed."""
+        types = {}
+        for asset in report.get('assetList', []):
+            types.setdefault(asset['type'], ([], []))['#' in asset['path']].append(asset['id'])
+        if not types:
+            raise StepFailed(f'{name}: {report_file} lists no asset')
+        lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'dump', 'types', f'--cooked={target}', '--json', '--ci'], 0)
+        # A type with a cooked key and nothing shipped is listed too, with zeros.
+        listed = {line['name']: (line['assets'], line['subAssets']) for line in lines
+                  if line.get('kind') == 'type' and (line.get('assets') or line.get('subAssets'))}
+        expected = {type_name: (len(main), len(sub)) for type_name, (main, sub) in types.items()}
+        if listed != expected:
+            wrong = [f'{type_name} {listed.get(type_name, "not listed")}, not {expected.get(type_name, "there")}'
+                     for type_name in sorted({*listed, *expected}) if listed.get(type_name) != expected.get(type_name)]
+            raise StepFailed(f'{name}: dump types --cooked against {report_file}, (assets, sub-assets): ' + '; '.join(wrong) + f' (log: {log})')
+        tables = sum(line.get('tables', 0) for line in lines if line.get('kind') == 'rowType')
+        if tables != expected.get('frt.DataTable', (0, 0))[0]:
+            raise StepFailed(f'{name}: dump types --cooked lists the rows of {tables} table(s), not {expected.get("frt.DataTable", (0, 0))[0]} (log: {log})')
+        return types
+
     def packaged_smoke(self, log, name, config):
         """The packaged smoke run (M6 verification V23; design 11.7, 16.1 item 4): Name's package of Config runs with
         automation for GAME_SMOKE_FRAMES frames, in its own directory, and exits with 0. Its asset stage mounts the cook
@@ -5419,6 +5507,9 @@ class Gate:
             # M9c decision 42: DCC sources cooked into a package of a copy of Blank, a library kept out by its rule.
             self.step(f'package a scratch copy of {DATA_SMOKE_TEMPLATE} with DCC sources (Release)', self.dcc_package,
                       needs=[('engine', 'Development')])
+            for name in TEMPLATES:
+                self.step(f'cooked types and queries of the package, {name} (Release)', self.cooked_queries, name,
+                          needs=[('engine', 'Development'), (name, 'Development'), (name, 'Release')])
             self.captures('Release')
             for name in TEMPLATES:
                 self.step(f'packaged smoke run, {name} (Release)', self.packaged_smoke, name, 'Release-Default', needs=[(name, 'Release')],
