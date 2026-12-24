@@ -379,8 +379,11 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
   enum literal, like settings text, matches an entry's name byte for byte, then in any case, then a former name byte for
   byte, then in any case (M6), so a former name never shadows an entry's name.
 
-- `is:` with data: `broken-ref`, `unused`, `legacy-ref`, `excluded`, `problem`, `stale-tags`, `primary`,
-  `redirected` (an edge of its own resolved through an alias or a former path) and `pending-meta` (its file gets a
+- **Former names** (M10). A reference literal `Alias:Name` finds an asset by a name it had before (its meta's
+  `FormerNames`, the id ledger), after the names assets have now; a name that two assets had finds neither (`NAME003`).
+  Its row, `Alias:Name#Row`, is found by the key it had before too.
+- `is:` with data: `broken-ref`, `unused`, `legacy-ref`, `excluded`, `problem`, `stale-tags`, `primary`, `redirected` (an
+  edge of its own resolved through an alias, a former path, a former name or a row's former key) and `pending-meta` (its file gets a
   meta and has none yet; a type-excluded file never gets one); since M5 `redirected` also lists records loaded through
   a former name, a former type name or an upgrader (`LoadedThroughRedirect`) and rows resolved through a pin or a CSV
   rename, and `broken-ref` a row reference whose table lacks the row. `unsaved` parses and matches nothing until M11 (a
