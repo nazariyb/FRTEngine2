@@ -472,8 +472,10 @@ TEST(CatalogQueryTest, AReferenceLiteralIsATextFormOfADocument)
 	EXPECT_EQ(world.Run(SAssetQuery().WithId(SAssetId { TestGuid(30u), 0u })), FNames {}) << "it does not ship";
 }
 
-// A row by its table's path and its key, as `Alias:Name#Row` names it. A catalog answers that text with the row's own id, which no
-// view lists as an asset, and a dev catalog answers it for a table that does not ship as well: the same words refuse it in both.
+// A row by its table's path and its key or the key it was renamed from, as `Alias:Name#Row` names it. A catalog answers that text
+// with the row's own id, which no view lists as an asset, and a dev catalog answers it for a table that does not ship as well: the
+// same words refuse it in both. The catalog here holds one path for each record, so none for a former key; QueryParityTest asks the
+// real ones, which have both.
 TEST(CatalogQueryTest, ARowsPathNamesTheRowThatShipsInDevAndInAPackage)
 {
 	FRT_TEST_MEMORY_POOL();

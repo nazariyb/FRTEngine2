@@ -743,7 +743,8 @@ private:
 	}
 
 	// The row that Key, or the key it was renamed from, names in the shipped asset Table; Text is the literal that says so. The
-	// view answers, as for every row by its id: a dev catalog finds a row's record by its path, but not by a former key.
+	// catalogs find it by either key too, but their answer does not say that the row ships: its id is no asset of the view, and
+	// a dev catalog also answers for a table that does not ship. So the view decides, and a refusal has the same words in both.
 	bool ResolveRowKey (SAssetId64 Table, FStringView Key, FStringView Text, uint32 Column, FStringView What, SAssetId64& Out)
 	{
 		const SCatalogTable* table = FindCatalogRowTable(View, Table);
