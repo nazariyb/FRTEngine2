@@ -1667,6 +1667,9 @@ Actions:
   (`Templates/Demo/Source/DemoGame.cpp`) show the whole of it: the map, preloaded into `WorldAssets`, then `LoadNow` for
   its handle. `LoadNow` waits for nothing there; unlike `TryGet` it also gives the handle of a map that did not load, whose
   actions come once its file is repaired.
+- **A map made in code** is registered with `CAssetManager::RegisterTransient<SInputActionMapData>` ("Primary assets and
+  bundles at run time (M10)"), with every action it names loaded. The evaluator then treats it as a file's map: it keeps
+  the actions loaded and follows their edits.
 - **The version 1 files** (`.frtinputaction`, `.frtinputmap`: line formats, never documents) are read by `Input.Legacy`
   for the migration alone: nothing builds or loads one. `FRT.bat assets migrate documents` turns them into documents ("The
   meta verbs", part `documents.input`); a project that has not run it is `MIG001`, and one left behind afterwards `MIG002`.
