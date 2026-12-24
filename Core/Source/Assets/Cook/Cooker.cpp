@@ -269,7 +269,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	};
 	const auto moveDirectory = [&options] (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
 	{
-		return options.MoveForTest != nullptr ? options.MoveForTest(From, To, OutError) : platform::MoveFileNoReplace(From, To, OutError);
+		return options.MoveForTest != nullptr ? options.MoveForTest(From, To, OutError) : platform::MoveFolderNoReplace(From, To, OutError);
 	};
 
 	// 0. A cook that ended between its two moves (step 11: a crash, a restore that failed) left the last good cook only in

@@ -32,6 +32,9 @@ constexpr uint64 MaxWritePerCall = 1ull << 30u;
 constexpr DWORD ReplaceRetryBudgetMs = 1000u;
 constexpr DWORD ReplaceRetryMaxSleepMs = 100u;
 
+// MoveFolderNoReplace's: a scanner goes through a new folder file by file, and what waits is a whole cook.
+constexpr DWORD FolderMoveRetryBudgetMs = 10'000u;
+
 // UTF-16 units of the target's name kept in a temporary file's name: enough to recognise it, short
 // enough that the decorations still fit the 255-unit component limit.
 constexpr size_t TempNameUnits = 64u;
@@ -820,6 +823,35 @@ bool MoveFileNoReplace (const std::filesystem::path& From, const std::filesystem
 	}
 	log::Write(log::Platform, log::ELevel::Warning, FString::Format("Moved '{}' to '{}' but cannot flush it to disk, so the move "
 		"may not survive a crash: {} ({})", FString::FromPath(From), FString::FromPath(To), GetSystemErrorMessage(error), error));
+	return true;
+}
+
+bool MoveFolderNoReplace (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
+{
+	const std::filesystem::path from = windows::ToWin32Path(From);
+	const std::filesystem::path to = windows::ToWin32Path(To);
+
+	DWORD sleepMs = 1u;
+	DWORD sleptMs = 0u;
+	while (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH))
+	{
+		// Access denied is what an open file below From gives, and the rename says no more than that: a folder nobody may move
+		// waits as long.
+		const DWORD error = GetLastError();
+		const bool bTransient = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED;
+		if (!bTransient || sleptMs >= FolderMoveRetryBudgetMs)
+		{
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format("Cannot move '{}' to '{}': {} ({})", FString::FromPath(From), FString::FromPath(To),
+					GetSystemErrorMessage(error), error);
+			}
+			return false;
+		}
+		Sleep(sleepMs);
+		sleptMs += sleepMs;
+		sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
+	}
 	return true;
 }
 

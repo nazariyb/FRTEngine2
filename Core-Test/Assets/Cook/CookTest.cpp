@@ -24,6 +24,7 @@
 //   (decision 54) - BUILD001 from M7 - and the last good cook stays in place.
 // - a cook whose new output cannot be moved into place puts the last good one back from <Target>.old; when that fails
 //   too, the next cook moves the lone <Target>.old back first, whether it succeeds or not (a seam makes the moves fail).
+//   One that a reader of a cooked file keeps from moving waits for the reader.
 // - cooks into an output whose chunk files lie past MAX_PATH replace each other and leave no <Target>.tmp or <Target>.old;
 //   a leftover <Target>.old that cannot be removed fails the cook before anything moves (I6b).
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
@@ -35,6 +36,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -42,6 +44,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "TestCommon.h"
@@ -843,6 +846,36 @@ TEST_F(CookTest, ABuildThatFailsNowFailsTheCookThoughTheServiceKeepsItsLastGoodO
 	EXPECT_EQ(service.Ensure(id, EBuildPriority::Cook), EEnsureResult::Ready);
 	EXPECT_TRUE(service.GetFailure(id, why));
 	EXPECT_EQ(service.GetLocations(id), lastGood);
+}
+
+// A scanner or another reader with a file of the cook open keeps Windows from moving the cook's folder: it is waited for.
+TEST_F(CookTest, ACookWaitsForAReaderOfTheCookItReplaces)
+{
+	WriteContent("Bin/Шум.bin", NoiseBytes(2500u, 43u));
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult first = Cook(service, output);
+	ASSERT_TRUE(first.bSucceeded) << DescribeProblems(first.Problems).CStr();
+	const std::filesystem::path report = output / "Metadata" / CookReportFileName.ToPath();
+	const HANDLE holder = CreateFileW(report.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+
+	std::atomic<bool> bReleased = false;
+	std::thread release([&]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		bReleased = true;
+		CloseHandle(holder);
+	});
+	const SCookResult second = Cook(service, output);
+	const bool bReleasedOnReturn = bReleased;
+	release.join();
+	EXPECT_TRUE(second.bSucceeded) << DescribeProblems(second.Problems).CStr();
+	EXPECT_TRUE(bReleasedOnReturn) << "the premise: the reader keeps the last cook where it is";
+	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()));
+	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".old").ToPath()));
 }
 
 TEST_F(CookTest, ACookThatCannotMoveIntoPlacePutsTheLastGoodOneBackAndTheNextCookRecoversALoneOldOne)
