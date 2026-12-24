@@ -1093,7 +1093,7 @@ struct SStepPlan
 	bool bDeleteRecord = false;          // ... and what of the record is damaged goes first (DeleteRecordIfDamaged)
 	FString DeleteBucket;
 	hash::SContentHash DeleteKey;
-	uint64 Repair = 0u;                  // ... and which one it is (SAssetState::Repair), so its commit ends no later one
+	uint64 Repair = 0u;                  // ... and which one it is (SAssetState::Repair): its upstream commit ends no later one
 	bool bCrashed = false;
 	std::optional<hash::SContentHash> CrashedKey;
 	FString CrashedWhy;                  // a tool step's crash this session (M9c decision 18): what its refusal says again
@@ -3384,9 +3384,10 @@ struct CBuildService::SImpl
 		FString Failure;                       // why it failed (also beside a Ready last good output)
 		bool bRetry = false;                   // a Retry cleared it: the next plan builds a recorded failure again
 		// Decision 36's rebuild, armed: every plan of the step is made with it - without trusting BuildState or the DDC - until
-		// a run planned with it has committed: it built, or failed for good (EndRepair, CommitUpstreamRuns). A run that is
-		// cancelled, or that built nothing because an upstream of its own was damaged or failed, leaves it armed. Repair says
-		// which one it is (RepairsArmed when it was armed).
+		// a run planned with it has committed that built, or failed for a reason of its own (EndRepair: CommitStore,
+		// CommitUpstreamRuns). A run that is cancelled, or that built nothing because a step it needs failed or an upstream of its
+		// own was damaged, leaves it armed, also when the asset's own request settles on that failure: BuildState's entry still
+		// names the output the read failed on. Repair says which one it is (RepairsArmed when it was armed).
 		bool bBypass = false;
 		bool bDeleteRecord = false;
 		FString DeleteBucket;
@@ -4758,9 +4759,10 @@ struct CBuildService::SImpl
 				++Counters.VerifyMismatches;
 				log::Error(log::Assets, "{}", commit.Entry.Diagnostics.empty() ? FString("BUILD002") : commit.Entry.Diagnostics.back());
 			}
-			// The repair it was planned with ends as EndRepair ends an asset's: it built, or failed for good. Not when it failed on
-			// a damaged upstream of its own - it built nothing, and the next plan still rebuilds - nor one armed since it was
-			// planned (a read of what it handed on failed after all).
+			// The repair it was planned with ends as a requested step's does (EndRepair, CommitStore): it built, or failed for a
+			// reason of its own. Not when it failed on a damaged upstream of its own - it built nothing, and the next plan still
+			// rebuilds; one that a failed step failed hands no commit on - nor one armed since it was planned (a read of what it
+			// handed on failed after all).
 			if (plan.bBypass && !commit.bRepairable)
 			{
 				if (plan.Translator != nullptr)
@@ -5415,7 +5417,8 @@ struct CBuildService::SImpl
 	}
 
 	// Decision 36's rebuild (a run planned with the repair) ends its asset's repair, or its Translate step's (State: SAssetState
-	// or STranslateState): it built, or failed for good.
+	// or STranslateState). For a run that built, or failed for a reason of its own; the callers leave out one that built nothing
+	// because of a step it needs (SAssetState::bBypass).
 	template <typename TState>
 	static void EndRepair (TState& State, const SStepRun& Run)
 	{
@@ -5448,9 +5451,9 @@ struct CBuildService::SImpl
 		Counters.Builds += out.BuildCount;
 		Counters.Restarts += Outcome.Restarts;
 		Counters.JournalAppends += out.JournalLines;
-		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
-		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
-		// so the next plan still rebuilds. A Retry is served the same way: by a run planned with it - this request's own, or
+		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for a reason of its own). A step planned
+		// without it - one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair
+		// distrusts, so the next plan still rebuilds. A Retry is served the same way: by a run planned with it - this request's own, or
 		// one it joined that a need of the asset planned while the Retry was armed (Resolve's "A:" branch carries it) - or by a
 		// success, as the fast path's Ready is. A failure of a run planned without it - one this request joined that was
 		// planned before the Retry came, or its own that ran when the Retry came - leaves the asset for a plan with it (below);
@@ -5572,7 +5575,14 @@ struct CBuildService::SImpl
 		// ends the repair.
 		const bool bRepairing = run->Plan.bBypass || state.bBypass;
 		const hash::SContentHash distrusted = run->Plan.bBypass ? run->Plan.DeleteKey : state.DeleteKey;
-		EndRepair(state, *run);
+		// A run that failed on a step it needs (bRestarted: the scheduler failed it) or on damage it found (and may not run again
+		// for) built nothing, and nothing is recorded for it: the step's entry still names the distrusted output, and is current
+		// again once what the step needs is mended. The repair stays armed, so the plan made then builds that output instead of
+		// answering Ready with it.
+		if (!out.bRestarted && !Outcome.bRepairable)
+		{
+			EndRepair(state, *run);
+		}
 		++Counters.Failed;
 		FString why;
 		for (const FString& line : out.Entry.Diagnostics)

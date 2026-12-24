@@ -54,7 +54,10 @@
 //   rebuild of an asset whose own request for it waits to commit;
 // - (n) a step that fails for its own reason runs once and says the same, whatever is repaired beside it (before, a repair
 //   armed meanwhile ran it again); and an upstream lost again after every repair fails what rests on it after three more
-//   runs, not for ever.
+//   runs, not for ever;
+// - (o) the rebuild of an asset whose read failed, itself failing on a step it needs - broken, or damaged until its runs were
+//   spent: once that is mended, the next plan still rebuilds (before, the settled failure ended the repair, and the asset came
+//   back Ready on the value that is gone); one that failed for its own reason is recorded, and not made again.
 // Dev builds only (the build service is a dev tool, and only Debug and Development check a value's raw hash on read).
 // Every wait is bounded (test::LoadNowWithin, PumpUntil inside EnsureNow, a 60 s registry scan).
 #include <gtest/gtest.h>
@@ -736,22 +739,36 @@ protected:
 	{
 		for (const FString& path : Paths)
 		{
-			FStringView relative = path.View();
-			ASSERT_TRUE(relative.RemoveFromStart("/Project/"));
-			const std::filesystem::path file = Tree->Tree.ProjectContent() / relative.ToPath();
-			const std::vector<uint8> bytes = ReadBytes(file);
+			const std::vector<uint8> bytes = ReadBytes(FileOf(path.View()));
 			ASSERT_FALSE(bytes.empty());
-			FString error;
-			ASSERT_TRUE(platform::WriteFileBytes(file, bytes, true, &error)) << error.CStr();
-			// The write time moved on explicitly: an in-place rewrite keeps the size and the identity, and NTFS stamps it from
-			// the coarse system clock (1 to 15.6 ms ticks), so a fast run could otherwise rewrite within the tick of the
-			// stamp BuildState recorded, leaving the consumer current on the main thread.
-			std::error_code ec;
-			const std::filesystem::file_time_type written = std::filesystem::last_write_time(file, ec);
-			ASSERT_FALSE(ec) << ec.message();
-			std::filesystem::last_write_time(file, written + std::chrono::seconds(2), ec);
-			ASSERT_FALSE(ec) << ec.message();
+			ASSERT_NO_FATAL_FAILURE(WriteSource(path.View(), bytes));
 		}
+		ASSERT_NO_FATAL_FAILURE(ScanSources(Paths));
+	}
+
+	[[nodiscard]] std::filesystem::path FileOf (FStringView MountPath) const
+	{
+		EXPECT_TRUE(MountPath.RemoveFromStart("/Project/"));
+		return Tree->Tree.ProjectContent() / MountPath.ToPath();
+	}
+
+	void WriteSource (FStringView MountPath, const std::vector<uint8>& Bytes)
+	{
+		const std::filesystem::path file = FileOf(MountPath);
+		FString error;
+		ASSERT_TRUE(platform::WriteFileBytes(file, Bytes, true, &error)) << error.CStr();
+		// The write time moved on explicitly: an in-place rewrite keeps the size and the identity, and NTFS stamps it from
+		// the coarse system clock (1 to 15.6 ms ticks), so a fast run could otherwise rewrite within the tick of the
+		// stamp BuildState recorded, leaving the consumer current on the main thread.
+		std::error_code ec;
+		const std::filesystem::file_time_type written = std::filesystem::last_write_time(file, ec);
+		ASSERT_FALSE(ec) << ec.message();
+		std::filesystem::last_write_time(file, written + std::chrono::seconds(2), ec);
+		ASSERT_FALSE(ec) << ec.message();
+	}
+
+	void ScanSources (const std::vector<FString>& Paths)
+	{
 		ASSERT_TRUE(Registry->ScanPathsSynchronous(Paths, 60.0));
 		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
 	}
@@ -872,7 +889,7 @@ protected:
 };
 
 /**
- * (l)-(n)'s fixture: a chain over the counting asset - the base reads it, the top reads the base, the last reads the top (a
+ * (l)-(o)'s fixture: a chain over the counting asset - the base reads it, the top reads the base, the last reads the top (a
  * material over a material over a material over a model) - beside the consumers above, a step that reads nothing, for a long
  * build, and one whose upstream no record has. The chain's stored values are files of their own (over 64 KiB), so they can be
  * lost behind whole records.
@@ -988,6 +1005,28 @@ protected:
 			std::error_code ec;
 			ASSERT_TRUE(std::filesystem::remove(file, ec)) << ec.message();
 		}
+	}
+
+	// Of's stored value gone behind its whole record and its current BuildState entry, whose location is published.
+	void LoseTheValueOf (SAssetId64 Of)
+	{
+		ASSERT_EQ(Service->EnsureNow(Of), EEnsureResult::Ready);
+		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
+		ASSERT_EQ(locations.size(), 1u);
+		ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
+		std::error_code ec;
+		ASSERT_TRUE(std::filesystem::remove(Ddc.GetRoot() / locations[0].File.ToPath(), ec)) << ec.message();
+	}
+
+	// MountPath's source saved with a line that names an upstream no record has: its builder fails.
+	void BreakTheSource (FStringView MountPath)
+	{
+		const std::vector<uint8> bytes = ReadBytes(FileOf(MountPath));
+		const FStringView line = "upstream c3d4e5f6a7b84293b4c5d6e7f8091a2b\n";
+		std::vector<uint8> broken(line.GetData(), line.GetData() + line.Len());
+		broken.insert(broken.end(), bytes.begin(), bytes.end());
+		ASSERT_NO_FATAL_FAILURE(WriteSource(MountPath, broken));
+		ASSERT_NO_FATAL_FAILURE(ScanSources({ FString(MountPath) }));
 	}
 
 	// Its one published value is a whole file of the DDC, so its load reads it.
@@ -1488,6 +1527,68 @@ TEST_F(BuildServiceDurabilityChainTest, AnUpstreamLostAgainAfterEveryRepairFails
 	EXPECT_EQ(Service->Ensure(TopId, EBuildPriority::Visible), EEnsureResult::Failed);
 	ASSERT_NO_FATAL_FAILURE(Settle(PoolThreads));
 	EXPECT_EQ(RunsOf(1u), 4u);
+}
+
+TEST_F(BuildServiceDurabilityChainTest, ARebuildThatFailedOnABrokenUpstreamIsMadeOnceTheUpstreamIsMended)
+{
+	ASSERT_NO_FATAL_FAILURE(BuildThenRestart({ Id, BaseId, TopId }, {}));
+	ASSERT_NO_FATAL_FAILURE(LoseTheValueOf(TopId));
+	const std::vector<uint8> whole = ReadBytes(FileOf(BasePath));
+	ASSERT_NO_FATAL_FAILURE(BreakTheSource(BasePath));
+	EXPECT_EQ(Service->ReportReadFailure(TopId), EEnsureResult::Building);
+	EXPECT_EQ(Service->EnsureNow(TopId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Failed);
+	FString why;
+	ASSERT_TRUE(Service->GetFailure(TopId, why));
+	EXPECT_TRUE(why.Contains(FString::Format("its input 'A:{:016x}' failed", BaseId.Value).View())) << why.CStr();
+	EXPECT_EQ(Service->GetCounters().Failed, 1u) << "settled in one run: nothing was damaged below it";
+
+	// The base's source as it was: the top's BuildState entry is current again, and still names the value that is gone.
+	ASSERT_NO_FATAL_FAILURE(WriteSource(BasePath, whole));
+	ASSERT_NO_FATAL_FAILURE(ScanSources({ FString(BasePath) }));
+	ExpectReadyAndStored(TopId, "the top");
+	EXPECT_EQ(Service->GetCounters().Misses, 1u) << "the reported one: no second read had to fail for it";
+}
+
+TEST_F(BuildServiceDurabilityChainTest, ARebuildWhoseRunsWereUsedUpIsMadeWhenItIsAskedForAgain)
+{
+	// The base's value is gone too, so it must be rebuilt, and the counting asset's record goes at every run of its builder:
+	// the top's rebuild fails on the damage below it until its runs are spent. Then the loss stops, and the base is built for a
+	// load of its own: the top's entry is current again.
+	ASSERT_NO_FATAL_FAILURE(BuildThenRestart({ Id, BaseId, TopId }, {}));
+	ASSERT_NO_FATAL_FAILURE(LoseTheValueOf(TopId));
+	ASSERT_NO_FATAL_FAILURE(LoseTheValueOf(BaseId));
+	GHolds[0].LostFile = TheFileIn("Records/Test.Counting");
+	ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(BasePath, NoRun, 0u));
+	ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(TopPath, NoRun, 1u));
+	EXPECT_EQ(Service->ReportReadFailure(TopId), EEnsureResult::Building);
+	EXPECT_EQ(Service->EnsureNow(TopId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Failed);
+	EXPECT_EQ(RunsOf(1u), 5u) << "it asked for the base once, and three times more; once it got the base, and found its value gone";
+	FString why;
+	ASSERT_TRUE(Service->GetFailure(TopId, why));
+	EXPECT_TRUE(why.Contains(FString::Format("its input 'A:{:016x}' failed", BaseId.Value).View())) << why.CStr();
+
+	Service->SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(Service->ReportReadFailure(BaseId), EEnsureResult::Building);
+	ExpectReadyAndStored(BaseId, "the base");
+	Service->Retry(TopId);
+	ExpectReadyAndStored(TopId, "the top");
+}
+
+TEST_F(BuildServiceDurabilityChainTest, ARebuildThatFailedForItsOwnReasonIsNotMadeAgain)
+{
+	ASSERT_NO_FATAL_FAILURE(BuildThenRestart({ Id, BaseId }, {}));
+	ASSERT_NO_FATAL_FAILURE(LoseTheValueOf(BaseId));
+	ASSERT_NO_FATAL_FAILURE(BreakTheSource(BasePath));
+	ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(BasePath, NoRun, 0u));
+	EXPECT_EQ(Service->ReportReadFailure(BaseId), EEnsureResult::Building);
+	EXPECT_EQ(Service->EnsureNow(BaseId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Failed);
+	const uint32 runs = RunsOf(0u);
+
+	// Planned again after a registry commit that leaves it as it was: the failure BuildState keeps answers.
+	ASSERT_NO_FATAL_FAILURE(TouchSources({ FString(LongPath) }));
+	EXPECT_EQ(Service->EnsureNow(BaseId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Failed);
+	EXPECT_EQ(RunsOf(0u), runs) << "its builder ran again";
+	EXPECT_FALSE(Service->GetLocations(BaseId).has_value()) << "nothing is published of what the read failed on";
 }
 
 // (j)'s fixture: a twin of the counting asset, with its bytes.
