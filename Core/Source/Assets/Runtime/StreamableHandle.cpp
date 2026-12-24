@@ -461,8 +461,16 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->IsComplete())
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
 		{
+			continue;
+		}
+		if (const uint8 flags = request->Flags.load(std::memory_order_acquire); (flags & SRequest::FlagComplete) != 0u)
+		{
+			if ((flags & SRequest::FlagFailures) != 0u && HoldsOnlyLoaded(*request))
+			{
+				request->Flags.store(SRequest::FlagComplete, std::memory_order_release);   // what failed loaded in its slot after all
+			}
 			continue;
 		}
 		bool bDone = request->Unresolved == 0u;
@@ -517,6 +525,20 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 		request->ProgressPermille.store(permille, std::memory_order_relaxed);
 	}
 	return completed;
+}
+
+bool CStreamableManager::SImpl::HoldsOnlyLoaded (const SRequest& Request) const
+{
+	return (Request.Expansion == nullptr || !Request.Expansion->bQueryFailed)
+		&& std::all_of(Request.Entries.begin(), Request.Entries.end(), [&] (const SRequestEntry& Entry)
+		{
+			if (!Table.IsLive(Entry.Slot))
+			{
+				return false;
+			}
+			const EAssetState state = Table.GetState(Entry.Slot);
+			return state == EAssetState::Ready || state == EAssetState::Cached;
+		});
 }
 
 void CStreamableManager::SImpl::GetRequestBytes (const SRequest& Request, uint64& OutDone, uint64& OutTotal) const

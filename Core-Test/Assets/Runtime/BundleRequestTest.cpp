@@ -822,6 +822,12 @@ TEST(BundleRequest, LoadPrimariesKeepsEveryIdsPlace)
 	ASSERT_TRUE(world.Finish(handle));
 	EXPECT_EQ(NumbersOf(handle), Join({ asked, { 7u } }));
 	EXPECT_EQ(capture.GetEntries().size(), 3u) << Describe(capture).CStr();
+
+	const SAssetId64 null[] = { TestId(1u), SAssetId64 {} };
+	CStreamableHandle withNull = world.Manager.LoadPrimaries(null, {});
+	ASSERT_TRUE(world.Finish(withNull));
+	world.World.Pump();
+	EXPECT_TRUE(withNull.HasFailures()) << "a place without a slot stays failed";
 }
 
 // A primary asset that is none: one error, a completed handle whose entry failed. A name nothing has: the same, as LOAD001 in

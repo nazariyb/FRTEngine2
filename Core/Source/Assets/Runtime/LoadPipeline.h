@@ -632,7 +632,11 @@ struct CStreamableManager::SImpl
 	// The requests not resolved yet (not known yet, held by admission, queued by a barrier's gate), in issue order.
 	uint32 ResolvePendingRequests ();
 	[[nodiscard]] uint32 CountHeldRequests () const;
+	// Completes the requests whose entries have all settled and returns how many. A complete one that has failures loses them once
+	// everything it holds is loaded; nothing else about it changes.
 	uint32 UpdateRequests ();
+	// Nothing Request asked for is missing: each entry's slot is Ready or Cached, and its query, if it has one, answered.
+	[[nodiscard]] bool HoldsOnlyLoaded (const SRequest& Request) const;
 	void DropPins (SRequest& Request);
 	void SetRequestPriority (SRequest& Request, ELoadPriority Priority);
 	// Escalates the requests to High (decision 20), then one PumpUntil until each is complete. The engine's own wait: it is not

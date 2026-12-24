@@ -225,6 +225,10 @@ public:
 	[[nodiscard]] bool IsValid () const noexcept;
 	// True at once when everything was resident; true for an empty request.
 	[[nodiscard]] bool IsComplete () const;
+	// Something the request holds could not be loaded: it failed, nothing has its id or name, or its type went with its module.
+	// False until the request is complete. False again, with no second callback, once all of that is loaded after all: an asset
+	// that was mended, a module that came back. An asset that was loaded before and fails on a reload keeps its old payload,
+	// which is no failure of the request.
 	[[nodiscard]] bool HasFailures () const;
 	// Bytes-weighted, 0 to 1.
 	[[nodiscard]] float GetProgress () const;
