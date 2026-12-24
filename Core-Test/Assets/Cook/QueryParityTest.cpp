@@ -421,13 +421,7 @@ constexpr STheme Themes[] = { { WeaponKeys, WeaponTypes }, { CharacterKeys, Char
 // A name of an asset or a row in one of the forms a query takes, of something that ships or not, by its name now or before.
 [[nodiscard]] FString MakeReference (FRandom& Random)
 {
-	// Rows of tables that ship alone: of another table's row a dev catalog says that no such row ships, a package's that no such
-	// asset does.
-	uint32 table = Pick(Random, TableCount);
-	while (!ShipsEverywhere(table))
-	{
-		table = Pick(Random, TableCount);
-	}
+	const uint32 table = Pick(Random, TableCount);
 	switch (Pick(Random, 8u))
 	{
 	case 0u: return PartPath(Pick(Random, PartCount));
@@ -469,9 +463,7 @@ constexpr STheme Themes[] = { { WeaponKeys, WeaponTypes }, { CharacterKeys, Char
 		const uint32 table = PickOne(Random, RowTables);
 		const uint32 row = Pick(Random, 10u);
 		const FString key = Chance(Random, 75u) ? RowKey(row) : FString::Format("Old_{:02}", row);
-		// Rows that swapped their keys by text alone: each one's id is the one the other's key gives, and a query over a mounted
-		// cook takes an id for a key's first.
-		if (Chance(Random, 50u) || row == 4u || row == 6u)
+		if (Chance(Random, 50u))
 		{
 			return literal(FString::Format("DataTable:Table_{:02}#{}", table, key));
 		}
@@ -840,7 +832,7 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 					EXPECT_TRUE(!inPackage.IsValid() || inPackage == *row) << "the id of row " << key.CStr() << " of table " << t << " leads to another row";
 				}
 				const FString path = FString::Format("{}#{}", TablePath(t), key);
-				if (bPathLookup && key == RowKey(r))
+				if (bPathLookup)
 				{
 					EXPECT_EQ(package.ResolvePath(path), shipped.contains(table.Value) ? dev.ResolvePath(path) : std::nullopt) << path.CStr();
 				}

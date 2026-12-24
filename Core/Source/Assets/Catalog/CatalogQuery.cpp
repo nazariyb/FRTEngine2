@@ -725,6 +725,11 @@ private:
 		{
 			return canonical.Value;
 		}
+		// A package's catalog knows no rows: the id a row has now is that row's, even where another row's key gives it too.
+		if (!canonical.IsValid() && FindRowIn(RowsById, false, Id))
+		{
+			return Id.Value;
+		}
 		const std::optional<SRowKey> row = FindRowByOtherId(Id);
 		const std::optional<SAssetId> table = row ? Catalog.FindAssetId(row->Table) : std::nullopt;
 		return table ? MakeAssetId64(SAssetId { table->Guid, row->RowId }).Value : Id.Value;
@@ -766,7 +771,8 @@ private:
 				rowKey = FStringView();
 			}
 			found = Catalog.ResolvePrimary(alias, name);
-			if (found && !rowKey.IsEmpty())
+			// A table that does not ship is refused below in a package's words: its catalog does not find one.
+			if (found && !rowKey.IsEmpty() && FindShippedAsset(View, *found))
 			{
 				const SCatalogTable* table = FindCatalogRowTable(View, *found);
 				const std::optional<uint64> row = table != nullptr ? FindCatalogRowId(*table, rowKey) : std::nullopt;

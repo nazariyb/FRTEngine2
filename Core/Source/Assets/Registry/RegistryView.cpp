@@ -1363,17 +1363,29 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 				return std::nullopt;
 			}
 			notice(row, filePart, bFormer);
-			return FindInRecord(row, split == MountPath.Len() ? std::optional<FStringView>() : std::optional<FStringView>(MountPath.RightChop(split + 1u)));
+			const std::optional<FStringView> label = split == MountPath.Len() ? std::optional<FStringView>() : std::optional<FStringView>(MountPath.RightChop(split + 1u));
+			bool bFormerKey = false;
+			const std::optional<SRecordId> record = FindInRecord(row, label, bFormerKey);
+			if (bFormerKey && OutNotice != nullptr && OutNotice->Code == 0u)
+			{
+				const FStringView key = Tables.Names.Get(Tables.SubEntries.Key[record->Value & ~SubEntryBit]);
+				OutNotice->Severity = ESeverity::Info;
+				OutNotice->Code = Ref006;
+				OutNotice->Subject = FString(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[row]]));
+				OutNotice->Message = FString::Format("'{}' is a former key of the row '{}'", *label, key);
+			}
+			return record;
 		}
 	}
 	return std::nullopt;
 }
 
 // The record of an ASSETS row (no label), or its sub-entry of that label: a row's key (no ':') byte for byte through
-// FindTableRow, as FindRow and "DataTable:T#Row" match it; an imported sub-asset's label exact, else the one equal to it
-// under the fold.
-std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<FStringView> Label) const
+// FindTableRow, else the row that had the key before a rename (FindTableRowRedirected, bOutFormerKey), as "DataTable:T#Row"
+// and a package resolve it; an imported sub-asset's label exact, else the one equal to it under the fold.
+std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<FStringView> Label, bool& bOutFormerKey) const
 {
+	bOutFormerKey = false;
 	if (!Label.has_value())
 	{
 		return MakeRecordId(Row);
@@ -1381,7 +1393,7 @@ std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<
 	const FStringView label = *Label;
 	if (!label.Contains(':'))
 	{
-		const uint32 row = FindTableRow(Tables, Row, label);
+		const uint32 row = FindTableRowRedirected(Tables, Row, label, bOutFormerKey);
 		return row != InvalidRow ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | row)) : std::nullopt;
 	}
 	const uint32 exact = FindSubEntryRow(Tables, Row, MakeSubId(label));

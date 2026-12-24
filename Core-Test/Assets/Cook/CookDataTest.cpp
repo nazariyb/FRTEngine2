@@ -1136,7 +1136,10 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	// The old key is no key of the table, but the id it derives is the pin: it leads to the renamed row. A row reference that
 	// stores that id (`row: Rifle`, Меч's) is canonical in both. A key no row ever had leads nowhere.
 	EXPECT_FALSE(view.FindRow(*table, "Rifle").has_value());
-	EXPECT_FALSE(view.FindByPath("/Project/Data/Набої.frt#Rifle").has_value());
+	SDiagnostic notice;
+	EXPECT_EQ(idOf(view.FindByPath("/Project/Data/Набої.frt#Rifle", nullptr, &notice)), std::optional<SAssetId64>(rifle));
+	EXPECT_EQ(notice.Code, Ref006) << notice.Message.CStr();
+	EXPECT_FALSE(view.FindByPath("/Project/Data/Набої.frt#Cannon").has_value());
 	EXPECT_EQ(cooked.ResolveRow(tableId, "Rifle"), std::optional<SAssetId64>(rifle)) << "the old key's derived id is the pin";
 	EXPECT_EQ(cooked.ResolvePath("/Project/Data/Набої.frt#Rifle"), std::optional<SAssetId64>(rifle));
 	EXPECT_FALSE(cooked.ResolveRow(tableId, "Cannon").has_value());
