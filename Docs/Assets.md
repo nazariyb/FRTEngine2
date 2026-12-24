@@ -3528,7 +3528,8 @@ analyzed or hashed. A snapshot used with files whose size or modification time d
 (another checkout, a copy) analyzes every such file, as any start does. On the build side the DataTable builder's new version (decision 49)
 rebuilds each table once, and each material builds once on its first load, the `Material` builder being new. A project
 made before M7 is behind (`MIG001`: its `Schemas/Migrations.yml` lacks `material-refs` and `documents.material`): it
-opens read-only until `FRT.bat assets migrate --all`, and its legacy materials render the caller's defaults until then;
+opens read-only until `FRT.bat assets migrate --all`, and until then its legacy materials are the Failed placeholder, with
+one `LOAD001` each (before game module ABI 11 they rendered the caller's defaults);
 the migration renames its materials to `.frt`, whose records are then analyzed once more.
 
 Measured on Demo (`FRT.bat assets -Project=Templates/Demo scan --json`, Development, 9950X3D), with the snapshot a BASE
@@ -3708,12 +3709,13 @@ package made before M10 does not start with a new executable (`LOAD005`): packag
 The time to idle of the first start over a DDC that M9c filled, by the orchestrator's first-start run (Development, alone,
 pinned to CCD0; launcher runs are read-only, so the figures are the DDC rebuild's, without the registry's re-analyses):
 
-| Template | M9c from an empty DDC | M9c again, warm | M10's first start (stage-1 gate) | M10 again, warm | M10's first start at its end |
-|---|---|---|---|---|---|
-| Demo | 2807.1 ms (177 builds) | 429.3 ms | 3271.5 ms (152 builds, 73 images decoded, 0 translated, 0 imports) | 389.3 ms (0 builds) | measured in the merge checks |
-| Blank | 2014.4 ms (9 builds) | 182.1 ms | 2093.2 ms (9 builds) | 183.5 ms (0 builds) | measured in the merge checks |
+| Template | M9c from an empty DDC | M9c again, warm | M10's first start | M10 again, warm |
+|---|---|---|---|---|
+| Demo | 2807.1 ms (177 builds) | 429.3 ms | 3271.5 ms (152 builds, 73 images decoded, 0 translated, 0 imports) | 389.3 ms (0 builds) |
+| Blank | 2014.4 ms (9 builds) | 182.1 ms | 2093.2 ms (9 builds) | 183.5 ms (0 builds) |
 
-So a first start after M10 costs about what a start from an empty DDC costs, and every later one what it cost before.
+So the first start after M10 costs somewhat more than a start from an empty DDC did (Demo 17 %, Blank 4 %, one run each),
+and every later one what it cost before.
 
 ## Version control (M4, `Assets/Vcs/`)
 

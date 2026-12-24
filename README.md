@@ -332,7 +332,7 @@ Local/            — what runs write, never committed: the editor's layout and 
 - **Input actions and maps are `.frt` documents** (`frt.InputAction`, `frt.InputActionMap`): validated bindings, hard references from a map to its actions, cooked like any data. A game owns its evaluator (`input::CInputMapEvaluator`). `FRT.bat assets migrate --all` converts the `.frtinputaction` and `.frtinputmap` files.
 - **Game module ABI 11.** The path-based façades are gone (`CMaterialLibrary`, `CInputActionLibrary`, `SRenderModel::LoadFromFile`): everything is named by reference, by name or by query. See *Architecture* above for the note and the migration from 10.
 - **No hidden stalls.** A synchronous load outside a loading phase is counted and logged (`LOAD002`), every host prints its total at exit, and `FRT.bat verify` allows none in any run.
-- **The first start of an M10 build** analyzes every file once and rebuilds every output but the glTF and `.blend` translations; see "First start after M10" in [Docs/Assets.md](Docs/Assets.md). A package made before M10 must be made again.
+- **The first start of an M10 build** analyzes every file once and rebuilds raw files, data assets, tables, materials, textures, meshes and models once; shaders and the translations of glTF, Krita and `.blend` files are kept. See "First start after M10" in [Docs/Assets.md](Docs/Assets.md). A package made before M10 must be made again.
 - **Known limits** until later milestones: chunks and their mounting (M12: `$Chunk` is 0), a renamed `material:` sub-asset of a model does not build, and after two renames in a chain a model's material shows the other image (M11).
 
 ---
@@ -403,7 +403,7 @@ Local/            — what runs write, never committed: the editor's layout and 
 - **Materials ship cooked.** `FRT.bat assets cook` cooks materials, the cooked registry (format 2) records the raw-copied textures they use, and a Release game reads its materials from the cook, through the package's mount table; no material source ships.
 - **Material-use recordings.** The dev hosts of M7 to M9c record every material call with `-Assets:RecordMaterialUses=<file>`; game module ABI 11 removed the recorder with the façade it listened to. The migrations still read recordings (`--material-uses=<file>`), and the templates' two are committed goldens, frozen migration input.
 - **The first start of an M7 build** over an older registry snapshot re-analyzes every material, every `.frt` document and every glTF model once (both importers and frt.Material's tag schema changed); see "First start after M7" in [Docs/Assets.md](Docs/Assets.md).
-- **Game module ABI 9, unchanged: no game edit.** `SMaterial` and `CMaterialLibrary`'s game-facing surface kept their layout and signatures (the façade was reached by reference only). **A project made before M7 opens read-only (`MIG001`) until `FRT.bat assets migrate --all`, and its legacy materials render the caller's defaults until then.**
+- **Game module ABI 9, unchanged: no game edit.** `SMaterial` and `CMaterialLibrary`'s game-facing surface kept their layout and signatures (the façade was reached by reference only). **A project made before M7 opens read-only (`MIG001`) until `FRT.bat assets migrate --all`, and until then its legacy materials are the Failed placeholder, with one `LOAD001` each (before game module ABI 11 they rendered the caller's defaults).**
 
 ---
 
