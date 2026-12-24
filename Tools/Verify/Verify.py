@@ -748,7 +748,20 @@ SMOKE_TEXTURES = ('Demo',)
 # Core-Test XML instead, and a skip naming Blender or Krita in Debug or Development fails the gate on a machine that has
 # them (the M9c log's decision 34 and the M9c brief's decision 54). PsdCorpusTest stays out: its one case is DISABLED_
 # and reads the files $FRT_PSD_CORPUS_LIST lists; BlenderEndToEndTest's DISABLED_ corpus case (folder
-# $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
+# $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule. M10 adds every suite it brought. What a game asks for: the public
+# headers' promises (AssetManagerApiTest), primary names with their former ones (PrimaryAssetIdTest, FormerNamesTest),
+# bundles from the record to the request (BundleNamesTest, BundleMembersTest, BundleRequest, RegistryRequestTest: requests
+# over the real registry), CLoadSet::Transition (LoadSetTransition, LoadSetTransitionDeathTest) and transients with a
+# module's reload (AssetManagerTransient, AssetManagerTransientBarrier, StreamableTransientBarrier). Runtime queries: the
+# executor's rules, and its answers beside the editor's engine over random queries (CatalogQueryTest, CatalogQueryFuzzTest),
+# the view a cook writes and dev keeps up to date with the keys that ship (CatalogViewBuilderTest, DevCatalogViewTest,
+# CookTagTest), the rule file's cook keys (RulesCookTest), the manager's calls
+# (AssetManagerQueriesTest), dev and the cooked file giving one answer (QueryParityTest, CookedQueryGameTest) and the verbs
+# (CookedQueryVerbTest). Input: InputBindingTextTest, InputMapEvaluatorTest, InputDocumentsTest, MigrateInputTest,
+# CookInputTest. Then the CSV Translate step (CsvTranslateStepTest), a table's row type in its record (RowTypeTest), the one
+# list of asset types (AssetTypeKindsTest), models and materials loaded by path, and README's note for the game module ABI
+# (ModelLoadTest, MaterialLoadTest, MaterialUseReader, MigrationNoteV11Test, above). Its two benchmarks report and judge
+# nothing (CatalogQueryBenchmarkTest, AssetManagerTransientBenchmark).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -878,6 +891,13 @@ REGISTRY_GATE_TESTS = (
     'SpawnToolProcessTest.*', 'ToolProcessPipeTest.*', 'ListedSpellingTest.*', 'ToolLocateHelpersTest.*', 'ToolLocateVersionTest.*',
     'ToolIdentityCacheBridgeTest.*', 'BlenderBridgeDeathTest.*', 'BlenderImporterLoadTest.*', 'AssetToolToolRecordsTest.*',
     'AssetToolRealBlenderTest.*',
+    'AssetManagerApiTest.*', 'PrimaryAssetIdTest.*', 'FormerNamesTest.*', 'BundleNamesTest.*', 'BundleMembersTest.*', 'BundleRequest.*',
+    'RegistryRequestTest.*', 'LoadSetTransition.*', 'LoadSetTransitionDeathTest.*', 'AssetManagerTransient.*',
+    'AssetManagerTransientBarrier.*', 'StreamableTransientBarrier.*', 'AssetManagerTransientBenchmark.*',
+    'CatalogQueryTest.*', 'CatalogQueryFuzzTest.*', 'CatalogViewBuilderTest.*', 'DevCatalogViewTest.*', 'CookTagTest.*', 'RulesCookTest.*',
+    'AssetManagerQueriesTest.*', 'CookedQueryGameTest.*', 'CookedQueryVerbTest.*', 'CatalogQueryBenchmarkTest.*',
+    'InputBindingTextTest.*', 'InputMapEvaluatorTest.*', 'InputDocumentsTest.*', 'MigrateInputTest.*', 'CookInputTest.*',
+    'CsvTranslateStepTest.*', 'RowTypeTest.*', 'AssetTypeKindsTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -918,7 +938,10 @@ REGISTRY_GATE_TESTS = (
 # no pattern: AnalyzeBenchmarkTest.* already takes its three new figures, K9 (a PSD), K10 (a .kra) and K11 (a .blend's
 # header with Blender unavailable), new at M9c and judged by RelativePerf from the next milestone; and
 # TextureBuildBenchmarkTest.DISABLED_TheDccSourcesOfTwoKBuildBesideAPng (the log's decision 35: a 2K PSD and Krita build
-# beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window.
+# beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window. M10 adds the runtime
+# queries' benchmark (CatalogQueryBenchmarkTest: the executor beside the editor's engine case by case, and what a commit
+# costs the dev view), reported and never judged. AssetManagerTransientBenchmark stays out: it prints its times and writes no
+# figure, and RelativePerf takes a test without a figure for a broken one.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -932,6 +955,7 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
     'MeshStreamingBenchmarkTest.SixtyFourCookedMeshesFinalizeThroughThePool',
     'MeshStreamingBenchmarkTest.OneLargeCookedMeshFinalizesWithoutACopy',
     'MeshStreamingBenchmarkTest.IdlePumpWithTwoHundredResidentMeshes',
+    'CatalogQueryBenchmarkTest.*',
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
