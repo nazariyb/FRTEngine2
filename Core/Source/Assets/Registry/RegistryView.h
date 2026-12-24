@@ -194,7 +194,7 @@ public:
 	// Portable fold (§5.2); "path#label" names a sub-entry (its id, its label, then the label under the fold). A path
 	// no record has may be a record's former path (FormerPaths, M4). A folded path that matches two records (PATH001)
 	// fails: nullopt, and OutError says so. OutNotice: REF006 (info) when the hit came through a former path, a spelling
-	// other than the file's, or the key a table's row had before a rename; cleared otherwise.
+	// of the path or of the label other than the file's, or the key a table's row had before a rename; cleared otherwise.
 	[[nodiscard]] std::optional<SRecordId> FindByPath (FStringView MountPath, SDiagnostic* OutError = nullptr, SDiagnostic* OutNotice = nullptr) const;
 	/**
 	 * The primary directory (§10.1-§10.2, decision 18; M5): the asset record named Alias:Name - its alias the asset

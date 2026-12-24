@@ -24,8 +24,9 @@
 //   a failed rebuild keeps the previous locations in service, and so does a new service over that state; a failure is
 //   recorded with the inputs its builder read, so one caused by an absent upstream ends when that asset appears, and a
 //   step that failed only because its input failed is not recorded at all;
-// - Quiesce lets a running step finish and commits it to BuildState before it closes the logs, and drops a step that waits in
-//   the pool for a worker (an asset's, an unsaved edit's, a check's), which neither runs nor holds the exit; after it nothing is
+// - Quiesce lets a requested step on a worker finish and commits it to BuildState before it closes the logs, and drops a step
+//   that waits in the pool for a worker (an asset's, an unsaved edit's, a check's), which neither runs nor holds the exit, and
+//   with a waiting request the running step that nothing else needs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
 //   destruction waits for a step a worker still holds (its plan points at the service's journal); Quiesce closes the
 //   journal only once no worker holds a step, even one its wait for the running steps gave up on, so no B line is left

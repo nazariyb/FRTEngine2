@@ -139,6 +139,10 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
     canonical id first.
   - **Former paths**: a meta's `FormerPaths` answer `FindByPath` and path edges when no file has the path under the
     portable fold, so a file created at an old path takes the references over.
+  - A path's **`#label`** means the same to an edge as to `FindByPath`: the sub-asset whose id the label gives (a renamed one
+    by its old label), else the one with that label, else the single one equal to it under the portable fold; several that
+    differ only in case are none of them. A table row's key counts byte for byte. A label the file does not have leaves the
+    edge at the file's own record until a sub-asset gets it.
   - **Former names** (M10): a primary asset's meta may list the names it had (`FormerNames: [Rifle]`). `Alias:Name`
     finds the asset that has the name now; when none has it, the one asset that lists it. One step, no chains: a former
     name of an asset that is itself called by a former name finds nothing. Two assets that list one name both lose it, and
@@ -300,7 +304,7 @@ and `Registry`, whose severities are fixed.
 | `RULE001` | a rule file error: unknown key, wrong type, bad glob, unknown importer, setting, preset or target, a mount-level section in a folder file | error | Rules |
 | `RULE002` | an unclaimed file not in `Scan.Quiet`, once per folder and extension | warning | Unclaimed |
 | `RULE003` | a primary asset outside the `Directories` that `PrimaryAssetTypes` lists for its type; move the file, or add its folder (M10) | warning | `validate` |
-| `REF006` | a reference that resolved through an alias (a meta's `Aliases`, a renamed sub-asset's new label), a former path (`FormerPaths`), a primary asset's former name (`FormerNames` or the id ledger, M10), a row's former key, or a path spelled differently from the file on disk | info | Registry |
+| `REF006` | a reference that resolved through an alias (a meta's `Aliases`, a renamed sub-asset's new label), a former path (`FormerPaths`), a primary asset's former name (`FormerNames` or the id ledger, M10), a row's former key, or a path, or a sub-asset's label, spelled differently from the file's | info | Registry |
 | `REF007` | a legacy path reference in data: a `.frtmat.yml` material's texture path that `migrate material-refs` has not converted (a project behind; the engine and the templates have none since M7) | info | Analyze (`Material.Legacy`) |
 | `META001` | an included file without a `.meta` after the creation delay | error with `--ci`, guests or `Safety.AutoRepairMetas: false`, or when its content cannot be read to derive its GUID (in use, access denied: only that file waits); otherwise the owner creates the meta | Lifecycle |
 | `META002` | an orphan `.meta`: its source is gone | warning | Lifecycle |

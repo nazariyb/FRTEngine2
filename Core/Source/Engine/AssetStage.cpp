@@ -963,9 +963,9 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	LogTexturesLine(s);
 #endif
 	LogGeometryLine(s);
-	// Decision 6: the build service first (its running steps may run game builder code; it commits them and closes its
-	// logs), then the registry (the deferred computed tags, the commits, the exit snapshot while the game's types are bound),
-	// then the barrier. After both, neither writes a file.
+	// Decision 6: the build service first (its running steps may run game builder code; it commits the requested ones, drops
+	// what only a cancelled request needed, and closes its logs), then the registry (the deferred computed tags, the commits, the
+	// exit snapshot while the game's types are bound), then the barrier. After both, neither writes a file.
 #if FRT_WITH_DEV_TOOLS
 	if (s.BuildService != nullptr)
 	{
