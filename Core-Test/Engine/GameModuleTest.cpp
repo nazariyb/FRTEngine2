@@ -481,6 +481,21 @@ TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
 	registry.ShutDown();
 }
 
+// Why a module of another ABI is refused, in every configuration: Release checks the game linked into its executable, which
+// Core-Test has not, so the text is asked for itself. Seen failing with the version branch taken out: the first case.
+TEST(GameModule, ARefusedModuleNamesTheReadmeNoteWhenItIsOlderAndOnlyTheRebuildOtherwise)
+{
+	EXPECT_EQ(CGameModule::DescribeAbiMismatch("the linked game module", FRT_GAME_MODULE_ABI - 0x10000u),
+		FString::Printf("the linked game module was built for game API version %u, this engine is %u: apply README.md's 'ABI version %u' edits, "
+			"then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION));
+	// The other headless layout, a newer engine's module, and one that gives no version.
+	for (const uint32 built : { FRT_GAME_MODULE_ABI ^ 0x100u, FRT_GAME_MODULE_ABI + 0x10000u, 0x1u })
+	{
+		EXPECT_EQ(CGameModule::DescribeAbiMismatch("'Game.dll'", built),
+			FString::Printf("'Game.dll' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it", built, FRT_GAME_MODULE_ABI));
+	}
+}
+
 #if FRT_MONOLITHIC
 
 // Release links Core-Test without a game: FrtCreateGame, FrtGameModuleAbi, FrtGameModuleName and FrtRegisterGameTypes

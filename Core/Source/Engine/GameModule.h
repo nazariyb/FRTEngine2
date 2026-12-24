@@ -271,6 +271,11 @@ public:
 	const FString& GetName () const { return Name; }
 	// Why the last Load failed, in one line; empty after one that succeeded, and before any.
 	const FString& GetLoadError () const { return LoadError; }
+	// GetLoadError's text for a module, called Module in it, whose FrtGameModuleAbi answered BuiltAbi, another than
+	// FRT_GAME_MODULE_ABI: the same for a DLL and for the game linked into a monolithic executable. One of an older game API
+	// version may need source edits first, so its text names README.md's 'ABI version <N>' note; any other difference
+	// (headless, precision, a newer version) a rebuild settles.
+	static FString DescribeAbiMismatch (FStringView Module, uint32 BuiltAbi);
 	// The last Load failed because there was no module file at all: not built yet (a fresh clone, a
 	// clean), which a tool host takes in its stride, unlike a build that is there and does not load.
 	bool IsMissing () const { return bMissing; }

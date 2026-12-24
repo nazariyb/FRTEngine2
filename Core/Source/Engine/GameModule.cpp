@@ -261,6 +261,18 @@ bool CGameModule::Fail (FString Message)
 	return false;
 }
 
+FString CGameModule::DescribeAbiMismatch (FStringView Module, uint32 BuiltAbi)
+{
+	const uint32 builtVersion = BuiltAbi >> 16u;
+	if (builtVersion != 0u && builtVersion < FRT_GAME_API_VERSION)
+	{
+		return FString::Format("{} was built for game API version {}, this engine is {}: apply README.md's 'ABI version {}' edits, "
+			"then rebuild it", Module, builtVersion, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION);
+	}
+	return FString::Format("{} was built for another engine ABI (0x{:08x}, expected 0x{:08x}): rebuild it", Module, BuiltAbi,
+		FRT_GAME_MODULE_ABI);
+}
+
 bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Directory)
 {
 	// A copy first: InName may be Name itself (a reload), which Unload clears.
@@ -285,8 +297,7 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	if (abi != FRT_GAME_MODULE_ABI)
 	{
 		Name = requested;
-		return Fail(FString::Printf("the linked game module was built for another engine ABI (0x%08x, expected 0x%08x)", abi,
-			FRT_GAME_MODULE_ABI));
+		return Fail(DescribeAbiMismatch("the linked game module", abi));
 	}
 	CreateFunction = &FrtCreateGame;
 	RegisterFunction = &FrtRegisterGameTypes;
@@ -386,19 +397,9 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	{
 		return refuse(FString::Format("'{}' is not a game module (no FRT_IMPLEMENT_GAME_MODULE)", FString::FromPath(source)));
 	}
-	if (abi() != FRT_GAME_MODULE_ABI)
+	if (const unsigned int built = abi(); built != FRT_GAME_MODULE_ABI)
 	{
-		const unsigned int built = abi();
-		// A module of an older game API version may need source edits first, which the README note of this version lists (M9a
-		// decision 1); any other difference (headless, precision, a newer version) a rebuild settles.
-		const unsigned int builtVersion = built >> 16u;
-		if (builtVersion != 0u && builtVersion < FRT_GAME_API_VERSION)
-		{
-			return refuse(FString::Printf("'%s' was built for game API version %u, this engine is %u: apply README.md's 'ABI version %u' edits, "
-				"then rebuild it", FString::FromPath(source).CStr(), builtVersion, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION));
-		}
-		return refuse(FString::Printf("'%s' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it",
-			FString::FromPath(source).CStr(), built, FRT_GAME_MODULE_ABI));
+		return refuse(DescribeAbiMismatch(FString::Format("'{}'", FString::FromPath(source)), built));
 	}
 	// Every module of this ABI has it (FRT_IMPLEMENT_GAME_MODULE); a hand-written one may not.
 	const auto registerTypes = platform::FindModuleFunction<RegisterTypesFunction>(module, "FrtRegisterGameTypes");
