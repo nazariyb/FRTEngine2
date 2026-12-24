@@ -14,7 +14,9 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/RecordFrames.h"
+#include "Assets/Documents/DocumentTestTypes.h"
 #include "JournalTestAccess.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
 #include "SnapshotTestUtils.h"
 
@@ -328,8 +330,9 @@ TEST_F(JournalTest, ASnapshotPlusItsJournalLoadsTheLatestState)
  * A validator's view behind its commit survives the journal (M5 open item 14, review finding): a material whose DATA007
  * was found against a view before a commit that changed the texture it references is flagged StaleTags when it commits
  * (the change ring names the texture). A replay cannot read the journaling process's ring or revisions, so the journal
- * keeps the delta's ValidatedAtRevision and ReadJournal reduces it to "some commit came between": the replay flags the
- * material too, and the loaded store agrees with the live one on what the next start analyzes.
+ * keeps the delta's ValidatedAtRevision, and ReadJournal says "some commit came between" and which commits that view held:
+ * the replay makes the view again and flags the material too, and the loaded store agrees with the live one on what the
+ * next start analyzes.
  */
 TEST_F(JournalTest, AReplayFlagsTheRecordAValidatorCheckedAgainstAViewBeforeAnEarlierCommit)
 {
@@ -354,12 +357,113 @@ TEST_F(JournalTest, AReplayFlagsTheRecordAValidatorCheckedAgainstAViewBeforeAnEa
 	ASSERT_EQ(contents.Deltas.size(), 2u);
 	EXPECT_EQ(contents.Deltas[0].ValidatedAtRevision, 0u);
 	EXPECT_EQ(contents.Deltas[1].ValidatedAtRevision, ValidatedBeforeAnEarlierCommit);
+	EXPECT_EQ(contents.ValidatedAfter, (std::vector<uint32> { 0u, 0u })) << "neither the texture nor, in the material's view, its commit";
 	CRegistryStore loaded;
 	const SSnapshotLoadResult result = Load(loaded);
 	ASSERT_TRUE(result.Files[0].bJournalUsed) << result.Files[0].JournalMessage.CStr();
 	EXPECT_TRUE(HasAnyFlags(GetData(loaded.Live(), "/Project/M/v.frtmat.yml").Flags, ERecordFlags::StaleTags))
 		<< "replayed: analyzed again at the next start, as live";
 	ExpectSameContent(Store.Live(), loaded.Live());
+}
+
+namespace
+{
+constexpr FStringLiteral AmmoPath = "/Project/Data/Ammo.frt";
+
+// A table whose rows have these keys, each with the id of the key after it (the key itself: a row that was never renamed).
+SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringView>> Rows)
+{
+	SRecordUpsert table = MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
+	for (const auto& [key, idOf] : Rows)
+	{
+		table.SubEntries.push_back(SSubEntryDecl { FString(key), MakeRowId(idOf), test::CScopedTestTypes::Find<test::documents::SAmmoRow>(),
+			key == idOf ? ERecordFlags::None : ERecordFlags::PinnedId, {} });
+	}
+	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile(AmmoPath));
+	delta.RecordUpserts.push_back(std::move(table));
+	return delta;
+}
+
+// A weapon at Path whose validators passed in View, with a reference to the row of that key.
+void AddWeapon (SRegistryDelta& Delta, FStringView Path, FStringView Key, const std::shared_ptr<const CRegistryView>& View)
+{
+	SEdgeDecl edge;
+	edge.Target = SAssetId { MakeProvisionalGuid(AmmoPath), MakeRowId(Key) };
+	edge.TargetPath = FString(AmmoPath);
+	edge.Flags = EDepFlags::Declared | EDepFlags::Row;
+	edge.FieldPath = "Ammo";
+	SRecordUpsert weapon = MakeRecord(Path, test::CScopedTestTypes::Find<test::documents::SWeaponData>(), "Document");
+	weapon.Edges.push_back(std::move(edge));
+	Delta.FileUpserts.push_back(MakeFile(Path));
+	Delta.RecordUpserts.push_back(std::move(weapon));
+	Delta.ValidatedAtRevision = View->GetRevision();
+	Delta.ValidatedIn = View;
+}
+
+bool IsStale (const CRegistryStore& Store, FStringView Path)
+{
+	return HasAnyFlags(GetData(Store.Live(), Path).Flags, ERecordFlags::StaleTags);
+}
+}
+
+// Several files analyzed under one view commit one after another, and the next start replays them in that order: it analyzes
+// again what the process that wrote them would have, no more (a reference that leads nowhere yet, or for good, is nothing a
+// passed validator missed) and no less (one that leads to another row than in that view, though it leads somewhere).
+TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordsThatPassedAsTheirProcessDid)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	Store.Commit(MakeAmmo({ { "Money", "Money" }, { "Tin", "Tin" } }));
+	ASSERT_TRUE(WriteSnapshot(Store.Live(), {}, Snapshot, ProjectId, 0u));
+	CRegistryJournal journal;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
+
+	const std::shared_ptr<const CRegistryView> view = Store.Acquire();
+	CommitJournaled(Store, journal, MakeAmmo({ { "Money", "Gold" }, { "Tin", "Tin" } }));   // the id of the key Money is an alias's now
+	for (const auto& [path, key] : { std::pair<FStringView, FStringView>("/Project/ByMoney.frt", "Money"), std::pair<FStringView, FStringView>("/Project/ByTin.frt", "Tin"),
+		std::pair<FStringView, FStringView>("/Project/ByCoin.frt", "Coin"), std::pair<FStringView, FStringView>("/Project/ByGhost.frt", "Ghost") })
+	{
+		SRegistryDelta weapon;
+		AddWeapon(weapon, path, key, view);
+		CommitJournaled(Store, journal, std::move(weapon));
+	}
+	CommitJournaled(Store, journal, MakeAmmo({ { "Money", "Gold" }, { "Tin", "Tin" }, { "Coin", "Coin" } }));
+	journal.Close();
+	EXPECT_TRUE(IsStale(Store, "/Project/ByMoney.frt"));
+	EXPECT_FALSE(IsStale(Store, "/Project/ByTin.frt") || IsStale(Store, "/Project/ByCoin.frt") || IsStale(Store, "/Project/ByGhost.frt"));
+
+	CRegistryStore loaded;
+	ASSERT_TRUE(Load(loaded).Files[0].bJournalUsed);
+	for (const FStringView path : { FStringView("/Project/ByMoney.frt"), FStringView("/Project/ByTin.frt"), FStringView("/Project/ByCoin.frt"), FStringView("/Project/ByGhost.frt") })
+	{
+		EXPECT_EQ(IsStale(loaded, path), IsStale(Store, path)) << path.ToStdString();
+	}
+	ExpectSameContent(Store.Live(), loaded.Live());
+}
+
+// A full write between a file's Analyze and its commit: the snapshot is of a commit its validators did not see, and nothing
+// tells what that one changed. The record is analyzed once more.
+TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordWhoseViewIsOlderThanTheSnapshot)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	Store.Commit(MakeAmmo({ { "Money", "Money" } }));
+	const std::shared_ptr<const CRegistryView> view = Store.Acquire();
+	Store.Commit(MakeAmmo({ { "Money", "Gold" } }));
+	ASSERT_TRUE(WriteSnapshot(Store.Live(), {}, Snapshot, ProjectId, 0u));
+	CRegistryJournal journal;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
+	SRegistryDelta weapon;
+	AddWeapon(weapon, "/Project/ByMoney.frt", "Money", view);
+	CommitJournaled(Store, journal, std::move(weapon));
+	journal.Close();
+	EXPECT_TRUE(IsStale(Store, "/Project/ByMoney.frt")) << "it passed on a row that its reference does not lead to any more";
+
+	CRegistryStore loaded;
+	ASSERT_TRUE(Load(loaded).Files[0].bJournalUsed);
+	EXPECT_TRUE(IsStale(loaded, "/Project/ByMoney.frt"));
 }
 
 TEST_F(JournalTest, AJournalKeepsOnlyItsSnapshotsMounts)

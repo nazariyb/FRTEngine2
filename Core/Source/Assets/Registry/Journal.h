@@ -90,8 +90,8 @@ inline constexpr uint32 JournalFormatVersion = 8u;
 inline constexpr uint32 JournalHeaderBytes = 40u;
 
 // The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence and ValidatedAtRevision
-// included (ReadJournal reduces the latter to ValidatedBeforeAnEarlierCommit or 0 against the commit's revision), but for
-// ValidatedIn, a view of the process that made it.
+// included (ReadJournal reduces the latter to ValidatedBeforeAnEarlierCommit or 0 against the commit's revision, and says
+// beside it which commits were before that view), but for ValidatedIn, a view of the process that made it.
 FRT_CORE_API void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<uint8>& Out);
 // nullopt when the bytes are not exactly one encoded delta.
 [[nodiscard]] FRT_CORE_API std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes);
@@ -105,6 +105,8 @@ FRT_CORE_API void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<
  */
 [[nodiscard]] FRT_CORE_API SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<bool (FStringView MountName)> Keep);
 
+inline constexpr uint32 ViewBeforeJournal = ~uint32(0);
+
 // A journal file as read back.
 struct SJournalContents
 {
@@ -114,6 +116,9 @@ struct SJournalContents
 	uint64 JournalBase = 0u;
 	std::vector<SRegistryDelta> Deltas;   // whole commits, in file order
 	std::vector<uint64> Revisions;        // per delta: the revision its process committed it at
+	// Per delta: how many of the Deltas are in the view its validators looked in (SRegistryDelta::ValidatedAtRevision), those
+	// before it when it names none. ViewBeforeJournal: that view is older than JournalBase.
+	std::vector<uint32> ValidatedAfter;
 	uint64 ValidBytes = 0u;           // the header and the whole commits
 	uint64 FileBytes = 0u;
 	bool bTornTail = false;           // FileBytes > ValidBytes: dropped

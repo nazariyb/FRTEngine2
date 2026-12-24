@@ -325,6 +325,11 @@ struct CRegistryStore::SWriterState
 	// REF003 and DATA005 (M5): the hash of each target type's base chain when a check last read it. A module reload that
 	// gives a type another base keeps its TypeId, so the commit compares these and recomputes the referrers of its records.
 	std::unordered_map<reflect::TypeId, uint64> CheckedTypeChains;
+	// By GRAPH target: the newest revision whose commit resolved it again. A commit asks every target that one of its changes
+	// may reach, a row of the record it names included, so a target nobody asked since a revision leads where it led then
+	// (MarkStaleValidations). Nothing is known of the revisions before TargetsAskedFrom (an adopted image's targets).
+	std::vector<uint64> TargetAskedAt;
+	uint64 TargetsAskedFrom = 0u;
 	// Scratch of the hard edge searches (REF004's cycles, REF009's closures): per ASSETS row, valid where Stamp equals the
 	// search's generation, so a search allocates and clears nothing per commit.
 	std::vector<uint32> SearchStamp;
@@ -2508,7 +2513,7 @@ private:
 	 * After the sub-entries of a record that was there changed (WriteSubEntries): one came, went, or has another type or label
 	 * now, in place (the same row and id) too. What names one of them, or one the record lacks, looks again, by whatever
 	 * reference and through whichever path or name of the record:
-	 * - a path's label resolves again;
+	 * - a path's label resolves again, and an id under a GUID the record had before;
 	 * - the referencing record recomputes its Registry problems: REF002, REF003 and DATA005 judge the entry and REF006 quotes its
 	 *   label, and all of that may change while the target says the same (the id a label gives is the one its sub-asset has
 	 *   once it is there);
@@ -2572,11 +2577,15 @@ private:
 			{
 				return true;
 			}
-			if (target.Kind == ETargetKind::Path)
+			// The ids lost are the record's own. The same SubId under another GUID (a consolidated one, a line of the id ledger) is
+			// not one of them: that reference lost an entry when the one its alias led to went.
+			const bool bOwnId = target.Kind != ETargetKind::Guid || target.Guid == T.Assets.Guid[Row];
+			if (target.Kind == ETargetKind::Path || !bOwnId)
 			{
-				TargetsToResolve.insert(Target);
+				TargetsToResolve.insert(Target);   // the record's own GUID queues the others
 			}
-			const bool bLost = !vanished.empty() && (vanished.contains(target.TargetSub) || vanished.contains(GetResolvedSub(T, target)));
+			const bool bLost = !vanished.empty() && (bOwnId ? vanished.contains(target.TargetSub) || vanished.contains(GetResolvedSub(T, target))
+				: vanished.contains(GetSubBefore(target)));
 			ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
 			{
 				MarkDirty(Entry.Source);
@@ -7341,8 +7350,9 @@ private:
 		return true;
 	}
 
-	// The view this delta's validators looked in; null when it is not known, for a replayed delta or one that gives an older
-	// revision alone. A delta that names none was validated against the commit before this one.
+	// The view this delta's validators looked in; null when it is not known: a replayed delta whose view was older than the
+	// snapshot under the journal, or one that gives an older revision alone. A delta that names none brings what was so in the
+	// commit before this one.
 	[[nodiscard]] std::shared_ptr<const CRegistryView> GetValidatedView () const
 	{
 		if (ValidatedIn != nullptr)
@@ -7376,11 +7386,18 @@ private:
 		return SLead { tables.Paths.Get(tables.Files.Path[tables.Assets.File[record]]), bEntry ? tables.SubEntries.SubId[value & ~SubEntryBit] : 0u };
 	}
 
+	// Whether a commit after revision Since, this one included, may have changed what Target leads to.
+	[[nodiscard]] bool WasAskedSince (uint32 Target, uint64 Since) const
+	{
+		return Since < W.TargetsAskedFrom || (Target < W.TargetAskedAt.size() && W.TargetAskedAt[Target] > Since);
+	}
+
 	/**
 	 * Whether a reference of the live record Row, from a source that runs validators, leads to something else than in Before.
 	 * One that led nowhere there counts when the record failed alone: what a validator passed without is not looked for again, or
-	 * every record that a scan reads before what it names would be analyzed twice.
-	 * Before null (GetValidatedView): whether one leads nowhere now, which is all that can be told.
+	 * every record that a scan reads before what it names would be analyzed twice. Only the references that a commit since
+	 * Before asked are compared, so a table of thousands of rows costs what changed under it, not its size.
+	 * Before null (GetValidatedView): whether it has such a reference at all, since nothing tells what each led to.
 	 */
 	[[nodiscard]] bool LeadsElsewhere (uint32 Row, const CRegistryView* Before)
 	{
@@ -7389,20 +7406,20 @@ private:
 		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
 		{
 			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
-			if (bElsewhere || !RunsValidators(Row, edge.FromSub))
+			if (bElsewhere || (Before != nullptr && !WasAskedSince(edge.Target, Before->GetRevision())) || !RunsValidators(Row, edge.FromSub))
 			{
+				return;
+			}
+			if (Before == nullptr)
+			{
+				bElsewhere = true;
 				return;
 			}
 			++ReferencesCompared;
 			const STargetRow& target = T.Graph.Targets[edge.Target];
 			const FStringView text = target.Text != InvalidRow ? T.Paths.Get(target.Text) : FStringView();
-			const SLead before = Before != nullptr ? FindLead(*Before, target, text) : SLead {};
-			if (Before != nullptr && !bFailed && before.File.IsEmpty())
-			{
-				return;
-			}
-			const SLead now = FindLead(Store.LiveView, target, text);
-			bElsewhere = Before != nullptr ? !(now == before) : now.File.IsEmpty();
+			const SLead before = FindLead(*Before, target, text);
+			bElsewhere = (bFailed || !before.File.IsEmpty()) && !(FindLead(Store.LiveView, target, text) == before);
 		});
 		return bElsewhere;
 	}
@@ -7429,10 +7446,11 @@ private:
 	 *   (passed: when it led to something there).
 	 *   Asked of a record whose references this commit wrote or resolved anew, or lost, and of every one when that view is not
 	 *   the one before this commit; any other's lead where they led.
-	 * A replayed delta journaled with ValidatedBeforeAnEarlierCommit counts every target as changed: revisions are its own
-	 * process's, and a crash costs one more Analyze, never a stale DATA007. The flags settle: a record analyzed again sees its
-	 * targets as they are, its own commit re-rows and re-names nothing it references, and the ring holds no change of them
-	 * after its new view.
+	 * A replay does the same: AdoptSnapshots gives each delta the view its validators had, as the replay makes it again. One
+	 * whose view was older than the snapshot (ValidatedBeforeAnEarlierCommit, no view) counts every target as changed: a full
+	 * write and a crash around one Analyze cost another one, never a stale DATA007 or a stale pass.
+	 * The flags settle: a record analyzed again sees its targets as they are, its own commit re-rows and re-names nothing it
+	 * references, and the ring holds no change of them after its new view.
 	 */
 	void MarkStaleValidations ()
 	{
@@ -7617,9 +7635,11 @@ private:
 		ResolveTouchedPrimaryKeys();
 		std::vector<uint32> targets(TargetsToResolve.begin(), TargetsToResolve.end());
 		std::sort(targets.begin(), targets.end());
+		W.TargetAskedAt.resize(T.Graph.Targets.Size(), 0u);
 		for (const uint32 target : targets)
 		{
 			ApplyTargetResolution(target);
+			W.TargetAskedAt[target] = Revision;
 		}
 		TargetsToResolve.clear();
 		WriteReferenceTagsOfChanged();
@@ -8677,6 +8697,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 		if (bAdopted)
 		{
 			tables.Revision = Revision;
+			Writer->TargetsAskedFrom = Revision;
 			LastStats = SRegistryCommitStats {};
 			LastStats.RecordsChanged = tables.LiveRecords;
 			LastStats.bCompactedGraph = true;
@@ -8700,6 +8721,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 	}
 	SRegistryDelta delta = MakeImageDelta(std::move(Image));
 	tables.Revision = Revision;
+	Writer->TargetsAskedFrom = Revision;
 	const bool bReplayed = true;
 	tables.Indices.FilesByPath.Reserve(tables.LiveFiles + static_cast<uint32>(delta.FileUpserts.size()), Epoch);
 	tables.Indices.FilesByPortablePath.Reserve(tables.LiveFiles + static_cast<uint32>(delta.FileUpserts.size()), Epoch);
