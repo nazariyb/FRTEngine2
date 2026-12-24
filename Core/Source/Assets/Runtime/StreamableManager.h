@@ -225,6 +225,10 @@ public:
 	[[nodiscard]] bool IsValid () const noexcept;
 	// True at once when everything was resident; true for an empty request.
 	[[nodiscard]] bool IsComplete () const;
+	// Something the request holds (its entries, not their dependencies) could not be loaded when it completed: it failed, nothing
+	// has its id or name, or its type's module was not there. False before that, and false again, with no second callback, once
+	// all of it is loaded after all: an asset that was mended, a module that came back. What was loaded and fails later, on a
+	// reload, keeps its old payload and is no failure here.
 	[[nodiscard]] bool HasFailures () const;
 	// Bytes-weighted, 0 to 1.
 	[[nodiscard]] float GetProgress () const;
@@ -245,7 +249,8 @@ public:
 	// Main thread: a strong typed handle (decision 51's check).
 	template <typename T>
 	[[nodiscard]] TAssetPtr<T> Get (uint32 Index = 0u) const { return TAssetPtr<T>::FromSlot(GetSlot(Index)); }
-	// Runs once, inside the full Pump in the frame the request completes (at once in the next Pump when complete now).
+	// Runs once, inside the full Pump in the frame the request completes (at once in the next Pump when complete now). One that
+	// has not run when its request ends is dropped, as the last thing the request does: it may own this handle.
 	void OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback);
 	// "MyGame.cpp:142": the requester's location (empty in Release).
 	[[nodiscard]] FStringView GetDebugName () const;

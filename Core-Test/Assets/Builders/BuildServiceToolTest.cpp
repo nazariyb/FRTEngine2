@@ -17,8 +17,9 @@
 //   lookup afterwards never serves the discarded export); two consecutive discards fail the step;
 // - admission: tool steps run at most their tool's process limit at once (1, and 2 for a code-list tool configured so), in
 //   priority order, beside other steps; a builder that is not thread-safe runs one step at a time;
-// - cancellation: a queued tool step that is cancelled is never sent, and a running one a soft cancel lets go of finishes and
-//   commits; Quiesce aborts a request still in flight after its window, and that run commits nothing but its journal E line;
+// - cancellation: a queued tool step that is cancelled is never sent, nor is one that waits in the pool for a worker when Quiesce
+//   comes; a running one a soft cancel lets go of finishes and commits; Quiesce aborts a request still in flight after its
+//   window, and that run commits nothing but its journal E line;
 //   a module barrier holds the tool requests from its Gate until it ends, so a step a worker starts during its drain sends
 //   nothing; an available tool that cannot say its identity fails the step with an IMP010 text that says so;
 //   every premise that an export is still running is the fake's latch, which the case opens - never a delay (log decision 22);
@@ -48,6 +49,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Builders/BusyWorkers.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Tools/FakeBlenderChild.h"
@@ -70,6 +72,7 @@
 #include "Assets/Pipeline/TreeCache.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Tools/ToolBridge.h"
 #include "Assets/Tools/ToolLabelIndex.h"
@@ -1342,6 +1345,36 @@ TEST_F(BuildServiceToolTest, AQueuedToolStepCancelledIsNeverSentAndASoftCancelle
 	ASSERT_EQ(told.size(), 1u);
 	EXPECT_EQ(told[0].first, Model);
 	EXPECT_EQ(told[0].second, EEnsureResult::Ready);
+}
+
+// Quiesce while every worker is busy with something else: the host's request for the model's labels (EnsureTranslate) and an
+// image's step were handed to the pool, and no worker has started them. Both are cancelled like queued ones: the tool is never
+// asked, and the exit does not wait for a worker. Seen failing with a step in the pool taken for a running one: Quiesce waited
+// until the workers were let go, and the export ran.
+TEST_F(BuildServiceToolTest, AToolStepThatWaitsInThePoolForAWorkerIsNeverSentOnceQuiesceComes)
+{
+	WriteContent("Текстури/Колір.timg", "colour");
+	WriteMeta("Текстури/Колір.timg", "3c5e7a9b1d3f45c9b1d3f5a7c9e1a3b5");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	test::CBusyWorkers busy(*Pool);
+	ASSERT_TRUE(busy.WaitUntilBusy());
+	ASSERT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_EQ(service.Ensure(IdOf("/Project/Текстури/Колір.timg"), EBuildPriority::Visible), EEnsureResult::Building);
+	service.Tick(EPumpScope::Frame);
+	ASSERT_EQ(Pool->GetStats().Queued, 2u) << "the premise: both steps were handed to the pool, and wait there";
+
+	EXPECT_TRUE(busy.IsStillBusyAfter([&] { service.Quiesce(); })) << "Quiesce waited for a worker to take the steps";
+	busy.LetGo();
+	EXPECT_EQ(Tool.GetRuns(), 0u) << "an export was sent after the exit began";
+	EXPECT_EQ(GToolTranslates.load(), 0u);
+	EXPECT_EQ(GImageBuilds.load(), 0u);
+	EXPECT_TRUE(service.IsIdle());
+	EXPECT_TRUE(ReadEntries().empty());
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty());
+	EXPECT_TRUE(told.empty()) << "told of a step that never ran";
 }
 
 // Quiesce with an export that does not answer (held at the fake's latch): after its window (shortened to 1 s through the

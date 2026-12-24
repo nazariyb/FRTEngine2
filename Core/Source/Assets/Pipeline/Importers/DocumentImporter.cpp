@@ -65,19 +65,9 @@ double Lap (uint64& Start) noexcept
 void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In, SAnalyzeResult& Out)
 {
 	const reflect::HDataNode actions = Tree.GetRoot().FindChild("Actions");
-	if (actions.IsSequence())
-	{
-		// The gatherer walks a keyed array written so, but the cook takes only a map by its key (CookArray, TreeWalkers.cpp).
-		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString("expected a map keyed by Name, found a sequence"), Data009);
-		diagnostic.FieldPath = "Actions";
-		diagnostic.Line = actions.GetLine();
-		diagnostic.Column = actions.GetColumn();
-		Out.Diagnostics.push_back(std::move(diagnostic));
-		return;
-	}
 	if (!actions.IsMap())
 	{
-		return;   // none, or something the gatherer reports
+		return;   // none, or a list or a value, which the gatherer reports
 	}
 	for (uint32 i = 0u; i < actions.GetCount(); ++i)
 	{

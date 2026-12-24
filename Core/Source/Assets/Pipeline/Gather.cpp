@@ -788,7 +788,7 @@ private:
 		bool bMergeDefaults, uint32 Depth, bool bFieldLevel)
 	{
 		const HDataNode node = Layers.back();
-		const bool bKeyed = Container.Kind == EKind::Array && bFieldLevel && !Field.Field->KeyField.IsEmpty() && node.IsMap();
+		const bool bKeyed = Container.Kind == EKind::Array && bFieldLevel && !Field.Field->KeyField.IsEmpty();
 		const STypeInfo* element = Types.Get(Container.Element);
 		if (element == nullptr)
 		{
@@ -799,8 +799,10 @@ private:
 		{
 			if (!node.IsMap())
 			{
+				// A keyed array written as a list names its elements' keys too, but the cook takes a map alone (CookArray,
+				// TreeWalkers.cpp): without a word here the document would validate clean, and then not build.
 				Report(ESeverity::Error, Data009, node, Container.Kind == EKind::StringMap ? FString("expected a map")
-					: FString::Format("expected a map keyed by {}", Field.Field->KeyField));
+					: FString::Format("expected a map keyed by {}, found {}", Field.Field->KeyField, node.IsSequence() ? "a sequence" : "a scalar"));
 				return;
 			}
 			// Per key across the layers: an upper layer's entry replaces the lower one's whole (the element's own

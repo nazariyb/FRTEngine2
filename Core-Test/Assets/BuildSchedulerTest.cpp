@@ -8,7 +8,9 @@
 // their outputs; a fourth Need, or steps that need each other, fail with a cycle error instead of waiting
 // forever; a failed or missing input fails its step without another run; cancelling a request cancels its
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
-// too, and cancelling every request starts none of the steps it cancels; a run that ignores its cancel drains: until it
+// too, and cancelling every request, or some, starts none of the steps it cancels; CancelUnstarted cancels what no worker has
+// started - a run that waits in the pool among it, which then never starts - and leaves a started step and its request
+// alone; a run that ignores its cancel drains: until it
 // has returned no new step of its key runs beside it, it holds its place under the limit, and a wait until nothing runs
 // waits for it; a run that no worker has started gives its place under the limit to a more urgent step that the pool would
 // start before it, and goes to the pool again when its step is raised (neither with jobs::ECommitOrder::Sequence), and is
@@ -1153,6 +1155,147 @@ TEST(BuildSchedulerTest, CancelAllStartsNoneOfTheStepsItCancels)
 		EXPECT_EQ(log.Count("First"), bStarted ? 1u : 0u);
 		EXPECT_EQ(log.Count("Queued"), 0u);
 	}
+}
+
+TEST(BuildSchedulerTest, CancellingSomeRequestsAtOnceStartsNoStepOfTheOthersBeforeTheNextTick)
+{
+	SGate busy;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&busy] { busy.Wait(); });
+	ASSERT_TRUE(test::WaitUntil([&] { return busy.bReached.load(); }, WorkerTimeout));
+	const uint64 requests[] = {
+		scheduler.Request(MakeStep("InPool", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect()),
+		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect()),
+	};
+	const uint64 kept = scheduler.Request(MakeStep("Kept", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	const uint64 submitted = pool.GetStats().Submitted;
+
+	scheduler.CancelAll(requests);
+	EXPECT_EQ(pool.GetStats().Submitted, submitted);
+	EXPECT_EQ(scheduler.FindStepState("Kept"), EBuildStepState::Queued);
+	EXPECT_FALSE(scheduler.FindStepState("InPool").has_value() || scheduler.FindStepState("Queued").has_value());
+	busy.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.Find(kept)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(outcomes.Find(requests[0])->Outcome, EBuildOutcome::Cancelled);
+	EXPECT_EQ(outcomes.Find(requests[1])->Outcome, EBuildOutcome::Cancelled);
+	EXPECT_EQ(log.Get(), std::vector<FString> { FString("Kept") });
+}
+
+// One worker runs a step and the other is busy with something else, so every other step is where a step can be without having
+// started: handed to the pool, queued behind its class or the limit, or waiting for an input that is in the pool itself.
+// Seen failing with Cancel's Admit after each cancel (it handed Kept to the pool), and with a run in the pool taken for a
+// started one (Tool, Shared and Last stayed).
+TEST(BuildSchedulerTest, CancelUnstartedLeavesWhatAWorkerRunsAndStartsNothing)
+{
+	for (const jobs::ECommitOrder order : { jobs::ECommitOrder::Completion, jobs::ECommitOrder::Sequence })
+	{
+		SCOPED_TRACE(order == jobs::ECommitOrder::Sequence ? "in sequence order" : "as steps finish");
+		SGate busy;
+		SGate gate;
+		CRunLog log;
+		CFakeSteps steps;
+		steps.Add("Top", [&log] (CBuildStepContext& Context)
+		{
+			log.Add(Context.GetKey());
+			return Context.FindInput("Input") != nullptr ? SBuildStepResult::Success() : SBuildStepResult::Need({ "Input" });
+		});
+		steps.Add("Input", QuickStep(log));
+		jobs::CWorkerPool pool(Threads(2));
+		SBuildSchedulerDesc desc;
+		desc.MaxInFlight = 5u;
+		desc.CommitOrder = order;
+		CBuildScheduler scheduler(pool, steps.MakeResolver(), desc);
+		SOutcomes outcomes;
+		const auto request = [&] (FStringView Key, FFakeStep Step, FStringView Class = {})
+		{
+			SBuildStep step = MakeStep(Key, std::move(Step));
+			step.Admission = SBuildAdmission { FString(Class), 1u };
+			return scheduler.Request(std::move(step), EBuildPriority::Visible, outcomes.Collect());
+		};
+		(void)pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&busy] { busy.Wait(); });
+		ASSERT_TRUE(test::WaitUntil([&] { return busy.bReached.load(); }, WorkerTimeout));
+		const uint64 top = scheduler.Request("Top", EBuildPriority::Visible, outcomes.Collect());
+		// Top has returned its Need, which waits for a pump, and the worker takes the next step first.
+		ASSERT_TRUE(test::WaitUntil([&] { return pool.GetStats().CompletionsWaiting == 1u; }, WorkerTimeout));
+		const uint64 started = request("Started", GatedStep(gate, log));
+		ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+		pool.PumpCompletions();
+		ASSERT_EQ(scheduler.FindStepState("Top"), EBuildStepState::WaitingForInputs);
+		ASSERT_EQ(scheduler.FindStepState("Input"), EBuildStepState::Running);
+		const uint64 tool = request("Tool", QuickStep(log), "a tool");
+		const uint64 nextTool = request("NextTool", QuickStep(log), "a tool");
+		const uint64 shared = request("Shared", QuickStep(log));
+		const uint64 sharedToo = request("Shared", QuickStep(log));
+		const uint64 last = request("Last", QuickStep(log));
+		const uint64 kept = request("Kept", QuickStep(log));
+		for (const FStringView key : { FStringView("Tool"), FStringView("Shared"), FStringView("Last") })
+		{
+			ASSERT_EQ(scheduler.FindStepState(key), EBuildStepState::Running) << "handed to the pool, where it waits";
+		}
+		ASSERT_EQ(scheduler.FindStepState("NextTool"), EBuildStepState::Queued);
+		ASSERT_EQ(scheduler.FindStepState("Kept"), EBuildStepState::Queued);
+		ASSERT_EQ(pool.GetStats().Queued, 4u) << "Input, Tool, Shared and Last";
+		const uint64 submitted = pool.GetStats().Submitted;
+
+		const uint64 requests[] = { top, started, tool, nextTool, shared, last, 9999u };
+		EXPECT_EQ(scheduler.CancelUnstarted(requests), 5u) << "all but the started one and the one nobody made";
+		EXPECT_EQ(pool.GetStats().Submitted, submitted) << "a step was handed to the pool between the cancels, or after them";
+		EXPECT_EQ(pool.GetStats().Queued, 0u);
+		EXPECT_EQ(scheduler.FindStepState("Started"), EBuildStepState::Running);
+		for (const FStringView key : { FStringView("Top"), FStringView("Input"), FStringView("Tool"), FStringView("NextTool"), FStringView("Last") })
+		{
+			EXPECT_FALSE(scheduler.FindStepState(key).has_value()) << FString(key).CStr();
+		}
+		EXPECT_EQ(scheduler.FindStepState("Shared"), EBuildStepState::Queued) << "the other request still needs it";
+		EXPECT_EQ(scheduler.FindStepState("Kept"), EBuildStepState::Queued);
+		EXPECT_EQ(scheduler.GetAdmitted("a tool"), 0u);
+		EXPECT_EQ(scheduler.GetStats().Running, 1u);
+		EXPECT_EQ(scheduler.CancelUnstarted(requests), 0u) << "each is cancelled or runs";
+
+		gate.Open();
+		busy.Open();
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 8u; }, TestTimeoutSeconds));
+		for (const uint64 done : { started, sharedToo, kept })
+		{
+			EXPECT_EQ(outcomes.Find(done)->Outcome, EBuildOutcome::Succeeded) << outcomes.Find(done)->Key.CStr();
+		}
+		for (const uint64 gone : { top, tool, nextTool, shared, last })
+		{
+			EXPECT_EQ(outcomes.Find(gone)->Outcome, EBuildOutcome::Cancelled) << outcomes.Find(gone)->Key.CStr();
+		}
+		EXPECT_TRUE(scheduler.IsIdle());
+		for (const FStringView key : { FStringView("Top"), FStringView("Started"), FStringView("Shared"), FStringView("Kept") })
+		{
+			EXPECT_EQ(log.Count(key), 1u) << FString(key).CStr();
+		}
+		EXPECT_EQ(log.Get().size(), 4u) << Join(log.Get()).CStr();
+		EXPECT_EQ(scheduler.GetStats().Runs, 5u) << "the four and Input's, which was dropped with Top; one taken back is no run";
+	}
+}
+
+// Nobody gets the result of a run that a new epoch caught, so nothing is gained by waiting for it: the step would run again.
+TEST(BuildSchedulerTest, CancelUnstartedCancelsAStepWhoseRunIsOfAnOlderEpoch)
+{
+	SGate gate;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool);
+	SOutcomes outcomes;
+	const uint64 request = scheduler.Request(MakeStep("Old", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+	EXPECT_EQ(scheduler.CancelUnstarted(std::span<const uint64>(&request, 1u)), 0u) << "it runs";
+	pool.BumpEpoch();
+	EXPECT_EQ(scheduler.CancelUnstarted(std::span<const uint64>(&request, 1u)), 1u);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 1u && scheduler.GetStats().Running == 0u; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Cancelled);
+	EXPECT_EQ(log.Count("Old"), 1u) << "it does not run again";
+	EXPECT_TRUE(scheduler.IsIdle());
 }
 
 TEST(BuildSchedulerTest, DestroyingTheSchedulerCancelsItsWorkWithoutCallingBack)

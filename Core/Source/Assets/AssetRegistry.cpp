@@ -4015,7 +4015,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Rules.cache, written on a worker like the snapshot (a flushed atomic write costs a frame on the owner thread): the
 	 * worker takes the listing itself (CRulesEngine is thread-safe), so a write asked for while one runs is coalesced into
-	 * one more write of the newest listing once it ends. Waits (Flush, ShutDown) count it as work in flight.
+	 * one more write of the newest listing once it ends. ShutDown waits for it. IsIdle and Flush do not: whoever needs the file
+	 * on disk waits for the pool too.
 	 */
 	void WriteRulesCache ()
 	{

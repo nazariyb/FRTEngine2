@@ -2926,9 +2926,31 @@ void AddBufferWrites (const CTestBuffer& Buffer, uint64 Begin, uint64 End, uint3
 	}
 }
 
-// Whether Buffer reads back, after Fence, as its Bytes in [Begin, End) and zero elsewhere (a committed buffer starts
-// zero-filled: a write that landed outside its range shows); names the first wrong byte.
-::testing::AssertionResult BufferReadsBackAsWritten (CTestBuffer& Buffer, const platform::SNativeFence& Fence, uint64 Begin, uint64 End)
+// Where two buffers of one size differ: how many bytes, and the first of them with their offsets and both values. What wrote
+// there can be told from that: a write's own bytes, another resource's, or one flipped bit.
+FString DescribeDifference (std::span<const uint8> Bytes, std::span<const uint8> Expected)
+{
+	constexpr uint32 MaxListed = 16u;
+	uint64 count = 0u;
+	uint64 last = 0u;
+	FString listed;
+	for (uint64 i = 0u; i < Bytes.size(); ++i)
+	{
+		if (Bytes[i] == Expected[i])
+		{
+			continue;
+		}
+		if (count++ < MaxListed)
+		{
+			listed.AppendFormat("{}byte {} is {}, not {}", listed.IsEmpty() ? "" : "; ", i, uint32 { Bytes[i] }, uint32 { Expected[i] });
+		}
+		last = i;
+	}
+	return count == 0u ? FString("no byte differs") : FString::Format("{} byte(s) differ, the last at {}: {}", count, last, listed);
+}
+
+// Whether Buffer reads back, after Fence, as Expected; names what differs.
+::testing::AssertionResult BufferReadsBackAs (CTestBuffer& Buffer, const platform::SNativeFence& Fence, std::span<const uint8> Expected)
 {
 	std::vector<uint8> bytes;
 	FString error;
@@ -2940,15 +2962,26 @@ void AddBufferWrites (const CTestBuffer& Buffer, uint64 Begin, uint64 End, uint3
 	{
 		return ::testing::AssertionFailure() << "buffer " << Buffer.Id << ": " << bytes.size() << " bytes, not " << Buffer.Size;
 	}
-	std::vector<uint8> expected(bytes.size(), uint8 { 0u });
-	std::memcpy(expected.data() + Begin, Buffer.Bytes.data() + Begin, static_cast<size_t>(End - Begin));
-	if (std::memcmp(bytes.data(), expected.data(), bytes.size()) != 0)
+	if (std::memcmp(bytes.data(), Expected.data(), bytes.size()) != 0)
 	{
-		const auto wrong = std::mismatch(bytes.begin(), bytes.end(), expected.begin());
-		return ::testing::AssertionFailure() << "buffer " << Buffer.Id << " (" << Buffer.Size << " bytes, written [" << Begin << ", " << End
-			<< ")): byte " << (wrong.first - bytes.begin()) << " is " << uint32(*wrong.first) << ", not " << uint32(*wrong.second);
+		return ::testing::AssertionFailure() << "buffer " << Buffer.Id << " (" << Buffer.Size << " bytes): "
+			<< DescribeDifference(bytes, Expected).CStr();
 	}
 	return ::testing::AssertionSuccess();
+}
+
+// Whether Buffer reads back, after Fence, as its Bytes in [Begin, End) and zero elsewhere (a committed buffer starts
+// zero-filled: a write that landed outside its range shows).
+::testing::AssertionResult BufferReadsBackAsWritten (CTestBuffer& Buffer, const platform::SNativeFence& Fence, uint64 Begin, uint64 End)
+{
+	std::vector<uint8> expected(static_cast<size_t>(Buffer.Size), uint8 { 0u });
+	std::memcpy(expected.data() + Begin, Buffer.Bytes.data() + Begin, static_cast<size_t>(End - Begin));
+	const ::testing::AssertionResult result = BufferReadsBackAs(Buffer, Fence, expected);
+	if (!result)
+	{
+		return ::testing::AssertionFailure() << result.message() << " (written [" << Begin << ", " << End << "))";
+	}
+	return result;
 }
 
 /**
@@ -4284,8 +4317,8 @@ TEST_F(DirectStorageIoBackendTest, ABatchMixingTextureMipsAndBufferWritesReports
  * an end past it, more than GetMaxReadBytes() (never split by the backend), a texture given as a buffer, and a texture
  * write into a buffer. Each is followed by a valid buffer write on the
  * same backend, so the same factory and queues, that lands - the next 4 KiB of a witness buffer, read back with every earlier
- * one - so nothing was poisoned; the refused writes' destinations read back untouched; one line names each refusal, and
- * DirectStorage logs no error record. A buffer of another device needs a second device, the hardware adapter's:
+ * one - so nothing was poisoned; the refused writes' destinations read back as they did before the first refusal; one line
+ * names each refusal, and DirectStorage logs no error record. A buffer of another device needs a second device, the hardware adapter's:
  * DirectStorageGpuTest.ABufferOfAnotherDeviceIsRefusedAtIssueAndTheWritesAroundItLandOnTheSameFactory.
  */
 TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndAValidWriteAfterEachLandsOnTheSameFactory)
@@ -4303,6 +4336,24 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 	CTestTexture texture(device, 133u, 32u, 32u, 1u);
 	ASSERT_TRUE(target.GetNative() != nullptr && large.GetNative() != nullptr && witness.GetNative() != nullptr && texture.GetNative() != nullptr);
 	std::deque<std::vector<uint8>> sources;
+	// What the refused writes' destinations hold before the backend sees any write. D3D12 zeroes a committed buffer; one that
+	// does not start so is said here, and is not a refused write that landed.
+	const auto readBeforeAnyWrite = [] (CTestBuffer& Buffer)
+	{
+		std::vector<uint8> bytes;
+		FString error;
+		EXPECT_TRUE(Buffer.ReadBack(platform::SNativeFence {}, bytes, &error)) << "buffer " << Buffer.Id << ": " << error.CStr();
+		EXPECT_EQ(bytes.size(), Buffer.Size);
+		bytes.resize(static_cast<size_t>(Buffer.Size));
+		if (std::any_of(bytes.begin(), bytes.end(), [] (uint8 Byte) { return Byte != 0u; }))
+		{
+			std::printf("[          ] buffer %u is not zero before any write: %s\n", Buffer.Id,
+				DescribeDifference(bytes, std::vector<uint8>(bytes.size(), uint8 { 0u })).CStr());
+		}
+		return bytes;
+	};
+	const std::vector<uint8> targetBefore = readBeforeAnyWrite(target);
+	const std::vector<uint8> largeBefore = readBeforeAnyWrite(large);
 
 	struct SCase
 	{
@@ -4363,8 +4414,8 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 		ASSERT_TRUE(backend->GetGpuFence(landed, fence));
 		EXPECT_TRUE(BufferReadsBackAsWritten(witness, fence, 0u, witnessEnd));
 	}
-	EXPECT_TRUE(BufferReadsBackAsWritten(target, platform::SNativeFence {}, 0u, 0u)) << "a refused write landed";
-	EXPECT_TRUE(BufferReadsBackAsWritten(large, platform::SNativeFence {}, 0u, 0u)) << "a refused write landed";
+	EXPECT_TRUE(BufferReadsBackAs(target, platform::SNativeFence {}, targetBefore)) << "a refused write's buffer changed";
+	EXPECT_TRUE(BufferReadsBackAs(large, platform::SNativeFence {}, largeBefore)) << "a refused write's buffer changed";
 	std::vector<uint8> texels;
 	FString error;
 	ASSERT_TRUE(texture.ReadBack(0u, platform::SNativeFence {}, texels, &error)) << error.CStr();

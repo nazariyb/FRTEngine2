@@ -37,8 +37,9 @@ struct SDiagnostic;
  * depend on what was cooked. The scope is this executable's types, whatever the view holds, so the
  * same query compiles or fails alike in dev and in a package. The other errors are the editor's, word for word.
  *
- * Reference literals are the text forms a document may hold (§4.4): a mount path, "Alias:Name", "Alias:Name#Row". A bare name
- * is an editor form. A table is named the same way or by its bare name ("Ammo" is "DataTable:Ammo").
+ * Reference literals are the text forms a document may hold (§4.4): a mount path, "Alias:Name", and a row of a table behind
+ * either, "/Project/Data/Ammo.frt#Row" or "Alias:Name#Row", by its key or one it was renamed from. A bare name is an editor form. A
+ * table is named the same way or by its bare name ("Ammo" is "DataTable:Ammo").
  *
  * Order: the query's order key, then the asset's id, then the row's (a package has no paths).
  *

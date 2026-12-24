@@ -5,7 +5,8 @@
 // for unknown keys at any depth, TYPE004 for `$type` not first, ROW001, DATA001-004 and, on a type a worker may
 // construct, computed tags and DATA007; a type no worker may construct leaves its computed tags to the registry's
 // main-thread step (TagsPending). A Required reference is DATA001 in every spelling of the empty reference; a value its
-// field cannot hold is DATA009; the typed gather and the schema-free scan register the same rows; every level of an
+// field cannot hold is DATA009, a keyed array that is no map (its cook takes nothing else) among them; the typed gather and the
+// schema-free scan register the same rows; every level of an
 // inheritance chain is validated on both paths. The C++ defaults are the bottom layer of every tag (an optional the document
 // engages takes its payload type's default; a default's reference is null, M6 decision 7: no tag), and the TagSchemaHash
 // moves with an element type's default. A nested `$version` is no unknown key and no tag, and the writer keeps it ([G7]).
@@ -61,6 +62,13 @@ struct SStepA { int32 Rate = 600; };
 struct SStepB { int32 Rate = 700; };
 struct SScheduleA { TArray<SStepA> Steps; };
 struct SScheduleB { TArray<SStepB> Steps; };
+
+// A row that holds a keyed array.
+struct SRackRow
+{
+	TArray<SFireMode> Modes;
+	int32 Level = 2;
+};
 }
 
 FRT_DECLARE_TYPE(gathertest::SHolder, "GatherTest.Holder");
@@ -70,6 +78,7 @@ FRT_DECLARE_TYPE(gathertest::SStepA, "GatherTest.Step");
 FRT_DECLARE_TYPE(gathertest::SStepB, "GatherTest.Step");
 FRT_DECLARE_TYPE(gathertest::SScheduleA, "GatherTest.Schedule");
 FRT_DECLARE_TYPE(gathertest::SScheduleB, "GatherTest.Schedule");
+FRT_DECLARE_TYPE(gathertest::SRackRow, "GatherTest.RackRow");
 
 FRT_REFLECT_STRUCT(gathertest::SHolder, meta::DataAsset)
 	FRT_FIELD(Mesh, meta::Required)
@@ -92,6 +101,10 @@ FRT_REFLECT_STRUCT(gathertest::SScheduleA, meta::DataAsset)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(gathertest::SScheduleB, meta::DataAsset)
 	FRT_FIELD(Steps)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SRackRow, meta::TableRow)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
+	FRT_FIELD(Level)
 FRT_REFLECT_END()
 
 
@@ -674,6 +687,66 @@ TEST(GatherTest, AKeyedArrayGathersItsKeysAndItsElementsFields)
 	EXPECT_TRUE(result.bComputedTagsDeferred);
 	EXPECT_TRUE(HasAnyFlags(result.Flags, ERecordFlags::TagsPending));
 	EXPECT_EQ(GetProbe().LoadoutComputes.load(), computes) << "nothing typed ran on the gathering thread";
+}
+
+// The cook takes a keyed array by its keys alone (CookArray, TreeWalkers.cpp). One that is written as anything else is an error
+// where it stands, or a document would validate clean and then not build.
+TEST(GatherTest, AKeyedArrayThatIsNoMapIsData009AsNoBuildTakesIt)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SLoadout>(), test::TypeDescOf<gathertest::SRackRow>() };
+	const reflect::TypeId loadout = test::CScopedTestTypes::Find<SLoadout>();
+	const reflect::TypeId rack = test::CScopedTestTypes::Find<gathertest::SRackRow>();
+	struct SCase
+	{
+		FStringLiteral Text;
+		FStringLiteral Message;   // empty: no problem
+	};
+	constexpr SCase cases[] = {
+		{ "[ { Name: Single, RoundsPerMinute: 300 } ]", "expected a map keyed by Name, found a sequence" },
+		{ "[]", "expected a map keyed by Name, found a sequence" },
+		{ "Single", "expected a map keyed by Name, found a scalar" },
+		{ "{ Single: { RoundsPerMinute: 300 } }", "" },
+		{ "{}", "" },
+		{ "~", "" },
+	};
+	for (const SCase& c : cases)
+	{
+		SCOPED_TRACE(c.Text.CStr());
+		const auto check = [&c] (const SAnalyzeResult& Result, FStringView FieldPath, uint32 Line)
+		{
+			const std::vector<const SDiagnostic*> found = WithCode(Result, Data009);
+			EXPECT_EQ(Result.Diagnostics.size(), found.size()) << DescribeDiagnostics(Result).CStr();
+			ASSERT_EQ(found.size(), c.Message.IsEmpty() ? 0u : 1u) << DescribeDiagnostics(Result).CStr();
+			if (!found.empty())
+			{
+				EXPECT_EQ(found[0]->Severity, ESeverity::Error);
+				EXPECT_EQ(found[0]->FieldPath, FieldPath);
+				EXPECT_EQ(found[0]->Message, FStringView(c.Message));
+				EXPECT_EQ(found[0]->Line, Line);
+			}
+		};
+		const size_t modes = FStringView(c.Text).Contains("Single:") ? 1u : 0u;
+
+		const SAnalyzeResult document = Gather(loadout, reflect::InvalidTypeId, FString::Format("$type: DocTest.Loadout\nWeight: 7\nFireModes: {}\n", c.Text));
+		check(document, "FireModes", 3u);
+		EXPECT_EQ(FindTags(document.Tags, "FireModes.Name").size(), modes) << "what no build takes gives no tags";
+		EXPECT_EQ(IntTag(document.Tags, "Weight"), 7) << "the other fields gather as ever";
+
+		const SAnalyzeResult table = Gather(reflect::core_types::Get().DataTable, rack,
+			FString::Format("$type: frt.DataTable\n$rowType: GatherTest.RackRow\nRows:\n  A: {{ Level: 5, Modes: {} }}\n  B: {{ Level: 6 }}\n", c.Text));
+		check(table, "Rows.A.Modes", 4u);
+		ASSERT_EQ(table.SubEntries.size(), 2u);
+		EXPECT_EQ(FindTags(FindRow(table, "A")->Tags, "Modes.Name").size(), modes);
+		EXPECT_EQ(IntTag(FindRow(table, "A")->Tags, "Level"), 5);
+	}
+
+	// Defaults: stand under every row; the list there is the error of the row that takes it.
+	const SAnalyzeResult defaults = Gather(reflect::core_types::Get().DataTable, rack,
+		"$type: frt.DataTable\n$rowType: GatherTest.RackRow\nDefaults:\n  Modes: [ { Name: Single } ]\nRows:\n  A: { Level: 5 }\n  B: { Modes: { Burst: {} } }\n");
+	const std::vector<const SDiagnostic*> found = WithCode(defaults, Data009);
+	ASSERT_EQ(found.size(), 1u) << DescribeDiagnostics(defaults).CStr();
+	EXPECT_EQ(found[0]->FieldPath, "Rows.A.Modes") << "row B's own map replaces what is no map";
+	EXPECT_EQ(found[0]->Line, 4u);
 }
 
 TEST(GatherTest, RowsOfATypeNoWorkerMayConstructWaitForTheMainThreadStep)

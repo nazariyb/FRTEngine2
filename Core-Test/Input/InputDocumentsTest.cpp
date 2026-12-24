@@ -240,8 +240,8 @@ TEST(InputDocumentsTest, AnEmptyBindingIsAnErrorHoweverItIsWritten)
 	}
 }
 
-// The gatherer walks a keyed array that is written as a list, but the cook takes only a map by its key: without a word at the
-// import, such a map would validate clean and then not load.
+// The cook takes a keyed array only as a map by its key: without the gatherer's word, such a map would validate clean and then
+// not load.
 TEST(InputDocumentsTest, ActionsWrittenAsAListAreAnErrorAsNoBuildTakesThem)
 {
 	test::CInputPipeline project("Дії списком");

@@ -109,9 +109,11 @@ public:
 	 * the members of their bundle of the same name, and so on. Entry 0 is the asset itself (`Handle.Get<SWeapon>()`), the
 	 * members follow, each once. Names compare under the portable fold; one that the type does not declare is a warning.
 	 * An asset that is not there, or is not primary, gives a completed handle whose entry 0 failed (LOAD001; LOAD003 in a
-	 * package), never a null handle. A request made before the initial scan ends, or during a module barrier, is not complete
-	 * before it has been expanded. At Normal and below it waits while a pool it needs is over its budget: a caller about to
-	 * wait asks for High. A plain asset is loaded by CStreamableManager::Request or a load set.
+	 * package), never a null handle, and no member of its bundles. That is so for as long as somebody holds the failed entry,
+	 * also when the asset appears: once every handle on it is released, a new request loads the asset and its members. A member
+	 * that is primary itself and fails so brings none of its own either. A request made before the initial scan ends, or during
+	 * a module barrier, is not complete before it has been expanded. At Normal and below it waits while a pool it needs is over
+	 * its budget: a caller about to wait asks for High. A plain asset is loaded by CStreamableManager::Request or a load set.
 	 */
 	CStreamableHandle LoadPrimary (const SPrimaryAssetId& Id, std::initializer_list<FStringView> Bundles = {},
 		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());

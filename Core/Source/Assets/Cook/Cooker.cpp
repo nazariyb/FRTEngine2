@@ -8,6 +8,7 @@
 #include <system_error>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -22,6 +23,7 @@
 #include "Assets/Cook/CookedRegistryWriter.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/IdLedger.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
@@ -147,6 +149,37 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 		return FString::Format("{} is built only under Hierarchy: Preserve", label);
 	}
 	return "a sub-asset of a cooked kind that nothing builds, so the cook has nothing of it";
+}
+
+// The labels that sub-assets of File, a file's record, had before, whose ids they keep: SubAssets.Renamed of its meta, as the
+// registry read it (the view's copy, never the disk). None when the view holds no copy that reads.
+[[nodiscard]] std::vector<FString> ReadFormerLabels (const CRegistryView& View, SRecordId File)
+{
+	std::vector<FString> labels;
+	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(GetTables(View).Assets.Guid[File.Value]);
+	std::vector<uint8> bytes;
+	if (!copy || !View.ReadMetaCopyBytes(*copy, bytes))
+	{
+		return labels;
+	}
+	SMetaParseResult meta;
+	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), meta);
+	if (meta.State != EMetaParseState::Ok || meta.Meta.SubAssets.IsEmpty())
+	{
+		return labels;
+	}
+	const reflect::HDataNode renamed = meta.Meta.SubAssets.GetRoot().FindChild("Renamed");
+	if (renamed.IsMap())
+	{
+		for (const reflect::SDataChild& entry : renamed.GetChildren())
+		{
+			if (const std::optional<FStringView> former = entry.Value.AsText())
+			{
+				labels.emplace_back(*former);
+			}
+		}
+	}
+	return labels;
 }
 
 [[nodiscard]] bool LessBytes (FStringView A, FStringView B) noexcept
@@ -561,10 +594,15 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// answers it (decision 4): a cooked record's own path goes in unless another live record's path equals it under the fold
 	// (PATH001 in dev, where nothing resolves); one of its FormerPaths goes in only where dev resolves it to this record - no
 	// live record is at that path now (a file at an old path takes it over) and, of the records that list it, this one's
-	// file comes first in CompareFileOrder (FindRecordRowsByFormerPath's pick). So no text goes to two records, and two
-	// paths with one hash are two different texts: a real collision, COOK002. A cooked sub-asset (decision 29) gets
+	// file comes first in CompareFileOrder (FindRecordRowsByFormerPath's pick). A cooked sub-asset (decision 29) gets
 	// "<path>#<label>" for each path of its file by the same rules, as dev's FindByPath splits a sub-asset's path at its '#'
-	// and resolves the file part first.
+	// and resolves the file part first. The package takes such a text to the record of the id that its label gives before it
+	// reads the entry (CCookedRegistry::ResolvePath), as dev does; so the entry is there for another spelling of the label and
+	// for a renamed sub-asset's label now. It stays out where a text equal to the label under the fold is another sub-asset's of
+	// the file in dev, as the entry would lead that text to the wrong one: the label of one, shipped or not, or the label that one
+	// had before which does not ship (of one that ships, the package has the record of that label's id). With the entry goes what
+	// it alone answers: a renamed sub-asset's label now, and other spellings that dev finds by the fold. The log names the labels.
+	// So no text goes to two records, and two paths with one hash are two different texts: a real collision, COOK002.
 	// A package without path lookup (Cook.PathLookup: false) has none.
 	const bool bPathLookup = Desc.Registry->GetRules().IsPathLookupCooked();
 	uint64 (*const hashPath) (FStringView) = options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
@@ -572,6 +610,34 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// Each PATHS key -> (the index into assets of the record it goes to, the path).
 	std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
 	{
+		// Of a file with sub-assets, how many labels are equal under the fold (by HashPortable): those they have and, of the ones
+		// that do not ship, those they had before.
+		std::unordered_map<uint32, std::unordered_map<uint64, uint32>> labels;
+		const auto hasTwin = [&] (const SCookAsset& Sub, SRecordId File)
+		{
+			const auto [it, bAdded] = labels.try_emplace(File.Value);
+			if (bAdded)
+			{
+				std::unordered_set<uint64> renamed;   // the ids of the renamed ones that do not ship
+				view.ForEachSubEntry(File, [&] (SRecordId Entry)
+				{
+					const uint32 row = Entry.Value & ~SubEntryBit;
+					const FStringView label = tables.Names.Get(tables.SubEntries.Key[row]);
+					++it->second[HashPortable(label)];
+					if (tables.SubEntries.SubId[row] != MakeSubId(label) && !byId.contains(tables.SubEntries.AssetId64[row]))
+					{
+						renamed.insert(tables.SubEntries.SubId[row]);
+					}
+				});
+				for (const FString& former : renamed.empty() ? std::vector<FString>() : ReadFormerLabels(view, File))
+				{
+					it->second[HashPortable(former)] += renamed.contains(MakeSubId(former)) ? 1u : 0u;
+				}
+			}
+			return it->second[HashPortable(Sub.Data.Name)] > 1u;
+		};
+		// By file: the labels without an entry, those of renamed sub-assets apart.
+		std::map<FString, std::pair<FString, FString>> twins;
 		for (uint32 i = 0u; i < paths.size(); ++i)
 		{
 			const SCookAsset& asset = assets[i];
@@ -579,6 +645,13 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const SRecordId fileRecord = bSub ? view.GetOwner(asset.Record) : asset.Record;
 			SAssetData file;
 			const FStringView filePath = !bSub ? asset.Data.MountPath.View() : view.GetRecord(fileRecord, file) ? file.MountPath.View() : FStringView();
+			if (bSub && hasTwin(asset, fileRecord))
+			{
+				auto& [written, renamed] = twins[FString(filePath)];
+				FString& list = asset.Data.Id.SubId == MakeSubId(asset.Data.Name) ? written : renamed;
+				list.AppendFormat("{}{}", list.IsEmpty() ? "" : ", ", asset.Data.Name);
+				continue;
+			}
 			const auto add = [&] (FStringView Path)
 			{
 				paths[i].push_back(bSub ? FString::Format("{}#{}", Path, asset.Data.Name) : FString(Path));
@@ -607,6 +680,17 @@ SCookResult RunCook (const SCookDesc& Desc)
 						it->second.second, assets[it->second.first].Data.MountPath, path, asset.Data.MountPath, key)));
 				}
 			}
+		}
+		for (const auto& [file, lists] : twins)
+		{
+			const auto& [written, renamed] = lists;
+			FString found = written.IsEmpty() ? FString() : FString::Format("{} only as written", written);
+			if (!renamed.IsEmpty())
+			{
+				found.AppendFormat("{}the renamed {} only by the label each had before", found.IsEmpty() ? "" : ", and ", renamed);
+			}
+			log::Info(log::Assets, "the cook of {}: the package resolves {}, as other sub-assets of the file have or had these labels too, but for the "
+				"case", file, found);
 		}
 	}
 	// What runtime queries read of the cook set (TYPETABLES, ROWTABLES), of the same view and the same members. Before any
@@ -946,77 +1030,94 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const auto it = byId.find(Id);
 			return it != byId.end() ? assets[it->second].Data.MountPath.View() : FStringView();
 		};
-		// The record an alias's canonical id names: by its main asset (a table's row aliases), or a cooked sub-asset itself
-		// (decision 29).
-		const auto ownerOf = [&] (uint64 CanonicalAsset, uint64 Canonical) -> FStringView
+		// The path of the cooked record that an alias's canonical id names: the asset, the sub-asset (decision 29) or, for a row,
+		// its table. Empty when that does not ship, though the file's main asset may (an embedded image that nothing draws).
+		const auto ownerOf = [&] (const SAssetId& Canonical) -> FStringView
 		{
-			const FStringView main = recordAt(CanonicalAsset);
-			return !main.IsEmpty() ? main : recordAt(Canonical);
+			if (const auto it = byId.find(MakeAssetId64(SAssetId { Canonical.Guid, 0u }).Value);
+				it != byId.end() && assets[it->second].Data.AssetType == EAssetTypeIndex::DataTable)
+			{
+				return assets[it->second].Data.MountPath.View();
+			}
+			return recordAt(MakeAssetId64(Canonical).Value);
 		};
-		// Aliases: the registry's live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows) and, where a
-		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked (a material may
-		// import a texture by its former GUID), a whole-GUID one also for each cooked sub-asset of that record (the
-		// texture's variants) and each of its rows (a table's); then the tables' row-key aliases.
+		// COOK002 among the live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows): two metas that list one id
+		// for two cooked assets, or a meta that lists the id of a cooked one. The id ledger's entries are no part of it: they are
+		// history, which nobody can take back, so whatever they hold must stop no cook.
 		std::vector<MountId> mounts;
-		std::vector<std::filesystem::path> ledgerRoots;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
 		{
 			mounts.push_back(mount.Id);
-			if (Desc.Registry->GetRules().GetSafety(mount.Name).bIdLedger
-				&& std::find(ledgerRoots.begin(), ledgerRoots.end(), mount.OwnerRoot) == ledgerRoots.end())
-			{
-				ledgerRoots.push_back(mount.OwnerRoot);
-			}
 		}
-		std::vector<SIdLedgerEntry> redirects = CollectLiveRedirects(view, mounts);
-		for (const std::filesystem::path& root : ledgerRoots)
+		std::unordered_map<uint64, uint64> live;
+		for (const SIdLedgerEntry& entry : CollectLiveRedirects(view, mounts))
 		{
-			SIdLedger ledger;
-			if (ReadIdLedger(root, ledger))
-			{
-				redirects.insert(redirects.end(), ledger.Entries.begin(), ledger.Entries.end());
-			}
-		}
-		std::map<uint64, uint64> aliases;
-		std::vector<std::pair<SGuid, SRecordId>> whole;
-		for (const SIdLedgerEntry& entry : redirects)
-		{
-			if (entry.Kind == EIdLedgerKind::FormerName || !entry.Retired.IsValid() || !entry.Canonical.IsValid())
+			if (entry.Kind == EIdLedgerKind::FormerName)
 			{
 				continue;   // a former name is no id: PRIMARY has those of the records above
 			}
-			const uint64 canonicalAsset = MakeAssetId64(SAssetId { entry.Canonical.Guid, 0u }).Value;
 			const uint64 alias = MakeAssetId64(entry.Retired).Value;
 			const uint64 canonical = MakeAssetId64(entry.Canonical).Value;
-			const FStringView owner = ownerOf(canonicalAsset, canonical);
+			const FStringView owner = ownerOf(entry.Canonical);
 			if (owner.IsEmpty() || alias == canonical)
 			{
 				continue;
 			}
-			if (const FStringView taken = recordAt(alias); !taken.IsEmpty())
+			if (const auto it = byId.find(alias); it != byId.end())
 			{
-				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken)));
+				// A sub-asset may have the id that the label of another one of its file gives: X was renamed Y and kept its id, and
+				// then Old was renamed X and kept its own. The id of X's label is Y's, in dev as in the package.
+				if (const SAssetData& taken = assets[it->second].Data; taken.Id != entry.Retired || entry.Retired.Guid != entry.Canonical.Guid)
+				{
+					problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken.MountPath)));
+				}
 				continue;
 			}
 			if (view.Find(SAssetId64 { alias }))
 			{
-				// Something has this id now, and in dev the id is its own: a row, though the key of another gives it (two that
-				// swapped their keys), or an asset that does not ship, which a package must not answer with another one.
-				continue;
+				continue;   // something that is no record of the package has this id now (below)
 			}
-			if (const auto [it, bAdded] = aliases.emplace(alias, canonical); !bAdded && it->second != canonical)
+			if (const auto [it, bAdded] = live.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
 				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired),
 					it->second, canonical)));
-				continue;
-			}
-			if (const std::optional<SRecordId> record = view.Find(entry.Canonical); record && entry.Retired.SubId == 0u && !record->IsSubEntry())
-			{
-				whole.emplace_back(entry.Retired.Guid, *record);
 			}
 		}
+		// ALIASES: every id that something retired - the live redirects and, while Safety.IdLedger is on, the ledger's entries, where a
+		// live one wins and of the ledger's own the last that finds a record (RegistryStore.cpp, BindLedgerGroup) - with what dev's
+		// lookup finds for it, as CRegistryCatalog::RebuildAliases takes them. It goes in when the asset or sub-asset it leads to is
+		// cooked (a material may import a texture by its former GUID). One that leads to what does not ship leads nowhere in a
+		// package, never to another asset; one whose row or sub-asset is gone leads nowhere, unless an expansion below gives the id.
+		std::map<uint64, uint64> aliases;
+		std::unordered_set<uint64> answered;   // the ids that dev finds something for through an alias of exactly that id
+		std::vector<std::pair<SGuid, SRecordId>> whole;
+		view.ForEachRetiredId([&] (const SAssetId& Retired)
+		{
+			const SAssetId64 alias = MakeAssetId64(Retired);
+			if (view.Find(alias))
+			{
+				// Something has this id now, and in dev the id is its own: a row, though the key of another gives it (two that
+				// swapped their keys), an asset that is there again, or one that does not ship, which a package must not answer
+				// with another one.
+				return;
+			}
+			const std::optional<SRecordId> record = view.Find(Retired);
+			SAssetData target;
+			if (!record || !view.GetRecord(*record, target) || !answered.insert(alias.Value).second)
+			{
+				return;
+			}
+			if (!ownerOf(target.Id).IsEmpty())
+			{
+				aliases.emplace(alias.Value, target.Id64.Value);
+			}
+			if (Retired.SubId == 0u && !record->IsSubEntry())
+			{
+				whole.emplace_back(Retired.Guid, *record);
+			}
+		});
 		// A whole-GUID alias (a consolidated GUID, §4.6's SAssetId{B,*} -> SAssetId{A,*}) names each cooked sub-asset and each
-		// row of its record too, {Retired.Guid, s} -> {Canonical.Guid, s}, after every alias that names {Retired.Guid, s}
+		// row of its cooked table too, {Retired.Guid, s} -> {Canonical.Guid, s}, after every alias that names {Retired.Guid, s}
 		// itself, which wins: as dev's CRegistryCatalog::RebuildAliases expands it. Builders keep imports as authored, and
 		// saves the row ids they were given, and the package's ResolveAlias is exact on the hash: without these a material
 		// naming a texture's variant (decision 29) through the retired GUID resolves in dev and not in a package, and so does
@@ -1024,7 +1125,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 		for (const auto& [retiredGuid, record] : whole)
 		{
 			SAssetData canonical;
-			const bool bTable = view.GetRecord(record, canonical) && canonical.AssetType == EAssetTypeIndex::DataTable;
+			const bool bTable = view.GetRecord(record, canonical) && canonical.AssetType == EAssetTypeIndex::DataTable
+				&& byId.contains(canonical.Id64.Value);
 			view.ForEachSubEntry(record, [&] (SRecordId Sub)
 			{
 				SAssetData sub;
@@ -1039,7 +1141,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 					problems.Add(MakeProblem(Cook002, canonical.MountPath, FString::Format("the alias {} is the id of {}", FormatLedgerId(retired), taken)));
 					return;
 				}
-				aliases.emplace(subAlias, sub.Id64.Value);
+				if (!answered.contains(subAlias))
+				{
+					aliases.emplace(subAlias, sub.Id64.Value);
+				}
 			});
 		}
 		// Each table's row-key aliases, so an id made from a pinned or renamed row's key finds the row as in dev; a live alias

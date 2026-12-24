@@ -2,14 +2,17 @@
 // and 40 tables is cooked and its AssetRegistry.bin mounted, and the mounted catalog is asked what the project's registry was
 // asked. For a target with an RHI, for one without, and for a package that keeps no paths:
 // - the mounted view is the one the registry's records make, array for array (CatalogViewCompare.h);
-// - 5,000 random queries over assets and rows give the same ids in the same order, or the same COOK004;
+// - 5,000 random queries over assets and rows give the same ids in the same order, or the same COOK004, a row named by its table's
+//   path among them;
 // - every cooked key of every asset has the same value (what CAssetManager::GetTag reads);
 // - every bundle has the same members, every primary asset the same name, found by it, by any case of it and by the names it
-//   had before, and every row the same id, by its key, by the key it had before and by one no row has.
+//   had before, and every row the same id, by its key, by the key it had before and by one no row has;
+// - a row by an id it had under the GUID of a table that was consolidated away is the one that ICatalog::ResolveAlias says.
 // The project has what may set the two apart: rules that leave assets out for each target or for one, bundle members that do not
 // ship (textures without an RHI, references the cook does not follow), references by a GUID that was consolidated away, an asset's
 // and a table's, the GUID of an asset that does not ship among another's former ones, names two assets had, names another asset has
-// now, renamed rows, rows that swapped their keys, empty tables and tables whose rows ship as ids alone.
+// now, renamed rows, rows that swapped their keys, rows of a table that was consolidated away which the id ledger gives to a row
+// other than the one of their id, empty tables and tables whose rows ship as ids alone.
 // Two cooks of it, each from its own empty DDC and its own scan, write the same bytes.
 //
 // A query's seed is its index plus BaseSeed, so a failure is repeated by its number.
@@ -48,6 +51,7 @@
 #include "Assets/Cook/CookMembers.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/PrimaryAssetId.h"
@@ -148,6 +152,10 @@ constexpr uint32 RowTables[] = { 1u, 4u };
 constexpr uint32 HiddenPart = 3u;
 constexpr uint32 HeirPart = 6u;
 [[nodiscard]] FString RowKey (uint32 Row) { return FString::Format("{}_{:02}", Row % 5u == 0u ? "row" : "Row", Row); }
+// Under the former GUID of a table, the id of the first of these rows is by the ledger the second one's: both have the ids of
+// their keys.
+constexpr uint32 MergedRow = 9u;
+constexpr uint32 MergedIntoRow = 10u;
 // The row that has this one's old key: rows 4 and 6 of a table swapped theirs.
 [[nodiscard]] uint32 SwappedRow (uint32 Row) { return Row == 4u ? 6u : 4u; }
 
@@ -158,6 +166,7 @@ constexpr uint32 HeirPart = 6u;
 
 constexpr FStringLiteral ProjectRules =
 	"FormatVersion: 1\n"
+	"Safety: { IdLedger: true }\n"
 	"Rules:\n"
 	"  - { Match: \"/Project/Never/**\", Cook: Never }\n"
 	"  - { Match: \"/Project/Editor/**\", Cook: EditorOnly }\n"
@@ -315,8 +324,15 @@ protected:
 			bytes.resize(bytes.size() + width * 4u, static_cast<char>(i));
 			WriteFile(TexturePath(i), FStringView(bytes.data(), static_cast<uint32>(bytes.size())));
 		}
+		std::vector<SIdLedgerEntry> ledger;
 		for (uint32 t = 0u; t < TableCount; ++t)
 		{
+			if (HasFormerGuid(t) && !IsEmptyTable(t))
+			{
+				SIdLedgerEntry& entry = ledger.emplace_back();
+				entry.Retired = SAssetId { FormerGuidOf(TablePath(t)), MakeRowId(RowKey(MergedRow)) };
+				entry.Canonical = SAssetId { GuidOf(TablePath(t)), MakeRowId(RowKey(MergedIntoRow)) };
+			}
 			FString text = FString::Format("$type: frt.DataTable\n$rowType: ManagerTest.{}\nRows:{}\n", HasTaggedRows(t) ? "AmmoRow" : "LootRow",
 				IsEmptyTable(t) ? " { }" : "");
 			for (uint32 r = 0u; r < RowsPerTable && !IsEmptyTable(t); ++r)
@@ -340,6 +356,9 @@ protected:
 			}
 			WriteFile(TablePath(t), text, std::move(meta));
 		}
+		FString ledgerText;
+		ASSERT_TRUE(EmitIdLedger(ledger, ledgerText));
+		test::rules::WriteFile(GetIdLedgerPath(Tree->Tree.ProjectDir()), ledgerText);
 	}
 
 	// Cooks for Target into Output, from an empty DDC named after it.
@@ -422,15 +441,18 @@ constexpr STheme Themes[] = { { WeaponKeys, WeaponTypes }, { CharacterKeys, Char
 [[nodiscard]] FString MakeReference (FRandom& Random)
 {
 	const uint32 table = Pick(Random, TableCount);
-	switch (Pick(Random, 8u))
+	const uint32 row = Pick(Random, RowsPerTable + 2u);   // two that no table has
+	switch (Pick(Random, 10u))
 	{
 	case 0u: return PartPath(Pick(Random, PartCount));
 	case 1u: return PartPath(Pick(Random, 12u));
 	case 2u: return FString::Format("TestWeapon:{}", WeaponName(Pick(Random, WeaponCount)));
 	case 3u: return FString::Format("TestWeapon:Мушкет_{:03}", Pick(Random, WeaponCount / 4u) * 4u);
-	case 4u: return FString::Format("DataTable:Table_{:02}#{}", table, RowKey(Pick(Random, RowsPerTable)));
-	case 5u: return FString::Format("DataTable:Table_{:02}#Old_{:02}", table, Pick(Random, RowsPerTable));
+	case 4u: return FString::Format("DataTable:Table_{:02}#{}", table, RowKey(row));
+	case 5u: return FString::Format("DataTable:Table_{:02}#Old_{:02}", table, row);
 	case 6u: return FString("TestWeapon:Shared");
+	case 7u: return FString::Format("{}#{}", TablePath(table), RowKey(row));
+	case 8u: return FString::Format("{}#Old_{:02}", TablePath(table), row);
 	default: return FString::Format("Hero_{:03}", Pick(Random, CharacterCount));
 	}
 }
@@ -465,7 +487,7 @@ constexpr STheme Themes[] = { { WeaponKeys, WeaponTypes }, { CharacterKeys, Char
 		const FString key = Chance(Random, 75u) ? RowKey(row) : FString::Format("Old_{:02}", row);
 		if (Chance(Random, 50u))
 		{
-			return literal(FString::Format("DataTable:Table_{:02}#{}", table, key));
+			return literal(Chance(Random, 50u) ? FString::Format("DataTable:Table_{:02}#{}", table, key) : FString::Format("{}#{}", TablePath(table), key));
 		}
 		STagValue value;
 		value.Type = ETagType::RowRef;
@@ -536,8 +558,9 @@ constexpr STheme Themes[] = { { WeaponKeys, WeaponTypes }, { CharacterKeys, Char
 	if (bRows && Chance(Random, 40u))
 	{
 		const uint32 table = Pick(Random, TableCount);
-		switch (Pick(Random, 5u))
+		switch (Pick(Random, 6u))
 		{
+		case 5u: (void)query.RowsOf(FString::Format("{}#{}", TablePath(table), RowKey(3u))); break;   // a row is no table
 		case 0u: (void)query.RowsOf(SAssetId { GuidOf(TablePath(table)), 0u }); break;
 		case 1u: (void)query.RowsOf(TablePath(table)); break;
 		case 2u: (void)query.RowsOf(FString::Format("table_{:02}", table)); break;
@@ -843,10 +866,56 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 				const SAssetId64 expected = shipped.contains(table.Value) ? dev.ResolveAlias(former) : SAssetId64 {};
 				formerRows += expected.IsValid() && sub != 0u ? 1u : 0u;
 				EXPECT_EQ(package.ResolveAlias(former), expected) << "row " << r << " (" << sub << ") of the table that became " << TablePath(t).CStr();
+				if (sub == 0u || !HasTaggedRows(t))
+				{
+					continue;
+				}
+				// The rows that a query finds by the id: none, or the one that it leads to, one of the same table.
+				const SAssetQuery byId = SAssetQuery().OfType("ManagerTest.AmmoRow").WithId(SAssetId { FormerGuidOf(TablePath(t)), sub }).Scope(ERecordScope::Rows);
+				const std::vector<uint64> found = Ask(view, dev, byId).Ids;
+				EXPECT_EQ(Ask(*package.GetView(), package, byId).Ids, found) << "row " << r << " (" << sub << ") of " << TablePath(t).CStr();
+				ASSERT_EQ(found.size(), expected.IsValid() ? 2u : 0u) << "row " << r << " (" << sub << ") of " << TablePath(t).CStr();
+				if (!found.empty())
+				{
+					EXPECT_EQ(found[0], table.Value);
+					EXPECT_EQ(MakeAssetId64(SAssetId { GuidOf(TablePath(t)), found[1] }), expected) << "row " << r << " (" << sub << ") of " << TablePath(t).CStr();
+				}
 			}
 		}
 	}
 	EXPECT_GT(formerRows, 100u);
+	// A row by its table's path is the row by its table's name: the same answer, and the same words where there is none.
+	uint32 namedRows = 0u;
+	for (const uint32 t : { RowTables[0], RowTables[1], 3u, 9u, 12u, 22u })
+	{
+		for (uint32 r = 0u; r < RowsPerTable + 1u; ++r)
+		{
+			for (const FString& key : { RowKey(r), FString::Format("Old_{:02}", r) })
+			{
+				const auto ask = [&key] (const SCatalogView& View, const ICatalog& Catalog, const FString& Table)
+				{
+					SAnswer answer = Ask(View, Catalog, SAssetQuery().OfType("ParityTest.Outfit").Where("Rounds", ECompare::Eq,
+						STagValue::FromLiteral(FString::Format("{}#{}", Table, key), false)));
+					answer.Message = answer.Message.Replace(Table, "T");
+					return answer;
+				};
+				const FString path = TablePath(t);
+				const SAnswer byPath = ask(view, dev, path);
+				namedRows += static_cast<uint32>(byPath.Ids.size());
+				EXPECT_TRUE(ask(*package.GetView(), package, path) == byPath) << path.CStr() << "#" << key.CStr() << ": " << byPath.Message.CStr();
+				if (bPathLookup)
+				{
+					const FString name = FString::Format("DataTable:Table_{:02}", t);
+					EXPECT_TRUE(ask(view, dev, name) == byPath) << path.CStr() << "#" << key.CStr() << ": " << byPath.Message.CStr();
+				}
+				else
+				{
+					EXPECT_EQ(byPath.Code, Cook004);
+				}
+			}
+		}
+	}
+	EXPECT_EQ(namedRows > 0u, bPathLookup);
 	for (uint32 i = 0u; i < PartCount; ++i)
 	{
 		for (const SGuid& guid : { GuidOf(PartPath(i)), FormerGuidOf(PartPath(i)) })

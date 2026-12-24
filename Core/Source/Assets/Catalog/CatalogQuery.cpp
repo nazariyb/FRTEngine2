@@ -577,20 +577,27 @@ private:
 	// The view alone answers for rows: a dev catalog has a record of each, a package's has none, and the aliases that lead to
 	// one are not the same in both (an id made of the key of a row that keeps another id is one in a package alone).
 
-	// A shipped row: by its table's id and its own, by an id it had before, or by the one its key alone would give (KeyIds).
+	// A shipped row: by its table's id and its own, by an id it had before, or by the one its key alone would give (KeyIds). Under
+	// the GUID of a table that was consolidated into another, an entry of the ledger or a redirect for the row itself decides, as in
+	// ResolveAlias: the table it became may have a row by the same id, which is another row. An entry that leads to nothing that
+	// ships decides nothing here, since a package does not have it.
 	[[nodiscard]] std::optional<SRowKey> FindRow (const SAssetId& Id) const
 	{
 		if (Id.SubId == 0u)
 		{
 			return std::nullopt;
 		}
-		const SAssetId64 owner = Catalog.ResolveAlias(MakeAssetId64(SAssetId { Id.Guid, 0u }));
+		const SAssetId64 named = MakeAssetId64(SAssetId { Id.Guid, 0u });
+		const SAssetId64 owner = Catalog.ResolveAlias(named);
 		const SCatalogTable* table = owner.IsValid() ? FindCatalogRowTable(View, owner) : nullptr;
-		if (table != nullptr && FindCatalogRow(*table, Id.SubId))
+		const std::optional<SRowKey> own = table != nullptr && FindCatalogRow(*table, Id.SubId)
+			? std::optional<SRowKey>(SRowKey { owner, Id.SubId }) : std::nullopt;
+		if (own && owner == named)
 		{
-			return SRowKey { owner, Id.SubId };
+			return own;
 		}
-		return FindRowByOtherId(MakeAssetId64(Id));
+		const std::optional<SRowKey> other = FindRowByOtherId(MakeAssetId64(Id));
+		return other ? other : own;
 	}
 
 	[[nodiscard]] std::optional<SRowKey> FindRowByOtherId (SAssetId64 Id) const
@@ -735,6 +742,22 @@ private:
 		return table ? MakeAssetId64(SAssetId { table->Guid, row->RowId }).Value : Id.Value;
 	}
 
+	// The row that Key, or the key it was renamed from, names in the shipped asset Table; Text is the literal that says so. The
+	// catalogs find it by either key too, but their answer does not say that the row ships: its id is no asset of the view, and
+	// a dev catalog also answers for a table that does not ship. So the view decides, and a refusal has the same words in both.
+	bool ResolveRowKey (SAssetId64 Table, FStringView Key, FStringView Text, uint32 Column, FStringView What, SAssetId64& Out)
+	{
+		const SCatalogTable* table = FindCatalogRowTable(View, Table);
+		const std::optional<uint64> row = table != nullptr ? FindCatalogRowId(*table, Key) : std::nullopt;
+		const std::optional<SAssetId> id = row ? Catalog.FindAssetId(Table) : std::nullopt;
+		if (!id)
+		{
+			return FailUncooked(Column, FString::Format("{}:{} names no row that ships", What, Text));
+		}
+		Out = MakeAssetId64(SAssetId { id->Guid, *row });
+		return true;
+	}
+
 	/**
 	 * A name in one of the text forms of §4.4: the shipped asset or row it names. bTable: a bare name is a table's. What it
 	 * names is checked against the view, not the catalog, since a dev catalog knows the records that do not ship as well.
@@ -754,6 +777,18 @@ private:
 					What, Text));
 			}
 			found = Catalog.ResolvePath(Text);
+			if (!found || !FindShippedAsset(View, *found))
+			{
+				// "<a table's path>#<row>", split at the last '#' behind which a table that ships is left: a file's name may hold one.
+				for (uint32 split = Text.FindLast('#'); split != FStringView::NotFound && split > 0u; split = Text.FindLast('#', split))
+				{
+					const std::optional<SAssetId64> table = Catalog.ResolvePath(Text.Left(split));
+					if (table && FindShippedAsset(View, *table) && FindCatalogRowTable(View, *table) != nullptr)
+					{
+						return ResolveRowKey(*table, Text.RightChop(split + 1u), Text, Column, What, Out);
+					}
+				}
+			}
 		}
 		else
 		{
@@ -774,15 +809,7 @@ private:
 			// A table that does not ship is refused below in a package's words: its catalog does not find one.
 			if (found && !rowKey.IsEmpty() && FindShippedAsset(View, *found))
 			{
-				const SCatalogTable* table = FindCatalogRowTable(View, *found);
-				const std::optional<uint64> row = table != nullptr ? FindCatalogRowId(*table, rowKey) : std::nullopt;
-				const std::optional<SAssetId> id = row ? Catalog.FindAssetId(*found) : std::nullopt;
-				if (!id)
-				{
-					return FailUncooked(Column, FString::Format("{}:{} names no row that ships", What, Text));
-				}
-				Out = MakeAssetId64(SAssetId { id->Guid, *row });
-				return true;
+				return ResolveRowKey(*found, rowKey, Text, Column, What, Out);
 			}
 		}
 		if (!found || !FindShippedAsset(View, *found))

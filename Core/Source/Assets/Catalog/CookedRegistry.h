@@ -54,16 +54,21 @@
  *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once; from
  *              M9a a model's include its own mesh and materials (its record's Hard edges inside its file, the G1 amendment).
  *   Closure    Count 0: nothing fills it.
- *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
- *              when Safety.IdLedger is on, a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record
- *              (a texture's variants)), then the row-key aliases of each table (the id a row's key derives -> the row's
- *              id, for a pinned or renamed row; AppendRowKeyAliases), each where no live alias has that id already.
+ *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: what dev's lookup finds for each id that was
+ *              retired, where that ships - by a live alias or, when Safety.IdLedger is on and none has the id, by the id
+ *              ledger - a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record (a texture's variants) and
+ *              each row s of its table; then the row-key aliases of each table (the id a row's key derives -> the row's id, for
+ *              a pinned or renamed row; AppendRowKeyAliases), each where the id is not there already.
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
- *              it); a cooked sub-asset's "file#label" for each of its file's paths (a texture's variant). A "path#label"
- *              resolves through its own entry (a cooked sub-asset's) or through its file's path and ResolveRow (a row
- *              key). Count 0 without Flags bit 1.
+ *              it); a cooked sub-asset's "file#label" for each of its file's paths (a texture's variant), unless the file has
+ *              a twin: another sub-asset, shipped or not, whose label is equal under the fold, or one that does not ship and
+ *              had such a label before a rename. ResolvePath splits a "path#label" as dev does and takes a row key to
+ *              ResolveRow, and a sub-asset's label first to the record of the id it gives, {the file's GUID,
+ *              MakeSubId(label)}, then to the text's own entry. So all resolves as in dev, except the label of a sub-asset
+ *              with a twin where dev finds it by the label's text and not by its id: a renamed one's label now, and another
+ *              spelling of any. Those resolve to nothing. Count 0 without Flags bit 1.
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
  *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev. A name the asset had before has
  *              an entry too: NameHash is the former name's, Name the name it has now, so a listing passes it over.
