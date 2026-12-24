@@ -23,6 +23,7 @@
 #include "Assets/Cook/CookedRegistryWriter.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/IdLedger.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
@@ -148,6 +149,37 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 		return FString::Format("{} is built only under Hierarchy: Preserve", label);
 	}
 	return "a sub-asset of a cooked kind that nothing builds, so the cook has nothing of it";
+}
+
+// The labels that sub-assets of File, a file's record, had before, whose ids they keep: SubAssets.Renamed of its meta, as the
+// registry read it (the view's copy, never the disk). None when the view holds no copy that reads.
+[[nodiscard]] std::vector<FString> ReadFormerLabels (const CRegistryView& View, SRecordId File)
+{
+	std::vector<FString> labels;
+	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(GetTables(View).Assets.Guid[File.Value]);
+	std::vector<uint8> bytes;
+	if (!copy || !View.ReadMetaCopyBytes(*copy, bytes))
+	{
+		return labels;
+	}
+	SMetaParseResult meta;
+	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), meta);
+	if (meta.State != EMetaParseState::Ok || meta.Meta.SubAssets.IsEmpty())
+	{
+		return labels;
+	}
+	const reflect::HDataNode renamed = meta.Meta.SubAssets.GetRoot().FindChild("Renamed");
+	if (renamed.IsMap())
+	{
+		for (const reflect::SDataChild& entry : renamed.GetChildren())
+		{
+			if (const std::optional<FStringView> former = entry.Value.AsText())
+			{
+				labels.emplace_back(*former);
+			}
+		}
+	}
+	return labels;
 }
 
 [[nodiscard]] bool LessBytes (FStringView A, FStringView B) noexcept
@@ -566,9 +598,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// "<path>#<label>" for each path of its file by the same rules, as dev's FindByPath splits a sub-asset's path at its '#'
 	// and resolves the file part first. The package takes such a text to the record of the id that its label gives before it
 	// reads the entry (CCookedRegistry::ResolvePath), as dev does; so the entry is there for another spelling of the label and
-	// for a renamed sub-asset's label now. It stays out where another sub-asset of the file, shipped or not, has a label equal
-	// to it under the fold: dev has no answer for another spelling there either, and one text would lead to two records or to
-	// the wrong one. What is lost is a renamed sub-asset's label now that has such a twin: the log says so.
+	// for a renamed sub-asset's label now. It stays out where a text equal to the label under the fold is another sub-asset's of
+	// the file in dev, as the entry would lead that text to the wrong one: the label of one, shipped or not, or the label that one
+	// had before which does not ship (of one that ships, the package has the record of that label's id). With the entry goes what
+	// it alone answers: a renamed sub-asset's label now, and other spellings that dev finds by the fold. The log names the labels.
 	// So no text goes to two records, and two paths with one hash are two different texts: a real collision, COOK002.
 	// A package without path lookup (Cook.PathLookup: false) has none.
 	const bool bPathLookup = Desc.Registry->GetRules().IsPathLookupCooked();
@@ -577,17 +610,29 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// Each PATHS key -> (the index into assets of the record it goes to, the path).
 	std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
 	{
-		// Of a file with sub-assets, how many of them have a label under the fold (by HashPortable).
+		// Of a file with sub-assets, how many labels are equal under the fold (by HashPortable): those they have and, of the ones
+		// that do not ship, those they had before.
 		std::unordered_map<uint32, std::unordered_map<uint64, uint32>> labels;
 		const auto hasTwin = [&] (const SCookAsset& Sub, SRecordId File)
 		{
 			const auto [it, bAdded] = labels.try_emplace(File.Value);
 			if (bAdded)
 			{
+				std::unordered_set<uint64> renamed;   // the ids of the renamed ones that do not ship
 				view.ForEachSubEntry(File, [&] (SRecordId Entry)
 				{
-					++it->second[HashPortable(tables.Names.Get(tables.SubEntries.Key[Entry.Value & ~SubEntryBit]))];
+					const uint32 row = Entry.Value & ~SubEntryBit;
+					const FStringView label = tables.Names.Get(tables.SubEntries.Key[row]);
+					++it->second[HashPortable(label)];
+					if (tables.SubEntries.SubId[row] != MakeSubId(label) && !byId.contains(tables.SubEntries.AssetId64[row]))
+					{
+						renamed.insert(tables.SubEntries.SubId[row]);
+					}
 				});
+				for (const FString& former : renamed.empty() ? std::vector<FString>() : ReadFormerLabels(view, File))
+				{
+					it->second[HashPortable(former)] += renamed.contains(MakeSubId(former)) ? 1u : 0u;
+				}
 			}
 			return it->second[HashPortable(Sub.Data.Name)] > 1u;
 		};
@@ -644,8 +689,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				found.AppendFormat("{}the renamed {} only by the label each had before", found.IsEmpty() ? "" : ", and ", renamed);
 			}
-			log::Info(log::Assets, "the cook of {}: the package resolves {}, as other sub-assets of the file have these labels too, but for the case",
-				file, found);
+			log::Info(log::Assets, "the cook of {}: the package resolves {}, as other sub-assets of the file have or had these labels too, but for the "
+				"case", file, found);
 		}
 	}
 	// What runtime queries read of the cook set (TYPETABLES, ROWTABLES), of the same view and the same members. Before any
