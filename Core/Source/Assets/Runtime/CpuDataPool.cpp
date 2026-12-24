@@ -325,12 +325,17 @@ IResidencyPool* CStreamableManager::SImpl::FindOverBudgetPool (const SRequest& R
 		return nullptr;   // the common case: no catalog lookup
 	}
 	// M9b decision 11: every slot charges CpuData, so CpuData over budget holds a request of any pool's assets.
-	if (CpuPool != nullptr && !Request.Entries.empty() && IsOverBudget(*CpuPool))
-	{
-		return CpuPool.get();
-	}
+	const bool bCpuDataOver = CpuPool != nullptr && IsOverBudget(*CpuPool);
 	for (const SRequestEntry& entry : Request.Entries)
 	{
+		if (entry.bResolved)
+		{
+			continue;   // it was admitted before: a changed request asks for its new part alone, a combined one for what it looks up
+		}
+		if (bCpuDataOver)
+		{
+			return CpuPool.get();
+		}
 		IResidencyPool* const pool = PoolOfEntry(entry);
 		if (pool != nullptr && IsOverBudget(*pool))
 		{

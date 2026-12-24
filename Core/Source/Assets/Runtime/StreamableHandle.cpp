@@ -4,14 +4,17 @@
 #include <utility>
 
 #include "Asserts.h"
+#include "Assets/BundleNames.h"
 #include "BuildConfig.h"
 #include "Log/Log.h"
+#include "Platform/Timestamp.h"
 
 
 // The request table behind CStreamableHandle (LoadPipeline.h, AssetManager-Design §8.4, §8.7, §8.11; M6 decisions 19, 20,
-// 52, 53; piece G6): requests, their entries, admission, pins and callbacks, loading phases and the waits over requests.
-// A handle is (index, generation) into the current manager's table; generations come from one process-wide counter, so a
-// handle of an earlier manager never names a request of a later one.
+// 52, 53; piece G6): requests, their entries, admission, pins and callbacks, bundle requests (their expansion and its
+// changes, §10.3, §10.4), loading phases and the waits over requests. A handle is (index, generation) into the current
+// manager's table; generations come from one process-wide counter, so a handle of an earlier manager never names a request of
+// a later one.
 namespace frt::assets
 {
 namespace
@@ -52,6 +55,24 @@ FString MakeDebugName (FStringView File, uint32 Line)
 {
 	return State == EAssetState::Ready || State == EAssetState::Cached || State == EAssetState::Failed;
 }
+
+[[nodiscard]] uint32 CountUnresolved (const SRequest& Request) noexcept
+{
+	return static_cast<uint32>(std::count_if(Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return !Entry.bResolved; }));
+}
+
+// The place of Name in Names, compared under the portable fold; SEntryOrigin::None when it is not there.
+[[nodiscard]] uint32 FindBundleName (std::span<const FString> Names, FStringView Name) noexcept
+{
+	for (uint32 i = 0u; i < Names.size(); ++i)
+	{
+		if (SStringEqualIgnoreCase {}(Names[i], Name))
+		{
+			return i;
+		}
+	}
+	return SEntryOrigin::None;
+}
 }
 
 
@@ -88,7 +109,7 @@ std::pair<uint32, uint32> CStreamableManager::SImpl::KeyOf (const CStreamableHan
 }
 
 CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority,
-	FStringView File, uint32 Line, uint32 SetTag)
+	FStringView File, uint32 Line, uint32 SetTag, std::unique_ptr<SRequestExpansion> Expansion)
 {
 	frt_assert(IsMainThread());
 	uint32 index = 0u;
@@ -132,6 +153,8 @@ CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SReque
 	request.bAdmitted = false;
 	request.bAdmissionHeld = false;
 	request.bOverrunLogged = false;
+	request.Expansion = std::move(Expansion);
+	OpenExpansions += request.Expansion != nullptr ? 1u : 0u;
 	const uint32 generation = NextRequestGeneration();
 	request.Generation.store(generation, std::memory_order_release);
 	++OpenRequests;
@@ -151,19 +174,23 @@ CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SReque
 
 void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 {
-	const auto countUnresolved = [&]
+	if (Request.Expansion != nullptr && !PrepareExpansion(Request))
 	{
-		return static_cast<uint32>(std::count_if(Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return !Entry.bResolved; }));
-	};
+		return;   // a bundle request that cannot know its entries yet
+	}
 	if (bGated)
 	{
-		Request.Unresolved = countUnresolved();   // a module barrier's gate: queued until its resume (§6.7 step 1)
+		Request.Unresolved = CountUnresolved(Request);   // a module barrier's gate: queued until its resume (§6.7 step 1)
 		return;
 	}
 	if (!AdmitRequest(Request))
 	{
+		if (Request.Expansion != nullptr)
+		{
+			ReleaseLeaving(Request);   // it may be what keeps the pool over its budget: the request would wait for itself
+		}
 		ReserveEntries(Request);
-		Request.Unresolved = countUnresolved();   // held by admission control (decision 20): no closure, no pin
+		Request.Unresolved = CountUnresolved(Request);   // held by admission control (decision 20): no closure, no pin
 		return;
 	}
 	const bool bScanComplete = Catalog.IsInitialScanComplete();
@@ -205,8 +232,9 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 		}
 		else
 		{
-			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9).
-			slot = CreateUnknownSlot(entry.Id, entry.Path, Request, started);
+			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9). One made now is
+			// keyed as its entry's only load, so its LOAD001 is published after the loads asked for before it.
+			slot = CreateUnknownSlot(entry.Id, entry.Path, Request, SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u }, started);
 		}
 		if (entry.bRefHeld && entry.Slot != slot)
 		{
@@ -243,10 +271,12 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 {
 	// Decision 20 (§8.7; M8 decision 49): Background and Normal wait while the pool of any of their entries is over budget;
-	// High and Critical go at once, the overrun said once per request. An empty request needs nothing.
-	if (Request.bAdmitted || Request.Entries.empty())
+	// High and Critical go at once, the overrun said once per request. A request with nothing to resolve needs nothing: an
+	// empty one, a combined one of slots its sources hold, a changed one that only lets go.
+	if (Request.bAdmitted || std::all_of(Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return Entry.bResolved; }))
 	{
 		Request.bAdmitted = true;
+		Request.bAdmissionHeld = false;
 		return true;
 	}
 	const IResidencyPool* const overBudget = FindOverBudgetPool(Request);
@@ -273,7 +303,7 @@ bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 		Request.bOverrunLogged = true;
 		log::Warning(log::Assets, "{} is over its budget ({} of {} bytes): a {} request from {} is admitted anyway", overBudget->GetName(),
 			overBudget->GetResidentBytes(), overBudget->GetBudgetBytes(), Request.Priority == ELoadPriority::Critical ? "Critical" : "High",
-			Request.DebugName.IsEmpty() ? FString::Format("{}:{}", Request.RequesterFile, Request.RequesterLine) : Request.DebugName);
+			DescribeRequester(Request));
 	}
 	Request.bAdmitted = true;
 	Request.bAdmissionHeld = false;
@@ -284,7 +314,11 @@ bool CStreamableManager::SImpl::StartsNoLoad (const SRequest& Request) const
 {
 	for (const SRequestEntry& entry : Request.Entries)
 	{
-		const SAssetId64 canonical = entry.bResolved ? entry.Id : ResolveEntryId(entry);
+		if (entry.bResolved)
+		{
+			continue;   // it loads or has loaded already
+		}
+		const SAssetId64 canonical = ResolveEntryId(entry);
 		const HAsset slot = canonical.IsValid() ? Table.Find(canonical) : HAsset {};
 		const SSlotLoad* load = LoadOf(slot);
 		if (load == nullptr)
@@ -433,6 +467,14 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 		}
 		bool bDone = request->Unresolved == 0u;
 		bool bFailures = false;
+		if (request->Expansion != nullptr)
+		{
+			bFailures = request->Expansion->bQueryFailed;
+			if (!request->Expansion->Leaving.empty() && AreAdditionsSettled(*request))
+			{
+				ReleaseLeaving(*request);
+			}
+		}
 		for (const SRequestEntry& entry : request->Entries)
 		{
 			if (!entry.bResolved)
@@ -441,7 +483,7 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 			}
 			if (!Table.IsLive(entry.Slot))
 			{
-				bFailures = true;   // no slot could be made (a full table)
+				bFailures = true;   // no slot: a place that failed, or none could be made (a full table)
 				continue;
 			}
 			const EAssetState state = Table.GetState(entry.Slot);
@@ -537,6 +579,19 @@ void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index,
 				touched.push_back(entry.Slot);
 			}
 		}
+	}
+	if (Request.Expansion != nullptr)
+	{
+		// What an unfinished change was about to let go: settled, so it only drops to the soft cache.
+		for (const SRequestEntry& entry : Request.Expansion->Leaving)
+		{
+			if (entry.bRefHeld && Table.IsLive(entry.Slot))
+			{
+				Table.ReleaseRef(entry.Slot, ESlotCount::Public);
+			}
+		}
+		Request.Expansion.reset();
+		--OpenExpansions;
 	}
 	DropPins(Request);
 	Request.Entries.clear();
@@ -669,11 +724,19 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 	uint32 ran = 0u;
 	for (SReady& entry : ready)
 	{
-		for (TUniqueFunction<void (CStreamableHandle&)>& callback : entry.Callbacks)
+		for (auto callback = entry.Callbacks.begin(); callback != entry.Callbacks.end(); ++callback)
 		{
-			if (FindRequest(entry.Index, entry.Generation) == nullptr)
+			SRequest* const request = FindRequest(entry.Index, entry.Generation);
+			if (request == nullptr)
 			{
 				break;   // released or cancelled by an earlier callback: its pending callbacks are dropped
+			}
+			if (!request->IsComplete())
+			{
+				// An earlier callback changed its bundles and the new part still loads: the rest wait for that, ahead of any
+				// registered since.
+				request->Callbacks.insert(request->Callbacks.begin(), std::make_move_iterator(callback), std::make_move_iterator(entry.Callbacks.end()));
+				break;
 			}
 			++ran;
 			// The request's handle, borrowed: what the callback does to it acts on the request; afterwards the borrowed
@@ -681,7 +744,7 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 			CStreamableHandle borrowed;
 			borrowed.Index = entry.Index;
 			borrowed.Generation = entry.Generation;
-			callback(borrowed);
+			(*callback)(borrowed);
 			if (borrowed.Index == entry.Index && borrowed.Generation == entry.Generation)
 			{
 				borrowed.Index = 0u;
@@ -705,9 +768,720 @@ bool CStreamableManager::SImpl::EndPhase (uint32 Phase, double TimeoutSeconds)
 	const auto again = std::find_if(Phases.begin(), Phases.end(), [&] (const SLoadingPhase& Entry) { return Entry.Id == Phase; });
 	if (again != Phases.end())
 	{
+		if (!again->Requests.empty())
+		{
+			++PhaseTotals.Count;
+			PhaseTotals.Seconds += platform::TimestampToSeconds(platform::ReadTimestamp()) - again->Begin;
+			if (std::find(PhaseTotals.Names.begin(), PhaseTotals.Names.end(), again->Name) == PhaseTotals.Names.end())
+			{
+				PhaseTotals.Names.push_back(again->Name);
+			}
+		}
 		Phases.erase(again);
 	}
 	return bDone;
+}
+
+
+// ---------------- Bundle requests ----------------
+
+CStreamableHandle CStreamableManager::SImpl::MakeBundleRequest (SRequestPart Part, bool bFixed, ELoadPriority Priority, FStringView File,
+	uint32 Line, uint32 SetTag)
+{
+	auto expansion = std::make_unique<SRequestExpansion>();
+	expansion->bFixed = bFixed;
+	std::vector<SRequestEntry> entries(Part.Roots.size());
+	for (uint32 i = 0u; i < Part.Roots.size(); ++i)
+	{
+		entries[i].Id = Part.Roots[i].Id;
+		expansion->Origins.push_back(SEntryOrigin { 0u, i, SEntryOrigin::None, true });
+	}
+	expansion->Parts.push_back(std::move(Part));
+	return MakeRequest(entries, Priority, File, Line, SetTag, std::move(expansion));
+}
+
+std::vector<FString> CStreamableManager::SImpl::CopyBundleNames (std::span<const FStringView> Names)
+{
+	std::vector<FString> names;
+	for (const FStringView name : Names)
+	{
+		if (!name.IsEmpty() && FindBundleName(names, name) == SEntryOrigin::None)
+		{
+			names.emplace_back(name);
+		}
+	}
+	return names;
+}
+
+void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex, SRequest* Request, SRequestTarget& Out)
+{
+	const auto sayOnce = [&] (FString Key, auto&& Say)
+	{
+		if (Request != nullptr && Request->Expansion->Said.insert(std::move(Key)).second)
+		{
+			Say(DescribeRequester(*Request));
+		}
+	};
+	std::unordered_set<uint64> seen;   // the assets this part lists already
+
+	if (Part.Query != nullptr)
+	{
+		std::vector<SAssetId64> ids;
+		if (!(*Part.Query)(ids))
+		{
+			Out.bQueryFailed = true;
+			return;
+		}
+		for (const SAssetId64 id : ids)
+		{
+			if (seen.insert(id.Value).second)
+			{
+				SRequestTarget::SEntry& entry = Out.Entries.emplace_back();
+				entry.Id = id;
+				entry.Origin = SEntryOrigin { PartIndex, SEntryOrigin::None, SEntryOrigin::None };
+			}
+		}
+		return;
+	}
+
+	// The primary assets, each at its place. One that was decided before (a request that is expanded again) stays what it was:
+	// a failed one is not tried again, and one whose record went keeps what it loaded.
+	std::vector<uint32> current(Part.Roots.size(), SEntryOrigin::None);
+	if (Request != nullptr)
+	{
+		const std::vector<SEntryOrigin>& origins = Request->Expansion->Origins;
+		for (uint32 i = 0u; i < origins.size(); ++i)
+		{
+			if (origins[i].Part == PartIndex && origins[i].Bundle == SEntryOrigin::None && origins[i].Root != SEntryOrigin::None
+				&& Request->Entries[i].bResolved)
+			{
+				current[origins[i].Root] = i;
+			}
+		}
+	}
+	struct SStep
+	{
+		SAssetId64 Asset;
+		uint32 Root = 0u;
+		uint32 Bundle = 0u;
+	};
+	std::vector<std::pair<SAssetId64, uint32>> roots;   // those whose bundles are read, with their places
+	SPrimaryAssetId primary;
+	for (uint32 i = 0u; i < Part.Roots.size(); ++i)
+	{
+		SRequestRoot& root = Part.Roots[i];
+		SRequestTarget::SEntry& entry = Out.Entries.emplace_back();
+		entry.Origin = SEntryOrigin { PartIndex, i, SEntryOrigin::None };
+		SAssetId64 asset;
+		if (root.Id.IsValid())
+		{
+			asset = Catalog.ResolveAlias(root.Id);
+		}
+		else if (root.Name.IsValid() && current[i] == SEntryOrigin::None)
+		{
+			asset = Catalog.ResolvePrimary(GetPrimaryAliasName(root.Name.AliasId), root.Name.Name).value_or(SAssetId64 {});
+			if (asset.IsValid() && Request != nullptr)
+			{
+				root.Id = asset;   // from now on it is this asset, whatever it is called later
+				ForgetUnknownPath(DescribeRoot(SRequestRoot { SAssetId64 {}, root.Name }));
+			}
+		}
+		const bool bPrimary = asset.IsValid() && Catalog.GetPrimaryId(asset, primary);
+		if (current[i] != SEntryOrigin::None)
+		{
+			entry.Keep = current[i];
+			entry.Id = Request->Entries[current[i]].Id;
+		}
+		else if (bPrimary)
+		{
+			entry.Id = asset;
+		}
+		else if (asset.IsValid())
+		{
+			entry.Id = root.Id.IsValid() ? root.Id : asset;
+			entry.bFailed = true;
+			sayOnce(FString::Format("root {}", i), [&] (const FString& Where)
+			{
+				log::Error(log::Assets, "the request for primary assets from {}: {} is not one, so it is not loaded (CStreamableManager::Request or a "
+					"load set loads a plain asset)", Where, DebugNameOf(asset));
+			});
+		}
+		else if (root.Id.IsValid())
+		{
+			entry.Id = root.Id;   // no asset the catalog holds: its Failed slot says so
+		}
+		else if (root.Name.IsValid())
+		{
+			entry.Path = DescribeRoot(root);   // the same, by its name
+		}
+		else
+		{
+			entry.bFailed = true;
+			sayOnce(FString::Format("root {}", i), [&] (const FString& Where)
+			{
+				log::Error(log::Assets, "the request for primary assets from {}: number {} of them is null", Where, i);
+			});
+		}
+		if (const SAssetId64 watched = asset.IsValid() ? asset : root.Id; watched.IsValid())
+		{
+			Out.Visited.push_back(watched.Value);
+		}
+		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(Request->Entries[entry.Keep].Slot)))
+		{
+			seen.insert(asset.Value);
+			seen.insert(entry.Id.Value);
+			roots.emplace_back(asset, i);
+		}
+	}
+
+	// Breadth first: a bundle's members by id, then those of the members that are primary themselves, under the same name.
+	const auto hashStep = [] (const std::pair<uint64, uint32>& Key) { return static_cast<size_t>(Key.first ^ (uint64(Key.second) * 0x9E3779B97F4A7C15ull)); };
+	std::unordered_set<std::pair<uint64, uint32>, decltype(hashStep)> read(0u, hashStep);   // (asset, bundle)
+	std::vector<bool> known(Part.Bundles.size(), false);
+	std::vector<SStep> steps;
+	for (const auto& [asset, root] : roots)
+	{
+		const std::optional<SCatalogEntry> record = Catalog.Find(asset);
+		const std::span<const FString> declared = GetDeclaredBundles(record.has_value() ? record->Type : reflect::InvalidTypeId);
+		for (uint32 bundle = 0u; bundle < Part.Bundles.size(); ++bundle)
+		{
+			known[bundle] = known[bundle] || FindBundleName(declared, Part.Bundles[bundle]) != SEntryOrigin::None;
+			if (read.emplace(asset.Value, bundle).second)
+			{
+				steps.push_back(SStep { asset, root, bundle });
+			}
+		}
+	}
+	const size_t rootSteps = steps.size();
+	std::vector<SAssetId64> members;
+	for (size_t i = 0u; i < steps.size(); ++i)
+	{
+		const SStep step = steps[i];
+		const FString& bundle = Part.Bundles[step.Bundle];
+		members.clear();
+		const bool bHas = Catalog.ForEachBundleMember(step.Asset, bundle, [&] (SAssetId64 Member) { members.push_back(Member); });
+		known[step.Bundle] = known[step.Bundle] || (bHas && i < rootSteps);
+		const auto sayLeftOut = [&] (SAssetId64 Member)
+		{
+			sayOnce(FString::Format("member {:016x}", Member.Value), [&] (const FString& Where)
+			{
+				// Not shipped is the author's choice, an id without a record is a mistake.
+				const bool bRecord = Catalog.Find(Member).has_value();
+				const FString line = FString::Format("the request for primary assets from {}: bundle {} of {} leaves out {}, which {}", Where, bundle,
+					DebugNameOf(step.Asset), DebugNameOf(Member), bRecord ? FStringView("the cook does not ship") : FStringView("names no asset"));
+				if (bRecord)
+				{
+					log::Info(log::Assets, "{}", line);
+				}
+				else
+				{
+					log::Warning(log::Assets, "{}", line);
+				}
+			});
+		};
+		for (const SAssetId64 listed : members)
+		{
+			const SAssetId64 member = Catalog.ResolveAlias(listed);
+			if (!member.IsValid())
+			{
+				sayLeftOut(listed);
+				continue;
+			}
+			if (seen.insert(member.Value).second)
+			{
+				SRequestTarget::SEntry& entry = Out.Entries.emplace_back();
+				entry.Id = member;
+				entry.Origin = SEntryOrigin { PartIndex, step.Root, step.Bundle };
+			}
+			if (Catalog.GetPrimaryId(member, primary) && read.emplace(member.Value, step.Bundle).second)
+			{
+				steps.push_back(SStep { member, step.Root, step.Bundle });
+				Out.Visited.push_back(member.Value);
+			}
+		}
+		if (Request != nullptr)
+		{
+			Catalog.ForEachOmittedBundleMember(step.Asset, bundle, sayLeftOut);
+		}
+	}
+	for (uint32 bundle = 0u; bundle < Part.Bundles.size() && !roots.empty(); ++bundle)
+	{
+		if (!known[bundle])
+		{
+			sayOnce(FString::Format("bundle {}", Part.Bundles[bundle].FoldCase()), [&] (const FString& Where)
+			{
+				log::Warning(log::Assets, "the request for primary assets from {}: no type of them declares the bundle {}", Where, Part.Bundles[bundle]);
+			});
+		}
+	}
+}
+
+void CStreamableManager::SImpl::ExpandRequest (SRequest& Request, SRequestTarget& Out)
+{
+	// A combined request's own entries keep their places between the parts.
+	SRequestExpansion& expansion = *Request.Expansion;
+	std::vector<uint32> own;
+	for (uint32 i = 0u; i < expansion.Origins.size(); ++i)
+	{
+		if (expansion.Origins[i].Part == SEntryOrigin::None)
+		{
+			own.push_back(i);
+		}
+	}
+	size_t next = 0u;
+	const auto takeOwn = [&] (size_t End)
+	{
+		for (; next < std::min(End, own.size()); ++next)
+		{
+			SRequestTarget::SEntry& entry = Out.Entries.emplace_back();
+			entry.Id = Request.Entries[own[next]].Id;
+			entry.Keep = own[next];
+		}
+	};
+	for (uint32 part = 0u; part < expansion.Parts.size(); ++part)
+	{
+		takeOwn(expansion.Parts[part].Position);
+		ExpandPart(expansion.Parts[part], part, &Request, Out);
+	}
+	takeOwn(own.size());
+	std::sort(Out.Visited.begin(), Out.Visited.end());
+	Out.Visited.erase(std::unique(Out.Visited.begin(), Out.Visited.end()), Out.Visited.end());
+}
+
+bool CStreamableManager::SImpl::CanExpandRequests () const
+{
+	return !bGated && ExpandableEpoch == FirstBoundEpoch && Catalog.IsInitialScanComplete();
+}
+
+bool CStreamableManager::SImpl::AllowExpansion ()
+{
+	if (std::exchange(ExpandableEpoch, FirstBoundEpoch) == FirstBoundEpoch)
+	{
+		return false;
+	}
+	// Counted here, before anything is admitted: the barrier unloaded the module's payloads, so a pool may have room now for
+	// what it held back, and the change feed names the module's records only in the next pump or wait round, if at all.
+	++CatalogChanges;
+	return true;
+}
+
+void CStreamableManager::SImpl::ExpandWaitingRequests ()
+{
+	if (AllowExpansion())
+	{
+		(void)ResolvePendingRequests();
+		(void)AdvanceLoads();
+	}
+}
+
+bool CStreamableManager::SImpl::PrepareExpansion (SRequest& Request)
+{
+	SRequestExpansion& expansion = *Request.Expansion;
+	if (!CanExpandRequests())
+	{
+		// The expansion itself counts, for the entries it will make are not there to count: the request is not complete.
+		Request.Unresolved = CountUnresolved(Request) + (expansion.bPending ? 1u : 0u);
+		return false;
+	}
+	if (expansion.bPending || (!Request.bAdmitted && expansion.ExpandedAt != CatalogChanges))
+	{
+		(void)RetargetRequest(Request, SEntryOrigin::None);   // the first time, or what admission held may be something else now
+	}
+	return true;
+}
+
+void CStreamableManager::SImpl::TakeNewPlace (SRequest& Request, uint32 Index)
+{
+	Request.Sequence = NextRequestSequence++;
+	Request.IssueFrame = CurrentFrame;
+	const std::pair<uint32, uint32> key { Index, Request.Generation.load(std::memory_order_relaxed) };
+	for (SLoadingPhase& phase : Phases)
+	{
+		if (std::find(phase.Requests.begin(), phase.Requests.end(), key) == phase.Requests.end())
+		{
+			phase.Requests.push_back(key);
+		}
+	}
+	if (std::find(WaitTargets.begin(), WaitTargets.end(), key) != WaitTargets.end())
+	{
+		// Changed while a wait for it runs, by a type's Finalize or a registry callback: the wait goes up to the new place, or a
+		// deterministic one would never finalize what the change added.
+		WaitMaxKey = std::max(WaitMaxKey, SIssueOrder { Request.Sequence, ~0ull });
+	}
+}
+
+bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPlace)
+{
+	SRequestExpansion& expansion = *Request.Expansion;
+	SRequestTarget target;
+	ExpandRequest(Request, target);
+	expansion.bPending = false;
+	expansion.ExpandedAt = CatalogChanges;
+	expansion.bWithoutModule = bModuleGone;
+	expansion.Visited = std::move(target.Visited);
+	const bool bQueryFailed = expansion.bSourceFailed || target.bQueryFailed;
+	bool bChanged = std::exchange(expansion.bQueryFailed, bQueryFailed) != bQueryFailed;
+
+	// What the request holds now, by id: its entries but those that stay where they are, then what an earlier change was about
+	// to let go, which moves back when it is wanted again.
+	std::vector<SRequestEntry> held = std::move(Request.Entries);
+	std::vector<SEntryOrigin> heldOrigins = std::move(expansion.Origins);
+	const size_t entryCount = held.size();
+	held.insert(held.end(), std::make_move_iterator(expansion.Leaving.begin()), std::make_move_iterator(expansion.Leaving.end()));
+	expansion.Leaving.clear();
+	std::vector<bool> bTaken(held.size(), false);
+	for (const SRequestTarget::SEntry& want : target.Entries)
+	{
+		if (want.Keep != SEntryOrigin::None)
+		{
+			bTaken[want.Keep] = true;
+		}
+	}
+	std::unordered_multimap<uint64, size_t> byId;
+	for (size_t i = 0u; i < held.size(); ++i)
+	{
+		// One that still waits to be resolved may hold no ref: a request that admission holds takes none on a slot others load.
+		if (!bTaken[i] && (held[i].bRefHeld || !held[i].bResolved))
+		{
+			byId.emplace(held[i].Id.Value, i);
+		}
+	}
+	const auto findHeld = [&] (const SRequestTarget::SEntry& Want)
+	{
+		if (Want.bFailed)
+		{
+			return byId.end();
+		}
+		const auto [first, last] = byId.equal_range(Want.Id.Value);
+		const auto it = std::find_if(first, last, [&] (const auto& Held) { return Want.Id.IsValid() || held[Held.second].Path == Want.Path; });
+		return it != last ? it : byId.end();
+	};
+
+	Request.Entries.clear();
+	expansion.Origins.clear();
+	for (SRequestTarget::SEntry& want : target.Entries)
+	{
+		size_t from = held.size();
+		if (want.Keep != SEntryOrigin::None)
+		{
+			from = want.Keep;
+		}
+		else if (const auto it = findHeld(want); it != byId.end())
+		{
+			from = it->second;
+			byId.erase(it);
+			bTaken[from] = true;
+		}
+		if (from != held.size())
+		{
+			// What an earlier change added and still loads is waited for like what this one adds.
+			want.Origin.bAdded = from < entryCount && heldOrigins[from].bAdded && !HasSettled(held[from]);
+			bChanged = bChanged || from >= entryCount;
+			Request.Entries.push_back(std::move(held[from]));
+		}
+		else
+		{
+			SRequestEntry& entry = Request.Entries.emplace_back();
+			entry.Id = want.Id;
+			entry.Path = std::move(want.Path);
+			entry.bResolved = want.bFailed;
+			want.Origin.bAdded = true;
+			bChanged = true;
+		}
+		expansion.Origins.push_back(want.Origin);
+	}
+	std::vector<SRequestEntry> dropped;
+	for (size_t i = 0u; i < held.size(); ++i)
+	{
+		if (bTaken[i])
+		{
+			continue;
+		}
+		if (i >= entryCount)
+		{
+			expansion.Leaving.push_back(std::move(held[i]));   // still about to go
+			continue;
+		}
+		bChanged = true;
+		if (held[i].bRefHeld)
+		{
+			// Unsettled: let go at once, its load stops when nothing else wants it. Settled: held until the new part has settled.
+			std::vector<SRequestEntry>& to = HasSettled(held[i]) ? expansion.Leaving : dropped;
+			to.push_back(std::move(held[i]));
+		}
+	}
+	if (!bChanged)
+	{
+		return false;
+	}
+
+	if (NewPlace != SEntryOrigin::None)
+	{
+		TakeNewPlace(Request, NewPlace);
+	}
+	Request.Flags.store(0u, std::memory_order_release);
+	Request.ProgressPermille.store(0u, std::memory_order_relaxed);
+	if (!expansion.bFixed)
+	{
+		// The pins are of the closures that still load: those of the entries that stay are taken again first, so nothing both
+		// targets need is without one. (A fixed request keeps its pins until it is complete: a combined one's are of what its
+		// sources loaded, which no walk from its own entries finds.)
+		const std::vector<HAsset> pins = std::exchange(Request.Pins, {});
+		const bool bPins = std::exchange(Request.bPinsHeld, false);
+		std::vector<HAsset> started;
+		for (uint32 i = 0u; i < Request.Entries.size(); ++i)
+		{
+			const HAsset slot = Request.Entries[i].Slot;
+			if (!Request.Entries[i].bResolved || !Table.IsLive(slot) || HasSettled(slot))
+			{
+				continue;
+			}
+			if (const SAssetId64 id = Table.GetId64(slot); id.IsValid() && Table.Find(id) == slot)
+			{
+				(void)WalkClosure(Request, i, id, started);
+			}
+			else
+			{
+				Table.AddRef(slot, ESlotCount::InFlight);   // an unknown name's slot, about to fail: no id finds it, and it needs nothing
+				Request.Pins.push_back(slot);
+				Request.bPinsHeld = true;
+			}
+		}
+		if (bPins)
+		{
+			for (const HAsset pin : pins)
+			{
+				Table.ReleaseRef(pin, ESlotCount::InFlight);
+			}
+		}
+		if (!started.empty())
+		{
+			(void)AdvanceLoads(started);
+		}
+	}
+	for (const SRequestEntry& entry : dropped)
+	{
+		ReleaseEntryRef(Request, entry);
+	}
+	if (CountUnresolved(Request) != 0u)
+	{
+		Request.bAdmitted = false;   // admission judges the new part alone (AdmitRequest looks at unresolved entries only)
+		Request.bAdmissionHeld = Request.bAdmissionHeld && NewPlace == SEntryOrigin::None;
+		Request.bOverrunLogged = false;
+	}
+	return true;
+}
+
+const char* CStreamableManager::SImpl::ChangeRequestBundles (const CStreamableHandle& Handle, std::span<const FStringView> Add,
+	std::span<const FStringView> Remove)
+{
+	frt_assert(IsMainThread());
+	SRequest* const request = FindRequest(Handle);
+	if (request == nullptr)
+	{
+		return "the handle is empty, released or cancelled";
+	}
+	if (request->Expansion == nullptr)
+	{
+		return "it is a request for plain assets, which have no bundles";
+	}
+	SRequestExpansion& expansion = *request->Expansion;
+	if (expansion.bFixed)
+	{
+		return expansion.Parts.size() == 1u && expansion.Parts.front().Query != nullptr ? "it is a query's request" : "it is a combined request";
+	}
+	std::vector<FString>& bundles = expansion.Parts.front().Bundles;
+	std::vector<FStringView> wanted(bundles.begin(), bundles.end());
+	wanted.insert(wanted.end(), Add.begin(), Add.end());
+	std::erase_if(wanted, [&] (FStringView Name)
+	{
+		return std::any_of(Remove.begin(), Remove.end(), [&] (FStringView Removed) { return SStringEqualIgnoreCase {}(Name, Removed); });
+	});
+	std::vector<FString> names = CopyBundleNames(wanted);
+	if (names.size() == bundles.size() && std::equal(names.begin(), names.end(), bundles.begin()))
+	{
+		return nullptr;
+	}
+	for (SEntryOrigin& origin : expansion.Origins)
+	{
+		if (origin.Bundle < bundles.size())   // an origin names its bundle by the place in the list, which is another one now
+		{
+			const uint32 place = FindBundleName(names, bundles[origin.Bundle]);
+			origin.Bundle = place != SEntryOrigin::None ? place : SEntryOrigin::Dropped;
+		}
+	}
+	bundles = std::move(names);
+	if (expansion.bPending)
+	{
+		return nullptr;   // not expanded yet: it expands with these
+	}
+	if (!CanExpandRequests())
+	{
+		// Only the names change now: what they ask for is read when the module is back. The place it takes is this call's.
+		expansion.bPending = true;
+		TakeNewPlace(*request, Handle.Index);
+		request->Flags.store(0u, std::memory_order_release);
+		ResolveEntries(*request);
+		return nullptr;
+	}
+	if (RetargetRequest(*request, Handle.Index))
+	{
+		ResolveEntries(*request);
+		(void)UpdateRequests();   // complete again at once when all it loads is there
+	}
+	return nullptr;
+}
+
+void CStreamableManager::SImpl::NoteCatalogChange (SAssetId64 Id)
+{
+	++CatalogChanges;
+	if (OpenExpansions != 0u)
+	{
+		ChangedRecords.push_back(Id.Value);
+	}
+}
+
+uint32 CStreamableManager::SImpl::FollowCatalogChanges ()
+{
+	if (OpenExpansions == 0u)
+	{
+		ChangedRecords.clear();
+		FollowedEpoch = FirstBoundEpoch;
+		return 0u;
+	}
+	const bool bEveryOne = FollowedEpoch != FirstBoundEpoch;   // a module was replaced: its types may declare other bundles
+	const auto isFinal = [&] (const SRequestExpansion& Expansion)
+	{
+		// What a query's or a combined request found while the module was gone was never its answer, only the best there was.
+		return Expansion.bFixed && !(bEveryOne && Expansion.bWithoutModule && !bModuleGone);
+	};
+	if ((ChangedRecords.empty() && !bEveryOne) || !CanExpandRequests())
+	{
+		return 0u;
+	}
+	FollowedEpoch = FirstBoundEpoch;
+	std::vector<uint64> changed = std::exchange(ChangedRecords, {});
+	std::sort(changed.begin(), changed.end());
+	std::vector<std::pair<uint64, uint32>> follow;   // in issue order, so that what they load is the same in every run
+	for (uint32 index = 0u; index < RequestHighWater; ++index)
+	{
+		const SRequest* const request = GetRequest(index);
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Expansion == nullptr
+			|| isFinal(*request->Expansion) || request->Expansion->bPending || !request->bAdmitted)
+		{
+			continue;   // one that is pending or held expands before it loads anything
+		}
+		const std::vector<uint64>& visited = request->Expansion->Visited;
+		if (bEveryOne || std::any_of(visited.begin(), visited.end(), [&] (uint64 Id) { return std::binary_search(changed.begin(), changed.end(), Id); }))
+		{
+			follow.emplace_back(request->Sequence, index);
+		}
+	}
+	std::sort(follow.begin(), follow.end());
+	uint32 moved = 0u;
+	for (const auto& [sequence, index] : follow)
+	{
+		SRequest& request = *GetRequest(index);
+		if (RetargetRequest(request, index))
+		{
+			ResolveEntries(request);
+			++moved;
+		}
+	}
+	if (moved != 0u)
+	{
+		(void)UpdateRequests();
+	}
+	return moved;
+}
+
+bool CStreamableManager::SImpl::AreAdditionsSettled (const SRequest& Request) const
+{
+	const SRequestExpansion& expansion = *Request.Expansion;
+	if (expansion.bPending)
+	{
+		return false;   // names changed in a barrier: what they add is not known yet
+	}
+	for (size_t i = 0u; i < Request.Entries.size(); ++i)
+	{
+		if (expansion.Origins[i].bAdded && !HasSettled(Request.Entries[i]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void CStreamableManager::SImpl::ReleaseLeaving (SRequest& Request)
+{
+	const std::vector<SRequestEntry> leaving = std::exchange(Request.Expansion->Leaving, {});
+	for (const SRequestEntry& entry : leaving)
+	{
+		ReleaseEntryRef(Request, entry);
+	}
+}
+
+void CStreamableManager::SImpl::ReleaseEntryRef (SRequest& Request, const SRequestEntry& Entry)
+{
+	if (!Entry.bRefHeld || !Table.IsLive(Entry.Slot))
+	{
+		return;
+	}
+	if (Request.SetTag != 0u && !detail::DoesLoadSetHold(Request.SetTag, Entry.Slot))
+	{
+		(void)Table.RemoveSet(Entry.Slot, Request.SetTag);
+	}
+	Table.ReleaseRef(Entry.Slot, ESlotCount::Public);
+}
+
+bool CStreamableManager::SImpl::HasSettled (HAsset Slot) const
+{
+	const EAssetState state = Table.GetState(Slot);
+	return IsSettled(state) || (state == EAssetState::Unbound && !bResumePending);
+}
+
+bool CStreamableManager::SImpl::HasSettled (const SRequestEntry& Entry) const
+{
+	return Entry.bResolved && (!Table.IsLive(Entry.Slot) || HasSettled(Entry.Slot));
+}
+
+FString CStreamableManager::SImpl::DescribeRequester (const SRequest& Request)
+{
+	return Request.DebugName.IsEmpty() ? FString::Format("{}:{}", Request.RequesterFile, Request.RequesterLine) : Request.DebugName;
+}
+
+FString CStreamableManager::SImpl::DescribeRoot (const SRequestRoot& Root) const
+{
+	SPrimaryAssetId name = Root.Name;
+	if (Root.Id.IsValid() && !Catalog.GetPrimaryId(Catalog.ResolveAlias(Root.Id), name) && !name.IsValid())
+	{
+		return DebugNameOf(Root.Id);
+	}
+	FString text;
+	name.AppendText(text);
+	return text.IsEmpty() ? FString("a null id") : text;
+}
+
+FString CStreamableManager::SImpl::DescribeOrigin (const SRequest& Request, size_t Entry) const
+{
+	if (Request.Expansion == nullptr || Entry >= Request.Expansion->Origins.size())
+	{
+		return {};
+	}
+	const SEntryOrigin& origin = Request.Expansion->Origins[Entry];
+	if (origin.Part == SEntryOrigin::None)
+	{
+		return {};
+	}
+	const SRequestPart& part = Request.Expansion->Parts[origin.Part];
+	if (part.Query != nullptr)
+	{
+		return FString("the query's answer");
+	}
+	const FString root = DescribeRoot(part.Roots[origin.Root]);
+	return origin.Bundle == SEntryOrigin::None ? FString::Format("the primary asset {}", root)
+		: origin.Bundle == SEntryOrigin::Dropped ? FString::Format("a bundle of {} it no longer asks for", root)
+		: FString::Format("bundle {} of {}", part.Bundles[origin.Bundle], root);
 }
 
 
@@ -806,9 +1580,14 @@ void CStreamableHandle::Cancel ()
 bool CStreamableHandle::WaitUntilComplete (double TimeoutSeconds)
 {
 	CStreamableManager::SImpl* impl = CStreamableManager::SImpl::GetCurrent();
-	if (impl == nullptr || impl->FindRequest(*this) == nullptr)
+	const SRequest* const request = impl != nullptr ? impl->FindRequest(*this) : nullptr;
+	if (request == nullptr)
 	{
 		return true;
+	}
+	if (!request->IsComplete())
+	{
+		impl->AccountSyncLoad(FString::Format("{}:{}", request->RequesterFile, request->RequesterLine));
 	}
 	const std::pair<uint32, uint32> self { Index, Generation };
 	return impl->WaitForRequests(std::span<const std::pair<uint32, uint32>>(&self, 1u), TimeoutSeconds);
@@ -865,9 +1644,17 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 	{
 		return {};
 	}
+	frt_assert(impl->IsMainThread());
 	// One request over every entry of Handles, at the highest of their priorities: it pins and holds the same slots
-	// (they keep their own requests), so it completes when they all have.
+	// (they keep their own requests), so it completes when they all have. The slots are taken as they are, not looked up again
+	// by id: a transient has no id a lookup finds, and an asset that moved to another slot since is not what the handle holds.
 	std::vector<SRequestEntry> entries;
+	auto expansion = std::make_unique<SRequestExpansion>();
+	expansion->bFixed = true;
+	expansion->bPending = false;
+	std::vector<HAsset> pins;
+	std::unordered_set<uint32> pinned;
+	uint32 own = 0u;   // the entries so far that are the combined request's own
 	ELoadPriority priority = ELoadPriority::Background;
 	FString file;
 	uint32 line = 0u;
@@ -884,15 +1671,90 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 			file = request->RequesterFile;
 			line = request->RequesterLine;
 		}
-		for (const SRequestEntry& entry : request->Entries)
+		// What is not expanded yet is copied as what it asks for, and expanded for the combined request. So is what a query
+		// found while the module was gone, for it is asked again when one is back.
+		const SRequestExpansion* const source = request->Expansion.get();
+		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule));
+		const uint32 firstPart = static_cast<uint32>(expansion->Parts.size());
+		if (bPending)
 		{
-			SRequestEntry copy;
+			expansion->bPending = true;
+			for (const SRequestPart& part : source->Parts)
+			{
+				expansion->Parts.push_back(part);
+				expansion->Parts.back().Position += own;
+			}
+		}
+		expansion->bSourceFailed = expansion->bSourceFailed || (source != nullptr && (bPending ? source->bSourceFailed : source->bQueryFailed));
+		expansion->bQueryFailed = expansion->bSourceFailed;
+		for (size_t i = 0u; i < request->Entries.size(); ++i)
+		{
+			const SRequestEntry& entry = request->Entries[i];
+			SRequestEntry& copy = entries.emplace_back();
 			copy.Id = entry.Id;
-			copy.Path = entry.Id.IsValid() ? FString() : entry.Path;   // a path that resolved to no id stays a path
-			entries.push_back(std::move(copy));
+			copy.bResolved = entry.bResolved;
+			if (!entry.bResolved)
+			{
+				copy.Path = entry.Id.IsValid() ? FString() : entry.Path;   // a path that resolved to no id stays a path
+			}
+			else if (impl->Table.IsLive(entry.Slot))
+			{
+				impl->Table.AddRef(entry.Slot, ESlotCount::Public);
+				copy.Slot = entry.Slot;
+				copy.bRefHeld = true;
+			}
+			SEntryOrigin origin;
+			if (bPending && source->Origins[i].Part != SEntryOrigin::None)
+			{
+				origin = source->Origins[i];
+				origin.Part += firstPart;
+			}
+			else
+			{
+				++own;
+			}
+			expansion->Origins.push_back(origin);
+		}
+		if (request->bPinsHeld)
+		{
+			for (const HAsset pin : request->Pins)
+			{
+				if (pinned.insert(pin.Index).second)
+				{
+					pins.push_back(pin);
+				}
+			}
 		}
 	}
-	return impl->MakeRequest(entries, priority, file, line);
+	if (!expansion->bPending && !expansion->bQueryFailed)
+	{
+		expansion.reset();   // nothing to expand: a plain request
+	}
+	CStreamableHandle combined = impl->MakeRequest(entries, priority, file, line, 0u, std::move(expansion));
+	SRequest* const made = impl->FindRequest(combined);
+	if (made == nullptr)
+	{
+		for (const SRequestEntry& entry : entries)
+		{
+			if (entry.bRefHeld)
+			{
+				impl->Table.ReleaseRef(entry.Slot, ESlotCount::Public);   // no room for one more request
+			}
+		}
+		return combined;
+	}
+	if (!made->IsComplete() && !pins.empty())
+	{
+		// The closures that still load, pinned as they stand, so that the combined handle alone keeps them loading.
+		for (const HAsset pin : pins)
+		{
+			impl->Table.AddRef(pin, ESlotCount::InFlight);
+			made->Pins.push_back(pin);
+			impl->RaiseSlotPriority(pin, priority);
+		}
+		made->bPinsHeld = true;
+	}
+	return combined;
 }
 
 

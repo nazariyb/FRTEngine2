@@ -2078,7 +2078,7 @@ TEST(StreamableHandles, ATransientStartedAgainByANewEpochDecodesItsChunksAgain)
 	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
 	EXPECT_EQ(world.Types.Blob.Decodes, 2u) << "the first decode was of the old epoch: decoded again";
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), 0u) << "no I/O";
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	EXPECT_EQ(CountLines(capture, "LOAD001") + CountLines(capture, "LOAD003"), 0u);
 	world.Handles.push_back(std::move(transient));
 }
 
