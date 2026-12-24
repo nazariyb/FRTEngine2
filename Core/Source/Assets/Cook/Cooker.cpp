@@ -22,6 +22,7 @@
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/LegacyInputReader.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Types/CookedLayout.h"
@@ -296,10 +297,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 	view.ForEachRecord([&records] (SRecordId Record) { records.push_back(Record); });
 	std::vector<SCookAsset> assets;
 	std::unordered_map<uint64, FString> excluded;   // id -> why it is not cooked (target-excluded ones start "target:")
-	// The files whose main asset is target-excluded: the target needs none of them in any form, so CookedSources.txt lists
-	// them with the converted ones and the packager copies none of them raw (a Win64-Headless package ships no image,
-	// decision 34). A target-excluded sub-asset alone lists no file: its file's main asset decides (step 10).
-	std::vector<SRecordId> targetExcludedFiles;
+	// The files the target needs in no form though nothing is cooked from their main asset: CookedSources.txt lists them with
+	// the converted ones, so the packager copies none of them raw. Those whose main asset is target-excluded (a Win64-Headless
+	// package ships no image, decision 34; a target-excluded sub-asset alone lists no file: its file's main asset decides,
+	// step 10), and the version 1 input files a project still has beside the documents they became.
+	std::vector<SRecordId> unshippedFiles;
 	for (const SRecordId record : records)
 	{
 		members.VisitFile(record, [&] (SCookMember& Member)
@@ -313,9 +315,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 					const bool bTarget = Member.Membership == ECookMembership::TargetExcluded;
 					result.Report.Excluded.push_back(SCookReportExcluded { data.MountPath, FString(GetAssetTypeName(data.AssetType)), Member.Reason });
 					excluded.emplace(data.Id64.Value, bTarget ? "target:" + Member.Reason : std::move(Member.Reason));
-					if (bTarget && !data.Record.IsSubEntry())
+					if (!data.Record.IsSubEntry()
+						&& (bTarget || importers::IsLegacyInputMapPath(data.MountPath) || importers::IsLegacyInputActionPath(data.MountPath)))
 					{
-						targetExcludedFiles.push_back(record);
+						unshippedFiles.push_back(record);
 					}
 					return;
 				}
@@ -388,9 +391,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 	});
 
-	// 4. The closure (§11.2): every edge the cook follows must reach a cooked, target-excluded or raw-copied asset. An edge to a
-	// sub-asset of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 with
-	// why (DescribeUnbuiltSubAsset: M8 decision 29; M9a decisions 9, 14 and M9c decision 48: a glTF's external image:
+	// 4. The closure (§11.2): every edge the cook follows must reach a cooked or target-excluded asset. An edge to a sub-asset
+	// of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 with why
+	// (DescribeUnbuiltSubAsset: M8 decision 29; M9a decisions 9, 14 and M9c decision 48: a glTF's external image:
 	// entries, which name their file, its embedded ones no built material uses or that are no PNG or JPEG, and its
 	// glTF-native mesh: entries; M9a
 	// decision 10: a glTF material Assimp does not import, from its own file too); a row edge needs its table. A Header's
@@ -473,19 +476,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A row edge's dependency is its table; any other edge's is what it names (a model's mesh is a Mesh, a texture's
 			// variant a Texture).
 			const SAssetData& dependency = bRow ? ownerData : to;
-			switch (GetCookKind(dependency))
+			if (GetCookKind(dependency) != ECookKind::Cooked)
 			{
-				case ECookKind::Raw:
-					if (!bJudgedBySub)
-					{
-						result.Report.Raw.push_back(SCookReportRaw { to.MountPath, FString(GetAssetTypeName(dependency.AssetType)), from, FString(field) });
-					}
-					return;
-				case ECookKind::None:
-					cook001(to.MountPath, FString::Format("{} has no cooked form", GetAssetTypeName(dependency.AssetType)));
-					return;
-				case ECookKind::Cooked:
-					break;
+				cook001(to.MountPath, FString::Format("{} has no cooked form", GetAssetTypeName(dependency.AssetType)));
+				return;
 			}
 			const bool bSubAsset = Edge.To.IsSubEntry() && !bRow;
 			if (byId.contains(dependency.Id64.Value))
@@ -523,8 +517,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// and resolves the file part first.
 	uint64 (*const hashPath) (FStringView) = options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
 	std::vector<std::vector<FString>> paths(assets.size());
-	// Each PATHS key -> (the index of the record it goes to, the path): a cooked asset's index into assets, a raw record's
-	// assets.size() + its index (step 8 adds those).
+	// Each PATHS key -> (the index into assets of the record it goes to, the path).
 	std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
 	{
 		for (uint32 i = 0u; i < assets.size(); ++i)
@@ -709,17 +702,12 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// (ReadCookedContainer, M8 decisions 23 and 29), so a material built from a legacy file is covered as one built from a
 	// document is and a texture's Header (bulk and mip tables, no import) reads too: one rule, no type check - each by its
 	// canonical id (an import names a consolidated GUID through the registry's alias index):
-	// - raw records (M7 decision 11): every asset of a kind the packager copies raw that one imports, once. It goes into the
-	//   cooked registry with no chunk, its mount path in NAMES and its own PATHS entry (unless another live record's path
-	//   equals it under the fold, as for a cooked record), so a package turns the id a data asset holds back into the file it
-	//   ships (CCookedRegistry::FindRawMountPath);
 	// - an import of a cooked kind (a texture since M8) that no edge of the importer reaches - a material's import of a
 	//   texture it inherits through `base:`, over a Build edge to the base alone (MaterialBuilder.cpp: the base's surviving
 	//   imports merge into the output's) - is judged as the closure judges an edge (a row: its table): cooked or
 	//   target-excluded, else COOK001 on the importer, since a package would hold an import of an id its cooked registry
-	//   lacks (M7 shipped such a texture raw, through its raw record). One an edge of the importer reaches is the closure's,
-	//   which judges it or leaves it out on purpose (an EditorOnly edge: a meta::NoCook field's reference is imported, and
-	//   never required cooked).
+	//   lacks. One an edge of the importer reaches is the closure's, which judges it or leaves it out on purpose (an
+	//   EditorOnly edge: a meta::NoCook field's reference is imported, and never required cooked).
 	// - an import inside the importer's own file (a zero GUID: a model's imports of its mesh and materials, M9a decision 21),
 	//   which the closure does not judge (it only keeps the Hard edges to cooked siblings as hard dependencies, G1), is
 	//   judged the same way whether an edge reaches it or not: a sibling is cooked with its file only when it is a member of
@@ -727,14 +715,6 @@ SCookResult RunCook (const SCookDesc& Desc)
 	//   to it, and the Model builder still imports it). Only a glTF material Assimp does not import that an edge reaches (a
 	//   SubAssets.Remap naming it) is the closure's (step 4's NoBuild rule).
 	// An import that names nothing outside its own file adds none: the builder judges those.
-	struct SRawRecord
-	{
-		SAssetData Data;
-		std::vector<FString> Paths;
-	};
-	std::map<uint64, SRawRecord> raw;   // by SAssetId64: id order, so the step is deterministic
-	// Raw-kind SAssetId64s that a cooked asset or another raw-kind record has too (COOK002, said once per id).
-	std::unordered_map<uint64, bool> collided;
 	for (const SCookAsset& asset : assets)
 	{
 		if (!asset.Chunks.bWritten || asset.Chunks.Chunks.empty())
@@ -799,91 +779,37 @@ SCookResult RunCook (const SCookDesc& Desc)
 			SAssetData ownerData;
 			const bool bRow = record->IsSubEntry() && view.GetRecord(owner, ownerData) && ownerData.AssetType == EAssetTypeIndex::DataTable;
 			const SAssetData& dependency = bRow ? ownerData : data;
-			if (GetCookKind(dependency) == ECookKind::Cooked)
-			{
-				const uint64 id = dependency.Id64.Value;
-				if (byId.contains(id) || std::find(judged.begin(), judged.end(), id) != judged.end())
-				{
-					continue;
-				}
-				// An import an edge of the asset reaches is the closure's (step 4). Inside its own file - which the closure does
-				// not judge, a sibling being cooked with its file (a model's own Hard edges reach its built imports since G1) -
-				// only a glTF material Assimp does not import is the closure's (a SubAssets.Remap naming it); any other sibling
-				// must be cooked itself, or target-excluded, like any import.
-				const bool bOwnFile = owner == fromFile;
-				if (bOwnFile ? HasAnyFlags(data.Flags, ERecordFlags::NoBuild) && hasEdgeTo(id) : hasEdgeTo(id))
-				{
-					continue;
-				}
-				judged.push_back(id);
-				const auto it = excluded.find(id);
-				if (it != excluded.end() && it->second.View().StartsWith("target:"))
-				{
-					continue;   // target-excluded: satisfied (§11.1)
-				}
-				problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} ({})", asset.Instigator, asset.Data.MountPath,
-					data.MountPath, it != excluded.end() ? it->second : data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(view, ownerData, data)
-					: FString("is not cooked"), bOwnFile ? FStringView("its Header imports it from its own file, as a model imports its mesh and "
-					"materials, and the cook leaves it out") : FStringView("its Header imports it through no reference of its own, as a material imports "
-					"what its base: gives it and a model's material the textures of its glTF slots"))));
-				continue;
-			}
-			if (GetCookKind(data) != ECookKind::Raw)
+			if (GetCookKind(dependency) != ECookKind::Cooked)
 			{
 				continue;
 			}
-			if (const auto it = raw.find(data.Id64.Value); it != raw.end())
+			const uint64 id = dependency.Id64.Value;
+			if (byId.contains(id) || std::find(judged.begin(), judged.end(), id) != judged.end())
 			{
-				// The same asset imported again adds nothing; another one with its SAssetId64 would be dropped here and
-				// resolved in a package to the first one's file.
-				if (it->second.Data.Id != data.Id && collided.emplace(data.Id64.Value, true).second)
-				{
-					problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}",
-						it->second.Data.MountPath, data.MountPath, data.Id64.Value)));
-				}
 				continue;
 			}
-			if (const auto it = byId.find(data.Id64.Value); it != byId.end())
+			// An import an edge of the asset reaches is the closure's (step 4). Inside its own file - which the closure does
+			// not judge, a sibling being cooked with its file (a model's own Hard edges reach its built imports since G1) -
+			// only a glTF material Assimp does not import is the closure's (a SubAssets.Remap naming it); any other sibling
+			// must be cooked itself, or target-excluded, like any import.
+			const bool bOwnFile = owner == fromFile;
+			if (bOwnFile ? HasAnyFlags(data.Flags, ERecordFlags::NoBuild) && hasEdgeTo(id) : hasEdgeTo(id))
 			{
-				if (collided.emplace(data.Id64.Value, true).second)
-				{
-					problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}",
-						assets[it->second].Data.MountPath, data.MountPath, data.Id64.Value)));
-				}
 				continue;
 			}
-			// A sub-asset's path ("file#label") is ambiguous when its file's is.
-			SAssetData file;
-			const FStringView filePath = data.Record.IsSubEntry() && view.GetRecord(view.GetOwner(*record), file) ? file.MountPath.View()
-				: data.MountPath.View();
-			uint32 row = InvalidRow;
-			SRawRecord& entry = raw.emplace(data.Id64.Value, SRawRecord { data, {} }).first->second;
-			if (FindRecordRowsPortable(tables, filePath, row) <= 1u)
+			judged.push_back(id);
+			const auto it = excluded.find(id);
+			if (it != excluded.end() && it->second.View().StartsWith("target:"))
 			{
-				entry.Paths.push_back(data.MountPath);
+				continue;   // target-excluded: satisfied (§11.1)
 			}
+			problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} ({})", asset.Instigator, asset.Data.MountPath,
+				data.MountPath, it != excluded.end() ? it->second : data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(view, ownerData, data)
+				: FString("is not cooked"), bOwnFile ? FStringView("its Header imports it from its own file, as a model imports its mesh and "
+				"materials, and the cook leaves it out") : FStringView("its Header imports it through no reference of its own, as a material imports "
+				"what its base: gives it and a model's material the textures of its glTF slots"))));
 		}
 	}
-	{
-		std::vector<FStringView> rawNames;   // by index - assets.size(), as byHash numbers raw records
-		for (const auto& [id, entry] : raw)
-		{
-			const uint32 index = static_cast<uint32>(assets.size() + rawNames.size());
-			rawNames.push_back(entry.Data.MountPath.View());
-			for (const FString& path : entry.Paths)
-			{
-				const uint64 key = hashPath(path.View());
-				if (const auto [it, bAdded] = byHash.emplace(key, std::pair(index, path)); !bAdded && it->second.first != index)
-				{
-					const uint32 owner = it->second.first;
-					const FStringView other = owner < assets.size() ? assets[owner].Data.MountPath.View() : rawNames[owner - assets.size()];
-					problems.Add(MakeProblem(Cook002, entry.Data.MountPath, FString::Format("the paths {} ({}) and {} ({}) have one hash {:016x}",
-						it->second.second, other, path, entry.Data.MountPath, key)));
-				}
-			}
-		}
-	}
-	result.RawRecords = static_cast<uint32>(raw.size());
 
 	// 9. The cooked registry.
 	SCookedRegistryDesc registry;
@@ -953,51 +879,22 @@ SCookResult RunCook (const SCookDesc& Desc)
 				record.DebugName = data.MountPath;
 			}
 		}
-		// The raw records: no chunk, no dependency, no primary name; their mount path always in NAMES (decision 11).
-		for (const auto& [id, entry] : raw)
-		{
-			const SAssetData& data = entry.Data;
-			SCookedRecordDesc& record = registry.Records.emplace_back();
-			record.Id = data.Id;
-			record.AssetType = FString(GetAssetTypeName(data.AssetType));
-			describe(DescribeCookedAssetType(data.AssetType));
-			if (std::optional<SCookedTypeDesc> type = DescribeCookedReflectedType(data.Type))
-			{
-				record.Type = type->Name;
-				describe(std::move(type));
-			}
-			record.Flags = cooked_registry::RecordFlagRaw;
-			record.DebugName = data.MountPath;
-			record.Paths = entry.Paths;
-		}
-		// The record an alias's canonical id names: a cooked asset (by its main asset: a table's row aliases; or a cooked
-		// sub-asset itself, decision 29) or a raw record.
-		const auto ownerOf = [&] (uint64 CanonicalAsset, uint64 Canonical) -> FStringView
-		{
-			if (const auto it = byId.find(CanonicalAsset); it != byId.end())
-			{
-				return assets[it->second].Data.MountPath.View();
-			}
-			if (const auto it = byId.find(Canonical); it != byId.end())
-			{
-				return assets[it->second].Data.MountPath.View();
-			}
-			const auto it = raw.find(Canonical);
-			return it != raw.end() ? it->second.Data.MountPath.View() : FStringView();
-		};
 		const auto recordAt = [&] (uint64 Id) -> FStringView
 		{
-			if (const auto it = byId.find(Id); it != byId.end())
-			{
-				return assets[it->second].Data.MountPath.View();
-			}
-			const auto it = raw.find(Id);
-			return it != raw.end() ? it->second.Data.MountPath.View() : FStringView();
+			const auto it = byId.find(Id);
+			return it != byId.end() ? assets[it->second].Data.MountPath.View() : FStringView();
+		};
+		// The record an alias's canonical id names: by its main asset (a table's row aliases), or a cooked sub-asset itself
+		// (decision 29).
+		const auto ownerOf = [&] (uint64 CanonicalAsset, uint64 Canonical) -> FStringView
+		{
+			const FStringView main = recordAt(CanonicalAsset);
+			return !main.IsEmpty() ? main : recordAt(Canonical);
 		};
 		// Aliases: the registry's live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows) and, where a
-		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked or is a raw record
-		// (a material may import a texture by its former GUID), a whole-GUID one also for each cooked sub-asset of that
-		// record (the texture's variants); then the tables' row-key aliases.
+		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked (a material may
+		// import a texture by its former GUID), a whole-GUID one also for each cooked sub-asset of that record (the
+		// texture's variants); then the tables' row-key aliases.
 		std::vector<MountId> mounts;
 		std::vector<std::filesystem::path> ledgerRoots;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
@@ -1187,16 +1084,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 		result.ChunkFileBytes += entry.FileBytes;
 		// The packager drops every file CookedSources.txt names, so a file is listed for its main asset alone: a cooked main
-		// asset's file, never one whose main asset is copied raw (or left out, and shipped raw as before) for the sake of a
-		// sub-asset cooked from it. A cooked sub-asset's file is listed through its main asset (cooked, or target-excluded).
+		// asset's file, never one whose main asset is left out (and shipped raw) for the sake of a sub-asset cooked from it. A
+		// cooked sub-asset's file is listed through its main asset (cooked, or target-excluded).
 		if (!data.Record.IsSubEntry())
 		{
 			listFile(asset.Record, data.MountPath);
 		}
 	}
-	// The files whose main asset is target-excluded (step 1): the target needs them in no form, so the packager copies none
-	// of them raw.
-	for (const SRecordId record : targetExcludedFiles)
+	for (const SRecordId record : unshippedFiles)   // step 1's: the packager copies none of them raw
 	{
 		SAssetData file;
 		if (view.GetRecord(record, file))

@@ -1,11 +1,13 @@
 // Input maps and actions in the cook (Assets/Cook/CookKinds.h, Cooker.h; AssetManager-Design §11.1, §14.4), over a scratch
 // project with a DDC of its own. Dev builds only: Release hosts mount a cook. Invariants:
 // - an input document is cooked as any data asset: one chunk, a record of its own asset type, its file in CookedSources.txt
-//   (the packager drops it) and no raw record, though the map references its actions;
+//   (the packager drops it);
 // - what a cooked host needs is all in the cook: a map is found by its name (InputMap:IAM_Editor) and an evaluator over it
 //   reads a key, with no build service and no source;
-// - a legacy map in the same project keeps its form until it is migrated: it is not cooked and its file stays the
-//   packager's to copy;
+// - a version 1 map or action left in the project is excluded, the report saying why: nothing of it is in the cook, and its
+//   file is in CookedSources.txt too, so a package ships no input file no part of the engine reads;
+// - a map document whose action reference names such a version 1 action fails the cook with COOK001, which says why the
+//   action has no cooked form;
 // - a second cook over the same DDC builds nothing.
 #include <gtest/gtest.h>
 
@@ -19,6 +21,8 @@
 #include "Input/FlyInputFiles.h"
 #include "Input/InputPipelineFixture.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/CookReport.h"
@@ -32,7 +36,36 @@ using namespace frt;
 using namespace frt::assets;
 
 
-TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluatorWhileALegacyMapStaysRaw)
+namespace
+{
+#if FRT_WITH_DEV_TOOLS
+constexpr const char* OldMapGuid = "1b0c2d3e4f5a46b7889900aabbccdd01";
+constexpr const char* OldActionGuid = "1b0c2d3e4f5a46b7889900aabbccdd02";
+constexpr const char* NewMapGuid = "1b0c2d3e4f5a46b7889900aabbccdd03";
+constexpr FStringLiteral OldMapPath = "/Project/Input/IAM_Старий.frtinputmap";
+constexpr FStringLiteral OldActionPath = "/Project/Input/IA_Старий.frtinputaction";
+constexpr FStringLiteral NeverBuilt = "its importer Input.Legacy names no build for it, so it is never built";
+
+SCookResult CookInput (test::CInputPipeline& Project, const std::filesystem::path& Output)
+{
+	SCookDesc desc;
+	desc.Registry = Project.Registry.get();
+	desc.Service = Project.Service.get();
+	desc.OutputDir = Output;
+	return RunCook(desc);
+}
+
+// A version 1 action and a map that binds it, as a branch made before the migration brings them.
+void WriteOldInput (const test::CInputPipeline& Project)
+{
+	Project.Write("Input/IA_Старий.frtinputaction", "version: 1\naction: IA_Старий\ntype: Button\n", OldActionGuid);
+	Project.Write("Input/IAM_Старий.frtinputmap", "version: 1\naction: IA_Старий\ntype: Button\nbind: Key M\n", OldMapGuid);
+}
+#endif
+}
+
+
+TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluatorWhileVersion1FilesAreLeftOut)
 {
 #if !FRT_WITH_DEV_TOOLS
 	GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
@@ -41,21 +74,13 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	namespace flyinput = test::flyinput;
 	test::CInputPipeline project("Кук вводу 输入");
 	project.WriteFlyInput();
-	project.Write("Input/IAM_Старий.frtinputmap", "version: 1\naction: Open\ntype: Button\nbind: Key M\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	WriteOldInput(project);
 	project.Scan();
 	project.StartService();
 	ASSERT_NE(project.Service, nullptr);
 
 	const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), ETarget::Win64_D3D12);
-	const auto cook = [&]
-	{
-		SCookDesc desc;
-		desc.Registry = project.Registry.get();
-		desc.Service = project.Service.get();
-		desc.OutputDir = output;
-		return RunCook(desc);
-	};
-	const SCookResult result = cook();
+	const SCookResult result = CookInput(project, output);
 	ASSERT_TRUE(result.bSucceeded) << test::rules::DescribeDiagnostics(result.Problems).CStr();
 	std::vector<FString> expected { FString("/Project/Input/IAM_Editor.frt") };
 	for (const flyinput::SFlyInputFile& action : flyinput::Actions)
@@ -73,15 +98,24 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	}
 	std::sort(cooked.begin(), cooked.end());
 	EXPECT_EQ(cooked, expected);
-	EXPECT_EQ(result.CookedSources, expected) << "the legacy map's file is the packager's to copy";
-	EXPECT_TRUE(result.Report.Raw.empty()) << result.Report.Raw.front().Path.CStr();
-	EXPECT_EQ(result.RawRecords, 0u);
+	std::vector<FString> excluded;
+	for (const SCookReportExcluded& asset : result.Report.Excluded)
+	{
+		excluded.push_back(asset.Path);
+		EXPECT_EQ(asset.Reason, NeverBuilt) << asset.Path.CStr();
+	}
+	std::sort(excluded.begin(), excluded.end());
+	EXPECT_EQ(excluded, (std::vector<FString> { FString(OldMapPath), FString(OldActionPath) }));
+	std::vector<FString> sources = expected;
+	sources.insert(sources.end(), { FString(OldMapPath), FString(OldActionPath) });
+	std::sort(sources.begin(), sources.end());
+	EXPECT_EQ(result.CookedSources, sources) << "a package copies no version 1 file, which nothing reads";
 	// Four actions that say the same have one key, and each asset a step of its own: a step that finds the first one's value
 	// takes it, and one that ran beside the first builds it too.
 	EXPECT_GE(result.Builds.Builds, 2u) << "the map, and the actions' one value";
 	EXPECT_LE(result.Builds.Builds, 5u);
 
-	const SCookResult again = cook();
+	const SCookResult again = CookInput(project, output);
 	ASSERT_TRUE(again.bSucceeded) << test::rules::DescribeDiagnostics(again.Problems).CStr();
 	EXPECT_EQ(again.Builds.Builds, 0u);
 	EXPECT_EQ(again.CookId, result.CookId);
@@ -89,7 +123,11 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	CCookedRegistry registry;
 	SDiagnostic error;
 	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
-	EXPECT_EQ(registry.GetRecordCount(), 5u);
+	EXPECT_EQ(registry.GetRecordCount(), 5u) << "no record of a version 1 file";
+	for (const char* guid : { OldMapGuid, OldActionGuid })
+	{
+		EXPECT_FALSE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(guid).value_or(SGuid {}) })).has_value()) << guid;
+	}
 	CLooseChunkSource source(registry, output / "Content");
 	const std::unique_ptr<platform::IIoBackend> backend = platform::CreateBlockingIoBackend();
 	CIoDispatcher dispatcher(*backend, source, project.Pool, &project.Heap);
@@ -98,5 +136,43 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	EXPECT_EQ(key.Actions, 4u);
 	EXPECT_TRUE(key.State.bPressed);
 	EXPECT_EQ(key.State.Value, 1.0f);
+#endif
+}
+
+// The action was left as version 1 while the map that names it is a document: a package would hold a map that never answers
+// for it, so the cook says so. Once the action is a document, with the same GUID, the same project cooks.
+TEST(CookInputTest, ADocumentMapWhoseActionIsStillAVersion1FileFailsTheCook)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
+#else
+	FRT_TEST_MEMORY_POOL();
+	const FString map = FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  IA_Старий:\n    Action: {{ $asset: {}, path: {} }}\n"
+		"    Bindings:\n      - Key M\n", OldActionGuid, OldActionPath);
+	{
+		test::CInputPipeline project("Кук стара дія");
+		WriteOldInput(project);
+		project.Write("Input/IAM_Новий.frt", map, NewMapGuid);
+		project.Scan();
+		project.StartService();
+		const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), ETarget::Win64_D3D12);
+		const SCookResult result = CookInput(project, output);
+		EXPECT_FALSE(result.bSucceeded);
+		ASSERT_EQ(result.Problems.size(), 1u) << test::rules::DescribeDiagnostics(result.Problems).CStr();
+		const SDiagnostic& problem = result.Problems.front();
+		EXPECT_EQ(problem.Code, Cook001);
+		EXPECT_EQ(problem.Subject, "/Project/Input/IAM_Новий.frt");
+		EXPECT_TRUE(problem.Message.Contains(OldActionPath)) << problem.Message.CStr();
+		EXPECT_TRUE(problem.Message.Contains(NeverBuilt)) << problem.Message.CStr();
+		EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
+	}
+	test::CInputPipeline project("Кук нова дія");
+	project.Write("Input/IA_Старий.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", OldActionGuid);
+	project.Write("Input/IAM_Новий.frt", map, NewMapGuid);
+	project.Scan();
+	project.StartService();
+	const SCookResult result = CookInput(project, GetCookedDir(project.Tree.Tree.ProjectDir(), ETarget::Win64_D3D12));
+	ASSERT_TRUE(result.bSucceeded) << test::rules::DescribeDiagnostics(result.Problems).CStr();
+	EXPECT_EQ(result.Report.Assets.size(), 2u);
 #endif
 }

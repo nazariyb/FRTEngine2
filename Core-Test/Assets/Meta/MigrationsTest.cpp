@@ -13,9 +13,10 @@
 // steps, and a runnable step, or an available part of one, without a function is an internal error; a part-split step is
 // recorded once under each available part's Recorded name, never under its own, each part that completes on its own; a
 // root lacking an available step or part is MIG001 in the hosts' gate and in `validate`, while a recorded step this
-// engine marks unavailable is kept and is not behind; the engine's documents entry records documents.material (not
-// documents.input), so a root with no material records both M7 steps (and texture-colorspaces and model-materials by
-// their names); with the M7 steps made available WriteCurrentMigrations gives a root that is not behind, under that table
+// engine marks unavailable is kept and is not behind; the engine's documents entry records documents.material and
+// documents.input, so a root with no material and no input file records both M7 steps (and texture-colorspaces and
+// model-materials by their names), and one that records every step but documents.input is behind and gets it from
+// --all; with the M7 steps made available WriteCurrentMigrations gives a root that is not behind, under that table
 // and under today's ("content first, then availability"); the metas step's entry reports what MigrateMetas creates and
 // leaves; --material-uses resolves against the working directory, refuses an empty name or a missing file, and reaches
 // the steps' context. Each tree holds at most four files.
@@ -95,6 +96,7 @@ SMigrateResult RunDone (const SMigrateContext& Context) { return RecordRun("done
 SMigrateResult RunLast (const SMigrateContext& Context) { return RecordRun("last", Context); }
 SMigrateResult RunRefusing (const SMigrateContext& Context) { return RecordRun("refusing", Context, false); }
 SMigrateResult RunNoMaterial (const SMigrateContext& Context) { return RecordRun("no material", Context); }
+SMigrateResult RunNoInput (const SMigrateContext& Context) { return RecordRun("no input", Context); }
 SMigrateResult RunNoTexture (const SMigrateContext& Context) { return RecordRun("no texture", Context); }
 SMigrateResult RunNoModel (const SMigrateContext& Context) { return RecordRun("no model", Context); }
 
@@ -936,9 +938,9 @@ TEST_F(MigrationsTest, ARecordedStepThisEngineMarksUnavailableIsKeptAndIsNotBehi
 }
 
 // The engine's own entries for the M7 steps, made available as C7 makes them, with their functions replaced by ones that
-// find no material (the engine root has none): --all over a root that records metas runs material-refs then documents, and
-// records material-refs and documents.material - not documents, not documents.input (M10's). texture-colorspaces, the
-// engine's since C8's availability commit, runs after them, its function replaced by one that finds no texture, then
+// find no material and no input file (the engine root has none): --all over a root that records metas runs material-refs
+// then documents, and records material-refs, documents.material and documents.input - not documents. texture-colorspaces,
+// the engine's since C8's availability commit, runs after them, its function replaced by one that finds no texture, then
 // model-materials, the engine's since C9's, its function replaced by one that finds no model; each is recorded by its own
 // name.
 TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
@@ -970,7 +972,7 @@ TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 		parts.assign(step.Parts.begin(), step.Parts.end());
 		for (SMigrationPart& part : parts)
 		{
-			part.Run = part.bAvailable ? &RunNoMaterial : nullptr;
+			part.Run = !part.bAvailable ? nullptr : FStringView(part.Recorded) == "documents.input" ? &RunNoInput : &RunNoMaterial;
 		}
 		step.Parts = parts;
 	}
@@ -983,19 +985,56 @@ TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 	context.bEngine = true;
 	std::vector<SMigrateResult> results;
 	ASSERT_TRUE(PlanAndRun({}, context, &results));
-	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no material", "no material", "no texture", "no model" }))
-		<< "material-refs, documents, texture-colorspaces, then model-materials";
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no material", "no material", "no input", "no texture", "no model" }))
+		<< "material-refs, documents' two parts, texture-colorspaces, then model-materials";
 	for (const SMigrateResult& result : results)
 	{
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(result.bRecorded);
 	}
-	EXPECT_EQ(ReadText(GetMigrationsPath(engine)), Ledger({ "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces" }));
+	EXPECT_EQ(ReadText(GetMigrationsPath(engine)), Ledger({ "documents.input", "documents.material", "material-refs", "metas",
+		"model-materials", "texture-colorspaces" }));
 	EXPECT_FALSE(FindMigrationGap(engine, "/Engine", true).has_value());
 }
 
+// A project that records every other step is behind this engine by documents.input alone, in the engine's own table: the
+// hosts' gate names it, and --all runs that part and no other, then records it.
+TEST_F(MigrationsTest, ARootThatRecordsEveryStepButTheInputPartIsBehindAndRunsThatPartAlone)
+{
+	CRulesTree tree("Без вводу");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	test::rules::WriteFile(GetMigrationsPath(root), Ledger({ "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces" }));
+	const std::optional<SDiagnostic> gap = FindMigrationGap(root, "/Project", false);
+	ASSERT_TRUE(gap.has_value());
+	EXPECT_EQ(gap->Code, Mig001);
+	EXPECT_EQ(gap->Message, "/Project is behind this engine: Schemas/Migrations.yml does not list documents.input (run FRT.bat assets migrate --all)");
+
+	std::vector<SMigrationStep> table(GetMigrationSteps().begin(), GetMigrationSteps().end());
+	std::vector<SMigrationPart> parts;
+	for (SMigrationStep& step : table)
+	{
+		step.Run = step.Parts.empty() ? &RunNoTexture : nullptr;
+		if (!step.Parts.empty())
+		{
+			ASSERT_TRUE(parts.empty()) << "one step migrates per kind";
+			parts.assign(step.Parts.begin(), step.Parts.end());
+			for (SMigrationPart& part : parts)
+			{
+				part.Run = FStringView(part.Recorded) == "documents.input" ? &RunNoInput : &RunNoMaterial;
+			}
+			step.Parts = parts;
+		}
+	}
+	SetMigrationStepsForTest(table);
+	ASSERT_TRUE(PlanAndRun({}, FakeContext(root)));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no input" }));
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "documents.input", "documents.material", "material-refs", "metas", "model-materials",
+		"texture-colorspaces" }));
+	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
+}
+
 // Content first, then availability (decision 19): with the M7 steps made available, the up-to-date ledger the fixtures
-// write records them (documents by its part), texture-colorspaces (available since C8's availability commit) and
+// write records them (documents by its parts), texture-colorspaces (available since C8's availability commit) and
 // model-materials (since C9's), the root is not behind under that table, and it is not behind under the engine's table
 // either, which keeps the steps it marks unavailable.
 TEST_F(MigrationsTest, WithTheM7StepsAvailableWriteCurrentMigrationsGivesARootThatIsNotBehind)
@@ -1005,8 +1044,8 @@ TEST_F(MigrationsTest, WithTheM7StepsAvailableWriteCurrentMigrationsGivesARootTh
 	const std::filesystem::path root = tree.Tree.ProjectDir();
 	SetMigrationStepsForTest(table);
 	test::meta::WriteCurrentMigrations(root);
-	EXPECT_EQ(ReadText(GetMigrationsPath(root)), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n"
-		"  - model-materials\n  - texture-colorspaces\n");
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), "FormatVersion: 1\nApplied:\n  - documents.input\n  - documents.material\n  - material-refs\n"
+		"  - metas\n  - model-materials\n  - texture-colorspaces\n");
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
 	SetMigrationStepsForTest({});
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value()) << "the engine's table, whichever M7 steps it has made available";

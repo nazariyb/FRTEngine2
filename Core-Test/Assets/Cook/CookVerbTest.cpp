@@ -14,12 +14,12 @@
 // `dump asset` prints the material's present mask by the decided leaves' key paths and its payload as a document
 // (ReadCookedTree, the texture by its GUID), and the texture's container, header (format, size, colour space, mean colour,
 // tight and footprint bytes) and mip table (chunk, offset) through ReadCookedContainer and ReadCookedTexturePayload;
-// `cook --json` counts no raw reference and no raw record (M7 counted the texture's), `dump cooked-registry` lists the
-// texture as a cooked record with its chunks (text and --json), `dump chunk` of the material's chunk file prints the same
-// mask and document and of the texture's the same header and mips; `cook --verify` checks every chunk of its first cook
-// against its DDC value's raw hash (M8 decision 2), the textures' Header and Tail among them (the asset and chunk counts
-// exact), and `size --ddc` counts the values the project's BuildState points at per asset type (decision 30). For
-// Win64-Headless (a *-Headless Core-Test) the texture has no build and is excluded.
+// `dump cooked-registry` lists the texture as a cooked record with its chunks (text and --json), `dump chunk` of the
+// material's chunk file prints the same mask and document and of the texture's the same header and mips; `cook
+// --verify` checks every chunk of its first cook against its DDC value's raw hash (M8 decision 2), the textures' Header
+// and Tail among them (the asset and chunk counts exact), and `size --ddc` counts the values the project's BuildState
+// points at per asset type (decision 30). For Win64-Headless (a *-Headless Core-Test) the texture has no build and is
+// excluded.
 // Ten AssetTool launches over a three-asset project, the verify's two cooks building the engine's fonts into empty DDCs:
 // 1.2 s in Development, 3.3 s in Debug (the Debug AssetTool), over the ~2 s rule in Debug for that reason alone (M7's
 // four launches took 1.4 s there).
@@ -286,10 +286,9 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 		EXPECT_TRUE(texture.Errors.Contains("has no build")) << texture.Errors.CStr();
 	}
 
-	// cook: the material and, with a renderer, the texture cooked; no raw reference or raw record (M7 counted the texture's).
+	// cook: the material and, with a renderer, the texture cooked.
 	const test::SProcessResult cook = run({ "cook", "--json" });
 	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains("\"raw\":0,\"rawRecords\":0,")) << cook.Output.CStr();
 	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("\"excluded\":0,") : FStringView("\"excluded\":2,"))) << cook.Output.CStr();
 	const std::filesystem::path content = GetCookedDir(project, target) / "Content";
 

@@ -297,15 +297,7 @@ TEST_F(DevCatalogViewTest, TheViewHasTheAssetsThatACookShips)
 		CCookedRegistry cooked;
 		SDiagnostic error;
 		ASSERT_TRUE(cooked.Mount(output / "Content", target, &error)) << error.Message.CStr();
-		std::vector<uint64> shipped;
-		for (const uint64 id : cooked.GetIds())
-		{
-			const std::optional<uint32> record = cooked.FindRecord(SAssetId64 { id });
-			if (record && (cooked.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw) == 0u)
-			{
-				shipped.push_back(id);   // not the raw copy of a kind the cook does not convert
-			}
-		}
+		const std::vector<uint64> shipped(cooked.GetIds().begin(), cooked.GetIds().end());
 		SCatalogViewData view;
 		BuildFor(target, view);
 		EXPECT_TRUE(view.Errors.empty());
@@ -317,6 +309,7 @@ TEST_F(DevCatalogViewTest, TheViewHasTheAssetsThatACookShips)
 		EXPECT_EQ(ships("/Project/OnlyHeadless/OnlyHeadlessGear.frt"), bHeadless);
 		EXPECT_EQ(ships("/Project/NoHeadless/NoHeadlessGear.frt"), !bHeadless);
 		EXPECT_EQ(ships("/Project/Textures/Tile.tga"), !bHeadless) << "a target with no RHI has no textures";
+		EXPECT_FALSE(ships("/Project/Input/IA_Jump.frtinputaction")) << "a version 1 input file, which nothing builds";
 		EXPECT_FALSE(ships("/Project/Relics/Crown.frt")) << "its type's Cook: Never";
 		EXPECT_TRUE(ships("/Project/Relics/Kept.frt")) << "a rule of the file is stronger than its type's";
 		EXPECT_TRUE(ships("/Project/Kept/Relic.frt")) << "outside the entry's Directories";

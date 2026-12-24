@@ -510,8 +510,8 @@ end
 --
 -- Lua orchestrates and C++ cooks (asset design §11.7): Release reads the kinds the cook converts
 -- (data assets, tables and raw files such as the fonts from M6, materials from M7, textures from M8,
--- models with their meshes and materials from M9a) only from cooked chunks, so a package is made in
--- four steps:
+-- models with their meshes and materials from M9a, input maps and actions from M10) only from cooked
+-- chunks, so a package is made in four steps:
 --   1. the game module and AssetTool built in Development (AssetTool loads the game's types);
 --   2. AssetTool -Project=<p> -Run=Cook -Target=<T> --loose, which writes <p>/Local/Cooked/<T>/
 --      (Win64-D3D12, or Win64-Headless for Release-Headless); any exit code but 0 ends the package
@@ -529,9 +529,8 @@ end
 --      .glb) and its companions, the .bin buffers and any image no importer claims, which the cook
 --      reads from the model's registry record: they are dropped like any listed file, so a package
 --      ships no model source and Release runs no Assimp (design decision 38 of M9a).
--- Kinds the cook does not convert yet (input maps and actions) still ship raw and load by path until
--- their milestone (M10); the cook names each one a cooked asset imports in a raw record of
--- AssetRegistry.bin, how Release turns an id a cooked asset holds into its file. From M12 no raw
+-- An input file of version 1 (.frtinputmap, .frtinputaction) that a project still has is in the list
+-- too, though nothing is cooked from it: a package reads the document it became. From M12 no raw
 -- content, HLSL or DXC ships (§11.7).
 
 local packageFileExtension = ".frtpackage"

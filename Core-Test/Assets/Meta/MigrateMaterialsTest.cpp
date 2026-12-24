@@ -874,8 +874,8 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 	EXPECT_EQ(first[3].Changed, 0u) << Describe(first[3]).CStr();
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 	FString after;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
-		FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.input"), FString("documents.material"), FString("material-refs"), FString("metas"),
+		FString("model-materials"), FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, after));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), after);
 

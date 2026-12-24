@@ -23,9 +23,6 @@ Templates/*/Plugins/*/Content/** -text
 *.ini text eol=lf
 *.hlsl text eol=lf
 *.hlsli text eol=lf
-# The input documents of today, until they become .frt documents.
-*.frtinputmap text eol=lf
-*.frtinputaction text eol=lf
 # Every shader file, Shared/*.h included, is hashed into the keys of the programs that use it.
 Core/Content/Shaders/** text eol=lf
 # The Blender export script's bytes are hashed into every Blender step's key (its ScriptHash, M9c decision 16).

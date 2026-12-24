@@ -18,8 +18,8 @@
 //   types, its mount path in NAMES even in a cook without debug names (a sub-asset's "file#label") and its own PATHS entry;
 //   FindRawMountPath answers it for the raw record's id alone - not for a cooked record, an alias or an unknown id; the
 //   writer refuses a raw record with a chunk or without its mount path, and so does the mount (LOAD005); the dump marks it.
-//   Since M8 its kinds are those still copied raw: textures are cooked, and from M9a models and meshes, so the cooker writes
-//   raw records only for input maps and actions; the format still holds a sub-asset's raw record, which a mesh's exercises;
+//   The cooker writes none: every kind it copied raw is cooked now. The format still holds them, a sub-asset's too, which a
+//   mesh's exercises;
 // - a cooked sub-asset (M8 decision 29, piece I8: a texture's variant) is a format-2 record with its own chunks and
 //   "file#label" paths (its file's former path with the label too): format 2 holds it, so the version stays 2;
 // - a registry of format 1 (an older cook's) is refused with LOAD005 naming FRT.bat package;
@@ -205,9 +205,8 @@ size_t RecordFlagsOffset (std::span<const uint8> File, uint32 Count, uint32 Inde
 }
 
 // The raw records of the raw-record tests: a project input map, an engine input action and a model's mesh, beside Count
-// frt.Raw records (MakeSyntheticRegistry), in a cook without debug names. The registry is written directly, not cooked: M7's
-// textures are cooked from M8 (decision 29) and models and meshes from M9a (decision 38), so the cooker writes raw records
-// for input maps and actions alone, but the format holds any asset type's, and the mesh's is the case of a sub-asset's
+// frt.Raw records (MakeSyntheticRegistry), in a cook without debug names. The registry is written directly, not cooked: the
+// cooker writes no raw record, but the format holds any asset type's, and the mesh's is the case of a sub-asset's
 // "file#label" raw record.
 constexpr FStringLiteral RawMapPath = "/Project/Input/IAM_Камінь Rock.frtinputmap";
 constexpr FStringLiteral RawEngineActionPath = "/Engine/Input/IA_Шум.frtinputaction";
@@ -243,7 +242,7 @@ SCookedRegistryDesc MakeRawRegistry (uint32 Count)
 	add(RawMapId(), EAssetTypeIndex::InputActionMap, FString(RawMapPath));
 	add(RawEngineActionId(), EAssetTypeIndex::InputAction, FString(RawEngineActionPath));
 	add(RawMeshId(), EAssetTypeIndex::Mesh, FString::Format("{}#mesh:Body", RawModelPath));
-	// An alias of the project input map (a consolidated GUID), as the cooker keeps a raw record's live aliases.
+	// An alias of the project input map (a consolidated GUID).
 	desc.Aliases.emplace_back(MakeAssetId64(SAssetId { MakeTestGuid(4u, 0x7E47u), 0u }), MakeAssetId64(RawMapId()));
 	return desc;
 }

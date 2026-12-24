@@ -30,7 +30,7 @@
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
 //   When that rebuild fails (its source held open without share-read), the cook fails with BUILD001 and the step's
 //   failure text, as any failed build step (stage-1 orchestrator decision 3), and the last good cook stays in place.
-// - a cooked asset's Header is read for its imports (raw records, M7 decision 11) by the container's one reader
+// - a cooked asset's Header is read for its imports by the container's one reader
 //   (ReadCookedContainer, M8 decisions 23 and 29): a Header of another container version fails the cook with that reader's
 //   reason, and nothing moves into place.
 #include <gtest/gtest.h>
@@ -698,8 +698,7 @@ protected:
 };
 }
 
-// M8 (decision 29): the texture is cooked, so a reference to it is satisfied by the cooked texture and listed `raw` no more
-// (M7's case expected one raw reference here; the raw listing keeps its test on input maps, CookMaterialTest).
+// M8 (decision 29): the texture is cooked, so a reference to it is satisfied by the cooked texture.
 TEST_F(CookReferencesTest, AReferenceToATextureIsSatisfiedByTheCookedTextureAndOneToANeverAssetIsCook001)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
@@ -729,7 +728,6 @@ TEST_F(CookReferencesTest, AReferenceToATextureIsSatisfiedByTheCookedTextureAndO
 	EXPECT_EQ(cook001[0]->FieldPath, "Upgrade");
 	EXPECT_TRUE(cook001[0]->Message.Contains("AllIncluded → /Project/Data/Rifle.frt.Upgrade → /Project/Data/Never.frt: Cook: Never (Config/Assets.yml"))
 		<< cook001[0]->Message.CStr();
-	EXPECT_TRUE(result.Report.Raw.empty()) << "the texture is cooked, not copied raw: " << result.Report.Raw.front().Path.CStr();
 	const auto texture = std::find_if(result.Report.Assets.begin(), result.Report.Assets.end(), [] (const SCookReportAsset& Asset)
 	{
 		return Asset.Path == "/Project/Textures/Камінь.tga";
@@ -771,9 +769,9 @@ TEST_F(CookTest, TwoPathsWithOneHashAreCook002AndTheFailedCookLeavesTheLastGoodO
 TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesFormerPath)
 {
 	// Брила.bin was moved from Камінь.bin (its meta keeps the old path) and a new file sits at the old path now; А.bin and
-	// Б.bin both list Старий.bin; Плитка.bin lists an input map's current path (M7 used a texture's: a texture is cooked
-	// from M8, an input map stays uncooked until M10). None of it is a collision: each path goes to the record dev's
-	// FindByPath answers it with, or nowhere when that record is not cooked.
+	// Б.bin both list Старий.bin; Плитка.bin lists the current path of a version 1 input map, which no cook converts. None of
+	// it is a collision: each path goes to the record dev's FindByPath answers it with, or nowhere when that record is not
+	// cooked.
 	WriteContent("Bin/Брила.bin", NoiseBytes(1000u, 21u));
 	WriteMeta("Bin/Брила.bin", "1c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Камінь.bin" });
 	WriteContent("Bin/Камінь.bin", NoiseBytes(1000u, 22u));

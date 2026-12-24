@@ -1203,14 +1203,16 @@ class PackagedModels(unittest.TestCase):
             del chunks[3]
         # The project's raw Content/ beside the cook (V9's refix): what FRT.bat package would copy of it is everything but the metas
         # and the files the cook's CookedSources.txt lists (packaged_raw_content), and none of that may be a model source, a
-        # companion buffer, an image or a material source (check_raw_content).
+        # companion buffer, an image, a material source or an older input file (check_raw_content).
         content = root / 'Templates' / self.NAME / 'Content'
         sources = {'Models/Duck/Duck.gltf': b'{}', 'Models/Duck/Duck0.bin': b'\0', 'Models/Duck/DuckCM.png': b'\0',
-                   'Materials/floor_mat0.frt': b'$type: frt.Material\n', 'Models/Duck/Duck.gltf.meta': b'{}', 'Data/Notes.txt': b'kept'}
+                   'Materials/floor_mat0.frt': b'$type: frt.Material\n', 'Models/Duck/Duck.gltf.meta': b'{}', 'Data/Notes.txt': b'kept',
+                   'Input/IAM_Old.frtinputmap': b'version: 1\n', 'Input/IA_Old.FrtInputAction': b'version: 1\n'}
         for relative, data in sources.items():
             (content / relative).parent.mkdir(parents=True, exist_ok=True)
             (content / relative).write_bytes(data)
-        listed = ['Models/Duck/Duck.gltf', 'Models/Duck/Duck0.bin', 'Models/Duck/DuckCM.png', 'Materials/floor_mat0.frt']
+        listed = ['Models/Duck/Duck.gltf', 'Models/Duck/Duck0.bin', 'Models/Duck/DuckCM.png', 'Materials/floor_mat0.frt', 'Input/IAM_Old.frtinputmap',
+                  'Input/IA_Old.FrtInputAction']
         cooked_sources = output / 'Metadata' / 'CookedSources.txt'
         cooked_sources.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1250,7 +1252,7 @@ class PackagedModels(unittest.TestCase):
         report['assetList'] = self.assets
         self.assertIn(f'printed no "cooked <n> asset(s) for {target}" line', str(check(cooked_for='Win64-D3D12')))
         self.assertIn(f'the cook for {target}', str(check(code=1)))
-        self.assertIn('its raw Content/ as a package copies it: 1 file(s), no model, image or material source', str(check()))
+        self.assertIn('its raw Content/ as a package copies it: 1 file(s), no model, image, material or older input source', str(check()))
         for unlisted in listed:
             with self.subTest(unlisted=unlisted):
                 list_sources([line for line in listed if line != unlisted])
@@ -1338,6 +1340,21 @@ class PackagedModels(unittest.TestCase):
                     with self.assertRaises(verify.StepFailed) as failure:
                         self.gate.check_package_materials(self.output, self.NAME, self.cook(base + 2 * self.pairs - short, target))
                     self.assertIn(f'({named})', str(failure.exception))
+
+    def test_a_material_source_or_an_older_input_file_anywhere_in_a_package_fails(self):
+        cook = self.cook(verify.BASE_COOKED[(self.NAME, self.TARGET)] + verify.COOK_TEXTURES[self.NAME] + 2 * self.pairs)
+        content = self.output / 'Content'
+        (content / 'Input').mkdir(parents=True, exist_ok=True)
+        (content / 'Input' / 'IAM_Fly.frt').write_bytes(b'$type: frt.InputActionMap\n')
+        self.assertIn('no older input file', self.gate.check_package_materials(self.output, self.NAME, cook))
+        for name, data in (('Input/IAM_Old.frtinputmap', b'version: 1\n'), ('Input/IA_Old.FRTINPUTACTION', b'version: 1\n'),
+                           ('Input/Old.frtmat.yml', b'{}'), ('Input/Rock.frt', b'$type: frt.Material\n')):
+            with self.subTest(name=name):
+                (content / name).write_bytes(data)
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.gate.check_package_materials(self.output, self.NAME, cook)
+                self.assertIn(f'1 material or older input source(s) in the package, e.g. {Path("Content") / name}', str(failure.exception))
+                (content / name).unlink()
 
     def test_a_packaged_run_that_imported_or_used_another_count_of_cooked_meshes_fails(self):
         def line(cooked, imports):
