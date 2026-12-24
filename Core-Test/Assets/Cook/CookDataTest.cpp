@@ -28,6 +28,8 @@
 //   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key leads to the renamed row (its derived id is
 //   the pin) and a key no row ever had to nothing; a data asset whose hard row reference still says the old key depends on the
 //   table;
+// - the rows of a table that another was consolidated into resolve by their ids under that one's GUID, as in dev, where an entry of
+//   the id ledger that names such an id itself wins;
 // - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
 //   table loads, once it is loaded and when its chunk is gone is a table of that type with no rows, which TDataTable<TRow> takes.
 // Core-TestGame and AssetTool exist in Debug and Development only: the tests that need them skip in Release, saying why.
@@ -62,12 +64,14 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/CatalogView.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Io/LooseChunkSource.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Meta/Validation.h"
@@ -217,6 +221,7 @@ constexpr FStringLiteral NamelessGuid = "d6b1000ba1b24c3d8e4f5a6b7c8d9e0b";
 constexpr FStringLiteral AlphaGuid = "d6b1000ca1b24c3d8e4f5a6b7c8d9e0c";
 constexpr FStringLiteral BetaGuid = "d6b1000da1b24c3d8e4f5a6b7c8d9e0d";
 constexpr FStringLiteral GammaGuid = "d6b1000ea1b24c3d8e4f5a6b7c8d9e0e";
+constexpr FStringLiteral RetiredGuid = "d6b1000fa1b24c3d8e4f5a6b7c8d9e0f";
 
 // What a failed cook must leave alone: a last good cook, here one file.
 constexpr FStringLiteral LastGoodFile = "Остання добра.txt";
@@ -399,10 +404,10 @@ protected:
 	[[nodiscard]] std::filesystem::path Output () const { return GetCookedDir(ProjectDir(), GetCurrentTarget()); }
 
 	// Relative's text and its meta with that GUID (a cooked file needs one).
-	void WriteDocument (FStringView Relative, FStringView Guid, FStringView Text) const
+	void WriteDocument (FStringView Relative, FStringView Guid, FStringView Text, SAssetMeta Meta = {}) const
 	{
 		Tree->WriteProjectContent(Relative, Text);
-		SAssetMeta meta;
+		SAssetMeta meta = std::move(Meta);
 		meta.Guid = SGuid::Parse(Guid).value_or(SGuid {});
 		ASSERT_TRUE(meta.Guid.IsValid()) << FString(Guid).CStr();
 		FString metaText;
@@ -1118,6 +1123,38 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	ASSERT_EQ(dependencies.size(), 1u);
 	EXPECT_EQ(dependencies[0].first, tableId);
 	EXPECT_TRUE(dependencies[0].second) << "a row of the target table";
+}
+
+TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAnEntryOfTheLedgerForOneWins)
+{
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: {{ Damage: 10 }}\n"
+		"  Rifle556: {{ $id: ${:016x}, Damage: 20 }}\n  Door: {{ Damage: 30 }}\n", MakeRowId("Rifle")).View(), std::move(meta));
+	// The table that is gone had a Door of its own, which became a Pistol.
+	SIdLedgerEntry entry;
+	entry.Retired = SAssetId { SGuid::Parse(RetiredGuid).value_or(SGuid {}), MakeRowId("Door") };
+	entry.Canonical = SAssetId { SGuid::Parse(AmmoGuid).value_or(SGuid {}), MakeRowId("Pistol") };
+	entry.Kind = EIdLedgerKind::Alias;
+	FString ledger;
+	ASSERT_TRUE(EmitIdLedger(std::span<const SIdLedgerEntry>(&entry, 1u), ledger));
+	test::rules::WriteFile(GetIdLedgerPath(ProjectDir()), ledger);
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	EXPECT_EQ(cooked.ResolveAlias(IdOfGuid(RetiredGuid)), IdOfGuid(AmmoGuid));
+	for (const auto& [former, now] : std::initializer_list<std::pair<FStringView, FStringView>> { { "Pistol", "Pistol" }, { "Rifle", "Rifle" }, { "Door", "Pistol" } })
+	{
+		const SAssetId64 id = IdOfGuid(RetiredGuid, MakeRowId(former));
+		EXPECT_EQ(dev.ResolveAlias(id), IdOfGuid(AmmoGuid, MakeRowId(now))) << FString(former).CStr();
+		EXPECT_EQ(cooked.ResolveAlias(id), dev.ResolveAlias(id)) << FString(former).CStr();
+	}
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Cannon"))).IsValid());
 }
 
 TEST_F(CookDataTest, ATableWithNoRowsKeepsItsRowTypeInTheCookWhileItLoadsOnceLoadedAndWhenItsChunkIsGone)

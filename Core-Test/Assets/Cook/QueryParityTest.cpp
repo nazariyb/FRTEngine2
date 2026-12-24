@@ -7,9 +7,9 @@
 // - every bundle has the same members, every primary asset the same name, found by it, by any case of it and by the names it
 //   had before, and every row the same id, by its key, by the key it had before and by one no row has.
 // The project has what may set the two apart: rules that leave assets out for each target or for one, bundle members that do not
-// ship (textures without an RHI, references the cook does not follow), references by a GUID that was consolidated away, names two
-// assets had, names another asset has now, renamed rows, rows that swapped their keys, empty tables and tables whose rows ship as
-// ids alone.
+// ship (textures without an RHI, references the cook does not follow), references by a GUID that was consolidated away, an asset's
+// and a table's, names two assets had, names another asset has now, renamed rows, rows that swapped their keys, empty tables and
+// tables whose rows ship as ids alone.
 // Two cooks of it, each from its own empty DDC and its own scan, write the same bytes.
 //
 // A query's seed is its index plus BaseSeed, so a failure is repeated by its number.
@@ -140,7 +140,9 @@ constexpr FStringLiteral Texts[] = { "Acme", "ACME", "acme tools", "Straße", "S
 [[nodiscard]] FString TablePath (uint32 I) { return FString::Format("/Project/{}/Table_{:02}.frt", FolderOf(I), I); }
 [[nodiscard]] bool HasTaggedRows (uint32 Table) { return Table % 4u != 3u; }
 [[nodiscard]] bool IsEmptyTable (uint32 Table) { return Table % 10u == 9u || Table == 12u; }
-// The tables whose rows the outfits name.
+// Tables that another was consolidated into: its GUID and its rows' ids under it name theirs.
+[[nodiscard]] bool HasFormerGuid (uint32 Table) { return Table % 3u == 1u; }
+// The tables whose rows the outfits name, both of which have a former GUID.
 constexpr uint32 RowTables[] = { 1u, 4u };
 [[nodiscard]] FString RowKey (uint32 Row) { return FString::Format("{}_{:02}", Row % 5u == 0u ? "row" : "Row", Row); }
 // The row that has this one's old key: rows 4 and 6 of a table swapped theirs.
@@ -148,7 +150,7 @@ constexpr uint32 RowTables[] = { 1u, 4u };
 
 [[nodiscard]] SGuid GuidOf (FStringView MountPath) { return MakeDerivedGuid(SGuid {}, "query-parity", MountPath); }
 [[nodiscard]] SAssetId64 IdOf (FStringView MountPath) { return MakeAssetId64(SAssetId { GuidOf(MountPath), 0u }); }
-// The GUID a part had before it was consolidated into the one it has.
+// The GUID of an asset that was consolidated into this one.
 [[nodiscard]] SGuid FormerGuidOf (FStringView MountPath) { return MakeDerivedGuid(SGuid {}, "query-parity-former", MountPath); }
 
 constexpr FStringLiteral ProjectRules =
@@ -234,6 +236,11 @@ protected:
 			const uint32 kind = Pick(random, 3u);
 			return kind == 0u ? path : FString::Format("{{ $asset: {}, path: {} }}", (kind == 1u && Part % 6u == 0u ? FormerGuidOf(path) : GuidOf(path)).ToString(), path);
 		};
+		const auto tableGuid = [&random] (uint32 Table)
+		{
+			const FString path = TablePath(Table);
+			return HasFormerGuid(Table) && Chance(random, 50u) ? FormerGuidOf(path) : GuidOf(path);
+		};
 		for (uint32 i = 0u; i < PartCount; ++i)
 		{
 			SAssetMeta meta;
@@ -260,7 +267,7 @@ protected:
 			text += Chance(random, 50u) ? FString::Format("Owner: {}\n", CharacterPath(PickTarget(random, CharacterCount, i))) : FString();
 			if (const uint32 table = PickTarget(random, TableCount, i); HasTaggedRows(table) && !IsEmptyTable(table))
 			{
-				text += FString::Format("Ammo: {{ $asset: {}, row: {} }}\n", GuidOf(TablePath(table)).ToString(), RowKey(Pick(random, RowsPerTable)));
+				text += FString::Format("Ammo: {{ $asset: {}, row: {} }}\n", tableGuid(table).ToString(), RowKey(Pick(random, RowsPerTable)));
 			}
 			SAssetMeta meta;
 			if (i % 4u == 0u)
@@ -291,7 +298,7 @@ protected:
 		{
 			WriteFile(OutfitPath(i), FString::Format("$type: ParityTest.Outfit\nPattern: {}\nBuckle: {}\nDraft: {}\nRounds: {{ $asset: {}, row: {} }}\n",
 				TexturePath(PickTarget(random, TextureCount, i)), refToPart(PickTarget(random, PartCount, i)), refToPart(Pick(random, PartCount)),
-				GuidOf(TablePath(RowTables[i % 2u])).ToString(), RowKey(i % 10u)));
+				tableGuid(RowTables[i % 2u]).ToString(), RowKey(i % 10u)));
 		}
 		for (uint32 i = 0u; i < TextureCount; ++i)
 		{
@@ -319,6 +326,10 @@ protected:
 			if (t % 5u == 0u)
 			{
 				meta.FormerNames = { FString::Format("Набої_{:02}", t) };
+			}
+			if (HasFormerGuid(t))
+			{
+				meta.Aliases.push_back(FormerGuidOf(TablePath(t)));
 			}
 			WriteFile(TablePath(t), text, std::move(meta));
 		}
@@ -459,7 +470,7 @@ constexpr STheme Themes[] = { { WeaponKeys, WeaponTypes }, { CharacterKeys, Char
 		}
 		STagValue value;
 		value.Type = ETagType::RowRef;
-		value.Bits = MakeAssetId64(SAssetId { GuidOf(TablePath(table)), row % 9u == 2u && Chance(Random, 50u) ? 0x100u + row : MakeRowId(key) }).Value;
+		value.Bits = MakeAssetId64(SAssetId { Chance(Random, 60u) ? GuidOf(TablePath(table)) : FormerGuidOf(TablePath(table)), row % 9u == 2u && Chance(Random, 50u) ? 0x100u + row : MakeRowId(key) }).Value;
 		return value;
 	}
 	case ETagType::None: return literal(PickOne(Random, AnyTypes));   // $Type
@@ -802,7 +813,9 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 	}
 	EXPECT_GT(foundNames, 200u);
 
-	// Rows by their keys, their former keys and keys no row has; and the GUIDs that parts had before.
+	// Rows by their keys, their former keys and keys no row has; and the parts and the tables by the GUIDs of what was consolidated
+	// into them.
+	uint32 formerRows = 0u;
 	for (uint32 t = 0u; t < TableCount; ++t)
 	{
 		const SAssetId64 table = IdOf(TablePath(t));
@@ -825,12 +838,23 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 					EXPECT_EQ(package.ResolvePath(path), shipped.contains(table.Value) ? dev.ResolvePath(path) : std::nullopt) << path.CStr();
 				}
 			}
+			for (const uint64 sub : { MakeRowId(RowKey(r)), MakeRowId(FString::Format("Old_{:02}", r)), static_cast<uint64>(0x100u + r), uint64 { 0u } })
+			{
+				const SAssetId64 former = MakeAssetId64(SAssetId { FormerGuidOf(TablePath(t)), sub });
+				const SAssetId64 expected = shipped.contains(table.Value) ? dev.ResolveAlias(former) : SAssetId64 {};
+				formerRows += expected.IsValid() && sub != 0u ? 1u : 0u;
+				EXPECT_EQ(package.ResolveAlias(former), expected) << "row " << r << " (" << sub << ") of the table that became " << TablePath(t).CStr();
+			}
 		}
 	}
-	for (uint32 i = 0u; i < PartCount; i += 6u)
+	EXPECT_GT(formerRows, 100u);
+	for (uint32 i = 0u; i < PartCount; ++i)
 	{
-		const SAssetId64 former = MakeAssetId64(SAssetId { FormerGuidOf(PartPath(i)), 0u });
-		EXPECT_EQ(package.ResolveAlias(former), ifShipped(dev.ResolveAlias(former)).value_or(SAssetId64 {})) << PartPath(i).CStr();
+		for (const SGuid& guid : { GuidOf(PartPath(i)), FormerGuidOf(PartPath(i)) })
+		{
+			const SAssetId64 id = MakeAssetId64(SAssetId { guid, 0u });
+			EXPECT_EQ(package.ResolveAlias(id), ifShipped(dev.ResolveAlias(id)).value_or(SAssetId64 {})) << PartPath(i).CStr();
+		}
 	}
 }
 }

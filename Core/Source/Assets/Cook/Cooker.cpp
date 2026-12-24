@@ -953,7 +953,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		// Aliases: the registry's live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows) and, where a
 		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked (a material may
 		// import a texture by its former GUID), a whole-GUID one also for each cooked sub-asset of that record (the
-		// texture's variants); then the tables' row-key aliases.
+		// texture's variants) and each of its rows (a table's); then the tables' row-key aliases.
 		std::vector<MountId> mounts;
 		std::vector<std::filesystem::path> ledgerRoots;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
@@ -975,6 +975,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 		}
 		std::map<uint64, uint64> aliases;
+		std::vector<std::pair<SGuid, SRecordId>> whole;
 		for (const SIdLedgerEntry& entry : redirects)
 		{
 			if (entry.Kind == EIdLedgerKind::FormerName || !entry.Retired.IsValid() || !entry.Canonical.IsValid())
@@ -1004,38 +1005,36 @@ SCookResult RunCook (const SCookDesc& Desc)
 					it->second, canonical)));
 				continue;
 			}
-			// A whole-GUID alias (a consolidated GUID, §4.6's SAssetId{B,*} -> SAssetId{A,*}) names each cooked sub-asset of
-			// its record too, {Retired.Guid, s} -> {Canonical.Guid, s}, as dev's CRegistryCatalog::RebuildAliases expands it:
-			// builders keep imports as authored and the package's ResolveAlias is exact on the hash, so without these a
-			// material naming a texture's variant (decision 29) through the retired GUID resolves in dev and not in a package.
-			if (entry.Retired.SubId != 0u || entry.Canonical.SubId != 0u)
+			if (const std::optional<SRecordId> record = view.Find(entry.Canonical); record && entry.Retired.SubId == 0u && !record->IsSubEntry())
 			{
-				continue;
+				whole.emplace_back(entry.Retired.Guid, *record);
 			}
-			const std::optional<SRecordId> canonicalRecord = view.Find(entry.Canonical);
-			if (!canonicalRecord)
-			{
-				continue;
-			}
-			view.ForEachSubEntry(*canonicalRecord, [&] (SRecordId Sub)
+		}
+		// A whole-GUID alias (a consolidated GUID, §4.6's SAssetId{B,*} -> SAssetId{A,*}) names each cooked sub-asset and each
+		// row of its record too, {Retired.Guid, s} -> {Canonical.Guid, s}, after every alias that names {Retired.Guid, s}
+		// itself, which wins: as dev's CRegistryCatalog::RebuildAliases expands it. Builders keep imports as authored, and
+		// saves the row ids they were given, and the package's ResolveAlias is exact on the hash: without these a material
+		// naming a texture's variant (decision 29) through the retired GUID resolves in dev and not in a package, and so does
+		// a query for the assets that name a row.
+		for (const auto& [retiredGuid, record] : whole)
+		{
+			SAssetData canonical;
+			const bool bTable = view.GetRecord(record, canonical) && canonical.AssetType == EAssetTypeIndex::DataTable;
+			view.ForEachSubEntry(record, [&] (SRecordId Sub)
 			{
 				SAssetData sub;
-				if (!view.GetRecord(Sub, sub) || !byId.contains(sub.Id64.Value))
+				if (!view.GetRecord(Sub, sub) || (!bTable && !byId.contains(sub.Id64.Value)))
 				{
-					return;   // not cooked (a table's row, a glTF's image: or mesh:<name> entry)
+					return;   // not cooked (a glTF's image: or mesh:<name> entry)
 				}
-				const SAssetId retired { entry.Retired.Guid, sub.Id.SubId };
+				const SAssetId retired { retiredGuid, sub.Id.SubId };
 				const uint64 subAlias = MakeAssetId64(retired).Value;
 				if (const FStringView taken = recordAt(subAlias); !taken.IsEmpty())
 				{
-					problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(retired), taken)));
+					problems.Add(MakeProblem(Cook002, canonical.MountPath, FString::Format("the alias {} is the id of {}", FormatLedgerId(retired), taken)));
 					return;
 				}
-				if (const auto [it, bAdded] = aliases.emplace(subAlias, sub.Id64.Value); !bAdded && it->second != sub.Id64.Value)
-				{
-					problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(retired),
-						it->second, sub.Id64.Value)));
-				}
+				aliases.emplace(subAlias, sub.Id64.Value);
 			});
 		}
 		// Each table's row-key aliases, so an id made from a pinned or renamed row's key finds the row as in dev; a live alias
