@@ -15,6 +15,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/LegacyInputReader.h"
 #include "Assets/Registry/RegistryParallel.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Containers/StringMap.h"
@@ -4199,6 +4200,22 @@ private:
 		}
 	}
 
+	// The version 1 input file of the two when the other is the document beside it that took its place (`migrate documents`), else
+	// empty: a branch made before the migration brings the old file back.
+	[[nodiscard]] static FStringView FindReplacedInputFile (FStringView A, FStringView B)
+	{
+		for (const auto& [old, document] : { std::pair(A, B), std::pair(B, A) })
+		{
+			const uint32 extension = importers::IsLegacyInputMapPath(old) ? importers::LegacyInputMapExtension.Len()
+				: importers::IsLegacyInputActionPath(old) ? importers::LegacyInputActionExtension.Len() : 0u;
+			if (extension != 0u && EqualPortable(FString::Format("{}.frt", old.LeftChop(extension)), document))
+			{
+				return old;
+			}
+		}
+		return {};
+	}
+
 	// NAME001 (§10.2, §13.4) for a record whose Alias:Name another live record has too, else nothing.
 	std::optional<SDiagnostic> MakeDuplicateNameProblem (uint32 Row, FStringView Path) const
 	{
@@ -4224,10 +4241,15 @@ private:
 		{
 			return std::nullopt;
 		}
+		// A rename helps against no file that should not be there: MIG002's advice for it (Meta/Validation.cpp, CheckLegacyInput).
+		const FStringView replaced = others.size() == 1u ? FindReplacedInputFile(Path, others.front()) : FStringView();
+		const FString until = replaced.IsEmpty() ? FString("until one is renamed")
+			: FString::Format("while the legacy input file {} is there, whose place the document beside it took: carry over what a branch changed in it, "
+				"if anything, and delete it with its .meta", replaced);
 		const FString list = ListPaths(others);
 		return MakeRegistryDiagnostic(ESeverity::Error, Name001, Path, FString::Format(
-			"primary name '{}:{}' is also the name of {} ({}): neither resolves by name until one is renamed",
-			alias, name, others.size() == 1u ? FString("another asset") : FString::Format("{} other assets", others.size()), list));
+			"primary name '{}:{}' is also the name of {} ({}): neither resolves by name {}",
+			alias, name, others.size() == 1u ? FString("another asset") : FString::Format("{} other assets", others.size()), list, until));
 	}
 
 	// ---------------- Row referrers (§5.2; M5) ----------------

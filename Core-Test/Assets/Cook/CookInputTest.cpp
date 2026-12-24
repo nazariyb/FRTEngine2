@@ -9,7 +9,8 @@
 // - a map document whose action reference names such a version 1 action fails the cook with COOK001, which says why the
 //   action has no cooked form;
 // - a version 1 action beside the document it became is left out like any other; a version 1 map there fails the cook with
-//   NAME001 on the document, whose primary name it has, until it is deleted;
+//   NAME001 on the document, whose primary name it has, until it is deleted, and the message says to delete it, as MIG002 does;
+//   one of that name in another folder replaced nothing, and there the message says to rename one;
 // - a second cook over the same DDC builds nothing.
 #include <gtest/gtest.h>
 
@@ -167,7 +168,10 @@ TEST(CookInputTest, AnOldActionBesideItsDocumentIsLeftOutAndAnOldMapThereFailsTh
 	ASSERT_EQ(refused.Problems.size(), 1u) << test::rules::DescribeDiagnostics(refused.Problems).CStr();
 	EXPECT_EQ(refused.Problems.front().Code, Name001);
 	EXPECT_EQ(refused.Problems.front().Subject, "/Project/Input/IAM_Editor.frt");
-	EXPECT_TRUE(refused.Problems.front().Message.Contains("/Project/Input/IAM_Editor.frtinputmap")) << refused.Problems.front().Message.CStr();
+	// Nobody can rename their way out of it: the document has the old map's place, and the message says what to do, as MIG002 does.
+	EXPECT_TRUE(refused.Problems.front().Message.View().EndsWith(": neither resolves by name while the legacy input file /Project/Input/IAM_Editor.frtinputmap is "
+		"there, whose place the document beside it took: carry over what a branch changed in it, if anything, and delete it with its .meta"))
+		<< refused.Problems.front().Message.CStr();
 
 	std::error_code ec;
 	const std::filesystem::path content = project.Tree.Tree.ProjectContent();
@@ -186,6 +190,16 @@ TEST(CookInputTest, AnOldActionBesideItsDocumentIsLeftOutAndAnOldMapThereFailsTh
 	SDiagnostic error;
 	ASSERT_TRUE(registry.Mount(output / "Content", GetCurrentTarget(), &error)) << error.Message.CStr();
 	EXPECT_TRUE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(action.Guid).value_or(SGuid {}) })).has_value()) << "the document's GUID, still its";
+
+	// An old map of that name in another folder is no file that the document replaced: it may be the only copy of its map.
+	project.Write(FString::Format("Input/Інше/{}{}", flyinput::Map.Name, flyinput::Map.Extension), flyinput::Map.Text, OldMapGuid);
+	project.Rescan("/Project/Input");
+	const SCookResult elsewhere = CookInput(project, output);
+	EXPECT_FALSE(elsewhere.bSucceeded);
+	ASSERT_EQ(elsewhere.Problems.size(), 1u) << test::rules::DescribeDiagnostics(elsewhere.Problems).CStr();
+	EXPECT_EQ(elsewhere.Problems.front().Code, Name001);
+	EXPECT_TRUE(elsewhere.Problems.front().Message.View().EndsWith("(/Project/Input/Інше/IAM_Editor.frtinputmap): neither resolves by name until one is renamed"))
+		<< elsewhere.Problems.front().Message.CStr();
 #endif
 }
 
