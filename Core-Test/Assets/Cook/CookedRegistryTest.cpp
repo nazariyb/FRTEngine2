@@ -1556,7 +1556,7 @@ void RunMountBenchmark (uint32 NominalAssets, uint32 NominalRows, const char* Na
 
 TEST(CookedRegistryTest, ThousandRecordsMountWithinTheDesignTarget)
 {
-	RunMountBenchmark(1000u, 5000u, "CookedRegistryMountMs1k", 0.5);
+	RunMountBenchmark(1000u, 50000u, "CookedRegistryMountMs1k", 0.5);
 }
 
 TEST(CookedRegistryTest, DISABLED_TenThousandRecordsMountWithinTheDesignTarget)

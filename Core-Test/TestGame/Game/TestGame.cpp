@@ -4,6 +4,7 @@
 #include "TestGame/TestGame.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <optional>
 #include <span>
@@ -162,10 +163,15 @@ float ComputeDps (const TWeapon& Weapon)
 	return static_cast<float>(Weapon.Damage) * Weapon.RoundsPerMinute / 60.f;
 }
 
-// Longer than the slice a frame gives such steps, so that of several kits all but the first still wait when a scan is done.
+// The first few of a process take longer than the slice a frame gives such steps, so that of several kits all but the first
+// still wait when a scan is done; the others take no time, for the tests with thousands of kits.
 int32 CountParts (const SKit& Kit)
 {
-	std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	static std::atomic<uint32> counted { 0u };
+	if (counted.fetch_add(1u, std::memory_order_relaxed) < 8u)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
 	return static_cast<int32>(Kit.Parts.Count());
 }
 

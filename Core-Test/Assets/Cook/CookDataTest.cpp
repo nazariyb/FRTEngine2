@@ -27,7 +27,9 @@
 // - a pinned and a renamed row (a `$id` pin keeping the old key's id) of a cooked table resolve in the mounted cook by key
 //   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key leads to the renamed row (its derived id is
 //   the pin) and a key no row ever had to nothing; a data asset whose hard row reference still says the old key depends on the
-//   table.
+//   table;
+// - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
+//   table loads, once it is loaded and when its chunk is gone is a table of that type with no rows, which TDataTable<TRow> takes.
 // Core-TestGame and AssetTool exist in Debug and Development only: the tests that need them skip in Release, saying why.
 #include <gtest/gtest.h>
 
@@ -48,6 +50,7 @@
 #include "TestProcess.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "TestGame/TestGame.h"
@@ -57,11 +60,14 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/CatalogView.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Io/LooseChunkSource.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Meta/Validation.h"
@@ -69,7 +75,14 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Targets.h"
+#include "Assets/Types/DataAssetType.h"
+#include "Assets/Types/DataTable.h"
+#include "Assets/Types/DataTableType.h"
 #include "Assets/Validation/DataValidator.h"
 #include "BuildConfig.h"
 #include "Engine/Engine.h"
@@ -77,6 +90,7 @@
 #include "EnginePaths.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Platform/IoBackend.h"
 #include "Platform/ModuleImage.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
@@ -1104,6 +1118,84 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	ASSERT_EQ(dependencies.size(), 1u);
 	EXPECT_EQ(dependencies[0].first, tableId);
 	EXPECT_TRUE(dependencies[0].second) << "a row of the target table";
+}
+
+TEST_F(CookDataTest, ATableWithNoRowsKeepsItsRowTypeInTheCookWhileItLoadsOnceLoadedAndWhenItsChunkIsGone)
+{
+	FRT_TEST_MEMORY_POOL();
+	WriteDocument("Data/Порожня.frt", AmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows: { }\n");
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook();
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+
+	const SAssetId64 tableId = IdOfGuid(AmmoGuid);
+	const reflect::TypeId rowType = reflect::CTypeRegistry::Get().Find("CookDataTest.Row").Type;
+	const std::optional<SCatalogEntry> entry = cooked.Find(tableId);
+	ASSERT_TRUE(entry.has_value());
+	EXPECT_EQ(entry->RowType, rowType);
+	ASSERT_NE(cooked.GetView(), nullptr);
+	const SCatalogView& view = *cooked.GetView();
+	ASSERT_EQ(view.Rows.size(), 1u);
+	EXPECT_EQ(view.Rows[0].Owner, tableId);
+	EXPECT_EQ(view.Rows[0].Type, rowType);
+	EXPECT_TRUE(view.Rows[0].Ids.empty());
+
+	// The table as a game reads it: a handle of another row type than the slot's is an empty one (an assert in Debug).
+	const auto expectEmptyTable = [rowType] (HAsset Slot, const char* When)
+	{
+		const TAssetPtr<TDataTable<SRow>> table = TAssetPtr<TDataTable<SRow>>::FromSlot(Slot);
+		ASSERT_TRUE(table.IsValid()) << When;
+		ASSERT_NE(table.Get(), nullptr) << When;
+		EXPECT_EQ(table->GetRowTypeId(), rowType) << When;
+		EXPECT_EQ(table->GetCount(), 0u) << When;
+		EXPECT_TRUE(table->GetRows().empty()) << When;
+		EXPECT_EQ(table->Find("Pistol"), nullptr) << When;
+	};
+	(void)ReleaseTablePlaceholders(false);
+	// Loads the table from the cook's folder, as a package does.
+	const auto load = [&] (EAssetState Expected)
+	{
+		CLooseChunkSource source(cooked, Output() / "Content");
+		const std::unique_ptr<platform::IIoBackend> backend = platform::CreateBlockingIoBackend();
+		CIoDispatcher dispatcher(*backend, source, *Pool, &Heap);
+		CSlotTable slots { 64u };
+		slots.StartUp();
+		{
+			SStreamableDesc desc;
+			desc.Catalog = &cooked;
+			desc.Dispatcher = &dispatcher;
+			desc.WorkerPool = Pool.get();
+			desc.Heap = &Heap;
+			CStreamableManager manager(desc);
+			SetDataTypesPool(&GetCpuDataPool(manager));   // as the asset stage does
+			{
+				const SAssetId64 ids[] = { tableId };
+				const CStreamableHandle handle = manager.Request(ids);
+				ASSERT_TRUE(handle.GetSlot().IsValid());
+				EXPECT_FALSE(slots.GetState(handle.GetSlot()) == Expected) << "it is still to be loaded";
+				expectEmptyTable(handle.GetSlot(), "while it loads");
+				const SLoadingPhaseScope phase = manager.BeginLoadingPhase("the table");
+				(void)manager.LoadNowSlot(tableId);
+				EXPECT_EQ(slots.GetState(handle.GetSlot()), Expected);
+				expectEmptyTable(handle.GetSlot(), Expected == EAssetState::Ready ? "loaded" : "with no chunk");
+			}
+			(void)test::CStreamableTestAccess::Engine(manager).UnloadAll();
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+			Pool->CancelAllAndDrain();
+		}
+		(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		SetDataTypesPool(nullptr);
+		EXPECT_EQ(slots.ShutDown(), 0u) << "a slot is left";
+	};
+	load(EAssetState::Ready);
+	std::error_code ec;
+	EXPECT_GT(std::filesystem::remove_all(Output() / "Content" / "Chunks", ec), 0u) << ec.value();
+	load(EAssetState::Failed);
+	(void)ReleaseTablePlaceholders(false);
 }
 
 
