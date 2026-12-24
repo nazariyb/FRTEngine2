@@ -117,8 +117,9 @@ class CEditor;
  * 44's line closed): "[smoke] ok module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes <t>,
  * frames <f>". At the first Play: the play world after its first rendered frame against the edit world - every cloned
  * component's model handle the edit world's, each model's public refs up by its copies, no slot more than at the edit world's
- * first idle ("[smoke] ok play shares handles: models <n>, slots +0"). In a project with Demo's Duck_mat1.frt the inspector's
- * line above a material document with a base: ("[smoke] ok inspector: Duck_mat1.frt shows 'values not set here come from
+ * first idle but the data the game's BeginPlay loaded for itself, counted apart ("[smoke] ok play shares handles: models <n>,
+ * slots +0, game data +<d>"); after each Stop those slots, if any, are held by nothing. In a project with Demo's Duck_mat1.frt
+ * the inspector's line above a material document with a base: ("[smoke] ok inspector: Duck_mat1.frt shows 'values not set here come from
  * /Project/Models/Duck/Duck.gltf#material:#default; ...' above its fields"). With [Editor] SmokeTestEdits on a scratch copy of
  * Demo, after the other file edits and before the texture edits: Duck's buffer rewritten with one vertex moved, polled until its
  * mesh's ContentVersion moved and the pool published the replacement ("[smoke] ok model reloaded: Duck version <a> -> <b>, after

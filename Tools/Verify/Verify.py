@@ -72,7 +72,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      BLAS again and the world's transients drawn again (check_module_reload_figures) and the smoke test's own reading of it, the
      smoke test's geometry at the first idle (check_smoke_geometry), every published mesh read back from the GPU equal to
      MESH_GOLDEN (check_smoke_meshes, MESH_CONTENTS), the play world sharing the edit world's model handles with no slot more
-     (check_play_shares_handles) and the inspector's base: line over a material document with one (check_inspector_base); then,
+     but the data the game's BeginPlay loads (check_play_shares_handles) and the inspector's base: line over a material document with one (check_inspector_base); then,
      in each configuration,
      TEXTURE_CONTENTS_TEMPLATE's texture contents read back from an empty and a warm DDC of their own (the smoke test's
      texture checks alone, -Editor:SmokeTestTextures=1: texture_contents), so both configurations see both; then its
@@ -2648,17 +2648,22 @@ class Gate:
                 + (f'{stage}; ' if stage else '') + f'output in {output}')
 
     def check_play_shares_handles(self, name, text, log):
-        """M9a decision 45 (piece V9): the smoke test's "[smoke] ok play shares handles: models <n>, slots +0" line - the play world
+        """M9a decision 45 (piece V9): the smoke test's "[smoke] ok play shares handles: models <n>, slots +0, game data +<d>" line - the play world
         (CWorldScene::Clone) after its first rendered frame against the edit world after its first idle: every cloned
         Comp_RenderModel's model handle the edit world's, n of them, which is every model the world holds, one component each
         (TEMPLATE_MODELS: the cooked models, the transients and the portal quad BuildPortalMeshes stored in its entity's
-        component at BuildWorld, which the clone copies), and not one slot more. Returns a detail text, or raises StepFailed."""
+        component at BuildWorld, which the clone copies), and not one slot more but the data the game's BeginPlay loads, d of it
+        (what TEMPLATE_PLAY_DATA has over TEMPLATE_DATA). Returns a detail text, or raises StepFailed."""
         line = self.SMOKE_PLAY_SHARES_LINE.search(text)
         if not line or int(line.group(1)) != TEMPLATE_MODELS.get(name):
             raise StepFailed((f'"{line.group(0).strip()}": models {line.group(1)}, not {TEMPLATE_MODELS.get(name)} (TEMPLATE_MODELS)' if line else
-                              'no "[smoke] ok play shares handles: models <n>, slots +0" line: the play world\'s clone was not checked')
+                              'no "[smoke] ok play shares handles: models <n>, slots +0, game data +<d>" line: the play world\'s clone was not checked')
                              + f' (log: {log})')
-        return f'play shares handles: {line.group(1)} models, slots +0'
+        game_data = TEMPLATE_PLAY_DATA.get(name, 0) - TEMPLATE_DATA.get(name, 0)
+        if int(line.group(2)) != game_data:
+            raise StepFailed(f'"{line.group(0).strip()}": the game\'s BeginPlay loaded {line.group(2)} data asset(s), not {game_data} '
+                             f'(TEMPLATE_PLAY_DATA over TEMPLATE_DATA) (log: {log})')
+        return f'play shares handles: {line.group(1)} models, slots +0, game data +{game_data}'
 
     def check_inspector_base(self, name, text, log):
         """M9a decision 63 (piece V9): over a template with a material document whose base: names a model's material
@@ -2980,8 +2985,8 @@ class Gate:
     SMOKE_MODULE_RELOAD_LINE = re.compile(r'^\[smoke\]\s+ok\s+module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes '
                                           r'(\d+), frames (\d+)', re.MULTILINE)
     # M9a decision 45 (piece V9): a world clone shares handles - the play world's first rendered frame against the edit world's
-    # first idle: every cloned component's model handle the edit world's (n of them), and no slot more.
-    SMOKE_PLAY_SHARES_LINE = re.compile(r'^\[smoke\]\s+ok\s+play shares handles: models (\d+), slots \+0\b', re.MULTILINE)
+    # first idle: every cloned component's model handle the edit world's (n of them), and no slot more but the game's own data.
+    SMOKE_PLAY_SHARES_LINE = re.compile(r'^\[smoke\]\s+ok\s+play shares handles: models (\d+), slots \+0, game data \+(\d+)\b', re.MULTILINE)
     # M9a decision 63 (piece V9): the inspector's line above a material document's fields when it names a base: (C9's documents),
     # checked in place over each template's document of INSPECTOR_BASES.
     SMOKE_INSPECTOR_BASE_LINE = re.compile(r"^\[smoke\]\s+ok\s+inspector: (\S+) shows 'values not set here come from (\S+); greyed values show "

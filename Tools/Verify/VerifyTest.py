@@ -1903,7 +1903,7 @@ class ModuleReloadStep(unittest.TestCase):
 
 
 class SmokeLines(unittest.TestCase):
-    """The smoke test's M9a lines V9's steps read: play shares handles (decision 45: models TEMPLATE_MODELS, slots +0), the
+    """The smoke test's M9a lines V9's steps read: play shares handles (decision 45: models TEMPLATE_MODELS, slots +0, the game's own data), the
     inspector's base: line over INSPECTOR_BASES' document (decision 63), and the model and module reload lines on a scratch
     copy and in place (SCRATCH_MODEL_CHECKS, SMOKE_MODULE_RELOAD_LINE)."""
 
@@ -1913,11 +1913,15 @@ class SmokeLines(unittest.TestCase):
     def test_play_shares_handles(self):
         for name in verify.TEMPLATES:
             models = verify.TEMPLATE_MODELS[name]
+            data = {'Demo': 5, 'Blank': 0}[name]   # what the game's BeginPlay loads
             with self.subTest(name=name):
                 self.assertIn(f'{models} models', self.gate.check_play_shares_handles(
-                    name, f'[smoke]   ok    play shares handles: models {models}, slots +0; the edit world idle at frame 7\n', 'log'))
-                for text in (f'[smoke]   ok    play shares handles: models {models - 1}, slots +0\n', f'[smoke]   ok    play shares handles: models {models}, slots +1\n',
-                             f'[smoke]   FAIL  play shares handles: models {models}, slots +3\n', ''):
+                    name, f'[smoke]   ok    play shares handles: models {models}, slots +0, game data +{data}; the edit world idle at frame 7\n', 'log'))
+                for text in (f'[smoke]   ok    play shares handles: models {models - 1}, slots +0, game data +{data}\n',
+                             f'[smoke]   ok    play shares handles: models {models}, slots +1, game data +{data}\n',
+                             f'[smoke]   ok    play shares handles: models {models}, slots +0, game data +{data + 1}\n',
+                             f'[smoke]   ok    play shares handles: models {models}, slots +0\n',
+                             f'[smoke]   FAIL  play shares handles: models {models}, slots +3, game data +{data}\n', ''):
                     with self.assertRaises(verify.StepFailed):
                         self.gate.check_play_shares_handles(name, text, 'log')
 
