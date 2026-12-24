@@ -4,7 +4,7 @@
 // kernel reproduces every line, in every configuration, Release included (MSVC 14.38 has miscompiled Release code before):
 // - per committed Demo glTF (every file of Demo's own mounts the Model.Gltf importer claims, in mount path order), imported
 //   through the one import function and I/O system (ImportGltfScene over the test's own platform:: file source, one counted
-//   Assimp import; the runtime's SRenderModel::LoadFromFile import went with module ABI 10), then ConvertModel and
+//   Assimp import; the runtime's own import went with module ABI 10), then ConvertModel and
 //   ComputeMeshDerived: "<mount path> vertices <n> indices <m> sections <s> materials <k> " and the mesh-contents line
 //   (Assets/Types/MeshContentsLine.h: the vertex, index and RT streams' bytes, the sections and the derived bounds, areas and
 //   centroids, each a BLAKE3-160); then per Assimp material "<mount path> material <N> gltf <Order[N]> default <h>", the

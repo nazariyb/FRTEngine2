@@ -9,7 +9,7 @@
 // - ConvertMaterial reads today's factors and slots: with no key at all SMaterial{}'s factors (metallic 0), base colour (else
 //   diffuse), metallic 0 without its key, the emissive intensity only with some emission, the alpha mode by name, each slot's
 //   first candidate texture with its URI escapes decoded, and an emissive texture with no intensity emits white at 1;
-// - the runtime import (SRenderModel::LoadFromFile, until R9b) applies that emissive-texture fixup only where it keeps the
+// - the runtime import (LegacyModelImportForTest.h keeps it, v9's) applies that emissive-texture fixup only where it keeps the
 //   texture, as before the kernel: an absolute URI on another root than the model's gives no texture and no fixup;
 // - ComputeMeshDerived writes each vertex's 28-byte RT record (position, octahedral snorm2x16 normal, octahedral snorm2x16
 //   tangent with the handedness in bit 0, uv), the bounds over every vertex, and per section its area accumulated in double

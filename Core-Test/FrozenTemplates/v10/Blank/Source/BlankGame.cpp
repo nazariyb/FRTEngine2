@@ -1,8 +1,9 @@
 #include "BlankGame.h"
 
+#include <algorithm>
 #include <span>
+#include <vector>
 
-#include "EnginePaths.h"
 #include "Entity.h"
 #include "WorldScene.h"
 #include "Assets/AssetRefConst.h"
@@ -11,7 +12,6 @@
 #include "Assets/Types/DataTable.h"
 #include "Graphics/MeshGeneration.h"
 #include "Graphics/Model.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Log/Log.h"
 
 
@@ -38,20 +38,6 @@ SMesh GenerateMesh (const SBlankShapeRow& Shape)
 	return SMesh();
 }
 
-const char* GetMaterialFile (EBlankShapeMaterial Material)
-{
-	switch (Material)
-	{
-	case EBlankShapeMaterial::Floor:
-		return "Floor.frt";
-	case EBlankShapeMaterial::Shape:
-		return "Shape.frt";
-	case EBlankShapeMaterial::Light:
-		return "Light.frt";
-	}
-	return "Shape.frt";
-}
-
 // A shape's name: its row's key in the table (rows are contiguous, in key order).
 FStringView GetShapeName (const assets::TDataTable<SBlankShapeRow>& Table, const SBlankShapeRow& Shape)
 {
@@ -63,12 +49,9 @@ FStringView GetShapeName (const assets::TDataTable<SBlankShapeRow>& Table, const
 void BlankGame::BuildWorld (const SGameContext& Context)
 {
 	CWorldScene& world = Context.World;
-	CMaterialLibrary& materials = Context.Materials;
-	// The project's Content/, where its materials are.
-	const std::filesystem::path content = paths::GetProjectContentDir();
 
-	// The scene, and through its hard row references the shapes' table, held by the world's load set for as long as the
-	// world lives. One wait: BuildWorld is a loading phase, so it counts as no synchronous load of gameplay.
+	// The scene, and through its hard row references the shapes' table, then the shapes' materials, held by the world's load
+	// set for as long as the world lives. BuildWorld is a loading phase, so its waits count as no synchronous load of gameplay.
 	Context.WorldAssets.Preload({ SceneAsset });
 	Context.WorldAssets.WaitUntilComplete();
 	const assets::TAssetPtr<SBlankSceneData> scene = Context.Assets.TryGet<SBlankSceneData>(SceneAsset);
@@ -76,6 +59,20 @@ void BlankGame::BuildWorld (const SGameContext& Context)
 	{
 		return;   // it failed to load, and said why ([assets] LOAD...): an empty world
 	}
+	// A row names its material by a soft reference, which nothing loads implicitly: one more Preload, of the materials of
+	// the shapes to spawn, in spawn order, and one more wait.
+	std::vector<assets::SAssetId64> materials;
+	for (const assets::TRowRef<SBlankShapeRow>& reference : scene->Shapes)
+	{
+		const SBlankShapeRow* shape = reference.Get();
+		if (shape != nullptr && CanGenerateShape(*shape) && !shape->Material.IsNull()
+			&& std::find(materials.begin(), materials.end(), shape->Material.Id) == materials.end())
+		{
+			materials.push_back(shape->Material.Id);
+		}
+	}
+	Context.WorldAssets.Preload(materials);
+	Context.WorldAssets.WaitUntilComplete();
 
 	world.Camera.Transform.SetTranslation(scene->CameraTranslation);
 	for (const assets::TRowRef<SBlankShapeRow>& reference : scene->Shapes)
@@ -96,10 +93,8 @@ void BlankGame::BuildWorld (const SGameContext& Context)
 			continue;
 		}
 		auto entity = world.SpawnEntity(name);
-		// MIGRATION v10: SRenderModel::FromMesh returns the handle (no memory::NewShared<SRenderModel> wrapper).
-		entity->RenderModel->Model = SRenderModel::FromMesh(
-			GenerateMesh(*shape),
-			materials.LoadOrCreateMaterial(content / "Materials" / GetMaterialFile(shape->Material), {}));
+		// The handle is empty (FromMesh's default material) when the row names no material or it failed to load.
+		entity->RenderModel->Model = SRenderModel::FromMesh(GenerateMesh(*shape), shape->Material.TryGet());
 		entity->bRayTraced = shape->bRayTraced;
 		entity->Transform.SetTranslation(shape->Translation);
 	}

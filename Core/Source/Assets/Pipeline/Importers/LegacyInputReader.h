@@ -14,8 +14,8 @@
  * Version 1 of the input files (design §14.4): `.frtinputaction`, an action's kind, and `.frtinputmap`, the actions a map
  * has with the controls of each. Both are `key: value` lines, not YAML (a map repeats `action:` and `bind:`), which the
  * Input.Legacy importer indexes and `migrate documents` turns into frt.InputAction and frt.InputActionMap documents
- * (Meta/MigrateInput.h). Everything here reads a line as input::CInputActionMap::LoadFromFile and
- * LoadInputActionDefinition do: what those skip counts for nothing. Internal to Core.
+ * (Meta/MigrateInput.h). Everything here reads a line as the engines up to game ABI 10 read these files
+ * at run time: what they skipped counts for nothing. Internal to Core.
  */
 namespace frt::assets::importers
 {

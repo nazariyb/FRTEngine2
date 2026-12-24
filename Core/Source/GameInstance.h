@@ -22,14 +22,8 @@ namespace frt::config
 class CConfig;
 }
 
-namespace frt::graphics
-{
-class CMaterialLibrary;
-}
-
 namespace frt::input
 {
-class CInputActionLibrary;
 class CInputSystem;
 }
 
@@ -39,23 +33,21 @@ namespace frt
 // What a game may use while it runs. Everything else - window, renderer, UI - belongs to the
 // host (the launcher, the editor), never to the game.
 //
-// Module ABI v9 (asset manager M6, design §10.7, decision 2): references in this order, pinned by
-// Core-Test/Engine/GameModuleAbiTest.cpp. Game code names fields, never positions, so v8 code
-// compiles unchanged; a module uses what it names (Assets/Manager/AssetManager.h, LoadSet.h).
-//   Assets        the front door: resolve FRT_ASSET constants and text, LoadNow, TryGet, ReadRaw
+// Module ABI v11 (design §10.7, §14.7): references in this order, pinned by
+// Core-Test/Engine/GameModuleAbiTest.cpp. Game code names fields, never positions; a module uses
+// what it names (Assets/Manager/AssetManager.h, LoadSet.h). Models, materials, data and input maps
+// are all assets, so there is one way to ask for each of them:
+//   Assets        the front door: resolve FRT_ASSET constants and text, LoadNow, TryGet, ReadRaw,
+//                 load by primary name or by query, register an asset made in code
 //   WorldAssets   the host's set for the world being built or played: the edit or launcher
 //                 world's, or the play session's SessionAssets during Play (§10.5)
 //   ModuleAssets  the stage's one set for the module, cleared by the module's release barrier
-//   Materials     a façade over frt.Material assets (M7) until v11 (Graphics/Render/MaterialLibrary.h,
-//                 §14.1, §14.7): by reference, out of line, LoadOrCreateMaterial's signature pinned
 struct SGameContext
 {
 	CWorldScene& World;
 	assets::CAssetManager& Assets;
 	assets::CLoadSet& WorldAssets;
 	assets::CLoadSet& ModuleAssets;
-	graphics::CMaterialLibrary& Materials;
-	input::CInputActionLibrary& InputActions;
 	const config::CConfig& Config;
 };
 

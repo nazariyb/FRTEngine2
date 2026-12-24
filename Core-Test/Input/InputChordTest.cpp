@@ -1,15 +1,10 @@
-#include <filesystem>
-#include <optional>
-
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 #include "Containers/String.h"
-#include "Input/InputActions.h"
 #include "Input/InputChord.h"
 #include "Input/InputSystem.h"
 #include "Input/PlatformInput.h"
-#include "Platform/Platform.h"
 
 #include <Windows.h>
 
@@ -54,14 +49,6 @@ void Wheel (float Delta, bool bHorizontal)
 	data.Delta = Delta;
 	data.bHorizontal = bHorizontal;
 	CPlatformInputQueue::Enqueue(data);
-}
-
-// Under a directory with a non-ASCII name (the files go through UTF-16 paths all the way), of this
-// process's own: test runs of several configurations may share the temp directory (PlatformTest.cpp).
-std::filesystem::path MakeTempPath (FStringView Name)
-{
-	return std::filesystem::temp_directory_path() / FString::Format("FrtInputActionsTest Тест {}", GetCurrentProcessId()).ToPath()
-		/ Name.ToPath();
 }
 }
 
@@ -267,65 +254,4 @@ TEST(InputSystem, ClearForgetsHeldKeysAndQueuedInput)
 	Key(KeyCode::A, EInputAction::Pressed);
 	input.Update(0.016f);
 	EXPECT_TRUE(input.WasKeyPressed(KeyCode::A));
-}
-
-TEST(InputActionMap, ReadsBindingsAndWritesThemBack)
-{
-	FRT_TEST_MEMORY_POOL();
-	const std::filesystem::path path = MakeTempPath("IAM_Test.frtinputmap");
-	ASSERT_TRUE(platform::WriteFileText(path,
-		"\xEF\xBB\xBF" "version: 1\n"
-		"# comment\n"
-		"action: IA_Move\n"
-		"type: axis\n"
-		"bind: Key W scale=1\n"
-		"bind: key s scale=-0.333333 mods=shift|Ctrl\n"
-		"bind: GamepadAxis left_y deadzone=0.25 gamepad=1 scale=2x\n"
-		"\n"
-		"action: \"IA_Стрибок\"\n"
-		"bind: MouseButton Right\n"));
-
-	CInputActionMap map;
-	ASSERT_TRUE(map.LoadFromFile(path));
-	ASSERT_EQ(map.GetActions().Count(), 2u);
-
-	const SInputAction* move = map.FindAction("IA_Move");
-	ASSERT_NE(move, nullptr);
-	EXPECT_EQ(move->Kind, EInputActionKind::Axis);
-	ASSERT_EQ(move->Bindings.Count(), 3u);
-	EXPECT_EQ(move->Bindings[1].Key, KeyCode::S);
-	EXPECT_EQ(move->Bindings[1].Scale, -0.333333f);
-	EXPECT_EQ(move->Bindings[1].Modifiers.Flags, Mods({ EInputModifier::Shift, EInputModifier::Ctrl }).Flags);
-	EXPECT_EQ(move->Bindings[2].Type, EInputBindingType::GamepadAxis);
-	EXPECT_EQ(move->Bindings[2].GamepadAxis, EGamepadAxis::LeftY);
-	EXPECT_EQ(move->Bindings[2].Deadzone, 0.25f);
-	EXPECT_EQ(move->Bindings[2].GamepadIndex, 1u);
-	EXPECT_EQ(move->Bindings[2].Scale, 1.0f) << "a value that does not parse keeps the default";
-
-	// Names are case-sensitive and kept as written (quotes removed).
-	EXPECT_NE(map.FindAction("IA_Стрибок"), nullptr);
-	EXPECT_EQ(map.FindAction("ia_move"), nullptr);
-	EXPECT_NE(map.FindActionState("IA_Move"), nullptr);
-
-	// Written back and read again: the same actions and bindings.
-	const std::filesystem::path copyPath = MakeTempPath("IAM_Copy.frtinputmap");
-	ASSERT_TRUE(map.SaveToFile(copyPath));
-	const std::optional<FString> written = platform::ReadFileText(copyPath);
-	ASSERT_TRUE(written.has_value());
-	EXPECT_TRUE(written->Contains("bind: Key S scale=-0.333333 mods=Shift|Ctrl")) << *written;
-	EXPECT_TRUE(written->Contains("bind: GamepadAxis LeftY deadzone=0.25 gamepad=1")) << *written;
-	EXPECT_TRUE(written->Contains("action: IA_Стрибок")) << *written;
-
-	CInputActionMap copy;
-	ASSERT_TRUE(copy.LoadFromFile(copyPath));
-	ASSERT_EQ(copy.GetActions().Count(), 2u);
-	const SInputAction* moveCopy = copy.FindAction("IA_Move");
-	ASSERT_NE(moveCopy, nullptr);
-	ASSERT_EQ(moveCopy->Bindings.Count(), 3u);
-	EXPECT_EQ(moveCopy->Bindings[1].Scale, -0.333333f);
-	EXPECT_EQ(moveCopy->Bindings[1].Modifiers.Flags, move->Bindings[1].Modifiers.Flags);
-	EXPECT_EQ(moveCopy->Bindings[2].Deadzone, 0.25f);
-
-	std::error_code ec;
-	std::filesystem::remove_all(path.parent_path(), ec);
 }

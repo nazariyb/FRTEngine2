@@ -231,7 +231,7 @@ struct SFinalizeRounds
 SFinalizeRounds MeasureFinalize (CMaterialStage& World, uint32 Count)
 {
 	SFinalizeRounds rounds;
-	const FString error = World.Start(CMaterialStage::SOptions { .bAttach = false });
+	const FString error = World.Start();
 	EXPECT_TRUE(error.IsEmpty()) << error.CStr();
 	if (!error.IsEmpty())
 	{

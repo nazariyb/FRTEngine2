@@ -126,13 +126,11 @@ TUniqueFunction<void (CWorldScene&)> GExtractionTestHook;
  * What extraction must leave as it found it (M9b decision 25 (c)): everything M9a's extraction wrote - a portal's quad
  * model and its bVisible - and what a const world still lets a const_cast or a test hook write. The legacy list: its
  * entity count, and per entity its address, its render model's address, the model's handle (index, generation), bVisible,
- * its portal's address and bEnabled. The ECS: how many pools the world has, each pool's component id, size and last dense
- * entity, and the change and structural versions of the four pools extraction reads (absent: 0). IComponentPool has no
- * version, and giving it one is a game-ABI vtable change (M10's v11), so a pool extraction does not read is covered by its
- * size and its last entity: a remove followed by an add that keeps the size moves the last entity (swap-and-pop fills the
- * hole with it, the add appends) unless the two leave the pool's entities exactly as they were, while an add followed by a
- * remove, or a write to a component's value, can keep both. Not covered: STransform's mutable matrix scratch, a cache
- * GetMatrix recomputes from the TRS on every read.
+ * its portal's address and bEnabled. The ECS: how many pools the world has, and of each pool - whether extraction reads it
+ * or not - its component id, its size and its change and structural versions, which every insert, removal and write through
+ * the pool moves on, one that puts back what was there included. Not covered: a write past the pool, through a pointer
+ * kept from an earlier Get, and STransform's mutable matrix scratch, a cache GetMatrix recomputes from the TRS on every
+ * read.
  */
 struct SWorldDigest
 {
@@ -156,14 +154,6 @@ uint64 MixDigest (uint64 Hash, uint64 Value)
 uint64 MixAddress (uint64 Hash, const void* Address)
 {
 	return MixDigest(Hash, static_cast<uint64>(reinterpret_cast<uintptr_t>(Address)));
-}
-
-template <class T>
-uint64 MixPoolVersions (uint64 Hash, const CWorld& World)
-{
-	const TComponentPool<T>* pool = World.FindPool<T>();
-	Hash = MixDigest(Hash, pool != nullptr ? pool->GetVersion() : 0u);
-	return MixDigest(Hash, pool != nullptr ? pool->GetStructuralVersion() : 0u);
 }
 
 SWorldDigest ComputeWorldDigest (const CWorldScene& World)
@@ -199,15 +189,11 @@ SWorldDigest ComputeWorldDigest (const CWorldScene& World)
 	ecs.ForEachPool([&digest] (const IComponentPool& Pool)
 	{
 		++digest.Pools;
-		const uint32 count = Pool.Count();
 		digest.PoolHash = MixDigest(digest.PoolHash, Pool.GetComponentId());
-		digest.PoolHash = MixDigest(digest.PoolHash, count);
-		digest.PoolHash = MixDigest(digest.PoolHash, count > 0u ? Pool.EntityAt(count - 1u).Value : 0u);
+		digest.PoolHash = MixDigest(digest.PoolHash, Pool.Count());
+		digest.PoolHash = MixDigest(digest.PoolHash, Pool.GetVersion());
+		digest.PoolHash = MixDigest(digest.PoolHash, Pool.GetStructuralVersion());
 	});
-	digest.PoolHash = MixPoolVersions<Comp_WorldTransform>(digest.PoolHash, ecs);
-	digest.PoolHash = MixPoolVersions<Comp_Light>(digest.PoolHash, ecs);
-	digest.PoolHash = MixPoolVersions<Comp_Portal>(digest.PoolHash, ecs);
-	digest.PoolHash = MixPoolVersions<Comp_RenderModel>(digest.PoolHash, ecs);
 	return digest;
 }
 

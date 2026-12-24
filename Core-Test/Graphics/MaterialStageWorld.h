@@ -1,14 +1,13 @@
 #pragma once
 
-// The material tests' stage (M7 piece R7a: MaterialTypeTest, MaterialLibraryTest, MaterialFieldEqualTest, MaterialAbaTest,
+// The material tests' stage (M7 piece R7a: MaterialTypeTest, MaterialLoadTest, MaterialFieldEqualTest, MaterialAbaTest,
 // MaterialBenchmarkTest, WatchedReloadTest's material cases): a CAssetStage in dev mode with no game module - materials are
 // Core types - over either a scratch project under a non-ASCII path (rule files and current migrations at both roots,
 // materials and textures written with their metas by the test) or a template in place, read-only (a guest registry, no
-// snapshot, the template's BuildState read only), always with a DDC of its own (never the machine's), the material façade
-// attached as CEngine attaches it (M7 decision 48) and the mount table installed for paths::ToMountPath, as CEngine
-// installs it. Every wait is bounded (decision 40). Since module ABI 10 (M9a decision 35) a material is its slot's payload:
-// a test holds it through the TAssetPtr the façade returned and drops it before Stop, which releases the façade's own
-// requests (CEngine::UnloadGameModuleForExit does the same) before the stage's exit.
+// snapshot, the template's BuildState read only), always with a DDC of its own (never the machine's), the mount table
+// installed for paths::ToMountPath, as CEngine installs it. Every wait is bounded (decision 40). A material is its slot's
+// payload (M9a decision 35): a test holds it through a TAssetPtr - Request gives one as a game's load gets one - and drops
+// it before Stop, which clears the world's load set, as a host does before its stage's exit.
 //
 // The dev pipeline (the registry, the build service) is a dev tool: the header is empty in Release.
 
@@ -28,7 +27,6 @@
 #include "TestCommon.h"
 #include "Assets/Discovery/DiscoveryTestUtils.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
-#include "Graphics/MaterialTestAccess.h"
 
 #include "EnginePaths.h"
 #include "Assets/AssetId.h"
@@ -46,8 +44,7 @@
 #include "Containers/String.h"
 #include "Engine/AssetStage.h"
 #include "Engine/Engine.h"
-#include "Graphics/Render/MaterialLibrary.h"
-#include "Graphics/Render/MaterialLibraryAttach.h"
+#include "Graphics/Render/Material.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -95,16 +92,16 @@ inline FString MaterialDocument (FStringView Body)
 	return FString::Format("$type: frt.Material\n$version: 4\n{}", Body);
 }
 
-// The id the façade and handles name a material or texture by, from its meta's GUID.
+// The id handles name a material or texture by, from its meta's GUID.
 inline assets::SAssetId64 IdOf (FStringView Guid)
 {
 	return assets::MakeAssetId64(assets::SAssetId { assets::SGuid::Parse(Guid).value_or(assets::SGuid {}), 0u });
 }
 
 /**
- * The stage, the façade and the parts around them. Construct it after FRT_TEST_MEMORY_POOL (material payloads come from
- * the primary pool), Start it, use it, and let it go (Stop releases the façade's requests, detaches it, shuts the stage down
- * and puts back the mount table it found).
+ * The stage and the parts around it. Construct it after FRT_TEST_MEMORY_POOL (material payloads come from the primary
+ * pool), Start it, use it, and let it go (Stop clears the world's load set, shuts the stage down and puts back the mount
+ * table it found).
  */
 class CMaterialStage
 {
@@ -113,7 +110,6 @@ public:
 	{
 		bool bWriter = true;            // the project's asset writer (false: a guest, read-only)
 		bool bWatcher = false;          // a file watcher over every mount, for reloads
-		bool bAttach = true;            // the façade attached with the stage's parts, as CEngine attaches it
 		bool bWaitForScan = true;
 		// The I/O backend to read through (the caller's, outliving the stage: a CFakeIoBackend wrapping a blocking one lands
 		// the GpuTextures pool's GPU writes, M8); null: the blocking backend.
@@ -167,7 +163,7 @@ public:
 	// Content below the project's Content/ ('/' separated in Relative).
 	[[nodiscard]] std::filesystem::path Content (FStringView Relative) const { return ProjectDir / "Content" / Relative.ToPath(); }
 
-	// Starts the stage (and, with bWaitForScan, waits for its initial scan) and attaches the façade: empty when it worked.
+	// Starts the stage (and, with bWaitForScan, waits for its initial scan): empty when it worked.
 	FString Start (const SOptions& Options = {})
 	{
 		if (!bOk)
@@ -209,19 +205,7 @@ public:
 		{
 			return "the initial scan did not complete within 120 s";
 		}
-		if (Options.bAttach)
-		{
-			MaterialTestAccess().Attach(MakeAttach());
-		}
 		return {};
-	}
-
-	// What CEngine attaches the façade with (decision 48).
-	[[nodiscard]] graphics::SMaterialLibraryAttach MakeAttach () const
-	{
-		graphics::SMaterialLibraryAttach attach;
-		attach.Assets = &Stage->GetAssets();
-		return attach;
 	}
 
 	/**
@@ -243,18 +227,12 @@ public:
 		return asset;
 	}
 
-	[[nodiscard]] graphics::CMaterialLibrary::CEngineAccess MaterialTestAccess () { return CMaterialTestAccess::Engine(Library); }
-
-	// The façade's requests released (as CEngine::UnloadGameModuleForExit releases them) and the façade detached (as
-	// CEngine::ShutDownAssetStage detaches it), then the stage's exit and shutdown, then the mount table put back.
-	// Idempotent.
+	// The world's assets released, then the stage's exit and shutdown, then the mount table put back. Idempotent.
 	void Stop ()
 	{
 		if (Stage != nullptr)
 		{
 			WorldAssets.Clear();
-			MaterialTestAccess().ReleaseRequests();
-			MaterialTestAccess().Attach({});
 			Stage->ShutDown();
 			Stage.reset();
 		}
@@ -319,8 +297,6 @@ public:
 	std::unique_ptr<assets::CFileWatcherService> Watcher;
 	std::unique_ptr<CAssetStage> Stage;
 	assets::CLoadSet WorldAssets { "World" };   // what Request asked for, as SGameContext::WorldAssets holds a world's assets
-	// After the stage: what it handed out outlives the stage's shutdown (decision 48), and the library is destroyed first.
-	graphics::CMaterialLibrary Library;
 	uint64 FrameNumber = 0u;
 
 private:

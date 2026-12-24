@@ -8,11 +8,9 @@
 /**
  * The legacy line formats as CDataTrees (design §5.5: the legacy readers feed the same tree the schema-free scan
  * and, later, the tree cache walk). A v1 `.frtmat.yml`, a `.frtinputmap` and a `.frtinputaction` are not YAML -
- * the input files repeat `action:` and `bind:` - so they are read line by line with text::TryParseKeyValue, the
- * reader the runtime's own readers use (CInputActionMap::LoadFromFile, LoadInputActionDefinition; for a v1
- * material, the legacy text serializer's Read, deleted in M7), and built with CDataTreeBuilder. Ports, not calls:
- * the runtime's readers fill TArray-based structs, which workers must not touch. Every node keeps its line and its
- * byte column. The input files' own readers are in LegacyInputReader.h, over the lines this one reads. Internal to the
+ * the input files repeat `action:` and `bind:` - so they are read line by line with text::TryParseKeyValue, as the
+ * runtime of the engines that loaded these files read them, and built with CDataTreeBuilder. Every node keeps its line
+ * and its byte column. The input files' own readers are in LegacyInputReader.h, over the lines this one reads. Internal to the
  * importers.
  */
 namespace frt::assets::importers

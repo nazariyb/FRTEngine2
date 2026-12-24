@@ -14,10 +14,10 @@ struct SMaterialFields;
 
 /**
  * The legacy material read (AssetManager-Design §14 intro, §14.1; M7 decisions 15, 36, 45; pieces G7 and D7): one
- * `.frtmat.yml` - a v1 key:value file, or v2 or v3 YAML - read over a caller's default exactly as the legacy
- * CMaterialLibrary read it, so that the library and the field golden (Core-Test/Graphics/Golden/MaterialFields.txt, which
- * MaterialFieldGoldenTest writes from this function) shared one code path. Until R7 the library read every material
- * through it; it is the reference reader of both M7 migrations (Meta/MigrateMaterials.h), whose compares hold it against
+ * `.frtmat.yml` - a v1 key:value file, or v2 or v3 YAML - read over a caller's default exactly as the engine's legacy
+ * material library read it (which read every material through this function until R7, so that it and the field golden,
+ * Core-Test/Graphics/Golden/MaterialFields.txt, which MaterialFieldGoldenTest writes from it, shared one code path). It is
+ * the reference reader of both M7 migrations (Meta/MigrateMaterials.h), whose compares hold it against
  * the conversion (Pipeline/Importers/LegacyMaterialTree.h). Since M9a's decision 61 it reads into the migrations' record,
  * SMaterialFields (Graphics/Render/MaterialFields.h), which keeps the raster state's words in enums of its own: the
  * library's runtime bookkeeping (SourcePath, LastWriteTime, Version) is no part of a read, and the file's texture strings
@@ -34,8 +34,7 @@ struct SMaterialFields;
  * the conversion keeps the same text, which frt.Material's typed read refuses, so a migration refuses such a file alone
  * (as it does one whose boolean is a yaml-cpp word other than true or false) rather than reading it two ways.
  *
- * Dev only (FRT_WITH_DEV_TOOLS) since R7 and D7: R7's façade over the asset stage is the only runtime reader of
- * materials, and only the migrations and the field golden read a legacy file. Main thread: SMaterialFields holds FStrings.
+ * Dev only (FRT_WITH_DEV_TOOLS) since R7 and D7: the runtime loads built materials alone, and only the migrations and the field golden read a legacy file. Main thread: SMaterialFields holds FStrings.
  */
 #if FRT_WITH_DEV_TOOLS
 namespace frt::assets

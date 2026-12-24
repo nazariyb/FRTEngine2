@@ -350,7 +350,7 @@ TEST(StreamableTransient, AFailedTransientsLoad001NamesTheCodeThatRegisteredIt)
 }
 
 // A registration that says where its caller is gives a handle named by that place - each handle of a shared slot by its own -
-// so a line about the request says who made it; one that does not say is named by a place in the manager.
+// so a line about the request says who made it; one that does not say is named by the place of its own call.
 TEST(StreamableTransient, AHandleIsNamedByThePlaceThatRegisteredIt)
 {
 	CStreamableTestWorld world;
@@ -375,7 +375,9 @@ TEST(StreamableTransient, AHandleIsNamedByThePlaceThatRegisteredIt)
 	}
 	EXPECT_EQ(first.GetDebugName(), FString::Format("StreamableTransientTest.cpp:{}", made.line()));
 	EXPECT_EQ(second.GetDebugName(), FString::Format("StreamableTransientTest.cpp:{}", shared.line()));
-	EXPECT_TRUE(third.GetDebugName().StartsWith("Transients.cpp:")) << FString(third.GetDebugName()).CStr();
+	EXPECT_TRUE(third.GetDebugName().StartsWith("StreamableTransientTest.cpp:")) << FString(third.GetDebugName()).CStr();
+	EXPECT_NE(third.GetDebugName(), first.GetDebugName());
+	EXPECT_NE(third.GetDebugName(), second.GetDebugName());
 }
 
 // M9b decision 19: a registration identical to one still held shares its live slot, Now and Pump alike (the Pump one while it

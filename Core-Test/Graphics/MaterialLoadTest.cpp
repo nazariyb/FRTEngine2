@@ -4,7 +4,8 @@
 //   the material; outside one LoadNow waits for the load, counted as a synchronous load (LOAD002 under
 //   SyncLoadPolicy=Fail); TryGet gives a resident material's slot with no wait and no count; what the document does not
 //   decide is SMaterial{}'s;
-// - every spelling of one material - its path, a former path (FormerPaths), another case - is one GUID and one slot; a
+// - every spelling of one material - its path, a former path (FormerPaths), another case - is one GUID and one slot, and a
+//   path whose file name holds a '#' names that file; a
 //   model's material document moved to another folder loads through the model's former spelling, its undecided textures
 //   null;
 // - a path that resolves to nothing gives an empty pointer and one LOAD001 for each LoadNow of it, and writes nothing: the
@@ -143,10 +144,12 @@ TEST(MaterialLoadTest, EverySpellingOfOneMaterialIsOneSlot)
 	CMaterialStage world("Матеріал 材质 написання");
 	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Brick.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick,
 		{ FString("/Project/Old/Brick.frtmat.yml"), FString("/Project/Older/Brick.frtmat.yml") }));
+	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Камінь#1.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidStone));
 	ASSERT_TRUE(world.Start().IsEmpty());
 
 	test::CLogCapture capture;
 	std::vector<assets::TAssetPtr<SMaterial>> spellings;
+	assets::TAssetPtr<SMaterial> stone;
 	{
 		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
 		for (const FStringView spelling : { FStringView("Матеріали/Brick.frt"), FStringView("Older/Brick.frtmat.yml"),
@@ -155,8 +158,11 @@ TEST(MaterialLoadTest, EverySpellingOfOneMaterialIsOneSlot)
 			spellings.push_back(world.Request<SMaterial>(spelling));
 			ASSERT_TRUE(spellings.back().IsValid()) << FString(spelling).CStr();
 		}
+		stone = world.Request<SMaterial>("Матеріали/Камінь#1.frt");
 		ASSERT_TRUE(phase.End(30.0));
 	}
+	EXPECT_EQ(stone.GetSlot(), CMaterialStage::SlotOf(IdOf(GuidStone))) << "a '#' in a file's name begins no sub-asset label";
+	EXPECT_TRUE(stone.IsReady());
 	const assets::TAssetPtr<SMaterial>& current = spellings[0];
 	ASSERT_TRUE(current.IsReady());
 	for (const assets::TAssetPtr<SMaterial>& spelling : spellings)
@@ -167,6 +173,7 @@ TEST(MaterialLoadTest, EverySpellingOfOneMaterialIsOneSlot)
 	EXPECT_EQ(current->Name, "Brick") << "named after the material's current file";
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
 	spellings.clear();
+	stone.Reset();
 }
 
 // A model's material documents: one stays beside the model, the other was moved to another folder (its FormerPaths keep the

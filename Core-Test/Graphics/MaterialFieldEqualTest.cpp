@@ -308,7 +308,6 @@ protected:
 		CMaterialStage world(paths::GetEngineDir() / "Templates" / Template.ToPath(), mounts, Ddc);
 		CMaterialStage::SOptions options;
 		options.bWriter = false;
-		options.bAttach = false;
 		const FString started = world.Start(options);
 		ASSERT_TRUE(started.IsEmpty()) << started.CStr();
 		for (const SMaterialFieldBlock& block : golden)

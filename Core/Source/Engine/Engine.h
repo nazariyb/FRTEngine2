@@ -11,7 +11,6 @@
 #include "Containers/String.h"
 #include "Graphics/Render/RenderCommonTypes.h"
 #include "Graphics/Render/RenderView.h"
-#include "Input/InputActionLibrary.h"
 #include "Input/InputSystem.h"
 #include "Memory/MemoryPool.h"
 #include "Platform/ModuleRelease.h"
@@ -38,7 +37,6 @@ class CMountTable;
 
 namespace frt::graphics
 {
-class CMaterialLibrary;
 class CRenderer;
 }
 
@@ -63,7 +61,7 @@ struct SEngineDesc
 	// A tool host (AssetTool), which runs no frame: StartUp brings up components, config (+ command
 	// line, user settings), memory and the worker pool - the first steps, in the one order every host
 	// shares - and nothing after them: no derived-data cache (a tool opens the store it is pointed at,
-	// and must not create one to look), clock, window, renderer, materials or UI. It prints nothing on
+	// and must not create one to look), clock, window, renderer or UI. It prints nothing on
 	// standard output, which is the tool's (a --json stream). The frame calls and the services those
 	// steps would have made are not for it.
 	bool bToolHost = false;
@@ -133,7 +131,7 @@ struct SViewToRender
  *             Release: M7 decision 7), the asset stage (Engine/AssetStage.h:
  *             the registry or the cooked registry, the I/O backend, the build service, the streamable and
  *             asset managers; a scripted run's in deterministic mode), clock, window, renderer (attached to
- *             the asset stage), input actions, UI (its fonts read through the asset manager); a tool host
+ *             the asset stage), UI (its fonts read through the asset manager); a tool host
  *             stops once the types are finalized (SEngineDesc::bToolHost).
  *   ShutDown: the asset stage's exit (UnloadGameModuleForExit: the build service and the registry
  *             quiesce, then the game module's release barrier, design §6.7), then, after the GPU is idle,
@@ -141,8 +139,7 @@ struct SViewToRender
  *             (ShutDownAssetStage), then the rest in reverse (M6 decisions 6, 39 and 50).
  * It owns the game module (design §6.1): hosts take it from GetGameModule and reload it through
  * ReloadGameModule, but games, worlds and the loop stay theirs.
- * Headless builds skip the window, renderer and UI, and resolve materials through a library
- * of their own; the class layout is the same either way.
+ * Headless builds skip the window, renderer and UI; the class layout is the same either way.
  *
  * It knows nothing about worlds, game instances or play sessions: those belong to the hosts, which own
  * their loop (Muratori: the platform layer calls the game as a service). What has to happen in
@@ -199,7 +196,6 @@ public:
 	const graphics::SDisplayOptions& GetDisplayOptions () const { return DisplayOptions; }
 	CTimer& GetClock () { return *Clock; }
 	input::CInputSystem& GetInput () { return Input; }
-	input::CInputActionLibrary& GetInputActions () { return InputActions; }
 	// The engine's worker threads (Jobs/WorkerPool.h), owned by the main thread: BeginFrame pumps
 	// their completions. Headless too. Valid from StartUp to ShutDown.
 	jobs::CWorkerPool& GetWorkerPool () { return *WorkerPool; }
@@ -210,9 +206,9 @@ public:
 	// start-up; shaders are then built as if it were empty, data cannot build). Valid from StartUp to
 	// ShutDown.
 	assets::CDerivedDataCache* GetDerivedDataCache () { return DerivedData.get(); }
-	// The one file watcher (Assets/FileWatcherService.h): what reloads materials, input actions, shaders
-	// and the editor's INI files subscribes to, instead of polling. BeginFrame pumps it, so callbacks run
-	// on the main thread during BeginFrame (before the input actions are evaluated). In Debug and
+	// The one file watcher (Assets/FileWatcherService.h): what reloads assets (the registry), shaders and
+	// the editor's INI files subscribes to, instead of polling. BeginFrame pumps it, so callbacks run on
+	// the main thread during BeginFrame, before the asset stage's Pump. In Debug and
 	// Development, headless too, and never null there - [Assets] Watch=0 keeps it from watching
 	// anything (CFileWatcherService::SetEnabled). Null in Release, which reloads nothing, and in tool
 	// hosts. Valid from StartUp until ShutDown destroys it, right after the renderer: subscribers
@@ -239,8 +235,6 @@ public:
 	 */
 	void UnloadGameModuleForExit ();
 	void ShutDownAssetStage ();
-	// The renderer's library, or a standalone one when headless.
-	graphics::CMaterialLibrary& GetMaterials ();
 	// The asset manager (Assets/Manager/AssetManager.h), SGameContext::Assets: the front door over the asset stage's catalog
 	// and streamable manager. And the stage's one ModuleAssets set (Assets/Manager/LoadSet.h), SGameContext::ModuleAssets,
 	// which the module's release barrier clears. Valid from StartUp to ShutDownAssetStage in every host but a tool host,
@@ -310,7 +304,7 @@ private:
 	// FRT_HEADLESS.
 	std::unique_ptr<assets::CDerivedDataCache> DerivedData;
 	// Dev builds only, created after the derived-data cache; destroyed in ShutDown after the renderer
-	// (whose libraries subscribe) and the asset stage, before the worker pool. A member in every build, like DerivedData.
+	// (whose shader programs subscribe) and the asset stage, before the worker pool. A member in every build, like DerivedData.
 	std::unique_ptr<assets::CFileWatcherService> FileWatcher;
 	// The process's mounts, installed for paths::ToMountPath while the engine runs: in dev builds the table resolved from the
 	// layout, in Release the package's (CMountTable::ForPackage, M7 decision 7). ShutDown uninstalls it in every build.
@@ -324,9 +318,7 @@ private:
 	// of them, yet the class layout must not depend on FRT_HEADLESS.
 	struct SGraphics;
 	std::unique_ptr<SGraphics> Graphics;
-	std::unique_ptr<graphics::CMaterialLibrary> HeadlessMaterials;
 	graphics::SDisplayOptions DisplayOptions;
 	input::CInputSystem Input;
-	input::CInputActionLibrary InputActions;
 };
 }

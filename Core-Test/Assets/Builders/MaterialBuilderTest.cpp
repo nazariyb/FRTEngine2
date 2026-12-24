@@ -512,7 +512,7 @@ TEST(MaterialBuilderTest, ANullGroupInTheDocumentDropsTheBasesValuesForThatGroup
 	EXPECT_EQ(bRead.View.ImportCount, 0u) << "the dropped texture is no import";
 	EXPECT_TRUE(b.References.empty());
 
-	// C: base B alone: B's decided C++ defaults stay decided (the façade overlays them on a caller's default).
+	// C: base B alone: B's decided C++ defaults stay decided (a document's fields overlay them).
 	CFakeBuildContext c = MakeContext(Document(BaseLine(BaseGuid).View()));
 	ServeBase(c, BaseGuid, *bHeader);
 	const std::optional<std::vector<uint8>> cHeader = BuildHeader(GetMaterialBuilder(), c);

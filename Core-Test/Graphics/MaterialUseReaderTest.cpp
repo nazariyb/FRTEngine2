@@ -1,54 +1,33 @@
-// The material-use recorder (Graphics/Render/MaterialUseRecorder.h; AssetManager-Design §14 intro, §14.1, §14.3; M7
-// decisions 9, 48; M9a decision 40; pieces G7, R9b). Invariants:
-// - since module ABI 10 every recorded call is standalone (SMaterialCallerScope went with the `_mat<N>` request path, M9a
-//   decision 5), the material by the mount path it was asked for (an absolute generic path outside every mount, quoted
-//   where it holds a space), and the file is the header and the distinct uses sorted by their bytes, equal to a literal;
-//   format v1's model lines are still read and written back (both committed goldens hold them);
-// - a use repeated is recorded once; the same path with another default is another use;
-// - the default is the canonical flow map of the 18 authored fields only, and its hash is XXH3-64 of that text; a v10
-//   default (an SMaterial) formats through ToMaterialFields to the v9 text and hash (SMaterial{}'s is a386840526b34507);
-// - the one reader takes back what the writer wrote: every recorded use of both committed goldens is written back byte
-//   for byte, and MakeRecordedDefault gives the 18 fields its recorded text says, bit for bit; paths that need quotes read
-//   back as written; a malformed recording is refused naming the line at fault;
-// - the material façade records every call of an attached library with a RecordFile, a repeated call included, and writes
-//   the file only when it detaches (or is destroyed), and nothing once detached; the GUID is the one the requested path
-//   resolves to through the attached asset manager, a former spelling's and a file name holding '#' too, `-` for none.
-// The recorder and its reader are dev tools: Release skips every case.
+// The material-use recordings' reader and format (Graphics/Render/MaterialUseReader.h; AssetManager-Design §14 intro,
+// §14.1, §14.3; M7 decision 9; M9a decision 40). The engines of M7 and M8 wrote them; every later one reads them for its
+// migrations. Invariants:
+// - the default is the canonical flow map of the 18 authored fields only, and its hash is XXH3-64 of that text; a payload's
+//   default (an SMaterial) formats through ToMaterialFields to the text and hash version 9 recorded (SMaterial{}'s is
+//   a386840526b34507);
+// - the one reader takes back what the format's writer writes: every recorded use of both committed goldens is written back
+//   byte for byte, and MakeRecordedDefault gives the 18 fields its recorded text says, bit for bit; paths that need quotes,
+//   and an absolute path outside every mount, read back as written; a malformed recording is refused naming the line at
+//   fault.
+// The reader is a dev tool: Release skips every case.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
 #include <bit>
 #include <filesystem>
-#include <memory>
 #include <optional>
-#include <system_error>
 #include <vector>
-
-#include "Graphics/MaterialTestAccess.h"
 
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialLibrary.h"
-#include "Graphics/Render/MaterialLibraryAttach.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Platform/Platform.h"
 
 #if FRT_WITH_DEV_TOOLS
-#include "Assets/Registry/AssetRegistryTestAccess.h"
-#include "Assets/Registry/RegistryTestFixture.h"
-#include "Assets/Rules/RulesTestUtils.h"
-#include "Assets/Runtime/FakeCatalog.h"
-
-#include "Assets/AssetRegistry.h"
-#include "Assets/Catalog/RegistryCatalog.h"
-#include "Assets/Discovery/Mounts.h"
-#include "Assets/Manager/AssetManager.h"
-#include "Assets/Registry/RegistryDelta.h"
+#include "Assets/AssetId.h"
 #include "Hash/StableHash.h"
-#include "Jobs/WorkerPool.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/TreeWalkers.h"
@@ -70,7 +49,7 @@ constexpr FStringLiteral EmptyDefaultText = "{ albedo: { color: [ 1, 1, 1, 1 ], 
 constexpr uint64 EmptyDefaultHash = 0xa386840526b34507ull;
 
 // An imported default with every authored field changed, as a glTF import made one (texture strings relative to the
-// material, one with a space), and members the recording leaves out: the record a v9 caller passed (SMaterialFields).
+// material, one with a space), and members a recording leaves out: the record a v9 caller passed (SMaterialFields).
 SMaterialFields MakeImportedDefault ()
 {
 	SMaterialFields m;
@@ -103,8 +82,8 @@ constexpr FStringLiteral ImportedDefaultText = "{ albedo: { color: [ 0.5, 0.25, 
 	"metallicRoughnessTexture: mr.png, normal: { texture: n.png, scale: 0.8 }, occlusion: { texture: ao.png, strength: 0.6 }, "
 	"alpha: { mode: mask, cutoff: 0.33 }, doubleSided: true, specular: { factor: 0.9, ior: 1.45, transmission: 0.1 } }";
 
-// The imported default's factors as a v10 caller passes them: an SMaterial, which holds no texture string (its textures are
-// ids, here none), and its recorded text.
+// The imported default's factors as a payload: an SMaterial, which holds no texture string (its textures are ids, here
+// none), and its text.
 SMaterial MakeImportedMaterial ()
 {
 	const SMaterialFields fields = MakeImportedDefault();
@@ -131,45 +110,8 @@ constexpr FStringLiteral ImportedMaterialText = "{ albedo: { color: [ 0.5, 0.25,
 	"metallicRoughnessTexture: \"\", normal: { texture: \"\", scale: 0.8 }, occlusion: { texture: \"\", strength: 0.6 }, "
 	"alpha: { mode: mask, cutoff: 0.33 }, doubleSided: true, specular: { factor: 0.9, ior: 1.45, transmission: 0.1 } }";
 
-// Installs a mount table for the test's life and puts back the one it found.
-class CScopedMountTable
-{
-public:
-	explicit CScopedMountTable (assets::CMountTable Table)
-		: Previous(paths::GetMountTable())
-	{
-		paths::SetMountTable(std::make_shared<const assets::CMountTable>(std::move(Table)));
-	}
-
-	~CScopedMountTable ()
-	{
-		paths::SetMountTable(Previous);
-	}
-
-	CScopedMountTable (const CScopedMountTable&) = delete;
-	CScopedMountTable& operator= (const CScopedMountTable&) = delete;
-
-private:
-	std::shared_ptr<const assets::CMountTable> Previous;
-};
-
 const assets::SGuid BrickGuid = *assets::SGuid::Parse("9fc0d4010bbf28b4594072e72b8655ab");
 const assets::SGuid HeroGuid = *assets::SGuid::Parse("1c2d3e4f5a6b4c7d8e9f0a1b2c3d4e5f");
-
-// A v2 material file (today's format), roughness 0.25.
-constexpr FStringLiteral BrickFile = "version: 2\nname: Цегла\n\nroughness: 0.25\n";
-
-FString ReadText (const std::filesystem::path& File)
-{
-	const std::optional<FString> text = platform::ReadFileText(File);
-	return text ? *text : FString();
-}
-
-bool Exists (const std::filesystem::path& File)
-{
-	std::error_code ec;
-	return std::filesystem::exists(File, ec);
-}
 
 std::vector<SMaterialUse> ReadUses (FStringView Text)
 {
@@ -229,60 +171,7 @@ void ExpectSameBits (const SColor& A, const SColor& B, FStringView What)
 }
 
 
-TEST(MaterialUseRecorder, EveryCallIsRecordedStandaloneAndTheFileIsTheSortedLines)
-{
-	FRT_TEST_MEMORY_POOL();
-	const test::rules::CRulesTree tree("Записи 记录");
-	const CScopedMountTable mounts(tree.Resolve());
-	const std::filesystem::path content = tree.Tree.ProjectContent();
-	const std::filesystem::path outside = tree.Tree.Root / FStringView("Поза/Loose.frtmat.yml").ToPath();
-
-	CMaterialUseRecorder recorder;
-	recorder.Record(HeroGuid, content / FStringView("Моделі/Hero Model_mat2.frtmat.yml").ToPath(), MakeImportedDefault());
-	recorder.Record(BrickGuid, content / FStringView("Цегла.frtmat.yml").ToPath(), {});
-	recorder.Record({}, outside, {});
-
-	const uint64 importedHash = hash::Xxh3_64(ImportedDefaultText);
-	const FString expected = FString::Format(
-		"# FRT material uses v1\n"
-		"- \"{}\" standalone {:016x} {}\n"
-		"1c2d3e4f5a6b4c7d8e9f0a1b2c3d4e5f \"/Project/Моделі/Hero Model_mat2.frtmat.yml\" standalone {:016x} {}\n"
-		"9fc0d4010bbf28b4594072e72b8655ab /Project/Цегла.frtmat.yml standalone {:016x} {}\n",
-		FString::FromPath(outside.lexically_normal(), EPathStyle::Generic), EmptyDefaultHash, EmptyDefaultText,
-		importedHash, ImportedDefaultText, EmptyDefaultHash, EmptyDefaultText);
-	EXPECT_EQ(recorder.ToText(), expected);
-	ASSERT_EQ(recorder.GetUseCount(), 3u);
-
-	const std::vector<SMaterialUse> uses = recorder.GetUses();
-	EXPECT_FALSE(uses[0].Guid.IsValid()) << "the path resolved to nothing: -";
-	EXPECT_EQ(uses[1].Guid, HeroGuid);
-	EXPECT_EQ(uses[2].Guid, BrickGuid);
-	EXPECT_EQ(uses[2].MaterialPath, "/Project/Цегла.frtmat.yml");
-	for (const SMaterialUse& use : uses)
-	{
-		EXPECT_TRUE(use.IsStandalone()) << use.MaterialPath.CStr();
-	}
-}
-
-TEST(MaterialUseRecorder, AUseRecordedAgainIsKeptOnceAndAnotherDefaultForThePathIsAnotherUse)
-{
-	FRT_TEST_MEMORY_POOL();
-	const test::rules::CRulesTree tree("Повтори 重复");
-	const CScopedMountTable mounts(tree.Resolve());
-	const std::filesystem::path brick = tree.Tree.ProjectContent() / FStringView("Цегла.frtmat.yml").ToPath();
-
-	CMaterialUseRecorder recorder;
-	for (uint32 i = 0u; i < 3u; ++i)
-	{
-		recorder.Record(BrickGuid, brick, {});
-	}
-	EXPECT_EQ(recorder.GetUseCount(), 1u);
-	recorder.Record(BrickGuid, brick, MakeImportedDefault());
-	recorder.Record(BrickGuid, brick, MakeImportedDefault());
-	EXPECT_EQ(recorder.GetUseCount(), 2u) << "another default, once";
-}
-
-TEST(MaterialUseRecorder, TheDefaultIsTheCanonicalFlowMapOfTheAuthoredFieldsAndItsHashXxh3OfThatText)
+TEST(MaterialUseReader, TheDefaultIsTheCanonicalFlowMapOfTheAuthoredFieldsAndItsHashXxh3OfThatText)
 {
 	FRT_TEST_MEMORY_POOL();
 	EXPECT_EQ(FormatMaterialDefault(SMaterialFields {}), EmptyDefaultText);
@@ -302,23 +191,15 @@ TEST(MaterialUseRecorder, TheDefaultIsTheCanonicalFlowMapOfTheAuthoredFieldsAndI
 	runtime.Flags << (EMaterialFlags::UseBaseColorTexture + true);
 	EXPECT_EQ(FormatMaterialDefault(runtime), EmptyDefaultText);
 
-	CMaterialUseRecorder recorder;
-	recorder.Record(BrickGuid, FStringView("C:/Цегла.frtmat.yml").ToPath(), MakeImportedDefault());
-	ASSERT_EQ(recorder.GetUseCount(), 1u);
-	EXPECT_EQ(recorder.GetUses()[0].Default, ImportedDefaultText);
-	EXPECT_EQ(recorder.GetUses()[0].DefaultHash, hash::Xxh3_64(ImportedDefaultText));
-
-	// A texture string that is not UTF-8 has no text a line could hold: that use is left out (and logged), not written broken.
+	// A texture string that is not UTF-8 has no text a line could hold.
 	SMaterialFields broken;
 	broken.BaseColorTexturePath = "\xFF\xFE.png";
 	EXPECT_TRUE(FormatMaterialDefault(broken).IsEmpty());
-	recorder.Record(BrickGuid, FStringView("C:/Зламаний.frtmat.yml").ToPath(), broken);
-	EXPECT_EQ(recorder.GetUseCount(), 1u);
 }
 
-// M9a decision 40: a v10 caller's default is an SMaterial, recorded through ToMaterialFields - its factors bit for bit, its
-// texture fields the catalog's names of its ids (none here: empty strings) - so SMaterial{} records v9's text and hash.
-TEST(MaterialUseRecorder, AV10DefaultFormatsThroughToMaterialFieldsToTheV9TextAndHash)
+// M9a decision 40: a payload's fields come through ToMaterialFields - its factors bit for bit, its texture fields the
+// catalog's names of its ids (none here: empty strings) - so SMaterial{} has the text and hash version 9 recorded for it.
+TEST(MaterialUseReader, APayloadsDefaultFormatsThroughToMaterialFieldsToTheV9TextAndHash)
 {
 	FRT_TEST_MEMORY_POOL();
 	EXPECT_EQ(FormatMaterialDefault(ToMaterialFields(SMaterial {}, nullptr)), EmptyDefaultText);
@@ -327,7 +208,7 @@ TEST(MaterialUseRecorder, AV10DefaultFormatsThroughToMaterialFieldsToTheV9TextAn
 	EXPECT_EQ(FormatMaterialDefault(ToMaterialFields(MakeImportedMaterial(), nullptr)), ImportedMaterialText);
 }
 
-TEST(MaterialUseRecorder, EveryUseOfBothGoldensWritesBackByteForByteAndGivesTheEighteenFieldsItsTextSays)
+TEST(MaterialUseReader, EveryUseOfBothGoldensWritesBackByteForByteAndGivesTheEighteenFieldsItsTextSays)
 {
 	FRT_TEST_MEMORY_POOL();
 	uint32 checked = 0u;
@@ -375,7 +256,7 @@ TEST(MaterialUseRecorder, EveryUseOfBothGoldensWritesBackByteForByteAndGivesTheE
 	EXPECT_GE(checked, 37u) << "Demo's 34 uses and Blank's 3, at least";
 }
 
-TEST(MaterialUseRecorder, PathsThatNeedQuotesReadBackAsWritten)
+TEST(MaterialUseReader, PathsThatNeedQuotesReadBackAsWritten)
 {
 	FRT_TEST_MEMORY_POOL();
 	// In the file's order: the lines sorted by their bytes.
@@ -405,6 +286,16 @@ TEST(MaterialUseRecorder, PathsThatNeedQuotesReadBackAsWritten)
 	}
 	EXPECT_EQ(FormatMaterialUses(read), text);
 
+	// A material outside every mount: its absolute generic path, and no GUID.
+	const FString outside = FString::Format("# FRT material uses v1\n- \"C:/Поза межами/Loose.frtmat.yml\" standalone {:016x} {}\n",
+		EmptyDefaultHash, EmptyDefaultText);
+	const std::vector<SMaterialUse> outsideUses = ReadUses(outside.View());
+	ASSERT_EQ(outsideUses.size(), 1u);
+	EXPECT_FALSE(outsideUses[0].Guid.IsValid());
+	EXPECT_TRUE(outsideUses[0].IsStandalone());
+	EXPECT_EQ(outsideUses[0].MaterialPath, "C:/Поза межами/Loose.frtmat.yml");
+	EXPECT_EQ(FormatMaterialUses(outsideUses), outside);
+
 	// A plain model path keeps its own '#': the index follows the last one.
 	const FString plain = FString::Format("# FRT material uses v1\n9fc0d4010bbf28b4594072e72b8655ab /Project/M.frtmat.yml model:/Project/A#2.gltf#5 {:016x} {}\n",
 		EmptyDefaultHash, EmptyDefaultText);
@@ -414,7 +305,7 @@ TEST(MaterialUseRecorder, PathsThatNeedQuotesReadBackAsWritten)
 	EXPECT_EQ(plainUses[0].AssimpIndex, 5u);
 }
 
-TEST(MaterialUseRecorder, AMalformedRecordingIsRefusedNamingTheLineAtFault)
+TEST(MaterialUseReader, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 {
 	FRT_TEST_MEMORY_POOL();
 	const FString good = FString::Format("9fc0d4010bbf28b4594072e72b8655ab /Project/A.frtmat.yml standalone {:016x} {}", EmptyDefaultHash,
@@ -492,144 +383,9 @@ TEST(MaterialUseRecorder, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 	EXPECT_TRUE(uses.empty());
 }
 
-TEST(MaterialUseRecorder, AnAttachedLibraryRecordsEveryCallAndWritesTheFileOnlyWhenItDetaches)
-{
-	FRT_TEST_MEMORY_POOL();
-	const test::rules::CRulesTree tree("Бібліотека 材质库");
-	const CScopedMountTable mounts(tree.Resolve());
-	tree.WriteProjectContent("Цегла.frtmat.yml", BrickFile);
-	tree.WriteProjectContent("Моделі/Hero_mat0.frtmat.yml", BrickFile);
-	const std::filesystem::path content = tree.Tree.ProjectContent();
-	const std::filesystem::path brick = content / FStringView("Цегла.frtmat.yml").ToPath();
-	const std::filesystem::path hero = content / FStringView("Моделі/Hero_mat0.frtmat.yml").ToPath();
-	const std::filesystem::path file = tree.Tree.Root / FStringView("Використання.txt").ToPath();
-
-	CMaterialLibrary library;
-	// Attached without a file: nothing is recorded until an attach names one.
-	test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach {});
-	(void)library.LoadOrCreateMaterial(hero, MakeImportedMaterial());
-	test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach { .RecordFile = file });
-
-	const assets::TAssetPtr<SMaterial> first = library.LoadOrCreateMaterial(brick, {});
-	(void)library.LoadOrCreateMaterial(brick, {});
-	EXPECT_FALSE(first.IsValid()) << "attached for the recording alone, with no stage: no handle";
-	(void)library.LoadOrCreateMaterial(hero, MakeImportedMaterial());
-	// Attached again with the same file: the recording goes on.
-	test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach { .RecordFile = file });
-	(void)library.LoadOrCreateMaterial(hero, {});
-	EXPECT_FALSE(Exists(file)) << "written only when the library detaches";
-
-	test::CMaterialTestAccess::Engine(library).Attach({});
-	ASSERT_TRUE(Exists(file));
-	const FString recorded = ReadText(file);
-	const std::vector<SMaterialUse> uses = ReadUses(recorded.View());
-	ASSERT_EQ(uses.size(), 3u) << recorded.CStr();
-	// Hero's two uses, in their hashes' order: SMaterial{}'s and the v10 imported default's, through ToMaterialFields.
-	EXPECT_EQ(uses[0].MaterialPath, "/Project/Моделі/Hero_mat0.frtmat.yml");
-	EXPECT_EQ(uses[1].MaterialPath, "/Project/Моделі/Hero_mat0.frtmat.yml");
-	EXPECT_TRUE((uses[0].Default == EmptyDefaultText && uses[1].Default == ImportedMaterialText)
-		|| (uses[1].Default == EmptyDefaultText && uses[0].Default == ImportedMaterialText)) << recorded.CStr();
-	EXPECT_EQ(uses[2].MaterialPath, "/Project/Цегла.frtmat.yml");
-	for (const SMaterialUse& use : uses)
-	{
-		EXPECT_TRUE(use.IsStandalone()) << use.MaterialPath.CStr();
-	}
-	for (const SMaterialUse& use : uses)
-	{
-		EXPECT_FALSE(use.Guid.IsValid()) << "no asset manager attached: -";
-	}
-	EXPECT_FALSE(recorded.Contains('\r'));
-
-	// Detached: nothing more is recorded or written.
-	(void)library.LoadOrCreateMaterial(content / "New.frtmat.yml", {});
-	test::CMaterialTestAccess::Engine(library).Attach({});
-	EXPECT_EQ(ReadText(file), recorded);
-}
-
-TEST(MaterialUseRecorder, ALibraryDestroyedWhileRecordingWritesItsFile)
-{
-	FRT_TEST_MEMORY_POOL();
-	const test::rules::CRulesTree tree("Знищення 销毁");
-	const CScopedMountTable mounts(tree.Resolve());
-	tree.WriteProjectContent("Цегла.frtmat.yml", BrickFile);
-	const std::filesystem::path file = tree.Tree.Root / "Uses.txt";
-	{
-		CMaterialLibrary library;
-		test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach { .RecordFile = file });
-		(void)library.LoadOrCreateMaterial(tree.Tree.ProjectContent() / FStringView("Цегла.frtmat.yml").ToPath(), {});
-		EXPECT_FALSE(Exists(file));
-	}
-	const std::vector<SMaterialUse> uses = ReadUses(ReadText(file).View());
-	ASSERT_EQ(uses.size(), 1u);
-	EXPECT_EQ(uses[0].MaterialPath, "/Project/Цегла.frtmat.yml");
-	EXPECT_EQ(uses[0].DefaultHash, EmptyDefaultHash);
-}
-
-TEST(MaterialUseRecorder, ARecordedUseNamesTheGuidItsPathResolvesToAFormerSpellingsTooAndADashForNone)
-{
-	FRT_TEST_MEMORY_POOL();
-	using namespace frt::assets;
-	using namespace frt::assets::registry_test;
-	test::rules::CRulesTree tree("Ідентичність 标识");
-	tree.WriteEngineRules("FormatVersion: 1\n");
-	tree.WriteProjectRules("FormatVersion: 1\n");
-	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
-	SAssetRegistryDesc desc;
-	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
-	desc.Pool = &pool;
-	CAssetRegistry registry(std::move(desc));
-	registry.Start();
-	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
-	{
-		SRegistryDelta delta;
-		delta.FileUpserts.push_back(MakeFile("/Project/Матеріали/Цегла.frtmat.yml"));
-		SRecordUpsert record = MakeRecord("/Project/Матеріали/Цегла.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
-		record.Guid = BrickGuid;
-		record.FormerPaths = { FString("/Project/Old/Brick.frtmat.yml") };
-		delta.RecordUpserts.push_back(std::move(record));
-		// A '#' in a file name is the file's: the catalog tries the whole path before reading a "#label" off it.
-		delta.FileUpserts.push_back(MakeFile("/Project/Матеріали/Hero#1.frtmat.yml"));
-		SRecordUpsert hero = MakeRecord("/Project/Матеріали/Hero#1.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
-		hero.Guid = HeroGuid;
-		delta.RecordUpserts.push_back(std::move(hero));
-		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
-	}
-	CRegistryCatalog catalog(registry);
-	test::CStreamableTestWorld world;
-	SAssetManagerDesc front;
-	front.Catalog = &catalog;
-	front.Streamable = &world.Get();
-	CAssetManager manager(front);
-
-	const CScopedMountTable mounts(tree.Resolve());
-	const std::filesystem::path content = tree.Tree.ProjectContent();
-	const std::filesystem::path file = tree.Tree.Root / "Uses.txt";
-	{
-		CMaterialLibrary library;
-		test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach { .Assets = &manager, .RecordFile = file });
-		(void)library.LoadOrCreateMaterial(content / FStringView("Матеріали/Цегла.frtmat.yml").ToPath(), {});
-		(void)library.LoadOrCreateMaterial(content / "Old" / "Brick.frtmat.yml", {});
-		(void)library.LoadOrCreateMaterial(content / "Nowhere.frtmat.yml", {});
-		(void)library.LoadOrCreateMaterial(content / FStringView("Матеріали/Hero#1.frtmat.yml").ToPath(), {});
-		test::CMaterialTestAccess::Engine(library).Attach({});
-	}
-	// Sorted by the lines' bytes: "-" first, then the GUIDs' hex.
-	const std::vector<SMaterialUse> uses = ReadUses(ReadText(file).View());
-	ASSERT_EQ(uses.size(), 4u);
-	EXPECT_EQ(uses[0].MaterialPath, "/Project/Nowhere.frtmat.yml");
-	EXPECT_FALSE(uses[0].Guid.IsValid()) << "resolves to nothing: -";
-	EXPECT_EQ(uses[1].MaterialPath, "/Project/Матеріали/Hero#1.frtmat.yml");
-	EXPECT_EQ(uses[1].Guid, HeroGuid) << "a '#' in the file name is no sub-asset label";
-	EXPECT_EQ(uses[2].MaterialPath, "/Project/Old/Brick.frtmat.yml");
-	EXPECT_EQ(uses[2].Guid, BrickGuid) << "a former path resolves to the record";
-	EXPECT_EQ(uses[3].MaterialPath, "/Project/Матеріали/Цегла.frtmat.yml");
-	EXPECT_EQ(uses[3].Guid, BrickGuid);
-	registry.Quiesce();
-	registry.ShutDown();
-}
 #else
-TEST(MaterialUseRecorder, IsADevTool)
+TEST(MaterialUseReader, IsADevTool)
 {
-	GTEST_SKIP() << "the material-use recorder and its reader are dev tools (decision 9): Release records nothing";
+	GTEST_SKIP() << "the material-use recordings' reader is a dev tool (decision 9)";
 }
 #endif

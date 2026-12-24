@@ -2,18 +2,18 @@
 // module's image and Core exchange - since version 8 the reflection descriptors, the value and validation types, the
 // registrar, the reference value types and the opaque upgrade handles; since version 9 (M6 decision 2) SGameContext's new
 // members, the registrar's five members, SEnumEntry::FormerNames, SAssetRefConst, the runtime handles, and the pipeline
-// interfaces' virtual signatures with every type they pass; within 9, from M7 (M7 decision 1), SMaterial and the material
-// façade's LoadOrCreateMaterial; since version 10 (M9a decisions 1-8) the payloads SRenderModel, SMesh, SMeshSection and
-// SMaterial's v10 layout, Comp_RenderModel, TAssetSpan, MakeMesh, FromMesh and the façades' TAssetPtr signatures,
-// IAssetType's vtable and every layout it passes, and IBuildContext's two appended members; within 10, ICatalog's six
-// virtuals after FindAssetId with SPrimaryAssetId and SCatalogView, and EFieldFlags::CookRowTags - has its size and member
+// interfaces' virtual signatures with every type they pass; since version 10 (M9a decisions 1-8) the payloads SRenderModel,
+// SMesh, SMeshSection and SMaterial, Comp_RenderModel, TAssetSpan, MakeMesh and FromMesh, IAssetType's vtable and every
+// layout it passes; since version 11 (M10) SGameContext's five references, IComponentPool's vtable with its two version
+// accessors, the input payloads and CInputMapEvaluator, and what CAssetManager's members take and give: SAssetQuery with
+// its term structs, SDerivedIdentity, SPrimaryAssetId - has its size and member
 // offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are references offsetof
 // cannot name, fails its test instead) until the version is bumped with it - or, for a change within one ABI version (an
 // S0 amendment), ReflectLayoutVersion is or the merge's migration note names it - and this file is updated in the same
 // commit, so a module built against the old layout is refused: by the ABI check, or by registration's LayoutVersion
-// check. The frozen v9 templates (Core-Test/FrozenTemplates/v9, built by FrozenTemplate-<Name>) prove the other half: game
-// code written for version 9 still compiles against these headers with the edits README.md's 'ABI version 10' note lists
-// (each marked "// MIGRATION v10:").
+// check. The frozen v10 templates (Core-Test/FrozenTemplates/v10, built by FrozenTemplate-<Name>) prove the other half: game
+// code written for version 10 still compiles against these headers with the edits README.md's 'ABI version 11' note lists
+// (each marked "// MIGRATION v11:"; MigrationNoteV11Test holds the edits no template needed).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -21,8 +21,10 @@
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -32,7 +34,6 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRefConst.h"
 #include "Assets/Catalog/Catalog.h"
-#include "Assets/Catalog/CatalogView.h"
 #include "Assets/KeyWriter.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
@@ -40,6 +41,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/PrimaryAssetId.h"
+#include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Runtime/AssetHandle.h"
 #include "Assets/Runtime/AssetPtr.h"
@@ -48,6 +50,7 @@
 #include "Assets/Targets.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Diagnostics/Diagnostics.h"
+#include "ECS/ComponentPool.h"
 #include "Functional/FunctionRef.h"
 #include "Functional/UniqueFunction.h"
 #include "Engine/AssetStage.h"
@@ -59,8 +62,8 @@
 #include "Graphics/Mesh.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialLibrary.h"
-#include "Graphics/MaterialTestAccess.h"
+#include "Input/InputActionData.h"
+#include "Input/InputMapEvaluator.h"
 #include "Memory/Ref.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
@@ -76,9 +79,14 @@ namespace
 struct SAbiTarget {};
 }
 
+// A function whose name may be overloaded: that the overload of exactly this signature exists (naming one that does not
+// does not compile). A module resolves an export by its whole signature, so each one a game calls is pinned.
+#define FRT_PIN_SIGNATURE(Function, ...) \
+	static_assert(std::is_same_v<decltype(static_cast<__VA_ARGS__>(&Function)), __VA_ARGS__>)
+
 // ---- The version ----
 
-static_assert(FRT_GAME_API_VERSION == 10u, "a layout change below goes with a version bump: update this file with it");
+static_assert(FRT_GAME_API_VERSION == 11u, "a layout change below goes with a version bump: update this file with it");
 static_assert(((FRT_GAME_MODULE_ABI) >> 16u) == FRT_GAME_API_VERSION);
 static_assert(ReflectLayoutVersion == 2u);   // 2: SFieldDesc gained KeyField (88 bytes)
 
@@ -266,17 +274,15 @@ concept CanMakeAssetTypeRegistrarFrom = requires (TContext&& Context)
 }
 static_assert(CanMakeAssetTypeRegistrarFrom<const SRegisterContext&> && !CanMakeAssetTypeRegistrarFrom<SRegisterContext>);
 
-// ---- SGameContext (v9: Assets, WorldAssets and ModuleAssets after World, §10.7) ----
+// ---- SGameContext (v11: the world, the asset manager and its two load sets, the config; §10.7) ----
 
-// Seven references, 8 bytes each. offsetof cannot name a reference member (MSVC 14.38 computes the referent's address
-// instead), so the order is pinned by GameModuleAbiTest.SGameContextHoldsItsReferencesInTheV9Order below.
-static_assert(sizeof(SGameContext) == 56u && alignof(SGameContext) == 8u);
+// Five references, 8 bytes each. offsetof cannot name a reference member (MSVC 14.38 computes the referent's address
+// instead), so the order is pinned by GameModuleAbiTest.SGameContextHoldsItsReferencesInTheV11Order below.
+static_assert(sizeof(SGameContext) == 40u && alignof(SGameContext) == 8u);
 static_assert(std::is_same_v<decltype(SGameContext::World), CWorldScene&>);
 static_assert(std::is_same_v<decltype(SGameContext::Assets), assets::CAssetManager&>);
 static_assert(std::is_same_v<decltype(SGameContext::WorldAssets), assets::CLoadSet&>);
 static_assert(std::is_same_v<decltype(SGameContext::ModuleAssets), assets::CLoadSet&>);
-static_assert(std::is_same_v<decltype(SGameContext::Materials), graphics::CMaterialLibrary&>);
-static_assert(std::is_same_v<decltype(SGameContext::InputActions), input::CInputActionLibrary&>);
 static_assert(std::is_same_v<decltype(SGameContext::Config), const config::CConfig&>);
 
 // ---- Asset references by constant and runtime handles (v9, decisions 2, 5, 51) ----
@@ -370,13 +376,14 @@ static_assert(std::is_same_v<decltype(&assets::ICatalog::GetDebugName), void (as
 static_assert(std::is_same_v<decltype(&assets::ICatalog::IsInitialScanComplete), bool (assets::ICatalog::*) () const>);
 static_assert(std::is_same_v<decltype(&assets::ICatalog::GetNextDeadline), double (assets::ICatalog::*) () const>);
 static_assert(sizeof(std::optional<assets::SCatalogEntry>) == 16u && sizeof(std::optional<assets::SAssetId64>) == 16u);
-// Appended within v9 by M9a's S0 amendment (O20), last in the vtable: a record's persistent id, so the manager's slots
-// carry it and a zero-GUID import resolves to the owner's own sub-asset (§4.5). A module built before it never calls it.
+// A record's persistent id, so the manager's slots carry it and a zero-GUID import resolves to the owner's own sub-asset
+// (§4.5).
 static_assert(std::is_same_v<decltype(&assets::ICatalog::FindAssetId),
 	std::optional<assets::SAssetId> (assets::ICatalog::*) (assets::SAssetId64) const>);
 static_assert(sizeof(std::optional<assets::SAssetId>) == 32u);   // SAssetId itself: below, with the pipeline's types
-// Appended within v10, in this order after FindAssetId: bundles, primary names and what runtime queries read. The slots
-// themselves are held by GameModuleAbiTest.ICatalogsVtableKeepsItsSlotOrder below.
+// Bundles, primary names and what runtime queries read, in this order after FindAssetId. The slots themselves are held by
+// GameModuleAbiTest.ICatalogsVtableKeepsItsSlotOrder below. SCatalogView, which GetView answers, is Core's own: Catalog.h
+// declares its name alone, so nothing a module compiles depends on its layout.
 static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachBundleMember),
 	bool (assets::ICatalog::*) (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const>);
 static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachPrimary),
@@ -387,33 +394,6 @@ static_assert(std::is_same_v<decltype(&assets::ICatalog::GetView), const assets:
 static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachOmittedBundleMember),
 	void (assets::ICatalog::*) (assets::SAssetId64, FStringView, TFunctionRef<void (assets::SAssetId64)>) const>);
 static_assert(std::is_same_v<decltype(&assets::ICatalog::HasPathLookup), bool (assets::ICatalog::*) () const>);
-static_assert(sizeof(assets::SPrimaryAssetId) == 32u && alignof(assets::SPrimaryAssetId) == 8u);
-static_assert(offsetof(assets::SPrimaryAssetId, AliasId) == 0u && offsetof(assets::SPrimaryAssetId, Name) == 8u);
-static_assert(sizeof(assets::SCatalogView) == 56u && offsetof(assets::SCatalogView, Types) == 0u && offsetof(assets::SCatalogView, Rows) == 16u
-	&& offsetof(assets::SCatalogView, Strings) == 32u && offsetof(assets::SCatalogView, Revision) == 48u);
-static_assert(sizeof(assets::SCatalogTable) == 88u && offsetof(assets::SCatalogTable, Type) == 0u && offsetof(assets::SCatalogTable, Owner) == 8u
-	&& offsetof(assets::SCatalogTable, bRowColumns) == 16u && offsetof(assets::SCatalogTable, Ids) == 24u
-	&& offsetof(assets::SCatalogTable, SubAssets) == 40u && offsetof(assets::SCatalogTable, Columns) == 56u
-	&& offsetof(assets::SCatalogTable, KeyIds) == 72u);
-static_assert(sizeof(assets::SCatalogColumn) == 88u && offsetof(assets::SCatalogColumn, Name) == 0u && offsetof(assets::SCatalogColumn, Type) == 16u
-	&& offsetof(assets::SCatalogColumn, bMultiValue) == 17u && offsetof(assets::SCatalogColumn, Cells) == 24u
-	&& offsetof(assets::SCatalogColumn, Present) == 40u && offsetof(assets::SCatalogColumn, Ranges) == 56u
-	&& offsetof(assets::SCatalogColumn, Pool) == 72u);
-static_assert(sizeof(assets::SCatalogKeyId) == 16u && offsetof(assets::SCatalogKeyId, KeyHash) == 0u && offsetof(assets::SCatalogKeyId, RowId) == 8u);
-
-// ---- Exported functions that got a parameter within v10 ----
-
-// RegisterTransient takes its caller's place in an overload: a module resolves an export by its whole signature, so the one
-// that version 10 exported stays until the version moves. These name each by that signature; without it they do not compile.
-using RegisterTransientOfStage = assets::CStreamableHandle (*) (assets::CStreamableManager&, const assets::SDerivedIdentity&, FStringView,
-	std::span<const assets::SAssetHeapBlock>, std::span<const assets::STransientImport>);
-static_assert(std::is_same_v<decltype(static_cast<RegisterTransientOfStage>(&CAssetStage::RegisterTransient)), RegisterTransientOfStage>);
-using RegisterTransientOfManager = assets::CStreamableHandle (assets::CStreamableManager::CEngineAccess::*) (const assets::SDerivedIdentity&,
-	assets::EAssetTypeIndex, TypeId, std::span<const assets::SAssetHeapBlock>, std::span<const assets::STransientImport>, assets::ETransientPublish,
-	assets::ELoadPriority);
-static_assert(std::is_same_v<decltype(static_cast<RegisterTransientOfManager>(&assets::CStreamableManager::CEngineAccess::RegisterTransient)),
-	RegisterTransientOfManager>);
-
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 
 // Declaration order is vtable order; these pin each virtual's signature (a reorder is the headers' "never reorder" rule).
@@ -448,17 +428,16 @@ static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetTarget), const 
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::Report), void (assets::IBuildContext::*) (const SDiagnostic&)>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::IsCancelled), bool (assets::IBuildContext::*) () const>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetAsset), const assets::SBuildAssetInfo& (assets::IBuildContext::*) () const>);
-// v10 (M9a): the two members M9a appended (decisions 12, 16; S1's F2 gave GetSubAssetRemap the target's asset type).
+// After GetAsset, in this order: intermediates and remaps (M9a decisions 12, 16), the external tools (M9c decision 50) and
+// the renames of SubAssets.Renamed, for a builder that gives its sub-assets their ids. The tool types are Core's alone and
+// not pinned: a module's RunTool is answered Missing, since tools come from Core's code list.
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetIntermediate),
 	assets::EInputResult (assets::IBuildContext::*) (FStringView, assets::SBlobView&)>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetRemap),
 	bool (assets::IBuildContext::*) (FStringView, assets::SAssetId&, assets::EAssetTypeIndex&)>);
-// v10 (M9c decision 50): appended within v10, after GetSubAssetRemap, which a v10 module never calls. Their signatures only:
-// the tool types are Core's alone and not pinned (a module's RunTool is answered Missing, tools come from Core's code list).
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::RunTool),
-	assets::EInputResult (assets::IBuildContext::*) (const assets::SToolRequest&, assets::SToolResult&)>);   // M9c (append)
-static_assert(std::is_same_v<decltype(&assets::IBuildContext::HasTranslate), bool (assets::IBuildContext::*) () const>);   // M9c (append)
-// Appended after them: the renames of SubAssets.Renamed, for a builder that gives its sub-assets their ids.
+	assets::EInputResult (assets::IBuildContext::*) (const assets::SToolRequest&, assets::SToolResult&)>);
+static_assert(std::is_same_v<decltype(&assets::IBuildContext::HasTranslate), bool (assets::IBuildContext::*) () const>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetRenames),
 	void (assets::IBuildContext::*) (std::vector<std::pair<FString, FString>>&)>);
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::GetInfo), assets::SDataValidatorInfo (assets::IDataValidator::*) () const noexcept>);
@@ -537,16 +516,15 @@ static_assert(sizeof(assets::SImporterDesc) == 80u && alignof(assets::SImporterD
 static_assert(offsetof(assets::SImporterDesc, Name) == 0u && offsetof(assets::SImporterDesc, Extensions) == 16u);
 static_assert(offsetof(assets::SImporterDesc, AnalyzeVersion) == 32u && offsetof(assets::SImporterDesc, MainType) == 48u);
 static_assert(offsetof(assets::SImporterDesc, SettingsType) == 56u && offsetof(assets::SImporterDesc, bAvailable) == 72u);
-// SAnalyzeContext: 48 bytes since M9c's append (log decision 38, an S0 amendment): Mounts after Timings, so a v10 module,
-// which reads a context the registry made, finds every member before it where it was (40 bytes before M9c).
-static_assert(sizeof(assets::SAnalyzeContext) == 48u);   // M9c (append)
+// SAnalyzeContext: the registry makes it and a module reads it, so it grows by appending.
+static_assert(sizeof(assets::SAnalyzeContext) == 48u);
 static_assert(offsetof(assets::SAnalyzeContext, FilterUser) == 0u && offsetof(assets::SAnalyzeContext, IsTypeIncluded) == 8u);
 static_assert(offsetof(assets::SAnalyzeContext, TreeCache) == 16u && offsetof(assets::SAnalyzeContext, Lookup) == 24u);
 static_assert(offsetof(assets::SAnalyzeContext, Timings) == 32u);
-static_assert(offsetof(assets::SAnalyzeContext, Mounts) == 40u);   // M9c (append)
+static_assert(offsetof(assets::SAnalyzeContext, Mounts) == 40u);
 static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::IsTypeIncluded), bool (*) (const void*, TypeId)>);
 static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::Lookup), const SValidateLookup*>);
-static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::Mounts), const assets::CMountTable*>);   // M9c (append)
+static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::Mounts), const assets::CMountTable*>);
 // SAnalyzeInput: 88 bytes, SourceFile at 56, Context at 80.
 static_assert(sizeof(assets::SAnalyzeInput) == 56u + PathBytes);
 static_assert(offsetof(assets::SAnalyzeInput, FileMountPath) == 0u && offsetof(assets::SAnalyzeInput, Path) == 24u);
@@ -621,23 +599,11 @@ static_assert(sizeof(assets::SDataValidateContext) == 16u && offsetof(assets::SD
 static_assert(std::is_same_v<decltype(assets::SDataValidateContext::ReportFn),
 	void (*) (void*, ESeverity, assets::SAssetId64, FStringView, FStringView)>);
 
-// ---- The material façade and SMaterial (v10, M9a decisions 4, 5: a façade over frt.Material until v11) ----
+// ---- SMaterial (v10, M9a decision 4) ----
 
-// SGameContext::Materials reaches game code by reference, and every member of CMaterialLibrary is out of line with its state
-// behind one pointer, so neither its size nor its members are pinned. What game code compiles against is pinned instead:
-// LoadOrCreateMaterial's signature, the TAssetPtr<SMaterial> it returns (one HAsset), and SMaterial's v10 layout, which game
-// code builds (the default it passes) and reads. ForEachMaterial is gone (decision 5). The engine-only members are on
-// CEngineAccess, which only CEngine, Core-Test's fixture and the model façade construct.
-static_assert(std::is_same_v<decltype(&graphics::CMaterialLibrary::LoadOrCreateMaterial),
-	assets::TAssetPtr<graphics::SMaterial> (graphics::CMaterialLibrary::*) (const std::filesystem::path&, const graphics::SMaterial&)>);
+// What game code reads through a TAssetPtr<SMaterial> (one HAsset) and builds for CAssetManager::RegisterTransient and
+// SRenderModel::FromMesh. Its textures are TSoftAssetRef<STexture> ids (8 bytes each). 152 bytes in every configuration.
 static_assert(sizeof(assets::TAssetPtr<graphics::SMaterial>) == 8u);
-static_assert(!std::is_constructible_v<graphics::CMaterialLibrary::CEngineAccess, graphics::CMaterialLibrary&>,
-	"no engine-only member is public on a game-facing class");
-static_assert(std::is_same_v<decltype(test::CMaterialTestAccess::Engine(std::declval<graphics::CMaterialLibrary&>())),
-	graphics::CMaterialLibrary::CEngineAccess>);
-
-// SMaterial v10 (decision 4): its texture paths are TSoftAssetRef<STexture> ids (8 bytes each); SourcePath, LastWriteTime,
-// Version, RuntimeIndex, the shader names, the raster members and their enums are gone. 152 bytes in every configuration.
 constexpr uint32 StringBytes = sizeof(FString);                                    // 24
 static_assert(StringBytes == 24u);
 static_assert(sizeof(SColor) == 16u && alignof(SColor) == 4u);
@@ -677,7 +643,7 @@ static_assert(offsetof(graphics::SMaterial, Transmission) == 140u);
 static_assert(offsetof(graphics::SMaterial, Flags) == 144u);
 static_assert(sizeof(graphics::SMaterial) == 152u);
 
-// ---- Models, meshes and their handles (v10, M9a decisions 2, 3, 5, 34) ----
+// ---- Models, meshes and their handles (v10, M9a decisions 2, 3, 34) ----
 
 // TAssetSpan (decision 3): { SAssetHeapBlock Block; const T* Data; uint64 Count; }, inline only.
 static_assert(sizeof(assets::SAssetHeapBlock) == 8u);
@@ -713,13 +679,11 @@ static_assert(sizeof(assets::TAssetHandle<graphics::SMesh>) == 8u);
 static_assert(std::is_same_v<decltype(graphics::Comp_RenderModel::Model), assets::TAssetPtr<graphics::SRenderModel>>);
 static_assert(sizeof(graphics::Comp_RenderModel) == 12u && alignof(graphics::Comp_RenderModel) == 4u
 	&& offsetof(graphics::Comp_RenderModel, Model) == 0u && offsetof(graphics::Comp_RenderModel, bVisible) == 8u);
-// What makes them (decisions 3, 5, 34): MakeMesh, FromMesh and the model façade until v11.
+// What makes them in code (decisions 3, 34): MakeMesh and FromMesh.
 static_assert(std::is_same_v<decltype(&graphics::MakeMesh),
 	graphics::SMesh (*) (std::span<const graphics::SVertex>, std::span<const uint32>)>);
 static_assert(std::is_same_v<decltype(&graphics::SRenderModel::FromMesh),
 	assets::TAssetPtr<graphics::SRenderModel> (*) (graphics::SMesh&&, assets::TAssetPtr<graphics::SMaterial>)>);
-static_assert(std::is_same_v<decltype(&graphics::SRenderModel::LoadFromFile),
-	assets::TAssetPtr<graphics::SRenderModel> (*) (const std::filesystem::path&, graphics::CMaterialLibrary&)>);
 
 // ---- IAssetType and what it passes (v10, M9a decision 7: frozen at 10; the contexts grow only by appending) ----
 
@@ -800,6 +764,189 @@ static_assert(offsetof(assets::TRowRef<SAbiTarget>, Table) == 0u && offsetof(ass
 static_assert(offsetof(assets::TSoftRowRef<SAbiTarget>, Table) == 0u && offsetof(assets::TSoftRowRef<SAbiTarget>, RowId) == 8u);
 static_assert(sizeof(assets::SRowKey) == 16u && offsetof(assets::SRowKey, RowId) == 8u);
 
+// ---- Input maps (v11, §14.4): the payloads a game reads and the evaluator it owns ----
+
+static_assert(sizeof(input::EInputActionKind) == 1u && static_cast<uint32>(input::EInputActionKind::Button) == 0u
+	&& static_cast<uint32>(input::EInputActionKind::Axis) == 1u);
+static_assert(sizeof(input::SInputActionData) == 1u && offsetof(input::SInputActionData, Kind) == 0u);
+static_assert(sizeof(input::SInputActionEntry) == 40u + sizeof(TArray<FString>) && alignof(input::SInputActionEntry) == 8u);
+static_assert(offsetof(input::SInputActionEntry, Name) == 0u && offsetof(input::SInputActionEntry, Action) == 24u
+	&& offsetof(input::SInputActionEntry, KindOverride) == 32u && offsetof(input::SInputActionEntry, Bindings) == 40u);
+static_assert(std::is_same_v<decltype(input::SInputActionEntry::Action), assets::TAssetRef<input::SInputActionData>>
+	&& std::is_same_v<decltype(input::SInputActionEntry::KindOverride), std::optional<input::EInputActionKind>>
+	&& std::is_same_v<decltype(input::SInputActionEntry::Bindings), TArray<FString>>);
+static_assert(std::is_same_v<decltype(input::SInputActionMapData::Actions), TArray<input::SInputActionEntry>>);
+static_assert(sizeof(input::SInputActionMapData) == sizeof(TArray<input::SInputActionEntry>)
+	&& offsetof(input::SInputActionMapData, Actions) == 0u);
+static_assert(sizeof(input::SInputActionState) == 8u && alignof(input::SInputActionState) == 4u);
+static_assert(offsetof(input::SInputActionState, bDown) == 0u && offsetof(input::SInputActionState, bPressed) == 1u
+	&& offsetof(input::SInputActionState, bReleased) == 2u && offsetof(input::SInputActionState, Value) == 4u);
+
+// CInputMapEvaluator: a game holds one by value, so its size is the pin - one pointer to a state Core makes, reads and frees -
+// and every member of it is an export.
+static_assert(sizeof(input::CInputMapEvaluator) == 8u && alignof(input::CInputMapEvaluator) == 8u);
+static_assert(std::is_default_constructible_v<input::CInputMapEvaluator>
+	&& std::is_constructible_v<input::CInputMapEvaluator, assets::TAssetPtr<input::SInputActionMapData>>
+	&& !std::is_convertible_v<assets::TAssetPtr<input::SInputActionMapData>, input::CInputMapEvaluator>);
+static_assert(std::is_nothrow_move_constructible_v<input::CInputMapEvaluator> && std::is_nothrow_move_assignable_v<input::CInputMapEvaluator>
+	&& !std::is_copy_constructible_v<input::CInputMapEvaluator> && !std::is_copy_assignable_v<input::CInputMapEvaluator>);
+FRT_PIN_SIGNATURE(input::CInputMapEvaluator::SetMap, void (input::CInputMapEvaluator::*) (assets::TAssetPtr<input::SInputActionMapData>));
+FRT_PIN_SIGNATURE(input::CInputMapEvaluator::GetMap,
+	const assets::TAssetPtr<input::SInputActionMapData>& (input::CInputMapEvaluator::*) () const noexcept);
+FRT_PIN_SIGNATURE(input::CInputMapEvaluator::Evaluate, void (input::CInputMapEvaluator::*) (const input::CInputSystem*, input::WindowId));
+FRT_PIN_SIGNATURE(input::CInputMapEvaluator::FindActionState,
+	const input::SInputActionState* (input::CInputMapEvaluator::*) (FStringView) const);
+FRT_PIN_SIGNATURE(input::CInputMapEvaluator::GetActionStates,
+	std::span<const input::SInputActionState> (input::CInputMapEvaluator::*) () const);
+
+// ---- CAssetManager and CLoadSet (v11): what a game passes, and each export it calls ----
+
+static_assert(sizeof(assets::SDerivedIdentity) == 24u && alignof(assets::SDerivedIdentity) == 8u);
+static_assert(offsetof(assets::SDerivedIdentity, Generator) == 0u && offsetof(assets::SDerivedIdentity, ParamsHash) == 16u);
+static_assert(sizeof(assets::SPrimaryAssetId) == 32u && alignof(assets::SPrimaryAssetId) == 8u);
+static_assert(offsetof(assets::SPrimaryAssetId, AliasId) == 0u && offsetof(assets::SPrimaryAssetId, Name) == 8u);
+FRT_PIN_SIGNATURE(assets::SPrimaryAssetId::Parse, std::optional<assets::SPrimaryAssetId> (*) (FStringView));
+FRT_PIN_SIGNATURE(assets::SPrimaryAssetId::AppendText, void (assets::SPrimaryAssetId::*) (FString&) const);
+
+// SAssetQuery and its terms, which a game fills by the builder's calls or member by member. New enumerators are appended.
+static_assert(sizeof(assets::ECompare) == 1u && static_cast<uint32>(assets::ECompare::Eq) == 0u && static_cast<uint32>(assets::ECompare::Ne) == 1u
+	&& static_cast<uint32>(assets::ECompare::Lt) == 2u && static_cast<uint32>(assets::ECompare::Le) == 3u
+	&& static_cast<uint32>(assets::ECompare::Gt) == 4u && static_cast<uint32>(assets::ECompare::Ge) == 5u
+	&& static_cast<uint32>(assets::ECompare::In) == 6u && static_cast<uint32>(assets::ECompare::Prefix) == 7u
+	&& static_cast<uint32>(assets::ECompare::Contains) == 8u && static_cast<uint32>(assets::ECompare::Exists) == 9u
+	&& static_cast<uint32>(assets::ECompare::Missing) == 10u && static_cast<uint32>(assets::ECompare::Match) == 11u);
+static_assert(sizeof(assets::ERecordScope) == 1u && static_cast<uint32>(assets::ERecordScope::Assets) == 0u
+	&& static_cast<uint32>(assets::ERecordScope::Rows) == 1u && static_cast<uint32>(assets::ERecordScope::SubAssets) == 2u
+	&& static_cast<uint32>(assets::ERecordScope::All) == 3u);
+static_assert(sizeof(assets::ESystemPredicate) == 1u && assets::SystemPredicateCount == 10u
+	&& static_cast<uint32>(assets::ESystemPredicate::BrokenRef) == 0u && static_cast<uint32>(assets::ESystemPredicate::Unused) == 1u
+	&& static_cast<uint32>(assets::ESystemPredicate::LegacyRef) == 2u && static_cast<uint32>(assets::ESystemPredicate::Excluded) == 3u
+	&& static_cast<uint32>(assets::ESystemPredicate::Problem) == 4u && static_cast<uint32>(assets::ESystemPredicate::StaleTags) == 5u
+	&& static_cast<uint32>(assets::ESystemPredicate::Primary) == 6u && static_cast<uint32>(assets::ESystemPredicate::Redirected) == 7u
+	&& static_cast<uint32>(assets::ESystemPredicate::Unsaved) == 8u && static_cast<uint32>(assets::ESystemPredicate::PendingMeta) == 9u);
+static_assert(sizeof(assets::EQueryGraphDirection) == 1u && static_cast<uint32>(assets::EQueryGraphDirection::References) == 0u
+	&& static_cast<uint32>(assets::EQueryGraphDirection::ReferencedBy) == 1u);
+static_assert(sizeof(assets::SQueryType) == 32u && offsetof(assets::SQueryType, Name) == 0u && offsetof(assets::SQueryType, bIncludeDerived) == 24u
+	&& offsetof(assets::SQueryType, Column) == 28u);
+static_assert(sizeof(assets::SQueryFolder) == 32u && offsetof(assets::SQueryFolder, MountPath) == 0u
+	&& offsetof(assets::SQueryFolder, bRecursive) == 24u && offsetof(assets::SQueryFolder, Column) == 28u);
+static_assert(sizeof(assets::SQueryLabel) == 32u && offsetof(assets::SQueryLabel, Label) == 0u && offsetof(assets::SQueryLabel, bExclude) == 24u
+	&& offsetof(assets::SQueryLabel, Column) == 28u);
+static_assert(sizeof(assets::SQueryTable) == 56u && offsetof(assets::SQueryTable, Table) == 0u && offsetof(assets::SQueryTable, Name) == 24u
+	&& offsetof(assets::SQueryTable, Column) == 48u);
+static_assert(sizeof(assets::SQueryPredicate) == 40u + VectorBytes && offsetof(assets::SQueryPredicate, Key) == 0u
+	&& offsetof(assets::SQueryPredicate, Op) == 24u && offsetof(assets::SQueryPredicate, Values) == 32u
+	&& offsetof(assets::SQueryPredicate, Column) == 32u + VectorBytes);
+static_assert(std::is_same_v<decltype(assets::SQueryPredicate::Values), std::vector<assets::STagValue>>);
+static_assert(sizeof(assets::SQueryGraph) == 64u && offsetof(assets::SQueryGraph, Direction) == 0u && offsetof(assets::SQueryGraph, Target) == 8u
+	&& offsetof(assets::SQueryGraph, TargetText) == 32u && offsetof(assets::SQueryGraph, bTransitive) == 56u
+	&& offsetof(assets::SQueryGraph, Mask) == 58u && offsetof(assets::SQueryGraph, Column) == 60u);
+static_assert(sizeof(assets::SQuerySystemPredicate) == 8u && offsetof(assets::SQuerySystemPredicate, Predicate) == 0u
+	&& offsetof(assets::SQuerySystemPredicate, Column) == 4u);
+static_assert(sizeof(assets::SQueryText) == 32u && offsetof(assets::SQueryText, Text) == 0u && offsetof(assets::SQueryText, Column) == 24u);
+static_assert(sizeof(assets::SQueryOrder) == 32u && offsetof(assets::SQueryOrder, Key) == 0u && offsetof(assets::SQueryOrder, bAscending) == 24u
+	&& offsetof(assets::SQueryOrder, Column) == 28u);
+static_assert(sizeof(assets::SQueryAnyOf) == VectorBytes && offsetof(assets::SQueryAnyOf, Alternatives) == 0u);
+static_assert(std::is_same_v<decltype(assets::SQueryAnyOf::Alternatives), std::vector<assets::SAssetQuery>>);
+// SAssetQuery: 296 bytes, Records at 96, Tables at 104, Order at 248.
+static_assert(sizeof(assets::SAssetQuery) == 56u + 10u * VectorBytes && alignof(assets::SAssetQuery) == 8u);
+static_assert(offsetof(assets::SAssetQuery, Types) == 0u && offsetof(assets::SAssetQuery, Folders) == VectorBytes
+	&& offsetof(assets::SAssetQuery, Labels) == 2u * VectorBytes && offsetof(assets::SAssetQuery, Guids) == 3u * VectorBytes
+	&& offsetof(assets::SAssetQuery, Records) == 4u * VectorBytes && offsetof(assets::SAssetQuery, Tables) == 8u + 4u * VectorBytes
+	&& offsetof(assets::SAssetQuery, Predicates) == 8u + 5u * VectorBytes && offsetof(assets::SAssetQuery, AnyOfGroups) == 8u + 6u * VectorBytes
+	&& offsetof(assets::SAssetQuery, TextTerms) == 8u + 7u * VectorBytes && offsetof(assets::SAssetQuery, Graph) == 8u + 8u * VectorBytes
+	&& offsetof(assets::SAssetQuery, SystemPredicates) == 8u + 9u * VectorBytes && offsetof(assets::SAssetQuery, Order) == 8u + 10u * VectorBytes
+	&& offsetof(assets::SAssetQuery, LimitCount) == 48u + 10u * VectorBytes && offsetof(assets::SAssetQuery, OffsetCount) == 52u + 10u * VectorBytes);
+static_assert(std::is_same_v<decltype(assets::SAssetQuery::Types), std::vector<assets::SQueryType>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Folders), std::vector<assets::SQueryFolder>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Labels), std::vector<assets::SQueryLabel>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Guids), std::vector<assets::SAssetId>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Tables), std::vector<assets::SQueryTable>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Predicates), std::vector<assets::SQueryPredicate>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::AnyOfGroups), std::vector<assets::SQueryAnyOf>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::TextTerms), std::vector<assets::SQueryText>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Graph), std::vector<assets::SQueryGraph>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::SystemPredicates), std::vector<assets::SQuerySystemPredicate>>
+	&& std::is_same_v<decltype(assets::SAssetQuery::Order), std::optional<assets::SQueryOrder>>);
+FRT_PIN_SIGNATURE(assets::SAssetQuery::OfType, assets::SAssetQuery& (assets::SAssetQuery::*) (FStringView, bool));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::WithId, assets::SAssetQuery& (assets::SAssetQuery::*) (const assets::SAssetId&));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::RowsOf, assets::SAssetQuery& (assets::SAssetQuery::*) (const assets::SAssetId&));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::RowsOf, assets::SAssetQuery& (assets::SAssetQuery::*) (FStringView));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::Where, assets::SAssetQuery& (assets::SAssetQuery::*) (FStringView, assets::ECompare, assets::STagValue));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::Where, assets::SAssetQuery& (assets::SAssetQuery::*) (FStringView, assets::ECompare));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::WhereIn, assets::SAssetQuery& (assets::SAssetQuery::*) (FStringView, std::span<const assets::STagValue>));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::AnyOf, assets::SAssetQuery& (assets::SAssetQuery::*) (std::initializer_list<assets::SAssetQuery>));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::AnyOf, assets::SAssetQuery& (assets::SAssetQuery::*) (std::vector<assets::SAssetQuery>));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::OrderBy, assets::SAssetQuery& (assets::SAssetQuery::*) (FStringView, bool));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::Limit, assets::SAssetQuery& (assets::SAssetQuery::*) (uint32, uint32));
+FRT_PIN_SIGNATURE(assets::SAssetQuery::Parse, std::optional<assets::SAssetQuery> (*) (FStringView, SDiagnostic*));
+
+// CAssetManager reaches a game by reference; its typed loads, tags and registrations are templates over the untyped exports
+// below. A member may be added within a version; one of these does not change without a bump.
+FRT_PIN_SIGNATURE(assets::CAssetManager::Resolve,
+	std::optional<assets::SAssetId64> (assets::CAssetManager::*) (assets::SAssetRefConst) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::Resolve, std::optional<assets::SAssetId64> (assets::CAssetManager::*) (FStringView) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::Resolve,
+	std::optional<assets::SAssetId64> (assets::CAssetManager::*) (const assets::SPrimaryAssetId&) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::GetPrimaryAssetIds,
+	void (assets::CAssetManager::*) (FStringView, std::vector<assets::SPrimaryAssetId>&) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::Query,
+	uint32 (assets::CAssetManager::*) (const assets::SAssetQuery&, std::vector<assets::SAssetId64>&, SDiagnostic*) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::QueryRows,
+	uint32 (assets::CAssetManager::*) (const assets::SAssetQuery&, std::vector<assets::SRowKey>&, SDiagnostic*) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::GetTagValue,
+	bool (assets::CAssetManager::*) (assets::SAssetId64, FStringView, FStringView, assets::STagValue&) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadPrimary, assets::CStreamableHandle (assets::CAssetManager::*) (const assets::SPrimaryAssetId&,
+	std::initializer_list<FStringView>, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadPrimary, assets::CStreamableHandle (assets::CAssetManager::*) (assets::SAssetId64,
+	std::initializer_list<FStringView>, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadPrimaries, assets::CStreamableHandle (assets::CAssetManager::*) (std::span<const assets::SAssetId64>,
+	std::initializer_list<FStringView>, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadByQuery,
+	assets::CStreamableHandle (assets::CAssetManager::*) (const assets::SAssetQuery&, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadRows,
+	assets::CStreamableHandle (assets::CAssetManager::*) (std::span<const assets::SRowKey>, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::ChangeBundles, void (assets::CAssetManager::*) (assets::CStreamableHandle&,
+	std::initializer_list<FStringView>, std::initializer_list<FStringView>));
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadNowSlot, assets::HAsset (assets::CAssetManager::*) (assets::SAssetRefConst, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::LoadNowSlot, assets::HAsset (assets::CAssetManager::*) (FStringView, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::TryGetSlot, assets::HAsset (assets::CAssetManager::*) (assets::SAssetRefConst) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::TryGetSlot, assets::HAsset (assets::CAssetManager::*) (const assets::SPrimaryAssetId&) const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::ReadRaw,
+	bool (assets::CAssetManager::*) (assets::SAssetRefConst, std::vector<uint8>&, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::RegisterTransientPayload, assets::CStreamableHandle (assets::CAssetManager::*) (FStringView, void*,
+	const assets::SDerivedIdentity&, std::source_location));
+FRT_PIN_SIGNATURE(assets::CAssetManager::GetStreamableManager, assets::CStreamableManager& (assets::CAssetManager::*) ());
+FRT_PIN_SIGNATURE(assets::CAssetManager::GetCatalog, const assets::ICatalog& (assets::CAssetManager::*) () const);
+FRT_PIN_SIGNATURE(assets::CAssetManager::IsIdle, bool (assets::CAssetManager::*) () const);
+
+// CLoadSet reaches a game by reference, or as a set of its own: one pointer.
+static_assert(sizeof(assets::CLoadSet) == 8u);
+FRT_PIN_SIGNATURE(assets::CLoadSet::Preload,
+	void (assets::CLoadSet::*) (std::initializer_list<assets::SAssetRefConst>, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CLoadSet::Preload,
+	void (assets::CLoadSet::*) (std::span<const assets::SAssetId64>, assets::ELoadPriority, std::source_location));
+FRT_PIN_SIGNATURE(assets::CLoadSet::WaitUntilComplete, bool (assets::CLoadSet::*) (double));
+FRT_PIN_SIGNATURE(assets::CLoadSet::IsComplete, bool (assets::CLoadSet::*) () const);
+FRT_PIN_SIGNATURE(assets::CLoadSet::Add, void (assets::CLoadSet::*) (assets::CStreamableHandle&&));
+FRT_PIN_SIGNATURE(assets::CLoadSet::AddSlot, void (assets::CLoadSet::*) (assets::HAsset));
+FRT_PIN_SIGNATURE(assets::CLoadSet::Clear, void (assets::CLoadSet::*) ());
+FRT_PIN_SIGNATURE(assets::CLoadSet::Transition, void (*) (assets::CLoadSet&, assets::CLoadSet&, std::span<const assets::SAssetId64>,
+	std::initializer_list<FStringView>, std::source_location));
+
+// ---- Component pools (v11): a module compiles the pool of each component it names, and Core calls it through this ----
+
+static_assert(std::has_virtual_destructor_v<IComponentPool> && sizeof(IComponentPool) == 8u);
+FRT_PIN_SIGNATURE(IComponentPool::GetComponentId, ComponentId (IComponentPool::*) () const);
+FRT_PIN_SIGNATURE(IComponentPool::Count, uint32 (IComponentPool::*) () const);
+FRT_PIN_SIGNATURE(IComponentPool::Contains, bool (IComponentPool::*) (EntityId) const);
+FRT_PIN_SIGNATURE(IComponentPool::Remove, void (IComponentPool::*) (EntityId));
+FRT_PIN_SIGNATURE(IComponentPool::EntityAt, EntityId (IComponentPool::*) (uint32) const);
+FRT_PIN_SIGNATURE(IComponentPool::CreateEmpty, IComponentPool* (IComponentPool::*) () const);
+FRT_PIN_SIGNATURE(IComponentPool::CopyFrom, void (IComponentPool::*) (const IComponentPool&));
+FRT_PIN_SIGNATURE(IComponentPool::GetVersion, uint64 (IComponentPool::*) () const);
+FRT_PIN_SIGNATURE(IComponentPool::GetStructuralVersion, uint64 (IComponentPool::*) () const);
+
 
 TEST(GameModuleAbiTest, AGameWithoutTypesNeedsNoRegisterTypesOfItsOwn)
 {
@@ -815,25 +962,23 @@ TEST(GameModuleAbiTest, AGameWithoutTypesNeedsNoRegisterTypesOfItsOwn)
 	EXPECT_EQ(registrar.Validators.Register, nullptr);
 }
 
-TEST(GameModuleAbiTest, SGameContextHoldsItsReferencesInTheV9Order)
+TEST(GameModuleAbiTest, SGameContextHoldsItsReferencesInTheV11Order)
 {
-	// Seven distinct addresses bound to the members in declaration order, then read back slot by slot: a reference member
+	// Five distinct addresses bound to the members in declaration order, then read back slot by slot: a reference member
 	// is stored as the address it refers to, so the k-th 8 bytes of the context must hold the k-th address.
-	alignas(8) unsigned char objects[7][8] = {};
+	alignas(8) unsigned char objects[5][8] = {};
 	const SGameContext context {
 		*reinterpret_cast<CWorldScene*>(objects[0]),
 		*reinterpret_cast<assets::CAssetManager*>(objects[1]),
 		*reinterpret_cast<assets::CLoadSet*>(objects[2]),
 		*reinterpret_cast<assets::CLoadSet*>(objects[3]),
-		*reinterpret_cast<graphics::CMaterialLibrary*>(objects[4]),
-		*reinterpret_cast<input::CInputActionLibrary*>(objects[5]),
-		*reinterpret_cast<const config::CConfig*>(objects[6]),
+		*reinterpret_cast<const config::CConfig*>(objects[4]),
 	};
-	const void* slots[7] = {};
+	const void* slots[5] = {};
 	static_assert(sizeof(slots) == sizeof(SGameContext));
 	std::memcpy(slots, &context, sizeof(slots));
-	const char* const names[7] = { "World", "Assets", "WorldAssets", "ModuleAssets", "Materials", "InputActions", "Config" };
-	for (uint32 i = 0u; i < 7u; ++i)
+	const char* const names[5] = { "World", "Assets", "WorldAssets", "ModuleAssets", "Config" };
+	for (uint32 i = 0u; i < 5u; ++i)
 	{
 		EXPECT_EQ(slots[i], static_cast<const void*>(objects[i])) << names[i] << " is not at offset " << i * 8u;
 	}
@@ -1111,4 +1256,68 @@ TEST(GameModuleAbiTest, TheReferenceValueTypesAreNullUntilSet)
 	EXPECT_FALSE(row.IsNull());
 	EXPECT_EQ(row.GetKey(), (assets::SRowKey { assets::SAssetId64 { 42u }, 7u }));
 	EXPECT_EQ(row, (assets::TRowRef<SAbiTarget> { assets::SAssetId64 { 42u }, 7u }));
+}
+
+// The same for IComponentPool, the other way round: the module compiles the vtable (TComponentPool of its own components) and
+// Core calls it. A pool compiled against the header is called through a copy of the slots version 11 pinned.
+namespace
+{
+namespace frozen_v11
+{
+class IComponentPool
+{
+public:
+	virtual ~IComponentPool () = default;
+	virtual ComponentId GetComponentId () const = 0;
+	virtual uint32 Count () const = 0;
+	virtual bool Contains (EntityId Entity) const = 0;
+	virtual void Remove (EntityId Entity) = 0;
+	virtual EntityId EntityAt (uint32 DenseIndex) const = 0;
+	virtual frt::IComponentPool* CreateEmpty () const = 0;
+	virtual void CopyFrom (const frt::IComponentPool& Source) = 0;
+	virtual uint64 GetVersion () const = 0;
+	virtual uint64 GetStructuralVersion () const = 0;
+};
+}
+
+class CPoolProbe final : public IComponentPool
+{
+public:
+	ComponentId GetComponentId () const override { Called = "GetComponentId"; return {}; }
+	uint32 Count () const override { Called = "Count"; return 0u; }
+	bool Contains (EntityId) const override { Called = "Contains"; return false; }
+	void Remove (EntityId) override { Called = "Remove"; }
+	EntityId EntityAt (uint32) const override { Called = "EntityAt"; return {}; }
+	IComponentPool* CreateEmpty () const override { Called = "CreateEmpty"; return nullptr; }
+	void CopyFrom (const IComponentPool&) override { Called = "CopyFrom"; }
+	uint64 GetVersion () const override { Called = "GetVersion"; return 0u; }
+	uint64 GetStructuralVersion () const override { Called = "GetStructuralVersion"; return 0u; }
+
+	mutable const char* Called = "";
+};
+}
+
+TEST(GameModuleAbiTest, IComponentPoolsVtableKeepsItsSlotOrder)
+{
+	CPoolProbe probe;
+	frozen_v11::IComponentPool& frozen = *reinterpret_cast<frozen_v11::IComponentPool*>(static_cast<IComponentPool*>(&probe));
+	const auto reached = [&probe] { return FString(probe.Called); };
+	(void)frozen.GetComponentId();
+	EXPECT_EQ(reached(), "GetComponentId");
+	(void)frozen.Count();
+	EXPECT_EQ(reached(), "Count");
+	(void)frozen.Contains({});
+	EXPECT_EQ(reached(), "Contains");
+	frozen.Remove({});
+	EXPECT_EQ(reached(), "Remove");
+	(void)frozen.EntityAt(0u);
+	EXPECT_EQ(reached(), "EntityAt");
+	(void)frozen.CreateEmpty();
+	EXPECT_EQ(reached(), "CreateEmpty");
+	frozen.CopyFrom(probe);
+	EXPECT_EQ(reached(), "CopyFrom");
+	(void)frozen.GetVersion();
+	EXPECT_EQ(reached(), "GetVersion");
+	(void)frozen.GetStructuralVersion();
+	EXPECT_EQ(reached(), "GetStructuralVersion");
 }

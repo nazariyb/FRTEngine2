@@ -1,0 +1,275 @@
+// README.md's "ABI version 11" note, compiled and run as it is written: the source edits it asks of a version 10 game, in a
+// game that has all of them (the frozen Demo, Core-Test/FrozenTemplates/v10, needs the input map's alone). Invariants:
+// - the edits compile with the includes the note names, above every other include of this file (the precompiled header holds
+//   the standard library and the string types only): what a signature or an include of the note gets wrong does not build;
+// - played as a host plays a game - BuildWorld and BeginPlay each in a loading phase - it holds a Ready model, a Ready
+//   material and a material made in code, and its map's actions follow the device, with no synchronous load and no LOAD00x
+//   line; a Tick without a device releases what was held;
+// - over a project without the map: BeginPlay logs one LOAD001, the game holds no map, Tick runs, and nothing under Content/
+//   is written, where version 10 made the file.
+
+// What a version 10 game that loads a model by path includes already.
+#include "GameInstance.h"
+#include "Graphics/Model.h"
+// The note's.
+#include "Input/InputActionData.h"
+#include "Input/InputMapEvaluator.h"
+#include "Assets/AssetRefConst.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
+
+namespace
+{
+using namespace frt;
+
+// FRT_ASSET("<guid from its .meta>", "<its mount path>") for each file version 10 named by path.
+constexpr assets::SAssetRefConst Map = FRT_ASSET("7e8d9bb3b8b7450b958b27b53d5f659c", "/Project/Input/IAM_Editor.frt");
+constexpr assets::SAssetRefConst Duck = FRT_ASSET("38cc1301eff24814951eedafd5800f8d", "/Project/Models/Duck/Duck.gltf");
+constexpr assets::SAssetRefConst Paint = FRT_ASSET("5f0c1d2e3b4a49688796a5b4c3d2e1f0", "/Project/Paint.frt");
+
+class CNoteGame final : public GameInstance
+{
+public:
+	void BuildWorld (const SGameContext& Context) override
+	{
+		// Edit 2, was: Model = graphics::SRenderModel::LoadFromFile(content / "Models/Duck/Duck.gltf", Context.Materials);
+		// Edit 3, was: Material = Context.Materials.LoadOrCreateMaterial(content / "Paint.frt", {});
+		Context.WorldAssets.Preload({ Duck, Paint });
+		Context.WorldAssets.WaitUntilComplete();
+		Model = Context.Assets.TryGet<graphics::SRenderModel>(Duck);
+		Material = Context.Assets.TryGet<graphics::SMaterial>(Paint);
+		// Edit 3, a material with no file, was: Glow = Context.Materials.LoadOrCreateMaterial("", glow);
+		graphics::SMaterial glow;
+		glow.EmissiveIntensity = GlowIntensity;
+		Glow = Context.Assets.RegisterTransient<graphics::SMaterial>(std::move(glow), { "NoteGame.Glow", static_cast<uint64>(GlowIntensity) });
+	}
+
+	void BeginPlay (const SGameContext& Context) override
+	{
+		// Edit 1, was: Actions = Context.InputActions.LoadOrCreateActionMap(content / "Input/IAM_Editor.frtinputmap");
+		Context.WorldAssets.Preload({ Map });
+		Context.WorldAssets.WaitUntilComplete();
+		Input = input::CInputMapEvaluator(Context.Assets.TryGet<input::SInputActionMapData>(Map));
+	}
+
+	void Tick (const SGameContext&, const SGameFrame& Frame) override
+	{
+		++Ticks;
+		Input.Evaluate(Frame.Input.Device);
+		// Was: Actions->ActionMap.FindActionState(...), and OnActionEvent for the two counts.
+		if (const input::SInputActionState* const forward = Input.FindActionState("IA_MoveForward"))
+		{
+			Forward = forward->Value;
+			Presses += forward->bPressed ? 1u : 0u;
+			Releases += forward->bReleased ? 1u : 0u;
+		}
+	}
+
+	static constexpr float GlowIntensity = 4.0f;
+	assets::TAssetPtr<graphics::SRenderModel> Model;
+	assets::TAssetPtr<graphics::SMaterial> Material;
+	assets::TAssetPtr<graphics::SMaterial> Glow;
+	input::CInputMapEvaluator Input;
+	float Forward = 0.0f;
+	uint32 Presses = 0u;
+	uint32 Releases = 0u;
+	uint32 Ticks = 0u;
+};
+}
+
+// ---------------- The host ----------------
+
+#include <gtest/gtest.h>
+
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS
+#include <filesystem>
+#include <system_error>
+#include <vector>
+
+#include "TestCommon.h"
+#include "Graphics/MaterialStageWorld.h"
+#include "Input/FlyInputFiles.h"
+#include "Log/LogCapture.h"
+
+#include "EnginePaths.h"
+#include "Input/InputSystem.h"
+#include "Input/PlatformInput.h"
+#include "WorldScene.h"
+
+namespace
+{
+using test::material_stage::CMaterialStage;
+
+constexpr input::WindowId NoteWindow = 43u;
+
+void SendW (bool bDown)
+{
+	input::SKeyboardEventData data;
+	data.Header.Window = NoteWindow;
+	data.Key = input::KeyCode::W;
+	data.Action = bDown ? input::EInputAction::Pressed : input::EInputAction::Released;
+	input::CPlatformInputQueue::Enqueue(data);
+}
+
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
+{
+	uint32 count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Line.Contains(Text) ? 1u : 0u;
+	}
+	return count;
+}
+
+// Every file and folder below Dir: its path, its size and its write time.
+std::vector<FString> List (const std::filesystem::path& Dir)
+{
+	std::vector<FString> out;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(Dir))
+	{
+		out.push_back(FString::Format("{} {} {}", FString::FromPath(entry.path().lexically_relative(Dir)), entry.is_regular_file() ? entry.file_size() : 0u,
+			entry.last_write_time().time_since_epoch().count()));
+	}
+	std::ranges::sort(out);
+	return out;
+}
+
+// World's project: the Demo template's Duck folder, a material with a roughness of its own and, with bMap, the fly camera's
+// input map with its actions, as `migrate documents` writes them.
+bool WriteProject (CMaterialStage& World, bool bMap)
+{
+	std::error_code ec;
+	const std::filesystem::path duck = World.Content("Models/Duck");
+	std::filesystem::create_directories(duck, ec);
+	std::filesystem::copy(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck", duck,
+		std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+	bool bWritten = !ec && test::material_stage::WriteAsset(World.Content("Paint.frt"),
+		test::material_stage::MaterialDocument("roughness: 0.25\n"), "5f0c1d2e3b4a49688796a5b4c3d2e1f0");
+	if (bMap)
+	{
+		const auto write = [&World] (const test::flyinput::SFlyInputFile& File)
+		{
+			return test::material_stage::WriteAsset(World.Content(FString::Format("Input/{}.frt", File.Name).View()), File.Document, File.Guid);
+		};
+		for (const test::flyinput::SFlyInputFile& action : test::flyinput::Actions)
+		{
+			bWritten = write(action) && bWritten;
+		}
+		bWritten = write(test::flyinput::Map) && bWritten;
+	}
+	return bWritten;
+}
+
+// Call inside a loading phase of World's manager, as a host calls BuildWorld and BeginPlay; whether the phase ended.
+template <typename TCall>
+bool InPhase (CMaterialStage& World, FStringView Name, TCall&& Call)
+{
+	assets::SLoadingPhaseScope phase = World.Manager().BeginLoadingPhase(Name);
+	Call();
+	return phase.End(120.0);
+}
+}
+
+
+TEST(MigrationNoteV11Test, TheThreeSourceEditsLoadPlayAndReleaseAsTheNoteSays)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage stage("Нотатка 迁移");
+	ASSERT_TRUE(WriteProject(stage, true));
+	ASSERT_TRUE(stage.Start().IsEmpty());
+	const uint64 syncBefore = stage.Manager().GetStats().SyncLoadsInGameplay;
+	test::CLogCapture capture;
+	{
+		CWorldScene world;
+		ASSERT_TRUE(world.Initialize());
+		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		CNoteGame game;
+		ASSERT_TRUE(InPhase(stage, "BuildWorld", [&] { game.BuildWorld(context); }));
+		ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
+
+		ASSERT_TRUE(game.Model.IsReady());
+		EXPECT_EQ(game.Model->Materials.size(), 2u) << "the Duck's";
+		ASSERT_TRUE(game.Material.IsReady());
+		EXPECT_FLOAT_EQ(game.Material->Roughness, 0.25f) << "the file's value, not a default";
+		ASSERT_TRUE(game.Glow.IsReady());
+		EXPECT_FLOAT_EQ(game.Glow->EmissiveIntensity, CNoteGame::GlowIntensity);
+		ASSERT_TRUE(game.Input.GetMap().IsReady());
+		EXPECT_EQ(game.Input.GetActionStates().size(), std::size(test::flyinput::Actions));
+
+		input::CInputSystem device;
+		device.Clear();   // what another test queued
+		device.SetDefaultWindow(NoteWindow);
+		const auto tick = [&] (const input::CInputSystem* Device)
+		{
+			device.Update(1.0f / 60.0f);
+			SGameFrame frame;
+			frame.Input.Device = Device;
+			game.Tick(context, frame);
+		};
+		tick(&device);
+		EXPECT_EQ(game.Forward, 0.0f);
+		SendW(true);
+		tick(&device);
+		EXPECT_EQ(game.Forward, 1.0f);
+		tick(&device);
+		EXPECT_EQ(game.Presses, 1u) << "held: pressed once";
+		EXPECT_EQ(game.Releases, 0u);
+		tick(nullptr);
+		EXPECT_EQ(game.Forward, 0.0f) << "a Tick without a device releases every held action";
+		EXPECT_EQ(game.Releases, 1u);
+		tick(&device);
+		EXPECT_EQ(game.Forward, 1.0f) << "the device is back, W still held";
+		SendW(false);
+		tick(&device);
+		EXPECT_EQ(game.Forward, 0.0f);
+		EXPECT_EQ(game.Presses, 2u);
+		EXPECT_EQ(game.Releases, 2u);
+		device.Clear();
+	}
+	EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, syncBefore) << "the phases waited, not the game";
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	stage.Stop();
+}
+
+TEST(MigrationNoteV11Test, AMapTheProjectLacksIsOneLoad001AndNoFileAndTheGamePlaysOn)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage stage("Нотатка 迁移 без мапи");
+	ASSERT_TRUE(WriteProject(stage, false));
+	ASSERT_TRUE(stage.Start().IsEmpty());
+	const std::vector<FString> before = List(stage.Content(""));
+	ASSERT_FALSE(before.empty());
+	{
+		CWorldScene world;
+		ASSERT_TRUE(world.Initialize());
+		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		CNoteGame game;
+		test::CLogCapture capture;
+		ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
+		EXPECT_FALSE(game.Input.GetMap().IsValid()) << "TryGet gave a null pointer";
+		input::CInputSystem device;
+		device.Clear();
+		device.SetDefaultWindow(NoteWindow);
+		SendW(true);
+		for (uint32 i = 0u; i < 3u; ++i)
+		{
+			device.Update(1.0f / 60.0f);
+			SGameFrame frame;
+			frame.Input.Device = i < 2u ? &device : nullptr;
+			game.Tick(context, frame);
+			stage.Frame();
+		}
+		device.Clear();
+		EXPECT_EQ(game.Ticks, 3u);
+		EXPECT_EQ(game.Forward, 0.0f);
+		EXPECT_TRUE(game.Input.GetActionStates().empty());
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+		EXPECT_EQ(CountLines(capture, "LOAD00"), 1u) << "and no other";
+	}
+	EXPECT_TRUE(stage.WaitIdle());
+	EXPECT_EQ(List(stage.Content("")), before) << "BeginPlay wrote below Content/";
+	stage.Stop();
+}
+#endif

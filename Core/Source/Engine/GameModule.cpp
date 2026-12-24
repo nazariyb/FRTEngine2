@@ -357,8 +357,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	if (module == nullptr)
 	{
 		// M9a decision 1: a module built for an older game API version may never reach the version check below - its imports
-		// of what version 10 removed or re-typed (FromMesh, LoadFromFile, LoadOrCreateMaterial returning v9's types) do not
-		// resolve, and the loader refuses the file before FrtGameModuleAbi can answer - so the refusal names the note too.
+		// of what a later version removed or re-typed do not resolve, and the loader refuses the file before FrtGameModuleAbi
+		// can answer - so the refusal names the note too.
 		return Fail(FString::Format("cannot load game module '{}' ({}), error {}{}{}; a module built for an older game API version fails "
 			"here when it calls what this engine removed: apply README.md's 'ABI version {}' edits, then rebuild it", requested,
 			FString::FromPath(path), error.Code, error.Message.IsEmpty() ? "" : ": ", error.Message, FRT_GAME_API_VERSION));
@@ -389,9 +389,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	if (abi() != FRT_GAME_MODULE_ABI)
 	{
 		const unsigned int built = abi();
-		// A module of an older game API version needs its README migration note first (M9a decision 1: version 10 is the
-		// first bump whose game code needs source edits); any other difference (headless, precision, a newer version) a
-		// rebuild settles.
+		// A module of an older game API version may need source edits first, which the README note of this version lists (M9a
+		// decision 1); any other difference (headless, precision, a newer version) a rebuild settles.
 		const unsigned int builtVersion = built >> 16u;
 		if (builtVersion != 0u && builtVersion < FRT_GAME_API_VERSION)
 		{
