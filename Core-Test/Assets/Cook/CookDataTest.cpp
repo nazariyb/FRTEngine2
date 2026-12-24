@@ -30,7 +30,8 @@
 //   table;
 // - the rows of a table that another was consolidated into resolve by their ids under that one's GUID, as in dev, where an entry of
 //   the id ledger that names such an id itself wins;
-// - bundle members of a primary asset that name no asset are a COOK001 for each path or GUID they name, on the first field that does;
+// - bundle members of a primary asset that name no asset are a COOK001 for each path or GUID they name, on the first field that does,
+//   and with --keep-going the cook says of each bundle which of them it leaves out;
 // - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
 //   table loads, once it is loaded and when its chunk is gone is a table of that type with no rows, which TDataTable<TRow> takes.
 // Core-TestGame and AssetTool exist in Debug and Development only: the tests that need them skip in Release, saying why.
@@ -55,6 +56,7 @@
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Vcs/GitTestUtils.h"
+#include "Log/LogCapture.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "TestGame/TestGame.h"
 
@@ -1180,7 +1182,7 @@ TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAn
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Cannon"))).IsValid());
 }
 
-TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001ForEachTheyName)
+TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001AndALineForEachTheyName)
 {
 	const test::CScopedTestTypes pack({ test::TypeDescOf<SPack>() }, "Core-Test.CookDataPack");
 	ASSERT_TRUE(pack.IsRegistered());
@@ -1188,7 +1190,24 @@ TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001ForEachT
 		"Again: /Project/Data/Немає.frt\nOther: {{ $asset: {} }}\n", NeverGuid).View());
 	StartRegistry();
 	MakeService();
-	const SCookResult result = Cook(true);
+	SCookResult result;
+	std::vector<FString> said;
+	{
+		const test::CLogCapture capture;
+		result = Cook(true);
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Text.Contains(" leaves out "))
+			{
+				said.push_back(entry.Text);
+			}
+		}
+	}
+	std::sort(said.begin(), said.end());
+	EXPECT_EQ(said, (std::vector<FString> {
+		"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Зник.frt, which names no asset",
+		"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Немає.frt, which names no asset",
+		FString::Format("the cook of /Project/Data/Набір.frt: bundle Others leaves out {}, which names no asset", NeverGuid) }));
 	EXPECT_FALSE(result.bSucceeded);
 	EXPECT_EQ(CountCode(result.Problems, Cook001), 3u) << DescribeProblems(result.Problems).CStr();
 	for (const FStringView field : { FStringView("First"), FStringView("Second"), FStringView("Other") })

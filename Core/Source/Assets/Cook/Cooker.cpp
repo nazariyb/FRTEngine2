@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -223,7 +224,7 @@ struct SCookAsset
 [[nodiscard]] std::vector<SCookedBundleDesc> CollectBundles (const CRegistryView& View, const SAssetData& Asset, TFunctionRef<bool (uint64 Id)> IsCooked)
 {
 	std::vector<SCookedBundleDesc> bundles;
-	std::vector<std::pair<FStringView, uint64>> said;   // the bundle and the id; a member whose text names nothing was COOK001
+	std::vector<std::tuple<FStringView, uint64, FStringView>> said;   // the bundle, the id, and the path where there is no id
 	View.ForEachBundleMember(Asset.Record, [&] (const SBundleMemberView& Member)
 	{
 		auto bundle = std::find_if(bundles.begin(), bundles.end(), [&Member] (const SCookedBundleDesc& Bundle) { return EqualPortable(Bundle.Name, Member.Bundle); });
@@ -243,7 +244,8 @@ struct SCookAsset
 		{
 			bundle->Members.push_back(SAssetId64 { id });
 		}
-		else if (const std::pair<FStringView, uint64> line(Member.Bundle, id); std::find(said.begin(), said.end(), line) == said.end())
+		else if (const std::tuple line(Member.Bundle, id, Member.TargetId.IsValid() ? FStringView() : Member.TargetPath);
+			std::find(said.begin(), said.end(), line) == said.end())
 		{
 			said.push_back(line);
 			if (Member.To.IsValid())
@@ -252,7 +254,8 @@ struct SCookAsset
 			}
 			else
 			{
-				log::Warning(log::Assets, "the cook of {}: bundle {} leaves out {}, which names no asset", Asset.MountPath, Member.Bundle, Member.TargetPath);
+				log::Warning(log::Assets, "the cook of {}: bundle {} leaves out {}, which names no asset", Asset.MountPath, Member.Bundle,
+					Member.TargetPath.IsEmpty() ? FormatLedgerId(Member.TargetId) : FString(Member.TargetPath));
 			}
 		}
 	});
