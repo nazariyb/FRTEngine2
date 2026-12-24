@@ -1236,6 +1236,10 @@ TEST_F(CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOf
 	const SAssetId64 absorbed = IdOfGuid(RetiredGuid, MakeRowId("Door"));
 	EXPECT_EQ(dev.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door")));
 	EXPECT_EQ(cooked.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door"))) << "the row of that id, as of any other of the absorbed table";
+	const std::optional<SRecordId> door = Registry->Live().Find(LedgerId(RetiredGuid, "Door"));
+	SAssetData found;
+	ASSERT_TRUE(door && Registry->Live().GetRecord(*door, found)) << "the registry's own lookup, which the catalog's answer goes by";
+	EXPECT_EQ(found.Id64, IdOfGuid(AmmoGuid, MakeRowId("Door")));
 	EXPECT_FALSE(dev.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 }

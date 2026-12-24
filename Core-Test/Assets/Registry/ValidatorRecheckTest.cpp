@@ -4,16 +4,22 @@
 // table (or the weapon's late result) flags the weapon StaleTags through the reverse reference index and its own edges,
 // and its folder's next scan analyzes it again: the stale DATA007 goes. A row added later to the table clears a
 // referrer's DATA007 the same way, and analyzes nothing else (a referrer without DATA007 stays as it is). A row removed
-// from the table reaches the weapon whose validator found it and passed: it is analyzed again and reports DATA007.
+// from the table reaches the weapon whose validator found it and passed: it is analyzed again and reports DATA007. So does
+// an id that leads to another row than before: an alias's, which a row of that very id takes over, or that moves to another
+// row. The id ledger read at a start, which leads an id to the row it named in the last session too, has nobody analyze.
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <initializer_list>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "TestCommon.h"
 #include "TestProcess.h"
 #include "Assets/Documents/DocumentTestTypes.h"
+#include "Assets/Query/QueryTestFixture.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
@@ -21,6 +27,8 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
 
@@ -84,6 +92,72 @@ void HoldRifleUntilReleased (FStringView MountPath)
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
+}
+
+// ---------------- Store level: a table whose rows' ids move, and the weapons that name them ----------------
+
+constexpr FStringLiteral AmmoPath = "/Project/Data/Ammo.frt";
+
+struct SRow
+{
+	FStringView Key;
+	FStringView PinnedTo;   // the key whose id the row keeps (its $id pin); empty: its own key's
+};
+
+SRegistryDelta MakeAmmo (std::initializer_list<SRow> Rows)
+{
+	SRecordUpsert table = query_test::MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
+	table.Flags = ERecordFlags::Primary;
+	for (const SRow& row : Rows)
+	{
+		SSubEntryDecl sub;
+		sub.Label = FString(row.Key);
+		sub.SubId = MakeRowId(row.PinnedTo.IsEmpty() ? row.Key : row.PinnedTo);
+		sub.Type = test::CScopedTestTypes::Find<SAmmoRow>();
+		sub.Flags = row.PinnedTo.IsEmpty() ? ERecordFlags::None : ERecordFlags::PinnedId;
+		table.SubEntries.push_back(std::move(sub));
+	}
+	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(query_test::MakeFile(AmmoPath, 100u));
+	delta.RecordUpserts.push_back(std::move(table));
+	return delta;
+}
+
+// A store of the table and two weapons, both analyzed without a problem: ByMoney names the id of the key Money, ByGold Gold's.
+void CommitWeapons (CRegistryStore& Store, std::initializer_list<SRow> Rows)
+{
+	SRegistryDelta delta = MakeAmmo(Rows);
+	delta.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+	for (const auto& [path, key] : { std::pair<FStringView, FStringView>("/Project/ByMoney.frt", "Money"), std::pair<FStringView, FStringView>("/Project/ByGold.frt", "Gold") })
+	{
+		SRecordUpsert weapon = query_test::MakeRecord(path, test::CScopedTestTypes::Find<SWeaponData>(), "Document");
+		SEdgeDecl edge;
+		edge.Target = SAssetId { MakeProvisionalGuid(AmmoPath), MakeRowId(key) };
+		edge.TargetPath = FString(AmmoPath);
+		edge.Flags = EDepFlags::Declared | EDepFlags::Row;
+		edge.FieldPath = "Ammo";
+		edge.ExpectedType = test::CScopedTestTypes::Find<SAmmoRow>();
+		weapon.Edges.push_back(std::move(edge));
+		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
+		delta.RecordUpserts.push_back(std::move(weapon));
+	}
+	Store.Commit(std::move(delta));
+}
+
+SRegistryDelta MakeLedger ()
+{
+	const SGuid table = MakeProvisionalGuid(AmmoPath);
+	SRegistryDelta delta;
+	delta.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { table, MakeRowId("Money") }, SAssetId { table, MakeRowId("Gold") } } } });
+	return delta;
+}
+
+// The files Delta's commit has analyzed again.
+std::vector<FString> CommitAndGetRevalidated (CRegistryStore& Store, SRegistryDelta Delta)
+{
+	Store.Commit(std::move(Delta));
+	return Store.GetLastCommitStats().RevalidateFiles;
 }
 }
 
@@ -217,4 +291,59 @@ TEST(ValidatorRecheckTest, ARowRemovedFromTheTableGivesTheWeaponWhoseValidatorFo
 	EXPECT_EQ(registry.GetCounters().Analyzed - analyzedBefore, 2u) << "the table and the rifle, nothing else";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(view, "/Project/Weapons/Rifle.frt"), ERecordFlags::StaleTags));
 	registry.ShutDown();
+}
+
+TEST(ValidatorRecheckTest, AWeaponWhoseAmmoIdLeadsToAnotherRowThanBeforeIsValidatedAgainAndNoOther)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const std::vector<FString> byMoney = { FString("/Project/ByMoney.frt") };
+	{
+		// Gold's row has the key Money and gives it up to a new row, whose id is that key's own.
+		CRegistryStore store;
+		CommitWeapons(store, { { "Money", "Gold" } });
+		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Tin", "Gold" }, { "Money" } })), byMoney) << "the id is a row's own now";
+		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/ByMoney.frt"), ERecordFlags::StaleTags));
+	}
+	{
+		CRegistryStore store;
+		CommitWeapons(store, { { "Tin", "Gold" }, { "Money" } });
+		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Money", "Gold" } })), byMoney) << "and an alias's again";
+	}
+	{
+		CRegistryStore store;
+		CommitWeapons(store, { { "Money", "Gold" }, { "Coin", "Silver" } });
+		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Coin", "Gold" }, { "Money", "Silver" } })), byMoney) << "two pinned rows swapped their keys";
+	}
+	{
+		// The ledger's line, which stays in the index beside the row that takes the id over.
+		CRegistryStore store;
+		CommitWeapons(store, { { "Tin", "Gold" } });
+		store.Commit(MakeLedger());
+		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Tin", "Gold" }, { "Money" } })), byMoney) << "the ledger's id is a row's own now";
+	}
+	{
+		// The id stays with Gold's row, whatever key the row has and whichever alias names it.
+		CRegistryStore store;
+		CommitWeapons(store, { { "Money", "Gold" } });
+		store.Commit(MakeLedger());
+		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Tin", "Gold" } })), std::vector<FString> {}) << "the same row, by the ledger's line";
+		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Money", "Gold" }, { "Coin" } })), std::vector<FString> {}) << "the same row, by its own alias";
+	}
+}
+
+TEST(ValidatorRecheckTest, TheIdLedgerReadAfterTheSnapshotAnalyzesNoWeaponAgainForTheRowThatItsLineNames)
+{
+	// A snapshot holds no ledger, so at every start a reference by an id that only the ledger knows leads to no row until the
+	// ledgers are read, a commit later: it has lost nothing then.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryStore store;
+	CommitWeapons(store, { { "Tin", "Gold" } });
+	CRegistryStore next;
+	next.AdoptImage(store.Live().ExportImage({}), 1u);
+	const auto countGold = [&] { return next.Live().GetRowReferrerCount(FindRecord(next.Live(), AmmoPath), MakeRowId("Gold")); };
+	ASSERT_EQ(countGold(), 1u) << "ByGold alone";
+	EXPECT_EQ(CommitAndGetRevalidated(next, MakeLedger()), std::vector<FString> {});
+	EXPECT_EQ(countGold(), 2u) << "ByMoney too, by the ledger's line";
 }

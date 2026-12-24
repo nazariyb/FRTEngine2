@@ -28,7 +28,7 @@ public:
 		// Was: Material = Context.Materials.LoadOrCreateMaterial(content / "Paint.frt", {});
 		Context.WorldAssets.Preload({ Paint });
 		Context.WorldAssets.WaitUntilComplete();
-		Material = Context.Assets.TryGet<graphics::SMaterial>(Paint);
+		Material = Context.Assets.LoadNow<graphics::SMaterial>(Paint);
 		// Was: Glow = Context.Materials.LoadOrCreateMaterial("", glow);
 		graphics::SMaterial glow;
 		glow.EmissiveIntensity = GlowIntensity;

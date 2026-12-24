@@ -1,6 +1,7 @@
 // README.md's "ABI version 11" note, compiled and run as it is written: the source edits it asks of a version 10 game, in a
-// game that has all of them (the frozen Demo, Core-Test/FrozenTemplates/v10, needs the input map's alone). A source that
-// names materials and no model has other includes to add: MigrationNoteV11MaterialTest.cpp. Invariants:
+// game that has all of them (the frozen Demo, Core-Test/FrozenTemplates/v10, held its models and materials by reference in
+// version 10, so of the edits for those it needs the call that takes the handle alone). A source that names materials and no
+// model has other includes to add: MigrationNoteV11MaterialTest.cpp. Invariants:
 // - the edits compile with the includes the note names, above every other include of this file (the precompiled header holds
 //   the standard library and the string types only): what a signature or an include of the note gets wrong does not build;
 // - and the note does name each include the two files add, so one that a file needs can't be put there alone;
@@ -10,11 +11,17 @@
 // - over a project without the map: BeginPlay logs one LOAD001, the game holds no map, Tick runs, and nothing under Content/
 //   is written, where version 10 made the file;
 // - over a map that does not load when Play starts: the game plays on without its actions, and has them within the frames
-//   that load the repaired file, with no new Play.
+//   that load the repaired file, with no new Play;
+// - over a model and a material that do not build when the world is built, with one LOAD001 for each asset that failed: the
+//   entities, and those of the copy the editor plays, show both within the frames that load the repaired files;
+// - over a model and a material the project lacks: one LOAD001 each, empty handles, the default material.
 
 // What a version 10 game that flies a camera and loads a model by path includes already.
+#include "Entity.h"
 #include "GameInstance.h"
+#include "WorldScene.h"
 #include "Graphics/FlyCamera.h"
+#include "Graphics/MeshGeneration.h"
 #include "Graphics/Model.h"
 // The note's.
 #include "Input/InputSystem.h"
@@ -66,8 +73,10 @@ public:
 		// Edit 3, was: Material = Context.Materials.LoadOrCreateMaterial(content / "Paint.frt", {});
 		Context.WorldAssets.Preload({ Duck, Paint });
 		Context.WorldAssets.WaitUntilComplete();
-		Model = Context.Assets.TryGet<graphics::SRenderModel>(Duck);
-		Material = Context.Assets.TryGet<graphics::SMaterial>(Paint);
+		Model = Context.Assets.LoadNow<graphics::SRenderModel>(Duck);
+		Material = Context.Assets.LoadNow<graphics::SMaterial>(Paint);
+		Context.World.SpawnEntity("Duck")->RenderModel->Model = Model;
+		Context.World.SpawnEntity("Cube")->RenderModel->Model = graphics::SRenderModel::FromMesh(graphics::mesh::GenerateCube(Vector3f(1.0f), 1u), Material);
 		// Edit 3, a material with no file, was: Glow = Context.Materials.LoadOrCreateMaterial("", glow);
 		graphics::SMaterial glow;
 		glow.EmissiveIntensity = GlowIntensity;
@@ -130,7 +139,6 @@ public:
 #include "EnginePaths.h"
 #include "Input/PlatformInput.h"
 #include "Platform/Platform.h"
-#include "WorldScene.h"
 
 namespace
 {
@@ -242,25 +250,44 @@ TEST(MigrationNoteV11Test, TheNoteNamesEveryIncludeItsEditsNeed)
 	}
 }
 
-// The call that takes the map, in the note and in this file's game, word for word: the tests below are about that one. The games
-// that show the edit make the same call, each with its own constant.
-TEST(MigrationNoteV11Test, TheNoteTakesTheMapAsTheGameOfThisFileDoes)
+// The calls that take the map, a model and a material, in the note and in this file's game, word for word but for the constant's
+// name: the tests below are about those. The games that show the edits make the same calls, each with its own constants, and
+// so does the game of MigrationNoteV11MaterialTest.cpp for its material.
+TEST(MigrationNoteV11Test, TheNoteTakesTheMapTheModelsAndTheMaterialsAsTheGameOfThisFileDoes)
 {
 	const std::filesystem::path engine = paths::GetEngineDir();
 	const std::optional<FString> readme = platform::ReadFileText(engine / "README.md");
 	const std::optional<FString> source = platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11Test.cpp");
-	ASSERT_TRUE(readme.has_value() && source.has_value());
+	const std::optional<FString> materialSource = platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11MaterialTest.cpp");
+	ASSERT_TRUE(readme.has_value() && source.has_value() && materialSource.has_value());
 	const FStringView note = readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
-	const FStringView call = source->View().SplitFirst("\t\tInput = input::CInputMapEvaluator(").Right.SplitFirst(");").Left;
-	ASSERT_TRUE(call.EndsWith("<input::SInputActionMapData>(Map)")) << FString(call).CStr();
-	EXPECT_TRUE(note.Contains(FString::Format("`{}`", call))) << FString(call).CStr() << " is not in the note";
+	// What follows Before in this file up to the constant: "Context.Assets.<call><<type>>(".
+	const auto callAfter = [&source] (FStringView Before)
+	{
+		return FString::Format("{}(", source->View().SplitFirst(Before).Right.SplitFirst('(').Left);
+	};
+	const FString map = callAfter("\t\tInput = input::CInputMapEvaluator(");
+	const FString model = callAfter("\t\tModel = ");
+	const FString material = callAfter("\t\tMaterial = ");
+	ASSERT_TRUE(map.EndsWith("<input::SInputActionMapData>(")) << map.CStr();
+	ASSERT_TRUE(model.EndsWith("<graphics::SRenderModel>(")) << model.CStr();
+	ASSERT_TRUE(material.EndsWith("<graphics::SMaterial>(")) << material.CStr();
+	EXPECT_TRUE(note.Contains(FString::Format("`{}Map)`", map))) << map.CStr() << " is not in the note";
+	EXPECT_TRUE(note.Contains(FString::Format("`{}Ref)`", model))) << model.CStr() << " is not in the note";
+	EXPECT_TRUE(note.Contains(FString::Format("`{}Ref)`", material))) << material.CStr() << " is not in the note";
+	EXPECT_TRUE(materialSource->View().Contains(FString::Format("\t\tMaterial = {}", material))) << "MigrationNoteV11MaterialTest.cpp takes its material in another way";
 	for (const FStringView file : { FStringView("Templates/Demo/Source/DemoGame.cpp"),
 		FStringView("Core-Test/FrozenTemplates/v10/Demo/Source/DemoGame.cpp") })
 	{
 		const std::optional<FString> game = platform::ReadFileText(engine / file.ToPath());
 		ASSERT_TRUE(game.has_value()) << FString(file).CStr();
-		EXPECT_TRUE(game->View().Contains(FString::Format("CInputMapEvaluator({}(", call.SplitFirst('(').Left)))
-			<< FString(file).CStr() << " takes its map in another way than the note";
+		EXPECT_TRUE(game->View().Contains(FString::Format("CInputMapEvaluator({}", map))) << FString(file).CStr() << " takes its map in another way than the note";
+		// Both have `using namespace frt::graphics`.
+		for (const FString& call : { model, material })
+		{
+			EXPECT_TRUE(game->View().Contains(call.Replace("graphics::", ""))) << FString(file).CStr() << " does not call " << call.CStr();
+		}
+		EXPECT_FALSE(game->View().Contains("TryGet<")) << FString(file).CStr() << " takes an asset in another way than the note";
 	}
 }
 
@@ -437,5 +464,136 @@ TEST(MigrationNoteV11Test, AMapWithABrokenLineWorksOnceItIsRepairedWithoutANewPl
 		EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, syncBefore) << "BeginPlay is a loading phase";
 		stage.Stop();
 	}
+}
+
+// Seen failing with TryGet in BuildWorld, which gives an empty handle for an asset that did not load: the manager loads both
+// again once they are repaired, and nothing in the world shows it - the Duck's entity has no model, the cube the default
+// material (roughness 1).
+TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceTheyAreRepairedWithoutANewPlay)
+{
+	FRT_TEST_MEMORY_POOL();
+	const std::optional<FString> goodDuck = platform::ReadFileText(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck" / "Duck.gltf");
+	ASSERT_TRUE(goodDuck.has_value());
+	const FString goodPaint = test::material_stage::MaterialDocument("roughness: 0.25\n");
+	struct SCase
+	{
+		FString Name;
+		FString Duck;                  // Duck.gltf's text
+		FString Paint;                 // Paint.frt's
+		std::vector<FString> Failed;   // the subject of each LOAD001 line, in any order
+	};
+	const SCase cases[] = {
+		{ FString("documents cut short"), FString("{ \"asset\": "), test::material_stage::MaterialDocument("roughness: [ 0.25\n"),
+			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" } },
+		// The model's record keeps its sub-assets here, so its mesh and its materials' documents fail with it, each once.
+		{ FString("a buffer that is not there and a text for a number"), goodDuck->Replace("Duck0.bin", "Duck9.bin"), test::material_stage::MaterialDocument("roughness: rough\n"),
+			{ "/Project/Models/Duck/Duck.gltf", "/Project/Models/Duck/Duck.gltf#mesh:#flat", "/Project/Models/Duck/Duck_mat0.frt",
+				"/Project/Models/Duck/Duck_mat1.frt", "/Project/Paint.frt" } },
+	};
+	for (const SCase& c : cases)
+	{
+		SCOPED_TRACE(c.Name.CStr());
+		CMaterialStage stage("Нотатка 迁移 зламана модель");
+		ASSERT_TRUE(WriteProject(stage, false));
+		const std::filesystem::path duckFile = stage.Content("Models/Duck/Duck.gltf");
+		const std::filesystem::path paintFile = stage.Content("Paint.frt");
+		ASSERT_NE(c.Duck, *goodDuck);
+		ASSERT_TRUE(platform::WriteFileText(duckFile, c.Duck) && platform::WriteFileText(paintFile, c.Paint));
+		ASSERT_TRUE(stage.Start({ .bWatcher = true }).IsEmpty());
+		const assets::SStreamingStats before = stage.Manager().GetStats();
+		const auto frame = [&stage]
+		{
+			stage.Watcher->Pump();   // as the engine's loop does each frame
+			stage.Frame();
+		};
+		{
+			CWorldScene world;
+			ASSERT_TRUE(world.Initialize());
+			const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+			CNoteGame game;
+			test::CLogCapture capture;
+			ASSERT_TRUE(InPhase(stage, "BuildWorld", [&] { game.BuildWorld(context); }));
+			const std::unique_ptr<CWorldScene> played = world.Clone();   // what the editor plays
+
+			// Until then the model draws nothing (extraction asks for a Ready one), and the cube wears the material's placeholder.
+			const auto model = [] (const CWorldScene& World, uint32 Entity) -> const assets::TAssetPtr<graphics::SRenderModel>&
+			{
+				return World.GetEntities()[Entity]->RenderModel->Model;
+			};
+			EXPECT_TRUE(game.Model.HasFailed());
+			EXPECT_TRUE(game.Material.HasFailed());
+			for (const CWorldScene* const scene : { &world, played.get() })
+			{
+				ASSERT_EQ(scene->GetEntities().Count(), 2u);
+				EXPECT_FALSE(model(*scene, 0u).IsReady());
+				ASSERT_TRUE(model(*scene, 1u).IsReady()) << "a model of a mesh made in code waits for no material";
+				ASSERT_EQ(model(*scene, 1u)->Materials.size(), 1u);
+				EXPECT_EQ(model(*scene, 1u)->Materials[0].Handle, game.Material.GetSlot());
+			}
+			for (uint32 i = 0u; i < 5u; ++i)
+			{
+				frame();
+			}
+			// Each failure is one line, and one load that failed: the call that takes the handle adds neither.
+			EXPECT_EQ(CountLines(capture, "LOAD00"), c.Failed.size());
+			for (const FString& subject : c.Failed)
+			{
+				EXPECT_EQ(CountLines(capture, FString::Format("{}: its build failed", subject).View()), 1u) << subject.CStr();
+			}
+			EXPECT_EQ(stage.Manager().GetStats().FailedTotal, before.FailedTotal + c.Failed.size());
+
+			ASSERT_TRUE(platform::WriteFileText(duckFile, *goodDuck) && platform::WriteFileText(paintFile, goodPaint));
+			EXPECT_TRUE(stage.FramesUntil([&]
+			{
+				stage.Watcher->Pump();
+				return stage.Assets().TryGet<graphics::SRenderModel>(Duck).IsReady() && stage.Assets().TryGet<graphics::SMaterial>(Paint).IsReady();
+			})) << "the manager has loaded both again";
+			for (const CWorldScene* const scene : { &world, played.get() })
+			{
+				ASSERT_TRUE(model(*scene, 0u).IsReady()) << "the entity's model came with the repaired file";
+				EXPECT_EQ(model(*scene, 0u)->Materials.size(), 2u) << "the Duck's";
+				EXPECT_TRUE(model(*scene, 0u)->Mesh.Resolve().IsReady());
+				const assets::TAssetPtr<graphics::SMaterial> paint = model(*scene, 1u)->Materials[0].Resolve();
+				ASSERT_TRUE(paint.IsReady());
+				EXPECT_FLOAT_EQ(paint->Roughness, 0.25f) << "the cube wears the repaired file's value";
+			}
+			EXPECT_EQ(CountLines(capture, "LOAD00"), c.Failed.size()) << "the repair fails nothing";
+		}
+		EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, before.SyncLoadsInGameplay) << "BuildWorld is a loading phase";
+		stage.Stop();
+	}
+}
+
+TEST(MigrationNoteV11Test, AModelAndAMaterialTheProjectLacksAreOneLoad001EachAndEmptyHandles)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage stage("Нотатка 迁移 без моделі");
+	ASSERT_TRUE(stage.Start().IsEmpty());
+	const assets::SStreamingStats before = stage.Manager().GetStats();
+	{
+		CWorldScene world;
+		ASSERT_TRUE(world.Initialize());
+		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		CNoteGame game;
+		test::CLogCapture capture;
+		ASSERT_TRUE(InPhase(stage, "BuildWorld", [&] { game.BuildWorld(context); }));
+		stage.Frame();
+		EXPECT_FALSE(game.Model.IsValid()) << "an id that is unknown has no type, so LoadNow gave an empty handle";
+		EXPECT_FALSE(game.Material.IsValid());
+		ASSERT_EQ(world.GetEntities().Count(), 2u);
+		EXPECT_FALSE(world.GetEntities()[0u]->RenderModel->Model.IsValid());
+		const assets::TAssetPtr<graphics::SRenderModel>& cube = world.GetEntities()[1u]->RenderModel->Model;
+		ASSERT_TRUE(cube.IsReady());
+		ASSERT_EQ(cube->Materials.size(), 1u);
+		const assets::TAssetPtr<graphics::SMaterial> material = cube->Materials[0].Resolve();
+		ASSERT_TRUE(material.IsReady());
+		EXPECT_FLOAT_EQ(material->Roughness, graphics::SMaterial {}.Roughness) << "FromMesh's default material";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "one for each";
+		EXPECT_EQ(CountLines(capture, "LOAD00"), 2u) << "and no other";
+	}
+	const assets::SStreamingStats after = stage.Manager().GetStats();
+	EXPECT_EQ(after.FailedTotal, before.FailedTotal + 2u);
+	EXPECT_EQ(after.SyncLoadsInGameplay, before.SyncLoadsInGameplay);
+	stage.Stop();
 }
 #endif

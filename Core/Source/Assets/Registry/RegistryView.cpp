@@ -674,18 +674,15 @@ bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& Ou
 
 uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) noexcept
 {
-	if (Target.Kind != ETargetKind::Guid || !Target.bRedirected || Target.State != ETargetState::Resolved)
+	if (Target.Kind != ETargetKind::Guid || !Target.bRedirected || Target.State != ETargetState::Resolved || Target.TargetSub == 0u)
 	{
 		return Target.TargetSub;
 	}
+	// What the lookup by id gives: the sub-entry an alias of exactly this id names (a renamed sub-asset or row, a line of the id
+	// ledger, which may lead to another id under another GUID), or for a consolidated GUID the same one of the record it is now.
 	uint32 row = InvalidRow;
 	uint64 sub = 0u;
-	if (Target.TargetSub != 0u && Tables.Assets.Guid[Target.Resolved] == Target.Guid)
-	{
-		// The record's own GUID with an id no sub-entry has: a renamed sub-asset's alias.
-		return ResolveAlias(Tables, SAssetId { Target.Guid, Target.TargetSub }, row, sub) && row == Target.Resolved ? sub : Target.TargetSub;
-	}
-	return Target.TargetSub;   // a consolidated GUID: the same sub-entry of the record it resolves to
+	return ResolveAlias(Tables, SAssetId { Target.Guid, Target.TargetSub }, row, sub) && row == Target.Resolved ? sub : Target.TargetSub;
 }
 
 uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept

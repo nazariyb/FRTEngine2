@@ -22,7 +22,8 @@ namespace frt::graphics
  * the payload lives, and Resolve() gives a TAssetPtr on the main thread. A null handle is an import that resolved to no
  * asset (the GPU scene draws the default material for it). Read-only: a payload is shared by every holder of its slot.
  * 32 bytes. Game code names a model with an FRT_ASSET constant, loads it with Context.WorldAssets.Preload and
- * WaitUntilComplete, and gets it from Context.Assets.TryGet<SRenderModel>.
+ * WaitUntilComplete, and gets it from Context.Assets.LoadNow<SRenderModel>: after that wait it loads nothing, and unlike
+ * TryGet it also gives a model that did not load, which draws nothing until its file is repaired.
  */
 struct SRenderModel
 {
