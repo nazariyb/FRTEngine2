@@ -5,7 +5,8 @@
 // interfaces' virtual signatures with every type they pass; since version 10 (M9a decisions 1-8) the payloads SRenderModel,
 // SMesh, SMeshSection and SMaterial, Comp_RenderModel, TAssetSpan, MakeMesh and FromMesh, IAssetType's vtable and every
 // layout it passes; since version 11 (M10) SGameContext's five references, IComponentPool's vtable with its two version
-// accessors, the input payloads and CInputMapEvaluator, and what CAssetManager's members take and give: SAssetQuery with
+// accessors, the input payloads and CInputMapEvaluator, the frame a game is ticked with (SGameFrame, SGameInput) and the
+// SFlyCameraInput it hands UpdateFlyCamera, and what CAssetManager's members take and give: SAssetQuery with
 // its term structs, SDerivedIdentity, SPrimaryAssetId - has its size and member
 // offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are references offsetof
 // cannot name, fails its test instead) until the version is bumped with it - or, for a change within one ABI version (an
@@ -59,6 +60,7 @@
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetSpan.h"
 #include "Assets/Types/MeshTypes.h"
+#include "Graphics/FlyCamera.h"
 #include "Graphics/Mesh.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
@@ -801,6 +803,18 @@ FRT_PIN_SIGNATURE(input::CInputMapEvaluator::FindActionState,
 	const input::SInputActionState* (input::CInputMapEvaluator::*) (FStringView) const);
 FRT_PIN_SIGNATURE(input::CInputMapEvaluator::GetActionStates,
 	std::span<const input::SInputActionState> (input::CInputMapEvaluator::*) () const);
+
+// The frame a game is ticked with, whose device it evaluates its maps against, and what it makes of its actions for the fly
+// camera: Core fills the first and reads the second, by reference both.
+static_assert(sizeof(SGameInput) == 24u && alignof(SGameInput) == 8u);
+static_assert(offsetof(SGameInput, Device) == 0u && offsetof(SGameInput, LookDelta) == 8u && offsetof(SGameInput, ViewAspect) == 16u);
+static_assert(sizeof(SGameFrame) == 32u && alignof(SGameFrame) == 8u);
+static_assert(offsetof(SGameFrame, RealDeltaSeconds) == 0u && offsetof(SGameFrame, GameDeltaSeconds) == 4u
+	&& offsetof(SGameFrame, Input) == 8u);
+static_assert(sizeof(graphics::SFlyCameraInput) == 28u && alignof(graphics::SFlyCameraInput) == 4u);
+static_assert(offsetof(graphics::SFlyCameraInput, bActive) == 0u && offsetof(graphics::SFlyCameraInput, LookDelta) == 4u
+	&& offsetof(graphics::SFlyCameraInput, Move) == 12u && offsetof(graphics::SFlyCameraInput, Wheel) == 24u);
+FRT_PIN_SIGNATURE(graphics::UpdateFlyCamera, void (*) (graphics::CCamera&, const graphics::SFlyCameraInput&, float, float));
 
 // ---- CAssetManager and CLoadSet (v11): what a game passes, and each export it calls ----
 
