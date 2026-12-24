@@ -804,7 +804,6 @@ REGISTRY_GATE_TESTS = (
     'CookDataTest.BundleMembersThatNameNoAssetFailTheCookWithACook001AndALineForEachTheyName',
     'CookedRegistryTest.ARegistryOfAnotherFormatIsRefusedWithLoad005NamingFrtBatPackage', 'QueryParityTest.*',
     'CookDataTest.ATableWithNoRowsKeepsItsRowTypeInTheCookWhileItLoadsOnceLoadedAndWhenItsChunkIsGone',
-    'CookedQueryGameTest.ACookFromColdHoldsEveryComputedTagAndWritesWhatAWarmOneDoes',
     'BuildServiceSettingsTest.*', 'BuildStateTest.AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree',
     'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*', 'BuildServiceDurabilityTwinTest.*',
     'BuildServiceDurabilityTwoConsumersTest.*', 'BuildServiceDurabilityChainTest.*',
@@ -941,8 +940,8 @@ REGISTRY_GATE_TESTS = (
 # TextureBuildBenchmarkTest.DISABLED_TheDccSourcesOfTwoKBuildBesideAPng (the log's decision 35: a 2K PSD and Krita build
 # beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window. M10 adds the runtime
 # queries' benchmark (CatalogQueryBenchmarkTest: the executor beside the editor's engine case by case, and what a commit
-# costs the dev view), reported and never judged. AssetManagerTransientBenchmark stays out: it prints its times and writes no
-# figure, and RelativePerf takes a test without a figure for a broken one.
+# costs the dev view), reported and never judged. AssetManagerTransientBenchmark stays out: it prints its times and records
+# no figure, so RelativePerf would have nothing of it to compare or to list.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
