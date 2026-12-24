@@ -3711,11 +3711,11 @@ pinned to CCD0; launcher runs are read-only, so the figures are the DDC rebuild'
 
 | Template | M9c from an empty DDC | M9c again, warm | M10's first start | M10 again, warm |
 |---|---|---|---|---|
-| Demo | 2807.1 ms (177 builds) | 429.3 ms | 3271.5 ms (152 builds, 73 images decoded, 0 translated, 0 imports) | 389.3 ms (0 builds) |
-| Blank | 2014.4 ms (9 builds) | 182.1 ms | 2093.2 ms (9 builds) | 183.5 ms (0 builds) |
+| Demo | 2947.1 ms (177 builds) | 397.8 ms | 3136.8 ms (152 builds, 73 images decoded, 0 translated, 0 imports) | 406.1 ms (0 builds) |
+| Blank | 2098.5 ms (9 builds) | 188.9 ms | 2134.5 ms (9 builds) | 203.3 ms (0 builds) |
 
-So the first start after M10 costs somewhat more than a start from an empty DDC did (Demo 17 %, Blank 4 %, one run each),
-and every later one what it cost before.
+So the first start after M10 costs somewhat more than a start from an empty DDC did (one run each: Demo 6 %, Blank 2 %; an
+earlier run of the same comparison gave 17 % and 4 %), and every later one about what it cost before.
 
 ## Version control (M4, `Assets/Vcs/`)
 
