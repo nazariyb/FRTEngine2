@@ -1115,6 +1115,54 @@ TEST(QueryLookupTest, ATypeTermLeavesOutADerivedTypeOfAReleasedModule)
 	EXPECT_EQ(QueryError(view, "type:Lookup.Item Nope=1").Message, "no type in scope (Lookup.Item) has a tag 'Nope'");
 }
 
+// A released module's type whose records the view still has stays in the answers: its short name finds it, a type term over
+// its base takes it, and beside a loaded type with the same short name it makes that name ambiguous (without the stub the
+// loaded type alone would answer, and the released one's records would be missing with no word about it).
+TEST(QueryLookupTest, AReleasedTypeWithRecordsKeepsItsShortNameAndItsPlaceUnderItsBase)
+{
+	const test::CScopedTestTypes loaded { { test::TypeDescOf<SItem>(), test::TypeDescOf<lookuptest::SGadgetB>() }, "Core-Test.Loaded" };
+	ASSERT_TRUE(loaded.IsRegistered());
+	std::optional<test::CScopedTestTypes> released;
+	released.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SSword>(), test::TypeDescOf<lookuptest::SGadgetA>() },
+		"Core-Test.Released");
+	ASSERT_TRUE(released->IsRegistered());
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<SSword>();
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<lookuptest::SGadgetA>();
+
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	const std::pair<FStringView, reflect::TypeId> records[] = { { "/Project/Data/Swords/Katana.frt", sword }, { "/Project/Data/Lamp.frt", gadget } };
+	for (const auto& [path, type] : records)
+	{
+		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
+		delta.RecordUpserts.push_back(query_test::MakeRecord(path, type, "Document"));
+		delta.RecordUpserts.back().Tags = { query_test::Int(type == sword ? "Price" : "Charges", 1) };
+	}
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const auto check = [&] (const char* When)
+	{
+		SCOPED_TRACE(When);
+		const std::vector<FString> swords = List({ "/Project/Data/Swords/Katana.frt" });
+		EXPECT_EQ(Query(view, "t:sword"), swords);
+		EXPECT_EQ(Query(view, "type=Sword"), swords);
+		EXPECT_EQ(Query(view, "type:Lookup.Item"), swords);
+		const FString several = QueryError(view, "type:gadget").Message;
+		EXPECT_TRUE(several.Contains("LookupA.Gadget, LookupB.Gadget")) << several.CStr();
+	};
+	check("while its module is loaded");
+
+	released.reset();
+	for (const reflect::TypeId type : { sword, gadget })
+	{
+		const reflect::STypeInfo* stub = reflect::CTypeRegistry::Get().Get(type);
+		ASSERT_NE(stub, nullptr);
+		ASSERT_FALSE(stub->bBound);
+	}
+	check("after its module's release");
+}
+
 TEST(QueryLookupTest, RowsTablesAndTheThreeReferenceFormsOfRefAndDep)
 {
 	const SLookupTypes types;
