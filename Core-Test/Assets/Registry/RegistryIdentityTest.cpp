@@ -103,11 +103,11 @@ void CommitHero (CRegistryStore& Store, std::initializer_list<SPart> Parts, FStr
 	Store.Commit(std::move(delta));
 }
 
-// The messages of UserPath's REF006, in its edges' order.
-std::vector<FString> GetNotices (const CRegistryView& View)
+// The messages of a record's REF006, in its edges' order.
+std::vector<FString> GetNotices (const CRegistryView& View, FStringView Path = UserPath)
 {
 	std::vector<FString> texts;
-	for (const SDiagnostic& diagnostic : GetDiagnostics(View, FindRecord(View, UserPath), Ref006))
+	for (const SDiagnostic& diagnostic : GetDiagnostics(View, FindRecord(View, Path), Ref006))
 	{
 		texts.push_back(diagnostic.Message);
 	}
@@ -420,6 +420,9 @@ TEST(RegistryIdentityTest, ALabelInAnotherCaseIsReportedAsAPathInAnotherCaseIs)
 // went on naming Oak and Blade.
 TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalledNow)
 {
+	constexpr FStringLiteral ByPath = "/Project/M/ByPath.frtmat.yml";
+	constexpr FStringLiteral ById = "/Project/M/ById.frtmat.yml";
+	constexpr FStringLiteral ByName = "/Project/M/ByName.frtmat.yml";
 	CRegistryStore store;
 	store.Commit(MakeMountsDelta());
 	const auto commitTable = [&store] (FStringView Key)
@@ -436,16 +439,31 @@ TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalle
 	CommitHero(store, { { "material:Oak" }, { "material:Pine" } });
 	commitTable("Blade");
 	{
-		SRegistryDelta delta;
-		delta.FileUpserts.push_back(MakeFile(UserPath));
-		SRecordUpsert& user = delta.RecordUpserts.emplace_back(MakeRecord(UserPath, reflect::core_types::Get().Material, "Material.Legacy"));
-		user.Edges.push_back(MakePathEdge("/Project/Old/Hero.gltf#material:Oak"));
-		user.Edges.push_back(MakeIdEdge(absorbed));
-		SEdgeDecl& byName = user.Edges.emplace_back();
+		// Each in a record of its own: one that is looked at again takes every notice of its record along.
+		SEdgeDecl byName;
 		byName.TargetName = "DataTable:T#Sword";
 		byName.Flags = EDepFlags::Declared | EDepFlags::Row;
+		SRegistryDelta delta;
+		for (const auto& [path, edge] : { std::pair<FStringView, SEdgeDecl>(ByPath, MakePathEdge("/Project/Old/Hero.gltf#material:Oak")),
+			std::pair<FStringView, SEdgeDecl>(ById, MakeIdEdge(absorbed)), std::pair<FStringView, SEdgeDecl>(ByName, byName) })
+		{
+			delta.FileUpserts.push_back(MakeFile(path));
+			delta.RecordUpserts.emplace_back(MakeRecord(path, reflect::core_types::Get().Material, "Material.Legacy")).Edges.push_back(edge);
+		}
 		store.Commit(std::move(delta));
 	}
+	const auto read = [&] (const CRegistryView& View)
+	{
+		std::vector<FString> notices;
+		for (const FStringView path : { FStringView(ByPath), FStringView(ById), FStringView(ByName) })
+		{
+			for (const FString& notice : GetNotices(View, path))
+			{
+				notices.push_back(notice);
+			}
+		}
+		return notices;
+	};
 	const auto expectNotices = [&] (FStringView Label, FStringView Key, const char* What)
 	{
 		const std::vector<FString> expected = {
@@ -453,11 +471,11 @@ TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalle
 			FString::Format("reference '{{{}}}#{:016x}' resolves to '/Project/Hero.gltf#{}' through a consolidated GUID (Aliases)",
 				absorbed.Guid.ToString(), absorbed.SubId, Label),
 			FString::Format("reference 'DataTable:T#Sword' resolves to '/Project/T.frt#{}' through the row's $id pin (a renamed row keeps its old id)", Key) };
-		EXPECT_EQ(GetNotices(store.Live()), expected) << What;
+		EXPECT_EQ(read(store.Live()), expected) << What;
 		CRegistryStore adopted;
 		adopted.AdoptImage(store.Live().ExportImage({}), 5u);
 		EXPECT_FALSE(adopted.GetLastCommitStats().bReplayedImage);
-		EXPECT_EQ(GetNotices(adopted.Live()), expected) << What << ", a start from the snapshot";
+		EXPECT_EQ(read(adopted.Live()), expected) << What << ", a start from the snapshot";
 	};
 	expectNotices("material:Oak", "Blade", "as they were committed");
 	CommitHero(store, { { "material:Elm", "material:Oak" }, { "material:Pine" } });
