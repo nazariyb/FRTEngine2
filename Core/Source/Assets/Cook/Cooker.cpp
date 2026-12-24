@@ -985,12 +985,16 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const auto it = byId.find(Id);
 			return it != byId.end() ? assets[it->second].Data.MountPath.View() : FStringView();
 		};
-		// The record an alias's canonical id names: by its main asset (a table's row aliases), or a cooked sub-asset itself
-		// (decision 29).
-		const auto ownerOf = [&] (uint64 CanonicalAsset, uint64 Canonical) -> FStringView
+		// The path of the cooked record that an alias's canonical id names: the asset, the sub-asset (decision 29) or, for a row,
+		// its table. Empty when that does not ship, though the file's main asset may (an embedded image that nothing draws).
+		const auto ownerOf = [&] (const SAssetId& Canonical) -> FStringView
 		{
-			const FStringView main = recordAt(CanonicalAsset);
-			return !main.IsEmpty() ? main : recordAt(Canonical);
+			if (const auto it = byId.find(MakeAssetId64(SAssetId { Canonical.Guid, 0u }).Value);
+				it != byId.end() && assets[it->second].Data.AssetType == EAssetTypeIndex::DataTable)
+			{
+				return assets[it->second].Data.MountPath.View();
+			}
+			return recordAt(MakeAssetId64(Canonical).Value);
 		};
 		// COOK002 among the live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows): two metas that list one id
 		// for two cooked assets, or a meta that lists the id of a cooked one. The id ledger's entries are no part of it: they are
@@ -1007,10 +1011,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				continue;   // a former name is no id: PRIMARY has those of the records above
 			}
-			const uint64 canonicalAsset = MakeAssetId64(SAssetId { entry.Canonical.Guid, 0u }).Value;
 			const uint64 alias = MakeAssetId64(entry.Retired).Value;
 			const uint64 canonical = MakeAssetId64(entry.Canonical).Value;
-			const FStringView owner = ownerOf(canonicalAsset, canonical);
+			const FStringView owner = ownerOf(entry.Canonical);
 			if (owner.IsEmpty() || alias == canonical)
 			{
 				continue;
@@ -1037,8 +1040,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 		// ALIASES: every id that something retired - the live redirects and, while Safety.IdLedger is on, the ledger's entries, where a
 		// live one wins and of the ledger's own the last that finds a record (RegistryStore.cpp, BindLedgerGroup) - with what dev's
-		// lookup finds for it, as CRegistryCatalog::RebuildAliases takes them. It goes in when the asset it leads to is cooked (a
-		// material may import a texture by its former GUID). One that leads to an asset which does not ship leads nowhere in a
+		// lookup finds for it, as CRegistryCatalog::RebuildAliases takes them. It goes in when the asset or sub-asset it leads to is
+		// cooked (a material may import a texture by its former GUID). One that leads to what does not ship leads nowhere in a
 		// package, never to another asset; one whose row or sub-asset is gone leads nowhere, unless an expansion below gives the id.
 		std::map<uint64, uint64> aliases;
 		std::unordered_set<uint64> answered;   // the ids that dev finds something for through an alias of exactly that id
@@ -1059,7 +1062,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				return;
 			}
-			if (!ownerOf(MakeAssetId64(SAssetId { target.Id.Guid, 0u }).Value, target.Id64.Value).IsEmpty())
+			if (!ownerOf(target.Id).IsEmpty())
 			{
 				aliases.emplace(alias.Value, target.Id64.Value);
 			}

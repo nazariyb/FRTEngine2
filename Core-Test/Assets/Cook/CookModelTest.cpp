@@ -46,7 +46,8 @@
 //   file's path, its other spelling and its former path, and an asset that does not ship to nothing. Labels that are equal
 //   under the fold stop no cook, whether both ship or not. The one difference, which the cook's log names: a renamed
 //   sub-asset whose label has such a twin does not resolve by it, only by the label it had before. An image may have the id
-//   that another's label gives (renames that follow each other): that stops no cook either;
+//   that another's label gives (renames that follow each other): that stops no cook either. What leads to a renamed one that
+//   does not ship leads nowhere;
 // - a buffer a Scan.Exclude rule keeps out of the registry, which Translate still reads, is listed in CookedSources.txt;
 // - through AssetTool (a project with Duck): `cook` prints `translated 1, imports 1` from an empty DDC and `translated 0,
 //   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, its bounds and section row whole, its streams) with
@@ -1255,6 +1256,33 @@ TEST_F(CookModelTest, AnImageThatHasTheIdOfAnothersLabelStopsNoCookAndEachLabelA
 		EXPECT_EQ(package.ResolvePath(path), test.bShips ? std::optional<SAssetId64>(id) : std::nullopt) << label.CStr();
 		EXPECT_EQ(dev.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId ? id : SAssetId64 {}) << label.CStr();
 		EXPECT_EQ(package.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId && test.bShips ? id : SAssetId64 {}) << label.CStr();
+	}
+}
+
+// An image that nothing draws, and which was called кут before its meta renamed it Дах, beside one called Кут. Дах does not
+// ship: what leads to it in dev leads nowhere in the package, neither to its id, which has no record, nor to Кут, which the
+// text image:кут names too when the case does not count.
+TEST_F(CookModelTest, WhatLeadsToARenamedImageThatDoesNotShipLeadsNowhereInThePackage)
+{
+	SGltfDesc desc;
+	AddMaterial(desc, "А", "Кут", true);
+	AddMaterial(desc, "Б", "Дах", false);
+	WriteGltf(ModelRelative, desc);
+	WriteMeta(ModelRelative, ModelGuid, "SubAssets:\n  Renamed:\n    \"image:Дах\": \"image:кут\"\n");
+	StartRegistry();
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry package;
+	ASSERT_TRUE(Mount(package, "Кук", ETarget::Win64_D3D12));
+	const CRegistryCatalog dev(*Registry);
+	const SAssetId64 corner = IdOfGuid(ModelGuid, "image:Кут");
+	const SAssetId64 roof = IdOfGuid(ModelGuid, "image:кут");
+	ASSERT_TRUE(package.FindRecord(corner).has_value());
+	ASSERT_FALSE(package.FindRecord(roof).has_value());
+	for (const FStringView label : { FStringView("image:Дах"), FStringView("image:кут") })
+	{
+		EXPECT_EQ(dev.ResolveAlias(IdOfGuid(ModelGuid, label)), roof) << FString(label).CStr();
+		EXPECT_FALSE(package.ResolveAlias(IdOfGuid(ModelGuid, label)).IsValid()) << FString(label).CStr();
 	}
 }
 
