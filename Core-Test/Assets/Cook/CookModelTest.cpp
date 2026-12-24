@@ -41,6 +41,11 @@
 //   which the Model builder still imports, and the cook fails with COOK001 on the model instead of shipping it without its
 //   mesh; a SubAssets.Remap naming the model's own image:#0 or mesh:#0 is the Model builder's BUILD001 (decision 16), no
 //   COOK001;
+// - a path "file#label" resolves in the package as in dev, compared label by label: a sub-asset's own label, two labels that
+//   differ only in case, a label with a '#' in it, a renamed sub-asset's label and the one it had before, each through the
+//   file's path, its other spelling and its former path, and an asset that does not ship to nothing. Labels that are equal
+//   under the fold stop no cook, whether both ship or not. The one difference, which the cook's log names: a renamed
+//   sub-asset whose label has such a twin does not resolve by it, only by the label it had before;
 // - a buffer a Scan.Exclude rule keeps out of the registry, which Translate still reads, is listed in CookedSources.txt;
 // - through AssetTool (a project with Duck): `cook` prints `translated 1, imports 1` from an empty DDC and `translated 0,
 //   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, its bounds and section row whole, its streams) with
@@ -65,12 +70,14 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "Assets/Builders/ModelBuildTestSupport.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
+#include "Log/LogCapture.h"
 #include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -1121,6 +1128,88 @@ TEST_F(CookModelTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportPinsNothing
 		EXPECT_EQ(cooked, ClosureOf(catalog, id)) << FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
 		EXPECT_EQ(std::count(cooked.begin(), cooked.end(), IdOfGuid(OtherDocumentGuid)), 0) << "nothing pins the Remap's target";
 	}
+}
+
+
+// A model whose sub-assets' labels meet each other: two materials that differ only in case, a third beside one that nothing
+// draws, one with a '#' in its name; and embedded images (a renamed material of a model does not build): two renamed in the
+// meta, the second to a label that has a twin. Each text that names one of them, as "<file>#<label>" in each spelling of the
+// file's path and of the label, resolves in the package to what it is in dev, or to nothing when that does not ship.
+TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatDifferOnlyInCaseStopNoCook)
+{
+	// Each material that is drawn, with its base colour image's name, which the writer has no field for: it goes behind the URI.
+	constexpr FStringLiteral png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	constexpr std::pair<FStringView, FStringView> materials[] = { { "Metal", "Body" }, { "metal", "Eyes" }, { "Кора", "eyes" }, { "Скло#1", {} } };
+	SGltfDesc desc;
+	std::vector<SGltfPrimitive>& mesh = desc.Meshes.emplace_back();
+	for (const auto& [name, image] : materials)
+	{
+		mesh.push_back(MakeQuad(static_cast<float>(mesh.size()) * 2.0f, 1.0f, static_cast<int32>(mesh.size())));
+		SGltfMaterialDesc& material = desc.Materials.emplace_back();
+		material.Name = FString(name);
+		material.BaseColorUri = image.IsEmpty() ? FString() : FString::Format("{}\",\"name\":\"{}", png, image);
+	}
+	desc.Materials.emplace_back().Name = FString("КОРА");
+	WriteGltf(ModelRelative, desc);
+	WriteMeta(ModelRelative, ModelGuid, "FormerPaths:\n  - /Project/Старі/Скеля.gltf\nSubAssets:\n  Renamed:\n    \"image:Body\": \"image:Skin\"\n"
+		"    \"image:Eyes\": \"image:Iris\"\n");
+	StartRegistry();
+	SCookResult result;
+	std::vector<FString> said;
+	{
+		const test::CLogCapture capture;
+		result = Cook(MakeService(), "Кук");
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Text.Contains(": the package resolves "))
+			{
+				said.push_back(entry.Text);
+			}
+		}
+	}
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	std::sort(said.begin(), said.end());
+	EXPECT_EQ(said, std::vector<FString> { FString::Format("the cook of {}: the package resolves image:eyes, material:Metal, material:metal, material:Кора only as "
+		"written, and the renamed image:Eyes only by the label each had before, as other sub-assets of the file have these labels too, but for the "
+		"case", ModelPath) }) << "one line for the file";
+
+	CCookedRegistry package;
+	ASSERT_TRUE(Mount(package, "Кук", ETarget::Win64_D3D12));
+	const CRegistryCatalog dev(*Registry);
+	uint32 answered = 0u;
+	uint32 inDevAlone = 0u;
+	for (const FStringView file : { FStringView(ModelPath), FStringView("/PROJECT/моделі/СКЕЛЯ 岩石.GLTF"), FStringView("/Project/Старі/Скеля.gltf") })
+	{
+		EXPECT_EQ(package.ResolvePath(file), std::optional<SAssetId64>(IdOfGuid(ModelGuid))) << FString(file).CStr();
+		for (const FStringView label : { FStringView("material:Metal"), FStringView("material:metal"), FStringView("material:METAL"), FStringView("material:Кора"),
+			FStringView("material:КОРА"), FStringView("material:кора"), FStringView("material:Скло#1"), FStringView("material:скло#1"), FStringView("material:Скло"),
+			FStringView("material:#default"), FStringView("material:Нема"), FStringView("mesh:#flat"), FStringView("mesh:#FLAT"), FStringView("image:Body"),
+			FStringView("image:body"), FStringView("image:Skin"), FStringView("image:skin"), FStringView("image:Eyes"), FStringView("image:eyes"),
+			FStringView("image:EYES"), FStringView("image:Iris"), FStringView("Metal") })
+		{
+			const FString path = SubPath(file, label);
+			const std::optional<SAssetId64> inDev = dev.ResolvePath(path);
+			const std::optional<SAssetId64> inPackage = package.ResolvePath(path);
+			if (label == "image:Eyes")
+			{
+				EXPECT_EQ(inDev, std::optional<SAssetId64>(IdOfGuid(ModelGuid, "image:Iris"))) << path.CStr();
+				EXPECT_FALSE(inPackage.has_value()) << path.CStr() << ": never its twin; the log says so";
+				++inDevAlone;
+				continue;
+			}
+			const bool bShips = inDev && package.FindRecord(*inDev).has_value();
+			EXPECT_EQ(inPackage, bShips ? inDev : std::nullopt) << path.CStr();
+			answered += inPackage ? 1u : 0u;
+			inDevAlone += inDev && !bShips ? 1u : 0u;
+		}
+	}
+	EXPECT_EQ(answered, 3u * 13u) << "Metal, metal, Кора, Скло#1 twice, the default material, the mesh twice, Body twice, Skin, eyes, Iris: each in three paths";
+	EXPECT_EQ(inDevAlone, 3u * 2u) << "КОРА, which nothing draws, and Eyes";
+	// What dev finds, so that the comparison compares something.
+	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "material:Metal")), std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:Metal")));
+	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "material:metal")), std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:metal")));
+	EXPECT_FALSE(dev.ResolvePath(SubPath(ModelPath, "material:METAL")).has_value()) << "two match it";
+	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "image:Skin")), dev.ResolvePath(SubPath(ModelPath, "image:Body")));
 }
 
 

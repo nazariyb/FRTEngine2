@@ -62,9 +62,12 @@
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
- *              it); a cooked sub-asset's "file#label" for each of its file's paths (a texture's variant). A "path#label"
- *              resolves through its own entry (a cooked sub-asset's) or through its file's path and ResolveRow (a row
- *              key). Count 0 without Flags bit 1.
+ *              it); a cooked sub-asset's "file#label" for each of its file's paths (a texture's variant), unless the file has
+ *              another sub-asset, shipped or not, whose label is equal under the fold. ResolvePath splits a "path#label" as
+ *              dev does and takes a row key to ResolveRow, and a sub-asset's label first to the record of the id it gives,
+ *              {the file's GUID, MakeSubId(label)}, then to the text's own entry. So all resolves as in dev, except a renamed
+ *              sub-asset's label that has such a twin: that one resolves by the label it had before, or by its id. Count 0
+ *              without Flags bit 1.
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
  *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev. A name the asset had before has
  *              an entry too: NameHash is the former name's, Name the name it has now, so a listing passes it over.

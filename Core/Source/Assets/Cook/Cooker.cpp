@@ -562,10 +562,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// answers it (decision 4): a cooked record's own path goes in unless another live record's path equals it under the fold
 	// (PATH001 in dev, where nothing resolves); one of its FormerPaths goes in only where dev resolves it to this record - no
 	// live record is at that path now (a file at an old path takes it over) and, of the records that list it, this one's
-	// file comes first in CompareFileOrder (FindRecordRowsByFormerPath's pick). So no text goes to two records, and two
-	// paths with one hash are two different texts: a real collision, COOK002. A cooked sub-asset (decision 29) gets
+	// file comes first in CompareFileOrder (FindRecordRowsByFormerPath's pick). A cooked sub-asset (decision 29) gets
 	// "<path>#<label>" for each path of its file by the same rules, as dev's FindByPath splits a sub-asset's path at its '#'
-	// and resolves the file part first.
+	// and resolves the file part first. The package takes such a text to the record of the id that its label gives before it
+	// reads the entry (CCookedRegistry::ResolvePath), as dev does; so the entry is there for another spelling of the label and
+	// for a renamed sub-asset's label now. It stays out where another sub-asset of the file, shipped or not, has a label equal
+	// to it under the fold: dev has no answer for another spelling there either, and one text would lead to two records or to
+	// the wrong one. What is lost is a renamed sub-asset's label now that has such a twin: the log says so.
+	// So no text goes to two records, and two paths with one hash are two different texts: a real collision, COOK002.
 	// A package without path lookup (Cook.PathLookup: false) has none.
 	const bool bPathLookup = Desc.Registry->GetRules().IsPathLookupCooked();
 	uint64 (*const hashPath) (FStringView) = options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
@@ -573,6 +577,22 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// Each PATHS key -> (the index into assets of the record it goes to, the path).
 	std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
 	{
+		// Of a file with sub-assets, how many of them have a label under the fold (by HashPortable).
+		std::unordered_map<uint32, std::unordered_map<uint64, uint32>> labels;
+		const auto hasTwin = [&] (const SCookAsset& Sub, SRecordId File)
+		{
+			const auto [it, bAdded] = labels.try_emplace(File.Value);
+			if (bAdded)
+			{
+				view.ForEachSubEntry(File, [&] (SRecordId Entry)
+				{
+					++it->second[HashPortable(tables.Names.Get(tables.SubEntries.Key[Entry.Value & ~SubEntryBit]))];
+				});
+			}
+			return it->second[HashPortable(Sub.Data.Name)] > 1u;
+		};
+		// By file: the labels without an entry, those of renamed sub-assets apart.
+		std::map<FString, std::pair<FString, FString>> twins;
 		for (uint32 i = 0u; i < paths.size(); ++i)
 		{
 			const SCookAsset& asset = assets[i];
@@ -580,6 +600,13 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const SRecordId fileRecord = bSub ? view.GetOwner(asset.Record) : asset.Record;
 			SAssetData file;
 			const FStringView filePath = !bSub ? asset.Data.MountPath.View() : view.GetRecord(fileRecord, file) ? file.MountPath.View() : FStringView();
+			if (bSub && hasTwin(asset, fileRecord))
+			{
+				auto& [written, renamed] = twins[FString(filePath)];
+				FString& list = asset.Data.Id.SubId == MakeSubId(asset.Data.Name) ? written : renamed;
+				list.AppendFormat("{}{}", list.IsEmpty() ? "" : ", ", asset.Data.Name);
+				continue;
+			}
 			const auto add = [&] (FStringView Path)
 			{
 				paths[i].push_back(bSub ? FString::Format("{}#{}", Path, asset.Data.Name) : FString(Path));
@@ -608,6 +635,17 @@ SCookResult RunCook (const SCookDesc& Desc)
 						it->second.second, assets[it->second.first].Data.MountPath, path, asset.Data.MountPath, key)));
 				}
 			}
+		}
+		for (const auto& [file, lists] : twins)
+		{
+			const auto& [written, renamed] = lists;
+			FString found = written.IsEmpty() ? FString() : FString::Format("{} only as written", written);
+			if (!renamed.IsEmpty())
+			{
+				found.AppendFormat("{}the renamed {} only by the label each had before", found.IsEmpty() ? "" : ", and ", renamed);
+			}
+			log::Info(log::Assets, "the cook of {}: the package resolves {}, as other sub-assets of the file have these labels too, but for the case",
+				file, found);
 		}
 	}
 	// What runtime queries read of the cook set (TYPETABLES, ROWTABLES), of the same view and the same members. Before any

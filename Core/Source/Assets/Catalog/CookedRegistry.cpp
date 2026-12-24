@@ -1407,15 +1407,20 @@ void CCookedRegistry::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (S
 
 std::optional<SAssetId64> CCookedRegistry::ResolvePath (FStringView MountPath) const
 {
-	if (const std::optional<uint64> id = Impl->FindPath(MountPath))
+	const std::optional<uint64> whole = Impl->FindPath(MountPath);
+	const std::optional<SAssetId64> entry = whole ? std::optional<SAssetId64>(SAssetId64 { *whole }) : std::nullopt;
+	if (entry && !MountPath.Contains(':'))
 	{
-		return SAssetId64 { *id };
+		return entry;   // a file's: no file's name holds a ':', and every imported sub-asset's label does
 	}
 	// A sub-entry path, split as dev's FindByPath splits it: before each '#' from the last to the first (one at offset 0
-	// names no file), the first file part PATHS holds deciding. Its label is a row key of that table (ResolveRow); a label
-	// holding ':' names an imported sub-asset, which answers only through its own PATHS entry, above ("file#label": a
-	// texture's `variant:<Space>`, a model's `mesh:#flat` and `material:` ones). One the cook has no record of (a glTF's
-	// image: or glTF-native mesh: entry, which nothing builds, or a variant or mesh its target excludes) resolves to nothing.
+	// names no file), the first file part PATHS holds deciding. Another sub-asset's path is no file part: a label may hold a
+	// '#' ("file#material:Oak#2"). The label is a row key of that table (ResolveRow), or, holding a ':', an imported
+	// sub-asset's (a texture's `variant:<Space>`, a model's `mesh:#flat` and `material:` ones), and that one is found in dev's
+	// order (CRegistryView::FindInRecord): by the id the label gives, which every label as it is written answers, and the one a
+	// renamed sub-asset had before; then by the text's own entry, for another spelling and for the renamed one's label now.
+	// One the cook has no record of (a glTF's image: or glTF-native mesh: entry, which nothing builds, or a variant or mesh its
+	// target excludes) resolves to nothing. A file whose own asset does not ship has no entry: there the text's own answers alone.
 	for (uint32 split = MountPath.Len(); split > 1u; --split)
 	{
 		if (MountPath[split - 1u] != '#')
@@ -1423,13 +1428,20 @@ std::optional<SAssetId64> CCookedRegistry::ResolvePath (FStringView MountPath) c
 			continue;
 		}
 		const std::optional<uint64> file = Impl->FindPath(MountPath.Left(split - 1u));
-		if (!file)
+		const std::optional<uint32> record = file ? Impl->FindRecord(*file) : std::nullopt;
+		if (!record || Impl->SubIds[*record] != 0u)
 		{
 			continue;
 		}
-		return ResolveRow(SAssetId64 { *file }, MountPath.RightChop(split));
+		const FStringView label = MountPath.RightChop(split);
+		if (!label.Contains(':'))
+		{
+			return ResolveRow(SAssetId64 { *file }, label);
+		}
+		const SAssetId64 named = MakeAssetId64(SAssetId { Impl->Guids[*record], MakeSubId(label) });
+		return Impl->FindRecord(named.Value) ? std::optional<SAssetId64>(named) : entry;
 	}
-	return std::nullopt;
+	return entry;
 }
 
 std::optional<SAssetId64> CCookedRegistry::ResolvePrimary (FStringView Alias, FStringView Name) const

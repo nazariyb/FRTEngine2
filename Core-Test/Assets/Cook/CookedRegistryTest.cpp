@@ -26,7 +26,7 @@
 // - a hostile file is refused or read, never read past its end: every field of the entries and columns set to values that do
 //   not fit, and 10,000 random byte flips, each behind corrected checksums and with an inaccessible page after the last byte;
 // - a cooked sub-asset (a texture's variant) is a record with its own chunks and "file#label" paths (its file's former path
-//   with the label too);
+//   with the label too); such a path resolves by the id its label gives, then by its own entry;
 // - a registry of another format is refused with LOAD005, an older cook's naming FRT.bat package;
 // - N records with every section filled mount within the design target (5 ms at 10k; FixtureSize(1000) in the normal suite,
 //   the 10k fixture DISABLED_ for the nightly).
@@ -1509,6 +1509,74 @@ TEST(CookedRegistryTest, ACookedSubAssetIsAFormatTwoRecordWithItsOwnChunksAndIts
 	EXPECT_TRUE(dump.Contains(FString::Format("{:016x} {{{}}}#{:016x} frt.Texture", variantId.Value, variant.Guid.ToString(), variant.SubId).View()))
 		<< dump.CStr();
 	EXPECT_TRUE(dump.Contains("cooked registry: format 3, ")) << dump.CStr();
+}
+
+// "file#label" finds the sub-asset whose id the label gives before it reads the text's own PATHS entry: so labels that are equal
+// under the fold, which have no entry, resolve as they are written, and a renamed one by the label it had before too. A '#' in a
+// label splits no path, though the part before it is another sub-asset's. A file whose own asset does not ship has no entry, and
+// there the sub-asset's entry answers alone.
+TEST(CookedRegistryTest, ASubAssetsPathResolvesByTheIdItsLabelGivesAndThenByItsOwnEntry)
+{
+	constexpr FStringLiteral File = "/Project/Моделі/Дуб Oak.gltf";
+	constexpr FStringLiteral Alone = "/Project/Моделі/Кора.gltf";
+	const SGuid file = MakeTestGuid(1u, 0x5AB5u);
+	const SGuid alone = MakeTestGuid(2u, 0x5AB5u);
+	SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
+	desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::Texture));
+	const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
+	ASSERT_TRUE(reflected.has_value());
+	desc.Types.push_back(*reflected);
+	const auto add = [&] (const SGuid& Guid, FStringView IdLabel, std::vector<FString> Paths)
+	{
+		SCookedRecordDesc& record = desc.Records.emplace_back();
+		record.Id = SAssetId { Guid, IdLabel.IsEmpty() ? 0u : MakeSubId(IdLabel) };
+		record.AssetType = "frt.Texture";
+		record.Type = reflected->Name;
+		record.Paths = std::move(Paths);
+		return std::optional<SAssetId64>(MakeAssetId64(record.Id));
+	};
+	const std::optional<SAssetId64> none;
+	const std::optional<SAssetId64> whole = add(file, {}, { FString(File) });
+	const std::optional<SAssetId64> oak = add(file, "material:Oak", { FString::Format("{}#material:Oak", File) });
+	const std::optional<SAssetId64> secondOak = add(file, "material:Oak#2", {});
+	const std::optional<SAssetId64> secondSmallOak = add(file, "material:oak#2", {});
+	const std::optional<SAssetId64> renamed = add(file, "material:Before", { FString::Format("{}#material:Now", File) });
+	const std::optional<SAssetId64> bark = add(alone, "material:Bark", { FString::Format("{}#material:Bark", Alone) });
+	const std::optional<SAssetId64> renamedBark = add(alone, "material:Before", { FString::Format("{}#material:Now", Alone) });
+	const std::vector<uint8> bytes = Write(desc);
+	ASSERT_FALSE(bytes.empty());
+	CCookedRegistry registry;
+	SCookedMountOptions options;
+	options.Target = GetCurrentTarget();
+	SDiagnostic error;
+	ASSERT_TRUE(registry.MountBytes(bytes, options, "test.bin", &error)) << error.Message.CStr();
+	const auto expect = [&registry] (FStringView File, FStringView Label, const std::optional<SAssetId64>& Expected)
+	{
+		const FString path = Label.IsEmpty() ? FString(File) : FString::Format("{}#{}", File, Label);
+		EXPECT_EQ(registry.ResolvePath(path), Expected) << path.CStr();
+	};
+	const FString otherSpelling = FString(File).FoldCase();
+	for (const FStringView path : { FStringView(File), otherSpelling.View() })
+	{
+		expect(path, {}, whole);
+		expect(path, "material:Oak", oak);
+		expect(path, "material:OAK", oak);
+		expect(path, "material:Oak#2", secondOak);
+		expect(path, "material:oak#2", secondSmallOak);
+		expect(path, "material:OAK#2", none);
+		expect(path, "material:Oak#3", none);
+		expect(path, "material:Before", renamed);
+		expect(path, "material:before", none);
+		expect(path, "material:Now", renamed);
+		expect(path, "material:NOW", renamed);
+		expect(path, "Oak", none);
+	}
+	expect(Alone, {}, none);
+	expect(Alone, "material:Bark", bark);
+	expect(Alone, "material:BARK", bark);
+	expect(Alone, "material:Now", renamedBark);
+	expect(Alone, "material:Before", none);
+	expect(Alone, "material:Bark#2", none);
 }
 
 TEST(CookedRegistryTest, ARegistryOfAnotherFormatIsRefusedWithLoad005NamingFrtBatPackage)

@@ -99,7 +99,10 @@
  * resolves), and each of its FormerPaths that dev resolves to it - no live record is at that path now (a file at an old
  * path takes it over) and, of the records listing it, its file comes first in CompareFileOrder. Moving a file and creating
  * another at its old path is therefore no collision. A cooked sub-asset's are its file's paths by the same rules, each with
- * "#<label>" (M8 decision 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'.
+ * "#<label>" (M8 decision 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'. A package finds it by the
+ * id its label gives first, so two labels of a file that differ only in case need no entry, get none, and are no COOK002; a
+ * renamed sub-asset whose label has such a twin does not resolve by it in a package, only by the label it had before, and the
+ * cook logs those labels, one line a file.
  * Failing problems: every error-severity diagnostic of a cooked asset's record (layers 1-2, as `validate --ci` reports
  * them) and every error of RunDataValidators (layer 3, DATA010) whichever record carries it, each with its code and
  * subject. A validator reports a result about several records once, on one of them (DataValidator.h), which may be a
