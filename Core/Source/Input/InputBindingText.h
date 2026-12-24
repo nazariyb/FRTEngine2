@@ -58,8 +58,8 @@ struct SInputBindingIssues
 
 /**
  * Text as a binding. False, leaving Out alone, when it names no device or no control of it. An option that says nothing (an
- * unknown name or modifier, a value that does not parse, no `=`) is skipped and the binding taken without it, as the runtime
- * always did: Issues, when given, names each one.
+ * unknown name or modifier, a value that does not parse, a scale or dead zone that is not finite, no `=`) is skipped and the
+ * binding taken without it: Issues, when given, names each one.
  */
 [[nodiscard]] FRT_CORE_API bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssues* Issues = nullptr);
 

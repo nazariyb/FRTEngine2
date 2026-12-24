@@ -1,5 +1,7 @@
 #include "Input/InputBindingText.h"
 
+#include <cmath>
+#include <optional>
 #include <utility>
 
 
@@ -204,13 +206,19 @@ bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssue
 				Ignore(Issues, FString::Format("'{}' has no value of {} (a number)", option, keyValue.Left));
 			}
 		};
+		// "nan" and "inf" parse as numbers, but no control counts one: the action it is added to would have no number for a value.
+		const auto readFinite = [&value]
+		{
+			const std::optional<float> number = value.ToFloat();
+			return number && std::isfinite(*number) ? number : std::nullopt;
+		};
 		if (matches("scale"))
 		{
-			take(value.ToFloat(), binding.Scale);
+			take(readFinite(), binding.Scale);
 		}
 		else if (matches("deadzone"))
 		{
-			take(value.ToFloat(), binding.Deadzone);
+			take(readFinite(), binding.Deadzone);
 		}
 		else if (matches("gamepad"))
 		{

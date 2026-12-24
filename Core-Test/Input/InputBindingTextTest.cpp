@@ -1,7 +1,8 @@
 // The text of an input binding (Input/InputBindingText.h): one grammar for the evaluator, the import, the migration and the
 // version 1 class. Invariants: every device, control name and option reads, in any case, with `_` and `-` ignored; a text
 // that names no device or no control is refused with the reason and leaves the output alone; an option that says nothing is
-// skipped, taken without it and named; what FormatInputBinding writes reads back bit for bit, for 20,000 random bindings.
+// skipped, taken without it and named; so is a number that is not finite, which the import of a document reports at its line;
+// what FormatInputBinding writes reads back bit for bit, for 20,000 random bindings.
 #include <gtest/gtest.h>
 
 #include <bit>
@@ -9,6 +10,9 @@
 #include <iterator>
 #include <random>
 
+#include "Assets/Importers/ImporterTestUtils.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Input/InputBindingText.h"
 
 using namespace frt;
@@ -115,6 +119,48 @@ TEST(InputBindingTextTest, AnOptionThatSaysNothingIsSkippedAndNamed)
 	EXPECT_EQ(binding.Deadzone, 0.0f);
 	EXPECT_EQ(binding.GamepadIndex, 0u);
 	EXPECT_TRUE(binding.Modifiers.HasFlag(EInputModifier::Shift));
+}
+
+// "nan" and "inf" are numbers to a parser, but no control can count them: an action's value would never be finite again.
+TEST(InputBindingTextTest, ANumberThatIsNotFiniteCountsForNothingAsOneThatDoesNotParse)
+{
+	for (const FStringView option : { FStringView("scale"), FStringView("deadzone") })
+	{
+		for (const FStringView value : { FStringView("nan"), FStringView("-NaN"), FStringView("nan(ind)"), FStringView("inf"), FStringView("-inf"),
+			FStringView("Infinity"), FStringView("1e99"), FStringView("\"inf\"") })
+		{
+			const FString text = FString::Format("GamepadAxis LeftX {0}=0.5 {0}={1} gamepad=2", option, value);
+			SCOPED_TRACE(text.CStr());
+			SInputBinding binding;
+			SInputBindingIssues issues;
+			ASSERT_TRUE(ParseInputBinding(text, binding, &issues));
+			ASSERT_EQ(issues.Ignored.size(), 1u);
+			EXPECT_EQ(issues.Ignored[0], FString::Format("'{0}={1}' has no value of {0} (a number)", option, value));
+			EXPECT_EQ(option == "scale" ? binding.Scale : binding.Deadzone, 0.5f) << "the value before stays";
+			EXPECT_EQ(option == "scale" ? binding.Deadzone : binding.Scale, option == "scale" ? 0.0f : 1.0f);
+			EXPECT_EQ(binding.GamepadIndex, 2u) << "the options after it count";
+		}
+	}
+}
+
+TEST(InputBindingTextTest, ANumberThatIsNotFiniteIsAWarningAtItsLineOfADocument)
+{
+	const test::importers::CImporterTree tree("Нескінченність");
+	tree.Write("Input/Map.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n"
+		"    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings:\n      - Key W scale=2\n      - Key S scale=nan\n"
+		"      - GamepadAxis LeftX deadzone=inf\n");
+	const assets::SAnalyzeResult map = tree.Analyze("Input/Map.frt");
+	const FString said = test::importers::DescribeDiagnostics(map);
+	ASSERT_EQ(map.Diagnostics.size(), 2u) << said.CStr();
+	for (uint32 i = 0u; i < 2u; ++i)
+	{
+		const SDiagnostic& diagnostic = map.Diagnostics[i];
+		EXPECT_EQ(diagnostic.Code, assets::Data007) << said.CStr();
+		EXPECT_EQ(diagnostic.Severity, ESeverity::Warning) << said.CStr();
+		EXPECT_EQ(diagnostic.Line, 8u + i) << said.CStr();
+		EXPECT_TRUE(diagnostic.Message.Contains(i == 0u ? "'scale=nan' has no value of scale (a number)" : "'deadzone=inf' has no value of deadzone (a number)"))
+			<< said.CStr();
+	}
 }
 
 TEST(InputBindingTextTest, WhatIsWrittenReadsBackBitForBit)
