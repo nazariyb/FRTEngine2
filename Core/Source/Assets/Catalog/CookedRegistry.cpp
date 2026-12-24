@@ -1143,6 +1143,17 @@ FString CCookedRegistry::SImpl::RemapTypes ()
 {
 	const CAssetTypeRegistry& assetTypes = CAssetTypeRegistry::Get();
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	std::vector<bool> named(Types.size(), false);   // by a record
+	for (const std::vector<uint16>* const column : { &Type, &RowType })
+	{
+		for (const uint16 type : *column)
+		{
+			if (type != NoTypeIndex)
+			{
+				named[type] = true;
+			}
+		}
+	}
 	for (SCookedType& type : Types)
 	{
 		if (type.Kind == ECookedTypeKind::AssetType)
@@ -1173,6 +1184,12 @@ FString CCookedRegistry::SImpl::RemapTypes ()
 		const reflect::STypeInfo* const info = lookup.Type != reflect::InvalidTypeId ? types.Get(lookup.Type) : nullptr;
 		if (info == nullptr || !info->bBound || info->bRefused)
 		{
+			// A type with cooked keys is in the file without an asset too. One of a dev tool's, which the cooking process had
+			// and a shipped executable has not, is then no asset's trouble, and BindTables drops its table.
+			if (!named[static_cast<size_t>(&type - Types.data())])
+			{
+				continue;
+			}
 			return FString::Format("names the reflected type {}, which this executable does not register", type.Name);
 		}
 		const auto mismatch = [&type] (FStringView What)
@@ -1202,6 +1219,18 @@ FString CCookedRegistry::SImpl::RemapTypes ()
 
 FString CCookedRegistry::SImpl::BindTables ()
 {
+	// The tables of types that this executable does not have (RemapTypes), which have no rows.
+	size_t kept = 0u;
+	for (size_t t = 0u; t < TypeTables.size(); ++t)
+	{
+		if (Types[TypeTableTypes[t]].Type != reflect::InvalidTypeId)
+		{
+			TypeTables[kept] = TypeTables[t];
+			TypeTableTypes[kept++] = TypeTableTypes[t];
+		}
+	}
+	TypeTables.resize(kept);
+	TypeTableTypes.resize(kept);
 	for (const bool bRowTables : { false, true })
 	{
 		std::vector<SCatalogTable>& tables = bRowTables ? RowTables : TypeTables;

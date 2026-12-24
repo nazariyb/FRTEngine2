@@ -19,7 +19,8 @@
 //   package without path lookup has no path. The writer refuses bundle names of one hash (COOK002), a member that is no record
 //   and a former name that is another asset's; the mount refuses a view of other records than the file's;
 // - a table whose keys are not what this executable cooks - a meta::CookTag taken away or added, a computed tag gone or of
-//   another type, meta::CookRowTags, a type that is primary no more - is refused with LOAD005 naming the type and the key;
+//   another type, meta::CookRowTags, a type that is primary no more - is refused with LOAD005 naming the type and the key; a type with
+//   cooked keys that this executable does not have is passed over where no record names it, and refused where one does;
 // - types out of order, and former names that are not each type's own run, are refused;
 // - a hostile file is refused or read, never read past its end: every field of the entries and columns set to values that do
 //   not fit, and 10,000 random byte flips, each behind corrected checksums and with an inaccessible page after the last byte;
@@ -95,6 +96,8 @@ struct SKeyedDevSum { int32 Level = 1; int32 Price = 2; };
 struct SKeyedRealSum { int32 Level = 1; int32 Price = 2; };
 struct SKeyedPrimary { int32 Level = 1; int32 Price = 2; };
 struct SKeyedRow { int32 Points = 1; };
+// Another type with a cooked key, which only one of two executables has.
+struct SKeyedOther { int32 Rank = 1; };
 struct SKeyedRowPlain { int32 Points = 1; };
 
 template <typename T>
@@ -177,6 +180,11 @@ FRT_REFLECT_END()
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyedRowPlain, "CookTest.KeyedRow");
 FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedRowPlain, meta::TableRow)
 	FRT_FIELD(Points, meta::CookTag)
+FRT_REFLECT_END()
+
+FRT_DECLARE_TYPE(cookedregistrytest::SKeyedOther, "CookTest.KeyedOther");
+FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedOther, meta::DataAsset)
+	FRT_FIELD(Rank, meta::CookTag)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SBenchItem, "CookTest.BenchItem");
@@ -1012,6 +1020,61 @@ TEST(CookedRegistryTest, TheMountRefusesATableWhoseKeysThisExecutableDoesNotCook
 	EXPECT_TRUE(registry.MountBytes(WriteKeyed<SKeyedRow>(), options, "test.bin", &error)) << error.Message.CStr();
 	ASSERT_EQ(registry.GetView()->Rows.size(), 1u);
 	EXPECT_EQ(registry.GetView()->Rows[0].Type, reflect::InvalidTypeId);
+}
+
+TEST(CookedRegistryTest, ACookedTypeThatThisExecutableDoesNotHaveIsPassedOverWhereNoRecordNamesIt)
+{
+	using namespace cookedregistrytest;
+	const SAssetId item { MakeTestGuid(1u, 0x4E1Eu), 0u };
+	const SAssetId other { MakeTestGuid(2u, 0x4E1Eu), 0u };
+	std::vector<uint8> without;
+	std::vector<uint8> with;
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<SKeyedOther>(), test::TypeDescOf<SKeyed>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const reflect::TypeId keyedType = test::CScopedTestTypes::Find<SKeyed>();
+		const reflect::TypeId otherType = test::CScopedTestTypes::Find<SKeyedOther>();
+		SCookedRegistryDesc desc;
+		desc.Target = GetCurrentTarget();
+		desc.Types = { *DescribeCookedAssetType(EAssetTypeIndex::DataAsset), *DescribeCookedReflectedType(keyedType), *DescribeCookedReflectedType(otherType) };
+		test::CHandCatalogView view;
+		const auto add = [&] (const SAssetId& Id, reflect::TypeId Type, FStringView Key)
+		{
+			SCookedRecordDesc& record = desc.Records.emplace_back();
+			record.Id = Id;
+			record.AssetType = "frt.DataAsset";
+			record.Type = FString(GetTypeName(Type));
+			view.AddAsset(Type, { MakeAssetId64(Id), "Item", { { FString(Key), { STagValue::FromInt64(5) } } } });
+		};
+		add(item, keyedType, "Level");
+		view.AddType(otherType);
+		desc.View = &view.Finish();
+		without = Write(desc);
+		add(other, otherType, "Rank");
+		desc.View = &view.Finish();
+		with = Write(desc);
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CCookedRegistry registry;
+	SDiagnostic error;
+	SCookedMountOptions options;
+	options.Target = GetCurrentTarget();
+	ASSERT_TRUE(registry.MountBytes(without, options, "test.bin", &error)) << error.Message.CStr();
+	// The file has the type and its table, the view has neither.
+	EXPECT_TRUE(std::any_of(registry.GetTypes().begin(), registry.GetTypes().end(),
+		[] (const SCookedType& Type) { return Type.Name == "CookTest.KeyedOther" && Type.Type == reflect::InvalidTypeId; }));
+	ASSERT_EQ(registry.GetView()->Types.size(), 1u);
+	EXPECT_EQ(registry.GetView()->Types[0].Type, test::CScopedTestTypes::Find<SKeyed>());
+	std::vector<SAssetId64> found;
+	ASSERT_TRUE(RunCatalogQuery(*registry.GetView(), registry, *SAssetQuery::Parse("type:CookTest.Keyed Level=5"), found, error)) << error.Message.CStr();
+	EXPECT_EQ(found, std::vector<SAssetId64> { MakeAssetId64(item) });
+	FString dump;
+	registry.DumpText(dump);
+	EXPECT_TRUE(dump.Contains("CookTest.Keyed: 1 assets")) << dump.CStr();
+	EXPECT_FALSE(dump.Contains("CookTest.KeyedOther: 0 assets")) << dump.CStr();
+
+	EXPECT_TRUE(Refuses(with, "names the reflected type CookTest.KeyedOther, which this executable does not register"));
 }
 
 TEST(CookedRegistryTest, TheMountRefusesTypesOutOfOrderAndFormerNamesThatAreNotEachTypesOwn)

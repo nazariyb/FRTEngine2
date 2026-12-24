@@ -3,10 +3,10 @@
 // cross-asset validators (V6), over a scratch project with non-ASCII paths and a DDC of its own (never the machine's).
 // Dev builds only: the cooker drives the build service. Invariants:
 // - V29: a cook made while a dev-only data-asset type is registered before the shipping ones (so every TypeId of theirs
-//   differs from a process without it) leaves that type out of TYPES (its one document is EditorOnly by rule), and a
-//   child process that registers only the shipping types mounts the cook and remaps every TYPES entry by name onto its
-//   own registries - each record's type and row type are the child's; a child whose CookDataTest.Item has another
-//   layout refuses the mount with LOAD005 naming the type and its SchemaHash;
+//   differs from a process without it) has no asset of that type (its one document is EditorOnly by rule), only its name in
+//   TYPES, as it has a cooked key; and a child process that registers only the shipping types mounts the cook, passes that
+//   entry over and remaps every other one by name onto its own registries - each record's type and row type are the child's; a
+//   child whose CookDataTest.Item has another layout refuses the mount with LOAD005 naming the type and its SchemaHash;
 // - COOK001's chain: a cooked data asset's reference to a Cook: Never asset or to a row of a Never table is COOK001 on the
 //   referrer and its field, the message naming the referrer's first instigator (AllIncluded, or "Always (<rule>)" for a
 //   Cook: Always referrer), the field, the target and the target's rule; --keep-going lists each one, without it the cook
@@ -109,7 +109,8 @@ using namespace frt::assets;
 
 namespace cookdatatest
 {
-// A type only dev tools register (an editor tool's settings): registered before the others in the cooking process.
+// A type only dev tools register (an editor tool's settings), with a cooked key: registered before the others in the cooking
+// process.
 struct SDevOnly
 {
 	int32 Value = 1;
@@ -161,7 +162,7 @@ FRT_DECLARE_TYPE(cookdatatest::SItemChanged, "CookDataTest.Item");
 FRT_DECLARE_TYPE(cookdatatest::SPack, "CookDataTest.Pack");
 
 FRT_REFLECT_STRUCT(cookdatatest::SDevOnly, meta::DataAsset)
-	FRT_FIELD(Value)
+	FRT_FIELD(Value, meta::CookTag)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(cookdatatest::SRow, meta::TableRow)
@@ -672,7 +673,7 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 	EXPECT_EQ(result.Report.Excluded[0].Path, "/Project/Editor/Інструмент.frt");
 	EXPECT_TRUE(result.Report.Excluded[0].Reason.Contains("Cook: EditorOnly")) << result.Report.Excluded[0].Reason.CStr();
 
-	// This process mounts its own cook; TYPES names the shipping types and not the dev-only one.
+	// This process mounts its own cook; TYPES names the shipping types, and the dev-only one without an asset.
 	const std::filesystem::path content = Output() / "Content";
 	CCookedRegistry cooked;
 	SDiagnostic mountError;
@@ -685,7 +686,11 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 			parentTypes[FString(type.Name)] = type.Type;
 		}
 	}
-	EXPECT_FALSE(parentTypes.contains(FString(DevOnlyTypeName))) << "an EditorOnly document's type is not cooked";
+	ASSERT_TRUE(parentTypes.contains(FString(DevOnlyTypeName))) << "it has a cooked key";
+	for (uint32 record = 0u; record < cooked.GetRecordCount(); ++record)
+	{
+		EXPECT_TRUE(cooked.GetType(record) == nullptr || cooked.GetType(record)->Name != DevOnlyTypeName) << "an EditorOnly document is not cooked";
+	}
 	ASSERT_TRUE(parentTypes.contains(FString(ItemTypeName)));
 	ASSERT_TRUE(parentTypes.contains(FString(RowTypeName)));
 	EXPECT_EQ(parentTypes[FString(ItemTypeName)], test::CScopedTestTypes::Find<SItem>());
@@ -708,8 +713,8 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 			const uint32 mapped = line.Values.contains("mapped") ? line.Values.at("mapped") : ~0u;
 			const uint32 own = line.Values.contains("own") ? line.Values.at("own") : ~1u;
 			EXPECT_EQ(mapped, own) << line.Name.CStr() << ": every TYPES entry is remapped by name onto the child's own registry";
-			EXPECT_NE(own, line.Kind == "reflected" ? static_cast<uint32>(reflect::InvalidTypeId) : static_cast<uint32>(EAssetTypeIndex::Invalid))
-				<< line.Name.CStr();
+			EXPECT_EQ(own == (line.Kind == "reflected" ? static_cast<uint32>(reflect::InvalidTypeId) : static_cast<uint32>(EAssetTypeIndex::Invalid)),
+				line.Name == DevOnlyTypeName) << line.Name.CStr() << ": the child has every type but the dev-only one";
 			childTypes[line.Name] = own;
 		}
 	}

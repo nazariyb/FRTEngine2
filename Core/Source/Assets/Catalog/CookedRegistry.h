@@ -103,11 +103,12 @@
  * mount"): each entry's name - or one of its former names - is looked up in this process (an asset type in
  * CAssetTypeRegistry by FindExact, a reflected type in CTypeRegistry by Find, which follows the runtime's own
  * FormerTypeNames), and TypeVersion, the cook SchemaHash and DefaultsHash must equal the runtime's (LayoutHash too where
- * the entry says so: rows loaded in place, none in M6). Then each table's keys against its type's fields and computed tags
- * in this process, whose schema hashes do not cover them: every column is a key of the type with the same tag type, cooked
- * by meta::CookTag or, an engine type's, by a rule file; every key with meta::CookTag has its column; a row table has
- * columns exactly where its row type has meta::CookRowTags. Without that check a query would find nothing, or not compile,
- * where the same query works in dev. A Base cook's mismatch can only be a packaging bug, so the mount
+ * the entry says so: rows loaded in place, none in M6). A reflected type that this process does not have is passed over where
+ * no record names it: a dev tool's type with cooked keys, of which nothing ships; the view has no table of it. Then each
+ * table's keys against its type's fields and computed tags in this process, whose schema hashes do not cover them: every
+ * column is a key of the type with the same tag type, cooked by meta::CookTag or, an engine type's, by a rule file; every key
+ * with meta::CookTag has its column; a row table has columns exactly where its row type has meta::CookRowTags. Without that
+ * check a query would find nothing, or not compile, where the same query works in dev. A Base cook's mismatch can only be a packaging bug, so the mount
  * refuses to start naming the type; higher paks (M12) reject only their entries of it.
  *
  * Threads: Mount on one thread; afterwards every member is a read of immutable arrays, safe on any thread at once
