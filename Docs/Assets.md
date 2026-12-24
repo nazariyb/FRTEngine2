@@ -3985,11 +3985,11 @@ meta.
   (`Assets/Meta/MigrateMaterials.h`, `MigrateModels.h`); Release has no AssetTool.
 - **`migrate material-refs`** (M7 decision 17). Every `.frtmat.yml` below v4 is read twice, by `LegacyMaterialReader`
   (the legacy runtime's read, over FRT's YAML parser since M7, yaml-cpp's null spellings and boolean words kept) and by
-  the conversion with the registry's path index as resolver, read as the builder and the bridge read a document. The two
-  reads are compared with `DiffMaterialFields` over `SMaterial{}` and every default the `--material-uses` recordings
-  record for the material's GUID (without the option, over `SMaterial{}` alone, which the output says); texture fields
-  are compared as the files they open. Any difference aborts the root with nothing written. A file with comments, one
-  whose texture path resolves to no asset with a meta, one that one of the two reads fails on (a value frt.Material's
+  the conversion with the registry's path index as resolver, read as the Material builder and the material asset type
+  (until M9a the bridge) read a document. The two reads are compared with `DiffMaterialFields` over `SMaterial{}` and every
+  default the `--material-uses` recordings record for the material's GUID (without the option, over `SMaterial{}` alone,
+  which the output says); texture fields are compared as the files they open. Any difference aborts the
+  root with nothing written. A file with comments, one whose texture path resolves to no asset with a meta, one that one of the two reads fails on (a value frt.Material's
   typed read does not take, such as a quoted number or a boolean word other than `true` or `false`; the field is named),
   and, without recordings, one with a partial colour are refused and printed for a person, and the others are
   converted. Completed colours and a dropped `blend.enable: true` are listed. The file becomes `version: 4`, `name:
@@ -4571,7 +4571,8 @@ folders only. Invalid patterns are reported, never guessed at.
   holds `OFL.txt` and `Roboto-LICENSE.txt`, and reports each template's cook time. M7 adds: `validate --ci` reports no
   `MIG002` or `REF007`, and counts each template's `frt.Material` records, all `.frt` (Demo 35, Blank 3); every host run
   that reads the idle line requires `material` equal to the template's materials (`TEMPLATE_MATERIALS`: Demo 34, Blank
-  3) and `sync loads 0`, and every material entries line `MATERIAL_ENTRIES` (Demo 34, Blank 3); every dev host's
+  3) and `sync loads 0`, and every material entries line `MATERIAL_ENTRIES` (Demo 34, Blank 3; since M9a Demo 35, with
+  its sphere's default material); every dev host's
   `[assets] builds:` exit line appends no `BuildState` record in an in-place read-only run, an empty-DDC capture builds
   at least the template's materials and data, a warm one nothing; until M10 each in-place Development capture run's
   material-use recording was held against its golden ("material uses (Development)"); the scratch smoke's material reload is polled ("after
@@ -4579,8 +4580,9 @@ folders only. Invalid patterns are reported, never guessed at.
   package's cook converts BASE's count plus the template's materials (Demo 4 + 35, Blank 6 + 3), no material source
   ships, and the packaged smokes load the materials from the cook. The gate's own tests (`REGISTRY_GATE_TESTS`) include
   M6's state-machine, GEA, publish-sequence, asset-stage and cook-reproducibility tests and its normal-suite runtime
-  benchmarks, and M7's material tests (the field-equal check and its goldens, the ABA check, the bridge, the loads by
-  reference and the reloads, the builder, `base:` and the cooked-to-tree reader, the legacy reader and conversion, the migrations and
+  benchmarks, and M7's material tests (the field-equal check and its goldens, the ABA check, the material asset type
+  (until M9a the bridge), the loads by reference and the reloads, the builder, `base:` and the
+  cooked-to-tree reader, the legacy reader and conversion, the migrations and
   the step table, the cook's materials, the package mount table, the inspector's and the Loaded assets window's material
   cases, and `MaterialBenchmarkTest`). M8 adds (decisions 31, 33, 40, 46): the `Core-Test GPU tests (Development)` step
   of every full verify (the hardware `*GpuTest*` tests with `FRT_GPU_TESTS=1`, under the caller's GPU lock; a skip
