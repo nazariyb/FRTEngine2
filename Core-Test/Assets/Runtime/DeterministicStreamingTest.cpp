@@ -413,7 +413,7 @@ namespace
 {
 // A blocking load of 2, a parent that hard-references 1 and 3 (blobs) and 4 (a model imported for the first time, its build
 // held); inside the wait the model's re-analysis gives it 5. bFirstDone: 1 has finalized when that lands (3 still builds);
-// else 1 builds too. Each one's issue order at its Finalize.
+// else 1 builds too. What builds is held until the re-analysis is made. Each one's issue order at its Finalize.
 std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
 {
 	std::map<uint32, assets::SIssueOrder> keys;
@@ -433,9 +433,9 @@ std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
 	}
 	if (!bFirstDone)
 	{
-		world.Provider.SetBuilding(TestId(1u), 40u);
+		world.Provider.SetBuilding(TestId(1u), test::CFakeBuildProvider::Held);
 	}
-	world.Provider.SetBuilding(TestId(3u), 40u);
+	world.Provider.SetBuilding(TestId(3u), test::CFakeBuildProvider::Held);
 	world.Provider.SetBuilding(TestId(4u), test::CFakeBuildProvider::Held);
 	world.Engine().SetDeterministic(true, 0u);
 	const auto record = [&keys] (const assets::SFinalizeContext& Context)
@@ -465,6 +465,11 @@ std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
 		world.SetChunks(TestId(4u), { FString::Format("model, exported hard {}", test::TestGuid(5u).ToString()) });
 		world.Catalog.MarkChanged(TestId(4u));
 		world.Provider.Finish(TestId(4u));
+		world.Provider.Finish(TestId(3u));   // their loads go on after the change landed: this round takes the changes first
+		if (!bFirstDone)
+		{
+			world.Provider.Finish(TestId(1u));
+		}
 	};
 	const HAsset parent = test::LoadNowWithin(world.Get(), TestId(2u), 10.0);
 	EXPECT_TRUE(bExported) << "the re-analysis never landed";
@@ -855,7 +860,7 @@ TEST(DeterministicStreaming, AFailedImportLoadingAgainUnderTransientOwnersFinali
 // Ordering 3: a hard dependency the catalog cannot describe (an unknown id: LOAD001 in dev) is keyed in its own walk's
 // entry, where post-order leaves it, not at the request's very first key: its failure publishes in issue order, after the
 // loads of the entries before its own. One request: 2, a parent of 1 and 3 (blobs), then 4, a parent of the unknown 9; 3
-// builds long. Seen failing at XF1's 55fdb9c2 (keyed the request's first key, as 1's): 9 failed while 3 still built.
+// builds until 1 has finalized. Seen failing at XF1's 55fdb9c2 (keyed the request's first key, as 1's): 9 failed while 3 still built.
 TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrder)
 {
 	SStreamableWorldDesc desc;
@@ -870,7 +875,7 @@ TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrde
 	world.Catalog.AddHardDependency(TestId(2u), TestId(3u));
 	world.AddAsset(TestId(4u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {}", test::TestGuid(9u).ToString()) });
 	world.Catalog.AddHardDependency(TestId(4u), TestId(9u));   // 9 is in no record: unknown
-	world.Provider.SetBuilding(TestId(3u), 40u);
+	world.Provider.SetBuilding(TestId(3u), test::CFakeBuildProvider::Held);
 	world.Engine().SetDeterministic(true, 0u);
 	bool bSeen = false;
 	bool bFailedEarly = false;
@@ -886,6 +891,7 @@ TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrde
 		}
 		bSeen = true;
 		bFailedEarly = world.Table.GetState(unknown) == assets::EAssetState::Failed;
+		world.Provider.Finish(TestId(3u));
 	};
 	const std::array<SAssetId64, 2u> ids { TestId(2u), TestId(4u) };
 	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(ids), assets::ELoadPriority::High);

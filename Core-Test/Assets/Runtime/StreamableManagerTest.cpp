@@ -2259,7 +2259,8 @@ TEST(StreamableHandles, ATransientStartedAgainByANewEpochDecodesItsChunksAgain)
 	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
 	EXPECT_FALSE(transient.HasFailures());
 	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
-	EXPECT_EQ(world.Types.Blob.Decodes, 2u) << "the first decode was of the old epoch: decoded again";
+	// Counted at the gate: the first decode's worker may not have run on yet, and nothing waits for a decode that was dropped.
+	EXPECT_EQ(world.Types.Blob.DecodeGate.GetEntered(), 2u) << "the first decode was of the old epoch: decoded again";
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), 0u) << "no I/O";
 	EXPECT_EQ(CountLines(capture, "LOAD001") + CountLines(capture, "LOAD003"), 0u);
 	world.Handles.push_back(std::move(transient));
