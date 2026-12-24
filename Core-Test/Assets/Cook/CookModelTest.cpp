@@ -45,7 +45,8 @@
 //   differ only in case, a label with a '#' in it, a renamed sub-asset's label and the one it had before, each through the
 //   file's path, its other spelling and its former path, and an asset that does not ship to nothing. Labels that are equal
 //   under the fold stop no cook, whether both ship or not. The one difference, which the cook's log names: a renamed
-//   sub-asset whose label has such a twin does not resolve by it, only by the label it had before;
+//   sub-asset whose label has such a twin does not resolve by it, only by the label it had before. An image may have the id
+//   that another's label gives (renames that follow each other): that stops no cook either;
 // - a buffer a Scan.Exclude rule keeps out of the registry, which Translate still reads, is listed in CookedSources.txt;
 // - through AssetTool (a project with Duck): `cook` prints `translated 1, imports 1` from an empty DDC and `translated 0,
 //   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, its bounds and section row whole, its streams) with
@@ -223,6 +224,21 @@ std::vector<uint8> MakeTga ()
 {
 	return { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28, 0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70, 0x80, 0x90, 0xFF,
 		0xA0, 0xB0, 0xC0, 0xFF };
+}
+
+// A material of Desc whose base colour is an embedded image named Image (none when empty), drawn by a quad of its own or by
+// nothing. The writer has no field for an image's name: it goes behind the URI.
+void AddMaterial (SGltfDesc& Desc, FStringView Name, FStringView Image, bool bDrawn)
+{
+	constexpr FStringLiteral png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	if (bDrawn)
+	{
+		std::vector<SGltfPrimitive>& mesh = Desc.Meshes.empty() ? Desc.Meshes.emplace_back() : Desc.Meshes.front();
+		mesh.push_back(MakeQuad(static_cast<float>(mesh.size()) * 2.0f, 1.0f, static_cast<int32>(Desc.Materials.size())));
+	}
+	SGltfMaterialDesc& material = Desc.Materials.emplace_back();
+	material.Name = FString(Name);
+	material.BaseColorUri = Image.IsEmpty() ? FString() : FString::Format("{}\",\"name\":\"{}", png, Image);
 }
 
 FString SubPath (FStringView File, FStringView Label)
@@ -1137,19 +1153,12 @@ TEST_F(CookModelTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportPinsNothing
 // file's path and of the label, resolves in the package to what it is in dev, or to nothing when that does not ship.
 TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatDifferOnlyInCaseStopNoCook)
 {
-	// Each material that is drawn, with its base colour image's name, which the writer has no field for: it goes behind the URI.
-	constexpr FStringLiteral png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-	constexpr std::pair<FStringView, FStringView> materials[] = { { "Metal", "Body" }, { "metal", "Eyes" }, { "Кора", "eyes" }, { "Скло#1", {} } };
 	SGltfDesc desc;
-	std::vector<SGltfPrimitive>& mesh = desc.Meshes.emplace_back();
-	for (const auto& [name, image] : materials)
-	{
-		mesh.push_back(MakeQuad(static_cast<float>(mesh.size()) * 2.0f, 1.0f, static_cast<int32>(mesh.size())));
-		SGltfMaterialDesc& material = desc.Materials.emplace_back();
-		material.Name = FString(name);
-		material.BaseColorUri = image.IsEmpty() ? FString() : FString::Format("{}\",\"name\":\"{}", png, image);
-	}
-	desc.Materials.emplace_back().Name = FString("КОРА");
+	AddMaterial(desc, "Metal", "Body", true);
+	AddMaterial(desc, "metal", "Eyes", true);
+	AddMaterial(desc, "Кора", "eyes", true);
+	AddMaterial(desc, "Скло#1", {}, true);
+	AddMaterial(desc, "КОРА", {}, false);
 	WriteGltf(ModelRelative, desc);
 	WriteMeta(ModelRelative, ModelGuid, "FormerPaths:\n  - /Project/Старі/Скеля.gltf\nSubAssets:\n  Renamed:\n    \"image:Body\": \"image:Skin\"\n"
 		"    \"image:Eyes\": \"image:Iris\"\n");
@@ -1210,6 +1219,43 @@ TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatD
 	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "material:metal")), std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:metal")));
 	EXPECT_FALSE(dev.ResolvePath(SubPath(ModelPath, "material:METAL")).has_value()) << "two match it";
 	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "image:Skin")), dev.ResolvePath(SubPath(ModelPath, "image:Body")));
+}
+
+// Renames in a meta that follow each other: Щит was called Старий, and then Меч was called Щит. So the label image:Щит gives
+// the id that Меч keeps; and the label image:Лук that of Тин, where nothing draws Лук, so that it does not ship. An id is that
+// of the image that has it, whatever a label gives, in dev and in the package, and no reason to stop the cook.
+TEST_F(CookModelTest, AnImageThatHasTheIdOfAnothersLabelStopsNoCookAndEachLabelAndIdOfBothAnswersAsInDev)
+{
+	SGltfDesc desc;
+	AddMaterial(desc, "А", "Щит", true);
+	AddMaterial(desc, "Б", "Меч", true);
+	AddMaterial(desc, "В", "Тин", true);
+	AddMaterial(desc, "Г", "Лук", false);
+	WriteGltf(ModelRelative, desc);
+	WriteMeta(ModelRelative, ModelGuid, "SubAssets:\n  Renamed:\n    \"image:Щит\": \"image:Старий\"\n    \"image:Меч\": \"image:Щит\"\n"
+		"    \"image:Лук\": \"image:Стріла\"\n    \"image:Тин\": \"image:Лук\"\n");
+	StartRegistry();
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry package;
+	ASSERT_TRUE(Mount(package, "Кук", ETarget::Win64_D3D12));
+	const CRegistryCatalog dev(*Registry);
+	// Each label, and that of the id it leads to: as a path, and as the id it gives, which another spelling than its own has none of.
+	struct SCase { FStringView Label; FStringView Id; bool bShips; bool bHasId; };
+	for (const SCase& test : { SCase { "image:Щит", "image:Щит", true, true }, { "image:щит", "image:Старий", true, false },
+		{ "image:Меч", "image:Щит", true, true }, { "image:МЕЧ", "image:Щит", true, false }, { "image:Старий", "image:Старий", true, true },
+		{ "image:Тин", "image:Лук", true, true }, { "image:Лук", "image:Лук", true, true }, { "image:лук", "image:Стріла", false, false },
+		{ "image:Стріла", "image:Стріла", false, true } })
+	{
+		const FString label(test.Label);
+		const SAssetId64 id = IdOfGuid(ModelGuid, test.Id);
+		const FString path = SubPath(ModelPath, test.Label);
+		EXPECT_EQ(package.FindRecord(id).has_value(), test.bShips) << label.CStr();
+		EXPECT_EQ(dev.ResolvePath(path), std::optional<SAssetId64>(id)) << label.CStr();
+		EXPECT_EQ(package.ResolvePath(path), test.bShips ? std::optional<SAssetId64>(id) : std::nullopt) << label.CStr();
+		EXPECT_EQ(dev.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId ? id : SAssetId64 {}) << label.CStr();
+		EXPECT_EQ(package.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId && test.bShips ? id : SAssetId64 {}) << label.CStr();
+	}
 }
 
 

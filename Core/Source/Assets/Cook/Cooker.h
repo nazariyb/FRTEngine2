@@ -85,7 +85,8 @@
  * not hold (Types.Exclude [frt.Mesh] drops a model's mesh, which its Model builder still imports) is COOK001 too.
  * COOK002: two records of the cook with one SAssetId64, a live alias (one a meta or a row's pin gives; never the id ledger's
  * history, which a live one overrides) that is another record's id or names two, two different paths or primary names with one
- * hash and different records, two type names or two bundle names with one hash.
+ * hash and different records, two type names or two bundle names with one hash. The id that a renamed sub-asset's label gives
+ * is no such alias where another sub-asset of its file has it (renames that follow each other): it is that one's, as in dev.
  *
  * What a package answers of its assets comes from the same registry view as the cook set, by the functions the dev catalog
  * asks: the queries' tables are BuildCatalogView's, a primary asset's name GetPrimaryName's with the former names that lead to

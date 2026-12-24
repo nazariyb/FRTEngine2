@@ -1300,6 +1300,18 @@ TEST_F(CookDataTest, AnIdThatTwoMetasListIsACook002AndOneThatDevGivesToAnAssetTh
 	ASSERT_EQ(CountCode(refused.Problems, Cook002), 1u) << DescribeProblems(refused.Problems).CStr();
 	StopRegistry();
 
+	// Nor may a meta list the id of an asset that is still there and ships.
+	WriteDocument("Data/Меч.frt", SwordGuid, item, absorbing(RifleGuid));
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item);
+	StartRegistry();
+	MakeService();
+	const SCookResult taken = Cook(true);
+	EXPECT_FALSE(taken.bSucceeded);
+	const SDiagnostic* const problem = FindProblem(taken.Problems, Cook002, "/Project/Data/Меч.frt", {});
+	ASSERT_NE(problem, nullptr) << DescribeProblems(taken.Problems).CStr();
+	EXPECT_EQ(problem->Message, FString::Format("the alias {} is the id of /Project/Data/Гвинтівка.frt", RifleGuid));
+	StopRegistry();
+
 	// Dev takes the first in the order of the files, which does not ship ("Альфа" by its rule): the package has no answer then,
 	// never the other asset.
 	Tree->WriteProjectRules(FString(ProjectRules) + "  - { Match: \"/Project/Data/Альфа.frt\", Cook: Never }\n");

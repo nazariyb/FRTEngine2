@@ -993,8 +993,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			return !main.IsEmpty() ? main : recordAt(Canonical);
 		};
 		// COOK002 among the live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows): two metas that list one id
-		// for two cooked assets, or the id of a cooked one. The id ledger's entries are no part of it: they are history, which nobody
-		// can take back, so whatever they hold must stop no cook.
+		// for two cooked assets, or a meta that lists the id of a cooked one. The id ledger's entries are no part of it: they are
+		// history, which nobody can take back, so whatever they hold must stop no cook.
 		std::vector<MountId> mounts;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
 		{
@@ -1015,9 +1015,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				continue;
 			}
-			if (const FStringView taken = recordAt(alias); !taken.IsEmpty())
+			if (const auto it = byId.find(alias); it != byId.end())
 			{
-				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken)));
+				// A sub-asset may have the id that the label of another one of its file gives: that one kept the id of a label
+				// before ("X" was "Old"), and then this one the id of "X". The id is its own, in dev as in the package.
+				if (const SAssetData& taken = assets[it->second].Data; taken.Id != entry.Retired || entry.Retired.Guid != entry.Canonical.Guid)
+				{
+					problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken.MountPath)));
+				}
 				continue;
 			}
 			if (view.Find(SAssetId64 { alias }))
