@@ -6202,9 +6202,10 @@ private:
 		return subRow != InvalidRow ? FString::Format("{}#{}", OnDisk, T.Names.Get(T.SubEntries.Key[subRow])) : FString(OnDisk);
 	}
 
-	// What a redirected target resolved through (REF006): a former path; a former primary name; a row's `$id` pin (a name
-	// target's old key, or the id of a pinned row's current key); a renamed sub-asset or CSV row (SubAssets.Renamed); a
-	// consolidated GUID.
+	// What a redirected target resolved through (REF006): a former path; a former primary name; an entry of the id ledger, of this
+	// very id or of a former GUID as a whole; a consolidated GUID; and for a name, or an id of the record's own GUID, a row's `$id`
+	// pin (a name target's old key, or the id of a pinned row's current key) or a renamed sub-asset or CSV row (SubAssets.Renamed).
+	// A pin of the row that a ledger's entry or a former GUID leads to is not what led there.
 	FString DescribeRedirect (const STargetRow& Target) const
 	{
 		if (Target.Kind == ETargetKind::Path)
@@ -6229,28 +6230,30 @@ private:
 					DescribeFormerNameSource(match.Source), bFormerKey ? " and the row's $id pin" : "");
 			}
 		}
-		const uint64 sub = GetResolvedSub(T, Target);
-		const uint32 subRow = sub != 0u ? FindSubEntryRow(T, Target.Resolved, sub) : InvalidRow;
-		if (subRow != InvalidRow && HasAnyFlags(T.SubEntries.Flags[subRow], ERecordFlags::PinnedId))
-		{
-			return "the row's $id pin (a renamed row keeps its old id)";
-		}
 		if (Target.Kind == ETargetKind::Guid)
 		{
+			// An entry is in the alias index only while no live redirect holds its id (BindLedgerGroup).
+			const bool bFormerGuid = T.Assets.Guid[Target.Resolved] != Target.Guid;
 			const auto [begin, end] = W.LedgerByRetiredGuid.equal_range(HashGuid(Target.Guid));
 			for (auto it = begin; it != end; ++it)
 			{
 				const SWriterState::SLedgerAlias& alias = W.Ledger[it->second];
 				if (alias.Entry != InvalidRow && alias.Alias.Retired.Guid == Target.Guid
-					&& (alias.Alias.Retired.SubId == Target.TargetSub || alias.Alias.Retired.SubId == 0u))
+					&& (alias.Alias.Retired.SubId == Target.TargetSub || (bFormerGuid && alias.Alias.Retired.SubId == 0u)))
 				{
 					return "the id ledger (Schemas/Ids.lock.yml)";
 				}
 			}
+			if (bFormerGuid)
+			{
+				return "a consolidated GUID (Aliases)";
+			}
 		}
-		if (Target.Kind == ETargetKind::Guid && T.Assets.Guid[Target.Resolved] != Target.Guid)
+		const uint64 sub = GetResolvedSub(T, Target);
+		const uint32 subRow = sub != 0u ? FindSubEntryRow(T, Target.Resolved, sub) : InvalidRow;
+		if (subRow != InvalidRow && HasAnyFlags(T.SubEntries.Flags[subRow], ERecordFlags::PinnedId))
 		{
-			return "a consolidated GUID (Aliases)";
+			return "the row's $id pin (a renamed row keeps its old id)";
 		}
 		return "a renamed sub-asset or row (SubAssets.Renamed)";
 	}

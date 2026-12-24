@@ -6,8 +6,8 @@
 // retired ids resolve (also after a compaction, and in either commit order; a retired id with two canonical ids resolves
 // to the live one, and with two live ones to the last of them; a live redirect wins over them all, in every order of the
 // commits, after a compaction and over an adopted image; a pruned alias hands its id to the ledger; a reference by a retired
-// id counts for the row its entry names, and an entry whose row is gone leaves its id to the alias of the whole GUID) and a
-// vanished row id it holds is REF002 with no referrer, unless the ledger retires it again; REF003 compares a reference's expected type with
+// id counts for the row its entry names, its notice names the ledger and no pin of that row, and an entry whose row is gone
+// leaves its id to the alias of the whole GUID) and a vanished row id it holds is REF002 with no referrer, unless the ledger retires it again; REF003 compares a reference's expected type with
 // its target's (derived types accepted, and a base a module reload changed followed), DATA005 with the field's
 // AllowedTypes (editor data); a hard reference cycle is REF004 on each of its records, named by path, until it is broken
 // or loses a record; REF009 counts the hard closure of a table whose row type holds a hard reference and of a primary
@@ -940,6 +940,59 @@ TEST(RowIdentityTest, AReferenceByAnIdTheLedgerGivesToAnotherRowCountsForThatOne
 	AddRecord(later, MakeTable(laterPath, types.Ammo, { { "Pistol" } }));
 	store.Commit(std::move(later));
 	expect("/Project/Data/Later.frt#Pistol", 1u, 0u, query_test::List({ "/Project/ByOldRifle.frt" }), "it is there");
+}
+
+TEST(RowIdentityTest, TheNoticeOfARedirectNamesWhatTheReferenceGoesByAndNoPinOfTheRowItLeadsToBesidesThat)
+{
+	// The row Coin has Silver's pin, which explains the id of its key alone. A line of the ledger that leads to it, for an older key
+	// or for a row of a table that this one absorbed, and an alias of that table's whole GUID are causes of their own: the reader
+	// is sent to the ledger or to the meta. Nor does the ledger explain a reference by the table's own GUID through its line that
+	// this GUID was another table's once.
+	const SRowIdTypes types;
+	constexpr FStringLiteral otherPath = "/Project/Data/Other.frt";
+	const SGuid own = GuidOf(AmmoPath);
+	const SGuid inLedger = GuidOf("/Project/Gone/InLedger.frt");
+	const SGuid inMeta = GuidOf("/Project/Gone/InMeta.frt");
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMounts();
+	delta.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { own, 0u }, SAssetId { GuidOf(otherPath), 0u } },
+		SIdLedgerAlias { SAssetId { own, MakeRowId("Money") }, SAssetId { own, MakeRowId("Silver") } },
+		SIdLedgerAlias { SAssetId { inLedger, 0u }, SAssetId { own, 0u } },
+		SIdLedgerAlias { SAssetId { inLedger, MakeRowId("Gold") }, SAssetId { own, MakeRowId("Silver") } } } });
+	SRecordUpsert table = MakeTable(AmmoPath, types.Ammo, { { "Coin", MakeRowId("Silver") }, { "Tin", 0u, "Lead" } });
+	table.Aliases.push_back(SAssetId { inMeta, 0u });
+	AddRecord(delta, std::move(table));
+	AddRecord(delta, MakeTable(otherPath, types.Ammo, { { "Gold" } }));
+	struct SCase
+	{
+		FStringView Path;
+		SAssetId Ammo;
+		FStringView Row;
+		FStringView Cause;
+	};
+	const SCase cases[] = {
+		{ "/Project/ByKey.frt", SAssetId { own, MakeRowId("Coin") }, "Coin", "the row's $id pin (a renamed row keeps its old id)" },
+		{ "/Project/ByCsvKey.frt", SAssetId { own, MakeRowId("Tin") }, "Tin", "a renamed sub-asset or row (SubAssets.Renamed)" },
+		{ "/Project/ByOlderKey.frt", SAssetId { own, MakeRowId("Money") }, "Coin", "the id ledger (Schemas/Ids.lock.yml)" },
+		{ "/Project/ByLine.frt", SAssetId { inLedger, MakeRowId("Gold") }, "Coin", "the id ledger (Schemas/Ids.lock.yml)" },
+		{ "/Project/ByLedgerGuid.frt", SAssetId { inLedger, MakeRowId("Silver") }, "Coin", "the id ledger (Schemas/Ids.lock.yml)" },
+		{ "/Project/ByMetaGuid.frt", SAssetId { inMeta, MakeRowId("Silver") }, "Coin", "a consolidated GUID (Aliases)" },
+	};
+	for (const SCase& c : cases)
+	{
+		SEdgeDecl edge = IdEdge(AmmoPath, c.Ammo.SubId, types.Ammo, "Ammo", EDepFlags::Row);
+		edge.Target = c.Ammo;
+		AddRecord(delta, MakeAsset(c.Path, types.Rifle, { edge }));
+	}
+	store.Commit(std::move(delta));
+	for (const SCase& c : cases)
+	{
+		SCOPED_TRACE(FString(c.Path).CStr());
+		const std::vector<SDiagnostic> notice = ProblemsAt(store.Live(), c.Path, Ref006);
+		ASSERT_EQ(notice.size(), 1u);
+		const FString end = FString::Format("resolves to '/Project/Data/Ammo.frt#{}' through {}", c.Row, c.Cause);
+		EXPECT_TRUE(notice[0].Message.View().EndsWith(end)) << notice[0].Message.CStr();
+	}
 }
 
 TEST(RowIdentityTest, AnEntryThatLeadsNowhereLeavesNoIdOfAnAssetThatIsThereToTheAliasOfItsGuid)
