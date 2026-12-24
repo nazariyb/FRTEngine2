@@ -84,7 +84,7 @@
 #include "EnginePaths.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"

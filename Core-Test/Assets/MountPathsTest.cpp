@@ -27,7 +27,7 @@
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Platform/Platform.h"
 
 using namespace frt;

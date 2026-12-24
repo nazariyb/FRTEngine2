@@ -17,7 +17,7 @@
 //   recordings lost); with FRT_UPDATE_GOLDENS=1 it writes the golden from that path instead.
 // Legacy reading uses committed bytes in a temp directory with a non-ASCII name, except the golden, which is re-derived
 // from the templates in place (read-only) while their materials are legacy and is a frozen record once they are migrated.
-// The golden and its reader need the recorder's reader, and the legacy read is one too since D7: dev tools, so in Release
+// The golden and its reader need the recordings' reader, and the legacy read is one too since D7: dev tools, so in Release
 // one case of each suite says so and skips.
 #include <gtest/gtest.h>
 
@@ -36,7 +36,7 @@
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"

@@ -10,9 +10,9 @@
 //   centroids, each a BLAKE3-160); then per Assimp material "<mount path> material <N> gltf <Order[N]> default <h>", the
 //   glTF material Assimp's index N is (GltfAssimpMaterialOrder; "default" for the material Assimp appends) and the XXH3-64
 //   of the default v9's ImportMaterial(N) gave - reproduced over the same scene by LegacyModelImportForTest.h's
-//   ImportLegacyMaterial - as the material-use recorder formats it (texture strings relative to the model's folder; the
-//   recorder is dev-only, so the test formats that text itself in every configuration - Release checks the 18 fields too -
-//   and, where the recorder is built, holds its text equal to the recorder's for every material); or "<mount path> failed
+//   ImportLegacyMaterial - as a material-use recording holds it (FormatMaterialDefault, texture strings relative to the
+//   model's folder; that code is dev-only, so the test formats the text itself in every configuration - Release checks the
+//   18 fields too - and, where it is built, holds the two texts equal for every material); or "<mount path> failed
 //   <reason>" for a file today's code cannot import (decision 62; none: all six import);
 // - per distinct procedural mesh the templates build (Demo's BuildWorld, Demo's portal quad, Blank's shapes), through its
 //   generator (since module ABI 10 returning through MakeMesh, decision 3: one section over every vertex) and
@@ -63,7 +63,7 @@
 #include "Graphics/Mesh.h"
 #include "Graphics/MeshGeneration.h"
 #include "Enum.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -269,12 +269,12 @@ std::optional<std::vector<uint32>> ReadMaterialOrder (const std::filesystem::pat
 	return GltfAssimpMaterialOrder(*data);
 }
 
-// ---- The material-use recorder's text of a default, in every configuration ----
-// graphics::FormatMaterialDefault (Graphics/Render/MaterialUseRecorder.cpp: MakeDefaultTree and DefaultFlowRules) written
+// ---- The material-use recordings' text of a default, in every configuration ----
+// graphics::FormatMaterialDefault (Graphics/Render/MaterialUseReader.cpp: MakeDefaultTree and DefaultFlowRules) written
 // again: the 18 authored fields as one canonical flow map, numbers by AppendCanonicalNumber, texture strings double-quoted.
-// The recorder is dev-only, and the golden's "default <h>" is checked in Release too (decision 19: packaged Release imported
-// its materials through Release-compiled code), so the hash is taken over this text; where the recorder is built,
-// LinesThroughKernel holds this text equal to the recorder's for every material, so the copy cannot drift from what the
+// That code is dev-only, and the golden's "default <h>" is checked in Release too (decision 19: packaged Release imported
+// its materials through Release-compiled code), so the hash is taken over this text; where that code is built,
+// LinesThroughKernel holds this text equal to its text for every material, so the copy cannot drift from what the
 // golden hashed.
 
 void AddDefaultNumber (reflect::CDataTreeBuilder& Builder, float Value)
@@ -435,7 +435,7 @@ SModelLines LinesThroughKernel (const SModelFile& Model)
 		EXPECT_FALSE(text.IsEmpty()) << Model.MountPath.CStr() << " material " << n << ": the default's text was refused";
 #if FRT_WITH_DEV_TOOLS
 		EXPECT_EQ(text, graphics::FormatMaterialDefault(material)) << Model.MountPath.CStr() << " material " << n
-			<< ": the test's copy of the recorder's text (FormatRecordedDefault) differs from the recorder's own";
+			<< ": the test's copy of the recorded text (FormatRecordedDefault) differs from FormatMaterialDefault's";
 #endif
 		out.Lines.push_back(FString::Format("{} material {} gltf {} default {:016x}", Model.MountPath, n, gltf, hash::Xxh3_64(text.View())));
 	}
