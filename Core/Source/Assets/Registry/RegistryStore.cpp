@@ -4780,16 +4780,19 @@ private:
 		return bCompanion;
 	}
 
-	// Whether the alias that a redirected target goes by names another sub-entry of its record than before this commit: the target
-	// itself says the same (it holds the id as declared), and what reads GetResolvedSub does not.
-	[[nodiscard]] bool LeadsToAnotherSub (const STargetRow& Target) const
+	// The sub-entry that the resolved target Before led to before this commit: the one kept for an id whose alias came or went
+	// since (TouchAlias), else where its alias leads still.
+	[[nodiscard]] uint64 GetSubBefore (const STargetRow& Before) const
 	{
-		if (Target.Kind != ETargetKind::Guid || !Target.bRedirected || Target.TargetSub == 0u)
+		if (Before.Kind == ETargetKind::Guid)
 		{
-			return false;
+			const auto kept = AliasSubsBefore.find(SAssetId { Before.Guid, Before.TargetSub });
+			if (kept != AliasSubsBefore.end())
+			{
+				return kept->second;
+			}
 		}
-		const auto before = AliasSubsBefore.find(SAssetId { Target.Guid, Target.TargetSub });
-		return before != AliasSubsBefore.end() && before->second != GetResolvedSub(T, Target);
+		return GetResolvedSub(T, Before);
 	}
 
 	void ApplyTargetResolution (uint32 Row)
@@ -4801,7 +4804,12 @@ private:
 		const bool bSame = resolved.State == current.State && resolved.Resolved == current.Resolved && resolved.TargetSub == current.TargetSub
 			&& resolved.bSpellingDiffers == current.bSpellingDiffers && resolved.bRedirected == current.bRedirected
 			&& resolved.FilePartLength == current.FilePartLength;
-		const bool bOtherSub = bSame && LeadsToAnotherSub(resolved);
+		// A redirect to the same record that leads to another sub-entry of it now, by another alias or because the id is a sub-entry's
+		// own again: the target says the same (it holds the id as declared), and what reads GetResolvedSub does not. A target that was
+		// no redirect is not compared: the row of its id that went is NoteRowChanges' to find, and where there was none nothing is lost
+		// (every reference by an id of the ledger's alone, when a start reads the ledger after the snapshot).
+		const bool bOtherSub = current.bRedirected && current.State == ETargetState::Resolved && resolved.State == ETargetState::Resolved
+			&& resolved.Resolved == current.Resolved && GetSubBefore(current) != GetResolvedSub(T, resolved);
 		if (bSame && !bOtherSub)
 		{
 			return;
@@ -7267,12 +7275,13 @@ private:
 	 *   ValidatedAtRevision (a commit its validators did not see; a ring that dropped those revisions counts every target).
 	 * In those cases only a record with a DATA007 among its Analyze problems is flagged (a validator's own code is not told
 	 * from the gatherer's). A removal also reaches a validator that passed (LostReferences): a reference whose record or
-	 * row went or moved (its target resolved to something else or nothing, or the row it names left its table) flags its
-	 * record when its source - the record's type, or its row's row type - runs validators on a typed instance; a lookup no
-	 * reference of the record names is not followed. A replayed delta journaled with ValidatedBeforeAnEarlierCommit
-	 * counts every target as changed: revisions are its own process's, and a crash costs one more Analyze, never a stale
-	 * DATA007. The flags settle: a record analyzed again sees its targets as they are, its own commit re-rows and
-	 * re-names nothing it references, and the ring holds no change of them after its new view.
+	 * row went or moved (its target resolved to something else or nothing, its id led to one row through an alias and leads to
+	 * another now, or the row it names left its table) flags its record when its source - the record's type, or its row's
+	 * row type - runs validators on a typed instance; a lookup no reference of the record names is not followed. A replayed
+	 * delta journaled with ValidatedBeforeAnEarlierCommit counts every target as changed: revisions are its own process's,
+	 * and a crash costs one more Analyze, never a stale DATA007. The flags settle: a record analyzed again sees its
+	 * targets as they are, its own commit re-rows and re-names nothing it references, and the ring holds no change of them
+	 * after its new view.
 	 */
 	void MarkStaleValidations ()
 	{
