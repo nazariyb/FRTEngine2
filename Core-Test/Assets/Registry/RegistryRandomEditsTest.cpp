@@ -1,29 +1,44 @@
-// Random edits of a small world, judged by three rules that hold after every commit, whatever the order of what came before:
+// Random edits of a small world, judged by five rules that hold after every commit, whatever the order of what came before:
 // - the live store says the same as a store that adopts its exported image, and as a new store given the final records in one
 //   delta: edges and what they resolve to, problems and their texts, reference tags, primary, former and retired names;
 // - a record whose validators ran is flagged for a new Analyze (StaleTags, its file in RevalidateFiles) when what one of its
 //   references leads to came, went or moved since the view they looked in, also when that view is some commits old, and a
 //   record that passed is not flagged for less;
 // - analyzing the flagged records again, until none is flagged, ends after a few rounds with every stored verdict what the
-//   present view gives.
+//   present view gives;
+// - a validator's own lookups (validation::MakeViewLookup) find what the test says a reference leads to;
+// - after a crash the last full write and the journal give a store that says the same and flags the same records.
 // The world: tables with pinned and renamed rows, some with references of their own; models with sub-assets, some renamed;
 // weapons that reference by id, path, label, name, row, former path, former name, alias and retired id, or by what is not there.
-// The deltas: one to four records in random order, new, edited in place, rewritten, moved, removed, re-GUIDed or made twins,
-// and the id ledgers. Compactions and restarts come between them.
+// The deltas: one to four records in random order, new, edited in place, rewritten, moved, removed (with their file or
+// without), re-GUIDed or made twins; the same records with other metas alone, committed again from a view some commits old and
+// validated by nobody, as a scan re-evaluates them; the results of main-thread steps, each judged in the view it began with;
+// and the id ledgers. Compactions, full writes, restarts and crashes come between them.
 //
 // A failure is replayed without steps, edits and references until nothing more can go, and what is left is printed with its
 // seed. FRT_RANDOM_EDITS=<first seed>:<count>[:<steps>] runs other seeds than the few of every run, and prints one line
 // each 100 seeds.
 //
 // Left out, because the engine says so elsewhere: the key and the candidates of a REF002 (a restarted store has forgotten which
-// key a row that is gone had, RegistryStore.cpp MakeDanglingRowProblem; only that a pin it offers fits is checked), types this
-// process lacks and labels pending (they have their own tests), and a record that passed without what it names, when that comes
-// (nobody looks again: MarkStaleValidations; the model's validator fails then). The references to one GUID carry the same path
-// hint each time: the graph keeps one a target, the first it was given, so with several it would go by the order.
+// key a row that is gone had, RegistryStore.cpp MakeDanglingRowProblem; only that a pin it offers fits is checked), and a record
+// that passed without what it names, when that comes (nobody looks again: MarkStaleValidations; the model's validator fails
+// then). The references to one GUID carry the same path hint each time: the graph keeps one a target, the first it was given, so
+// with several it would go by the order. A crash is a plain restart while an id ledger says anything: no journal has a ledger,
+// so what a reference led to through one is not known to a replay. A name whose record shares its GUID with another file's is
+// not compared with a validator's lookup, which goes on by the GUID.
+//
+// Left out, and tested where it says:
+// - types this process lacks, and a type table dropped or refreshed between two commits (RegistryTypeTablesTest);
+// - labels pending (LabelsPendingTest);
+// - folder removes, companions, and two files whose paths differ in case alone, PATH001 (RegistryStoreTest);
+// - a table's main-thread step, whose rows get their tags in several slices, and a record of more edges than are compared one
+//   by one (ComputedTagsTest: ATableWithManyEdgesRewritesItsEdgesExactlyWhenTheirDeclarationsChange);
+// - what the service makes of its scans, their batches and their order (AssetRegistryTest, ValidatorRecheckTest).
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -42,10 +57,15 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
 #include "Assets/Meta/IdLedger.h"
+#include "Assets/Pipeline/DataValidation.h"
+#include "Assets/Registry/Journal.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Registry/Snapshot.h"
+#include "Platform/Process.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -100,29 +120,37 @@ struct SRecord
 using FWorld = std::map<FString, SRecord>;
 
 // One record's change: what its path holds afterwards (nothing: removed). bReplace: the file goes and comes in one delta.
+// bFileStays: a removed record's file does not go with it. bMainThread: the validators run after the commit, in the main-thread
+// step of the record's computed tags.
 struct SEdit
 {
 	FString Path;
 	std::optional<SRecord> Record;
 	bool bReplace = false;
+	bool bFileStays = false;
+	bool bMainThread = false;
 };
 
 struct SStep
 {
 	std::vector<SEdit> Edits;
+	bool bMetaOnly = false;       // the records are not analyzed: committed again from the older view with what a meta gives them
 	std::optional<std::vector<SIdLedgerSet>> Ledgers;
 	uint32 ViewAge = 0u;          // the validators of this delta's records looked in the view of so many commits ago
 	bool bReanalyze = false;      // the records flagged before that view come with this delta
+	bool bEndSteps = true;        // the main-thread steps that wait end after this delta, each judged in the view it began with
 	bool bSettle = true;          // the flagged records are analyzed again before the next step
 	bool bCompact = false;
+	bool bSnapshot = false;       // a full write: the journal starts again at this state
 	bool bRestart = false;
+	bool bCrash = false;          // a restart from the last full write and the journal of the commits since
 	bool bCompareFresh = false;
 };
 
 const std::vector<FString>& PathsOf (EKind Kind)
 {
-	static const std::vector<FString> paths[KindCount] = {
-		{ "/Project/A/Ammo.frt", "/Project/B/Ammo.frt", "/Project/A/Perks.frt", "/Project/B/Coins.frt" },
+	static const std::vector<FString> paths[KindCount] = {   // the last table's is a weapon's too: its file changes kind in place
+		{ "/Project/A/Ammo.frt", "/Project/B/Ammo.frt", "/Project/A/Perks.frt", "/Project/B/Coins.frt", "/Project/W/Bow.frt" },
 		{ "/Project/A/Hero.gltf", "/Project/B/Hero.gltf", "/Project/A/Tree.gltf" },
 		{ "/Project/V/Carbine.frt", "/Project/V/Rifle.frt", "/Project/W/Rifle.frt", "/Project/W/Musket.frt", "/Project/W/Sniper.frt", "/Project/W/Bow.frt" } };
 	return paths[static_cast<uint32>(Kind)];
@@ -152,6 +180,20 @@ constexpr uint32 GuidCount = 5u;
 // The path hint every reference by a GUID carries: a target keeps the hint its first reference gave it, so two references to
 // one id with two hints would show the order they came in.
 FString HintOf (const SGuid& Guid) { return FString::Format("/Project/Hint/{}.frt", Guid.ToString()); }
+
+// A tag's value that tells one record or entry from another, whatever Value adds.
+int64 ValueOf (FStringView Path, FStringView Key, int64 Value)
+{
+	uint32 sum = 0u;
+	for (const FStringView text : { Path, Key })
+	{
+		for (uint32 i = 0u; i < text.Len(); ++i)
+		{
+			sum = sum * 31u + static_cast<uint8>(text[i]);
+		}
+	}
+	return static_cast<int64>(sum % 100000u) * 1000 + Value;
+}
 
 uint64 IdOfKey (EKind Kind, FStringView Key) { return Kind == EKind::Table ? MakeRowId(Key) : MakeSubId(Key); }
 uint64 IdOf (EKind Kind, const SEntry& Entry) { return IdOfKey(Kind, Entry.IdOf.IsEmpty() ? Entry.Key.View() : Entry.IdOf.View()); }
@@ -211,21 +253,46 @@ void AddReferenceTag (const SRef& Ref, std::vector<STagDecl>& Out)
 	}
 }
 
-SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecord& Record)
+STagDecl MakeDps (const SRecord& Record) { return MakeIntTag("DPS", 100 + Record.Value); }
+
+// What the record's meta gives it, as the registry sets it (SetMetaRedirects).
+void SetRedirects (SRecordUpsert& Upsert, const SRecord& Record)
+{
+	Upsert.Guid = Record.Guid;
+	Upsert.Aliases.clear();
+	AppendRenamedSubAliases(Upsert.Guid, Upsert.SubEntries, Upsert.Aliases);
+	for (const SGuid& alias : Record.Aliases)
+	{
+		Upsert.Aliases.push_back(SAssetId { alias, 0u });
+	}
+	Upsert.FormerPaths = Record.FormerPaths;
+	Upsert.FormerNames = Record.FormerNames;
+}
+
+// bStepWaits: as Analyze leaves a record of a type that no worker may construct, without its computed tag.
+SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecord& Record, bool bStepWaits)
 {
 	const auto& core = reflect::core_types::Get();
 	SRecordUpsert upsert = MakeRecord(Path, Record.Kind == EKind::Table ? core.DataTable : Record.Kind == EKind::Model ? core.Model : Types.Weapon,
 		Record.Kind == EKind::Model ? "Model.Gltf" : "Document");
-	upsert.Guid = Record.Guid;
-	upsert.Flags = Record.Kind == EKind::Table ? ERecordFlags::Primary : ERecordFlags::None;
+	upsert.Flags = (Record.Kind == EKind::Table ? ERecordFlags::Primary : ERecordFlags::None) | (bStepWaits ? ERecordFlags::TagsPending : ERecordFlags::None);
 	upsert.PrimaryName = Record.PrimaryName;
+	upsert.AnalyzeStamp = 1u;
 	if (Record.Kind == EKind::Table)
 	{
 		upsert.RowType = Types.Ammo;
 	}
 	else if (Record.Kind == EKind::Weapon)
 	{
-		upsert.Tags.push_back(MakeIntTag("Damage", Record.Value));
+		upsert.Tags.push_back(MakeIntTag("Damage", ValueOf(Path, FStringView(), Record.Value)));
+		if (!bStepWaits)
+		{
+			upsert.Tags.push_back(MakeDps(Record));
+		}
+	}
+	else
+	{
+		upsert.Tags.push_back(MakeIntTag("MeshCount", ValueOf(Path, FStringView(), Record.Value)));
 	}
 	for (const SEntry& entry : Record.Entries)
 	{
@@ -234,10 +301,8 @@ SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecor
 		sub.SubId = IdOf(Record.Kind, entry);
 		sub.Flags = entry.bPinned ? ERecordFlags::PinnedId : ERecordFlags::None;
 		sub.Type = Record.Kind == EKind::Table ? (entry.bOtherType ? Types.Gear : Types.Ammo) : (entry.bOtherType ? core.Mesh : core.Texture);
-		if (Record.Kind == EKind::Table && !entry.bOtherType)
-		{
-			sub.Tags.push_back(MakeIntTag("Damage", entry.Value));
-		}
+		sub.Tags.push_back(MakeIntTag(Record.Kind == EKind::Table ? (entry.bOtherType ? "Level" : "Damage") : (entry.bOtherType ? "VertexCount" : "Width"),
+			ValueOf(Path, entry.Key, entry.Value)));
 		for (const SRef& ref : entry.Refs)
 		{
 			upsert.Edges.push_back(MakeEdge(Types, ref, sub.SubId, entry.Key));
@@ -250,13 +315,7 @@ SRecordUpsert MakeUpsert (const STypes& Types, const FString& Path, const SRecor
 		upsert.Edges.push_back(MakeEdge(Types, ref, 0u, FStringView()));
 		AddReferenceTag(ref, upsert.Tags);
 	}
-	AppendRenamedSubAliases(upsert.Guid, upsert.SubEntries, upsert.Aliases);
-	for (const SGuid& alias : Record.Aliases)
-	{
-		upsert.Aliases.push_back(SAssetId { alias, 0u });
-	}
-	upsert.FormerPaths = Record.FormerPaths;
-	upsert.FormerNames = Record.FormerNames;
+	SetRedirects(upsert, Record);
 	return upsert;
 }
 
@@ -268,9 +327,16 @@ FString PathOfRecord (const CRegistryView& View, SRecordId Record)
 	return Record.IsValid() && View.GetRecord(Record, data) ? data.MountPath : FString();
 }
 
-// What a reference leads to in a view, as "path#id"; empty for nothing. By an id: the entry of the GUID's record, else the one
-// of it that an alias of that id names (as validation::MakeViewLookup finds a row); with no such record, what an alias gives.
-FString LeadOf (const CRegistryView& View, const SRef& Ref)
+// The record that a file has, by its path as spelled (FindRecord follows former paths and other spellings).
+SRecordId RecordAt (const CRegistryView& View, FStringView Path)
+{
+	const std::optional<SStoredFile> file = FindStoredFile(View, Path);
+	return file ? file->Record : SRecordId {};
+}
+
+// What a reference leads to in a view. By an id: the entry of the GUID's record, else the one of it that an alias of that id
+// names; with no such record, what an alias gives. CompareLookups holds a validator's own lookups against it.
+std::optional<SRecordId> FindLead (const CRegistryView& View, const SRef& Ref)
 {
 	std::optional<SRecordId> found;
 	if (Ref.Form == EForm::Path)
@@ -312,12 +378,102 @@ FString LeadOf (const CRegistryView& View, const SRef& Ref)
 			}
 		}
 	}
+	return found;
+}
+
+// As "path#id"; empty for nothing.
+FString LeadOf (const CRegistryView& View, const SRef& Ref)
+{
+	const std::optional<SRecordId> found = FindLead(View, Ref);
 	SAssetData data;
 	if (!found || !View.GetRecord(*found, data))
 	{
 		return FString();
 	}
 	return FString::Format("{}#{:016x}", PathOfRecord(View, View.GetOwner(*found)), data.Id.SubId);
+}
+
+/**
+ * What a validator finds by the reference (validation::MakeViewLookup: it has the 64 bits of an asset's id, a row's id or key)
+ * against FindLead: the row's id and each tag, whose value tells the entries of the world apart. Empty when they are the same.
+ * A path is no lookup's argument.
+ */
+std::string CompareLookups (const CRegistryView& View, const SRef& Ref)
+{
+	if (Ref.Form == EForm::Path)
+	{
+		return {};
+	}
+	const reflect::SValidateLookup lookup = validation::MakeViewLookup(View);
+	const std::optional<SRecordId> lead = FindLead(View, Ref);
+	SAssetData data;
+	const uint64 leadSub = lead && View.GetRecord(*lead, data) ? data.Id.SubId : 0u;
+	std::string out;
+	const auto compareRow = [&] (SAssetId64 Asset, FStringView Key, uint64 RowId)
+	{
+		uint64 row = 0u;
+		if (!lookup.FindRow(lookup.Context, Asset, Key, RowId, &row))
+		{
+			row = 0u;
+		}
+		if (row != leadSub)
+		{
+			out += FString::Format("FindRow gives {:016x}, not {:016x}; ", row, leadSub).CStr();
+		}
+	};
+	const auto compareTags = [&] (SAssetId64 Asset, uint64 RowId)
+	{
+		for (const FStringView key : { FStringView("Damage"), FStringView("Level"), FStringView("Width"), FStringView("VertexCount"), FStringView("MeshCount") })
+		{
+			STagValue wanted;
+			const bool bWanted = lead && View.GetTag(*lead, key, wanted);
+			reflect::SComputedValue value;
+			const bool bGot = lookup.GetTag(lookup.Context, Asset, RowId, key, &value);
+			if (bGot != bWanted || (bGot && value.Bits != wanted.Bits))
+			{
+				out += FString::Format("GetTag {} gives {}, not {}; ", key, bGot ? static_cast<int64>(value.Bits) : -1, bWanted ? static_cast<int64>(wanted.Bits) : -1).CStr();
+			}
+		}
+	};
+	if (Ref.Form == EForm::Id)
+	{
+		const SAssetId64 asset = MakeAssetId64(SAssetId { Ref.Guid, 0u });
+		if (Ref.Sub != 0u)
+		{
+			compareRow(asset, FStringView(), Ref.Sub);
+			compareTags(asset, Ref.Sub);
+		}
+		if (Ref.Field != "Ammo")
+		{
+			compareTags(MakeAssetId64(SAssetId { Ref.Guid, Ref.Sub }), 0u);
+		}
+		return out;
+	}
+	FStringView alias;
+	FStringView name;
+	FStringView key;
+	SAssetId64 asset;
+	if (SplitPrimaryText(Ref.Text, alias, name, key) && lookup.FindPrimary(lookup.Context, alias, name, &asset))
+	{
+		const std::optional<SRecordId> named = View.FindPrimary(alias, name);
+		if (View.GetRecord(*named, data) && View.Find(SAssetId { data.Id.Guid, 0u }) != named)
+		{
+			return {};   // the id it gives is another file's too, and leads to that one
+		}
+		if (!key.IsEmpty())
+		{
+			compareRow(asset, key, 0u);
+		}
+		else
+		{
+			compareTags(asset, 0u);
+		}
+	}
+	else if (lead)
+	{
+		out += "FindPrimary gives nothing; ";
+	}
+	return out;
 }
 
 // Calls Visit(reference, its field path) for the references whose source runs validators: a weapon's, an ammo row's.
@@ -378,13 +534,17 @@ void ReplaceAll (std::string& Text, std::string_view What, std::string_view By)
 	}
 }
 
-// Everything the two rules compare, as text. StaleTags is what a commit's past leaves, so it is no part of it.
+// Everything that one store is compared with another by, as text. StaleTags is what a commit's past leaves, and TagsPending
+// what no image keeps, so they are no part of it.
 std::string Describe (const CRegistryView& View)
 {
 	std::string text = Dump(View, EDumpFlags::NoFolders | EDumpFlags::NoProblems).CStr();
-	ReplaceAll(text, "|StaleTags", "");
-	ReplaceAll(text, "StaleTags|", "");
-	ReplaceAll(text, "flags=StaleTags", "flags=-");
+	for (const std::string flag : { "StaleTags", "TagsPending" })
+	{
+		ReplaceAll(text, "|" + flag, "");
+		ReplaceAll(text, flag + "|", "");
+		ReplaceAll(text, "flags=" + flag, "flags=-");
+	}
 	const auto line = [&] (const FString& Line)
 	{
 		text += Line.CStr();
@@ -512,6 +672,7 @@ public:
 	{
 		Store->Commit(MakeMountsDelta());
 		History.push_back(Store->Acquire());
+		WriteSnapshot();
 	}
 
 	std::optional<SFailure> Play (const std::vector<SStep>& Steps)
@@ -533,14 +694,52 @@ private:
 		}
 	}
 
-	void AddRecord (SRegistryDelta& Delta, const FString& Path, const std::shared_ptr<const CRegistryView>& View)
+	// The view of so many commits ago, or the first one since that knows a record's last commit.
+	std::shared_ptr<const CRegistryView> ViewOf (uint32 Age) const
+	{
+		return History[History.size() - 1u - (std::min)(static_cast<size_t>(Age), History.size() - 1u)];
+	}
+
+	// As its Analyze gives it; bMainThread: without what a main-thread step adds, the validators' verdict too.
+	void AddRecord (SRegistryDelta& Delta, const FString& Path, const std::shared_ptr<const CRegistryView>& View, bool bMainThread = false)
 	{
 		const SRecord& record = World.at(Path);
 		Delta.FileUpserts.push_back(MakeFile(Path));
-		Delta.RecordUpserts.push_back(MakeUpsert(Types, Path, record));
-		Verdicts[Path] = Judge(*View, Path, record);
+		Delta.RecordUpserts.push_back(MakeUpsert(Types, Path, record, bMainThread));
+		Verdicts[Path] = bMainThread ? std::vector<SDiagnostic>() : Judge(*View, Path, record);
 		JudgedIn[Path] = View;
+		AnalyzedIn[Path] = View->GetRevision();
+		WrittenAt[Path] = Store->GetRevision() + 1u;
+		Waiting.erase(Path);
+		if (bMainThread)
+		{
+			Waiting[Path] = nullptr;
+		}
 		Delta.Problems.push_back(SProblemsSet { Path, EProblemSource::Analyze, Verdicts[Path] });
+	}
+
+	// As a scan commits a record whose meta or rules changed and whose file did not (CAssetRegistry's conversion): from the
+	// view the scan began with, the record's later marks kept. Nothing validates it.
+	void AddReEvaluated (SRegistryDelta& Delta, const FString& Path, const SRecord& Meta, const CRegistryView& View)
+	{
+		SRecord& record = World.at(Path);
+		record.Guid = Meta.Guid;
+		record.Aliases = Meta.Aliases;
+		record.FormerPaths = Meta.FormerPaths;
+		record.FormerNames = Meta.FormerNames;
+		SRecordUpsert upsert = MakeRecordUpsertFromView(View, RecordAt(View, Path));
+		SetRedirects(upsert, record);
+		KeepLiveState(Store->Live(), upsert);
+		Delta.FileUpserts.push_back(MakeFile(Path));
+		Delta.RecordUpserts.push_back(std::move(upsert));
+		WrittenAt[Path] = Store->GetRevision() + 1u;
+	}
+
+	void Forget (const FString& Path)
+	{
+		World.erase(Path);
+		Verdicts.erase(Path);
+		Waiting.erase(Path);
 	}
 
 	void Apply (const SStep& InStep)
@@ -549,42 +748,68 @@ private:
 		{
 			Store->CompactTables();
 		}
-		if (InStep.bRestart)
+		if (InStep.bSnapshot)
+		{
+			WriteSnapshot();
+		}
+		if (InStep.bCrash && !bLedgers)
+		{
+			Crash();
+		}
+		else if (InStep.bRestart || InStep.bCrash)
 		{
 			Restart();
 		}
-		std::shared_ptr<const CRegistryView> view = History[History.size() - 1u - (std::min)(static_cast<size_t>(InStep.ViewAge), History.size() - 1u)];
+		// A record's Analyze never commits after one that began later (CAssetRegistry drops its result), and a scan that commits
+		// it as its view has it began after its last commit (a mount has one at a time).
+		uint64 oldest = ViewOf(InStep.ViewAge)->GetRevision();
 		for (const SEdit& edit : InStep.Edits)
 		{
-			// A record's Analyze never commits after one that began later (CAssetRegistry drops its result).
-			if (const auto last = JudgedIn.find(edit.Path); last != JudgedIn.end() && last->second->GetRevision() > view->GetRevision())
-			{
-				view = last->second;
-			}
+			const auto& known = InStep.bMetaOnly ? WrittenAt : AnalyzedIn;
+			const auto last = known.find(edit.Path);
+			oldest = (std::max)(oldest, last != known.end() ? last->second : 0u);
 		}
+		const std::shared_ptr<const CRegistryView> view = *std::find_if(History.begin(), History.end() - 1,
+			[&] (const std::shared_ptr<const CRegistryView>& View) { return View->GetRevision() >= oldest; });
 		SRegistryDelta delta;
-		delta.ValidatedAtRevision = view->GetRevision();
-		delta.ValidatedIn = view;
+		if (!InStep.bMetaOnly)
+		{
+			delta.ValidatedAtRevision = view->GetRevision();
+			delta.ValidatedIn = view;
+		}
 		std::set<FString> brought;
 		for (const SEdit& edit : InStep.Edits)
 		{
 			const bool bThere = World.contains(edit.Path);
-			if (bThere && (!edit.Record || edit.bReplace))
+			if (InStep.bMetaOnly && edit.Record)
+			{
+				if (bThere)
+				{
+					AddReEvaluated(delta, edit.Path, *edit.Record, *view);
+				}
+				continue;
+			}
+			if (bThere && !edit.Record && edit.bFileStays)
+			{
+				delta.RecordRemoves.push_back(edit.Path);
+				BareFiles.insert(edit.Path);
+			}
+			else if (bThere && (!edit.Record || edit.bReplace))
 			{
 				delta.FileRemoves.push_back(edit.Path);
 				delta.ProblemClears.push_back(SProblemsClear { edit.Path, EProblemSource::Analyze });
 			}
 			if (!edit.Record)
 			{
-				World.erase(edit.Path);
-				Verdicts.erase(edit.Path);
+				Forget(edit.Path);
 				continue;
 			}
 			World[edit.Path] = *edit.Record;
+			BareFiles.erase(edit.Path);
 			brought.insert(edit.Path);
-			AddRecord(delta, edit.Path, view);
+			AddRecord(delta, edit.Path, view, edit.bMainThread);
 		}
-		if (InStep.bReanalyze)
+		if (InStep.bReanalyze && !InStep.bMetaOnly)
 		{
 			for (const auto& [path, revision] : FlaggedAt)
 			{
@@ -597,9 +822,14 @@ private:
 		if (InStep.Ledgers)
 		{
 			Ledgers = *InStep.Ledgers;
+			bLedgers = bLedgers || HasLedgers();
 			delta.IdLedgers = Ledgers;
 		}
 		Commit(std::move(delta), std::any_of(InStep.Edits.begin(), InStep.Edits.end(), [] (const SEdit& Edit) { return Edit.bReplace; }));
+		if (InStep.bEndSteps)
+		{
+			EndSteps();
+		}
 		CompareWithAdopted();
 		if (InStep.bCompareFresh)
 		{
@@ -611,18 +841,67 @@ private:
 		}
 	}
 
+	// The main-thread steps that wait, as CAssetRegistry commits them: those that began in one view together, and none of a record
+	// flagged since (its Analyze to come brings another).
+	void EndSteps ()
+	{
+		while (!Waiting.empty() && !Failure)
+		{
+			const std::shared_ptr<const CRegistryView> began = std::min_element(Waiting.begin(), Waiting.end(),
+				[] (const auto& A, const auto& B) { return A.second->GetRevision() < B.second->GetRevision(); })->second;
+			SRegistryDelta delta;
+			delta.ValidatedAtRevision = began->GetRevision();
+			delta.ValidatedIn = began;
+			for (auto it = Waiting.begin(); it != Waiting.end();)
+			{
+				if (it->second != began)
+				{
+					++it;
+					continue;
+				}
+				const FString path = it->first;
+				it = Waiting.erase(it);
+				SAssetData data;
+				if (!Store->Live().GetRecord(RecordAt(Store->Live(), path), data) || HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
+				{
+					continue;
+				}
+				SComputedTagsSet& computed = delta.ComputedTags.emplace_back();
+				computed.FileMountPath = path;
+				computed.Type = Types.Weapon;
+				computed.Tags = { MakeDps(World.at(path)) };
+				Verdicts[path] = Judge(*began, path, World.at(path));
+				JudgedIn[path] = began;
+				delta.Problems.push_back(SProblemsSet { path, EProblemSource::Analyze, Verdicts[path] });
+			}
+			if (!delta.ComputedTags.empty())
+			{
+				Commit(std::move(delta));
+			}
+		}
+	}
+
 	void Commit (SRegistryDelta&& Delta, bool bReplaced = false)
 	{
+		if (!Delta.IsEmpty())
+		{
+			Journal.emplace_back(Store->GetRevision() + 1u, Delta);
+		}
 		Store->Commit(std::move(Delta));
 		const CRegistryView& live = Store->Live();
 		for (const FString& path : Store->GetLastCommitStats().RevalidateFiles)
 		{
 			// A record that passed is flagged for a change of what a reference of its leads to, no less. (A file that went and
-			// came in one delta is another record to the store, so its referrers are.)
-			bool bMoved = bReplaced || !World.contains(path) || !Verdicts[path].empty() || FlaggedAt.contains(path);
+			// came in one delta is another record to the store, so its referrers are.) One whose main-thread step is under way
+			// counts as what the step will find.
+			const auto step = Waiting.find(path);
+			const bool bUnderWay = step != Waiting.end() && step->second != nullptr;
+			const CRegistryView& judged = bUnderWay ? *step->second : *JudgedIn[path];
+			bool bMoved = bReplaced || !World.contains(path) || FlaggedAt.contains(path)
+				|| !(bUnderWay ? Judge(judged, path, World[path]) : Verdicts[path]).empty();
 			if (!bMoved)
 			{
-				ForEachJudgedRef(World[path], [&] (const SRef& Ref, const FString&) { bMoved = bMoved || LeadOf(*JudgedIn[path], Ref) != LeadOf(live, Ref); });
+				ForEachJudgedRef(World[path], [&] (const SRef& Ref, const FString&) { bMoved = bMoved || LeadOf(judged, Ref) != LeadOf(live, Ref); });
 			}
 			if (!bMoved)
 			{
@@ -633,11 +912,18 @@ private:
 		for (const auto& [path, record] : World)
 		{
 			SAssetData data;
-			if (!live.GetRecord(FindRecord(live, path), data))
+			if (!live.GetRecord(RecordAt(live, path), data))
 			{
 				Fail("missing", std::string(path.CStr()) + " has no record\n");
 				return;
 			}
+			ForEachJudgedRef(record, [&] (const SRef& Ref, const FString& FieldPath)
+			{
+				if (const std::string different = CompareLookups(live, Ref); !different.empty())
+				{
+					Fail("lookup differs", std::string(path.CStr()) + " " + FieldPath.CStr() + ", which leads to '" + LeadOf(live, Ref).CStr() + "': " + different + "\n");
+				}
+			});
 			const std::vector<FString>& listed = Store->GetLastCommitStats().RevalidateFiles;
 			const bool bListed = std::find(listed.begin(), listed.end(), path) != listed.end();
 			if (HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
@@ -650,6 +936,14 @@ private:
 				flagged[path] = bListed || before == FlaggedAt.end() ? live.GetRevision() : before->second;
 				continue;
 			}
+			if (HasAnyFlags(data.Flags, ERecordFlags::TagsPending) != Waiting.contains(path))
+			{
+				Fail("step", std::string(path.CStr()) + (Waiting.contains(path) ? " waits for its main-thread step no more\n" : " waits for a main-thread step that ended\n"));
+			}
+			if (Waiting.contains(path))
+			{
+				continue;   // nothing validated it yet
+			}
 			const std::string present = TextOf(Judge(live, path, record));
 			const std::string stored = TextOf(Verdicts[path]);
 			if (present != stored)
@@ -660,6 +954,10 @@ private:
 		FlaggedAt = std::move(flagged);
 		CheckPins(live);
 		History.push_back(Store->Acquire());
+		for (auto& [path, began] : Waiting)
+		{
+			began = began != nullptr ? began : History.back();   // a step begins once its record is in
+		}
 		if (History.size() > 5u)
 		{
 			History.erase(History.begin());
@@ -709,10 +1007,16 @@ private:
 			return;
 		}
 		SRegistryDelta delta = MakeMountsDelta();
-		for (const auto& [path, record] : World)
+		for (const FString& path : BareFiles)
 		{
 			delta.FileUpserts.push_back(MakeFile(path));
-			delta.RecordUpserts.push_back(MakeUpsert(Types, path, record));
+		}
+		for (const auto& [path, record] : World)
+		{
+			STagValue dps;
+			const bool bStepWaits = record.Kind == EKind::Weapon && !Store->Live().GetTag(RecordAt(Store->Live(), path), "DPS", dps);
+			delta.FileUpserts.push_back(MakeFile(path));
+			delta.RecordUpserts.push_back(MakeUpsert(Types, path, record, bStepWaits));
 			delta.Problems.push_back(SProblemsSet { path, EProblemSource::Analyze, Verdicts[path] });
 		}
 		delta.IdLedgers = Ledgers;
@@ -726,9 +1030,108 @@ private:
 		}
 	}
 
+	[[nodiscard]] bool HasLedgers () const
+	{
+		return std::any_of(Ledgers.begin(), Ledgers.end(), [] (const SIdLedgerSet& Set) { return !Set.Aliases.empty() || !Set.Names.empty(); });
+	}
+
+	void WriteSnapshot ()
+	{
+		Image = Store->Live().ExportImage({});
+		ImageRevision = Store->GetRevision();
+		Journal.clear();
+		bLedgers = HasLedgers();
+	}
+
+	/**
+	 * The process ends without a full write: the next one loads the last and its journal (a real file: what a commit's
+	 * validators saw is told by revisions that only it has), and flags the records this one had flagged, no more and no less;
+	 * those a main-thread step was to end are stored flagged. A delta whose view is older than the full write cannot be judged,
+	 * so its records may be flagged beside those.
+	 */
+	void Crash ()
+	{
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / FString::Format("FRT random edits {}.journal", platform::GetCurrentProcessId()).ToPath();
+		std::error_code ec;
+		std::filesystem::remove(path, ec);
+		{
+			CRegistryJournal journal;
+			FString error;
+			if (!journal.Open(path, GuidOf(EKind::Table, 0u), ImageRevision, {}, &error))
+			{
+				Fail("journal", std::string(error.CStr()) + "\n");
+				return;
+			}
+			for (const auto& [revision, delta] : Journal)
+			{
+				journal.Append(delta, revision);
+			}
+		}
+		SJournalContents contents = ReadJournal(path);
+		std::filesystem::remove(path, ec);
+		if (contents.Deltas.size() != Journal.size())
+		{
+			Fail("journal", "it holds " + std::to_string(contents.Deltas.size()) + " commits of " + std::to_string(Journal.size()) + "\n");
+			return;
+		}
+		std::set<FString> unknown;
+		for (size_t i = 0u; i < contents.Deltas.size(); ++i)
+		{
+			for (const SRecordUpsert& upsert : contents.Deltas[i].RecordUpserts)
+			{
+				if (contents.ValidatedAfter[i] == ViewBeforeJournal)
+				{
+					unknown.insert(upsert.FileMountPath);
+				}
+			}
+			for (const SComputedTagsSet& computed : contents.Deltas[i].ComputedTags)
+			{
+				if (contents.ValidatedAfter[i] == ViewBeforeJournal)
+				{
+					unknown.insert(computed.FileMountPath);
+				}
+			}
+		}
+		auto loaded = std::make_unique<CRegistryStore>();
+		AdoptSnapshots(*loaded, SLoadedSnapshots { std::move(Image), std::move(contents.Deltas), std::move(contents.ValidatedAfter), ImageRevision, {}, 0.0, 0.0 });
+		for (const auto& [file, record] : World)
+		{
+			SAssetData live;
+			SAssetData replayed;
+			if (!Store->Live().GetRecord(RecordAt(Store->Live(), file), live) || !loaded->Live().GetRecord(RecordAt(loaded->Live(), file), replayed))
+			{
+				Fail("crash missing", std::string(file.CStr()) + " has no record after a crash\n");
+				return;
+			}
+			const bool bWas = HasAnyFlags(live.Flags, ERecordFlags::StaleTags | ERecordFlags::TagsPending);
+			const bool bIs = HasAnyFlags(replayed.Flags, ERecordFlags::StaleTags);
+			if (bWas != bIs && !(bIs && unknown.contains(file)))
+			{
+				Fail(bIs ? "crash needless" : "crash unflagged", std::string(file.CStr()) + (bIs ? " is analyzed again after a crash alone\n" : " is not analyzed again after a crash\n"));
+			}
+		}
+		const std::string before = Describe(Store->Live());
+		const std::string after = Describe(loaded->Live());
+		if (before != after)
+		{
+			Fail("crash differs", "the next process says something else after a crash\n" + DifferenceOf(before, after, "after"));
+		}
+		Begin(std::move(loaded));
+	}
+
 	void Restart ()
 	{
-		Store = Adopt();
+		Begin(Adopt());
+	}
+
+	// The next process, over what the last one left.
+	void Begin (std::unique_ptr<CRegistryStore>&& Next)
+	{
+		Store = std::move(Next);
+		WriteSnapshot();
+		WrittenAt.clear();
+		AnalyzedIn.clear();
+		Waiting.clear();
 		History.clear();
 		History.push_back(Store->Acquire());
 		for (auto& [path, view] : JudgedIn)
@@ -739,7 +1142,7 @@ private:
 		for (const auto& [path, record] : World)
 		{
 			SAssetData data;
-			if (Store->Live().GetRecord(FindRecord(Store->Live(), path), data) && HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
+			if (Store->Live().GetRecord(RecordAt(Store->Live(), path), data) && HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
 			{
 				FlaggedAt[path] = History.back()->GetRevision();
 			}
@@ -749,6 +1152,7 @@ private:
 	void Settle ()
 	{
 		constexpr uint32 MaxRounds = 5u;
+		EndSteps();
 		for (uint32 round = 0u; !FlaggedAt.empty() && !Failure; ++round)
 		{
 			if (round == MaxRounds)
@@ -774,8 +1178,16 @@ private:
 	FWorld World;
 	std::map<FString, std::vector<SDiagnostic>> Verdicts;                    // as stored
 	std::map<FString, std::shared_ptr<const CRegistryView>> JudgedIn;        // the view each was made in
+	std::map<FString, uint64> AnalyzedIn;                                    // the revision of the view each record's Analyze had
+	std::map<FString, uint64> WrittenAt;                                     // the commit that brought each record last
+	std::map<FString, std::shared_ptr<const CRegistryView>> Waiting;         // the TagsPending records, and the view their steps began in
+	std::set<FString> BareFiles;                                             // files whose records went without them
 	std::map<FString, uint64> FlaggedAt;                                     // the StaleTags records, and since which revision
 	std::vector<SIdLedgerSet> Ledgers;
+	SRegistryImage Image;                                                    // the last full write, the commits since, and whether
+	uint64 ImageRevision = 0u;                                               // a ledger said anything meanwhile
+	std::vector<std::pair<uint64, SRegistryDelta>> Journal;
+	bool bLedgers = false;
 	std::optional<SFailure> Failure;
 	size_t Step = 0u;
 };
@@ -786,7 +1198,7 @@ class CGenerator
 {
 public:
 	explicit CGenerator (uint32 Seed)
-		: Random(Seed)
+		: Random(Seed), bWithLedgers(OneIn(2u))
 	{}
 
 	std::vector<SStep> Make (uint32 Count)
@@ -1101,6 +1513,7 @@ private:
 	{
 		SStep step;
 		std::map<FString, bool> changed;   // path -> it went and came again
+		step.bMetaOnly = !World.empty() && OneIn(5u);
 		const auto set = [&] (const FString& Path, SRecord Record, bool bReplace = false)
 		{
 			World[Path] = std::move(Record);
@@ -1110,14 +1523,42 @@ private:
 		{
 			const EKind kind = static_cast<EKind>(Below(5u) < 2u ? 2u : Below(3u));
 			const std::vector<FString> there = RecordsOf(kind);
-			if (there.size() < 2u || OneIn(8u))
+			if (step.bMetaOnly && there.empty())
+			{
+				continue;
+			}
+			if (!step.bMetaOnly && (there.size() < 2u || OneIn(8u)))
 			{
 				const FString path = Pick(PathsOf(kind));
-				set(path, MakeRecord(kind), OneIn(2u));
+				SRecord made = MakeRecord(kind);   // before the next draw: arguments are evaluated in any order
+				const bool bReplace = OneIn(2u);
+				set(path, std::move(made), bReplace);
 				continue;
 			}
 			const FString path = Pick(there);
 			SRecord record = World.at(path);
+			if (step.bMetaOnly)
+			{
+				if (OneIn(6u))
+				{
+					World.erase(path);
+					changed[path] = false;
+					continue;
+				}
+				if (OneIn(3u))
+				{
+					record.Guid = GuidOf(kind, Below(GuidCount));
+					std::erase(record.Aliases, record.Guid);
+				}
+				else
+				{
+					const FString name = record.PrimaryName;   // the producer's, not the meta's
+					EditRedirects(record);
+					record.PrimaryName = name;
+				}
+				set(path, std::move(record));
+				continue;
+			}
 			switch (Below(9u))
 			{
 			case 0u:
@@ -1173,22 +1614,37 @@ private:
 		for (const auto& [path, bReplace] : changed)
 		{
 			const auto found = World.find(path);
-			step.Edits.push_back(SEdit { path, found != World.end() ? std::optional<SRecord>(found->second) : std::nullopt, bReplace });
+			SEdit& edit = step.Edits.emplace_back();
+			edit.Path = path;
+			edit.bReplace = bReplace;
+			if (found != World.end())
+			{
+				edit.Record = found->second;
+				edit.bMainThread = found->second.Kind == EKind::Weapon && OneIn(5u);
+			}
+			else
+			{
+				edit.bFileStays = OneIn(4u);
+			}
 		}
 		std::shuffle(step.Edits.begin(), step.Edits.end(), Random);
-		if (OneIn(8u))
+		if (bWithLedgers && OneIn(5u))
 		{
 			step.Ledgers = MakeLedgers();
 		}
 		step.ViewAge = OneIn(3u) ? 1u + Below(3u) : 0u;
 		step.bReanalyze = OneIn(3u);
+		step.bEndSteps = !OneIn(3u);
 		step.bSettle = !OneIn(4u);
 		step.bCompact = OneIn(25u);
+		step.bSnapshot = OneIn(10u);
 		step.bRestart = OneIn(25u);
+		step.bCrash = OneIn(12u);
 		return step;
 	}
 
 	std::mt19937 Random;
+	const bool bWithLedgers;
 	FWorld World;
 };
 
@@ -1242,7 +1698,10 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bReanalyze, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return !std::exchange(All[s].bSettle, true); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCompact, false); });
+			bAny |= attempt([s] (std::vector<SStep>& All) { return !std::exchange(All[s].bEndSteps, true); });
+			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bSnapshot, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bRestart, false); });
+			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCrash, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCompareFresh, false); });
 			for (size_t l = 0u; Steps[s].Ledgers && l < Steps[s].Ledgers->size(); ++l)
 			{
@@ -1252,6 +1711,8 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 			for (size_t e = 0u; e < Steps[s].Edits.size(); ++e)
 			{
 				bAny |= attempt([s, e] (std::vector<SStep>& All) { return std::exchange(All[s].Edits[e].bReplace, false); });
+				bAny |= attempt([s, e] (std::vector<SStep>& All) { return std::exchange(All[s].Edits[e].bFileStays, false); });
+				bAny |= attempt([s, e] (std::vector<SStep>& All) { return std::exchange(All[s].Edits[e].bMainThread, false); });
 				if (!Steps[s].Edits[e].Record)
 				{
 					continue;
@@ -1317,18 +1778,19 @@ std::string TextOf (const std::vector<SStep>& Steps)
 	{
 		const SStep& step = Steps[i];
 		text += "  step " + std::to_string(i) + (step.ViewAge != 0u ? " validated " + std::to_string(step.ViewAge) + " commits ago" : "")
-			+ (step.bReanalyze ? " with the flagged records" : "") + (step.bSettle ? "" : " not settled") + (step.bCompact ? " after a compaction" : "")
-			+ (step.bRestart ? " after a restart" : "") + (step.bCompareFresh ? " compared with a new store" : "") + "\n";
+			+ (step.bMetaOnly ? ", the metas alone" : "") + (step.bReanalyze ? " with the flagged records" : "") + (step.bEndSteps ? "" : ", main-thread steps still wait")
+			+ (step.bSettle ? "" : ", not settled") + (step.bCompact ? ", after a compaction" : "") + (step.bSnapshot ? ", after a full write" : "")
+			+ (step.bCrash ? ", after a crash" : step.bRestart ? ", after a restart" : "") + (step.bCompareFresh ? ", compared with a new store" : "") + "\n";
 		for (const SEdit& edit : step.Edits)
 		{
 			text += std::string("    ") + edit.Path.CStr();
 			if (!edit.Record)
 			{
-				text += " removed\n";
+				text += edit.bFileStays ? " removed, the file stays\n" : " removed\n";
 				continue;
 			}
 			const SRecord& record = *edit.Record;
-			text += (edit.bReplace ? " replaced: " : ": ") + NameGuid(record.Guid);
+			text += (edit.bReplace ? " replaced" : "") + std::string(edit.bMainThread ? " with a main-thread step: " : ": ") + NameGuid(record.Guid);
 			for (const SGuid& alias : record.Aliases)
 			{
 				text += " alias " + NameGuid(alias);
@@ -1390,6 +1852,9 @@ bool RunSeed (const STypes& Types, uint32 Seed, uint32 StepCount)
 	{
 		return true;
 	}
+	// Making it short plays it thousands of times and may be ended before it is done.
+	std::printf("[random edits] seed %u of %u steps fails at step %u: %s; it is made short now\n", Seed, StepCount, static_cast<uint32>(failure->Step), failure->Kind.c_str());
+	std::fflush(stdout);
 	steps.resize(failure->Step + 1u);
 	const std::vector<SStep> shorter = Shorten(Types, steps, failure->Kind);
 	const std::optional<SFailure> last = PlaySteps(Types, shorter);
