@@ -288,13 +288,20 @@ CStreamableManager::~CStreamableManager ()
 	if (impl.OpenRequests != 0u)
 	{
 		log::Error(log::Assets, "the streamable manager goes with {} request(s) still open: released now", impl.OpenRequests);
-		for (uint32 index = 0u; index < impl.RequestHighWater; ++index)
+		// Again until none is open: what dies with a request's callback may have made another, in a record the walk was past.
+		for (bool bFound = true; bFound;)
 		{
-			if (SRequest* request = impl.GetRequest(index); request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u)
+			bFound = false;
+			for (uint32 index = 0u; index < impl.RequestHighWater; ++index)
 			{
-				impl.ReleaseRequest(*request, index, true);
+				if (SRequest* request = impl.GetRequest(index); request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u)
+				{
+					impl.ReleaseRequest(*request, index, true);
+					bFound = true;
+				}
 			}
 		}
+		frt_assert(impl.OpenRequests == 0u);
 	}
 	// Whatever still loads stops (UnloadAll normally ran first): reloads in flight go, then every load's reads are
 	// cancelled and its decode tasks dropped.
@@ -1030,6 +1037,19 @@ bool CStreamableManager::SImpl::MatchesCatalog (HAsset Slot, const SSlotLoad& Lo
 {
 	const std::optional<SCatalogEntry> entry = Catalog.Find(Table.GetId64(Slot));
 	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot) && entry->RowType == Load.RowType;
+}
+
+bool CStreamableManager::SImpl::IsHeldAsAnotherAsset (HAsset Slot) const
+{
+	if (!Table.IsLive(Slot) || (Table.GetCount(Slot, ESlotCount::Public) == 0u && Table.GetCount(Slot, ESlotCount::Private) == 0u
+		&& Table.GetCount(Slot, ESlotCount::InFlight) == 0u))
+	{
+		return false;
+	}
+	const EAssetState state = Table.GetState(Slot);
+	const SSlotLoad* const load = LoadOf(Slot);
+	return load != nullptr && state != EAssetState::Ready && state != EAssetState::Cached && state != EAssetState::Unbound
+		&& !MatchesCatalog(Slot, *load);
 }
 
 void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)

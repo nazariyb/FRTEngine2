@@ -84,6 +84,11 @@
  * when it had not settled, else once everything new has (SRequestExpansion::Leaving), so a swap never shows neither. When
  * admission holds the new part, what leaves goes at once: it may be what keeps the pool over its budget.
  *
+ * A primary asset, asked for or found in a bundle, whose slot was made for its id when no asset or one of another type had it
+ * cannot load while anybody holds that slot (IsHeldAsAnotherAsset): the expansion lists it, and leaves its bundles out. An
+ * admitted request holds the slot itself, so that stands until the asset changes; for one that waits for admission the slot
+ * may be let go meanwhile, so it is expanded again then (SRequestExpansion::Refused).
+ *
  * Admission (decision 20; M8 decision 49): a Background or Normal request made while the pool of any of its entries (the
  * catalog's asset type -> IAssetType::GetPool(), else CpuData) is over budget is held - its entries unresolved, no closure
  * walked, no pin taken - unless it starts no load (every entry Ready, or loading for a request admitted before); an id with
@@ -254,6 +259,7 @@ struct SRequestExpansion
 	std::vector<SEntryOrigin> Origins;        // one per entry of the request, in the same order
 	std::vector<SRequestEntry> Leaving;       // settled entries of an earlier target, held until every added one settled
 	std::vector<uint64> Visited;              // sorted: the assets whose bundles the expansion read, or would have
+	std::vector<HAsset> Refused;              // the slots whose primary assets' bundles it did not read (SImpl::IsHeldAsAnotherAsset)
 	std::unordered_set<FString> Said;         // what the request logged about its names and members, each once
 	uint64 ExpandedAt = 0u;                   // SImpl::CatalogChanges when it was expanded
 	bool bPending = true;                     // not expanded since it was made, or since its names changed in a barrier
@@ -278,6 +284,7 @@ struct SRequestTarget
 
 	std::vector<SEntry> Entries;
 	std::vector<uint64> Visited;
+	std::vector<HAsset> Refused;
 	bool bQueryFailed = false;
 };
 
@@ -561,6 +568,9 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] static std::pair<uint32, uint32> KeyOf (const CStreamableHandle& Handle) noexcept;
 	CStreamableHandle MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority, FStringView File, uint32 Line,
 		uint32 SetTag = 0u, std::unique_ptr<SRequestExpansion> Expansion = nullptr);
+	// The end of a handle's request, by what the handle held: the handle is empty by then, since it may go with a callback of the
+	// request. Nothing for an empty or stale one, or without a manager.
+	static void EndRequest (uint32 Index, uint32 Generation, bool bCancel);
 	void ReleaseRequest (SRequest& Request, uint32 Index, bool bCancel);
 	void ResolveEntries (SRequest& Request);
 
@@ -629,7 +639,11 @@ struct CStreamableManager::SImpl
 	// The requests not resolved yet (not known yet, held by admission, queued by a barrier's gate), in issue order.
 	uint32 ResolvePendingRequests ();
 	[[nodiscard]] uint32 CountHeldRequests () const;
+	// Completes the requests whose entries have all settled and returns how many. A complete one that has failures loses them once
+	// everything it holds is loaded; nothing else about it changes.
 	uint32 UpdateRequests ();
+	// Nothing Request asked for is missing: each entry's slot is Ready or Cached, and its query, if it has one, answered.
+	[[nodiscard]] bool HoldsOnlyLoaded (const SRequest& Request) const;
 	void DropPins (SRequest& Request);
 	void SetRequestPriority (SRequest& Request, ELoadPriority Priority);
 	// Escalates the requests to High (decision 20), then one PumpUntil until each is complete. The engine's own wait: it is not
@@ -765,6 +779,10 @@ struct CStreamableManager::SImpl
 	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
 	// type - so a load may read it into the slot (its type columns are fixed).
 	[[nodiscard]] bool MatchesCatalog (HAsset Slot, const SSlotLoad& Load) const;
+	// Slot has no payload and gets none while somebody holds it: it was made for its id when no asset, or one of another type, had
+	// it, and is made again only once nobody does (WalkClosure). Not said of a slot that serves an older payload, or that waits for
+	// its module.
+	[[nodiscard]] bool IsHeldAsAnotherAsset (HAsset Slot) const;
 	void RaiseSlotPriority (HAsset Slot, ELoadPriority Priority);
 
 	// Queued and Building loads one step on (Ensure, then one I/O group each, batched per priority): Only's slots, or every

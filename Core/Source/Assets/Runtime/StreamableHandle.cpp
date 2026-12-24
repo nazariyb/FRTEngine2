@@ -461,8 +461,16 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->IsComplete())
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
 		{
+			continue;
+		}
+		if (const uint8 flags = request->Flags.load(std::memory_order_acquire); (flags & SRequest::FlagComplete) != 0u)
+		{
+			if ((flags & SRequest::FlagFailures) != 0u && HoldsOnlyLoaded(*request))
+			{
+				request->Flags.store(SRequest::FlagComplete, std::memory_order_release);   // what failed loaded in its slot after all
+			}
 			continue;
 		}
 		bool bDone = request->Unresolved == 0u;
@@ -519,6 +527,20 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 	return completed;
 }
 
+bool CStreamableManager::SImpl::HoldsOnlyLoaded (const SRequest& Request) const
+{
+	return (Request.Expansion == nullptr || !Request.Expansion->bQueryFailed)
+		&& std::all_of(Request.Entries.begin(), Request.Entries.end(), [&] (const SRequestEntry& Entry)
+		{
+			if (!Table.IsLive(Entry.Slot))
+			{
+				return false;
+			}
+			const EAssetState state = Table.GetState(Entry.Slot);
+			return state == EAssetState::Ready || state == EAssetState::Cached;
+		});
+}
+
 void CStreamableManager::SImpl::GetRequestBytes (const SRequest& Request, uint64& OutDone, uint64& OutTotal) const
 {
 	OutDone = 0u;
@@ -560,10 +582,22 @@ void CStreamableManager::SImpl::GetRequestBytes (const SRequest& Request, uint64
 	OutTotal += Request.Unresolved;   // an id not known yet weighs a byte
 }
 
+void CStreamableManager::SImpl::EndRequest (uint32 Index, uint32 Generation, bool bCancel)
+{
+	SImpl* const impl = Generation != 0u ? GetCurrent() : nullptr;
+	if (SRequest* const request = impl != nullptr ? impl->FindRequest(Index, Generation) : nullptr)
+	{
+		impl->ReleaseRequest(*request, Index, bCancel);
+	}
+}
+
 void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index, bool bCancel)
 {
 	frt_assert(IsMainThread());
-	Request.Callbacks.clear();   // Release and Cancel drop pending callbacks (§8.4)
+	// Release and Cancel drop pending callbacks (§8.4). They die at the very end, when the record is whole again and free and
+	// nothing here is used any more: what a callback owns goes with it, which may be this request's own handle, or an object that
+	// ends or makes other requests.
+	const std::vector<TUniqueFunction<void (CStreamableHandle&)>> dropped = std::exchange(Request.Callbacks, {});
 	std::vector<HAsset> touched;
 	if (bCancel)
 	{
@@ -865,6 +899,17 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		uint32 Root = 0u;
 		uint32 Bundle = 0u;
 	};
+	// A primary asset that this request cannot get brings no members: they would be loaded and held for nothing. (Without a
+	// request nobody asks for the slot yet, and who holds it now may have let go by then.)
+	const auto isRefused = [&] (HAsset Slot)
+	{
+		if (Request == nullptr || !IsHeldAsAnotherAsset(Slot))
+		{
+			return false;
+		}
+		Out.Refused.push_back(Slot);
+		return true;
+	};
 	std::vector<std::pair<SAssetId64, uint32>> roots;   // those whose bundles are read, with their places
 	SPrimaryAssetId primary;
 	for (uint32 i = 0u; i < Part.Roots.size(); ++i)
@@ -926,11 +971,21 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		{
 			Out.Visited.push_back(watched.Value);
 		}
-		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(Request->Entries[entry.Keep].Slot)))
+		const HAsset slot = entry.Keep != SEntryOrigin::None ? Request->Entries[entry.Keep].Slot : Table.Find(asset);
+		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(slot)))
 		{
-			seen.insert(asset.Value);
-			seen.insert(entry.Id.Value);
-			roots.emplace_back(asset, i);
+			// A refused slot may be that of an id which became another name of the asset. The asset itself has another slot then, so
+			// it is not in the list yet: a bundle that names it adds it.
+			const bool bRefused = isRefused(slot);
+			if (!bRefused || slot == Table.Find(asset))
+			{
+				seen.insert(asset.Value);
+				seen.insert(entry.Id.Value);
+			}
+			if (!bRefused)
+			{
+				roots.emplace_back(asset, i);
+			}
 		}
 	}
 
@@ -995,8 +1050,11 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 			}
 			if (Catalog.GetPrimaryId(member, primary) && read.emplace(member.Value, step.Bundle).second)
 			{
-				steps.push_back(SStep { member, step.Root, step.Bundle });
 				Out.Visited.push_back(member.Value);
+				if (!isRefused(Table.Find(member)))
+				{
+					steps.push_back(SStep { member, step.Root, step.Bundle });
+				}
 			}
 		}
 		if (Request != nullptr)
@@ -1083,7 +1141,9 @@ bool CStreamableManager::SImpl::PrepareExpansion (SRequest& Request)
 		Request.Unresolved = CountUnresolved(Request) + (expansion.bPending ? 1u : 0u);
 		return false;
 	}
-	if (expansion.bPending || (!Request.bAdmitted && expansion.ExpandedAt != CatalogChanges))
+	const auto isLetGo = [this] (HAsset Slot) { return !IsHeldAsAnotherAsset(Slot); };   // no change of the catalog says so
+	if (expansion.bPending || (!Request.bAdmitted && (expansion.ExpandedAt != CatalogChanges
+		|| std::any_of(expansion.Refused.begin(), expansion.Refused.end(), isLetGo))))
 	{
 		(void)RetargetRequest(Request, SEntryOrigin::None);   // the first time, or what admission held may be something else now
 	}
@@ -1119,6 +1179,7 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	expansion.ExpandedAt = CatalogChanges;
 	expansion.bWithoutModule = bModuleGone;
 	expansion.Visited = std::move(target.Visited);
+	expansion.Refused = std::move(target.Refused);
 	const bool bQueryFailed = expansion.bSourceFailed || target.bQueryFailed;
 	bool bChanged = std::exchange(expansion.bQueryFailed, bQueryFailed) != bQueryFailed;
 
@@ -1496,7 +1557,7 @@ CStreamableHandle& CStreamableHandle::operator= (CStreamableHandle&& Other) noex
 {
 	if (this != &Other)
 	{
-		Release();
+		const CStreamableHandle old(std::move(*this));   // ends its request last: a callback that goes with it may own this handle
 		Index = std::exchange(Other.Index, 0u);
 		Generation = std::exchange(Other.Generation, 0u);
 	}
@@ -1549,32 +1610,12 @@ void CStreamableHandle::SetPriority (ELoadPriority Priority)
 
 void CStreamableHandle::Release ()
 {
-	if (Generation == 0u)
-	{
-		return;
-	}
-	CStreamableManager::SImpl* impl = CStreamableManager::SImpl::GetCurrent();
-	if (SRequest* request = impl != nullptr ? impl->FindRequest(*this) : nullptr)
-	{
-		impl->ReleaseRequest(*request, Index, false);
-	}
-	Index = 0u;
-	Generation = 0u;
+	CStreamableManager::SImpl::EndRequest(std::exchange(Index, 0u), std::exchange(Generation, 0u), false);
 }
 
 void CStreamableHandle::Cancel ()
 {
-	if (Generation == 0u)
-	{
-		return;
-	}
-	CStreamableManager::SImpl* impl = CStreamableManager::SImpl::GetCurrent();
-	if (SRequest* request = impl != nullptr ? impl->FindRequest(*this) : nullptr)
-	{
-		impl->ReleaseRequest(*request, Index, true);
-	}
-	Index = 0u;
-	Generation = 0u;
+	CStreamableManager::SImpl::EndRequest(std::exchange(Index, 0u), std::exchange(Generation, 0u), true);
 }
 
 bool CStreamableHandle::WaitUntilComplete (double TimeoutSeconds)
@@ -1672,9 +1713,11 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 			line = request->RequesterLine;
 		}
 		// What is not expanded yet is copied as what it asks for, and expanded for the combined request. So is what a query
-		// found while the module was gone, for it is asked again when one is back.
+		// found while the module was gone, for it is asked again when one is back, and what admission holds without the members
+		// of a primary asset, which may still come.
 		const SRequestExpansion* const source = request->Expansion.get();
-		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule));
+		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule)
+			|| (!request->bAdmitted && !source->Refused.empty()));
 		const uint32 firstPart = static_cast<uint32>(expansion->Parts.size());
 		if (bPending)
 		{

@@ -1,6 +1,7 @@
 #include "Assets/Runtime/LoadPipeline.h"
 
 #include <algorithm>
+#include <iterator>
 #include <vector>
 
 #include "Asserts.h"
@@ -151,15 +152,26 @@ void CStreamableManager::SImpl::OnBarrierDiscard ()
 void CStreamableManager::SImpl::OnBarrierCallbacks (const platform::SModuleImage& Image)
 {
 	// §6.7 step 4: a callback whose invoker, manager or target lies in the image cannot even be destroyed once it is
-	// unloaded (TUniqueFunction).
-	for (uint32 index = 0u; index < RequestHighWater; ++index)
+	// unloaded (TUniqueFunction). They leave their requests first and die after the walk, since what one owns goes with it: a
+	// handle, whose request ends then with all its callbacks, or an object that registers another callback of the image, for which
+	// the walk is made again.
+	for (bool bFound = true; bFound;)
 	{
-		SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
+		std::vector<TUniqueFunction<void (CStreamableHandle&)>> dying;
+		for (uint32 index = 0u; index < RequestHighWater; ++index)
 		{
-			continue;
+			SRequest* request = GetRequest(index);
+			if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
+			{
+				continue;
+			}
+			auto& callbacks = request->Callbacks;
+			const auto first = std::stable_partition(callbacks.begin(), callbacks.end(),
+				[&] (const TUniqueFunction<void (CStreamableHandle&)>& Callback) { return !Callback.RefersToImage(Image); });
+			dying.insert(dying.end(), std::make_move_iterator(first), std::make_move_iterator(callbacks.end()));
+			callbacks.erase(first, callbacks.end());
 		}
-		std::erase_if(request->Callbacks, [&] (const TUniqueFunction<void (CStreamableHandle&)>& Callback) { return Callback.RefersToImage(Image); });
+		bFound = !dying.empty();
 	}
 	if (Desc.ModuleSet != nullptr)
 	{

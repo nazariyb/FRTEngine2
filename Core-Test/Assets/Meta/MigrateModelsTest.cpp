@@ -177,7 +177,9 @@ public:
 		Desc.Lifecycle = &Lifecycle;
 		Registry = std::make_unique<CAssetRegistry>(Desc);
 		Registry->Start();
-		bOpened = Registry->WaitForInitialScan(120.0);
+		// A writer's scan leaves a worker writing Rules.cache, which Flush does not wait for. Several tests list every file of the
+		// project before and after a step, so what is no step's doing has to be on disk once the rig is there.
+		bOpened = Registry->WaitForInitialScan(120.0) && Registry->Flush(120.0) && Pool.PumpUntil([this] { return Pool.IsIdle(); }, 120.0);
 		bDryRun = !bWriter;
 	}
 
