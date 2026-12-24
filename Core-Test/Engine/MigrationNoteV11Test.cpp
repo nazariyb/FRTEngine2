@@ -1,17 +1,21 @@
 // README.md's "ABI version 11" note, compiled and run as it is written: the source edits it asks of a version 10 game, in a
-// game that has all of them (the frozen Demo, Core-Test/FrozenTemplates/v10, needs the input map's alone). Invariants:
+// game that has all of them (the frozen Demo, Core-Test/FrozenTemplates/v10, needs the input map's alone). A source that
+// names materials and no model has other includes to add: MigrationNoteV11MaterialTest.cpp. Invariants:
 // - the edits compile with the includes the note names, above every other include of this file (the precompiled header holds
 //   the standard library and the string types only): what a signature or an include of the note gets wrong does not build;
+// - and the note does name each include the two files add, so one that a file needs can't be put there alone;
 // - played as a host plays a game - BuildWorld and BeginPlay each in a loading phase - it holds a Ready model, a Ready
-//   material and a material made in code, and its map's actions follow the device, with no synchronous load and no LOAD00x
-//   line; a Tick without a device releases what was held;
+//   material and a material made in code, and its map's actions and the copied ReadFlyCameraInput follow the device, with no
+//   synchronous load and no LOAD00x line; a Tick without a device releases what was held;
 // - over a project without the map: BeginPlay logs one LOAD001, the game holds no map, Tick runs, and nothing under Content/
 //   is written, where version 10 made the file.
 
-// What a version 10 game that loads a model by path includes already.
+// What a version 10 game that flies a camera and loads a model by path includes already.
 #include "GameInstance.h"
+#include "Graphics/FlyCamera.h"
 #include "Graphics/Model.h"
 // The note's.
+#include "Input/InputSystem.h"
 #include "Input/InputActionData.h"
 #include "Input/InputMapEvaluator.h"
 #include "Assets/AssetRefConst.h"
@@ -26,6 +30,30 @@ using namespace frt;
 constexpr assets::SAssetRefConst Map = FRT_ASSET("7e8d9bb3b8b7450b958b27b53d5f659c", "/Project/Input/IAM_Editor.frt");
 constexpr assets::SAssetRefConst Duck = FRT_ASSET("38cc1301eff24814951eedafd5800f8d", "/Project/Models/Duck/Duck.gltf");
 constexpr assets::SAssetRefConst Paint = FRT_ASSET("5f0c1d2e3b4a49688796a5b4c3d2e1f0", "/Project/Paint.frt");
+
+// Edit 1's copy from Templates/Demo/Source, where version 10 had graphics::ReadFlyCameraInput read the map itself.
+float AxisValue (const input::CInputMapEvaluator& Input, FStringView Name)
+{
+	const input::SInputActionState* state = Input.FindActionState(Name);
+	return state != nullptr ? state->Value : 0.0f;
+}
+
+graphics::SFlyCameraInput ReadFlyCameraInput (const input::CInputMapEvaluator& Input, const input::CInputSystem& Device, const Vector2f& LookDelta)
+{
+	graphics::SFlyCameraInput out;
+	const input::SInputActionState* enableMove = Input.FindActionState("IA_EnableMove");
+	out.bActive = enableMove != nullptr && enableMove->bDown;
+	if (!out.bActive)
+	{
+		return out;
+	}
+	out.LookDelta = LookDelta;
+	out.Move = Vector3f::ForwardVector * AxisValue(Input, "IA_MoveForward")
+		+ Vector3f::LeftVector * AxisValue(Input, "IA_MoveLeft")
+		+ Vector3f::UpVector * AxisValue(Input, "IA_MoveUp");
+	out.Wheel = Device.GetMouseWheelDelta();
+	return out;
+}
 
 class CNoteGame final : public GameInstance
 {
@@ -63,6 +91,8 @@ public:
 			Presses += forward->bPressed ? 1u : 0u;
 			Releases += forward->bReleased ? 1u : 0u;
 		}
+		// Was: graphics::ReadFlyCameraInput(Actions->ActionMap, *Frame.Input.Device, Frame.Input.LookDelta).
+		Fly = Frame.Input.Device != nullptr ? ReadFlyCameraInput(Input, *Frame.Input.Device, Frame.Input.LookDelta) : graphics::SFlyCameraInput {};
 	}
 
 	static constexpr float GlowIntensity = 4.0f;
@@ -70,6 +100,7 @@ public:
 	assets::TAssetPtr<graphics::SMaterial> Material;
 	assets::TAssetPtr<graphics::SMaterial> Glow;
 	input::CInputMapEvaluator Input;
+	graphics::SFlyCameraInput Fly;
 	float Forward = 0.0f;
 	uint32 Presses = 0u;
 	uint32 Releases = 0u;
@@ -77,7 +108,7 @@ public:
 };
 }
 
-// ---------------- The host ----------------
+// ---------------- The note's text and the host ----------------
 
 #include <gtest/gtest.h>
 
@@ -85,6 +116,7 @@ public:
 
 #if FRT_WITH_DEV_TOOLS
 #include <filesystem>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -94,8 +126,8 @@ public:
 #include "Log/LogCapture.h"
 
 #include "EnginePaths.h"
-#include "Input/InputSystem.h"
 #include "Input/PlatformInput.h"
+#include "Platform/Platform.h"
 #include "WorldScene.h"
 
 namespace
@@ -109,6 +141,15 @@ void SendW (bool bDown)
 	input::SKeyboardEventData data;
 	data.Header.Window = NoteWindow;
 	data.Key = input::KeyCode::W;
+	data.Action = bDown ? input::EInputAction::Pressed : input::EInputAction::Released;
+	input::CPlatformInputQueue::Enqueue(data);
+}
+
+void SendRightButton (bool bDown)
+{
+	input::SMouseButtonEventData data;
+	data.Header.Window = NoteWindow;
+	data.Button = input::EMouseButton::Right;
 	data.Action = bDown ? input::EInputAction::Pressed : input::EInputAction::Released;
 	input::CPlatformInputQueue::Enqueue(data);
 }
@@ -173,6 +214,32 @@ bool InPhase (CMaterialStage& World, FStringView Name, TCall&& Call)
 }
 
 
+// The includes below the line "// The note's." of the two files that compile the note's edits, each by its name in README.md's
+// note. Seen failing with README's text from before it named Input/InputSystem.h and Graphics/Render/Material.h.
+TEST(MigrationNoteV11Test, TheNoteNamesEveryIncludeItsEditsNeed)
+{
+	const std::filesystem::path engine = paths::GetEngineDir();
+	const std::optional<FString> readme = platform::ReadFileText(engine / "README.md");
+	ASSERT_TRUE(readme.has_value());
+	const FStringView note = readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
+	ASSERT_FALSE(note.IsEmpty()) << "README.md has no migration note from 10";
+	for (const FStringView file : { FStringView("MigrationNoteV11Test.cpp"), FStringView("MigrationNoteV11MaterialTest.cpp") })
+	{
+		const std::optional<FString> source = platform::ReadFileText(engine / "Core-Test" / "Engine" / file.ToPath());
+		ASSERT_TRUE(source.has_value()) << FString(file).CStr();
+		uint32 count = 0u;
+		FStringView rest = source->View().SplitFirst("\n// The note's.").Right.SplitFirst('\n').Right;
+		while (rest.StartsWith("#include \""))
+		{
+			const FStringView header = rest.SplitFirst('"').Right.SplitFirst('"').Left;
+			EXPECT_TRUE(note.Contains(FString::Format("`{}`", header))) << FString(file).CStr() << " needs " << FString(header).CStr();
+			rest = rest.SplitFirst('\n').Right;
+			++count;
+		}
+		EXPECT_GE(count, 4u) << FString(file).CStr() << ": its list of the note's includes was not found";
+	}
+}
+
 TEST(MigrationNoteV11Test, TheThreeSourceEditsLoadPlayAndReleaseAsTheNoteSays)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -221,6 +288,14 @@ TEST(MigrationNoteV11Test, TheThreeSourceEditsLoadPlayAndReleaseAsTheNoteSays)
 		EXPECT_EQ(game.Releases, 1u);
 		tick(&device);
 		EXPECT_EQ(game.Forward, 1.0f) << "the device is back, W still held";
+		EXPECT_FALSE(game.Fly.bActive) << "the camera flies while the right button is held";
+		SendRightButton(true);
+		tick(&device);
+		EXPECT_TRUE(game.Fly.bActive);
+		EXPECT_EQ(game.Fly.Move.x, Vector3f::ForwardVector.x) << "W alone";
+		EXPECT_EQ(game.Fly.Move.y, Vector3f::ForwardVector.y);
+		EXPECT_EQ(game.Fly.Move.z, Vector3f::ForwardVector.z);
+		SendRightButton(false);
 		SendW(false);
 		tick(&device);
 		EXPECT_EQ(game.Forward, 0.0f);
@@ -239,6 +314,7 @@ TEST(MigrationNoteV11Test, AMapTheProjectLacksIsOneLoad001AndNoFileAndTheGamePla
 	CMaterialStage stage("Нотатка 迁移 без мапи");
 	ASSERT_TRUE(WriteProject(stage, false));
 	ASSERT_TRUE(stage.Start().IsEmpty());
+	ASSERT_TRUE(stage.WaitIdle());   // what the start itself still writes is no work of BeginPlay's
 	const std::vector<FString> before = List(stage.Content(""));
 	ASSERT_FALSE(before.empty());
 	{
