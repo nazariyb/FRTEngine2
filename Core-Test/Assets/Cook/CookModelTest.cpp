@@ -1229,9 +1229,9 @@ TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatD
 	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "image:Skin")), dev.ResolvePath(SubPath(ModelPath, "image:Body")));
 }
 
-// Renames in a meta that follow each other: Щит was called Старий, and then Меч was called Щит. So the label image:Щит gives
-// the id that Меч keeps; and the label image:Лук that of Тин, where nothing draws Лук, so that it does not ship. An id is that
-// of the image that has it, whatever a label gives, in dev and in the package, and no reason to stop the cook.
+// Renames in a meta that follow each other: the image Щит was renamed Меч, and then Старий was renamed Щит, each keeping its id.
+// So the label image:Щит gives the id of Меч; and the label image:Лук that of Тин, where nothing draws Лук, so that it does not
+// ship. An id is that of the image that has it, whatever a label gives, in dev and in the package, and no reason to stop the cook.
 TEST_F(CookModelTest, AnImageThatHasTheIdOfAnothersLabelStopsNoCookAndEachLabelAndIdOfBothAnswersAsInDev)
 {
 	SGltfDesc desc;
@@ -1248,7 +1248,8 @@ TEST_F(CookModelTest, AnImageThatHasTheIdOfAnothersLabelStopsNoCookAndEachLabelA
 	CCookedRegistry package;
 	ASSERT_TRUE(Mount(package, "Кук", ETarget::Win64_D3D12));
 	const CRegistryCatalog dev(*Registry);
-	// Each label, and that of the id it leads to: as a path, and as the id it gives, which another spelling than its own has none of.
+	// Each label, and the label whose id it leads to: as a path, and as the id it gives. No asset has the id that another spelling
+	// of a label gives (bHasId false).
 	struct SCase { FStringView Label; FStringView Id; bool bShips; bool bHasId; };
 	for (const SCase& test : { SCase { "image:Щит", "image:Щит", true, true }, { "image:щит", "image:Старий", true, false },
 		{ "image:Меч", "image:Щит", true, true }, { "image:МЕЧ", "image:Щит", true, false }, { "image:Старий", "image:Старий", true, true },

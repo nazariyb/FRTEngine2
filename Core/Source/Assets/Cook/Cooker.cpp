@@ -1065,8 +1065,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			if (const auto it = byId.find(alias); it != byId.end())
 			{
-				// A sub-asset may have the id that the label of another one of its file gives: that one kept the id of a label
-				// before ("X" was "Old"), and then this one the id of "X". The id is its own, in dev as in the package.
+				// A sub-asset may have the id that the label of another one of its file gives: X was renamed Y and kept its id, and
+				// then Old was renamed X and kept its own. The id of X's label is Y's, in dev as in the package.
 				if (const SAssetData& taken = assets[it->second].Data; taken.Id != entry.Retired || entry.Retired.Guid != entry.Canonical.Guid)
 				{
 					problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken.MountPath)));
