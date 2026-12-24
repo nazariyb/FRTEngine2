@@ -49,7 +49,9 @@
  * step is never stopped for a more urgent one. A step that has returned holds its place until the next pump delivers its
  * completion. With jobs::ECommitOrder::Sequence that is after the completions of all the pool's work before it, and no run
  * is taken back for a more urgent step, on purpose: which step a reproducible tool starts next then follows from the order of
- * its work, not from which worker was faster.
+ * its work, not from which worker was faster. That holds for steps that run to their end. One that is let go of while its run
+ * is out (its request was cancelled, or the step that needed it failed for another input) gives its place back as soon as that
+ * run has ended or will never start, and when that is, the workers decide.
  *
  * Steps. A step's key names it: two requests for the same key share one run (the second joins the first,
  * §7.6 "build once"; but see Stamps), and its run callable gets a CBuildStepContext. A step never spawns tasks and never
