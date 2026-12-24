@@ -5,7 +5,10 @@
 // copies and tombstones are kept one per GUID, a copy that is not what its hash says is refused, and registering a GUID
 // drops its tombstone. All of it survives an image adopted in bulk or replayed, a snapshot (layout 4, METAS as blocks of
 // copies; a layout 1 file is not used) and the journal; tombstones older than 30 days are pruned at write. A meta's
-// FILES row shares its source's path bytes and takes no name, and keeps its path through all of that.
+// FILES row shares its source's path bytes and takes no name, and keeps its path through all of that. A path edge with a
+// label ("file#label") leads where FindByPath of its text leads: the label exact, else the one sub-asset equal to it under the
+// fold, whatever comes, goes or is renamed later and in either commit order; another spelling of the label is REF006 as
+// another spelling of the file is.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -67,6 +70,103 @@ std::vector<FString> Query (const CRegistryView& View, FStringView Text)
 uint32 CountRef006 (const CRegistryView& View, FStringView Path)
 {
 	return static_cast<uint32>(GetDiagnostics(View, FindRecord(View, Path), Ref006).size());
+}
+
+// A sub-asset of the model below, and the label whose id it keeps after a rename (empty: its own label's).
+struct SPart
+{
+	FStringView Label;
+	FStringView IdOf;
+};
+
+constexpr FStringLiteral HeroPath = "/Project/Hero.gltf";
+constexpr FStringLiteral HeroFormerPath = "/Project/Old/Hero.gltf";
+constexpr FStringLiteral UserPath = "/Project/M/user.frtmat.yml";
+
+// The model with these materials, as an importer declares it: a renamed one's new label is an alias.
+void CommitHero (CRegistryStore& Store, std::initializer_list<SPart> Parts, FStringView Path = HeroPath)
+{
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile(Path));
+	SRecordUpsert model = MakeRecord(Path, reflect::core_types::Get().Model, "Model.Gltf");
+	model.Guid = Guid("hero");
+	model.FormerPaths = { FString(HeroFormerPath) };
+	for (const SPart& part : Parts)
+	{
+		model.SubEntries.push_back(SSubEntryDecl { FString(part.Label), part.IdOf.IsEmpty() ? 0u : MakeSubId(part.IdOf), reflect::core_types::Get().Material,
+			ERecordFlags::None, {} });
+	}
+	AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
+	delta.RecordUpserts.push_back(std::move(model));
+	Store.Commit(std::move(delta));
+}
+
+// For each path edge of UserPath, by its text: the label of the sub-asset or row it leads to, "-" for the file's own record (it
+// has none the text means), "?" for no record. Every edge leads where FindByPath of its text does, and where that finds
+// nothing keeps the id the label gives; a store that adopts the view's image (a start from the snapshot) says the same.
+std::vector<FString> GetLabelTargets (const CRegistryStore& Store, const std::vector<FString>& Paths)
+{
+	const auto read = [&Paths] (const CRegistryView& View)
+	{
+		std::vector<FString> targets;
+		const std::vector<SDependencyView> edges = GetDependencies(View, FindRecord(View, UserPath));
+		EXPECT_EQ(edges.size(), Paths.size());
+		for (const FString& text : Paths)
+		{
+			const auto it = std::find_if(edges.begin(), edges.end(), [&] (const SDependencyView& Edge) { return Edge.TargetPath == text; });
+			if (it == edges.end())
+			{
+				targets.push_back("no edge");
+				continue;
+			}
+			const SDependencyView& edge = *it;
+			SAssetData data;
+			if (!edge.To.IsValid() || !View.GetRecord(edge.To, data))
+			{
+				targets.push_back("?");
+				continue;
+			}
+			const std::optional<SRecordId> found = View.FindByPath(text);
+			if (found)
+			{
+				SAssetData expected;
+				EXPECT_TRUE(View.GetRecord(*found, expected));
+				EXPECT_EQ(edge.To, *found) << text.CStr() << ": the edge leads to " << data.MountPath.CStr() << ", the path to " << expected.MountPath.CStr();
+				EXPECT_EQ(edge.TargetId, expected.Id) << text.CStr();
+			}
+			else
+			{
+				const FString label(text.View().RightChop(text.View().Find('#') + 1u));
+				EXPECT_FALSE(edge.To.IsSubEntry()) << text.CStr() << " names no sub-asset, and the edge leads to " << data.MountPath.CStr();
+				EXPECT_EQ(edge.TargetSub, MakeLabelSubId(label)) << text.CStr();
+			}
+			targets.push_back(edge.To.IsSubEntry() ? FString(data.MountPath.View().RightChop(data.MountPath.View().Find('#') + 1u)) : FString("-"));
+			const std::vector<SRecordId> referencers = GetReferencers(View, edge.To);
+			EXPECT_TRUE(std::any_of(referencers.begin(), referencers.end(), [&] (SRecordId Source) { return Source == edge.From; })) << text.CStr();
+		}
+		return targets;
+	};
+	std::vector<FString> targets = read(Store.Live());
+	CRegistryStore adopted;
+	adopted.AdoptImage(Store.Live().ExportImage({}), 5u);
+	EXPECT_FALSE(adopted.GetLastCommitStats().bReplayedImage);
+	EXPECT_EQ(read(adopted.Live()), targets) << "a start from the snapshot";
+	const auto messages = [] (const CRegistryView& View)
+	{
+		std::vector<FString> texts;
+		for (const SDiagnostic& diagnostic : GetDiagnostics(View, FindRecord(View, UserPath), Ref006))
+		{
+			texts.push_back(diagnostic.Message);
+		}
+		return texts;
+	};
+	EXPECT_EQ(messages(adopted.Live()), messages(Store.Live())) << "a start from the snapshot";
+	return targets;
+}
+
+std::vector<FString> Texts (std::initializer_list<FStringView> Views)
+{
+	return std::vector<FString>(Views.begin(), Views.end());
 }
 }
 
@@ -166,6 +266,148 @@ TEST(RegistryIdentityTest, ARenamedSubAssetsNewLabelResolvesToTheSubEntryThatKep
 	const FString dump = Dump(view);
 	EXPECT_TRUE(dump.View().Contains(FString::Format("    alias {{{}}}#{:016x}\n", Guid("box").ToString(), MakeSubId("mesh:Torso")).View())) << dump.CStr();
 	EXPECT_TRUE(dump.View().Contains(FStringView(" flags=Declared Resolved redirected\n"))) << dump.CStr();
+}
+
+// ---------------- Labels in another case ----------------
+
+// "file#label" means one sub-asset, whoever reads it: an edge's target follows FindByPath through every change of the file's
+// sub-assets. Seen failing with an edge's label compared byte for byte (every row but the exact ones led to the file's own
+// record), and, for a label renamed in place, with only a rewritten list of sub-assets resolving the edges again.
+TEST(RegistryIdentityTest, APathEdgesLabelLeadsWhereFindByPathLeadsWhateverComesOrGoes)
+{
+	const std::vector<FString> paths = Texts({ "/Project/Hero.gltf#material:Oak", "/Project/Hero.gltf#material:oak", "/project/HERO.gltf#MATERIAL:OAK",
+		"/Project/Old/Hero.gltf#material:oak", "/Project/Hero.gltf#material:pine", "/Project/Hero.gltf#material:Pine", "/Project/Hero.gltf#material:кора",
+		"/Project/Hero.gltf#material:Elm", "/Project/Hero.gltf" });
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile(UserPath));
+		SRecordUpsert& user = delta.RecordUpserts.emplace_back(MakeRecord(UserPath, reflect::core_types::Get().Material, "Material.Legacy"));
+		for (const FString& path : paths)
+		{
+			user.Edges.push_back(MakePathEdge(path));
+		}
+		store.Commit(std::move(delta));
+	}
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "?", "?", "?", "?", "?", "?", "?", "?", "?" })) << "no such file yet";
+
+	// The file comes after the references.
+	CommitHero(store, { { "material:Oak" }, { "material:Pine" }, { "material:PINE" }, { "material:Кора" } });
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "material:Oak", "material:Oak", "material:Oak", "material:Oak", "-", "material:Pine", "material:Кора", "-", "-" }))
+		<< "pine is two of them but for the case, and none is called Elm";
+	const SRecordId oak = FindRecord(store.Live(), "/Project/Hero.gltf#material:Oak");
+	EXPECT_EQ(GetReferencers(store.Live(), oak).size(), 4u);
+	EXPECT_EQ(Query(store.Live(), "ref:\"/Project/Hero.gltf#material:Oak\""), std::vector<FString> { FString(UserPath) });
+
+	// Oak goes, and one of the two Pines: the edges by the fold let go of the one and find the other.
+	CommitHero(store, { { "material:PINE" }, { "material:Кора" } });
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "-", "-", "material:PINE", "material:PINE", "material:Кора", "-", "-" }));
+
+	// Кора and PINE are renamed in place: the same ids in the same order under other labels.
+	CommitHero(store, { { "material:elm", "material:PINE" }, { "material:Oak", "material:Кора" } });
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "material:Oak", "material:Oak", "material:Oak", "material:Oak", "-", "-", "-", "material:elm", "-" }))
+		<< "the new labels in any case; the old one in its own case is the id's, which no text here has";
+
+	// And back, in place too.
+	CommitHero(store, { { "material:PINE" }, { "material:Кора" } });
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "-", "-", "material:PINE", "material:PINE", "material:Кора", "-", "-" }));
+
+	// A twin of the one the fold found comes: neither is meant any more.
+	CommitHero(store, { { "material:PINE" }, { "material:Кора" }, { "material:pInE" }, { "material:OAK" }, { "material:oaK" } });
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "-", "-", "-", "-", "material:Кора", "-", "-" }));
+
+	// The same file, committed before the references.
+	CRegistryStore other;
+	other.Commit(MakeMountsDelta());
+	CommitHero(other, { { "material:Oak" }, { "material:Bark", "material:Pine" } });
+	SRegistryDelta delta;
+	AddMaterial(delta, UserPath, { "/Project/Hero.gltf#material:OAK", "/Project/Hero.gltf#material:bark", "/Project/Hero.gltf#material:Pine",
+		"/Project/Hero.gltf#material:pine" });
+	other.Commit(std::move(delta));
+	EXPECT_EQ(GetLabelTargets(other, Texts({ "/Project/Hero.gltf#material:OAK", "/Project/Hero.gltf#material:bark", "/Project/Hero.gltf#material:Pine",
+		"/Project/Hero.gltf#material:pine" })), Texts({ "material:Oak", "material:Bark", "material:Bark", "-" }))
+		<< "the label it had before leads to it by its id, so in its own case alone";
+}
+
+// A table's row by path: its key byte for byte, or the key it had before where its id is that key's. Its key changed in place
+// (a row pinned by its $id) resolves the edges again as a label's does. Seen failing with only a rewritten list of sub-entries
+// resolving them: the edge of the old key went on leading to the row, and the new key's to the table.
+TEST(RegistryIdentityTest, APathEdgeToARowFollowsTheRowsKeyChangedInPlace)
+{
+	const std::vector<FString> paths = Texts({ "/Project/T.frt#Sword", "/Project/T.frt#sword", "/Project/T.frt#Blade", "/Project/T.frt#Bow" });
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	const auto commitTable = [&store] (FStringView Pinned, FStringView Renamed)
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/T.frt"));
+		SRecordUpsert table = MakeRecord("/Project/T.frt", reflect::core_types::Get().DataTable, "Document");
+		table.SubEntries.push_back(SSubEntryDecl { FString(Pinned), 1000u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+		table.SubEntries.push_back(SSubEntryDecl { FString(Renamed), MakeRowId("Bow"), reflect::core_types::Get().Material, ERecordFlags::None, {} });
+		AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+		delta.RecordUpserts.push_back(std::move(table));
+		store.Commit(std::move(delta));
+	};
+	commitTable("Sword", "Bow");
+	SRegistryDelta delta;
+	AddMaterial(delta, UserPath, { "/Project/T.frt#Sword", "/Project/T.frt#sword", "/Project/T.frt#Blade", "/Project/T.frt#Bow" });
+	store.Commit(std::move(delta));
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "Sword", "-", "-", "Bow" }));
+	commitTable("Blade", "Longbow");
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "Blade", "Longbow" })) << "the pin of the first is no key's id, that of the second is Bow's";
+}
+
+// A label in another case is said as a file's path in another case is: REF006 on the record that has the reference, and the
+// notice of a lookup. Seen failing with only the file's part compared (no REF006), and with the message of a reference that
+// still leads to the same sub-asset kept as it was (a rename from Oak to OAK left "material:Oak" in it).
+TEST(RegistryIdentityTest, ALabelInAnotherCaseIsReportedAsAPathInAnotherCaseIs)
+{
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	CommitHero(store, { { "material:Oak" }, { "material:Pine" } });
+	const auto messages = [&store] (FStringView Text)
+	{
+		SRegistryDelta delta;
+		AddMaterial(delta, UserPath, { Text });
+		store.Commit(std::move(delta));
+		std::vector<FString> texts;
+		for (const SDiagnostic& diagnostic : GetDiagnostics(store.Live(), FindRecord(store.Live(), UserPath), Ref006))
+		{
+			EXPECT_EQ(diagnostic.Severity, ESeverity::Info);
+			EXPECT_EQ(diagnostic.FieldPath, "albedo.texture");
+			texts.push_back(diagnostic.Message);
+		}
+		SDiagnostic notice;
+		EXPECT_TRUE(store.Live().FindByPath(Text, nullptr, &notice).has_value()) << FString(Text).CStr();
+		EXPECT_EQ(notice.Code, texts.empty() ? 0u : Ref006) << FString(Text).CStr() << ": the lookup says it when the edge does";
+		EXPECT_EQ(notice.Subject, texts.empty() ? FStringView() : FStringView(HeroPath)) << FString(Text).CStr();
+		return texts;
+	};
+	EXPECT_TRUE(messages("/Project/Hero.gltf#material:Oak").empty());
+	EXPECT_EQ(messages("/Project/hero.gltf"), std::vector<FString> { "reference '/Project/hero.gltf' resolves to '/Project/Hero.gltf', which is spelled "
+		"differently on disk" });
+	EXPECT_EQ(messages("/Project/hero.gltf#material:Oak"), std::vector<FString> { "reference '/Project/hero.gltf#material:Oak' resolves to "
+		"'/Project/Hero.gltf#material:Oak', which is spelled differently on disk" });
+	EXPECT_EQ(messages("/Project/Hero.gltf#material:oak"), std::vector<FString> { "reference '/Project/Hero.gltf#material:oak' resolves to "
+		"'/Project/Hero.gltf#material:Oak', which is spelled differently on disk" });
+	EXPECT_TRUE(Query(store.Live(), "is:redirected").empty()) << "no redirect, so nothing for 'resave --redirected' to write";
+	SDiagnostic notice;
+	(void)store.Live().FindByPath("/Project/Hero.gltf#material:oak", nullptr, &notice);
+	EXPECT_EQ(notice.Message, "'material:oak' is spelled 'material:Oak' in the file");
+
+	// The same sub-asset under another spelling of its label: the message follows it.
+	CommitHero(store, { { "material:OAK", "material:Oak" }, { "material:Pine" } });
+	const std::vector<SDiagnostic> now = GetDiagnostics(store.Live(), FindRecord(store.Live(), UserPath), Ref006);
+	ASSERT_EQ(now.size(), 1u);
+	EXPECT_EQ(now[0].Message, "reference '/Project/Hero.gltf#material:oak' resolves to '/Project/Hero.gltf#material:OAK', which is spelled "
+		"differently on disk");
+	EXPECT_EQ(GetLabelTargets(store, Texts({ "/Project/Hero.gltf#material:oak" })), Texts({ "material:OAK" }));
+	EXPECT_EQ(messages("/Project/Hero.gltf#material:Oak").size(), 1u) << "the label it had before, which is its label in another case";
+	CommitHero(store, { { "material:oak", "material:Oak" }, { "material:Pine" } });
+	EXPECT_TRUE(messages("/Project/Hero.gltf#material:oak").empty());
+	CommitHero(store, { { "material:Elm", "material:Oak" }, { "material:Pine" } });
+	EXPECT_TRUE(messages("/Project/Hero.gltf#material:Oak").empty()) << "the label a renamed one had before is no spelling of its label";
 }
 
 // ---------------- Former paths ----------------

@@ -2245,10 +2245,6 @@ private:
 		T.Indices.RecordsById64.Insert(MixRegistryKey(id64), row, Epoch);
 		TouchedGuids.insert(HashGuid(guid));
 		RemoveTombstone(guid);   // a GUID registered again is no longer a removed asset's
-		if (bExisted && !bKeepSubEntries)
-		{
-			TouchedRecordPaths.insert(FString(path));   // a path edge's label resolves to a sub-entry by its label (renamed ones keep old ids)
-		}
 
 		if (!bKeepTypeRow)
 		{
@@ -2304,6 +2300,10 @@ private:
 		SetPendingAdded(id64, addedFlags);
 		SetRowType(row, id64, assetType, Upsert, path);
 		const bool bRowsChanged = WriteSubEntries(row, guid, subPlan, path, bKeepSubEntries);
+		if (bExisted && bRowsChanged)
+		{
+			ResolveLabelsAgain(row);
+		}
 		WriteEdges(row, Upsert.Edges, path, bKeepSubEntries);
 		SetCompanions(row, Upsert.Companions, path);
 		SetRedirects(row, guid, SRecordLists { Upsert.Aliases, Upsert.FormerPaths, Upsert.FormerNames, MakeBundleRows(row, Upsert, path) }, path);
@@ -2554,6 +2554,21 @@ private:
 		{
 			MarkReferrersDirty(Row, true, &vanished);
 		}
+	}
+
+	// The references that name a sub-entry of the record Row by its label resolve again: a sub-entry came, went or was renamed,
+	// one renamed in place (same row, same id) too, and by whichever path of the file, a former one included, they lead here.
+	void ResolveLabelsAgain (uint32 Row)
+	{
+		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
+		{
+			const STargetRow& target = T.Graph.Targets[Target];
+			if (target.Resolved == Row && target.Kind == ETargetKind::Path && target.FilePartLength < T.Paths.Get(target.Text).Len())
+			{
+				TargetsToResolve.insert(Target);
+			}
+			return true;
+		});
 	}
 
 	// The records whose resolved references name the record Row (bRowsOnly: one of its rows, or a row it lacks): their
@@ -4707,8 +4722,9 @@ private:
 			}
 			result.State = ETargetState::Resolved;
 			result.Resolved = first;
-			result.TargetSub = Split < text.Len() ? FindLabelSub(first, text.RightChop(Split + 1u)) : 0u;
-			result.bSpellingDiffers = !bFormer && T.Paths.Get(T.Files.Path[T.Assets.File[first]]) != filePart;
+			bool bLabelRespelled = false;
+			result.TargetSub = Split < text.Len() ? FindLabelSub(first, text.RightChop(Split + 1u), bLabelRespelled) : 0u;
+			result.bSpellingDiffers = !bFormer && (bLabelRespelled || T.Paths.Get(T.Files.Path[T.Assets.File[first]]) != filePart);
 			result.bRedirected = bFormer;
 			return false;
 		};
@@ -4740,30 +4756,25 @@ private:
 	/**
 	 * The SubId of the sub-entry a path edge's label names (§4.4, one rule with FindRow and "DataTable:T#Row"): a row's key
 	 * (no ':') through FindTableRow, byte for byte, pinned and renamed rows included (two probes), else its derived id; an
-	 * imported sub-asset's label MakeSubId of it, or the SubId of the sub-entry of that label when another one (a renamed
-	 * sub-asset keeps its old label's id); MakeLabelSubId of the label when none has it.
+	 * imported sub-asset's label through FindSubAssetRow, as FindByPath resolves it (bOutRespelled: in another spelling than
+	 * the file's, IsLabelRespelled). MakeLabelSubId of the label when no sub-entry is meant by it: the id a file that gets
+	 * one of that label gives it.
 	 */
-	uint64 FindLabelSub (uint32 Row, FStringView Label) const
+	uint64 FindLabelSub (uint32 Row, FStringView Label, bool& bOutRespelled) const
 	{
+		bOutRespelled = false;
 		if (!Label.Contains(':'))
 		{
 			const uint32 row = FindTableRow(T, Row, Label);
 			return row != InvalidRow ? T.SubEntries.SubId[row] : MakeRowId(Label);
 		}
-		const uint64 id = MakeSubId(Label);
-		if (T.Assets.NumSubs[Row] == 0u || FindSubEntryRow(T, Row, id) != InvalidRow)
+		const uint32 sub = FindSubAssetRow(T, Row, Label);
+		if (sub == InvalidRow)
 		{
-			return id;
+			return MakeSubId(Label);
 		}
-		for (uint32 i = 0u; i < T.Assets.NumSubs[Row]; ++i)
-		{
-			const uint32 sub = T.Assets.FirstSub[Row] + i;
-			if (T.Names.Get(T.SubEntries.Key[sub]) == Label)
-			{
-				return T.SubEntries.SubId[sub];
-			}
-		}
-		return id;
+		bOutRespelled = IsLabelRespelled(T, sub, Label);
+		return T.SubEntries.SubId[sub];
 	}
 
 	// Whether a live FILES row of that path (portable fold) is a companion: an edge to it needs the file, which
@@ -4812,6 +4823,11 @@ private:
 			&& resolved.Resolved == current.Resolved && GetSubBefore(current) != GetResolvedSub(T, resolved);
 		if (bSame && !bOtherSub)
 		{
+			if (resolved.bSpellingDiffers)
+			{
+				// Its REF006 quotes the entry's own spelling, which may be another one now.
+				ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
+			}
 			return;
 		}
 		if (current.Resolved != InvalidRow)
@@ -6346,7 +6362,7 @@ private:
 			{
 				const FStringView onDisk = T.Paths.Get(T.Files.Path[T.Assets.File[target.Resolved]]);
 				SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Info, Ref006, path,
-					FString::Format("reference '{}' resolves to '{}', which is spelled differently on disk", text.Left(target.FilePartLength), onDisk));
+					FString::Format("reference '{}' resolves to '{}', which is spelled differently on disk", text, DescribeResolvedEntry(target, onDisk)));
 				diagnostic.FieldPath = edge.FieldPath != InvalidRow ? FString(T.Names.Get(edge.FieldPath)) : FString();
 				diagnostics.push_back(std::move(diagnostic));
 			}
