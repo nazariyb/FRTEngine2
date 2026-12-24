@@ -3538,7 +3538,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
 	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
-	 * view per slice, not per record. A bounded call leaves a table's follow-up to the next call, which starts with it, when
+	 * view per slice, not per record. A step resumed from an earlier call has a commit of its own when others came since it
+	 * began. A bounded call leaves a table's follow-up to the next call, which starts with it, when
 	 * what is left of its budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at
 	 * once.
 	 */
@@ -3632,6 +3633,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	// when the step was parked instead (its type a stub since its rows ran: computed again after the next load).
 	bool PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
 	{
+		if (Batch.ValidatedIn != nullptr && Batch.ValidatedIn->GetRevision() != Run.BeganIn->GetRevision())
+		{
+			// A delta's records are judged against the one view it names (MarkStaleValidations): the step before looked in an
+			// older one, this one would be taken for as old.
+			CommitDelta(std::move(Batch));
+			Batch = SRegistryDelta {};
+		}
 		if (WaitsForReleasedType(Run.Item))
 		{
 			ParkDeferred(std::move(Run.Item));
@@ -3643,11 +3651,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return false;
 		}
 		const CRegistryView& view = Store->Live();
-		if (Batch.ValidatedAtRevision == 0u || Run.BeganIn->GetRevision() < Batch.ValidatedAtRevision)
-		{
-			Batch.ValidatedAtRevision = Run.BeganIn->GetRevision();   // its rows ran over slices, commits between them
-			Batch.ValidatedIn = Run.BeganIn;
-		}
+		Batch.ValidatedAtRevision = Run.BeganIn->GetRevision();   // its rows ran over slices, commits between them
+		Batch.ValidatedIn = Run.BeganIn;
 		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
 		computed.FileMountPath = Run.Item.Path;
 		computed.Type = Run.Item.Type;
@@ -3780,6 +3785,15 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				}
 				dirty.insert(dirty.end(), item.Delta.FileRemoves.begin(), item.Delta.FileRemoves.end());
 				dirty.insert(dirty.end(), item.Delta.FolderRemoves.begin(), item.Delta.FolderRemoves.end());
+			}
+			if (item.Pass != 0u && item.Delta.ValidatedIn == nullptr)
+			{
+				// Records re-evaluated from the pass's view, not analyzed: a commit since that view may have flagged one, or
+				// brought its main-thread step's tags.
+				for (SRecordUpsert& upsert : item.Delta.RecordUpserts)
+				{
+					KeepLiveState(Store->Live(), upsert);
+				}
 			}
 			CommitDelta(std::move(item.Delta));
 			QueueDeferred(std::move(item.Deferred), item.Epoch);

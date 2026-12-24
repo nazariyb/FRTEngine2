@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <thread>
@@ -24,6 +25,7 @@
 #include "TestProcess.h"
 #include "Assets/Documents/DocumentTestTypes.h"
 #include "Assets/Query/QueryTestFixture.h"
+#include "Assets/Registry/AssetRegistryTestAccess.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
@@ -32,9 +34,12 @@
 #include "Assets/AssetId.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -594,6 +599,198 @@ TEST(ValidatorRecheckTest, AWeaponWhoseTableTakesAnotherGuidThatTheLedgerLeadsTo
 	delta.RecordUpserts[0].Aliases.clear();
 	AppendRenamedSubAliases(now, delta.RecordUpserts[0].SubEntries, delta.RecordUpserts[0].Aliases);
 	EXPECT_EQ(CommitAndGetRevalidated(store, std::move(delta)), (FPaths { "/Project/ByMoney.frt", "/Project/ByGold.frt" })) << "nothing leads to Money any more";
+}
+
+// ---------------- A record evaluated again from an older view: by the rules or its meta alone, without an Analyze ----------------
+
+namespace
+{
+constexpr FStringView WeaponsRules = "FormatVersion: 1\nRules:\n  - { Match: \"*.frt\", Labels: [ Арсенал ] }\n";
+constexpr FStringLiteral RiflePath = "/Project/Weapons/Rifle.frt";
+
+std::vector<FString> LabelsOf (const CRegistryView& View, FStringView Path)
+{
+	std::vector<FString> labels;
+	View.ForEachLabel(FindRecord(View, Path), [&] (FStringView Label, bool) { labels.push_back(FString(Label)); });
+	return labels;
+}
+}
+
+TEST(ValidatorRecheckTest, AWeaponWhoseLabelsChangeInTheScanThatFindsItsTableGoneIsValidatedAgain)
+{
+	// The table's removal is the scan's first commit, and flags the weapon; its re-evaluation, made from the view before that,
+	// is a later one of the same scan.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Таблиця зникла, мітки змінились");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Data/Ammo.frt", AmmoTable);
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool, 16u));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	tree.WriteProjectContent("Weapons/Rifle.frt", MakeWeapon("Rifle", "Rifle556").View());
+	const FString project[] = { FString("/Project") };
+	ASSERT_TRUE(registry.ScanPathsSynchronous(project, 60.0));
+	ASSERT_EQ(CountProblems(registry.Live(), RiflePath, Data007), 0u) << Dump(registry.Live()).CStr();
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(tree.Tree.ProjectContent() / "Data" / "Ammo.frt", ec));
+	tree.WriteProjectContent("Weapons/Assets.yml", WeaponsRules);
+	ASSERT_TRUE(registry.ScanPathsSynchronous(project, 60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	const CRegistryView& view = registry.Live();
+	EXPECT_EQ(LabelsOf(view, RiflePath), (std::vector<FString> { "Арсенал" }));
+	EXPECT_FALSE(FindRecord(view, AmmoPath).IsValid());
+	EXPECT_EQ(CountProblems(view, RiflePath, Data007), 1u) << "its table is gone: " << Dump(view).CStr();
+	EXPECT_FALSE(HasAnyFlags(GetFlags(view, RiflePath), ERecordFlags::StaleTags));
+	registry.ShutDown();
+}
+
+TEST(ValidatorRecheckTest, AWeaponFlaggedWhileAScanReEvaluatesItStaysFlaggedUntilItIsAnalyzed)
+{
+	// What flags the weapon commits between the view the scan works on and the scan's own commit: a line of the id ledger that
+	// leads the id it names to a row at last, or another mount's scan that takes the row away.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	for (const bool bLedger : { true, false })
+	{
+		SCOPED_TRACE(bLedger ? "a ledger's line" : "a row that goes");
+		const test::rules::CRulesTree tree("Позначка під час перегляду");
+		tree.WriteEngineRules("FormatVersion: 1\n");
+		tree.WriteProjectRules("FormatVersion: 1\n");
+		jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+		CAssetRegistry registry(MakeDesc(tree, pool, 16u));
+		registry.Start();
+		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+		SAssetRegistryTestAccess::Commit(registry, MakeAmmo({ { bLedger ? "Gold" : "Money" } }));
+		tree.WriteProjectContent("Weapons/Rifle.frt", MakeWeapon("Rifle", "Money").View());
+		tree.WriteProjectContent("Weapons/Other.frt", "$type: DocTest.Weapon\nDisplayName: Other\n");
+		const FString weapons[] = { FString("/Project/Weapons") };
+		ASSERT_TRUE(registry.ScanPathsSynchronous(weapons, 60.0));
+		ASSERT_EQ(CountProblems(registry.Live(), RiflePath, Data007), bLedger ? 1u : 0u) << Dump(registry.Live()).CStr();
+
+		tree.WriteProjectContent("Weapons/Assets.yml", WeaponsRules);
+		ASSERT_TRUE(registry.RequestAnalyze("/Project/Weapons/Other.frt"));   // its folder's scan, which begins in the next Pump
+		registry.Pump();
+		SAssetRegistryTestAccess::Commit(registry, bLedger ? MakeLedger() : MakeAmmo({ { "Tin" } }));
+		ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), RiflePath), ERecordFlags::StaleTags));
+		ASSERT_TRUE(LabelsOf(registry.Live(), RiflePath).empty()) << "the scan has not committed yet";
+		ASSERT_TRUE(Settle(pool, registry));
+		const CRegistryView& view = registry.Live();
+		EXPECT_EQ(LabelsOf(view, RiflePath), (std::vector<FString> { "Арсенал" }));
+		EXPECT_EQ(CountProblems(view, RiflePath, Data007), bLedger ? 0u : 1u) << Dump(view).CStr();
+		EXPECT_FALSE(HasAnyFlags(GetFlags(view, RiflePath), ERecordFlags::StaleTags));
+		registry.ShutDown();
+	}
+}
+
+TEST(ValidatorRecheckTest, ARecordWhoseMainThreadStepEndsWhileAScanReEvaluatesItKeepsTheStepsResult)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Крок під час перегляду");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Weapons/Rifle.frt", "$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\n");
+	tree.WriteProjectContent("Weapons/Other.frt", "$type: DocTest.Weapon\nDisplayName: Other\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool, 16u));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	// The weapon as Analyze commits a type that no worker may construct: without its computed DPS, its step to come.
+	const SRecordUpsert complete = MakeRecordUpsertFromView(registry.Live(), FindRecord(registry.Live(), RiflePath));
+	SRegistryDelta pending;
+	pending.RecordUpserts.push_back(complete);
+	pending.RecordUpserts[0].Flags |= ERecordFlags::TagsPending;
+	std::erase_if(pending.RecordUpserts[0].Tags, [] (const STagDecl& Tag) { return Tag.Key == "DPS"; });
+	SAssetRegistryTestAccess::Commit(registry, SRegistryDelta(pending));
+	tree.WriteProjectContent("Weapons/Assets.yml", WeaponsRules);
+	ASSERT_TRUE(registry.RequestAnalyze("/Project/Weapons/Other.frt"));
+	registry.Pump();
+	ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), RiflePath), ERecordFlags::TagsPending)) << "as the scan sees it";
+	SRegistryDelta step;
+	SComputedTagsSet& computed = step.ComputedTags.emplace_back();
+	computed.FileMountPath = RiflePath;
+	computed.Type = test::CScopedTestTypes::Find<SWeaponData>();
+	computed.Tags = { query_test::Int("DPS", 62) };
+	SAssetRegistryTestAccess::Commit(registry, std::move(step));
+	ASSERT_FALSE(HasAnyFlags(GetFlags(registry.Live(), RiflePath), ERecordFlags::TagsPending));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	const CRegistryView& view = registry.Live();
+	EXPECT_EQ(LabelsOf(view, RiflePath), (std::vector<FString> { "Арсенал" }));
+	EXPECT_FALSE(HasAnyFlags(GetFlags(view, RiflePath), ERecordFlags::TagsPending)) << "no step is left to run";
+	STagValue dps;
+	EXPECT_TRUE(view.GetTag(FindRecord(view, RiflePath), "DPS", dps) && dps.AsInt64() == 62);
+	EXPECT_TRUE(registry.GetPendingRecords().empty());
+	registry.ShutDown();
+}
+
+TEST(ValidatorRecheckTest, AStepThatEndsWithAnotherOfAnOlderViewIsJudgedInItsOwn)
+{
+	// Two main-thread steps end in one slice. The first began before the row that the weapon names took another id, the weapon's
+	// after it: it looked at what is there now, and is judged by that.
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SGearRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Два кроки в одному коміті");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	SAssetRegistryDesc desc = MakeDesc(tree, pool, 16u);
+	desc.FrameBudgetMs = 1000.0f;   // a step's slice is its 1 ms whole
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	SAssetRegistryTestAccess::Commit(registry, MakeAmmo({ { "Money" } }));
+
+	constexpr FStringLiteral gearPath = "/Project/Gear.frt";
+	constexpr FStringLiteral weaponPath = "/Project/Weapon.frt";
+	const auto parse = [] (FStringView Text)
+	{
+		auto document = std::make_shared<reflect::CDataTree>();
+		EXPECT_TRUE(reflect::ParseYaml(Text, *document));
+		return document;
+	};
+	SRegistryDelta gear;
+	gear.FileUpserts.push_back(query_test::MakeFile(gearPath, 100u));
+	SRecordUpsert& table = gear.RecordUpserts.emplace_back(query_test::MakeRecord(gearPath, reflect::core_types::Get().DataTable, "Document"));
+	table.Flags = ERecordFlags::TagsPending;
+	for (const FStringView key : { FStringView("A"), FStringView("B") })
+	{
+		table.SubEntries.push_back(SSubEntryDecl { FString(key), MakeRowId(key), test::CScopedTestTypes::Find<SGearRow>(), ERecordFlags::TagsPending, {} });
+	}
+	SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(gear), gearPath, reflect::core_types::Get().DataTable, test::CScopedTestTypes::Find<SGearRow>(),
+		parse("$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  A: { Level: 1 }\n  B: { Level: 2 }\n"));
+
+	SProbe& probe = GetProbe();
+	const uint32 gearBefore = probe.GearComputes.load();
+	const uint32 weaponBefore = probe.WeaponComputes.load();
+	probe.SpinMicroseconds.store(3000u);
+	registry.Pump();
+	probe.SpinMicroseconds.store(0u);
+	ASSERT_EQ(probe.GearComputes.load() - gearBefore, 1u) << "the first row used the slice up";
+	SAssetRegistryTestAccess::Commit(registry, MakeAmmo({ { "Money", "Gold" } }));   // the id of the key Money is an alias's now
+	SRegistryDelta weapon;
+	AddWeapon(weapon, weaponPath, EdgeToRow("Money"));
+	weapon.RecordUpserts[0].Flags = ERecordFlags::TagsPending;
+	SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(weapon), weaponPath, test::CScopedTestTypes::Find<SWeaponData>(), reflect::InvalidTypeId,
+		parse(MakeWeapon("Weapon", "Money").View()));
+	const uint64 revalidated = registry.GetCounters().Revalidated;
+	const uint64 committed = registry.GetCounters().Committed;
+	registry.Pump();
+	ASSERT_EQ(probe.WeaponComputes.load() - weaponBefore, 1u);
+	EXPECT_EQ(registry.GetCounters().Committed - committed, 3u) << "the weapon as Analyze left it, and each step's result, of the view it looked in";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), weaponPath), ERecordFlags::TagsPending));
+	EXPECT_EQ(CountProblems(registry.Live(), weaponPath, Data007), 0u);
+	EXPECT_EQ(registry.GetCounters().Revalidated, revalidated) << "the weapon's step found the row where it is";
+	registry.ShutDown();
 }
 
 TEST(ValidatorRecheckTest, AValueEditedInATableComparesNoReferenceOfItsRowsAndChecksNoReferrer)
