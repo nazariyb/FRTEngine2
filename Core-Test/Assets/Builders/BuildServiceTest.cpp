@@ -24,7 +24,8 @@
 //   a failed rebuild keeps the previous locations in service, and so does a new service over that state; a failure is
 //   recorded with the inputs its builder read, so one caused by an absent upstream ends when that asset appears, and a
 //   step that failed only because its input failed is not recorded at all;
-// - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
+// - Quiesce lets a running step finish and commits it to BuildState before it closes the logs, and drops a step that waits in
+//   the pool for a worker (an asset's, an unsaved edit's, a check's), which neither runs nor holds the exit; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
 //   destruction waits for a step a worker still holds (its plan points at the service's journal); Quiesce closes the
 //   journal only once no worker holds a step, even one its wait for the running steps gave up on, so no B line is left
@@ -50,6 +51,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Builders/BusyWorkers.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Types/DataTypesTestTypes.h"
@@ -2287,6 +2289,44 @@ TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestruc
 	ASSERT_TRUE(reopened.Open(GetBuildStatePath(ProjectDir())));
 	EXPECT_EQ(reopened.GetStats().Records, static_cast<uint32>(entries.size() * 2u)) << "each step's record and its KeyBlob";
 	EXPECT_EQ(reopened.GetStats().DeadBytes, 0u);
+}
+
+// Every worker is busy with something else when the exit begins: the steps of an asset, of an unsaved edit and of a check are
+// in the pool, and no worker has started one. Quiesce drops them and does not wait for the workers. Seen failing with every
+// step that was handed to the pool taken for a running one: Quiesce waited for the workers, and the asset and the edit built.
+TEST_F(BuildServiceTest, QuiesceDropsTheStepsThatWaitInThePoolForAWorker)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/B.counting", "beta");
+	WriteContent("Data/C.counting", "gamma");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	const SAssetId64 c = IdOf("/Project/Data/C.counting");
+	test::CBusyWorkers busy(*Pool);
+	ASSERT_TRUE(busy.WaitUntilBusy());
+	const SBuildServiceCounters before = service.GetCounters();
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Building);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 1\n", edit));
+	service.RunTransient(b, edit, 1u);
+	EXPECT_EQ(service.Ensure(c, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
+	service.Tick(EPumpScope::Frame);
+	ASSERT_EQ(Pool->GetStats().Queued, 3u) << "the premise: each step was handed to the pool, and waits there";
+
+	EXPECT_TRUE(busy.IsStillBusyAfter([&] { service.Quiesce(); })) << "Quiesce waited for a worker to take the steps";
+	busy.LetGo();
+	EXPECT_TRUE(service.IsIdle());
+	EXPECT_EQ(Pool->GetStats().Queued, 0u);
+	EXPECT_EQ(service.GetCounters().Builds, before.Builds);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, before.TransientBuilds);
+	EXPECT_TRUE(ReadEntries(ProjectDir()).empty());
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Failed) << "nothing of it was published";
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty());
+	Services.clear();
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.EnsureNow(a), EEnsureResult::Ready) << "the next start builds it: " << Failure(next, a).CStr();
 }
 
 TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)

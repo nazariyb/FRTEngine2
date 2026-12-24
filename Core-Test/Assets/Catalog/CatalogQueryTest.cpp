@@ -472,6 +472,78 @@ TEST(CatalogQueryTest, AReferenceLiteralIsATextFormOfADocument)
 	EXPECT_EQ(world.Run(SAssetQuery().WithId(SAssetId { TestGuid(30u), 0u })), FNames {}) << "it does not ship";
 }
 
+// A row by its table's path and its key or the key it was renamed from, as `Alias:Name#Row` names it. A catalog answers that text
+// with the row's own id, which no view lists as an asset, and a dev catalog answers it for a table that does not ship as well: the
+// same words refuse it in both. The catalog here holds one path for each record, so none for a former key; QueryParityTest asks the
+// real ones, which have both.
+TEST(CatalogQueryTest, ARowsPathNamesTheRowThatShipsInDevAndInAPackage)
+{
+	FRT_TEST_MEMORY_POOL();
+	for (const bool bPackage : { false, true })
+	{
+		SCOPED_TRACE(bPackage ? "package" : "dev");
+		CQueryWorld world;
+		const auto rowOf = [] (uint32 Table, uint64 RowId) { return SAssetId { TestGuid(Table), RowId }; };
+		const auto addRow = [&world, bPackage] (const SAssetId& Row, FStringView Path)
+		{
+			if (bPackage)
+			{
+				world.Catalog.Add(MakeAssetId64(Row), EAssetTypeIndex::Unknown, reflect::InvalidTypeId, Path);
+			}
+			else
+			{
+				world.Catalog.Add(Row, EAssetTypeIndex::Unknown, world.Types.StatRow, Path);
+			}
+		};
+		const reflect::TypeId table = reflect::core_types::Get().DataTable;
+		const SAssetId elf = rowOf(20u, MakeRowId("Elf"));
+		const SAssetId ent = rowOf(20u, 77u);
+		const SAssetId hob = rowOf(20u, MakeRowId("Goblin"));   // renamed: it keeps the id of the key it had
+		const SAssetId hashed = rowOf(23u, MakeRowId("Elf"));
+		world.View.AddRow(TestId(20u), "Hob", {}, hob.SubId);
+		world.AddAsset(23u, table, "No#1", {}, false, "Hashed");
+		world.View.AddTable(TestId(23u), world.Types.StatRow);
+		world.View.AddRow(TestId(23u), "Elf", {});
+		addRow(elf, "/Project/Stats.frt#Elf");
+		addRow(ent, "/Project/Stats.frt#Ent");
+		addRow(hob, "/Project/Stats.frt#Hob");
+		addRow(hashed, "/Project/No#1.frt#Elf");
+		if (!bPackage)
+		{
+			world.Catalog.Add(SAssetId { TestGuid(31u), 0u }, EAssetTypeIndex::DataTable, table, "/Project/Unshipped.frt");
+			world.Catalog.Add(rowOf(31u, MakeRowId("Elf")), EAssetTypeIndex::Unknown, world.Types.StatRow, "/Project/Unshipped.frt#Elf");
+		}
+		const auto addHolder = [&world] (uint32 Number, FStringView Name, const SAssetId& Row)
+		{
+			world.AddAsset(Number, world.Types.Relic, Name, { { "Holder", { CHandCatalogView::Ref(MakeAssetId64(Row)) } } }, false, FString::Format("The{}", Name));
+		};
+		addHolder(14u, "Horn", elf);
+		addHolder(15u, "Drum", ent);
+		addHolder(16u, "Lute", hob);
+		addHolder(18u, "Pipe", hashed);
+		world.Use();
+		ExpectAll(world, {
+			{ "Holder=/Project/Stats.frt#Elf", { "Horn" } },
+			{ "Holder=/Project/Stats.frt#Ent", { "Drum" } },
+			{ "Holder=/Project/Stats.frt#Hob", { "Lute" } },
+			{ "Holder=/Project/Stats.frt#Goblin", { "Lute" } },   // the key it had, as DataTable:Stats#Goblin
+			{ "Holder=DataTable:Stats#Goblin", { "Lute" } },
+			{ "Holder=/Project/No#1.frt#Elf", { "Pipe" } },
+			{ "Holder in (/Project/Stats.frt#Elf, DataTable:Stats#Ent)", { "Drum", "Horn" } },
+			{ "Holder!=/Project/Stats.frt#Elf", { "Crown", "Drum", "Idol", "Lute", "Pipe" } },
+			{ "Holder=/Project/Stats.frt#None", { "COOK004: CatalogTest.Relic.Holder:/Project/Stats.frt#None names no row that ships" } },
+			{ "Holder=/Project/Unshipped.frt#Elf", { "COOK004: CatalogTest.Relic.Holder:/Project/Unshipped.frt#Elf names no asset that ships" } },
+			{ "Holder=/Project/Nope.frt#Elf", { "COOK004: CatalogTest.Relic.Holder:/Project/Nope.frt#Elf names no asset that ships" } },
+			{ "Holder=/Project/Helm.frt#Elf", { "COOK004: CatalogTest.Relic.Holder:/Project/Helm.frt#Elf names no asset that ships" } },   // no table
+		});
+		ExpectAll(world, {
+			{ "table:/Project/No#1.frt", { "No#1.Elf" } },
+			{ "table:/Project/Stats.frt#Elf", { "COOK004: table:/Project/Stats.frt#Elf names no table that ships" } },
+			{ "table:DataTable:Stats#Elf", { "COOK004: table:DataTable:Stats#Elf names no table that ships" } },
+		}, true);
+	}
+}
+
 // The columns hold the id an asset has now, whatever becomes of the asset. A dev catalog knows the former ids of assets that do
 // not ship as well; a package's does not, so an id from code that leads to one stays what it is.
 TEST(CatalogQueryTest, AnAliasOfAnAssetThatDoesNotShipFindsNothing)
@@ -487,7 +559,8 @@ TEST(CatalogQueryTest, AnAliasOfAnAssetThatDoesNotShipFindsNothing)
 }
 
 // A row by its own id, by one it had before (an alias), and by the id its key alone would give where it keeps another. A dev
-// catalog has a record of each row and knows no alias for the last; a package's has no row records, and an alias for both.
+// catalog has a record of each row and knows no alias for the last; a package's has no row records, and an alias for both. Under
+// the GUID of a table this one absorbed, an entry of its own for a row decides, as it does for the catalogs' ResolveAlias.
 TEST(CatalogQueryTest, ARowIsNamedByEveryIdThatLeadsToItInDevAndInAPackage)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -518,6 +591,21 @@ TEST(CatalogQueryTest, ARowIsNamedByEveryIdThatLeadsToItInDevAndInAPackage)
 		{
 			world.Catalog.AddAlias(MakeAssetId64(entsKey), MakeAssetId64(ent));
 		}
+		// Table 20 absorbed table 41, whose Elf became an Orc and whose row 77 became one of a table that does not ship: a dev
+		// catalog alone knows where that leads, and a package's alias goes by the GUID.
+		const SAssetId absorbedElf = rowOf(41u, MakeRowId("Elf"));
+		const SAssetId absorbedEnt = rowOf(41u, 77u);
+		world.Catalog.AddAlias(MakeAssetId64(absorbedElf), MakeAssetId64(orc));
+		if (bPackage)
+		{
+			world.Catalog.AddAlias(MakeAssetId64(absorbedEnt), MakeAssetId64(ent));
+		}
+		else
+		{
+			const SAssetId unshipped = rowOf(31u, MakeRowId("Elf"));
+			world.Catalog.Add(unshipped, EAssetTypeIndex::Unknown, world.Types.StatRow);
+			world.Catalog.AddAlias(MakeAssetId64(absorbedEnt), MakeAssetId64(unshipped));
+		}
 		world.Use();
 
 		const auto rowsWithId = [&world] (const SAssetId& Id) { return world.RunRows(SAssetQuery().OfType("CatalogTest.StatRow").WithId(Id)); };
@@ -526,6 +614,9 @@ TEST(CatalogQueryTest, ARowIsNamedByEveryIdThatLeadsToItInDevAndInAPackage)
 		EXPECT_EQ(rowsWithId(ent), FNames { "Stats.Ent" });
 		EXPECT_EQ(rowsWithId(entsKey), FNames { "Stats.Ent" });
 		EXPECT_EQ(rowsWithId(rowOf(41u, orc.SubId)), FNames { "Stats.Orc" }) << "the table by its former id";
+		EXPECT_EQ(rowsWithId(absorbedElf), FNames { "Stats.Orc" }) << "its own entry, before the row that table 20 has by that id";
+		EXPECT_EQ(rowsWithId(rowOf(20u, absorbedElf.SubId)), FNames { "Stats.Elf" }) << "the same id under the GUID table 20 has";
+		EXPECT_EQ(rowsWithId(absorbedEnt), FNames { "Stats.Ent" }) << "an entry that leads to nothing that ships decides nothing";
 		EXPECT_EQ(rowsWithId(rowOf(20u, MakeRowId("Troll"))), FNames {});
 		EXPECT_EQ(rowsWithId(rowOf(20u, 0u)), FNames {}) << "the table itself";
 		EXPECT_EQ(world.RunRows(SAssetQuery().OfType("CatalogTest.StatRow").WithId(entsKey).WithId(formerOrc).WithId(rowOf(21u, orc.SubId)).WithId(orc)).size(), 3u)
@@ -536,6 +627,7 @@ TEST(CatalogQueryTest, ARowIsNamedByEveryIdThatLeadsToItInDevAndInAPackage)
 		};
 		EXPECT_EQ(byHolder(orc), FNames { "Bell" });
 		EXPECT_EQ(byHolder(formerOrc), FNames { "Bell" });
+		EXPECT_EQ(byHolder(absorbedElf), FNames { "Bell" });
 		EXPECT_EQ(byHolder(ent), FNames { "Drum" });
 		EXPECT_EQ(byHolder(entsKey), FNames { "Drum" });
 	}

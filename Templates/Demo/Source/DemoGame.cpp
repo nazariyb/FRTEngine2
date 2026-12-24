@@ -174,10 +174,11 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 
 void DemoGame::BeginPlay (const SGameContext& Context)
 {
-	// The map, and the actions it names with it. BeginPlay is a loading phase, as BuildWorld is.
+	// The map, and the actions it names with it. BeginPlay is a loading phase, as BuildWorld is, so LoadNow is no hitch here;
+	// unlike TryGet it also gives the handle of a map that did not load, whose actions come once its file is repaired.
 	Context.WorldAssets.Preload({ FlyMap });
 	Context.WorldAssets.WaitUntilComplete();
-	FlyInput = input::CInputMapEvaluator(Context.Assets.TryGet<input::SInputActionMapData>(FlyMap));
+	FlyInput = input::CInputMapEvaluator(Context.Assets.LoadNow<input::SInputActionMapData>(FlyMap));
 }
 
 void DemoGame::Tick (const SGameContext& Context, const SGameFrame& Frame)
