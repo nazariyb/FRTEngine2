@@ -903,7 +903,12 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 	// request nobody asks for the slot yet, and who holds it now may have let go by then.)
 	const auto isRefused = [&] (HAsset Slot)
 	{
-		return Request != nullptr && IsHeldAsAnotherAsset(Slot);
+		if (Request == nullptr || !IsHeldAsAnotherAsset(Slot))
+		{
+			return false;
+		}
+		Out.Refused.push_back(Slot);
+		return true;
 	};
 	std::vector<std::pair<SAssetId64, uint32>> roots;   // those whose bundles are read, with their places
 	SPrimaryAssetId primary;
@@ -1136,7 +1141,9 @@ bool CStreamableManager::SImpl::PrepareExpansion (SRequest& Request)
 		Request.Unresolved = CountUnresolved(Request) + (expansion.bPending ? 1u : 0u);
 		return false;
 	}
-	if (expansion.bPending || (!Request.bAdmitted && expansion.ExpandedAt != CatalogChanges))
+	const auto isLetGo = [this] (HAsset Slot) { return !IsHeldAsAnotherAsset(Slot); };   // no change of the catalog says so
+	if (expansion.bPending || (!Request.bAdmitted && (expansion.ExpandedAt != CatalogChanges
+		|| std::any_of(expansion.Refused.begin(), expansion.Refused.end(), isLetGo))))
 	{
 		(void)RetargetRequest(Request, SEntryOrigin::None);   // the first time, or what admission held may be something else now
 	}
@@ -1172,6 +1179,7 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	expansion.ExpandedAt = CatalogChanges;
 	expansion.bWithoutModule = bModuleGone;
 	expansion.Visited = std::move(target.Visited);
+	expansion.Refused = std::move(target.Refused);
 	const bool bQueryFailed = expansion.bSourceFailed || target.bQueryFailed;
 	bool bChanged = std::exchange(expansion.bQueryFailed, bQueryFailed) != bQueryFailed;
 
@@ -1705,9 +1713,11 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 			line = request->RequesterLine;
 		}
 		// What is not expanded yet is copied as what it asks for, and expanded for the combined request. So is what a query
-		// found while the module was gone, for it is asked again when one is back.
+		// found while the module was gone, for it is asked again when one is back, and what admission holds without the members
+		// of a primary asset, which may still come.
 		const SRequestExpansion* const source = request->Expansion.get();
-		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule));
+		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule)
+			|| (!request->bAdmitted && !source->Refused.empty()));
 		const uint32 firstPart = static_cast<uint32>(expansion->Parts.size());
 		if (bPending)
 		{

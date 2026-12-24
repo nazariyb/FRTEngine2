@@ -85,7 +85,9 @@
  * admission holds the new part, what leaves goes at once: it may be what keeps the pool over its budget.
  *
  * A primary asset, asked for or found in a bundle, whose slot was made for its id when no asset or one of another type had it
- * cannot load while anybody holds that slot (IsHeldAsAnotherAsset): the expansion lists it, and leaves its bundles out.
+ * cannot load while anybody holds that slot (IsHeldAsAnotherAsset): the expansion lists it, and leaves its bundles out. An
+ * admitted request holds the slot itself, so that stands until the asset changes; for one that waits for admission the slot
+ * may be let go meanwhile, so it is expanded again then (SRequestExpansion::Refused).
  *
  * Admission (decision 20; M8 decision 49): a Background or Normal request made while the pool of any of its entries (the
  * catalog's asset type -> IAssetType::GetPool(), else CpuData) is over budget is held - its entries unresolved, no closure
@@ -257,6 +259,7 @@ struct SRequestExpansion
 	std::vector<SEntryOrigin> Origins;        // one per entry of the request, in the same order
 	std::vector<SRequestEntry> Leaving;       // settled entries of an earlier target, held until every added one settled
 	std::vector<uint64> Visited;              // sorted: the assets whose bundles the expansion read, or would have
+	std::vector<HAsset> Refused;              // the slots whose primary assets' bundles it did not read (SImpl::IsHeldAsAnotherAsset)
 	std::unordered_set<FString> Said;         // what the request logged about its names and members, each once
 	uint64 ExpandedAt = 0u;                   // SImpl::CatalogChanges when it was expanded
 	bool bPending = true;                     // not expanded since it was made, or since its names changed in a barrier
@@ -281,6 +284,7 @@ struct SRequestTarget
 
 	std::vector<SEntry> Entries;
 	std::vector<uint64> Visited;
+	std::vector<HAsset> Refused;
 	bool bQueryFailed = false;
 };
 

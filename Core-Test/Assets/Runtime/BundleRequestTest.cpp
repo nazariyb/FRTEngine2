@@ -930,6 +930,56 @@ TEST(BundleRequest, AnAssetThatAppearsUnderAHeldUnknownIdBringsNoMembers)
 	EXPECT_EQ(NumbersOf(asMember), (std::vector<uint32> { 5u, 1u, 2u }));
 }
 
+// Admission holds a request for a primary asset whose failed entry somebody else still holds. Whether the members come is
+// decided when the request is admitted: with the entry released by then it gets the asset and its members, else neither. The
+// same for a handle combined from such a request.
+TEST(BundleRequest, WhatAdmissionHoldsTakesTheMembersOnceTheFailedEntryIsLetGo)
+{
+	for (const bool bLetGo : { true, false })
+	{
+		SCOPED_TRACE(bLetGo);
+		CFakePool pool;
+		CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
+		pool.Attach(world.World, world.World.Types.Blob);
+		world.AddBlobs(2u, 5u);
+		CStreamableHandle full = world.World.Get().Request(std::vector<SAssetId64> { TestId(5u) });
+		CStreamableHandle unknown = world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) });
+		ASSERT_TRUE(world.Finish(full));
+		ASSERT_TRUE(world.Finish(unknown));
+		ASSERT_EQ(world.StateOf(1u), EAssetState::Failed);
+		pool.Budget = 5u;
+		world.AddWeapon(1u, "Rifle");
+		world.SetBundle(1u, "UI", { 2u });
+		world.World.Catalog.MarkChanged(TestId(1u));
+		world.World.Pump();
+
+		CStreamableHandle live = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+		CStreamableHandle source = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+		CStreamableHandle combined = CStreamableHandle::Combine(std::span<CStreamableHandle>(&source, 1u));
+		source.Release();
+		world.World.Pump();
+		ASSERT_EQ(world.World.Get().GetStats().AdmissionWaiting, 2u);
+		if (bLetGo)
+		{
+			unknown.Release();
+		}
+		world.World.Pump();
+		EXPECT_EQ(world.World.Get().GetStats().AdmissionWaiting, 2u) << "still no room";
+		EXPECT_EQ(world.ReadsOf(1u), 0u);
+
+		pool.Budget = ~0ull;
+		ASSERT_TRUE(world.Finish(live));
+		ASSERT_TRUE(world.Finish(combined));
+		const std::vector<uint32> expected = bLetGo ? std::vector<uint32> { 1u, 2u } : std::vector<uint32> { 1u };
+		EXPECT_EQ(NumbersOf(live), expected);
+		EXPECT_EQ(NumbersOf(combined), expected);
+		EXPECT_EQ(live.HasFailures(), !bLetGo);
+		EXPECT_EQ(combined.HasFailures(), !bLetGo);
+		EXPECT_EQ(world.ReadsOf(2u), bLetGo ? 1u : 0u);
+		world.World.Engine().UnregisterPool(pool);
+	}
+}
+
 // An id that nothing had becomes another name of an asset (a consolidation). Its failed entry stays, but the asset has a slot
 // of its own: as a member of another primary asset's bundle it comes in there, with its members.
 TEST(BundleRequest, AnAssetUnderAHeldUnknownAliasStillLoadsAsAMember)
