@@ -207,12 +207,12 @@ uint64 CBuildScheduler::Request (FStringView Key, EBuildPriority Priority, FBuil
 	CheckOwnerThread();
 	if (const auto existing = NodesByKey.find(FString(Key)); existing != NodesByKey.end())
 	{
-		if (!IsOlderFinished(Nodes.at(existing->second), Stamp))
+		if (!HasStoppedAnswering(Nodes.at(existing->second), Stamp))
 		{
 			return Request(SBuildStep{ FString(Key), nullptr, Stamp }, Priority, std::move(OnComplete));
 		}
-		// Finished, and older than what the asker's plan read: it stops answering the key (see Stamps), and the asker gets
-		// the resolver's step - its own plan, when it offered one.
+		// Finished, and older than what the asker's plan read (see Stamps), or failed on what a repair brings back (see
+		// Repairs): it stops answering the key, and the asker gets the resolver's step - its own plan, when it offered one.
 		NodesByKey.erase(existing);
 	}
 	std::optional<SBuildStep> step;
@@ -415,20 +415,25 @@ void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, cons
 
 // ---------------- Steps ----------------
 
-bool CBuildScheduler::IsOlderFinished (const SNode& Node, uint64 Stamp) noexcept
+bool CBuildScheduler::HasStoppedAnswering (const SNode& Node, uint64 Stamp) noexcept
 {
-	return IsFinal(Node.State) && Node.OldestStamp != 0u && Stamp != 0u && Node.OldestStamp < Stamp;
+	if (!IsFinal(Node.State))
+	{
+		return false;
+	}
+	const bool bOlder = Node.OldestStamp != 0u && Stamp != 0u && Node.OldestStamp < Stamp;
+	return bOlder || (Node.State == EBuildStepState::Failed && Node.bRepairable);
 }
 
 uint64 CBuildScheduler::GetOrCreateNode (SBuildStep&& Step, EBuildPriority Priority, uint64 Sequence)
 {
 	if (const auto existing = NodesByKey.find(Step.Key); existing != NodesByKey.end())
 	{
-		if (!IsOlderFinished(Nodes.at(existing->second), Step.Stamp))
+		if (!HasStoppedAnswering(Nodes.at(existing->second), Step.Stamp))
 		{
 			return existing->second;
 		}
-		// Detached, as DetachFinished does: whatever holds it keeps it (see Stamps).
+		// Detached, as DetachFinished does: whatever holds it keeps it (see Stamps and Repairs).
 		NodesByKey.erase(existing);
 	}
 	const uint64 id = NextNodeId++;
@@ -846,6 +851,7 @@ void CBuildScheduler::OnRunFinished (uint64 Id, uint64 CancelGroup, SBuildStepRe
 			{
 				node->Diagnostics.push_back("the step failed");
 			}
+			node->bRepairable = Result.bRepairable;
 			Finish(*node, EBuildStepState::Failed);
 			break;
 		case EBuildStepStatus::NeedInputs:
@@ -898,9 +904,9 @@ void CBuildScheduler::HandleNeed (SNode& Node, std::vector<FString>&& Keys)
 		if (const auto existing = NodesByKey.find(key); existing != NodesByKey.end())
 		{
 			need = existing->second;
-			// A step that finished older than this one's plan stops answering the key (see Stamps): the key is resolved anew,
-			// as a missing one is.
-			if (IsOlderFinished(Nodes.at(need), waiter->Stamp))
+			// A step that finished older than this one's plan (see Stamps), or failed on what a repair brings back (see
+			// Repairs), stops answering the key: the key is resolved anew, as a missing one is.
+			if (HasStoppedAnswering(Nodes.at(need), waiter->Stamp))
 			{
 				NodesByKey.erase(existing);
 				need = 0u;
@@ -951,7 +957,7 @@ void CBuildScheduler::HandleNeed (SNode& Node, std::vector<FString>&& Keys)
 		Pin(needed);
 		if (needed.State == EBuildStepState::Failed || needed.State == EBuildStepState::Cancelled)
 		{
-			Fail(*waiter, FString::Format("its input '{}' {}", needed.Key, needed.State == EBuildStepState::Failed ? "failed" : "was cancelled"));
+			FailOnNeed(*waiter, needed.Key, needed.State, needed.bRepairable);
 			return;
 		}
 		if (needed.State != EBuildStepState::Succeeded)
@@ -1019,6 +1025,12 @@ void CBuildScheduler::Fail (SNode& Node, FString Message)
 	Finish(Node, EBuildStepState::Failed);
 }
 
+void CBuildScheduler::FailOnNeed (SNode& Waiter, const FString& NeedKey, EBuildStepState NeedState, bool bNeedRepairable)
+{
+	Waiter.bRepairable = bNeedRepairable;
+	Fail(Waiter, FString::Format("its input '{}' {}", NeedKey, NeedState == EBuildStepState::Failed ? "failed" : "was cancelled"));
+}
+
 void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 {
 	if (Node.State == EBuildStepState::Queued)
@@ -1041,6 +1053,7 @@ void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 	++(State == EBuildStepState::Succeeded ? Totals.Succeeded : (State == EBuildStepState::Failed ? Totals.Failed : Totals.Cancelled));
 	const uint64 id = Node.Id;
 	const FString key = Node.Key;
+	const bool bRepairable = Node.bRepairable;
 	MarkRequestsReady(id);
 
 	// Wake what waited for it: restart a step whose last input this was, fail one whose input failed.
@@ -1055,7 +1068,7 @@ void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 		--waiter->PendingNeeds;
 		if (State != EBuildStepState::Succeeded)
 		{
-			Fail(*waiter, FString::Format("its input '{}' {}", key, State == EBuildStepState::Failed ? "failed" : "was cancelled"));
+			FailOnNeed(*waiter, key, State, bRepairable);
 		}
 		else if (waiter->PendingNeeds == 0u)
 		{
@@ -1122,6 +1135,7 @@ SBuildOutcome CBuildScheduler::MakeOutcome (uint64 RequestId, const SRequestReco
 	{
 		outcome.Output = node->Output;
 	}
+	outcome.bRepairable = outcome.Outcome == EBuildOutcome::Failed && node->bRepairable;
 	return outcome;
 }
 
