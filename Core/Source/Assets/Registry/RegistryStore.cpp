@@ -2202,8 +2202,8 @@ private:
 		const std::vector<SSubPlan> subPlan = PlanSubEntries(Upsert.SubEntries, path, row);
 		bool bKeepTypeRow = false;
 		bool bKeepSubEntries = false;
-		std::vector<std::pair<uint64, FString>> rowsBefore;   // a referenced table's rows before its rows change (REF002)
-		bool bTracksRows = false;
+		std::vector<std::pair<uint64, FString>> subsBefore;   // a referenced record's sub-entries before their list is rewritten
+		bool bTracksSubs = false;
 		if (bExisted)
 		{
 			// The same type and the same sub-entries (SubIds and types, in order) reuse their rows in place:
@@ -2212,12 +2212,12 @@ private:
 			bKeepSubEntries = CanReuseSubEntries(row, subPlan);
 			if (!bKeepSubEntries)
 			{
-				PresenceChanged.insert(row);   // its rows may have come or gone
+				PresenceChanged.insert(row);   // its sub-entries may have come or gone
 			}
-			bTracksRows = !bKeepSubEntries && TracksRowChanges(row);
-			if (bTracksRows)
+			bTracksSubs = !bKeepSubEntries && TracksSubEntryChanges(row);
+			if (bTracksSubs)
 			{
-				CollectRows(row, rowsBefore);
+				CollectSubEntries(row, subsBefore);
 			}
 			ReleaseRecordContents(row, bKeepTypeRow, bKeepSubEntries);
 		}
@@ -2245,16 +2245,12 @@ private:
 		T.Indices.RecordsById64.Insert(MixRegistryKey(id64), row, Epoch);
 		TouchedGuids.insert(HashGuid(guid));
 		RemoveTombstone(guid);   // a GUID registered again is no longer a removed asset's
-		if (bExisted && !bKeepSubEntries)
-		{
-			TouchedRecordPaths.insert(FString(path));   // a path edge's label resolves to a sub-entry by its label (renamed ones keep old ids)
-		}
 
 		if (!bKeepTypeRow)
 		{
 			if (bExisted && assets.Type[row] != type)
 			{
-				MarkReferrersDirty(row, false);   // REF003 and DATA005 compare their targets' types
+				MarkReferrersDirty(row);   // REF003 and DATA005 compare their targets' types
 			}
 			assets.Type.Set(row, type, Epoch);
 			assets.TypeRow.Set(row, AddTypeRow(type, row), Epoch);
@@ -2308,9 +2304,9 @@ private:
 		SetCompanions(row, Upsert.Companions, path);
 		SetRedirects(row, guid, SRecordLists { Upsert.Aliases, Upsert.FormerPaths, Upsert.FormerNames, MakeBundleRows(row, Upsert, path) }, path);
 		UpdatePrimary(row, bRowsChanged);
-		if (bTracksRows)
+		if (bExisted && bRowsChanged)
 		{
-			NoteRowChanges(row, rowsBefore);
+			NoteSubEntryChanges(row, bTracksSubs ? &subsBefore : nullptr);
 		}
 	}
 
@@ -2472,11 +2468,12 @@ private:
 		T.Assets.Flags.SetIfChanged(row, flags & ~cleared, Epoch);
 	}
 
-	// ---------------- Rows that vanish (M5, REF002) ----------------
+	// ---------------- Sub-entries that come, go or change (M5, REF002) ----------------
 
-	// Whether a table's row changes are worth remembering: something resolved names the record (a reference, a name
-	// target), or the id ledger holds one of its ids, or it lost rows before. A table nothing references costs nothing.
-	bool TracksRowChanges (uint32 Row) const
+	// Whether a record's sub-entries are compared when their list is rewritten: something resolved names the record (a
+	// reference, a name target), or the id ledger holds one of its ids, or it lost rows before. A table nothing references
+	// costs nothing.
+	bool TracksSubEntryChanges (uint32 Row) const
 	{
 		bool bReferenced = false;
 		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32)
@@ -2496,90 +2493,111 @@ private:
 		return W.LedgerByRecord.contains(Row);
 	}
 
-	// A record's rows (sub-entries whose label holds no ':'): RowId and key.
-	void CollectRows (uint32 Row, std::vector<std::pair<uint64, FString>>& Out) const
+	// A record's sub-entries: SubId and label (a row's key).
+	void CollectSubEntries (uint32 Row, std::vector<std::pair<uint64, FString>>& Out) const
 	{
 		for (uint32 i = 0u; i < T.Assets.NumSubs[Row]; ++i)
 		{
 			const uint32 sub = T.Assets.FirstSub[Row] + i;
-			const FStringView key = T.Names.Get(T.SubEntries.Key[sub]);
-			if (!key.Contains(':'))
-			{
-				Out.emplace_back(T.SubEntries.SubId[sub], FString(key));
-			}
+			Out.emplace_back(T.SubEntries.SubId[sub], FString(T.Names.Get(T.SubEntries.Key[sub])));
 		}
 	}
 
 	/**
-	 * After a referenced table's rows changed: each row id it lost is remembered with its key and the keys that appeared in
-	 * the same change (REF002's candidates, §4.3 "a vanished id and a new key in the same change"), each id that came back
-	 * is forgotten, and the records whose references name the table's rows recompute their Registry problems.
+	 * After the sub-entries of a record that was there changed (WriteSubEntries): one came, went, or has another type or label
+	 * now, in place (the same row and id) too. What names one of them, or one the record lacks, looks again, by whatever
+	 * reference and through whichever path or name of the record:
+	 * - a path's label resolves again;
+	 * - the referencing record recomputes its Registry problems: REF002, REF003 and DATA005 judge the entry and REF006 quotes its
+	 *   label, and all of that may change while the target says the same (the id a label gives is the one its sub-asset has
+	 *   once it is there);
+	 * - when one came or went, validators look again too (MarkStaleValidations).
+	 * Before: the sub-entries before their list was rewritten; null when it was not, or when nothing asks (TracksSubEntryChanges).
+	 * Each row id lost is remembered with its key and the keys that appeared in the same change (REF002's candidates, §4.3
+	 * "a vanished id and a new key in the same change"), and each that came back is forgotten.
 	 */
-	void NoteRowChanges (uint32 Row, const std::vector<std::pair<uint64, FString>>& Before)
+	void NoteSubEntryChanges (uint32 Row, const std::vector<std::pair<uint64, FString>>* Before)
 	{
-		std::vector<std::pair<uint64, FString>> after;
-		CollectRows(Row, after);
-		std::unordered_set<uint64> before;
-		for (const auto& [id, key] : Before)
+		std::unordered_set<uint64> vanished;   // the lost entries' ids and the ids their labels give
+		bool bCameOrWent = false;
+		if (Before != nullptr)
 		{
-			before.insert(id);
-		}
-		std::unordered_set<uint64> now;
-		std::vector<FString> appearedKeys;
-		bool bChanged = false;
-		for (const auto& [id, key] : after)
-		{
-			now.insert(id);
-			if (!before.contains(id))
+			std::vector<std::pair<uint64, FString>> after;
+			CollectSubEntries(Row, after);
+			std::unordered_set<uint64> before;
+			for (const auto& [id, label] : *Before)
 			{
-				appearedKeys.push_back(key);
-				bChanged = true;
+				before.insert(id);
 			}
-			W.VanishedRows.erase({ Row, id });
-		}
-		// One list for the change, whatever number of rows it lost (a table re-keyed whole loses them all).
-		const auto appeared = std::make_shared<const std::vector<FString>>(std::move(appearedKeys));
-		std::unordered_set<uint64> vanished;   // the lost rows' ids and the ids their keys give (MarkReferrersDirty)
-		for (const auto& [id, key] : Before)
-		{
-			if (!now.contains(id))
+			std::unordered_set<uint64> now;
+			std::vector<FString> appearedKeys;
+			for (const auto& [id, label] : after)
 			{
-				W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { key, appeared };
-				bChanged = true;
+				now.insert(id);
+				if (!before.contains(id))
+				{
+					bCameOrWent = true;
+					if (!label.View().Contains(':'))
+					{
+						appearedKeys.push_back(label);
+					}
+				}
+				W.VanishedRows.erase({ Row, id });
+			}
+			// One list for the change, whatever number of rows it lost (a table re-keyed whole loses them all).
+			const auto appeared = std::make_shared<const std::vector<FString>>(std::move(appearedKeys));
+			for (const auto& [id, label] : *Before)
+			{
+				if (now.contains(id))
+				{
+					continue;
+				}
+				bCameOrWent = true;
 				vanished.insert(id);
-				vanished.insert(MakeLabelSubId(key));
+				vanished.insert(MakeLabelSubId(label));
+				if (!label.View().Contains(':'))
+				{
+					W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { label, appeared };
+				}
 			}
 		}
-		if (bChanged)
-		{
-			MarkReferrersDirty(Row, true, &vanished);
-		}
-	}
-
-	// The records whose resolved references name the record Row (bRowsOnly: one of its rows, or a row it lacks): their
-	// REF002, REF003 or DATA005 may change though their targets resolve as before. Vanished: the ids of the rows Row
-	// lost (and the ids their keys give); a reference naming one of them lost what its validators may have found.
-	void MarkReferrersDirty (uint32 Row, bool bRowsOnly, const std::unordered_set<uint64>* Vanished = nullptr)
-	{
 		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
 		{
 			const STargetRow& target = T.Graph.Targets[Target];
-			if (target.Resolved == Row && (!bRowsOnly || target.TargetSub != 0u))
+			if (target.Resolved != Row || target.TargetSub == 0u)
 			{
-				const bool bLost = Vanished != nullptr
-					&& (Vanished->contains(target.TargetSub) || Vanished->contains(GetResolvedSub(T, target)));
-				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
+				return true;
+			}
+			if (target.Kind == ETargetKind::Path)
+			{
+				TargetsToResolve.insert(Target);
+			}
+			const bool bLost = !vanished.empty() && (vanished.contains(target.TargetSub) || vanished.contains(GetResolvedSub(T, target)));
+			ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
+			{
+				MarkDirty(Entry.Source);
+				if (bCameOrWent)
 				{
-					MarkDirty(Entry.Source);
-					if (bRowsOnly)
-					{
-						RevalidateCandidates.insert(Entry.Source);   // a row it names came or went: its DATA007 may be stale
-					}
-					if (bLost)
-					{
-						AddLostReference(Entry.Source, GetEdgeRow(T, Entry.Edge).FromSub);
-					}
-				});
+					RevalidateCandidates.insert(Entry.Source);   // its DATA007 may be stale
+				}
+				if (bLost)
+				{
+					AddLostReference(Entry.Source, GetEdgeRow(T, Entry.Edge).FromSub);
+				}
+			});
+			return true;
+		});
+	}
+
+	// The records whose resolved references name the record Row or one of its sub-entries: their REF002, REF003 or DATA005 may
+	// change though their targets resolve as before.
+	void MarkReferrersDirty (uint32 Row)
+	{
+		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
+		{
+			if (T.Graph.Targets[Target].Resolved == Row)
+			{
+				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
 			}
 			return true;
 		});
@@ -2630,6 +2648,7 @@ private:
 	void TouchAlias (const SAssetId& Id)
 	{
 		TouchedGuids.insert(HashGuid(Id.Guid));
+		TouchedAliasGuids.insert(HashGuid(Id.Guid));
 		if (Id.SubId != 0u && !AliasSubsBefore.contains(Id))
 		{
 			uint32 row = InvalidRow;
@@ -4707,8 +4726,9 @@ private:
 			}
 			result.State = ETargetState::Resolved;
 			result.Resolved = first;
-			result.TargetSub = Split < text.Len() ? FindLabelSub(first, text.RightChop(Split + 1u)) : 0u;
-			result.bSpellingDiffers = !bFormer && T.Paths.Get(T.Files.Path[T.Assets.File[first]]) != filePart;
+			bool bLabelRespelled = false;
+			result.TargetSub = Split < text.Len() ? FindLabelSub(first, text.RightChop(Split + 1u), bLabelRespelled) : 0u;
+			result.bSpellingDiffers = !bFormer && (bLabelRespelled || T.Paths.Get(T.Files.Path[T.Assets.File[first]]) != filePart);
 			result.bRedirected = bFormer;
 			return false;
 		};
@@ -4740,30 +4760,25 @@ private:
 	/**
 	 * The SubId of the sub-entry a path edge's label names (§4.4, one rule with FindRow and "DataTable:T#Row"): a row's key
 	 * (no ':') through FindTableRow, byte for byte, pinned and renamed rows included (two probes), else its derived id; an
-	 * imported sub-asset's label MakeSubId of it, or the SubId of the sub-entry of that label when another one (a renamed
-	 * sub-asset keeps its old label's id); MakeLabelSubId of the label when none has it.
+	 * imported sub-asset's label through FindSubAssetRow, as FindByPath resolves it (bOutRespelled: in another spelling than
+	 * the file's, IsLabelRespelled). MakeLabelSubId of the label when no sub-entry is meant by it: the id a file that gets
+	 * one of that label gives it.
 	 */
-	uint64 FindLabelSub (uint32 Row, FStringView Label) const
+	uint64 FindLabelSub (uint32 Row, FStringView Label, bool& bOutRespelled) const
 	{
+		bOutRespelled = false;
 		if (!Label.Contains(':'))
 		{
 			const uint32 row = FindTableRow(T, Row, Label);
 			return row != InvalidRow ? T.SubEntries.SubId[row] : MakeRowId(Label);
 		}
-		const uint64 id = MakeSubId(Label);
-		if (T.Assets.NumSubs[Row] == 0u || FindSubEntryRow(T, Row, id) != InvalidRow)
+		const uint32 sub = FindSubAssetRow(T, Row, Label);
+		if (sub == InvalidRow)
 		{
-			return id;
+			return MakeSubId(Label);
 		}
-		for (uint32 i = 0u; i < T.Assets.NumSubs[Row]; ++i)
-		{
-			const uint32 sub = T.Assets.FirstSub[Row] + i;
-			if (T.Names.Get(T.SubEntries.Key[sub]) == Label)
-			{
-				return T.SubEntries.SubId[sub];
-			}
-		}
-		return id;
+		bOutRespelled = IsLabelRespelled(T, sub, Label);
+		return T.SubEntries.SubId[sub];
 	}
 
 	// Whether a live FILES row of that path (portable fold) is a companion: an edge to it needs the file, which
@@ -4806,12 +4821,20 @@ private:
 			&& resolved.FilePartLength == current.FilePartLength;
 		// A redirect to the same record that leads to another sub-entry of it now, by another alias or because the id is a sub-entry's
 		// own again: the target says the same (it holds the id as declared), and what reads GetResolvedSub does not. A target that was
-		// no redirect is not compared: the row of its id that went is NoteRowChanges' to find, and where there was none nothing is lost
-		// (every reference by an id of the ledger's alone, when a start reads the ledger after the snapshot).
+		// no redirect is not compared: the row of its id that went is NoteSubEntryChanges' to find, and where there was none nothing
+		// is lost (every reference by an id of the ledger's alone, when a start reads the ledger after the snapshot).
 		const bool bOtherSub = current.bRedirected && current.State == ETargetState::Resolved && resolved.State == ETargetState::Resolved
 			&& resolved.Resolved == current.Resolved && GetSubBefore(current) != GetResolvedSub(T, resolved);
 		if (bSame && !bOtherSub)
 		{
+			// The target says the same. What the entry it leads to is called, or whether it is there, is NoteSubEntryChanges' to
+			// follow; what a redirect goes through (DescribeRedirect) may be another thing now: the id ledger, once a meta lists
+			// the alias or the former name no more. An upsert queues every Guid target of its record, so for those only an
+			// alias of the GUID that came or went counts.
+			if (resolved.bRedirected && (resolved.Kind != ETargetKind::Guid || TouchedAliasGuids.contains(HashGuid(resolved.Guid))))
+			{
+				ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
+			}
 			return;
 		}
 		if (current.Resolved != InvalidRow)
@@ -4823,9 +4846,12 @@ private:
 			graph.TargetsByResolved.Insert(MixRegistryKey(resolved.Resolved), Row, Epoch);
 		}
 		graph.Targets.Set(Row, resolved, Epoch);
-		// What it named went or moved: it resolved before, and now to something else or nothing.
+		// What it named went or moved: it resolved before, and now to something else or nothing. For another sub-entry of the same
+		// record, the one it led to is still there (renamed, say): one that went is NoteSubEntryChanges' to find, and where
+		// there was none (a label the file did not have yet) nothing is lost.
 		const bool bLost = bOtherSub || (current.Resolved != InvalidRow && current.State == ETargetState::Resolved
-			&& (resolved.State != ETargetState::Resolved || resolved.Resolved != current.Resolved || resolved.TargetSub != current.TargetSub));
+			&& (resolved.State != ETargetState::Resolved || resolved.Resolved != current.Resolved
+				|| (resolved.TargetSub != current.TargetSub && FindSubEntryRow(T, current.Resolved, current.TargetSub) != InvalidRow)));
 		ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry)
 		{
 			if (!Touched.contains(Entry.Source))
@@ -6346,7 +6372,7 @@ private:
 			{
 				const FStringView onDisk = T.Paths.Get(T.Files.Path[T.Assets.File[target.Resolved]]);
 				SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Info, Ref006, path,
-					FString::Format("reference '{}' resolves to '{}', which is spelled differently on disk", text.Left(target.FilePartLength), onDisk));
+					FString::Format("reference '{}' resolves to '{}', which is spelled differently on disk", text, DescribeResolvedEntry(target, onDisk)));
 				diagnostic.FieldPath = edge.FieldPath != InvalidRow ? FString(T.Names.Get(edge.FieldPath)) : FString();
 				diagnostics.push_back(std::move(diagnostic));
 			}
@@ -6481,7 +6507,7 @@ private:
 		records.erase(std::unique(records.begin(), records.end()), records.end());
 		for (const uint32 record : records)
 		{
-			MarkReferrersDirty(record, false);
+			MarkReferrersDirty(record);
 		}
 	}
 
@@ -7268,16 +7294,16 @@ private:
 	 * primary or a row that a later commit adds, and a removal may make a passing lookup fail. The records found here -
 	 * through the reverse reference index and their own edges, never a scan - are flagged StaleTags (their folder's next
 	 * scan analyzes them again, also after a restart: the flag is persisted) and listed in RevalidateFiles:
-	 * - a committed record whose reference resolved anew in this commit (what it names came, went or moved) or whose
-	 *   referenced table's rows came or went (RevalidateCandidates); a target this commit made is the next case's;
+	 * - a committed record whose reference resolved anew in this commit (what it names came, went or moved) or names a row or
+	 *   sub-asset of a record whose own came or went (RevalidateCandidates); a target this commit made is the next case's;
 	 * - a record this delta brings (upserted, or given its step's computed tags) whose references resolve to a record
 	 *   this commit added, re-rowed or re-named (PresenceChanged), or to one the change ring lists after the delta's
 	 *   ValidatedAtRevision (a commit its validators did not see; a ring that dropped those revisions counts every target).
 	 * In those cases only a record with a DATA007 among its Analyze problems is flagged (a validator's own code is not told
-	 * from the gatherer's). A removal also reaches a validator that passed (LostReferences): a reference whose record or
-	 * row went or moved (its target resolved to something else or nothing, its id led to one row through an alias and leads to
-	 * another now, or the row it names left its table) flags its record when its source - the record's type, or its row's
-	 * row type - runs validators on a typed instance; a lookup no reference of the record names is not followed. A replayed
+	 * from the gatherer's). A removal also reaches a validator that passed (LostReferences): a reference whose record, row or
+	 * sub-asset went or moved (its target resolved to something else or nothing, its id led to one row through an alias and
+	 * leads to another now, or what it names left its table or file) flags its record when its source - the record's type, or
+	 * its row's row type - runs validators on a typed instance; a lookup no reference of the record names is not followed. A replayed
 	 * delta journaled with ValidatedBeforeAnEarlierCommit counts every target as changed: revisions are its own process's,
 	 * and a crash costs one more Analyze, never a stale DATA007. The flags settle: a record analyzed again sees its
 	 * targets as they are, its own commit re-rows and re-names nothing it references, and the ring holds no change of them
@@ -7946,7 +7972,7 @@ public:
 			// Its type changed from frt.Unknown: its own references (REF003, DATA005, REF009) and its referrers', which compare
 			// their targets' types, are checked again (FinishTypeNames).
 			MarkDirty(owner);
-			MarkReferrersDirty(owner, false);
+			MarkReferrersDirty(owner);
 			// Its tags are the pending entry's, as gathered: the text forms' reference tags, which the store derives and no
 			// gatherer writes, are written for its type now (FinishTypeNames' WriteReferenceTagsOfChanged).
 			ReferenceTagRecords.insert(owner);
@@ -8103,12 +8129,13 @@ private:
 	std::unordered_set<uint32> DirtySubjects;
 	std::unordered_set<uint32> TargetsToResolve;
 	std::unordered_set<uint64> TouchedGuids;
+	std::unordered_set<uint64> TouchedAliasGuids;    // HashGuid of the ids whose alias index entries came or went (TouchAlias)
 	std::map<SAssetId, uint64> AliasSubsBefore;      // an id with a SubId whose alias index entry came or went -> the SubId it led to before (TouchAlias)
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name whose directory entries or rows changed
 	std::unordered_set<uint32> RowRefsDirty;         // ASSETS rows whose row references UpdateRowReferrersOfChanged collects again
 	// DATA007 against what changed since (MarkStaleValidations): the delta's SRegistryDelta::ValidatedAtRevision, the
-	// records it brings (upserted, or given their computed tags), the records whose references resolved anew or whose
-	// referenced rows came or went, the targets this commit made, and the records it added, re-rowed or re-named.
+	// records it brings (upserted, or given their computed tags), the records whose references resolved anew or name a row or
+	// sub-asset where one came or went, the targets this commit made, and the records it added, re-rowed or re-named.
 	uint64 ValidatedAtRevision = 0u;
 	std::vector<uint32> ValidatedRecords;
 	std::unordered_set<uint32> RevalidateCandidates;

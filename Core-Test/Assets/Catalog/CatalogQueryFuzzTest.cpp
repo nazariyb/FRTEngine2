@@ -5,7 +5,9 @@
 // with the same words - but for what a package lacks (COOK004).
 //
 // $Chunk is left out: the editor shows the rule's value, a package the one it was packed with. A query's seed is its index plus
-// the base seed the test prints, so a failure is repeated by its number.
+// the base seed the test prints, so a failure is repeated by its number. Two answers that differ are reported with the place
+// where they part and with what each executor answers when it is asked again at once (DescribeDifference): the same is an
+// executor's fault, another answer a value that changed.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -546,43 +549,177 @@ struct STotals
 	std::atomic<uint64> Hits = 0u;
 };
 
-// Every record's place by each key queries order by, once: ordering a result reads it a few times.
-using FPlaces = std::map<FString, std::map<uint32, SPlace>>;
+// Every record's place by a key, by its number in the view; and by each key queries order by, read once: ordering a result
+// reads it a few times.
+using FKeyPlaces = std::map<uint32, SPlace>;
+using FPlaces = std::map<FString, FKeyPlaces>;
+
+[[nodiscard]] FKeyPlaces ReadPlaces (const CRegistryView& View, FStringView Key)
+{
+	FKeyPlaces places;
+	View.ForEachRecord([&] (SRecordId Record)
+	{
+		places[Record.Value] = GetPlace(View, Record, Key);
+		View.ForEachSubEntry(Record, [&] (SRecordId Sub) { places[Sub.Value] = GetPlace(View, Sub, Key); });
+	});
+	return places;
+}
+
+// What the runtime answers; false when it refuses the query, and why.
+[[nodiscard]] bool AskRuntime (const CWorld& World, const SAssetQuery& Query, bool bRows, std::vector<SAnswer>& Out, SDiagnostic& OutError)
+{
+	Out.clear();
+	if (bRows)
+	{
+		std::vector<SRowKey> rows;
+		const bool bAnswered = RunCatalogQuery(World.Data.View, World.Catalog, Query, rows, OutError);
+		for (const SRowKey& row : rows)
+		{
+			Out.push_back({ row.Table.Value, row.RowId });
+		}
+		return bAnswered;
+	}
+	std::vector<SAssetId64> ids;
+	const bool bAnswered = RunCatalogQuery(World.Data.View, World.Catalog, Query, ids, OutError);
+	for (const SAssetId64 id : ids)
+	{
+		Out.push_back({ id.Value, 0u });
+	}
+	return bAnswered;
+}
+
+// Compiles Query for the engine without its limit, which the runtime applies to what ships alone.
+[[nodiscard]] bool CompileWhole (const CWorld& World, const SAssetQuery& Query, SCompiledQuery& Out, SDiagnostic& OutError)
+{
+	SAssetQuery whole = Query;
+	whole.LimitCount = 0u;
+	whole.OffsetCount = 0u;
+	return World.View->Compile(whole, Out, &OutError);
+}
+
+// The engine's answer to Query, compiled without its limit (CompileWhole): what ships of it, in the runtime's order (Places: by
+// the query's key, null when it has none), then the limit. Nullopt when a record of it is not in the view.
+[[nodiscard]] std::optional<std::vector<SAnswer>> AskEngine (const CWorld& World, const SAssetQuery& Query, bool bRows, const SCompiledQuery& Compiled,
+	const FKeyPlaces* Places, size_t* OutMatched = nullptr)
+{
+	const CRegistryView& view = *World.View;
+	std::vector<SRecordId> records;
+	(void)view.Run(Compiled, records);
+	if (OutMatched != nullptr)
+	{
+		*OutMatched = records.size();
+	}
+	std::vector<std::pair<SAnswer, SRecordId>> hits;
+	for (const SRecordId record : records)
+	{
+		SAssetData data;
+		SAssetData file;
+		if (!view.GetRecord(record, data) || !view.GetRecord(record.IsSubEntry() ? view.GetOwner(record) : record, file))
+		{
+			return std::nullopt;
+		}
+		if (World.Shipped.contains(bRows ? file.Id64.Value : data.Id64.Value))
+		{
+			hits.push_back({ bRows ? SAnswer { file.Id64.Value, data.Id.SubId } : SAnswer { data.Id64.Value, 0u }, record });
+		}
+	}
+	std::sort(hits.begin(), hits.end(), [&] (const auto& A, const auto& B)
+	{
+		const int32 compared = Places != nullptr ? Compare(Places->at(A.second.Value), Places->at(B.second.Value), Query.Order->bAscending) : 0;
+		return compared != 0 ? compared < 0 : A.first < B.first;
+	});
+	const size_t begin = (std::min)(static_cast<size_t>(Query.OffsetCount), hits.size());
+	const size_t end = Query.LimitCount != 0u ? (std::min)(begin + Query.LimitCount, hits.size()) : hits.size();
+	std::vector<SAnswer> answer;
+	for (size_t i = begin; i < end; ++i)
+	{
+		answer.push_back(hits[i].first);
+	}
+	return answer;
+}
+
+[[nodiscard]] size_t FindDifference (const std::vector<SAnswer>& A, const std::vector<SAnswer>& B)
+{
+	return static_cast<size_t>(std::mismatch(A.begin(), A.end(), B.begin(), B.end()).first - A.begin());
+}
+
+// A hit's path and ids.
+[[nodiscard]] FString DescribeHit (const CWorld& World, const SAnswer& Hit)
+{
+	const CRegistryView& view = *World.View;
+	SAssetData data;
+	std::optional<SRecordId> record = view.Find(SAssetId64 { Hit.Id });
+	if (record && Hit.RowId != 0u && view.GetRecord(*record, data))
+	{
+		record = view.Find(SAssetId { data.Id.Guid, Hit.RowId });
+	}
+	const bool bFound = record && view.GetRecord(*record, data);
+	return FString::Format("{} ({:016x}:{:016x})", bFound ? data.MountPath.View() : FStringView("no record"), Hit.Id, Hit.RowId);
+}
+
+// The first hit that Own has more often than Other, and how many such hits there are.
+[[nodiscard]] FString DescribeOnlyIn (const CWorld& World, std::vector<SAnswer> Own, std::vector<SAnswer> Other)
+{
+	std::sort(Own.begin(), Own.end());
+	std::sort(Other.begin(), Other.end());
+	std::vector<SAnswer> only;
+	std::set_difference(Own.begin(), Own.end(), Other.begin(), Other.end(), std::back_inserter(only));
+	return only.empty() ? FString("none") : FString::Format("{}, the first {}", only.size(), DescribeHit(World, only.front()));
+}
+
+/**
+ * The first place where the two answers to one query differ, for a reader who has only this text: which hit each has there and
+ * where that one stands in the other answer; the hits that one of them alone has (none: an order that is another one; one for
+ * one: a hit that became another, and their ids tell how); and what the same query answers when it is asked again at once in
+ * the same world, compiled anew and with its order read anew from the view. An executor that is wrong answers the same again
+ * (so does a world that went wrong: then the seed passes in another run); where an answer is right the second time, a value
+ * changed on its way: a race, or faulty memory. The caller fails whatever the second answers are.
+ */
+[[nodiscard]] FString DescribeDifference (const CWorld& World, const SAssetQuery& Query, bool bRows, const std::vector<SAnswer>& Runtime,
+	const std::vector<SAnswer>& Expected)
+{
+	const size_t at = FindDifference(Runtime, Expected);
+	const auto describe = [&] (const std::vector<SAnswer>& Own, const std::vector<SAnswer>& Other, FStringView OtherName)
+	{
+		if (at >= Own.size())
+		{
+			return FString("none");
+		}
+		const auto it = std::find(Other.begin(), Other.end(), Own[at]);
+		return FString::Format("{}, {} {}", DescribeHit(World, Own[at]), it != Other.end() ? FString::Format("hit {}", it - Other.begin()) : FString("no hit"),
+			OtherName);
+	};
+	const auto again = [] (const std::vector<SAnswer>& First, const std::vector<SAnswer>& OtherFirst, const std::vector<SAnswer>& Second)
+	{
+		return Second == First ? FString("the same") : Second == OtherFirst ? FString("what the other answered the first time")
+			: FString::Format("something else, from hit {} on", FindDifference(First, Second));
+	};
+	std::vector<SAnswer> runtime;
+	SDiagnostic error;
+	const bool bRuntime = AskRuntime(World, Query, bRows, runtime, error);
+	const std::optional<FKeyPlaces> places = Query.Order ? std::optional<FKeyPlaces>(ReadPlaces(*World.View, Query.Order->Key)) : std::nullopt;
+	SCompiledQuery compiled;
+	const std::optional<std::vector<SAnswer>> expected = CompileWhole(World, Query, compiled, error)
+		? AskEngine(World, Query, bRows, compiled, places ? &*places : nullptr) : std::nullopt;
+	return FString::Format("hit {}: at run time {}; expected {}.\n  Only at run time: {}; only expected: {}.\n  Asked again at once, the runtime "
+		"answers {} and the engine {}.", at, describe(Runtime, Expected, "of the expected"), describe(Expected, Runtime, "at run time"),
+		DescribeOnlyIn(World, Runtime, Expected), DescribeOnlyIn(World, Expected, Runtime),
+		bRuntime ? again(Runtime, Expected, runtime) : FString::Format("with an error ({})", error.Message),
+		expected ? again(Expected, Runtime, *expected) : FString("with an error or a record that is not there"));
+}
 
 FString RunOne (const CWorld& World, const FPlaces& Places, uint64 Seed, STotals& Totals)
 {
 	bool bRows = false;
 	const SAssetQuery query = MakeQuery(Seed, bRows);
-	const CRegistryView& view = *World.View;
 
 	std::vector<SAnswer> runtime;
 	SDiagnostic runtimeError;
-	bool bRuntime = false;
-	if (bRows)
-	{
-		std::vector<SRowKey> rows;
-		bRuntime = RunCatalogQuery(World.Data.View, World.Catalog, query, rows, runtimeError);
-		for (const SRowKey& row : rows)
-		{
-			runtime.push_back({ row.Table.Value, row.RowId });
-		}
-	}
-	else
-	{
-		std::vector<SAssetId64> ids;
-		bRuntime = RunCatalogQuery(World.Data.View, World.Catalog, query, ids, runtimeError);
-		for (const SAssetId64 id : ids)
-		{
-			runtime.push_back({ id.Value, 0u });
-		}
-	}
+	const bool bRuntime = AskRuntime(World, query, bRows, runtime, runtimeError);
 
-	SAssetQuery whole = query;
-	whole.LimitCount = 0u;
-	whole.OffsetCount = 0u;
 	SCompiledQuery compiled;
 	SDiagnostic editorError;
-	const bool bEditor = view.Compile(whole, compiled, &editorError);
+	const bool bEditor = CompileWhole(World, query, compiled, editorError);
 	if (!bRuntime)
 	{
 		if (runtimeError.Code == Cook004)
@@ -601,51 +738,21 @@ FString RunOne (const CWorld& World, const FPlaces& Places, uint64 Seed, STotals
 		return FString::Format("only the editor refuses it: {}", editorError.Message);
 	}
 
-	// The engine's answer: what ships of it, in the runtime's order, then the limit.
-	std::vector<SRecordId> records;
-	(void)view.Run(compiled, records);
-	std::vector<std::pair<SAnswer, SRecordId>> expected;
-	for (const SRecordId record : records)
+	size_t matched = 0u;
+	const std::optional<std::vector<SAnswer>> expected = AskEngine(World, query, bRows, compiled, query.Order ? &Places.at(query.Order->Key) : nullptr, &matched);
+	if (!expected)
 	{
-		SAssetData data;
-		SAssetData file;
-		if (!view.GetRecord(record, data) || !view.GetRecord(record.IsSubEntry() ? view.GetOwner(record) : record, file))
-		{
-			return "a record of the answer is not there";
-		}
-		if (World.Shipped.contains(bRows ? file.Id64.Value : data.Id64.Value))
-		{
-			expected.push_back({ bRows ? SAnswer { file.Id64.Value, data.Id.SubId } : SAnswer { data.Id64.Value, 0u }, record });
-		}
-	}
-	const std::map<uint32, SPlace>* places = query.Order ? &Places.at(query.Order->Key) : nullptr;
-	std::sort(expected.begin(), expected.end(), [&] (const auto& A, const auto& B)
-	{
-		const int32 compared = places != nullptr ? Compare(places->at(A.second.Value), places->at(B.second.Value), query.Order->bAscending) : 0;
-		return compared != 0 ? compared < 0 : A.first < B.first;
-	});
-	expected.erase(expected.begin(), expected.begin() + (std::min)(static_cast<size_t>(query.OffsetCount), expected.size()));
-	if (query.LimitCount != 0u && expected.size() > query.LimitCount)
-	{
-		expected.resize(query.LimitCount);
+		return "a record of the answer is not there";
 	}
 	++Totals.Compared;
-	Totals.NotEmpty += expected.empty() ? 0u : 1u;
-	Totals.Hits += expected.size();
-	if (expected.size() != runtime.size())
+	Totals.NotEmpty += expected->empty() ? 0u : 1u;
+	Totals.Hits += expected->size();
+	if (runtime == *expected)
 	{
-		return FString::Format("{} hit(s) at run time, {} expected of {} in the editor", runtime.size(), expected.size(), records.size());
+		return FString();
 	}
-	for (size_t i = 0u; i < runtime.size(); ++i)
-	{
-		if (runtime[i] != expected[i].first)
-		{
-			SAssetData data;
-			(void)view.GetRecord(expected[i].second, data);
-			return FString::Format("hit {} is {:016x}:{:016x}, not {}", i, runtime[i].Id, runtime[i].RowId, data.MountPath);
-		}
-	}
-	return FString();
+	return FString::Format("{} hit(s) at run time, {} expected of {} in the editor; {}", runtime.size(), expected->size(), matched,
+		DescribeDifference(World, query, bRows, runtime, *expected));
 }
 }
 
@@ -659,26 +766,15 @@ TEST(CatalogQueryFuzzTest, TheRuntimeAnswersWhatTheQueryEngineAnswers)
 	ASSERT_TRUE(world.Data.Errors.empty()) << world.Data.Errors.front().Diagnostic.Message.CStr();
 
 	FPlaces places;
-	const auto addPlaces = [&] (FStringView Key)
+	for (const std::span<const SKey> keys : { std::span<const SKey>(AssetKeys), std::span<const SKey>(RowKeys) })
 	{
-		std::map<uint32, SPlace>& byRecord = places[FString(Key)];
-		if (!byRecord.empty())
+		for (const SKey& key : keys)
 		{
-			return;
+			if (!places.contains(FString(key.Name)))
+			{
+				places.emplace(FString(key.Name), ReadPlaces(*world.View, key.Name));
+			}
 		}
-		world.View->ForEachRecord([&] (SRecordId Record)
-		{
-			byRecord[Record.Value] = GetPlace(*world.View, Record, Key);
-			world.View->ForEachSubEntry(Record, [&] (SRecordId Sub) { byRecord[Sub.Value] = GetPlace(*world.View, Sub, Key); });
-		});
-	};
-	for (const SKey& key : AssetKeys)
-	{
-		addPlaces(key.Name);
-	}
-	for (const SKey& key : RowKeys)
-	{
-		addPlaces(key.Name);
 	}
 
 	std::printf("[fuzz] %u queries, base seed %llu\n", QueryCount, static_cast<unsigned long long>(BaseSeed));

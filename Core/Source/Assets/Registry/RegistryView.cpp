@@ -581,6 +581,37 @@ uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 S
 	return Tables.SubEntries.Owner[sub] == AssetRow && Tables.SubEntries.SubId[sub] == SubId ? sub : InvalidRow;
 }
 
+uint32 FindSubAssetRow (const SRegistryTables& Tables, uint32 AssetRow, FStringView Label) noexcept
+{
+	const uint32 count = AssetRow < Tables.Assets.NumSubs.Size() ? Tables.Assets.NumSubs[AssetRow] : 0u;
+	if (count == 0u)
+	{
+		return InvalidRow;
+	}
+	const uint32 byId = FindSubEntryRow(Tables, AssetRow, MakeSubId(Label));
+	if (byId != InvalidRow)
+	{
+		return byId;
+	}
+	uint32 folded = InvalidRow;
+	uint32 foldedMatches = 0u;
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		const uint32 sub = Tables.Assets.FirstSub[AssetRow] + i;
+		const FStringView key = Tables.Names.Get(Tables.SubEntries.Key[sub]);
+		if (key == Label)
+		{
+			return sub;   // a renamed sub-asset: its label, its old label's id
+		}
+		if (EqualPortable(key, Label))
+		{
+			folded = sub;
+			++foldedMatches;
+		}
+	}
+	return foldedMatches == 1u ? folded : InvalidRow;
+}
+
 uint32 FindProblemSubject (const SRegistryTables& Tables, FStringView Subject) noexcept
 {
 	uint32 found = InvalidRow;
@@ -1371,6 +1402,14 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 				OutNotice->Subject = FString(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[row]]));
 				OutNotice->Message = FString::Format("'{}' is a former key of the row '{}'", *label, key);
 			}
+			else if (OutNotice != nullptr && OutNotice->Code == 0u && record && label && IsLabelRespelled(Tables, record->Value & ~SubEntryBit, *label))
+			{
+				OutNotice->Severity = ESeverity::Info;
+				OutNotice->Code = Ref006;
+				OutNotice->Subject = FString(Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[row]]));
+				OutNotice->Message = FString::Format("'{}' is spelled '{}' in the file", *label,
+					Tables.Names.Get(Tables.SubEntries.Key[record->Value & ~SubEntryBit]));
+			}
 			return record;
 		}
 	}
@@ -1379,7 +1418,7 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 
 // The record of an ASSETS row (no label), or its sub-entry of that label: a row's key (no ':') byte for byte through
 // FindTableRow, else the row that had the key before a rename (FindTableRowRedirected, bOutFormerKey), as "DataTable:T#Row"
-// and a package resolve it; an imported sub-asset's label exact, else the one equal to it under the fold.
+// and a package resolve it; an imported sub-asset's label through FindSubAssetRow, as an edge's target does.
 std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<FStringView> Label, bool& bOutFormerKey) const
 {
 	bOutFormerKey = false;
@@ -1393,28 +1432,8 @@ std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<
 		const uint32 row = FindTableRowRedirected(Tables, Row, label, bOutFormerKey);
 		return row != InvalidRow ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | row)) : std::nullopt;
 	}
-	const uint32 exact = FindSubEntryRow(Tables, Row, MakeSubId(label));
-	if (exact != InvalidRow)
-	{
-		return MakeRecordId(SubEntryBit | exact);
-	}
-	uint32 folded = InvalidRow;
-	uint32 foldedMatches = 0u;
-	for (uint32 i = 0u; i < Tables.Assets.NumSubs[Row]; ++i)
-	{
-		const uint32 sub = Tables.Assets.FirstSub[Row] + i;
-		const FStringView key = Tables.Names.Get(Tables.SubEntries.Key[sub]);
-		if (key == label)
-		{
-			return MakeRecordId(SubEntryBit | sub);   // a renamed sub-asset: its label, its old label's id
-		}
-		if (EqualPortable(key, label))
-		{
-			folded = sub;
-			++foldedMatches;
-		}
-	}
-	return foldedMatches == 1u ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | folded)) : std::nullopt;
+	const uint32 sub = FindSubAssetRow(Tables, Row, label);
+	return sub != InvalidRow ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | sub)) : std::nullopt;
 }
 
 bool CRegistryView::GetRecord (SRecordId Record, SAssetData& Out) const

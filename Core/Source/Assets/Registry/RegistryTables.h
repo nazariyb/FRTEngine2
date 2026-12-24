@@ -625,8 +625,8 @@ struct STargetRow
 {
 	SGuid Guid;                         // Guid targets
 	// Guid targets: the id's SubId as declared (the target's key; GetResolvedSub gives what an alias maps it to); Path
-	// targets, once resolved: the SubId of the sub-entry the label names (MakeSubId of it, or the SubId of the sub-entry
-	// of that label: a renamed one keeps its old label's).
+	// targets, once resolved: the SubId of the sub-entry the label names (FindSubAssetRow, FindTableRow: a renamed one keeps
+	// its old label's), or the id the label gives while the file has none of that label.
 	uint64 TargetSub = 0u;
 	uint32 Text = InvalidRow;           // PATHS: the path as the source wrote it ("#label" included); a Guid target's hint
 	uint32 Resolved = InvalidRow;       // ASSETS row
@@ -1263,6 +1263,18 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
 [[nodiscard]] FRT_CORE_API uint32 FindRecordValueById64 (const SRegistryTables& Tables, uint64 AssetId64) noexcept;
 // The sub-entry row of an ASSETS row with that SubId, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 SubId) noexcept;
+// The sub-entry row of the imported sub-asset that Label (one with a ':') names in an ASSETS row: the one with the label's id
+// (a renamed sub-asset keeps its old label's), else the one of that very label, else the single one equal to it under the
+// portable fold. InvalidRow when there is none, or when several differ only in case. The one rule of "path#label", for a
+// lookup (CRegistryView::FindByPath) and for an edge's target alike; a table row's key has its own (FindTableRow).
+[[nodiscard]] uint32 FindSubAssetRow (const SRegistryTables& Tables, uint32 AssetRow, FStringView Label) noexcept;
+// Whether the sub-entry that Label led to has that label in another spelling (REF006, as for a file's path); false where
+// Label is the one it had before a rename.
+[[nodiscard]] inline bool IsLabelRespelled (const SRegistryTables& Tables, uint32 SubRow, FStringView Label) noexcept
+{
+	const FStringView key = Tables.Names.Get(Tables.SubEntries.Key[SubRow]);
+	return key != Label && EqualPortable(key, Label);
+}
 
 // A row's field path without its "Rows.<key>" or "Defaults" head (bRowSource: the path of a row's or a table default's
 // field, in its row type); any other path as it is.

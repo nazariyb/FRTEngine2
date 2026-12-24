@@ -92,8 +92,10 @@
  * runs of one key never run at once, whether one of them was cancelled or not, and the runs on workers never
  * exceed the limit. A draining run counts as Running (GetStats), and PumpUntil goes on for it, so who waits
  * until nothing runs any more waits for it too; it is no step, so IsIdle does not count it. An owner that wants
- * what has started finished and nothing else started (an exit) cancels its requests with CancelUnstarted: the same
- * exchange as in The limit tells a run on a worker, which goes on and commits, from one that waits in the pool.
+ * the requests whose step has started finished and nothing else started (an exit) cancels its requests with
+ * CancelUnstarted: the same exchange as in The limit tells a requested step on a worker, which goes on and commits,
+ * from one that waits in the pool. A step on a worker that only a request cancelled so needs is no exception to the
+ * above: nothing needs it any more, so it is cancelled too and its result discarded.
  *
  * Admission (M9c decision 17; §7.8, §7.3 "the per-tool queue"). A step may carry an admission class
  * (SBuildStep::Admission): the steps of one class run at most its Limit at once - 1 for the serial class of a builder
@@ -324,7 +326,8 @@ public:
 	void CancelAll (std::span<const uint64> RequestIds);
 	/**
 	 * CancelAll for those of these requests whose step no worker has started: one that is queued, waits for inputs, or was
-	 * handed to the pool and waits there, whose run then never starts. A step on a worker goes on, and its request with it. A
+	 * handed to the pool and waits there, whose run then never starts. A requested step on a worker goes on, and its request
+	 * with it; one on a worker that only the cancelled requests need, an input they waited for, is cancelled with them. A
 	 * run of an older epoch, whose result nobody gets (see Epochs), counts as not started. A step that another request or
 	 * step still needs goes back to the queue. Returns how many requests it cancelled.
 	 */

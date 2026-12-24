@@ -17,7 +17,9 @@
 //   model's mesh never takes the first's intermediate from the DDC;
 // - every model step is deterministic (EBuildCheck::Determinism: `assets build --determinism-check` at unit level), and two
 //   cooks from empty DDCs of their own are byte-identical (`cook --verify` at unit level);
-// - a data asset that references a model and its mesh cooks, and its references resolve to their cooked records;
+// - a data asset that references a model and its mesh cooks, and its references resolve to their cooked records; one that
+//   names a mesh and a material by path, their labels in another case than the file's, holds both - the sub-assets, not the
+//   file - in the dev catalog, in the package's HARDDEPS and in its Header's imports;
 // - a SubAssets.Remap material's model imports the `.frt` document's cooked asset (which is cooked, and a hard dependency of
 //   the model's record) while the remapped `material:` sub-asset is cooked too; a Remap target the cook leaves out is one
 //   COOK001, on the remapped sub-asset that declares the edge, never a second on the model, whose dependencies are every
@@ -124,6 +126,13 @@ struct SModelParts
 	assets::TSoftAssetRef<STextureTarget> Image;
 	assets::TSoftAssetRef<SMaterialTarget> Material;
 };
+
+// A data asset that holds pieces of a model: its hard dependencies.
+struct SModelPieces
+{
+	assets::TAssetRef<SMeshTarget> Mesh;
+	assets::TAssetRef<SMaterialTarget> Material;
+};
 }
 
 FRT_DECLARE_TYPE(cookmodeltest::SModelTarget, "frt.Model");
@@ -131,11 +140,17 @@ FRT_DECLARE_TYPE(cookmodeltest::SMeshTarget, "frt.Mesh");
 FRT_DECLARE_TYPE(cookmodeltest::STextureTarget, "frt.Texture");
 FRT_DECLARE_TYPE(cookmodeltest::SMaterialTarget, "frt.Material");
 FRT_DECLARE_TYPE(cookmodeltest::SModelParts, "CookModelTest.Parts");
+FRT_DECLARE_TYPE(cookmodeltest::SModelPieces, "CookModelTest.Pieces");
 
 FRT_REFLECT_STRUCT(cookmodeltest::SModelParts, meta::DataAsset)
 	FRT_FIELD(Model)
 	FRT_FIELD(Mesh)
 	FRT_FIELD(Image)
+	FRT_FIELD(Material)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookmodeltest::SModelPieces, meta::DataAsset)
+	FRT_FIELD(Mesh)
 	FRT_FIELD(Material)
 FRT_REFLECT_END()
 
@@ -706,6 +721,39 @@ TEST_F(CookModelTest, ADataAssetsReferencesToAModelAndItsMeshResolveToTheirCooke
 	EXPECT_EQ(registry.ResolvePath(ModelPath), IdOfGuid(ModelGuid));
 	EXPECT_EQ(registry.ResolvePath(SubPath(ModelPath, FlatMeshLabel).View()), IdOfGuid(ModelGuid, FlatMeshLabel));
 	EXPECT_EQ(registry.ResolvePath(ModelBinPath), std::nullopt) << "a companion is no record";
+}
+
+// Hard references by path whose labels are in another case than the file's: what the data asset holds is the mesh and the
+// material, for the dev catalog (what a load pins), for the package (HARDDEPS) and in the Header its builder wrote. Seen
+// failing with an edge's label compared byte for byte: both catalogs named the model's file instead, once for the two, while
+// the Header imported the mesh and the material.
+TEST_F(CookModelTest, AHardReferenceByALabelInAnotherCaseHoldsTheSubAssetInDevAndInThePackage)
+{
+	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelPieces>() }, "Core-Test.CookModel");
+	ASSERT_TRUE(types.IsRegistered());
+	WriteModel();
+	WriteContent("Дані/Частини.frt", FString::Format("$type: CookModelTest.Pieces\nMesh: \"{}#Mesh:#FLAT\"\nMaterial: \"{}#material:b\"\n", ModelPath,
+		ModelPath).View());
+	WriteMeta("Дані/Частини.frt", PartsGuid);
+	StartRegistry();
+	const std::vector<SAssetId64> held = SortedIds({ IdOfGuid(ModelGuid, FlatMeshLabel), IdOfGuid(ModelGuid, "material:B") });
+	EXPECT_EQ(ClosureOf(CRegistryCatalog(*Registry), IdOfGuid(PartsGuid)), held) << "dev";
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	EXPECT_EQ(ClosureOf(registry, IdOfGuid(PartsGuid)), held) << "the package";
+	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", IdOfGuid(PartsGuid));
+	ASSERT_EQ(chunks.size(), 1u);
+	SCookedContainerView header;
+	FString error;
+	ASSERT_TRUE(ReadCookedContainer(chunks[0], header, error)) << error.CStr();
+	std::vector<SCookedImport> imports;
+	for (uint32 i = 0u; i < header.ImportCount; ++i)
+	{
+		imports.push_back(header.GetImport(i));
+	}
+	EXPECT_EQ(SortedIds(ResolveImports(registry, PartsGuid, imports)), held) << "the Header's imports";
 }
 
 // SubAssets.Remap (decision 16): the model's import of the remapped material is the document's id, and the document is a

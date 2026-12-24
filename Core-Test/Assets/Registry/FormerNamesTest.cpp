@@ -612,8 +612,23 @@ TEST(FormerNamesTest, ALedgersNameCountsLikeAMetasWhileItsAssetHasTheAliasAndIsA
 	EXPECT_FALSE(FindIdLedgerGap(names.View(), mounts, file, "/Project", false).has_value());
 	EXPECT_EQ(GetLedgerNames(file).size(), 2u);
 	setLedger(GetLedgerNames(file));
+	SRegistryDelta delta;
+	SRecordUpsert shop = MakeNamed("/Project/Shop.frt", names.Types.Character);
+	shop.Edges = { MakeNameEdge("TestWeapon:Rifle", "Sidearm") };
+	Add(delta, std::move(shop));
+	names.Store.Commit(std::move(delta));
+	const auto expectNotice = [&] (FStringView Cause)
+	{
+		const std::vector<SDiagnostic> notices = GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006);
+		ASSERT_EQ(notices.size(), 1u);
+		EXPECT_EQ(notices[0].Message, FString::Format("reference 'TestWeapon:Rifle' resolves to '/Project/W/Carbine.frt' through a former name of "
+			"'TestWeapon:Carbine' ({})", Cause));
+	};
+	expectNotice("its meta's FormerNames");
 	names.Put("/Project/W/Carbine.frt", {}, "carbine");
 	EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Carbine.frt former");
+	// The same asset by the same name, which only the ledger holds now. Seen failing with only targets that resolve anew looked at.
+	expectNotice("the id ledger");
 }
 
 // ---------------- The metas, the catalog and validate ----------------

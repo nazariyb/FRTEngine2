@@ -9,7 +9,8 @@
 // id counts for the row its entry names, its notice names the ledger and no pin of that row, and an entry whose row is gone
 // leaves its id to the alias of the whole GUID) and a vanished row id it holds is REF002 with no referrer, unless the ledger retires it again; REF003 compares a reference's expected type with
 // its target's (derived types accepted, and a base a module reload changed followed), DATA005 with the field's
-// AllowedTypes (editor data); a hard reference cycle is REF004 on each of its records, named by path, until it is broken
+// AllowedTypes (editor data), and both follow the sub-asset or row that a reference names as it comes, goes, is renamed or gets
+// another type; a hard reference cycle is REF004 on each of its records, named by path, until it is broken
 // or loses a record; REF009 counts the hard closure of a table whose row type holds a hard reference and of a primary
 // asset with a hard row reference; is:redirected lists a record loaded through a redirect. Store-level tests on synthetic
 // upserts whose types this file registers (CScopedTestTypes, every configuration), and one through the Document importer.
@@ -633,7 +634,10 @@ TEST(RowIdentityTest, ALedgersRetiredIdWithTwoCanonicalIdsResolvesToTheLiveOneAn
 	store.Commit(std::move(pruned));
 	EXPECT_EQ(ResolvedPath(store.Live(), "/Project/Shop.frt", "Gift"), "/Project/C.frt");
 	EXPECT_EQ(store.Live().Find(SAssetId { a, 0u }), FindRecord(store.Live(), "/Project/C.frt"));
-	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref006).size(), 1u) << "still a redirect";
+	// The reference leads to the same asset as before, by the ledger now. Seen failing with only targets that resolve anew looked at.
+	notice = ProblemsAt(store.Live(), "/Project/Shop.frt", Ref006);
+	ASSERT_EQ(notice.size(), 1u) << "still a redirect";
+	EXPECT_TRUE(notice[0].Message.View().EndsWith("through the id ledger (Schemas/Ids.lock.yml)")) << notice[0].Message.CStr();
 }
 
 TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatResolvesWinsInEveryOrderOfTheCommits)
@@ -1140,6 +1144,123 @@ TEST(RowIdentityTest, Ref003FollowsATargetTypeWhoseBaseAModuleReloadChangedUnder
 	registry_test::AddTexture(unrelated, "/Project/Unrelated.png");
 	store.Commit(std::move(unrelated));
 	EXPECT_TRUE(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref003).empty()) << Describe(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref003)).CStr();
+}
+
+// The id a label gives is the one its sub-asset has once the file gets it, so a reference by it says the same with the sub-asset
+// and without, renamed or of another type: only its record's problems can follow. Seen failing with only targets that resolve anew
+// looked at: no REF003 when Oak came, the old label after its rename, and its REF003 left when it went; the reference in
+// another case, whose target does change, was right in all but the rename.
+TEST(RowIdentityTest, Ref003AndData005FollowTheSubAssetAReferenceNamesAsItComesGoesIsRenamedAndRetyped)
+{
+	const SRowIdTypes types;
+	constexpr FStringLiteral heroPath = "/Project/Hero.gltf";
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	struct SPart { FStringView Label; reflect::TypeId Type; FStringView IdOf; };
+	const auto commitHero = [&] (std::initializer_list<SPart> Parts)
+	{
+		SRecordUpsert model = query_test::MakeRecord(heroPath, reflect::core_types::Get().Model, "Model.Gltf");
+		for (const SPart& part : Parts)
+		{
+			model.SubEntries.push_back(SSubEntryDecl { FString(part.Label), part.IdOf.IsEmpty() ? 0u : MakeSubId(part.IdOf), part.Type, ERecordFlags::None, {} });
+		}
+		AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
+		SRegistryDelta delta;
+		AddRecord(delta, std::move(model));
+		store.Commit(std::move(delta));
+	};
+	const auto pathEdge = [&] (FStringView Text, FStringView FieldPath)
+	{
+		SEdgeDecl edge = registry_test::MakePathEdge(Text, EDepFlags::Declared | EDepFlags::Path, FieldPath);
+		edge.ExpectedType = types.Item;
+		return edge;
+	};
+	commitHero({ { "mesh:Body", types.Sword } });
+	SRegistryDelta delta;
+	AddRecord(delta, MakeAsset("/Project/ById.frt", types.Shop, { IdEdge(heroPath, MakeSubId("material:Oak"), types.Item, "Item") }));
+	AddRecord(delta, MakeAsset("/Project/ByLabel.frt", types.Shop, { pathEdge("/Project/Hero.gltf#material:Oak", "Gift") }));
+	AddRecord(delta, MakeAsset("/Project/ByOtherCase.frt", types.Shop, { pathEdge("/Project/Hero.gltf#material:oak", "Gift") }));
+	store.Commit(std::move(delta));
+	const auto problems = [&store]
+	{
+		const auto read = [] (const CRegistryView& View)
+		{
+			std::vector<FString> lines;
+			for (const FStringView path : { FStringView("/Project/ById.frt"), FStringView("/Project/ByLabel.frt"), FStringView("/Project/ByOtherCase.frt") })
+			{
+				for (const uint32 code : { Ref003, Data005 })
+				{
+					for (const SDiagnostic& problem : ProblemsAt(View, path, code))
+					{
+						lines.push_back(FString::Format("{} {}: {}", path, FormatDiagnosticCode(code), problem.Message));
+					}
+				}
+			}
+			return lines;
+		};
+		const std::vector<FString> lines = read(store.Live());
+		CRegistryStore adopted;
+		adopted.AdoptImage(store.Live().ExportImage({}), store.Live().GetRevision());
+		EXPECT_EQ(read(adopted.Live()), lines) << "a start from the snapshot";
+		return lines;
+	};
+	const auto mistyped = [] (FStringView Path, FStringView Label)
+	{
+		return FString::Format("{} REF003: the reference wants a RowId.Item, and '/Project/Hero.gltf#{}' is a frt.Texture", Path, Label);
+	};
+	using FLines = std::vector<FString>;
+	const reflect::TypeId texture = reflect::core_types::Get().Texture;
+	EXPECT_EQ(problems(), FLines {}) << "no such sub-asset: nothing to judge";
+
+	commitHero({ { "mesh:Body", types.Sword }, { "material:Oak", texture } });
+	const FLines all = { mistyped("/Project/ById.frt", "material:Oak"), mistyped("/Project/ByLabel.frt", "material:Oak"), mistyped("/Project/ByOtherCase.frt", "material:Oak") };
+	EXPECT_EQ(problems(), all) << "it came";
+	commitHero({ { "mesh:Body", types.Sword }, { "material:Elm", texture, "material:Oak" } });
+	EXPECT_EQ(problems(), (FLines { mistyped("/Project/ById.frt", "material:Elm"), mistyped("/Project/ByLabel.frt", "material:Elm") }))
+		<< "renamed in place: oak is no label in any case now, Oak the one it had";
+	commitHero({ { "material:OAK", texture, "material:Oak" } });
+	EXPECT_EQ(problems(), (FLines { mistyped("/Project/ById.frt", "material:OAK"), mistyped("/Project/ByLabel.frt", "material:OAK"), mistyped("/Project/ByOtherCase.frt", "material:OAK") }))
+		<< "renamed in a list that lost another";
+
+	commitHero({ { "material:Oak", types.Axe } });
+#if FRT_WITH_EDITOR_DATA
+	const FLines refused = { "/Project/ById.frt DATA005: '/Project/Hero.gltf#material:Oak' is a RowId.Axe, which the field's AllowedTypes (RowId.Sword) does not name" };
+#else
+	const FLines refused;
+#endif
+	EXPECT_EQ(problems(), refused) << "of a type each reference takes, and one field's list does not";
+	commitHero({ { "material:Oak", types.Sword } });
+	EXPECT_EQ(problems(), FLines {});
+	commitHero({ { "material:Oak", texture } });
+	EXPECT_EQ(problems(), all) << "retyped under the same label and id";
+	commitHero({ { "mesh:Body", types.Sword } });
+	EXPECT_EQ(problems(), FLines {}) << "it went: each reference leads to the file again";
+}
+
+// A table whose row type is edited keeps its rows' keys and ids, so a reference to one says the same. Seen failing as the test
+// above: neither reference's REF003 came.
+TEST(RowIdentityTest, Ref003FollowsTheTypeOfARowThatKeepsItsKey)
+{
+	const SRowIdTypes types;
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	AddRecord(delta, MakeTable(AmmoPath, types.Ammo, { { "Rifle" } }));
+	AddRecord(delta, MakeAsset("/Project/ById.frt", types.Rifle, { IdEdge(AmmoPath, MakeRowId("Rifle"), types.Ammo, "Ammo", EDepFlags::Row) }));
+	AddRecord(delta, MakeAsset("/Project/ByName.frt", types.Rifle, { NameEdge("DataTable:Ammo#Rifle", types.Ammo) }));
+	store.Commit(std::move(delta));
+	const auto counts = [&store]
+	{
+		return std::vector<size_t> { ProblemsAt(store.Live(), "/Project/ById.frt", Ref003).size(), ProblemsAt(store.Live(), "/Project/ByName.frt", Ref003).size() };
+	};
+	EXPECT_EQ(counts(), (std::vector<size_t> { 0u, 0u }));
+	for (const bool bPerks : { true, false })
+	{
+		SRegistryDelta retype;
+		AddRecord(retype, MakeTable(AmmoPath, bPerks ? types.Perk : types.Ammo, { { "Rifle" } }));
+		store.Commit(std::move(retype));
+		EXPECT_EQ(counts(), (std::vector<size_t>(2u, bPerks ? 1u : 0u))) << (bPerks ? "a row of perks now" : "of ammo again");
+	}
 }
 
 #if FRT_WITH_EDITOR_DATA

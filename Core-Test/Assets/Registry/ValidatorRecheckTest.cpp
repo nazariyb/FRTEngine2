@@ -6,7 +6,7 @@
 // referrer's DATA007 the same way, and analyzes nothing else (a referrer without DATA007 stays as it is). A row removed
 // from the table reaches the weapon whose validator found it and passed: it is analyzed again and reports DATA007. So does
 // an id that leads to another row than before: an alias's, which a row of that very id takes over, or that moves to another
-// row. The id ledger read at a start, which leads an id to the row it named in the last session too, has nobody analyze.
+// row. A sub-asset that goes or comes does the same for the weapons that name one of its file. The id ledger read at a start, which leads an id to the row it named in the last session too, has nobody analyze.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -329,6 +329,77 @@ TEST(ValidatorRecheckTest, AWeaponWhoseAmmoIdLeadsToAnotherRowThanBeforeIsValida
 		store.Commit(MakeLedger());
 		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Tin", "Gold" } })), std::vector<FString> {}) << "the same row, by the ledger's line";
 		EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Money", "Gold" }, { "Coin" } })), std::vector<FString> {}) << "the same row, by its own alias";
+	}
+}
+
+// A sub-asset's id is the one its label gives, there or not, so a reference by the id or by that label says the same before and
+// after. Seen failing with a table's rows alone followed: only the weapon that names it in another case, whose target does
+// change, was validated again.
+TEST(ValidatorRecheckTest, AWeaponIsValidatedAgainWhenTheSubAssetItNamesGoesAndAFailedOneWhenItComes)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr FStringLiteral heroPath = "/Project/Hero.gltf";
+	const auto makeHero = [&] (std::initializer_list<FStringView> Labels, uint64 IdOfFirst = 0u)
+	{
+		SRecordUpsert hero = query_test::MakeRecord(heroPath, reflect::core_types::Get().Model, "Model.Gltf");
+		for (const FStringView label : Labels)
+		{
+			hero.SubEntries.push_back(SSubEntryDecl { FString(label), hero.SubEntries.empty() ? IdOfFirst : 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
+		}
+		AppendRenamedSubAliases(hero.Guid, hero.SubEntries, hero.Aliases);
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(query_test::MakeFile(heroPath, 100u));
+		delta.RecordUpserts.push_back(std::move(hero));
+		return delta;
+	};
+	// Four weapons, each with one reference to a part of the model; those of Failed have the DATA007 of a validator.
+	const auto commitWeapons = [&] (CRegistryStore& Store, std::initializer_list<FStringView> Labels, std::initializer_list<FStringView> Failed)
+	{
+		SRegistryDelta model = makeHero(Labels);
+		model.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+		Store.Commit(std::move(model));   // on its own: the weapons were validated against it
+		SRegistryDelta delta;
+		const auto add = [&] (FStringView Path, SEdgeDecl Edge)
+		{
+			Edge.Flags = EDepFlags::Declared;
+			Edge.FieldPath = "Icon";
+			Edge.ExpectedType = reflect::core_types::Get().Texture;
+			SRecordUpsert weapon = query_test::MakeRecord(Path, test::CScopedTestTypes::Find<SWeaponData>(), "Document");
+			weapon.Edges.push_back(std::move(Edge));
+			delta.FileUpserts.push_back(query_test::MakeFile(Path, 100u));
+			delta.RecordUpserts.push_back(std::move(weapon));
+		};
+		SEdgeDecl byId;
+		byId.Target = SAssetId { MakeProvisionalGuid(heroPath), MakeSubId("image:Oak") };
+		add("/Project/ById.frt", byId);
+		add("/Project/ByLabel.frt", MakePathEdge("/Project/Hero.gltf#image:Oak"));
+		add("/Project/ByOtherCase.frt", MakePathEdge("/Project/Hero.gltf#image:oak"));
+		add("/Project/Other.frt", MakePathEdge("/Project/Hero.gltf#image:Pine"));
+		for (const FStringView path : Failed)
+		{
+			delta.Problems.push_back(SProblemsSet { FString(path), EProblemSource::Analyze, { SDiagnostic { ESeverity::Error, Data007, FString(path), FString(), 0u, 0u, "Icon", "no such icon" } } });
+		}
+		Store.Commit(std::move(delta));
+	};
+	using FPaths = std::vector<FString>;
+	{
+		CRegistryStore store;
+		commitWeapons(store, { "image:Oak", "image:Pine" }, {});
+		EXPECT_EQ(CommitAndGetRevalidated(store, makeHero({ "image:Pine" })), (FPaths { "/Project/ById.frt", "/Project/ByLabel.frt", "/Project/ByOtherCase.frt" }))
+			<< "Oak went; the one that names Pine lost nothing";
+	}
+	{
+		CRegistryStore store;
+		commitWeapons(store, { "image:Oak", "image:Pine" }, {});
+		EXPECT_EQ(CommitAndGetRevalidated(store, makeHero({ "image:Elm", "image:Pine" }, MakeSubId("image:Oak"))), FPaths { "/Project/ByOtherCase.frt" })
+			<< "Oak was renamed: its id and the label it had lead to it still, that label in another case does not";
+	}
+	{
+		CRegistryStore store;
+		commitWeapons(store, { "image:Pine" }, { "/Project/ById.frt", "/Project/ByLabel.frt" });
+		EXPECT_EQ(CommitAndGetRevalidated(store, makeHero({ "image:Pine", "image:Oak" })), (FPaths { "/Project/ById.frt", "/Project/ByLabel.frt" }))
+			<< "Oak came: what their validators missed may be there; the others passed";
 	}
 }
 

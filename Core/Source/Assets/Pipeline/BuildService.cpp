@@ -6503,9 +6503,11 @@ void CBuildService::Quiesce ()
 	{
 		return;
 	}
-	// Gate: no step starts from here. Every step that no worker has started - queued, waiting for inputs, or handed to the pool and
-	// waiting there for a worker - is cancelled, and the ones on workers finish and commit. In one call that admits nothing: a
-	// place that one cancel gave back would go to a step that the next one was about to reach.
+	// Gate: no step starts from here. Every request whose step no worker has started - queued, waiting for inputs, or handed to the
+	// pool and waiting there for a worker - is cancelled, and a requested step on a worker finishes and commits. A step on a worker
+	// that nothing but a cancelled request needs (an input it waited for) goes with that request: its run is cancelled where it is
+	// and its result dropped, so no builder works to its end for what nobody will use, and the next start runs it again. In one
+	// call that admits nothing: a place that one cancel gave back would go to a step that the next one was about to reach.
 	Impl->bQuiesced = true;
 	std::vector<uint64> requests;
 	for (const auto& [id, state] : Impl->Assets)
@@ -6546,9 +6548,10 @@ void CBuildService::Quiesce ()
 	{
 		transient.PendingTree.reset();
 	}
-	// The running steps finish (they may run a game builder's code) and commit; their logs' lines are the last. The scheduler
-	// counts the runs the cancels above let go of as running until they have returned (BuildScheduler.h, Cancellation), so the
-	// window waits for them too: a tool step whose request is in flight (M9c decision 18) goes on to its end and commits.
+	// The requested steps on workers finish (they may run a game builder's code) and commit; their logs' lines are the last. The
+	// scheduler counts the runs the cancels above let go of as running until they have returned (BuildScheduler.h, Cancellation),
+	// so the window waits for them too, though nothing of them is kept - but for a tool step whose request is in flight (M9c
+	// decision 18), which goes on to its end and commits.
 	const auto deadline = std::chrono::steady_clock::now()
 		+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(Impl->QuiesceWindowSeconds));
 	(void)PumpUntil([this] () { return Impl->Scheduler->GetStats().Running == 0u && Impl->ToolsInFlight.load() == 0u; }, Impl->QuiesceWindowSeconds);
