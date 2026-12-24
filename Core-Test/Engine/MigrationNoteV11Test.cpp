@@ -242,7 +242,8 @@ TEST(MigrationNoteV11Test, TheNoteNamesEveryIncludeItsEditsNeed)
 	}
 }
 
-// The call that takes the map, in the note and in this file's game, word for word: the tests below are about that one.
+// The call that takes the map, in the note and in this file's game, word for word: the tests below are about that one. The games
+// that show the edit make the same call, each with its own constant.
 TEST(MigrationNoteV11Test, TheNoteTakesTheMapAsTheGameOfThisFileDoes)
 {
 	const std::filesystem::path engine = paths::GetEngineDir();
@@ -253,6 +254,13 @@ TEST(MigrationNoteV11Test, TheNoteTakesTheMapAsTheGameOfThisFileDoes)
 	const FStringView call = source->View().SplitFirst("\t\tInput = input::CInputMapEvaluator(").Right.SplitFirst(");").Left;
 	ASSERT_TRUE(call.EndsWith("<input::SInputActionMapData>(Map)")) << FString(call).CStr();
 	EXPECT_TRUE(note.Contains(FString::Format("`{}`", call))) << FString(call).CStr() << " is not in the note";
+	for (const FStringView file : { FStringView("Templates/Demo/Source/DemoGame.cpp") })
+	{
+		const std::optional<FString> game = platform::ReadFileText(engine / file.ToPath());
+		ASSERT_TRUE(game.has_value()) << FString(file).CStr();
+		EXPECT_TRUE(game->View().Contains(FString::Format("CInputMapEvaluator({}(", call.SplitFirst('(').Left)))
+			<< FString(file).CStr() << " takes its map in another way than the note";
+	}
 }
 
 TEST(MigrationNoteV11Test, TheThreeSourceEditsLoadPlayAndReleaseAsTheNoteSays)
