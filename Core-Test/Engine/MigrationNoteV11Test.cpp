@@ -480,15 +480,18 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 		FString Name;
 		FString Duck;                  // Duck.gltf's text
 		FString Paint;                 // Paint.frt's
-		std::vector<FString> Failed;   // the subject of each LOAD001 line, in any order
+		std::vector<FString> Failed;   // the subjects that fail, one LOAD001 line each, in any order
+		// What the model holds and cannot build either. A load of it that still runs when the model fails stops without a line, as
+		// nothing else wants it: one line or none, by the order in which the builds end.
+		std::vector<FString> FailedOrStopped;
 	};
 	const SCase cases[] = {
 		{ FString("documents cut short"), FString("{ \"asset\": "), test::material_stage::MaterialDocument("roughness: [ 0.25\n"),
-			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" } },
-		// The model's record keeps its sub-assets here, so its mesh and its materials' documents fail with it, each once.
+			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" }, {} },
+		// The model's record keeps its sub-assets here, so its mesh and its materials' documents are loaded with it.
 		{ FString("a buffer that is not there and a text for a number"), goodDuck->Replace("Duck0.bin", "Duck9.bin"), test::material_stage::MaterialDocument("roughness: rough\n"),
-			{ "/Project/Models/Duck/Duck.gltf", "/Project/Models/Duck/Duck.gltf#mesh:#flat", "/Project/Models/Duck/Duck_mat0.frt",
-				"/Project/Models/Duck/Duck_mat1.frt", "/Project/Paint.frt" } },
+			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" },
+			{ "/Project/Models/Duck/Duck.gltf#mesh:#flat", "/Project/Models/Duck/Duck_mat0.frt", "/Project/Models/Duck/Duck_mat1.frt" } },
 	};
 	for (const SCase& c : cases)
 	{
@@ -530,17 +533,25 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 				ASSERT_EQ(model(*scene, 1u)->Materials.size(), 1u);
 				EXPECT_EQ(model(*scene, 1u)->Materials[0].Handle, game.Material.GetSlot());
 			}
+			ASSERT_TRUE(stage.WaitIdle());
 			for (uint32 i = 0u; i < 5u; ++i)
 			{
 				frame();
 			}
 			// Each failure is one line, and one load that failed: the call that takes the handle adds neither.
-			EXPECT_EQ(CountLines(capture, "LOAD00"), c.Failed.size());
 			for (const FString& subject : c.Failed)
 			{
 				EXPECT_EQ(CountLines(capture, FString::Format("{}: its build failed", subject).View()), 1u) << subject.CStr();
 			}
-			EXPECT_EQ(stage.Manager().GetStats().FailedTotal, before.FailedTotal + c.Failed.size());
+			size_t failures = c.Failed.size();
+			for (const FString& subject : c.FailedOrStopped)
+			{
+				const size_t lines = CountLines(capture, FString::Format("{}: its build failed", subject).View());
+				EXPECT_LE(lines, 1u) << subject.CStr();
+				failures += lines;
+			}
+			EXPECT_EQ(CountLines(capture, "LOAD00"), failures);
+			EXPECT_EQ(stage.Manager().GetStats().FailedTotal, before.FailedTotal + failures);
 
 			ASSERT_TRUE(platform::WriteFileText(duckFile, *goodDuck) && platform::WriteFileText(paintFile, goodPaint));
 			EXPECT_TRUE(stage.FramesUntil([&]
@@ -557,7 +568,7 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 				ASSERT_TRUE(paint.IsReady());
 				EXPECT_FLOAT_EQ(paint->Roughness, 0.25f) << "the cube wears the repaired file's value";
 			}
-			EXPECT_EQ(CountLines(capture, "LOAD00"), c.Failed.size()) << "the repair fails nothing";
+			EXPECT_EQ(CountLines(capture, "LOAD00"), failures) << "the repair fails nothing";
 		}
 		EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, before.SyncLoadsInGameplay) << "BuildWorld is a loading phase";
 		stage.Stop();
