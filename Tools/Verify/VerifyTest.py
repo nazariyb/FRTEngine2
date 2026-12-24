@@ -199,6 +199,16 @@ class StepsNameSteps(unittest.TestCase):
         self.assertEqual((code, failed, self.declared), (0, [], {}), 'the quick mode starts no editor and no game')
         self.assertNotIn(step, ran)
 
+    def test_each_package_s_queries_are_compared_after_it_is_made(self):
+        for mode, packages in ((('--quick',), []), ((), [('Demo', 'Release'), ('Blank', 'Release')]),
+                               (('--nightly',), [('Demo', 'Release'), ('Blank', 'Release'), ('Blank', 'Release-Headless')])):
+            with self.subTest(mode=mode):
+                _, ran, _, _ = self.run_gate(*mode)
+                asked = [name for name in ran if name.startswith('cooked types and queries')]
+                self.assertEqual(asked, [f'cooked types and queries of the package, {name} ({config})' for name, config in packages])
+                for step, (name, config) in zip(asked, packages):
+                    self.assertGreater(ran.index(step), ran.index(f'package {name} ({config})'))
+
     def test_a_recording_names_two_captures_of_each_kind(self):
         self.run_gate('--record-baselines')
         self.assertEqual(self.declared['capture Demo raster (Debug)'], ['Demo Raster (Debug) #1', 'Demo Raster (Debug) #2'])
@@ -2770,7 +2780,7 @@ class CookedQueries(unittest.TestCase):
     types COOKED_TYPES names."""
 
     NAME = 'Demo'
-    SHIPPED = {(NAME, 'Win64-D3D12'): ('frt.DataTable', 'frt.Material', 'frt.Mesh', 'frt.Texture')}
+    SHIPPED = dict.fromkeys(((NAME, 'Win64-D3D12'), (NAME, 'Win64-Headless')), ('frt.DataTable', 'frt.Material', 'frt.Mesh', 'frt.Texture'))
     REPORT = {'assetList': [{'id': 'a1', 'path': '/Project/Textures/A.png', 'type': 'frt.Texture'},
                             {'id': 'a2', 'path': '/Project/Textures/B.png', 'type': 'frt.Texture'},
                             {'id': 'b1', 'path': '/Project/Models/Duck/Duck.gltf#mesh:#flat', 'type': 'frt.Mesh'},
@@ -2791,9 +2801,10 @@ class CookedQueries(unittest.TestCase):
         ids = {'type:frt.Texture': ['a1', 'a2'], 'type:frt.Mesh': ['b1'], 'type:frt.Material': ['c1'], 'type:frt.DataTable': ['d1']}.get(text, ['a2', 'a1'])
         return 0, [{'id': id_, 'name': id_} for id_ in ids] + [{'shown': len(ids)}]
 
-    def run_step(self, change=None, types=None, packaged=True, report=None):
-        """The step with Change(text, whether of the package, the answer) in place of an answer; its detail or its StepFailed.
-        self.asked: the scopes each text was asked in."""
+    def run_step(self, change=None, types=None, packaged=True, report=None, config=None):
+        """The step with Change(text, whether of the package, the answer) in place of an answer, over the package of Config (none:
+        the step's own default); its detail or its StepFailed. self.asked: the scopes each text was asked in."""
+        target = 'Win64-Headless' if config == 'Release-Headless' else 'Win64-D3D12'
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         package = Path(folder.name)
@@ -2806,19 +2817,29 @@ class CookedQueries(unittest.TestCase):
             text, scope = command[command.index('query') + 1:command.index('query') + 3]
             self.asked.setdefault(text, []).append(scope)
             in_package = scope == f'--cooked-registry={package / verify.COOKED_REGISTRY_FILE}'
-            self.assertTrue(in_package or scope == '--cooked=Win64-D3D12', scope)
+            self.assertTrue(in_package or scope == f'--cooked={target}', scope)
             answer = self.answer(text, in_package)
             code, lines = change(text, in_package, answer) if change else answer
             self.assertIn(code, codes)
             return code, lines
+
+        def dump(gate, log, command, code):
+            self.assertIn(f'--cooked={target}', command)
+            return self.types() if types is None else types
+
+        def package_dir(gate, name, of='Release-Default'):
+            self.assertEqual(of, config or 'Release-Default')
+            return package
+
+        def cook_report(name, of):
+            self.assertEqual(of, target)
+            return Path('CookReport.json'), report or self.REPORT
         gate = verify.Gate(verify.parse_options([]))
-        with mock.patch.object(verify.Gate, 'assets_json_codes', query), \
-                mock.patch.object(verify.Gate, 'assets_json', lambda gate_, log, command, code: self.types() if types is None else types), \
-                mock.patch.object(verify.Gate, 'package_dir', lambda gate_, name, config='Release-Default': package), \
-                mock.patch.object(verify, 'COOKED_TYPES', self.SHIPPED), \
-                mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report or self.REPORT))):
+        with mock.patch.object(verify.Gate, 'assets_json_codes', query), mock.patch.object(verify.Gate, 'assets_json', dump), \
+                mock.patch.object(verify.Gate, 'package_dir', package_dir), mock.patch.object(verify, 'COOKED_TYPES', self.SHIPPED), \
+                mock.patch.object(verify.Gate, 'cook_report', staticmethod(cook_report)):
             try:
-                return gate.cooked_queries(Path('log'), self.NAME)
+                return gate.cooked_queries(Path('log'), self.NAME, *([config] if config else []))
             except verify.StepFailed as failure:
                 return failure
 
@@ -2830,6 +2851,11 @@ class CookedQueries(unittest.TestCase):
         self.assertEqual(set(self.asked), {'type:frt.Texture', 'type:frt.Mesh', 'type:frt.Material', 'type:frt.DataTable',
                                            *verify.COOKED_QUERIES[self.NAME], *verify.REFUSED_COOKED_QUERIES})
         self.assertTrue(all(len(scopes) == 2 and scopes[0] != scopes[1] for scopes in self.asked.values()))
+
+    def test_a_headless_package_is_asked_for_its_own_target(self):
+        result = self.run_step(config='Release-Headless')
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn('4 cooked types', result)
 
     def test_every_template_asks_for_a_name_a_primary_name_an_order_and_a_limit_and_two_refusals(self):
         self.assertEqual(set(verify.COOKED_QUERIES), set(verify.TEMPLATES))
@@ -2894,7 +2920,7 @@ class CookedQueries(unittest.TestCase):
                 self.assertEqual(self.asked, {})
 
     def test_every_package_that_is_asked_has_its_types(self):
-        self.assertEqual({key for key in verify.COOKED_TYPES if key[1] == 'Win64-D3D12'}, {(name, 'Win64-D3D12') for name in verify.TEMPLATES})
+        self.assertEqual(set(verify.COOKED_TYPES), {(name, 'Win64-D3D12') for name in verify.TEMPLATES} | {(verify.HEADLESS_TEMPLATE, 'Win64-Headless')})
         for (name, _), types in verify.COOKED_TYPES.items():
             self.assertEqual(list(types), sorted(set(types)), name)
 

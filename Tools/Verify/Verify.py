@@ -194,8 +194,8 @@ headless target converts no texture; each cook translated and imported each glTF
 template with meshes cooked once more for Win64-Headless and read as a package: no texture chunk, each mesh's vb and ib
 MESH_GOLDEN's and no RtVertices chunk, check_headless_cook), the determinism check once more over each template's
 textures alone and, M9a, its meshes alone (their counts printed), and HEADLESS_TEMPLATE packaged in
-Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running as step 7's
-packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
+Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running and answering
+queries as step 7's packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
 DESIGN_TARGET_TESTS): the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
 resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
 and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
@@ -501,6 +501,7 @@ COOKED_REGISTRY_FILE = Path('Content') / 'AssetRegistry.bin'
 COOKED_TYPES = {
     ('Demo', 'Win64-D3D12'): ('frt.InputAction', 'frt.InputActionMap', 'frt.Material', 'frt.Mesh', 'frt.Model', 'frt.Raw', 'frt.Texture'),
     ('Blank', 'Win64-D3D12'): ('Blank.SceneData', 'frt.DataTable', 'frt.Material', 'frt.Raw'),
+    ('Blank', 'Win64-Headless'): ('Blank.SceneData', 'frt.DataTable', 'frt.Material', 'frt.Raw'),
 }
 # What cooked_queries asks of each template, in the project and of its package, beside one query per cooked type: the first
 # letters of names, a primary asset by its name, a primary type's assets in the order of their names, and an order with a
@@ -5044,16 +5045,16 @@ class Gate:
                              f'compiles shaders')
         return f'Engine/Content holds {", ".join(found) or "no directory"} (no Shaders)'
 
-    def cooked_queries(self, log, name):
-        """The game's queries in the project and in its Release package, which must answer alike: over Name, `FRT.bat assets
-        query --cooked` (what ships, made from the registry as the cook makes it) and query --cooked-registry over the
+    def cooked_queries(self, log, name, config='Release-Default'):
+        """The game's queries in the project and in its package of Config, which must answer alike: over Name, `FRT.bat assets
+        query --cooked=<target>` (what ships, made from the registry as the cook makes it) and query --cooked-registry over the
         package's own AssetRegistry.bin give the same exit code and the same JSON lines, in the same order, for a query of each
         type of COOKED_TYPES - which must find exactly the assets of it that the cook's report lists, so that two empty answers
         are no parity -, for COOKED_QUERIES, which must each find something, and for REFUSED_COOKED_QUERIES, which must both be
         COOK004. And the report and `dump types --cooked` list just those types, with as many assets and sub-assets
         (check_cooked_types). In place and read-only (--ci); returns a detail text, or raises StepFailed."""
-        target = self.cook_target('Release')
-        registry = self.package_dir(name) / COOKED_REGISTRY_FILE
+        target = self.cook_target(config)
+        registry = self.package_dir(name, config) / COOKED_REGISTRY_FILE
         if not registry.is_file():
             raise StepFailed(f'no {registry}')
         report_file, report = self.cook_report(name, target)
@@ -5557,6 +5558,8 @@ class Gate:
             self.step('assets cook --verify', self.cook_verify, needs=[('engine', 'Development'), *templates_built])
             self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
                       needs=[('generate', HEADLESS_TEMPLATE)], makes=[(HEADLESS_TEMPLATE, 'Release-Headless')])
+            self.step(f'cooked types and queries of the package, {HEADLESS_TEMPLATE} (Release-Headless)', self.cooked_queries, HEADLESS_TEMPLATE,
+                      'Release-Headless', needs=[('engine', 'Development'), (HEADLESS_TEMPLATE, 'Development'), (HEADLESS_TEMPLATE, 'Release-Headless')])
             self.step(f'packaged smoke run, {HEADLESS_TEMPLATE} (Release-Headless)', self.packaged_smoke, HEADLESS_TEMPLATE,
                       'Release-Headless', needs=[(HEADLESS_TEMPLATE, 'Release-Headless')], runs=('',))
             self.step('10k data assets and the 10k mount (Development, design targets)', self.design_targets,
