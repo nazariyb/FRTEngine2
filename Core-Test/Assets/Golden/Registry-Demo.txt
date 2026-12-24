@@ -16,19 +16,19 @@ mount /Project
     record guid=a78fae121a544458b39998b4a0757a74 type=frt.InputAction importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag Kind = 0
     formerpath /Project/Input/IA_EnableMove.frtinputaction
-  file /Project/Input/IA_MoveForward.frt Asset size=48 meta=Paired
+  file /Project/Input/IA_MoveForward.frt Asset size=46 meta=Paired
     record guid=69260ebe9b61454a892f65cea0e6bcc5 type=frt.InputAction importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
-    tag Kind = 0
+    tag Kind = 1
     formerpath /Project/Input/IA_MoveForward.frtinputaction
-  file /Project/Input/IA_MoveLeft.frt Asset size=48 meta=Paired
+  file /Project/Input/IA_MoveLeft.frt Asset size=46 meta=Paired
     record guid=bb4b3f9a10b54232a35144116fd6dada type=frt.InputAction importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
-    tag Kind = 0
+    tag Kind = 1
     formerpath /Project/Input/IA_MoveLeft.frtinputaction
-  file /Project/Input/IA_MoveUp.frt Asset size=48 meta=Paired
+  file /Project/Input/IA_MoveUp.frt Asset size=46 meta=Paired
     record guid=6b90b39f9594436b942c9b1ec6f34456 type=frt.InputAction importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
-    tag Kind = 0
+    tag Kind = 1
     formerpath /Project/Input/IA_MoveUp.frtinputaction
-  file /Project/Input/IAM_Editor.frt Asset size=821 meta=Paired
+  file /Project/Input/IAM_Editor.frt Asset size=752 meta=Paired
     record guid=7e8d9bb3b8b7450b958b27b53d5f659c type=frt.InputActionMap importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=Primary primary=IAM_Editor
     tag Actions.Action = e1a3e056666d1a55
     tag Actions.Action = 2403d61d5aa3d70e
