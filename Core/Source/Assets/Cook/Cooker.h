@@ -93,12 +93,12 @@
  * waits first (CAssetRegistry::WaitUntilSettled). What was written is mounted before it is moved into place, as the package's
  * start will mount it, so LOAD005 is the cook's failure and not the package's.
  *
- * PATHS (none with Cook.PathLookup: false; decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
- * another live record's path equals it under the portable fold (PATH001 in dev: neither resolves), and each of its
- * FormerPaths that dev resolves to it - no live record is at that path now (a file at an old path takes it over) and, of
- * the records listing it, its file comes first in CompareFileOrder. Moving a file and creating another at its old path is
- * therefore no collision. A cooked sub-asset's are its file's paths by the same rules, each with "#<label>" (M8 decision
- * 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'.
+ * PATHS (none with Cook.PathLookup: false; decision 4: a path resolves in a package as dev's FindByPath resolves it): each
+ * cooked record's mount path, unless another live record's path equals it under the portable fold (PATH001 in dev: neither
+ * resolves), and each of its FormerPaths that dev resolves to it - no live record is at that path now (a file at an old
+ * path takes it over) and, of the records listing it, its file comes first in CompareFileOrder. Moving a file and creating
+ * another at its old path is therefore no collision. A cooked sub-asset's are its file's paths by the same rules, each with
+ * "#<label>" (M8 decision 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'.
  * Failing problems: every error-severity diagnostic of a cooked asset's record (layers 1-2, as `validate --ci` reports
  * them) and every error of RunDataValidators (layer 3, DATA010) whichever record carries it, each with its code and
  * subject. A validator reports a result about several records once, on one of them (DataValidator.h), which may be a
