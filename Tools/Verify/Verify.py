@@ -758,10 +758,11 @@ SMOKE_TEXTURES = ('Demo',)
 # CookTagTest), the rule file's cook keys (RulesCookTest), the manager's calls
 # (AssetManagerQueriesTest), dev and the cooked file giving one answer (QueryParityTest, CookedQueryGameTest) and the verbs
 # (CookedQueryVerbTest). Input: InputBindingTextTest, InputMapEvaluatorTest, InputDocumentsTest, MigrateInputTest,
-# CookInputTest. Then the CSV Translate step (CsvTranslateStepTest), a table's row type in its record (RowTypeTest), the one
-# list of asset types (AssetTypeKindsTest), models and materials loaded by path, and README's note for the game module ABI
-# (ModelLoadTest, MaterialLoadTest, MaterialUseReader, MigrationNoteV11Test, above). Its two benchmarks report and judge
-# nothing (CatalogQueryBenchmarkTest, AssetManagerTransientBenchmark).
+# CookInputTest. Then the build service's repairs down a chain of steps (BuildServiceDurabilityChainTest), the CSV Translate
+# step (CsvTranslateStepTest), a table's row type in its record (RowTypeTest), the one list of asset types
+# (AssetTypeKindsTest), models and materials loaded in a game (ModelLoadTest, MaterialLoadTest, above), the reader of the
+# material-use recordings (MaterialUseReader) and README's note for the game module ABI (MigrationNoteV11Test). Its two
+# benchmarks report and judge nothing (CatalogQueryBenchmarkTest, AssetManagerTransientBenchmark).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -806,7 +807,7 @@ REGISTRY_GATE_TESTS = (
     'CookedQueryGameTest.ACookFromColdHoldsEveryComputedTagAndWritesWhatAWarmOneDoes',
     'BuildServiceSettingsTest.*', 'BuildStateTest.AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree',
     'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*', 'BuildServiceDurabilityTwinTest.*',
-    'BuildServiceDurabilityTwoConsumersTest.*',
+    'BuildServiceDurabilityTwoConsumersTest.*', 'BuildServiceDurabilityChainTest.*',
     'ModelKernelGoldenTest.*', 'MeshBuilderGoldenTest.*', 'MaterialFromModelGoldenTest.*',
     'AssetSpanTest.*', 'MeshTypesTest.*', 'ModelIntermediateTest.*', 'GltfLabelsTest.*', 'ModelKernelTest.*',
     *('GltfImporterTest.' + name for name in (

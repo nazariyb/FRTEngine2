@@ -1483,7 +1483,10 @@ less, because a package holds less.
   the oldest plan it rests on (its request's, a step it joined, every step its result consumed), so the next `Ensure`
   after a registry commit landed during it plans the asset again; so an owner start whose step was planned before its
   one registry commit (the initial scan's) serves that step a second time on the main thread from the entry it just
-  appended (verify's owner restart allows it). A failure keeps, as its last good output, the newest good output
+  appended (verify's owner restart allows it). A step that fails because a stored upstream output is unreadable has that
+  upstream rebuilt, and every request that failed because of it, directly or through the steps it needs and whenever it
+  was made, runs again, three times in a row at most; a step that fails for its own reason runs once (M10). A failure
+  keeps, as its last good output, the newest good output
   recorded for its step. `assets build --retry --determinism-check` arms the Retry of the checked assets in the checks'
   upstream plans too, so a retried upstream is rebuilt past its recorded failure (a change from 85547b83's bytes,
   kept as serving `--retry` better). Before it plans an upstream (an `I:` Translate step, or an `A:` step only
@@ -1506,7 +1509,9 @@ less, because a package holds less.
   each such plan); **K4** an unsaved edit's build is published only when no registry commit landed since the oldest
   plan it rests on, else the same edit builds again at once (the previous publication, or the stored output, serving
   meanwhile); **K5** a rewrite that keeps a file's size, write time and identity is not seen, as the registry scan and
-  the fast path do not see it. `EnsureNow` and `PumpUntil` default to no timeout: a caller bounds its waits. At exit
+  the fast path do not see it; **K6** when the value files are lost behind whole records, one level of a `base:` chain is
+  found per run, so a load over more than three such levels ends Failed. `EnsureNow` and `PumpUntil` default to no
+  timeout: a caller bounds its waits. At exit
   `Quiesce` cancels every step that no worker has started, the ones that wait in the pool for a worker included, and
   starts none in between; a step on a worker finishes and commits.
 - **Transient builds** (`ECachePolicy::Transient`, in memory, never written to the DDC or `BuildState`): an open
@@ -4295,7 +4300,9 @@ worktree on the machine shares it, without locks.
   sources (M9c)"). After a failed read the build service trusts no value file on disk: it deletes the value files that
   fail a read-back check (`DeleteValueFileIfDamaged`), and the rebuild deletes what of the record is damaged
   (`DeleteRecordIfDamaged`) and stores with `EPutValues::Overwrite`, so a same-size damaged file is rewritten, never
-  skipped; an upstream a step finds unreadable gets the same repair. What reads back whole stays where it is (M8 XF5):
+  skipped; an upstream a step finds unreadable gets the same repair. It stays armed until a run planned with it has built,
+  or failed for a reason of its own: a rebuild that failed on a step it needs is made by the asset's next plan (M10). What
+  reads back whole stays where it is (M8 XF5):
   assets with the same inputs share their key's files - Demo's Sponza ships two JPEGs three times each - and their loads
   may be reading them, which a delete or a rename would fail. So a put leaves in place a value file that reads back with
   its bytes (`SkipExisting`: one of the expected size) and a record that equals it but for its build time, and replaces
@@ -4373,7 +4380,9 @@ and `CookedContainer.*` to `Raw`, and gave these and `Texture`, `Mesh` and `Mode
 
 `CBuildScheduler` is the skeleton later milestones build on: requests with a priority (`Escalated`, `Visible`,
 `Background`, `Cook`) and a sequence, steps on the worker pool, a step that needs other steps first is restarted at most
-3 times (then a cycle error), cancellation, and the pool's commit-order modes. Since M6 the build service runs on it
+3 times (then a cycle error), cancellation, and the pool's commit-order modes. A step's run can say that its failure is
+one a repair mends (`SBuildStepResult::bRepairable`): what waits for it fails the same way (`SBuildOutcome::bRepairable`),
+and the step stops answering its key, so whoever asks next gets a new one. Since M6 the build service runs on it
 ("Builders and BuildState (M6)"); the streamable manager's load priorities map onto it, onto the I/O priorities and onto
 the worker pool's through one table (`Assets/Runtime/Priorities.h`).
 Since M9c its one admission mechanism is a queue per tool: steps of a builder with `bThreadSafe = false` run one at a
