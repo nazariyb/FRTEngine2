@@ -1004,13 +1004,18 @@ SCookResult RunCook (const SCookDesc& Desc)
 				// swapped their keys), or an asset that does not ship, which a package must not answer with another one.
 				continue;
 			}
+			const std::optional<SRecordId> record = view.Find(entry.Canonical);
+			if (!record)
+			{
+				continue;   // the ledger's, for a row or sub-asset deleted since: it leads nowhere, and the whole-GUID one below may give the id
+			}
 			if (const auto [it, bAdded] = aliases.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
 				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired),
 					it->second, canonical)));
 				continue;
 			}
-			if (const std::optional<SRecordId> record = view.Find(entry.Canonical); record && entry.Retired.SubId == 0u && !record->IsSubEntry())
+			if (entry.Retired.SubId == 0u && !record->IsSubEntry())
 			{
 				whole.emplace_back(entry.Retired.Guid, *record);
 			}

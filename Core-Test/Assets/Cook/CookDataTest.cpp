@@ -29,7 +29,7 @@
 //   the pin) and a key no row ever had to nothing; a data asset whose hard row reference still says the old key depends on the
 //   table;
 // - the rows of a table that another was consolidated into resolve by their ids under that one's GUID, as in dev, where an entry of
-//   the id ledger that names such an id itself wins;
+//   the id ledger that names such an id itself wins, while the row it leads to is there; an entry for a row that is gone leads nowhere;
 // - bundle members of a primary asset that name no asset are a COOK001 for each path or GUID they name, on the first field that does,
 //   and with --keep-going the cook says of each bundle which of them it leaves out;
 // - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
@@ -510,6 +510,29 @@ protected:
 		Service = CreateBuildService(desc, &error);
 		EXPECT_NE(Service, nullptr) << error.CStr();
 		return *Service;
+	}
+
+	// The id a ledger's line has for an asset, or for a row of a table by the key it had.
+	[[nodiscard]] static SAssetId LedgerId (FStringView Guid, FStringView RowKey = {})
+	{
+		return SAssetId { SGuid::Parse(Guid).value_or(SGuid {}), RowKey.IsEmpty() ? 0u : MakeRowId(RowKey) };
+	}
+
+	// The project's id ledger with a line for each (retired id, canonical id); its rules turn it on.
+	void WriteLedger (std::initializer_list<std::pair<SAssetId, SAssetId>> Lines) const
+	{
+		std::vector<SIdLedgerEntry> entries;
+		for (const auto& [retired, canonical] : Lines)
+		{
+			SIdLedgerEntry& entry = entries.emplace_back();
+			entry.Retired = retired;
+			entry.Canonical = canonical;
+			entry.Kind = retired.SubId == 0u ? EIdLedgerKind::Consolidation : EIdLedgerKind::Alias;
+		}
+		SortIdLedger(entries);
+		FString text;
+		ASSERT_TRUE(EmitIdLedger(entries, text));
+		test::rules::WriteFile(GetIdLedgerPath(ProjectDir()), text);
 	}
 
 	SCookResult Cook (bool bKeepGoing = false)
@@ -1183,6 +1206,34 @@ TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAn
 		EXPECT_EQ(cooked.ResolveAlias(id), dev.ResolveAlias(id)) << FString(former).CStr();
 	}
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Cannon"))).IsValid());
+}
+
+TEST_F(CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOfThatIdInTheTableThatAbsorbedItsOwnAsInDev)
+{
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument("Data/Набої.frt", AmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: { Damage: 10 }\n  Door: { Damage: 30 }\n",
+		std::move(meta));
+	// The row Rifle was renamed Rifle556, and the absorbed table's Door became Cannon; both are deleted since. A sub-asset the
+	// document never had is a third entry that leads nowhere.
+	WriteLedger({ { LedgerId(AmmoGuid, "Rifle556"), LedgerId(AmmoGuid, "Rifle") }, { LedgerId(RetiredGuid, "Door"), LedgerId(AmmoGuid, "Cannon") },
+		{ LedgerId(NamelessGuid, "Pistol"), LedgerId(AmmoGuid, "Shotgun") } });
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	const SAssetId64 renamed = IdOfGuid(AmmoGuid, MakeRowId("Rifle556"));
+	EXPECT_FALSE(dev.ResolveAlias(renamed).IsValid());
+	EXPECT_FALSE(cooked.ResolveAlias(renamed).IsValid()) << "a row that is gone, by the id its key had after a rename";
+	const SAssetId64 absorbed = IdOfGuid(RetiredGuid, MakeRowId("Door"));
+	EXPECT_EQ(dev.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door")));
+	EXPECT_EQ(cooked.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door"))) << "the row of that id, as of any other of the absorbed table";
+	EXPECT_FALSE(dev.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 }
 
 TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001AndALineForEachTheyName)
