@@ -54,10 +54,11 @@
  *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once; from
  *              M9a a model's include its own mesh and materials (its record's Hard edges inside its file, the G1 amendment).
  *   Closure    Count 0: nothing fills it.
- *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
- *              when Safety.IdLedger is on, a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record
- *              (a texture's variants)), then the row-key aliases of each table (the id a row's key derives -> the row's
- *              id, for a pinned or renamed row; AppendRowKeyAliases), each where no live alias has that id already.
+ *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: what dev's lookup finds for each id that was
+ *              retired, where that ships - by a live alias or, when Safety.IdLedger is on and none has the id, by the id
+ *              ledger - a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record (a texture's variants) and
+ *              each row s of its table; then the row-key aliases of each table (the id a row's key derives -> the row's id, for
+ *              a pinned or renamed row; AppendRowKeyAliases), each where the id is not there already.
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing

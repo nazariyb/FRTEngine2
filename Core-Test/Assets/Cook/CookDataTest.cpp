@@ -30,6 +30,9 @@
 //   table;
 // - the rows of a table that another was consolidated into resolve by their ids under that one's GUID, as in dev, where an entry of
 //   the id ledger that names such an id itself wins, while the row it leads to is there; an entry for a row that is gone leads nowhere;
+// - a live redirect wins over the ledger's entry for its id, and of the ledger's own the last that finds a record, as in dev, so no
+//   history stops a cook; two metas that list one id for two cooked assets, or a cooked asset's id, are a COOK002, and an id that dev
+//   gives to an asset which does not ship leads nowhere in the package, never to another one;
 // - bundle members of a primary asset that name no asset are a COOK001 for each path or GUID they name, on the first field that does,
 //   and with --keep-going the cook says of each bundle which of them it leaves out;
 // - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
@@ -47,6 +50,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1234,6 +1238,84 @@ TEST_F(CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOf
 	EXPECT_EQ(cooked.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door"))) << "the row of that id, as of any other of the absorbed table";
 	EXPECT_FALSE(dev.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
+}
+
+TEST_F(CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfTheLedgersTwoWinsAsInDevSoNoHistoryStopsACook)
+{
+	// Gold was renamed Coin and then Money, and Silver took the key Coin: the ledger has Coin -> Gold for good, beside what the
+	// table's pins say now. The same with a GUID: the sword absorbed one that the rifle's meta lists now. Alpha and Beta both
+	// absorbed another, which neither lists any more: the ledger's later line, the greater id, wins. And an asset that was
+	// consolidated once is there again, under its own id.
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n"
+		"  Money: {{ $id: ${:016x}, Damage: 10 }}\n  Coin: {{ $id: ${:016x}, Damage: 20 }}\n", MakeRowId("Gold"), MakeRowId("Silver")).View());
+	const FStringView item = "$type: CookDataTest.Item\nDisplayName: Річ\n";
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument("Data/Меч.frt", SwordGuid, item);
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item, std::move(meta));
+	WriteDocument("Data/Альфа.frt", AlphaGuid, item);
+	WriteDocument("Data/Бета.frt", BetaGuid, item);
+	WriteDocument("Data/Знову.frt", GammaGuid, item);
+	WriteLedger({ { LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Gold") }, { LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold") },
+		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Silver") }, { LedgerId(RetiredGuid), LedgerId(SwordGuid) },
+		{ LedgerId(RetiredGuid), LedgerId(RifleGuid) }, { LedgerId(NamelessGuid), LedgerId(BetaGuid) }, { LedgerId(NamelessGuid), LedgerId(AlphaGuid) },
+		{ LedgerId(GammaGuid), LedgerId(SwordGuid) } });
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	const std::initializer_list<std::tuple<SAssetId, SAssetId, const char*>> expected = {
+		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Silver"), "the row whose key it is now" },
+		{ LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold"), "the row whose key it is now" },
+		{ LedgerId(RetiredGuid), LedgerId(RifleGuid), "the asset whose meta lists it" },
+		{ LedgerId(NamelessGuid), LedgerId(BetaGuid), "the ledger's last line" },
+		{ LedgerId(GammaGuid), LedgerId(GammaGuid), "an asset's own id" } };
+	for (const auto& [retired, now, why] : expected)
+	{
+		EXPECT_EQ(dev.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now)) << FormatLedgerId(retired).CStr() << ": " << why;
+		EXPECT_EQ(cooked.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now)) << FormatLedgerId(retired).CStr() << ": " << why;
+	}
+}
+
+TEST_F(CookDataTest, AnIdThatTwoMetasListIsACook002AndOneThatDevGivesToAnAssetThatDoesNotShipLeadsNowhere)
+{
+	const FStringView item = "$type: CookDataTest.Item\nDisplayName: Річ\n";
+	const auto absorbing = [] (FStringView Guid)
+	{
+		SAssetMeta meta;
+		meta.Aliases.push_back(SGuid::Parse(Guid).value_or(SGuid {}));
+		return meta;
+	};
+	// Two assets that ship list one id: no answer of the package's could be dev's for both.
+	WriteDocument("Data/Меч.frt", SwordGuid, item, absorbing(RetiredGuid));
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item, absorbing(RetiredGuid));
+	StartRegistry();
+	MakeService();
+	const SCookResult refused = Cook(true);
+	EXPECT_FALSE(refused.bSucceeded);
+	ASSERT_EQ(CountCode(refused.Problems, Cook002), 1u) << DescribeProblems(refused.Problems).CStr();
+	StopRegistry();
+
+	// Dev takes the first in the order of the files, which does not ship ("Альфа" by its rule): the package has no answer then,
+	// never the other asset.
+	Tree->WriteProjectRules(FString(ProjectRules) + "  - { Match: \"/Project/Data/Альфа.frt\", Cook: Never }\n");
+	WriteDocument("Data/Меч.frt", SwordGuid, item);
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item, absorbing(RetiredGuid));
+	WriteDocument("Data/Альфа.frt", AlphaGuid, item, absorbing(RetiredGuid));
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	EXPECT_EQ(dev.ResolveAlias(IdOfGuid(RetiredGuid)), IdOfGuid(AlphaGuid));
+	EXPECT_FALSE(cooked.Find(IdOfGuid(AlphaGuid)).has_value());
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid)).IsValid());
 }
 
 TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001AndALineForEachTheyName)

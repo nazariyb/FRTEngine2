@@ -265,11 +265,12 @@ struct CRegistryStore::SWriterState
 	// Problem subjects in byte order: the subjects at or below a path are one range ('#' and '/' follow it).
 	std::map<FString, uint32, SStringLess> SubjectsByText;
 
-	// The id ledgers' redirects (M5, SRegistryDelta::IdLedgers): per root as given, and Ledger, their union in root order
-	// (each Retired -> Canonical pair once; one Retired id may have several Canonical ids, §4.6 chains), each with the record
-	// its Canonical GUID names now (InvalidRow while no live record has that GUID) and the AliasEntries row it holds in the
-	// alias index there (InvalidRow also while that record's own REDIRECTS already resolve the Retired id the same way:
-	// the ledger copies the live aliases, so most of its entries need no second index entry). Outside every record's
+	// The id ledgers' redirects (M5, SRegistryDelta::IdLedgers): per root as given, and Ledger, their union, each
+	// Retired -> Canonical pair once, sorted by the two ids as a ledger's file is. One Retired id may have several Canonical
+	// ids, which then lie side by side (a §4.6 chain, a row key that two rows had one after the other). Each entry with the
+	// record its Canonical GUID names now (InvalidRow while no live record has that GUID) and the AliasEntries row it holds in
+	// the alias index there: one entry of a Retired id at most, and none while a live record's own REDIRECTS hold that id
+	// (BindLedgerGroup; the ledger copies the live aliases, so most of its entries need none). Outside every record's
 	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. LedgerByRecord indexes the
 	// entries by Record, LedgerByRetiredGuid the bound ones (an alias index entry) by HashGuid(Retired.Guid), and
 	// LedgerRetiredIds holds every Retired id.
@@ -2866,78 +2867,122 @@ private:
 		}
 	}
 
-	// Takes ledger entry Index's alias out of the alias index; the targets of its Retired GUID resolve again.
-	void UnbindLedgerAlias (uint32 Index)
+	// Takes ledger entry Index out of the alias index; the targets of its Retired GUID resolve again.
+	void DropLedgerEntry (uint32 Index)
 	{
 		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
-		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
-		if (alias.Entry != InvalidRow)
+		if (alias.Entry == InvalidRow)
 		{
-			T.Indices.Aliases.Erase(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
-			T.AliasEntries.Set(alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
-			++T.GarbagePoolItems;
-			TouchedGuids.insert(retiredHash);
-			EraseIndexed(W.LedgerByRetiredGuid, retiredHash, Index);
+			return;
 		}
+		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
+		T.Indices.Aliases.Erase(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
+		T.AliasEntries.Set(alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
+		++T.GarbagePoolItems;
+		TouchedGuids.insert(retiredHash);
+		EraseIndexed(W.LedgerByRetiredGuid, retiredHash, Index);
+		alias.Entry = InvalidRow;
+	}
+
+	// Puts ledger entry Index at Record (InvalidRow: at none), out of the alias index when it was at another.
+	void SetLedgerRecord (uint32 Index, uint32 Record)
+	{
+		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
+		if (alias.Record == Record)
+		{
+			return;
+		}
+		DropLedgerEntry(Index);
 		if (alias.Record != InvalidRow)
 		{
 			EraseIndexed(W.LedgerByRecord, alias.Record, Index);
 		}
-		alias.Entry = InvalidRow;
-		alias.Record = InvalidRow;
+		alias.Record = Record;
+		if (Record != InvalidRow)
+		{
+			W.LedgerByRecord.emplace(Record, Index);
+		}
 	}
 
-	// Whether Record's own alias index entries (its REDIRECTS: the meta's Aliases, pinned and renamed rows) resolve Alias's
-	// Retired id as the ledger entry would.
-	[[nodiscard]] bool RedirectsResolve (uint32 Record, const SIdLedgerAlias& Alias) const
+	// Whether a live record's own REDIRECTS (its meta's Aliases, its pinned and renamed rows and sub-assets) hold Id.
+	[[nodiscard]] bool HasLiveRedirect (const SAssetId& Id) const
 	{
-		const uint32 redirect = T.Assets.Redirect[Record];
-		if (redirect == InvalidRow)
+		bool bLive = false;
+		T.Indices.Aliases.ForEach(HashAliasKey(Id), [&] (uint32 Index)
 		{
-			return false;
-		}
-		const SPoolRange range = T.Redirects.Aliases[redirect];
-		for (uint32 i = range.Begin; i < range.Begin + range.Count; ++i)
-		{
-			const SAliasEntry& entry = T.AliasEntries[i];
-			if (entry.Id == Alias.Retired && entry.TargetSub == Alias.Canonical.SubId)
+			const SAliasEntry& entry = T.AliasEntries[Index];
+			const bool bId = entry.Id == Id && entry.Record != InvalidRow && T.Assets.File[entry.Record] != InvalidRow;
+			const uint32 redirect = bId ? T.Assets.Redirect[entry.Record] : InvalidRow;
+			if (redirect != InvalidRow)
 			{
-				return true;
+				const SPoolRange range = T.Redirects.Aliases[redirect];   // a ledger's entry lies outside it
+				bLive = Index >= range.Begin && Index < range.Begin + range.Count;
 			}
-		}
-		return false;
+			return !bLive;
+		});
+		return bLive;
 	}
 
 	/**
-	 * Puts ledger entry Index at the record its Canonical GUID names now (none: no record), with an alias index entry there
-	 * unless that record's REDIRECTS already resolve its Retired id the same way. Called again whenever that GUID's records
-	 * change (TouchedGuids), so an alias pruned from the meta hands its id to the ledger's entry in the same commit.
+	 * The ledger entries [First, End), all those of one Retired id: each at the record that its Canonical GUID names now, and one
+	 * of them at most in the alias index. None while a live redirect holds the id: what the project's files say now wins over
+	 * its history. Else the last one whose Canonical id is there, the later line of a ledger's file. With none such, the last
+	 * one whose record is there: a reference by the id is a dangling one of that record's.
+	 * It reads nothing but the tables, so the order of the commits, a compaction and an adopted image change no answer; and it
+	 * runs whenever a record of one of these GUIDs changes (SyncLedger), so an alias pruned from a meta hands its id to the
+	 * ledger in the same commit.
 	 */
-	void BindLedgerAlias (uint32 Index)
+	void BindLedgerGroup (uint32 First, uint32 End)
 	{
-		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
-		const uint32 record = FindGuidRecord(alias.Alias.Canonical.Guid);
-		const bool bEntry = record != InvalidRow && !RedirectsResolve(record, alias.Alias);
-		if (record == alias.Record && bEntry == (alias.Entry != InvalidRow))
+		const bool bLive = HasLiveRedirect(W.Ledger[First].Alias.Retired);
+		uint32 chosen = InvalidRow;
+		bool bChosenIsThere = false;
+		for (uint32 i = First; i < End; ++i)
+		{
+			const SAssetId& canonical = W.Ledger[i].Alias.Canonical;
+			const uint32 record = FindGuidRecord(canonical.Guid);
+			SetLedgerRecord(i, record);
+			if (bLive || record == InvalidRow)
+			{
+				continue;
+			}
+			const bool bThere = canonical.SubId == 0u || FindSubEntryRow(T, record, canonical.SubId) != InvalidRow;
+			if (bThere || !bChosenIsThere)
+			{
+				chosen = i;
+				bChosenIsThere = bThere;
+			}
+		}
+		for (uint32 i = First; i < End; ++i)
+		{
+			if (i != chosen)
+			{
+				DropLedgerEntry(i);
+			}
+		}
+		if (chosen == InvalidRow || W.Ledger[chosen].Entry != InvalidRow)
 		{
 			return;
 		}
-		UnbindLedgerAlias(Index);
-		if (record == InvalidRow)
-		{
-			return;
-		}
-		alias.Record = record;
-		W.LedgerByRecord.emplace(record, Index);
-		if (!bEntry)
-		{
-			return;
-		}
+		SWriterState::SLedgerAlias& alias = W.Ledger[chosen];
 		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
-		alias.Entry = T.AliasEntries.Append(SAliasEntry { alias.Alias.Retired, record, alias.Alias.Canonical.SubId }, Epoch);
+		alias.Entry = T.AliasEntries.Append(SAliasEntry { alias.Alias.Retired, alias.Record, alias.Alias.Canonical.SubId }, Epoch);
 		T.Indices.Aliases.Insert(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
 		TouchedGuids.insert(retiredHash);
-		W.LedgerByRetiredGuid.emplace(retiredHash, Index);
+		W.LedgerByRetiredGuid.emplace(retiredHash, chosen);
+	}
+
+	// Visits the entries of each Retired id: [First, End) of W.Ledger, which is sorted by it.
+	void ForEachLedgerGroup (TFunctionRef<void (uint32 First, uint32 End)> Visit) const
+	{
+		const uint32 count = static_cast<uint32>(W.Ledger.size());
+		for (uint32 first = 0u, end = 0u; first < count; first = end)
+		{
+			for (end = first + 1u; end < count && W.Ledger[end].Alias.Retired == W.Ledger[first].Alias.Retired; ++end)
+			{
+			}
+			Visit(first, end);
+		}
 	}
 
 	// The table a ledger entry's Canonical row id lives in recomputes its REF002 (a vanished id the ledger holds).
@@ -3029,10 +3074,10 @@ private:
 	}
 
 	/**
-	 * Finish's first step: the ledger's alias index entries and former names follow the ledger (a new set rebuilds them all)
-	 * and the records of their assets' GUIDs (one upserted or removed in this commit moves its entries), so an id the ledger
-	 * retired resolves through the alias index (§5.2), and a former name through the former-name table (§10.2), in either
-	 * commit order.
+	 * Finish's first step: the ledger's alias index entries and former names follow the ledger (a new set rebuilds them all),
+	 * the records of their assets' GUIDs (one upserted or removed in this commit moves its entries) and the live redirects of
+	 * their retired ids, so an id the ledger retired resolves through the alias index (§5.2), and a former name through the
+	 * former-name table (§10.2), in either commit order.
 	 */
 	void SyncLedger ()
 	{
@@ -3043,30 +3088,34 @@ private:
 			for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 			{
 				MarkLedgerTable(W.Ledger[i]);
-				UnbindLedgerAlias(i);
+				SetLedgerRecord(i, InvalidRow);
 			}
 			W.Ledger.clear();
 			W.LedgerByRecord.clear();
 			W.LedgerByRetiredGuid.clear();
 			W.LedgerRetiredIds.clear();
-			// Every pair once: B -> A and B -> C both stay (A consolidated into C after B into A), and the live one resolves.
+			// Every pair once: B -> A and B -> C both stay (A consolidated into C after B into A), and one resolves (BindLedgerGroup).
 			std::set<std::pair<SAssetId, SAssetId>> pairs;
 			for (const auto& [root, lists] : W.LedgerByRoot)
 			{
 				for (const SIdLedgerAlias& alias : lists.Aliases)
 				{
-					if (alias.Retired.IsValid() && alias.Canonical.IsValid() && alias.Retired != alias.Canonical
-						&& pairs.emplace(alias.Retired, alias.Canonical).second)
+					if (alias.Retired.IsValid() && alias.Canonical.IsValid() && alias.Retired != alias.Canonical)
 					{
-						W.Ledger.push_back(SWriterState::SLedgerAlias { alias });
-						W.LedgerRetiredIds.insert(alias.Retired);
+						pairs.emplace(alias.Retired, alias.Canonical);
 					}
 				}
 			}
-			for (uint32 i = 0u; i < W.Ledger.size(); ++i)
+			W.Ledger.reserve(pairs.size());
+			for (const auto& [retired, canonical] : pairs)
 			{
-				BindLedgerAlias(i);
-				MarkLedgerTable(W.Ledger[i]);
+				W.Ledger.push_back(SWriterState::SLedgerAlias { SIdLedgerAlias { retired, canonical } });
+				W.LedgerRetiredIds.insert(retired);
+			}
+			ForEachLedgerGroup([this] (uint32 First, uint32 End) { BindLedgerGroup(First, End); });
+			for (const SWriterState::SLedgerAlias& alias : W.Ledger)
+			{
+				MarkLedgerTable(alias);
 			}
 			return;
 		}
@@ -3074,14 +3123,24 @@ private:
 		{
 			return;
 		}
-		for (uint32 i = 0u; i < W.Ledger.size(); ++i)
+		ForEachLedgerGroup([this] (uint32 First, uint32 End)
 		{
-			if (TouchedGuids.contains(HashGuid(W.Ledger[i].Alias.Canonical.Guid)))
+			// A live redirect that came or went touches its alias's GUID, a record its own.
+			const bool bRetired = TouchedGuids.contains(HashGuid(W.Ledger[First].Alias.Retired.Guid));
+			bool bCanonical = false;
+			for (uint32 i = First; i < End && !bCanonical; ++i)
 			{
-				BindLedgerAlias(i);
+				bCanonical = TouchedGuids.contains(HashGuid(W.Ledger[i].Alias.Canonical.Guid));
+			}
+			if (bRetired || bCanonical)
+			{
+				BindLedgerGroup(First, End);
+			}
+			for (uint32 i = First; i < End && bCanonical; ++i)
+			{
 				MarkLedgerTable(W.Ledger[i]);
 			}
-		}
+		});
 	}
 
 public:
@@ -3090,12 +3149,12 @@ public:
 	{
 		W.LedgerByRecord.clear();
 		W.LedgerByRetiredGuid.clear();
-		for (uint32 i = 0u; i < W.Ledger.size(); ++i)
+		for (SWriterState::SLedgerAlias& alias : W.Ledger)
 		{
-			W.Ledger[i].Entry = InvalidRow;
-			W.Ledger[i].Record = InvalidRow;
-			BindLedgerAlias(i);
+			alias.Entry = InvalidRow;
+			alias.Record = InvalidRow;
 		}
+		ForEachLedgerGroup([this] (uint32 First, uint32 End) { BindLedgerGroup(First, End); });
 	}
 
 private:

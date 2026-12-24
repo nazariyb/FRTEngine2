@@ -264,8 +264,9 @@ public:
 	void ForEachFormerPath (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const;
 	/**
 	 * Every id the alias index redirects now, one call per entry: the records' aliases (ForEachAlias) and the id ledgers'
-	 * (SRegistryDelta::IdLedgers: only while Safety.IdLedger is on). Find says what each resolves to; an id with several
-	 * entries comes once per entry.
+	 * (SRegistryDelta::IdLedgers: only while Safety.IdLedger is on), of which an id has one entry at most and none that a
+	 * record's alias has. Find says what each resolves to, if anything: a ledger may lead to a row that is gone. An id that
+	 * several records list comes once for each.
 	 */
 	void ForEachRetiredId (TFunctionRef<void (const SAssetId& Id)> Visit) const;
 	/**

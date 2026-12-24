@@ -8,6 +8,7 @@
 #include <system_error>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -953,35 +954,18 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const FStringView main = recordAt(CanonicalAsset);
 			return !main.IsEmpty() ? main : recordAt(Canonical);
 		};
-		// Aliases: the registry's live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows) and, where a
-		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked (a material may
-		// import a texture by its former GUID), a whole-GUID one also for each cooked sub-asset of that record (the
-		// texture's variants) and each of its rows (a table's); then the tables' row-key aliases.
+		// COOK002 among the live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows): two metas that list one id
+		// for two cooked assets, or the id of a cooked one. The id ledger's entries are no part of it: they are history, which nobody
+		// can take back, so whatever they hold must stop no cook.
 		std::vector<MountId> mounts;
-		std::vector<std::filesystem::path> ledgerRoots;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
 		{
 			mounts.push_back(mount.Id);
-			if (Desc.Registry->GetRules().GetSafety(mount.Name).bIdLedger
-				&& std::find(ledgerRoots.begin(), ledgerRoots.end(), mount.OwnerRoot) == ledgerRoots.end())
-			{
-				ledgerRoots.push_back(mount.OwnerRoot);
-			}
 		}
-		std::vector<SIdLedgerEntry> redirects = CollectLiveRedirects(view, mounts);
-		for (const std::filesystem::path& root : ledgerRoots)
+		std::unordered_map<uint64, uint64> live;
+		for (const SIdLedgerEntry& entry : CollectLiveRedirects(view, mounts))
 		{
-			SIdLedger ledger;
-			if (ReadIdLedger(root, ledger))
-			{
-				redirects.insert(redirects.end(), ledger.Entries.begin(), ledger.Entries.end());
-			}
-		}
-		std::map<uint64, uint64> aliases;
-		std::vector<std::pair<SGuid, SRecordId>> whole;
-		for (const SIdLedgerEntry& entry : redirects)
-		{
-			if (entry.Kind == EIdLedgerKind::FormerName || !entry.Retired.IsValid() || !entry.Canonical.IsValid())
+			if (entry.Kind == EIdLedgerKind::FormerName)
 			{
 				continue;   // a former name is no id: PRIMARY has those of the records above
 			}
@@ -1000,28 +984,49 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			if (view.Find(SAssetId64 { alias }))
 			{
-				// Something has this id now, and in dev the id is its own: a row, though the key of another gives it (two that
-				// swapped their keys), or an asset that does not ship, which a package must not answer with another one.
-				continue;
+				continue;   // something that is no record of the package has this id now (below)
 			}
-			const std::optional<SRecordId> record = view.Find(entry.Canonical);
-			if (!record)
-			{
-				continue;   // the ledger's, for a row or sub-asset deleted since: it leads nowhere, and the whole-GUID one below may give the id
-			}
-			if (const auto [it, bAdded] = aliases.emplace(alias, canonical); !bAdded && it->second != canonical)
+			if (const auto [it, bAdded] = live.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
 				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired),
 					it->second, canonical)));
-				continue;
-			}
-			if (entry.Retired.SubId == 0u && !record->IsSubEntry())
-			{
-				whole.emplace_back(entry.Retired.Guid, *record);
 			}
 		}
+		// ALIASES: every id that something retired - the live redirects and, while Safety.IdLedger is on, the ledger's entries, where a
+		// live one wins and of the ledger's own the last that finds a record (RegistryStore.cpp, BindLedgerGroup) - with what dev's
+		// lookup finds for it, as CRegistryCatalog::RebuildAliases takes them. It goes in when the asset it leads to is cooked (a
+		// material may import a texture by its former GUID). One that leads to an asset which does not ship leads nowhere in a
+		// package, never to another asset; one whose row or sub-asset is gone leads nowhere, unless an expansion below gives the id.
+		std::map<uint64, uint64> aliases;
+		std::unordered_set<uint64> answered;   // the ids that dev finds something for through an alias of exactly that id
+		std::vector<std::pair<SGuid, SRecordId>> whole;
+		view.ForEachRetiredId([&] (const SAssetId& Retired)
+		{
+			const SAssetId64 alias = MakeAssetId64(Retired);
+			if (view.Find(alias))
+			{
+				// Something has this id now, and in dev the id is its own: a row, though the key of another gives it (two that
+				// swapped their keys), an asset that is there again, or one that does not ship, which a package must not answer
+				// with another one.
+				return;
+			}
+			const std::optional<SRecordId> record = view.Find(Retired);
+			SAssetData target;
+			if (!record || !view.GetRecord(*record, target) || !answered.insert(alias.Value).second)
+			{
+				return;
+			}
+			if (!ownerOf(MakeAssetId64(SAssetId { target.Id.Guid, 0u }).Value, target.Id64.Value).IsEmpty())
+			{
+				aliases.emplace(alias.Value, target.Id64.Value);
+			}
+			if (Retired.SubId == 0u && !record->IsSubEntry())
+			{
+				whole.emplace_back(Retired.Guid, *record);
+			}
+		});
 		// A whole-GUID alias (a consolidated GUID, §4.6's SAssetId{B,*} -> SAssetId{A,*}) names each cooked sub-asset and each
-		// row of its record too, {Retired.Guid, s} -> {Canonical.Guid, s}, after every alias that names {Retired.Guid, s}
+		// row of its cooked table too, {Retired.Guid, s} -> {Canonical.Guid, s}, after every alias that names {Retired.Guid, s}
 		// itself, which wins: as dev's CRegistryCatalog::RebuildAliases expands it. Builders keep imports as authored, and
 		// saves the row ids they were given, and the package's ResolveAlias is exact on the hash: without these a material
 		// naming a texture's variant (decision 29) through the retired GUID resolves in dev and not in a package, and so does
@@ -1029,7 +1034,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 		for (const auto& [retiredGuid, record] : whole)
 		{
 			SAssetData canonical;
-			const bool bTable = view.GetRecord(record, canonical) && canonical.AssetType == EAssetTypeIndex::DataTable;
+			const bool bTable = view.GetRecord(record, canonical) && canonical.AssetType == EAssetTypeIndex::DataTable
+				&& byId.contains(canonical.Id64.Value);
 			view.ForEachSubEntry(record, [&] (SRecordId Sub)
 			{
 				SAssetData sub;
@@ -1044,7 +1050,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 					problems.Add(MakeProblem(Cook002, canonical.MountPath, FString::Format("the alias {} is the id of {}", FormatLedgerId(retired), taken)));
 					return;
 				}
-				aliases.emplace(subAlias, sub.Id64.Value);
+				if (!answered.contains(subAlias))
+				{
+					aliases.emplace(subAlias, sub.Id64.Value);
+				}
 			});
 		}
 		// Each table's row-key aliases, so an id made from a pinned or renamed row's key finds the row as in dev; a live alias
