@@ -150,7 +150,7 @@ struct SCookOptions
 	bool bDebugNames = true;            // the records' debug names in NAMES (every M6 cook: no shipping cook yet)
 	// PATHS' hash function (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
 	uint64 (*PathHashForTest) (FStringView MountPath) = nullptr;
-	// The cook's directory moves (null: platform::MoveFileNoReplace): a test seam that makes one fail.
+	// The cook's directory moves (null: platform::MoveFolderNoReplace): a test seam that makes one fail.
 	bool (*MoveForTest) (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError) = nullptr;
 	// How long the cook waits for its builds (step 6) and for a rebuild after a DDC miss, each wait on its own; negative: as
 	// long as they take (the tools). A test bounds its cooks (M9a decision 57): a step still building when the wait ends is

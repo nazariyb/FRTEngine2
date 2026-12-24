@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 
+#include "Assets/AssetTypes.h"
 #include "Containers/StringMap.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Reflect/CanonicalEmitter.h"
@@ -198,10 +199,29 @@ private:
 		}
 	}
 
+	// The types whose documents are assets of an asset type of their own (SAssetTypeInfo::DocumentType), by TypeId: such a
+	// type needs no role DataAsset. By name, since Registry need not be the process's.
+	[[nodiscard]] std::vector<bool> FindDocumentTypes () const
+	{
+		std::vector<bool> types(Registry.GetCount(), false);
+		const assets::CAssetTypeRegistry& assetTypes = assets::CAssetTypeRegistry::Get();
+		for (uint32 i = 0u; i < assetTypes.GetCount(); ++i)
+		{
+			const FStringView name = assetTypes.Get(static_cast<assets::EAssetTypeIndex>(i)).DocumentType;
+			const TypeId type = name.IsEmpty() ? InvalidTypeId : Registry.Find(name).Type;
+			if (type != InvalidTypeId)
+			{
+				types[type] = true;
+			}
+		}
+		return types;
+	}
+
 	void Collect ()
 	{
 		DataTable = Registry.Find(core_types::DataTableName).Type;
 		MaterialType = Registry.Find(MaterialTypeName).Type;
+		const std::vector<bool> documentTypes = FindDocumentTypes();
 		Reached.assign(Registry.GetCount(), false);
 		for (uint32 i = 0u; i < Registry.GetCount(); ++i)
 		{
@@ -210,7 +230,7 @@ private:
 			{
 				continue;
 			}
-			if (info->Role == ETypeRole::DataAsset || info->Id == DataTable)
+			if (info->Role == ETypeRole::DataAsset || info->Id == DataTable || documentTypes[i])
 			{
 				AddNames(*info, DocumentNames);
 				Reach(info->Id);

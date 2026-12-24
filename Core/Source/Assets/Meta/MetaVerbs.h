@@ -50,7 +50,9 @@ class CRegistryView;
  *   latter alone one at the legacy header's version 4, the only one it takes). No such step, or one this engine
  *   cannot run yet, is UsageError, the latter naming the milestone that brings it and the steps this engine has.
  * - --all (Step empty): every runnable step Root's Schemas/Migrations.yml does not record in full (pending), in the table's
- *   order (metas, material-refs, documents, ...); one it records in full is in Recorded and is not run.
+ *   order (metas, material-refs, documents, ...); one it records in full is in Recorded and is not run. Of a step with
+ *   parts it records some of, those are in RecordedParts, which the caller hands on (SMigrateContext::SkipParts), and only
+ *   the others run.
  * Error: Root's Schemas/Migrations.yml cannot be read (malformed, or a newer engine's): no step runs, a dry run's neither,
  * since none could record itself there. InternalError: a runnable step, or an available part of one, has no function (an
  * engine bug).
@@ -62,6 +64,7 @@ struct SMigratePlan
 	FString UsageError;
 	FString Error;
 	FString InternalError;
+	std::vector<FStringLiteral> RecordedParts;     // --all: parts of Steps Root records already, by their Recorded names
 };
 
 [[nodiscard]] FRT_CORE_API SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root);
@@ -78,9 +81,12 @@ struct SMigratePlan
  * whole mounts), so a step lists every file it did not migrate in Refused; each result OnStep sees has bComplete set to
  * that judgement. A step that migrates per kind runs each available part's Run in the table's order instead, and
  * records each part that is complete under its Recorded name on its own, so a part left for a person keeps no other
- * part's record back; its result merges its parts' and is complete while every part is. A step that is not complete is
+ * part's record back; its result merges its parts' and is complete while every part is, and lists each of them (Parts). A
+ * part Context.SkipParts names is listed and not run. A step that is not complete is
  * not recorded and the next one still runs (each is its own commit, and a later step refuses what it needs from an
- * earlier one). Each result's bWasRecorded and bRecorded are the file's (every name of the step,
+ * earlier one), except while Context.Writer's journal holds an unfinished operation: then none runs or is recorded, each
+ * with an Error that names it, since its files are half way and the host could not finish it at its start. Each result's
+ * bWasRecorded and bRecorded are the file's (every name of the step,
  * GetMigrationRecordedNames) before and after the step; OnStep sees the result before the next step runs (AssetTool
  * prints it), with WaitsFor null.
  *

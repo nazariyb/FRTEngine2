@@ -2333,7 +2333,9 @@ TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 		return GHeldEntered.load(std::memory_order_acquire) >= 2u;
 	}, std::chrono::seconds(10))) << "X's first run asked for Y, and Y's step entered its builder";
 	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: Y is inside its builder";
+#if FRT_WITH_DEV_TOOLS
 	service.SetQuiesceWindowForTest(0.01);   // else the wait for the running steps covers Y, and the wait after it shows nothing
+#endif
 	service.Quiesce();
 	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), GHeldEntered.load(std::memory_order_acquire))
 		<< "Quiesce returned only once no builder was left inside its hook";

@@ -18,7 +18,7 @@ enum class ECookKind : uint8
 	None,
 };
 
-// By the record, not its asset type alone: two records of one type may ship in different forms (a document, and an older
-// file of the same type that only its own reader takes).
+// By the record, not its asset type alone: an input map or action ships cooked from its `.frt` document and raw from its
+// legacy file (`.frtinputmap`, `.frtinputaction`), which only its own reader takes.
 [[nodiscard]] FRT_CORE_API ECookKind GetCookKind (const SAssetData& Data) noexcept;
 }

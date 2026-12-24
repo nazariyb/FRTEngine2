@@ -28,10 +28,11 @@
  * Here: the step table, the file's reading and writing, which required steps a root lacks, and the gate's switch.
  * `migrate` runs the steps through the table (SMigrationStep::Run, or each part's SMigrationPart::Run, over an
  * SMigrateContext; M7 decision 19: MetaVerbs.h's MigrateMetas, Meta/MigrateMaterials.h's MigrateMaterialRefs and, as the
- * part documents.material, MigrateDocumentsMaterial); `validate` reports a root
- * that lacks one as MIG001 (Validation.h). The gate itself is the hosts' (FindMigrationGap, IsMigrationGateOn): CEngine opens a project behind
- * read-only and logs MIG001, the editor alone asks in a dialog (never in a scripted run), the project manager offers
- * the migration, and AssetTool refuses a writing run of every verb but `migrate` with exit code 1.
+ * parts documents.material and documents.input, MigrateDocumentsMaterial and Meta/MigrateInput.h's
+ * MigrateDocumentsInput); `validate` reports a root that lacks one as MIG001 (Validation.h). The gate itself is the
+ * hosts' (FindMigrationGap, IsMigrationGateOn): CEngine opens a project behind read-only and logs MIG001, the editor
+ * alone asks in a dialog (never in a scripted run), the project manager offers the migration, and AssetTool refuses a
+ * writing run of every verb but `migrate` with exit code 1.
  */
 namespace frt::config
 {
@@ -93,6 +94,24 @@ struct SMigrateContext
 	std::span<const std::filesystem::path> MaterialUseFiles;
 	std::span<const FStringLiteral> DryRunRecorded;      // a dry run: what its earlier steps would have recorded (above)
 	IMigrateOutput* Output = nullptr;                    // null: report nothing
+	FStringView ProjectSalt;                             // SProjectDescriptor::GetAssetSalt(): what a GUID made for a file of the project is salted with
+	std::span<const FStringLiteral> SkipParts;           // the parts RunMigrations does not run (SMigratePlan::RecordedParts)
+};
+
+/**
+ * One part of a step that migrates per kind, as the dispatcher left it (RunMigrations; a part's own function fills none).
+ * Of a part it skipped, since the root records it already, only the names, bSkipped, bComplete and bRecorded say anything.
+ */
+struct SMigratePartResult
+{
+	FStringLiteral Name;                 // "material"
+	FStringLiteral Recorded;             // "documents.material"
+	bool bSkipped = false;               // not run: SMigrateContext::SkipParts names it
+	bool bComplete = false;
+	bool bRecorded = false;              // it is in Migrations.yml now
+	bool bWasRecorded = false;           // it was before this run
+	uint32 Changed = 0u;
+	uint32 Refused = 0u;
 };
 
 /**
@@ -112,14 +131,16 @@ struct SMigrateResult
 	std::vector<FString> Refused;        // files left as they are, each needing a person (mount paths): not complete
 	std::vector<SDiagnostic> Problems;   // why, and what the writer or the VCS refused (VCS002); never the record's judge
 	FString Error;                       // nothing done: Migrations.yml unreadable, a comparison difference aborted the root
+	std::vector<SMigratePartResult> Parts;   // a step that migrates per kind: each available part, in the table's order
 };
 
 /**
- * A part of a step that migrates per kind (M7 decision 19: `documents` has `material` from M7 and `input` from M10): the
+ * A part of a step that migrates per kind (M7 decision 19: `documents` has `material` and `input`): the
  * ledger records each available part by its Recorded name ("documents.material"), and GetMissingMigrations asks for each
- * available part's, so a root lacking one is MIG001. Run: the part's function (null while it is unavailable, and for a
- * dev-only migration in a build without FRT_WITH_DEV_TOOLS); the dispatcher runs each available part of a step in order
- * and records each one that is complete on its own, so one kind left for a person keeps no other kind's record back.
+ * available part's, so a root lacking one is MIG001. Run: the part's function (it may be there while the part is not
+ * available yet; null for a dev-only migration in a build without FRT_WITH_DEV_TOOLS); the dispatcher runs each available
+ * part of a step in order and records each one that is complete on its own, so one kind left for a person keeps no other
+ * kind's record back.
  */
 struct SMigrationPart
 {

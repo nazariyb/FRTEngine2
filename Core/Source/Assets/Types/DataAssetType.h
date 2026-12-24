@@ -9,9 +9,11 @@
 
 
 /**
- * frt.DataAsset's loader (AssetManager-Design §6.4, §8.5, §8.9, §11.3; M6 decisions 2, 22, 23; piece H6): one IAssetType
- * for every data-asset type, whose payload is the plain reflected struct (`const SWeaponData*`), registered as
- * frt.DataAsset's SAssetTypeInfo::Runtime (Assets/CoreAssetTypes.cpp).
+ * The loader of data assets (AssetManager-Design §6.2, §6.4, §8.5, §8.9, §11.3; M6 decisions 2, 22, 23): the payload is the
+ * plain reflected struct (`const SWeaponData*`), whatever its type. One class, one instance per asset type whose documents
+ * the DataAsset builder cooks: frt.DataAsset, for every reflected type of role DataAsset that no asset type names, and Core's
+ * document types with an asset type of their own, frt.InputActionMap and frt.InputAction. An instance's GetInfo is the
+ * registered entry (Assets/CoreAssetTypes.cpp).
  *
  * - Decode (worker) reads the Header chunk the DataAsset builder wrote (Assets/Types/CookedContainer.h) and checks it
  *   against the registry's type: TypeVersion, TypeId (XXH3 of the type's name or one of its FormerTypeNames), the cook
@@ -34,6 +36,8 @@
 namespace frt::assets
 {
 [[nodiscard]] FRT_CORE_API const IAssetType& GetDataAssetType () noexcept;
+[[nodiscard]] FRT_CORE_API const IAssetType& GetInputActionMapType () noexcept;
+[[nodiscard]] FRT_CORE_API const IAssetType& GetInputActionType () noexcept;
 
 /**
  * The residency pool the data-asset, table and raw types name (IAssetType::GetPool): the asset stage's CpuData pool, set

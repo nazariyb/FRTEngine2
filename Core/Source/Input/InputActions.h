@@ -7,6 +7,8 @@
 #include "Containers/Array.h"
 #include "Containers/String.h"
 #include "Containers/StringMap.h"
+#include "Input/InputActionData.h"
+#include "Input/InputBindingText.h"
 #include "Input/InputTypes.h"
 
 
@@ -14,40 +16,12 @@ namespace frt::input
 {
 class CInputSystem;
 
-enum class EInputActionKind : uint8
-{
-	Button = 0u,
-	Axis
-};
-
-enum class EInputBindingType : uint8
-{
-	Key = 0u,
-	MouseButton,
-	GamepadButton,
-	GamepadAxis
-};
-
 enum class EInputActionEventType : uint8
 {
 	Pressed = 0u,
 	Released,
 	Held,
 	ValueChanged
-};
-
-
-struct SInputBinding
-{
-	EInputBindingType Type = EInputBindingType::Key;
-	KeyCode Key = KeyCode::Unknown;
-	EMouseButton MouseButton = EMouseButton::Left;
-	EGamepadButton GamepadButton = EGamepadButton::A;
-	EGamepadAxis GamepadAxis = EGamepadAxis::LeftX;
-	uint8 GamepadIndex = 0u;
-	SFlags<EInputModifier> Modifiers = EInputModifier::None;
-	float Scale = 1.0f;
-	float Deadzone = 0.0f;
 };
 
 
@@ -84,15 +58,6 @@ FRT_CORE_API bool SaveInputActionDefinition (
 FRT_CORE_API bool SaveInputActionDefinitionToStream (
 	std::ostream& Stream,
 	const SInputActionDefinition& Action);
-
-
-struct SInputActionState
-{
-	bool bDown = false;
-	bool bPressed = false;
-	bool bReleased = false;
-	float Value = 0.0f;
-};
 
 
 class FRT_CORE_API CInputActionMap

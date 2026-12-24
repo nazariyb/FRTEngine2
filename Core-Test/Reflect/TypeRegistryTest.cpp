@@ -675,16 +675,15 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 		{ "BlenderVersion", ETagType::Name, ETagFlags::None } });   // M9c decision 35: appended
 	ExpectKeys("frt.Mesh", { { "VertexCount", ETagType::Int64, ETagFlags::None },
 		{ "TriangleCount", ETagType::Int64, ETagFlags::None } });
-	ExpectKeys("frt.InputActionMap", { { "Actions", ETagType::Name, ETagFlags::MultiValue } });
-	ExpectKeys("frt.InputAction", { { "ValueType", ETagType::Name, ETagFlags::None } });
 	ExpectKeys("frt.Unknown", {});
 	ExpectKeys("frt.Raw", {});
 	ExpectKeys("frt.DataTable", {});
-	// frt.Material is no import-facts type since M7 (decision 2): graphics::SMaterialData, a data asset whose keys are its
-	// fields (Core-Test/Graphics/MaterialDataTest.cpp), in the same slot and still with no functions.
+	// frt.Material and the two input types are no import-facts types: data assets whose keys are their fields
+	// (Core-Test/Graphics/MaterialDataTest.cpp, Core-Test/Input/InputDocumentsTest.cpp), in the same slots and with no
+	// functions.
 
-	// Each is Core's, bound and finalized, with no functions and so no CodeStamp; core_types names them. All but
-	// frt.Material are Plain.
+	// Each is Core's, bound and finalized, with no functions and so no CodeStamp; core_types names them. The three document
+	// types are data assets, the others Plain.
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const SCoreTypeIds& ids = core_types::Get();
 	const TypeId expected[] = { ids.Unknown, ids.Raw, ids.Texture, ids.Model, ids.Mesh, ids.Material, ids.InputActionMap,
@@ -697,7 +696,8 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 		const STypeInfo& info = *registry.Get(expected[i]);
 		EXPECT_EQ(info.Name, names[i]);
 		EXPECT_TRUE(info.bCore && info.bBound && info.bFinalized && !info.bRefused) << names[i];
-		EXPECT_EQ(info.Role, expected[i] == ids.Material ? ETypeRole::DataAsset : ETypeRole::Plain) << names[i];
+		const bool bDocument = expected[i] == ids.Material || expected[i] == ids.InputActionMap || expected[i] == ids.InputAction;
+		EXPECT_EQ(info.Role, bDocument ? ETypeRole::DataAsset : ETypeRole::Plain) << names[i];
 		EXPECT_EQ(info.Module, "Core");
 		EXPECT_FALSE(info.Schema.CodeStamp.IsValid()) << names[i];
 		EXPECT_TRUE(info.Schema.SchemaHashDev.IsValid() && info.Schema.DefaultsHash.IsValid()) << names[i];

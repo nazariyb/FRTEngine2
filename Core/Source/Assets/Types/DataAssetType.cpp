@@ -14,7 +14,7 @@
 #include "Reflect/TypeRegistry.h"
 
 
-// frt.DataAsset's loader (DataAssetType.h).
+// The loader of data assets (DataAssetType.h).
 namespace frt::assets
 {
 namespace
@@ -120,9 +120,10 @@ FString CheckDataHeader (const SCookedDataView& View, const reflect::STypeInfo& 
 class CDataAssetType final : public IAssetType
 {
 public:
-	CDataAssetType () noexcept
+	// The asset type InInfo describes: this fills in what every data asset has in common.
+	explicit CDataAssetType (const SAssetTypeInfo& InInfo) noexcept
+		: Info(InInfo)
 	{
-		Info.Name = "frt.DataAsset";
 		Info.TypeVersion = DataAssetTypeVersion;
 		Info.Runtime = this;
 	}
@@ -253,7 +254,20 @@ private:
 
 const IAssetType& GetDataAssetType () noexcept
 {
-	static const CDataAssetType type;
+	static const CDataAssetType type({ .Name = "frt.DataAsset" });
+	return type;
+}
+
+const IAssetType& GetInputActionMapType () noexcept
+{
+	static const CDataAssetType type({ .Name = "frt.InputActionMap", .Role = EAssetRole::Primary, .PrimaryAlias = "InputMap",
+		.DocumentType = "frt.InputActionMap" });
+	return type;
+}
+
+const IAssetType& GetInputActionType () noexcept
+{
+	static const CDataAssetType type({ .Name = "frt.InputAction", .DocumentType = "frt.InputAction" });
 	return type;
 }
 

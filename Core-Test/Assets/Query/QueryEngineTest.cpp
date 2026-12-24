@@ -199,16 +199,17 @@ TEST_F(QueryEngineTest, ASubAssetIsAdmittedByTheAlternativeThatNamesItsType)
 
 TEST_F(QueryEngineTest, NameTagsCompareUnderThePortableFold)
 {
-	EXPECT_EQ(Query(View(), "ValueType=button"), List({ "/Project/Input/IA_Jump.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "ValueType:AX"), List({ "/Project/Input/IA_Move.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "ValueType in (Axis, Button)").size(), 2u);
+	// An enum's entries by name: whole ones, since an enum key is no text.
+	EXPECT_EQ(Query(View(), "Kind=button"), List({ "/Project/Input/IA_Jump.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "Kind:AXIS"), List({ "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "Kind in (Axis, Button)").size(), 2u);
 	// MultiValue: any value matches; Ne means no value equals.
-	EXPECT_EQ(Query(View(), "Actions:Mo"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
-	EXPECT_EQ(Query(View(), "Actions=jump"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
-	EXPECT_TRUE(Query(View(), "Actions!=Jump").empty());
-	EXPECT_EQ(Query(View(), "Actions!=Fire"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
+	EXPECT_EQ(Query(View(), "Actions.Name:Mo"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
+	EXPECT_EQ(Query(View(), "Actions.Name=jump"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
+	EXPECT_TRUE(Query(View(), "Actions.Name!=Jump").empty());
+	EXPECT_EQ(Query(View(), "Actions.Name!=Fire"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
 	SAssetQuery contains;
-	contains.Where("Actions", ECompare::Contains, STagValue::FromName("OV"));
+	contains.Where("Actions.Name", ECompare::Contains, STagValue::FromName("OV"));
 	EXPECT_EQ(Query(View(), contains), List({ "/Project/Input/IMC_Default.frtinputmap" }));
 }
 
@@ -283,7 +284,7 @@ TEST_F(QueryEngineTest, GraphTermsFollowResolvedEdges)
 		"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
 	EXPECT_EQ(Query(View(), "dep:~SM_Rock"), List({ "/Project/Materials/M_Rock.frtmat.yml", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "dep:IMC_Default"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "dep:IMC_Default ValueType=Axis"), List({ "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "dep:IMC_Default Kind=Axis"), List({ "/Project/Input/IA_Move.frtinputaction" }));
 	// Masks: every bit must be on the edge.
 	SAssetQuery hard;
 	hard.References("/Project/Textures/T_Rock.png", false, EDepFlags::Hard);
@@ -535,7 +536,7 @@ TEST_F(QueryEngineTest, AnyOfGroupsOrTheirAlternatives)
 {
 	EXPECT_EQ(Query(View(), "type:Texture (Width>=4096 or HasAlpha=true)"), List({ "/Project/Textures/Hero/T_Hero.png",
 		"/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "ValueType=Axis or MeshCount>=2"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Models/SM_Rock.gltf" }));
+	EXPECT_EQ(Query(View(), "Kind=Axis or MeshCount>=2"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Models/SM_Rock.gltf" }));
 	EXPECT_EQ(Query(View(), "(dir:/Project/Input or dir:/Project/Models) (is:primary or gltf)"), List({ "/Project/Input/IMC_Default.frtinputmap",
 		"/Project/Models/SM_Rock.gltf" }));
 	// A sub-asset type named inside an alternative brings its sub-assets in.
@@ -560,8 +561,9 @@ TEST_F(QueryEngineTest, OrderLimitAndOffsetShapeADeterministicResult)
 	const std::vector<FString> descending = Query(View(), "dir:/Project/Textures dir:/Project/Input order:Width desc");
 	EXPECT_EQ(descending[0], "/Project/Textures/Hero/T_Hero.png");
 	EXPECT_EQ(descending[5], "/Project/Input/IA_Jump.frtinputaction");
-	// Text order, system columns.
-	EXPECT_EQ(Query(View(), "type:InputAction order:ValueType"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Input/IA_Jump.frtinputaction" }));
+	// An enum's order is its values' (Button before Axis), text order, system columns.
+	EXPECT_EQ(Query(View(), "type:InputAction order:Kind"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "type:InputAction order:Kind desc"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Input/IA_Jump.frtinputaction" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Size limit:2"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Name limit:1"), List({ "/Project/Textures/Hero/T_Hero.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Name desc limit:1"), List({ "/Project/Textures/T_Sand.png" }));
@@ -922,11 +924,11 @@ TEST_F(QueryEngineTest, TheCompiledPlanDescribesTypedTerms)
 	SCompiledQuery compiled;
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("type:Texture Width>=4096 order:Width desc limit:5"), compiled));
 	EXPECT_EQ(DescribeCompiledQuery(compiled), "records:Assets types:frt.Texture where:frt.Texture.Width Ge 4096 order:Width desc limit:5");
-	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5 Name:x"), compiled) == false);
+	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5 Nope:x"), compiled) == false);
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5"), compiled));
 	EXPECT_EQ(DescribeCompiledQuery(compiled), "records:Assets where:frt.Model.VertexCount,frt.Mesh.VertexCount Gt real:2.5");
-	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("ValueType:Bu dir=/Project/Input"), compiled));
-	EXPECT_TRUE(DescribeCompiledQuery(compiled).View().Contains("where:frt.InputAction.ValueType Prefix \"bu\"")) << DescribeCompiledQuery(compiled).CStr();
+	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("Actions.Name:Ju dir=/Project/Input"), compiled));
+	EXPECT_TRUE(DescribeCompiledQuery(compiled).View().Contains("where:frt.InputActionMap.Actions.Name Prefix \"ju\"")) << DescribeCompiledQuery(compiled).CStr();
 	EXPECT_EQ(DescribeCompiledQuery(SCompiledQuery {}), "");
 }
 
@@ -942,7 +944,7 @@ TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 	delta.RecordUpserts.push_back(MakeRecord("/Project/Data/Crown.frt", types.Relic, "Document"));
 	Store.Commit(std::move(delta));
 	const FStringView tokens[] = { "type:Texture", "type:Mesh", "t:Raw", "type:Bogus", "Width>=1024", "Width<'1'", "Width:abc", "HasAlpha=true",
-		"VertexCount>10", "Actions:J", "ValueType=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
+		"VertexCount>10", "Actions.Name:J", "Kind=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
 		"rock", "\"textures/t\"", "ref:T_Rock", "ref:~/Project/Textures/T_Rock.png", "dep:~SM_Rock", "dep:Readme", "ref:/Project/Models/SM_Rock.gltf#mesh:Rock",
 		"is:unused", "is:broken-ref", "is:redirected", "is:problem", "$Size>100", "$Type=Model", "$Name:t", "$Referencers>0", "$Bogus=1",
 		"rows", "table:DT_Ammo", "order:Width", "order:$Size desc", "limit:3", "or", "(", ")", "Width in (1, 2)", "$Labels in (Hero, Environment)",

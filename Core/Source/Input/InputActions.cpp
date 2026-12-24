@@ -11,50 +11,6 @@
 #include "Platform/Platform.h"
 
 
-FRT_DECLARE_ENUM_REFLECTION(
-	frt::input::EInputActionKind,
-	FRT_ENUM_ENTRY(frt::input::EInputActionKind, Button),
-	FRT_ENUM_ENTRY(frt::input::EInputActionKind, Axis)
-);
-
-FRT_DECLARE_ENUM_REFLECTION(
-	frt::input::EInputBindingType,
-	FRT_ENUM_ENTRY(frt::input::EInputBindingType, Key),
-	FRT_ENUM_ENTRY(frt::input::EInputBindingType, MouseButton),
-	FRT_ENUM_ENTRY(frt::input::EInputBindingType, GamepadButton),
-	FRT_ENUM_ENTRY(frt::input::EInputBindingType, GamepadAxis)
-);
-
-FRT_DECLARE_ENUM_REFLECTION(
-	frt::input::EGamepadButton,
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, A),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, B),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, X),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, Y),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, LeftBumper),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, RightBumper),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, Back),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, Start),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, Guide),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, LeftStick),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, RightStick),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadUp),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadDown),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadLeft),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadRight)
-);
-
-FRT_DECLARE_ENUM_REFLECTION(
-	frt::input::EGamepadAxis,
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, LeftX),
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, LeftY),
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightX),
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightY),
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, LeftTrigger),
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightTrigger)
-);
-
-
 namespace frt::input
 {
 namespace
@@ -62,280 +18,11 @@ namespace
 	static constexpr int32 InputActionsFileVersion = 1;
 	static constexpr int32 InputActionDefinitionVersion = 1;
 
-	// Enum names as people write them: "Left_Shift", "left-shift" and "Left Shift" are LeftShift.
-	FString NormalizeEnumToken (FStringView Value)
-	{
-		FString normalized(Value);
-		normalized.RemoveAll('_');
-		normalized.RemoveAll('-');
-		normalized.RemoveAll(' ');
-		return normalized;
-	}
-
-	bool TryParseKey (FStringView Value, KeyCode* OutCode)
-	{
-		FString normalized = NormalizeEnumToken(Value);
-		if (normalized.Len() == 1u && ascii::IsDigit(normalized[0]))
-		{
-			normalized.InsertAt(0, "Digit");
-		}
-		return enum_::TryParse(normalized, OutCode, true);
-	}
-
-	bool TryParseMouseButton (FStringView Value, EMouseButton* OutButton)
-	{
-		const FString normalized = NormalizeEnumToken(Value);
-		return enum_::TryParse(normalized, OutButton, true);
-	}
-
-	bool TryParseGamepadButton (FStringView Value, EGamepadButton* OutButton)
-	{
-		const FString normalized = NormalizeEnumToken(Value);
-		return enum_::TryParse(normalized, OutButton, true);
-	}
-
-	bool TryParseGamepadAxis (FStringView Value, EGamepadAxis* OutAxis)
-	{
-		const FString normalized = NormalizeEnumToken(Value);
-		return enum_::TryParse(normalized, OutAxis, true);
-	}
-
-	// A reflected enum's name, or Fallback for a value outside the reflected set.
-	template <enum_::ReflectedEnum E>
-	FStringLiteral ToStringOr (E Value, FStringLiteral Fallback)
-	{
-		const FStringLiteral name = enum_::ToString(Value);
-		return name.IsEmpty() ? Fallback : name;
-	}
-
-	FStringLiteral KeyToString (KeyCode Code)
-	{
-		return ToStringOr(Code, "unknown");
-	}
-
-	FStringLiteral MouseButtonToString (EMouseButton Button)
-	{
-		return ToStringOr(Button, "left");
-	}
-
-	FStringLiteral GamepadButtonToString (EGamepadButton Button)
-	{
-		return ToStringOr(Button, "a");
-	}
-
-	FStringLiteral GamepadAxisToString (EGamepadAxis Axis)
-	{
-		return ToStringOr(Axis, "leftx");
-	}
-
-	bool TryParseActionKind (FStringView Value, EInputActionKind* OutKind)
-	{
-		const FString normalized = NormalizeEnumToken(Value);
-		return enum_::TryParse(normalized, OutKind, true);
-	}
-
 	FStringLiteral ActionKindToString (EInputActionKind Kind)
 	{
-		return ToStringOr(Kind, "button");
-	}
-
-	bool TryParseBindingType (FStringView Value, EInputBindingType* OutType)
-	{
-		const FString normalized = NormalizeEnumToken(Value);
-		return enum_::TryParse(normalized, OutType, true);
-	}
-
-	FStringLiteral BindingTypeToString (EInputBindingType Type)
-	{
-		return ToStringOr(Type, "key");
-	}
-
-	// "Shift|Ctrl": names ignore A-Z case, as enum names do; unknown ones are skipped.
-	SFlags<EInputModifier> ParseModifiers (FStringView Value)
-	{
-		SFlags<EInputModifier> result = EInputModifier::None;
-		for (const FStringView token : Value.Split('|', EStringSplit::Trim))
-		{
-			const auto matches = [token] (FStringView Name) { return token.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-			if (matches("shift"))
-			{
-				result += EInputModifier::Shift;
-			}
-			else if (matches("ctrl") || matches("control"))
-			{
-				result += EInputModifier::Ctrl;
-			}
-			else if (matches("alt"))
-			{
-				result += EInputModifier::Alt;
-			}
-			else if (matches("super") || matches("win"))
-			{
-				result += EInputModifier::Super;
-			}
-			else if (matches("capslock"))
-			{
-				result += EInputModifier::CapsLock;
-			}
-			else if (matches("numlock"))
-			{
-				result += EInputModifier::NumLock;
-			}
-		}
-
-		return result;
-	}
-
-	// "<type> <key, button or axis> [option=value ...]", separated by whitespace.
-	bool TryParseBinding (FStringView Value, SInputBinding* OutBinding)
-	{
-		const FStringSplitRange tokens = Value.SplitWhitespace();
-		auto token = tokens.begin();
-		EInputBindingType type = EInputBindingType::Key;
-		if (token == tokens.end() || !TryParseBindingType(*token, &type))
-		{
-			return false;
-		}
-
-		SInputBinding binding = {};
-		binding.Type = type;
-
-		if (++token == tokens.end())
-		{
-			return false;
-		}
-
-		bool parsedPrimary = false;
-		switch (type)
-		{
-			case EInputBindingType::Key: parsedPrimary = TryParseKey(*token, &binding.Key);
-				break;
-			case EInputBindingType::MouseButton: parsedPrimary = TryParseMouseButton(*token, &binding.MouseButton);
-				break;
-			case EInputBindingType::GamepadButton: parsedPrimary = TryParseGamepadButton(*token, &binding.GamepadButton);
-				break;
-			case EInputBindingType::GamepadAxis: parsedPrimary = TryParseGamepadAxis(*token, &binding.GamepadAxis);
-				break;
-			default: break;
-		}
-
-		if (!parsedPrimary)
-		{
-			return false;
-		}
-
-		// Options: a token without '=', or with a value that does not parse, is skipped.
-		while (++token != tokens.end())
-		{
-			const FStringView option = *token;
-			const SStringSplit keyValue = option.SplitFirst('=');
-			if (!keyValue)
-			{
-				continue;
-			}
-
-			const auto matches = [&keyValue] (FStringView Name) { return keyValue.Left.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-			const FStringView value = keyValue.Right.TrimQuotes("\"'");
-
-			if (matches("scale"))
-			{
-				binding.Scale = value.ToFloat().value_or(binding.Scale);
-			}
-			else if (matches("deadzone"))
-			{
-				binding.Deadzone = value.ToFloat().value_or(binding.Deadzone);
-			}
-			else if (matches("mods") || matches("modifiers"))
-			{
-				binding.Modifiers = ParseModifiers(value);
-			}
-			else if (matches("gamepad"))
-			{
-				binding.GamepadIndex = value.TryParse<uint8>().value_or(binding.GamepadIndex);
-			}
-		}
-
-		*OutBinding = binding;
-		return true;
-	}
-
-	// Floats are written shortest-round-trip, so they read back exactly.
-	FString BindingToString (const SInputBinding& Binding)
-	{
-		FString text;
-		text << BindingTypeToString(Binding.Type) << ' ';
-
-		switch (Binding.Type)
-		{
-			case EInputBindingType::Key: text << KeyToString(Binding.Key);
-				break;
-			case EInputBindingType::MouseButton: text << MouseButtonToString(Binding.MouseButton);
-				break;
-			case EInputBindingType::GamepadButton: text << GamepadButtonToString(Binding.GamepadButton);
-				break;
-			case EInputBindingType::GamepadAxis: text << GamepadAxisToString(Binding.GamepadAxis);
-				break;
-			default: break;
-		}
-
-		if (Binding.Scale != 1.0f)
-		{
-			text << " scale=" << Binding.Scale;
-		}
-		if (Binding.Deadzone > 0.0f)
-		{
-			text << " deadzone=" << Binding.Deadzone;
-		}
-		if (Binding.GamepadIndex != 0u)
-		{
-			text << " gamepad=" << static_cast<uint32>(Binding.GamepadIndex);
-		}
-		if (Binding.Modifiers.HasFlag(EInputModifier::Shift)
-			|| Binding.Modifiers.HasFlag(EInputModifier::Ctrl)
-			|| Binding.Modifiers.HasFlag(EInputModifier::Alt)
-			|| Binding.Modifiers.HasFlag(EInputModifier::Super)
-			|| Binding.Modifiers.HasFlag(EInputModifier::CapsLock)
-			|| Binding.Modifiers.HasFlag(EInputModifier::NumLock))
-		{
-			text << " mods=";
-			bool first = true;
-			auto append = [&text, &first] (const char* name)
-			{
-				if (!first)
-				{
-					text << '|';
-				}
-				first = false;
-				text << name;
-			};
-
-			if (Binding.Modifiers.HasFlag(EInputModifier::Shift))
-			{
-				append("Shift");
-			}
-			if (Binding.Modifiers.HasFlag(EInputModifier::Ctrl))
-			{
-				append("Ctrl");
-			}
-			if (Binding.Modifiers.HasFlag(EInputModifier::Alt))
-			{
-				append("Alt");
-			}
-			if (Binding.Modifiers.HasFlag(EInputModifier::Super))
-			{
-				append("Super");
-			}
-			if (Binding.Modifiers.HasFlag(EInputModifier::CapsLock))
-			{
-				append("CapsLock");
-			}
-			if (Binding.Modifiers.HasFlag(EInputModifier::NumLock))
-			{
-				append("NumLock");
-			}
-		}
-
-		return text;
+		static constexpr FStringLiteral Fallback = "button";
+		const FStringLiteral name = enum_::ToString(Kind);
+		return name.IsEmpty() ? Fallback : name;
 	}
 }
 
@@ -383,7 +70,7 @@ bool CInputActionMap::LoadFromFile (const std::filesystem::path& Path)
 		if (key == "type")
 		{
 			EInputActionKind kind = currentAction->Kind;
-			if (TryParseActionKind(value, &kind))
+			if (ParseInputActionKind(value, kind))
 			{
 				currentAction->Kind = kind;
 			}
@@ -393,7 +80,7 @@ bool CInputActionMap::LoadFromFile (const std::filesystem::path& Path)
 		if (key == "bind")
 		{
 			SInputBinding binding;
-			if (TryParseBinding(value, &binding))
+			if (ParseInputBinding(value, binding))
 			{
 				currentAction->Bindings.Add(binding);
 			}
@@ -430,7 +117,7 @@ bool CInputActionMap::SaveToStream (std::ostream& Stream) const
 		Stream << "type: " << ActionKindToString(action.Kind) << "\n";
 		for (const SInputBinding& binding : action.Bindings)
 		{
-			Stream << "bind: " << BindingToString(binding) << "\n";
+			Stream << "bind: " << FormatInputBinding(binding) << "\n";
 		}
 		Stream << "\n";
 	}
@@ -477,7 +164,7 @@ bool LoadInputActionDefinition (const std::filesystem::path& Path, SInputActionD
 		if (key == "type")
 		{
 			EInputActionKind kind = action.Kind;
-			if (TryParseActionKind(value, &kind))
+			if (ParseInputActionKind(value, kind))
 			{
 				action.Kind = kind;
 			}

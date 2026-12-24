@@ -53,7 +53,8 @@
  *	DATA004  an enum value that names no enumerator (error)
  *	DATA005  a reference to a type its field's `AllowedTypes` does not list (error)
  *	DATA006  a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) (error)
- *	DATA007  a `meta::Validate` function failed (the validator's severity; error by default)
+ *	DATA007  a `meta::Validate` function failed (the validator's severity; error by default), or an input binding cannot be
+ *	         read (error) or has an option its kind ignores (warning)
  *	DATA008  a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling (warning; error for a
  *	         ragged row)
  *	DATA009  a value its field cannot hold: text in a number or bool field, a number past the field's width, a malformed

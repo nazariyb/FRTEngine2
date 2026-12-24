@@ -527,7 +527,10 @@ private:
 		const FString path = ActionPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 64u + random.Below(512u), EFileClass::Asset));
 		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().InputAction, "Input.Legacy", random);
-		record.Tags = { STagDecl { "ValueType", STagValue::FromName(random.Below(2u) == 0u ? "Button" : "Axis") } };
+		STagValue kind;
+		kind.Type = ETagType::Enum;   // an input action's Kind: Button or Axis
+		kind.Bits = random.Below(2u);
+		record.Tags = { STagDecl { "Kind", kind } };
 		for (uint32 j = 1u; j <= 3u; ++j)
 		{
 			record.Edges.push_back(Edge(ActionPath((K + j * 37u) % Report.Actions), EDepFlags::Path, FString::Format("actions[{}]", j)));
@@ -600,7 +603,7 @@ private:
 		for (uint32 j = 0u; j < 4u; ++j)
 		{
 			const uint32 action = Report.Actions != 0u ? random.Below(Report.Actions) : 0u;
-			record.Tags.push_back(STagDecl { "Actions", STagValue::FromName(FString::Format("{}_{}", Word(action), action)) });
+			record.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName(FString::Format("{}_{}", Word(action), action)) });
 			record.Edges.push_back(Edge(ActionPath(action), EDepFlags::Path, FString::Format("actions[{}]", j)));
 		}
 		Add(std::move(record));
