@@ -20,6 +20,7 @@
 //   and a former name that is another asset's; the mount refuses a view of other records than the file's;
 // - a table whose keys are not what this executable cooks - a meta::CookTag taken away or added, a computed tag gone or of
 //   another type, meta::CookRowTags, a type that is primary no more - is refused with LOAD005 naming the type and the key;
+// - types out of order, and former names that are not each type's own run, are refused;
 // - a hostile file is refused or read, never read past its end: every field of the entries and columns set to values that do
 //   not fit, and 10,000 random byte flips, each behind corrected checksums and with an inaccessible page after the last byte;
 // - a cooked sub-asset (a texture's variant) is a record with its own chunks and "file#label" paths (its file's former path
@@ -1013,6 +1014,72 @@ TEST(CookedRegistryTest, TheMountRefusesATableWhoseKeysThisExecutableDoesNotCook
 	EXPECT_EQ(registry.GetView()->Rows[0].Type, reflect::InvalidTypeId);
 }
 
+TEST(CookedRegistryTest, TheMountRefusesTypesOutOfOrderAndFormerNamesThatAreNotEachTypesOwn)
+{
+	CQueryableRegistry source(2u);
+	ASSERT_TRUE(source.Types.IsRegistered());
+	const std::vector<uint8> nameless = Write(source.Desc);
+	for (SCookedTypeDesc& type : source.Desc.Types)
+	{
+		if (type.Kind == ECookedTypeKind::Reflected)
+		{
+			type.FormerNames = { FString::Format("{}.Old", type.Name), FString::Format("{}.Older", type.Name) };
+		}
+	}
+	const std::vector<uint8> good = Write(source.Desc);
+	ASSERT_FALSE(good.empty());
+	CCookedRegistry registry;
+	SDiagnostic error;
+	SCookedMountOptions options;
+	options.Target = GetCurrentTarget();
+	ASSERT_TRUE(registry.MountBytes(good, options, "test.bin", &error)) << error.Message.CStr();
+	uint32 withNames = 0u;
+	for (const SCookedType& type : registry.GetTypes())
+	{
+		EXPECT_EQ(type.FormerNames.size(), type.Kind == ECookedTypeKind::Reflected && type.Name != "CatalogTest.Helmet" ? 2u : 0u)
+			<< FString(type.Name).CStr();
+		withNames += type.FormerNames.empty() ? 0u : 1u;
+	}
+	ASSERT_GE(withNames, 4u);
+	const auto typesOf = [] (std::vector<uint8>& Bytes) { return const_cast<uint8*>(SectionOf(Bytes, ECookedSection::Types).data()); };
+	// The entries of two relatives of one kind, side by side: the records of each would be the other's.
+	const std::span<const SCookedType> types = registry.GetTypes();
+	const auto gear = std::find_if(types.begin(), types.end(), [] (const SCookedType& Type) { return Type.Name == "CatalogTest.Gear"; });
+	ASSERT_NE(gear, types.end());
+	const size_t gearAt = static_cast<size_t>(gear - types.begin()) * cooked_registry::TypeEntryBytes;
+	{
+		std::vector<uint8> bytes = nameless;
+		uint8* const entry = typesOf(bytes) + gearAt;
+		std::swap_ranges(entry, entry + cooked_registry::TypeEntryBytes, entry + cooked_registry::TypeEntryBytes);
+		FixSectionHash(bytes, ECookedSection::Types);
+		EXPECT_TRUE(Refuses(bytes, "has a malformed TYPES section: the types are not in order at CatalogTest.Gear"));
+	}
+	const auto formerOf = [&] (uint32 First, uint32 Count)
+	{
+		std::vector<uint8> bytes = good;
+		uint8* const entry = typesOf(bytes) + gearAt;
+		std::memcpy(entry + 20, &First, 4u);
+		std::memcpy(entry + 24, &Count, 4u);
+		FixSectionHash(bytes, ECookedSection::Types);
+		return bytes;
+	};
+	uint32 first = 0u;
+	std::memcpy(&first, SectionOf(good, ECookedSection::Types).data() + gearAt + 20, 4u);
+	EXPECT_TRUE(Refuses(formerOf(first + 2u, 2u), "the former names of CatalogTest.Gear are not where they belong")) << "the next type's";
+	EXPECT_TRUE(Refuses(formerOf(first, 3u), "malformed TYPES section: the former names of")) << "one of the next type's too";
+	EXPECT_TRUE(Refuses(formerOf(first, 1u), "malformed TYPES section: the former names of")) << "one is nobody's";
+	{
+		// The last type's: nothing comes after it that would be out of place.
+		std::vector<uint8> bytes = good;
+		uint8* const entry = typesOf(bytes) + (types.size() - 1u) * cooked_registry::TypeEntryBytes;
+		ASSERT_EQ(types.back().FormerNames.size(), 2u) << FString(types.back().Name).CStr();
+		const uint32 one = 1u;
+		std::memcpy(entry + 24, &one, 4u);
+		FixSectionHash(bytes, ECookedSection::Types);
+		EXPECT_TRUE(Refuses(bytes, "has a malformed TYPES section: its size does not fit its former names"));
+	}
+}
+
 
 namespace
 {
@@ -1144,7 +1211,8 @@ private:
 	std::vector<SAssetQuery> Queries;
 };
 
-constexpr ECookedSection HostileSections[] = { ECookedSection::Bundles, ECookedSection::TypeTables, ECookedSection::RowTables, ECookedSection::Primary, ECookedSection::Strings };
+constexpr ECookedSection HostileSections[] = { ECookedSection::Bundles, ECookedSection::Types, ECookedSection::TypeTables, ECookedSection::RowTables, ECookedSection::Primary,
+	ECookedSection::Strings };
 }
 
 TEST(CookedRegistryTest, AFileWithAnyOffsetOrCountChangedIsRefusedOrReadWithinItsBytes)
@@ -1178,7 +1246,8 @@ TEST(CookedRegistryTest, AFileWithAnyOffsetOrCountChangedIsRefusedOrReadWithinIt
 			}
 		}
 	};
-	// Every u32 of the entries and columns (an offset is two), of the bundles' members and the primary names, and every string's length.
+	// Every u32 of the entries and columns (an offset is two), of the bundles' members, the types and the primary names, and every
+	// string's length.
 	for (const ECookedSection kind : HostileSections)
 	{
 		const std::span<const uint8> section = SectionOf(good, kind);

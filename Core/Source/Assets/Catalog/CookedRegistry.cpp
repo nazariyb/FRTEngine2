@@ -9,6 +9,7 @@
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/ByteStream.h"
 #include "Assets/Catalog/CatalogQuery.h"
 #include "Assets/Catalog/CatalogView.h"
 #include "Assets/PrimaryAssetId.h"
@@ -624,7 +625,8 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			return malformed(ECookedSection::Types, "its count does not fit");
 		}
 		const uint8* former = bytes.data() + static_cast<size_t>(typeCount) * TypeEntryBytes;
-		const uint64 formerSlots = (bytes.size() - static_cast<uint64>(typeCount) * TypeEntryBytes) / 4u;
+		const uint64 formerBytes = bytes.size() - static_cast<uint64>(typeCount) * TypeEntryBytes;
+		uint64 formerRead = 0u;   // each type's follow the last one's
 		Types.resize(typeCount);
 		for (uint32 i = 0u; i < typeCount; ++i)
 		{
@@ -642,6 +644,10 @@ FString CCookedRegistry::SImpl::ParseSections ()
 				return malformed(ECookedSection::Types, FString::Format("the name hash of {} does not match its name", type.Name));
 			}
 			type.Kind = static_cast<ECookedTypeKind>(entry[12]);
+			if (i > 0u && (type.Kind != Types[i - 1u].Kind ? type.Kind < Types[i - 1u].Kind : binary::CompareBytes(Types[i - 1u].Name, type.Name) >= 0))
+			{
+				return malformed(ECookedSection::Types, FString::Format("the types are not in order at {}", type.Name));
+			}
 			type.Flags = LoadU16(entry + 14);
 			type.TypeVersion = LoadU32(entry + 16);
 			const uint32 formerFirst = LoadU32(entry + 20);
@@ -649,10 +655,11 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			type.SchemaHash = LoadHash(entry + 32);
 			type.DefaultsHash = LoadHash(entry + 52);
 			type.LayoutHash = LoadHash(entry + 72);
-			if (static_cast<uint64>(formerFirst) + formerCount > formerSlots)
+			if (formerFirst != formerRead || formerCount > formerBytes / 4u - formerRead)
 			{
-				return malformed(ECookedSection::Types, FString::Format("the former names of {} lie outside the section", type.Name));
+				return malformed(ECookedSection::Types, FString::Format("the former names of {} are not where they belong", type.Name));
 			}
+			formerRead += formerCount;
 			for (uint32 f = 0u; f < formerCount; ++f)
 			{
 				const std::optional<FStringView> formerName = ReadPoolString(StringsPool, LoadU32(former + (static_cast<size_t>(formerFirst) + f) * 4u));
@@ -662,6 +669,10 @@ FString CCookedRegistry::SImpl::ParseSections ()
 				}
 				type.FormerNames.push_back(*formerName);
 			}
+		}
+		if (formerRead * 4u != formerBytes)
+		{
+			return malformed(ECookedSection::Types, "its size does not fit its former names");
 		}
 	}
 

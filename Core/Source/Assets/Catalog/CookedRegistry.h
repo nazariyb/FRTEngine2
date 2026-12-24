@@ -73,7 +73,8 @@
  *   Types      Count T: 96-byte entries { u64 NameHash (XXH3_64 of the stable name); u32 Name (STRINGS); u8 Kind
  *              (ECookedTypeKind); u8 0; u16 Flags (1: LayoutHash checked); u32 TypeVersion; u32 FormerFirst; u32
  *              FormerCount; u32 0; SchemaHash 20 B; DefaultsHash 20 B; LayoutHash 20 B; 4 zero bytes }, ascending by
- *              (Kind, name bytes), then u32 FormerNames[] (STRINGS offsets) that FormerFirst/FormerCount index.
+ *              (Kind, name bytes), then u32 FormerNames[] (STRINGS offsets) that FormerFirst/FormerCount index: each type's
+ *              after the last one's, and no other. A type is here for a record that names it or for its table below.
  *   TypeTables Count: a table per reflected type that has a record or a cooked key, by type name: what GetView gives a
  *              query of its Types (CatalogView.h). { u32 Type (TYPES); u32 Rows; u32 Columns; u32 0; u64 ColumnsAt; u64 IdsAt;
  *              u64 SubAssetsAt }, then the columns of all tables in that order { u32 Name (STRINGS); u8 TagType (ETagType);
