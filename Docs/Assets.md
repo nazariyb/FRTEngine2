@@ -3225,8 +3225,9 @@ skip.
 - **`AssetRegistry.bin`** (design §5.10; format 3 since M10): a header with its XXH3 and a 15-entry section table, each
   section 16-byte aligned with its own XXH3: `IDS`, `RECORDS`, `REMOVES`, `HARDDEPS`, `CLOSURE`, `ALIASES`, `PATHS`,
   `PRIMARY`, `BUNDLES`, `TYPES`, `TYPETABLES`, `ROWTABLES`, `NAMES`, `STRINGS`, `CHUNKS`. `CookId` is the BLAKE3-160 of
-  `CHUNKS` alone, so two cooks are the same only when their `AssetRegistry.bin` are too. `REMOVES` and `CLOSURE` are empty
-  until M12. `HARDDEPS` lists cooked targets only. `PATHS`: a path resolves in a package as in dev - each record's own path
+  `CHUNKS` alone, so two cooks are the same only when their `AssetRegistry.bin` are too. `REMOVES` is empty until M12;
+  `CLOSURE` stays empty: `HARDDEPS`, which lists cooked targets only, gives every closure (M10). `PATHS`: a path resolves
+  in a package as in dev - each record's own path
   unless another file's path differs from it only in case, each `FormerPath` only where dev resolves it to that record,
   and `path#key` through the table's path and its row key. `ALIASES`: every retired id that dev resolves, to what dev
   resolves it to (since M10 both sides take the id ledger's entries): the live aliases and, with `Safety.IdLedger` on, the
@@ -3239,10 +3240,12 @@ skip.
   package alike.
   `PRIMARY` holds each primary asset's name and since M10 the names it had before, as further entries whose text is the name
   it has now; a former name that dev resolves to nothing (`NAME003`) has no entry. Debug names are always written.
-- **What queries, bundles and names read in it** (M10). The cook writes the view that the editor's own queries run over
+- **What queries, bundles and names read in it** (M10). The cook writes the view that a game's runtime queries read in dev
   (`BuildCatalogView`, `Assets/Catalog/CatalogViewBuilder.h`), built when every record has its computed tags, and the mount
-  makes the same `SCatalogView` of the file's bytes: one executor answers both, so a query gives a package the answers it
-  gave the editor. The view's texts are `STRINGS` from its first byte on, unchanged; every other section's texts follow.
+  makes the same `SCatalogView` of the file's bytes: one executor answers both, so a game's query gives in a package the
+  answers it gave in Play. The editor's own queries (the panels, `assets query`) run on another executor, over the registry
+  ("Runtime queries (M10)"). The view's texts are `STRINGS` from its first byte on, unchanged; every other section's texts
+  follow.
   - `BUNDLES`: for each bundle of each shipped primary asset the direct members that ship, by id, ordered by (asset, hash
     of the bundle's name). A member that does not ship is left out, with a line in the cook's log for each. One that names no
     asset fails the cook like any other reference that does not resolve (`COOK001`). Two bundle names of one type with one hash
