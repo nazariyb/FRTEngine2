@@ -43,6 +43,7 @@
 #include "Config/Config.h"
 #include "Containers/String.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -66,6 +67,14 @@ static_assert(CanSubscribe<std::filesystem::path>);
 static_assert(!CanSubscribe<const char*>);
 static_assert(!CanSubscribe<FString>);
 
+
+// Renames a folder with files in it. Windows moves none while a file in it is open, and a virus scanner opens each new file in
+// its turn: this waits up to about ten seconds for the folder to be let go.
+testing::AssertionResult MoveFolder (const std::filesystem::path& From, const std::filesystem::path& To)
+{
+	FString error;
+	return platform::MoveFolderNoReplace(From, To, &error) ? testing::AssertionSuccess() : testing::AssertionFailure() << error.CStr();
+}
 
 const char* KindName (assets::EFileChange Kind)
 {
@@ -521,8 +530,7 @@ TEST_P(FileWatcherServiceTest, ARenamedDirectoryIsOneMovedAndWhatWasPendingBelow
 	Start(settings);
 
 	WriteText(File("Стара/Нове.txt"), "pending when the directory is renamed");
-	std::filesystem::rename(File("Стара"), File("Нова"), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Стара"), File("Нова")));
 	Flush();
 	ASSERT_TRUE(Recorder.HasOnly("Нова", assets::EFileChange::Moved)) << Recorder.Describe().CStr();
 	const assets::SFileChange& moved = *Recorder.Find("Нова")[0];
@@ -546,8 +554,7 @@ TEST_P(FileWatcherServiceTest, ADirectoryMovedOutIsOneRemovedForItsWholeSubtree)
 	filter.Prefix = "Геть/Глибше/b.txt";
 	Service->Subscribe(Content, filter, single.MakeCallback());
 
-	std::filesystem::rename(File("Геть"), Outside / "Геть", ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Геть"), Outside / "Геть"));
 	Flush();
 	ASSERT_EQ(Recorder.Changes.size(), 1u) << "S14: one record, no ghosts\n" << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].Kind, assets::EFileChange::Removed);
@@ -571,8 +578,7 @@ TEST_P(FileWatcherServiceTest, ADirectoryMovedInHasItsSubtreeEnumerated)
 	WriteText(package / FStringView("Вкладене/Ще/c.txt").ToPath(), "c");
 	Start();
 
-	std::filesystem::rename(package, File("Відновлений 恢复"), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(package, File("Відновлений 恢复")));
 	Flush();
 	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/a.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.HasOnly("Відновлений 恢复/Вкладене/b.txt", assets::EFileChange::Added)) << Recorder.Describe().CStr();
@@ -629,8 +635,7 @@ TEST_P(FileWatcherServiceTest, AFileMovedIntoADirectoryThatThenGoesIsRemovedWher
 	// where it was must be told although its entry remembered that X had moved away.
 	std::filesystem::rename(File("Звідки/X.txt"), File("Куди/X.txt"), ec);
 	ASSERT_FALSE(ec);
-	std::filesystem::rename(File("Куди"), Outside / "Куди", ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Куди"), Outside / "Куди"));
 	ASSERT_TRUE(PumpUntil([this] { return !Recorder.Find("Звідки/X.txt").empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
 	PumpUntil([] { return false; }, 300ms);
 	EXPECT_TRUE(Recorder.HasOnly("Звідки/X.txt", assets::EFileChange::Removed)) << Recorder.Describe().CStr();
@@ -671,10 +676,8 @@ TEST_P(FileWatcherServiceTest, ADirectoryRenamedTwiceIsOneMovedFromWhereItBegan)
 	Start(settings);
 
 	// A script's rename through a temporary name: a -> b -> c within milliseconds.
-	std::filesystem::rename(File("Перша"), File("Друга"), ec);
-	ASSERT_FALSE(ec);
-	std::filesystem::rename(File("Друга"), File("Третя"), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Перша"), File("Друга")));
+	ASSERT_TRUE(MoveFolder(File("Друга"), File("Третя")));
 	Flush();
 	ASSERT_TRUE(Recorder.HasOnly("Третя", assets::EFileChange::Moved)) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Find("Третя")[0]->OldPath, File("Перша")) << Recorder.Describe().CStr();
@@ -691,10 +694,8 @@ TEST_P(FileWatcherServiceTest, ADirectoryRenamedThenMovedOutIsRemovedWhereItBega
 	settings.SettleMs = 10000u;
 	Start(settings);
 
-	std::filesystem::rename(File("Перша"), File("Друга"), ec);
-	ASSERT_FALSE(ec);
-	std::filesystem::rename(File("Друга"), Outside / FStringView("Друга").ToPath(), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Перша"), File("Друга")));
+	ASSERT_TRUE(MoveFolder(File("Друга"), Outside / FStringView("Друга").ToPath()));
 	Flush();
 	ASSERT_TRUE(Recorder.HasOnly("Перша", assets::EFileChange::Removed)) << Recorder.Describe().CStr();
 	EXPECT_TRUE(Recorder.Find("Перша")[0]->bDirectory);
@@ -736,8 +737,7 @@ TEST_P(FileWatcherServiceTest, AFileRenamedInADirectoryThatIsThenRenamedMovesFro
 
 	std::filesystem::rename(File("Стара/x.txt"), File("Стара/y.txt"), ec);
 	ASSERT_FALSE(ec);
-	std::filesystem::rename(File("Стара"), File("Нова"), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Стара"), File("Нова")));
 	Flush();
 	ASSERT_EQ(Recorder.Changes.size(), 2u) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes[0].RelativePath, "Нова") << "the directory first\n" << Recorder.Describe().CStr();
@@ -836,8 +836,7 @@ TEST_P(FileWatcherServiceTest, WithoutEntryTypesARenamedDirectoryIsOneMovedAndWh
 
 	WriteText(File("Стара/f.frtmat.yml"), "f, changed");
 	queue->Push(platform::EFileEventKind::Modified, "Стара/f.frtmat.yml");
-	std::filesystem::rename(File("Стара"), File("Нова"), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(File("Стара"), File("Нова")));
 	queue->Push(platform::EFileEventKind::RenamedOld, "Стара");
 	queue->Push(platform::EFileEventKind::RenamedNew, "Нова");
 	ASSERT_TRUE(PumpUntil([&] { return !Recorder.Changes.empty() && Service->IsIdle(); })) << Recorder.Describe().CStr();
@@ -1318,8 +1317,7 @@ TEST_P(FileWatcherServiceTest, AMountIsOneRootForTheFoldersInItAndLeavesThemFree
 
 	// The folders' common parent can be renamed while both are watched; each is told it moved along.
 	floor.Clear();
-	std::filesystem::rename(File("Моделі"), File("Меблі"), ec);
-	ASSERT_FALSE(ec) << "a watched folder's parent is not held: " << FString::FromUtf8Lossy(ec.message()).CStr();
+	ASSERT_TRUE(MoveFolder(File("Моделі"), File("Меблі"))) << "a watched folder's parent is not held";
 	ASSERT_TRUE(Service->Flush(Content));
 	ASSERT_EQ(floor.Changes.size(), 1u) << floor.Describe().CStr();
 	EXPECT_EQ(floor.Changes[0].Kind, assets::EFileChange::Moved);
@@ -1587,8 +1585,7 @@ TEST_P(FileWatcherServiceTest, TheCapLeavesSettledPathsToLaterPumpsButKeepsADire
 	{
 		WriteText(package / FString::Format("Вміст {:02}.txt", i).ToPath(), "y");
 	}
-	std::filesystem::rename(package, File("Пакет"), ec);
-	ASSERT_FALSE(ec);
+	ASSERT_TRUE(MoveFolder(package, File("Пакет")));
 	ASSERT_TRUE(PumpUntil([this] { return Recorder.Changes.size() >= 8u && Service->IsIdle(); })) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 8u) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Calls.size(), 1u) << "one directory, one batch\n" << Recorder.Describe().CStr();
