@@ -29,6 +29,7 @@
 #include "Assets/Cook/Cooker.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Io/LooseChunkSource.h"
+#include "Assets/Targets.h"
 #include "Input/InputTypes.h"
 #include "Platform/IoBackend.h"
 
@@ -46,6 +47,7 @@ constexpr FStringLiteral OldMapPath = "/Project/Input/IAM_Старий.frtinputm
 constexpr FStringLiteral OldActionPath = "/Project/Input/IA_Старий.frtinputaction";
 constexpr FStringLiteral NeverBuilt = "its importer Input.Legacy names no build for it, so it is never built";
 
+// Cooked for this build's own target, which is the one its registry mounts.
 SCookResult CookInput (test::CInputPipeline& Project, const std::filesystem::path& Output)
 {
 	SCookDesc desc;
@@ -79,7 +81,7 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	project.StartService();
 	ASSERT_NE(project.Service, nullptr);
 
-	const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), ETarget::Win64_D3D12);
+	const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), GetCurrentTarget());
 	const SCookResult result = CookInput(project, output);
 	ASSERT_TRUE(result.bSucceeded) << test::rules::DescribeDiagnostics(result.Problems).CStr();
 	std::vector<FString> expected { FString("/Project/Input/IAM_Editor.frt") };
@@ -122,7 +124,7 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 
 	CCookedRegistry registry;
 	SDiagnostic error;
-	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
+	ASSERT_TRUE(registry.Mount(output / "Content", GetCurrentTarget(), &error)) << error.Message.CStr();
 	EXPECT_EQ(registry.GetRecordCount(), 5u) << "no record of a version 1 file";
 	for (const char* guid : { OldMapGuid, OldActionGuid })
 	{
@@ -155,7 +157,7 @@ TEST(CookInputTest, ADocumentMapWhoseActionIsStillAVersion1FileFailsTheCook)
 		project.Write("Input/IAM_Новий.frt", map, NewMapGuid);
 		project.Scan();
 		project.StartService();
-		const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), ETarget::Win64_D3D12);
+		const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), GetCurrentTarget());
 		const SCookResult result = CookInput(project, output);
 		EXPECT_FALSE(result.bSucceeded);
 		ASSERT_EQ(result.Problems.size(), 1u) << test::rules::DescribeDiagnostics(result.Problems).CStr();
@@ -171,7 +173,7 @@ TEST(CookInputTest, ADocumentMapWhoseActionIsStillAVersion1FileFailsTheCook)
 	project.Write("Input/IAM_Новий.frt", map, NewMapGuid);
 	project.Scan();
 	project.StartService();
-	const SCookResult result = CookInput(project, GetCookedDir(project.Tree.Tree.ProjectDir(), ETarget::Win64_D3D12));
+	const SCookResult result = CookInput(project, GetCookedDir(project.Tree.Tree.ProjectDir(), GetCurrentTarget()));
 	ASSERT_TRUE(result.bSucceeded) << test::rules::DescribeDiagnostics(result.Problems).CStr();
 	EXPECT_EQ(result.Report.Assets.size(), 2u);
 #endif

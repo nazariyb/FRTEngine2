@@ -1208,7 +1208,8 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	// cook from the empty DDC: Duck translated and imported once; then warm: nothing.
 	const test::SProcessResult cook = run({ "cook" });
 	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains("; translated 1, imports 1; 0 excluded; ")) << cook.Output.CStr();
+	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("; translated 1, imports 1; 0 excluded; ")
+		: FStringView("; translated 1, imports 1; 1 excluded; "))) << "without an RHI its image is excluded: " << cook.Output.CStr();
 	const test::SProcessResult warm = run({ "cook", "--json" });
 	ASSERT_EQ(warm.ExitCode, 0) << warm.Output.CStr() << warm.Errors.CStr();
 	EXPECT_TRUE(warm.Output.Contains("\"built\":0,")) << warm.Output.CStr();
