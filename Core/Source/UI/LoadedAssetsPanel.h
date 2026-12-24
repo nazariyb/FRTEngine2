@@ -35,10 +35,7 @@ class IReflectedAccess;
  *   waited for inside a loading phase), "Dump loaded" to the log;
  * - where editor data is compiled (FRT_WITH_EDITOR_DATA), the selected payload drawn read-only through
  *   reflect::CTypedInstanceAccess and ui::DrawReflectedObject: a data asset's instance, a table's selected row, a raw
- *   file's size, and (M7) a material slot's entry in the installed material bridge - a copy of its decoded
- *   SMaterialData, with a note naming the live SMaterial's Version and address, the leaves its present mask decides
- *   and where the other fields come from (the first caller's default, or SMaterial's). The view also rebuilds when the
- *   live Version or the installed bridge changes, so a late default's re-apply shows. (M8, piece V8) A texture slot's
+ *   file's size. (M8, piece V8) A texture slot's
  *   payload, graphics::STexture (size, mips, colour space, format, mean colour, tight and footprint bytes), with the
  *   installed GpuTextures pool's state for it (assets::ITexturePool::GetSlotState: queued, written, published, failed, the
  *   SRV, the bytes it charges), rebuilt when that state changes too. References in a payload are shown as the catalog
@@ -219,12 +216,12 @@ public:
 	FString DumpLoaded () const;
 
 	// ---- The payload view (FRT_WITH_EDITOR_DATA; elsewhere every call answers none) ----
-	// The selection's payload as a read-only accessor: a data asset's instance, a table's selected row or a material's
-	// decoded data (a copy of its bridge entry's, M7); null otherwise.
+	// The selection's payload as a read-only accessor: a data asset's instance, a table's selected row or a copy of a
+	// material's fields as its descriptor (SMaterialData); null otherwise.
 	[[nodiscard]] reflect::IReflectedAccess* GetPayloadAccess () const noexcept;
 	// What the payload view says above the fields: "placeholder (Loading)", "row 2 of 5: Rifle", "4096 bytes",
-	// "frt.Material: live version 3 at 0x...; decides albedo.texture, roughness; the other fields are the first caller's
-	// default", or why there is no view.
+	// "frt.Material: payload 'Floor' at content version 3" with its textures and its leaves away from SMaterial's defaults, or
+	// why there is no view.
 	[[nodiscard]] FStringView GetPayloadNote () const noexcept;
 	// The payload's top-level fields as one line each (what the view draws, flattened): false when there is no accessor.
 	bool DescribePayload (std::vector<SLoadedAssetField>& Out) const;

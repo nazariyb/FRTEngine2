@@ -54,9 +54,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
      (check_smoke_assets: the fonts, the template's data and its materials loaded, none failed, no synchronous load, as
      many assets resident after each module reload as before, none leaked at exit, and the GPU scene's material entries
-     equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them, each line with its
-     undrawn count (M8 decision 39); over Blank, its
-     data's checks, DATA_SMOKE_CHECKS: resident once the edit world is built, Play, Stop, Play leaving every slot as it
+     equal to the material payloads after the world's build and each module reload, MATERIAL_ENTRIES of them, each line
+     with its undrawn count (M8 decision 39); over Blank, its data's checks, DATA_SMOKE_CHECKS: resident once
+     the edit world is built, Play, Stop, Play leaving every slot as it
      was, its payloads released at exit, the inspector showing its scene read-only, and its Floor material read-only
      with every field of frt.Material, MATERIAL_FIELDS, its colour the live material's: M7 decision 26); every in-place
      run's "[assets] builds:" line appends no BuildState record (M7 decision 31); M8 (piece V8): the log names the
@@ -181,7 +181,7 @@ build, from the DDC in place and from the loose cook in a package; and a host wi
 device ("[assets] gpu device: attached"), a headless one none.
 Steps that later milestones bring print "skipped (<why>)". It ends with a summary table and the timings a
 commit message reports (the hosts' "[assets] initial scan:" lines among them: the scan and how long
-BuildWorld waited for it - a Debug or Development host must print it before its first BuildWorld - and their
+BuildWorld waited for it and for the records' computed tags - a Debug or Development host must print it before its first BuildWorld - and their
 "[world] BuildWorld:" and "[module] reload:" times, and since M8 each capture's and editor run's time to idle, from its
 first frame's end to its "[assets] idle at frame" line), and exits with 1 when any step failed. --nightly also checks
 that builds and cooks repeat (design 13.5): assets build --determinism-check over each template (each step built
@@ -640,9 +640,10 @@ SMOKE_TEXTURES = ('Demo',)
 # benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount. M7 adds its materials'
 # tests: the field-equal check over every committed material and recorded use (V1, MaterialFieldEqualTest) with the
 # field golden, the reader of the recorded material uses and their shared readers, and the legacy read the golden came from; no
-# material address reused (V3, MaterialAbaTest); the bridge, materials loaded by path (missing ones, spellings, phases:
-# MaterialLoadTest) and the reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
-# already); the Material builder, base: through the build service and the cooked-to-tree reader; the legacy conversion
+# material address reused (V3, MaterialAbaTest); the material asset type (MaterialTypeTest; until M9a the bridge), materials
+# loaded by path (missing ones, spellings, phases: MaterialLoadTest) and the reloads through the pipeline (WatchedReloadTest;
+# the asset stage's material cases are AssetStageTest's already); the Material builder, base: through
+# the build service and the cooked-to-tree reader; the legacy conversion
 # and reader the migrations compare with, the two migrations and the step table; materials in the cook; the package
 # mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
 # Loaded assets window's material view, the text-asset version probe left after the serializers went, and the
@@ -3119,10 +3120,10 @@ class Gate:
     # The material document whose base: line each template's in-place smoke checks (decision 63): Demo's Duck_mat1.frt, whose base is
     # the material Assimp appends to Duck.gltf (C9's content commit); Blank's documents name no base.
     INSPECTOR_BASES = {'Demo': ('Duck_mat1.frt', '/Project/Models/Duck/Duck.gltf#material:#default')}
-    # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
+    # The GPU scene's material entries against the material payloads (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
     # end of the first rendered Update that followed the world's build, each module reload and the material reload: each
     # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries), and
-    # it ends with the live bridge materials left out as not drawn (", <u> undrawn", M8 decision 39), which the detail shows.
+    # it ends with the live entries left out as not drawn (", <u> undrawn", M8 decision 39), which the detail shows.
     SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?), (\d+) undrawn\s*$',
                                              re.MULTILINE)
     # What the checks must follow (decisions 24 and 37: each event's check seen, not the world's alone): the world's build,
@@ -3156,8 +3157,9 @@ class Gate:
         and nothing built (a read-only run's reload re-finalizes from the DDC), but at one reload of a scratch copy of
         DATA_SMOKE_TEMPLATE, whose unsaved edit builds in memory (check_reload_builds); the exit line with none leaked and the
         payloads of the template's own types released (TEMPLATE_GAME_PAYLOADS); the GPU scene's material entries checked
-        against the bridge after the world's build, each of the smoke test's two module reloads and, on a scratch copy, the material reload and the inspector's material edit (SMOKE_MATERIAL_ENTRIES_AFTER), every check with
-        the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
+        against the material payloads after the world's build, each of the smoke test's two module
+        reloads and, on a scratch copy, the material reload and the inspector's material edit (SMOKE_MATERIAL_ENTRIES_AFTER),
+        every check with the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
         checks of its data: DATA_SMOKE_CHECKS, the inspector read-only in place and editable on a scratch copy, and there
         DATA_SCRATCH_CHECKS; and V7's inspector over Blank's Floor material (DATA_SMOKE_MATERIAL_INSPECTOR: Floor.frt with
         MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Dcc_Textures: the distinct textures a scratch
@@ -3181,7 +3183,7 @@ class Gate:
         unchecked = [event for event in events if not any(event in after for _, after, _ in entries)]
         if unchecked:
             raise StepFailed('no "[smoke] ok material entries: <n> checked after ..., <u> undrawn" line after ' + ', '.join(unchecked)
-                             + f': the GPU scene\'s material entries were not checked against the material bridge then (log: {log})')
+                             + f': the GPU scene\'s material entries were not checked against the material payloads then (log: {log})')
         wrong_entries = [f'{count} after {after}' for count, after, _ in entries if expected_entries is not None and count != expected_entries]
         if wrong_entries:
             raise StepFailed(f'material entries checked: {", ".join(wrong_entries)}, not {expected_entries} (MATERIAL_ENTRIES; log: {log})')

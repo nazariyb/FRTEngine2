@@ -388,7 +388,7 @@ std::filesystem::path WriteRecording (const CTextureProject& Project, FStringVie
 	return file;
 }
 
-// The reference a document's field holds, as the registry and the bridge read it.
+// The reference a document's field holds, as the registry and the Material builder read it.
 SArchiveRef ReadField (FStringView Document, FStringView Field)
 {
 	reflect::CDataTree tree;

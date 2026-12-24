@@ -770,7 +770,7 @@ TEST(WorldExtractionReadOnly, AFromMeshInsideExtractionFailsTheNoTransientScopeI
 }
 
 // Beyond decision 25 (d)'s four: a pool extraction does not read, its size kept - the floor's Comp_LocalTransform removed and
-// added again, which moves the pool's last entity - fails the world digest's assert.
+// added again, which moves the pool's structural version - fails the world digest's assert.
 TEST(WorldExtractionReadOnly, ARemoveAndAddInAPoolExtractionDoesNotReadFailsTheWorldDigestInAChild)
 {
 	const SChildResult child = RunChild("extraction-re-add-unread");

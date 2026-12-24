@@ -16,7 +16,7 @@
  *    at the new path (documents), a rewrite past the op journal's step limit (FitsOpJournalFrame: the writer would refuse
  *    the root's whole op; a referrer's hint refresh that large is left out with a warning instead) - and the two reads it
  *    compares over SMaterial{}'s record and every default the `--material-uses` recordings record for its GUID, through
- *    ApplyMaterialData (the bridge's rule, decision 4) and DiffMaterialFields (decision 36's fields; texture fields as the
+ *    ApplyMaterialData (the asset type's rule, decision 4) and DiffMaterialFields (decision 36's fields; texture fields as the
  *    mount paths of the files they open);
  * 3. any difference aborts the root with nothing written (SMigrateResult::Error); a read that fails leaves nothing to compare
  *    and refuses that file alone (frt.Material's typed read refuses a value the conversion keeps as written, such as a
@@ -32,9 +32,9 @@
  * dispatcher's (MetaVerbs.h, RunMigrations): a step is complete when nothing is refused and nothing went wrong, and a root
  * with no legacy material is complete with nothing changed.
  *
- * The two reads of material-refs: LegacyMaterialReader's (today's runtime read, the file's texture strings resolved against
+ * The two reads of material-refs: LegacyMaterialReader's (the legacy runtime's read, the file's texture strings resolved against
  * its directory) and ConvertLegacyMaterialTree's v4 tree (the registry's path index as resolver) read as the Material
- * builder and the bridge read a document - ReadEffective onto SMaterialData, the present mask of its keys - with the
+ * builder and the asset type read a document - ReadEffective onto SMaterialData, the present mask of its keys - with the
  * decided textures as the files their records name. documents compares the Material.Legacy read of the old bytes (the same
  * conversion) with the Document read of the new ones (the canonical `.frt` parsed and read the same way).
  */
@@ -385,8 +385,8 @@ public:
 		return true;
 	}
 
-	// The read the Material builder and the bridge make of a v4 tree of Material, over Default, as the game would be
-	// handed it (CMaterialMigrationCompare::ReadDocument, against Material's file).
+	// The read the Material builder and the asset type make of a v4 tree of Material, over Default
+	// (CMaterialMigrationCompare::ReadDocument, against Material's file).
 	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterialFields& Default, SMaterialFields& Live, SDiagnostic& Error) const
 	{
 		return Comparer.ReadDocument(Root, Material.MountPath, Material.File, Default, Live, Error);
@@ -676,7 +676,7 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 			for (const FString& field : material.Read.CompletedColours)
 			{
 				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, material.MountPath, FString::Format(
-					"{}: {} lacks a component, which today comes from the caller's default: complete it by hand, or give the "
+					"{}: {} lacks a component, which came from its caller's default: complete it by hand, or give the "
 					"recordings of its uses (--material-uses)", ToDisplayText(material.MountPath), field));
 				problem.FieldPath = field;
 				migration.Out.Problems.push_back(std::move(problem));

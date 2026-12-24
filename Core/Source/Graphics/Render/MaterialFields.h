@@ -61,7 +61,7 @@ enum class ELegacyCompareFunc : uint8
  */
 struct FRT_CORE_API SMaterialFields
 {
-	// The name: excluded from every compare and from the recorded default (the legacy read and the bridge name a material).
+	// The name: excluded from every compare and from the recorded default (the legacy read and the payload name a material).
 	FString Name;
 
 	// Base colour (linear factor; the texture is sRGB-encoded).

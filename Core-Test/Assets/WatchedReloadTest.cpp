@@ -75,7 +75,7 @@ TEST(FileChangeRule, AFileIsAffectedByAChangeOfItsPathOrOfADirectoryAboveItButNo
 	other.Path = root / FStringView("Матеріали/Камінь.frtmat.yml").ToPath();
 	EXPECT_FALSE(assets::IsFileAffected(other, file));
 
-	// Its meta (M4) is another file: the runtime loads by path and never reads one (design §3.2).
+	// Its meta (M4) is another file: a change of it is no change of the document (design §3.2).
 	assets::SFileChange meta = modified;
 	meta.Path = root / FStringView("Матеріали/Цегла.frtmat.yml.meta").ToPath();
 	EXPECT_FALSE(assets::IsFileAffected(meta, file));

@@ -648,8 +648,7 @@ end
 
 -- What no package holds, whatever tree it is copied from: a source's .meta, in any case, as the
 -- asset system's built-in exclude matches it (design §3.2). No runtime reads one: the cook gives
--- every asset it converts its id in Content/AssetRegistry.bin (M6), and the kinds not cooked yet
--- load by path until their milestones.
+-- every asset it converts its id in Content/AssetRegistry.bin (M6).
 local packageSkippedSuffixes = { ".meta" }
 
 -- Every file under SourceDir, to the same place under DestinationDir, except those whose path
