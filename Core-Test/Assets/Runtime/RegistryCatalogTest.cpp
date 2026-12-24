@@ -250,6 +250,9 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	catalog.GetDebugName(tableId, name);
 	EXPECT_EQ(name, "DataTable:Shapes");
 	name.Clear();
+	catalog.GetDebugName(Id64Of(MakeProvisionalGuid("/Project/I/Player.frtinputmap")), name);
+	EXPECT_EQ(name, "InputMap:Player") << "a primary asset by its alias, as in a package, not by its type";
+	name.Clear();
 	catalog.GetDebugName(textureId, name);
 	EXPECT_EQ(name, "/Project/T/A.png");
 	name.Clear();

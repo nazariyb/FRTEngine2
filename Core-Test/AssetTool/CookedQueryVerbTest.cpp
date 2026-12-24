@@ -277,10 +277,10 @@ TEST_F(CookedQueryGameTest, DumpBundlesPrintsTheMembersWhatAMembersOwnBundleBrin
 	EXPECT_EQ(lines, (std::vector<FString> {
 		"/Project/Kits/Hero.frt (Kit:Hero, TestGame.Kit): 2 bundle(s)",
 		"  UI: 2 member(s), 3 asset(s) in all",
+		"    Kit:Belt",
 		"    TestGame.Gadget:Badge",
-		"    TestGame.Kit:Belt",
 		"    TestGame.Gadget:Buckle  (through a member's own bundle)",
-		"    TestGame.Kit:Spare  (left out of the package)",
+		"    Kit:Spare  (left out of the package)",
 		"  World: 0 member(s), 0 asset(s) in all" })) << text.Output.CStr();
 
 	const test::SProcessResult json = Run({ "dump", "bundles", "/Project/Kits/Hero.frt", "--json" });
@@ -288,7 +288,7 @@ TEST_F(CookedQueryGameTest, DumpBundlesPrintsTheMembersWhatAMembersOwnBundleBrin
 	lines = LinesOf(json.Output);
 	ASSERT_EQ(lines.size(), 2u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].Contains("\"primaryId\":\"Kit:Hero\"") && lines[0].Contains("\"bundle\":\"UI\"")) << lines[0].CStr();
-	EXPECT_TRUE(lines[0].Contains("\"omitted\":[\"TestGame.Kit:Spare\"]")) << lines[0].CStr();
+	EXPECT_TRUE(lines[0].Contains("\"omitted\":[\"Kit:Spare\"]")) << lines[0].CStr();
 	EXPECT_TRUE(lines[0].Contains("\"TestGame.Gadget:Buckle\"]")) << "the expansion ends with it: " << lines[0].CStr();
 	EXPECT_TRUE(lines[1].Contains("\"bundle\":\"World\",\"members\":[],\"omitted\":[],\"expansion\":[]")) << lines[1].CStr();
 }

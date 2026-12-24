@@ -863,10 +863,12 @@ void CRegistryCatalog::GetDebugName (SAssetId64 Id, FString& Out) const
 		Out += FString::Format("{:016x}", Id.Value);
 		return;
 	}
-	// Data the way people name it ("Blank.SceneData:BlankScene", "DataTable:BlankShapes"), files by their mount path.
-	if (data.AssetType == EAssetTypeIndex::DataTable && !record->IsSubEntry())
+	// Data the way people name it, and as a cook writes it into a package: a primary asset by its alias and name
+	// ("DataTable:BlankShapes", "InputMap:IAM_Editor"), other data by its type ("Blank.SceneData:BlankScene"), files by their
+	// mount path.
+	if (const FStringView name = GetPrimaryName(view, *record); !name.IsEmpty())
 	{
-		Out += FString::Format("DataTable:{}", data.Name);
+		Out += FString::Format("{}:{}", GetPrimaryAlias(data.AssetType, data.Type), name);
 		return;
 	}
 	if (IsDataAssetKind(data.AssetType) && data.Type != reflect::InvalidTypeId)

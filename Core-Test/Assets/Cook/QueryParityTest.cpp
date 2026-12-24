@@ -717,6 +717,15 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 				<< describe(actual).CStr();
 		}
 	}
+	// What a query's results and the log call an asset.
+	for (const uint64 id : shipped)
+	{
+		FString inDev;
+		FString inPackage;
+		dev.GetDebugName(SAssetId64 { id }, inDev);
+		package.GetDebugName(SAssetId64 { id }, inPackage);
+		ASSERT_EQ(inDev, inPackage);
+	}
 	EXPECT_GT(answered, Queries / 4u) << "the queries find something";
 	EXPECT_GT(refused, Queries / 50u);
 

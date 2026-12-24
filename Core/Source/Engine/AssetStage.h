@@ -188,7 +188,10 @@ struct SAssetStageFigures
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
- * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the data
+ * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), in every
+ * configuration `[assets] sync loads: gameplay <k>, phases <n> in <ms> ms (<names>)` (the whole run's synchronous loads
+ * outside a loading phase, where the idle line's `sync loads` ends at the first idle frame; then the loading phases that
+ * held a request, their time and their names, from CEngineAccess::GetLoadingPhaseTotals), the data
  * types' pool and table placeholders released, then the asset manager, the
  * streamable manager, the build service (after M7 decision 31's exit lines in dev: `[assets] ddc verify: <n> checked, <m>
  * differed (BUILD002)` when [Ddc] Verify is above 0, and always `[assets] builds: <b> run, <d> ddc hits, <s> state hits
