@@ -769,14 +769,17 @@ static_assert(sizeof(assets::SRowKey) == 16u && offsetof(assets::SRowKey, RowId)
 static_assert(sizeof(input::EInputActionKind) == 1u && static_cast<uint32>(input::EInputActionKind::Button) == 0u
 	&& static_cast<uint32>(input::EInputActionKind::Axis) == 1u);
 static_assert(sizeof(input::SInputActionData) == 1u && offsetof(input::SInputActionData, Kind) == 0u);
-static_assert(sizeof(input::SInputActionEntry) == 40u + sizeof(TArray<FString>) && alignof(input::SInputActionEntry) == 8u);
+// TArray's own size in bytes, not only in terms of itself: a member added to it would move every struct that holds one, here
+// and in a game's sources, while sizes written as sums of sizeof(TArray) went on matching.
+static_assert(sizeof(TArray<FString>) == 16u && alignof(TArray<FString>) == 8u && sizeof(TArray<input::SInputActionEntry>) == 16u);
+static_assert(sizeof(input::SInputActionEntry) == 56u && alignof(input::SInputActionEntry) == 8u);
 static_assert(offsetof(input::SInputActionEntry, Name) == 0u && offsetof(input::SInputActionEntry, Action) == 24u
 	&& offsetof(input::SInputActionEntry, KindOverride) == 32u && offsetof(input::SInputActionEntry, Bindings) == 40u);
 static_assert(std::is_same_v<decltype(input::SInputActionEntry::Action), assets::TAssetRef<input::SInputActionData>>
 	&& std::is_same_v<decltype(input::SInputActionEntry::KindOverride), std::optional<input::EInputActionKind>>
 	&& std::is_same_v<decltype(input::SInputActionEntry::Bindings), TArray<FString>>);
 static_assert(std::is_same_v<decltype(input::SInputActionMapData::Actions), TArray<input::SInputActionEntry>>);
-static_assert(sizeof(input::SInputActionMapData) == sizeof(TArray<input::SInputActionEntry>)
+static_assert(sizeof(input::SInputActionMapData) == 16u && alignof(input::SInputActionMapData) == 8u
 	&& offsetof(input::SInputActionMapData, Actions) == 0u);
 static_assert(sizeof(input::SInputActionState) == 8u && alignof(input::SInputActionState) == 4u);
 static_assert(offsetof(input::SInputActionState, bDown) == 0u && offsetof(input::SInputActionState, bPressed) == 1u
@@ -964,8 +967,10 @@ TEST(GameModuleAbiTest, AGameWithoutTypesNeedsNoRegisterTypesOfItsOwn)
 
 TEST(GameModuleAbiTest, SGameContextHoldsItsReferencesInTheV11Order)
 {
-	// Five distinct addresses bound to the members in declaration order, then read back slot by slot: a reference member
-	// is stored as the address it refers to, so the k-th 8 bytes of the context must hold the k-th address.
+	// Five distinct addresses bound in declaration order, then read back slot by slot: a reference member is stored as the
+	// address it refers to, so the k-th 8 bytes of the context hold the k-th address. Each slot is compared with what the
+	// member of its NAME refers to: the binding follows the declaration, so it alone would hide that WorldAssets and
+	// ModuleAssets, two references of one type, had changed places.
 	alignas(8) unsigned char objects[5][8] = {};
 	const SGameContext context {
 		*reinterpret_cast<CWorldScene*>(objects[0]),
@@ -977,10 +982,18 @@ TEST(GameModuleAbiTest, SGameContextHoldsItsReferencesInTheV11Order)
 	const void* slots[5] = {};
 	static_assert(sizeof(slots) == sizeof(SGameContext));
 	std::memcpy(slots, &context, sizeof(slots));
-	const char* const names[5] = { "World", "Assets", "WorldAssets", "ModuleAssets", "Config" };
+	const struct { const char* Name; const void* Target; } members[5] =
+	{
+		{ "World", &context.World },
+		{ "Assets", &context.Assets },
+		{ "WorldAssets", &context.WorldAssets },
+		{ "ModuleAssets", &context.ModuleAssets },
+		{ "Config", &context.Config },
+	};
 	for (uint32 i = 0u; i < 5u; ++i)
 	{
-		EXPECT_EQ(slots[i], static_cast<const void*>(objects[i])) << names[i] << " is not at offset " << i * 8u;
+		EXPECT_EQ(slots[i], static_cast<const void*>(objects[i])) << "slot " << i;
+		EXPECT_EQ(slots[i], members[i].Target) << members[i].Name << " is not at offset " << i * 8u;
 	}
 }
 
