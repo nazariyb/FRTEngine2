@@ -65,7 +65,8 @@
  *	           standalone. It reads the files, so it is skipped with bQuick except for Paths.
  *	  MIG002   a `.frtinputmap` or `.frtinputaction` asset in a repository root whose Schemas/Migrations.yml records
  *	           documents.input: a version 1 input file left after `migrate documents`, a warning whose fix-it is its
- *	           message's "run FRT.bat assets migrate documents" (with --engine on /Engine); per file in scope.
+ *	           message's "run FRT.bat assets migrate documents" (with --engine on /Engine), or, when the input document it
+ *	           became is beside it, "delete it with its .meta"; per file in scope.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would

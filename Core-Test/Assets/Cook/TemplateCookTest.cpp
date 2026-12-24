@@ -8,17 +8,15 @@
 // documents are of its module's types, registered from its own BlankData.h as its module registers them. From M7 (piece
 // I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt. From M8 (piece I8,
 // decision 29) so are the textures - Demo's every image (as many cooked as the registry holds textures, none excluded),
-// each listed in CookedSources.txt so the packager drops it; Blank
-// has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
-// imports one), and the cooked registry names no raw mount path. From M9a's piece K9b the Demo cook translates every glTF
-// (Assimp, once each, on the build workers) and cooks each model's `material:` sub-assets (36), each listed in
-// CookedSources.txt through its file's main asset; from piece I9 (decision 38) it cooks the six models and their
-// `mesh:#flat` meshes too - so no model or mesh has a raw record either - and lists each .gltf with its .bin companion, so
-// the packager drops both; the first cook translates and imports each glTF exactly once (Builds.Translated, Imports), the
-// second neither; and each cooked model's hard dependencies are its Header's imports, its mesh and materials (the G1
-// amendment: Demo's six models hold 42), so a package's request of a model pins them before its Finalize. Since C9's
-// content commit (2ce29430) Duck's, Skull's and Sponza's metas remap 30 of their materials to the `_mat<N>` documents that
-// override them (each a `base:` over the label it replaces): those labels are still cooked (the 36), and in their places
+// each listed in CookedSources.txt so the packager drops it; Blank has none. From M9a's piece K9b the Demo cook
+// translates every glTF (Assimp, once each, on the build workers) and cooks each model's `material:` sub-assets (36),
+// each listed in CookedSources.txt through its file's main asset; from piece I9 (decision 38) it cooks the six models
+// and their `mesh:#flat` meshes too, and lists each .gltf with its .bin companion, so the packager drops both; the
+// first cook translates and imports each glTF exactly once (Builds.Translated, Imports), the second neither; and each
+// cooked model's hard dependencies are its Header's imports, its mesh and materials (the G1 amendment: Demo's six
+// models hold 42), so a package's request of a model pins them before its Finalize. Since C9's content commit
+// (2ce29430) Duck's, Skull's and Sponza's metas remap 30 of their materials to the `_mat<N>` documents that override
+// them (each a `base:` over the label it replaces): those labels are still cooked (the 36), and in their places
 // the models import the documents, 30 imports of cooked material documents.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
@@ -347,8 +345,7 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	EXPECT_EQ(first.Imports, models.size()) << "and imported by Assimp once";
 	EXPECT_EQ(second.Builds.Translated, 0u);
 	EXPECT_EQ(second.Imports, 0u);
-	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it); so no
-	// texture has a raw record - none at all in either template (M7: one per texture a material imports, Demo's).
+	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it).
 	const auto textures = [] (const SCookResult& Result)
 	{
 		std::vector<FString> paths;
@@ -377,25 +374,9 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		const FStringView file = texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
 		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end()) << texture.CStr();
 	}
-	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture, model and mesh is cooked, and nothing cooked imports a "
-		"raw-copied kind";
-	EXPECT_EQ(second.RawRecords, 0u);
 	CCookedRegistry registry;
 	SDiagnostic mountError;
 	ASSERT_TRUE(registry.Mount(originalCook / "Content", CookTarget, &mountError)) << mountError.Message.CStr();
-	uint32 raw = 0u;
-	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
-	{
-		const SAssetId64 id { registry.GetIds()[record] };
-		const std::optional<FStringView> path = registry.FindRawMountPath(id);
-		if (!path)
-		{
-			continue;
-		}
-		++raw;
-		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
-	}
-	EXPECT_EQ(raw, first.RawRecords) << "the cooked registry's raw records are the cook's";
 	// The G1 amendment (orchestrator decision O21): each cooked model's hard dependencies, the closure a package's request
 	// walks (§8.5 step 1), are its Header's imports - its mesh:#flat, then its materials in Assimp's order, a zero GUID the
 	// model's, each through the cooked aliases - from the Hard edges Model.Gltf's Analyze declares inside its file, which the

@@ -2,7 +2,9 @@
 // (Assets/FileWatcherService.h) instead of polling every file's time: a map is read again inside the pump
 // that reports its file, and dropping the watcher ends every subscription. The rule the watcher's users
 // share, IsFileAffected and CAffectedFiles: a file is affected by a change of its path or of a directory
-// above it, not by a removal, nor by its .meta beside it.
+// above it, not by a removal, nor by its .meta beside it. A map or an action file that is not there gives an empty one and
+// is not created. An input map's or an action's document reloads through the asset pipeline, as the materials below: a
+// playing game's evaluator reads the saved map, and then the saved action, with the key held all along.
 // Materials reload through the asset pipeline (AssetManager-Design §9.1, §9.2; M7 decisions 4, 13, 23; piece
 // R7a), the watcher feeding the registry, never the material library: a material document rewritten in a
 // project and the watcher flushed reloads once - a payload swap into the same slot (ContentVersion + 1, the new
@@ -22,7 +24,7 @@
 // of the model's loaded closure; a glTF material factor edited in the JSON reloads the remapped document whose base: is
 // that material (a payload swap) and replaces no mesh, and a document edit is a payload swap too; a mesh replacement whose
 // write failed is retried by a save of the same buffer, and the next equal save is cut off.
-// Everything runs in directories with non-ASCII names, on the real Windows watcher; the material and texture cases need
+// Everything runs in directories with non-ASCII names, on the real Windows watcher; the document and texture cases need
 // the dev pipeline (the registry and the build service), so Release skips them; the texture cases need the pool, which
 // Headless does not compile.
 #include <gtest/gtest.h>
@@ -51,7 +53,11 @@
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/LogCapture.h"
 #include "Graphics/Render/MaterialLibrary.h"
+#include "Input/InputActionData.h"
 #include "Input/InputActionLibrary.h"
+#include "Input/InputMapEvaluator.h"
+#include "Input/InputSystem.h"
+#include "Input/PlatformInput.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -242,6 +248,37 @@ TEST_F(WatchedReloadTest, AnActionMapIsReadAgainInsideThePumpThatReportsItsFile)
 	EXPECT_NE(map->ActionMap.FindAction("IA_Присід"), nullptr) << "and nothing is read";
 }
 
+// Game code of module ABI 9 asks for its map by the version 1 path, which names no file once the project's input files are
+// documents: it gets a map without actions, and no file appears in the project's content.
+TEST_F(WatchedReloadTest, AnActionMapOrActionWithoutAFileIsEmptyAndCreatesNone)
+{
+	FRT_TEST_MEMORY_POOL();
+	const std::filesystem::path path = Dir / FStringView("Input/IAM_Нема.frtinputmap").ToPath();
+	const std::filesystem::path action = Dir / FStringView("Input/IA_Нема.frtinputaction").ToPath();
+
+	input::CInputActionLibrary library;
+	test::CLogCapture capture;
+	input::SInputActionMapAsset* map = library.LoadOrCreateActionMap(path);
+	ASSERT_NE(map, nullptr);
+	EXPECT_EQ(map->Name, "IAM_Нема");
+	EXPECT_EQ(map->ActionMap.GetActions().Count(), 0u);
+	EXPECT_EQ(library.LoadOrCreateActionMap(path), map) << "the same one again";
+	// An absolute path stands for itself below the project's Input folder.
+	input::SInputActionDefinitionAsset* definition = library.LoadOrCreateAction(FString::FromPath(action));
+	ASSERT_NE(definition, nullptr);
+	EXPECT_EQ(definition->SourcePath, action);
+	EXPECT_EQ(definition->Action.Kind, input::EInputActionKind::Button);
+
+	std::error_code ec;
+	EXPECT_FALSE(std::filesystem::exists(path, ec));
+	EXPECT_FALSE(std::filesystem::exists(action, ec));
+	EXPECT_FALSE(std::filesystem::exists(path.parent_path(), ec)) << "nor its folder";
+	EXPECT_EQ(std::count_if(capture.GetEntries().begin(), capture.GetEntries().end(), [] (const test::CLogCapture::SEntry& Entry)
+	{
+		return Entry.Category == "input" && Entry.Level == log::ELevel::Warning;
+	}), 2) << "each says so once";
+}
+
 
 #if FRT_WITH_DEV_TOOLS
 namespace
@@ -254,6 +291,8 @@ using test::material_stage::WriteAsset;
 constexpr FStringLiteral GuidBrick = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f101";
 constexpr FStringLiteral GuidStone = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f102";
 constexpr FStringLiteral GuidBase = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f103";
+constexpr FStringLiteral GuidInputMap = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f104";
+constexpr FStringLiteral GuidInputAction = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f105";
 
 // What the reload tests load their materials over: values every document overrides, and one no document decides - which
 // since M9a decision 5 holds SMaterial{}'s value, the default only reported (MIG002).
@@ -443,6 +482,78 @@ TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrel
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.7f) << "the new inherited value";
 	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
 	EXPECT_EQ(world.Stone.GetContentVersion(), stoneVersion) << "an unrelated loaded material does not reload";
+}
+
+// A game that plays and reads its map each frame, a key held all along: the map's document saved from a text editor, then
+// an action's, each decides the held key's value a few frames later. Nothing but the frames waits for the watcher here, and
+// both are told as the settled changes they are: within the watcher's longest settle window and the seconds a busy machine
+// may take to build and load a small document, and held back by nothing (a burst, a rescan).
+TEST_F(WatchedReloadTest, ASavedInputMapAndThenASavedActionDecideAHeldKeyWhileTheGamePlays)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Перезавантаження 重载 ввід");
+	const std::filesystem::path mapFile = world.Content(FStringView("Ввід/IAM_Гра.frt"));
+	const std::filesystem::path actionFile = world.Content(FStringView("Ввід/IA_Вперед.frt"));
+	const auto actionText = [] (FStringView Kind) { return FString::Format("$type: frt.InputAction\n$version: 2\nKind: {}\n", Kind); };
+	const auto mapText = [] (FStringView Scale)
+	{
+		return FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  IA_Вперед:\n    Action: {{ $asset: {} }}\n    Bindings:\n"
+			"      - Key W scale={}\n", FStringView(GuidInputAction), Scale);
+	};
+	ASSERT_TRUE(WriteAsset(mapFile, mapText("0.5").View(), GuidInputMap));
+	ASSERT_TRUE(WriteAsset(actionFile, actionText("Axis").View(), GuidInputAction));
+	CMaterialStage::SOptions options;
+	options.bWatcher = true;
+	const FString error = world.Start(options);
+	ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+	{
+		constexpr input::WindowId Window = 7u;
+		input::CInputMapEvaluator game;
+		{
+			const assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BeginPlay");
+			game.SetMap(world.Manager().LoadNow(assets::TSoftAssetRef<input::SInputActionMapData> { IdOf(GuidInputMap) }));
+		}
+		ASSERT_TRUE(game.GetMap().IsReady());
+
+		input::CInputSystem device;
+		device.Clear();
+		device.SetDefaultWindow(Window);
+		input::SKeyboardEventData event;
+		event.Header.Window = Window;
+		event.Key = input::KeyCode::W;
+		event.Action = input::EInputAction::Pressed;
+		input::CPlatformInputQueue::Enqueue(event);
+		uint32 presses = 0u;
+		uint32 releases = 0u;
+		float value = 0.0f;
+		const auto frameReads = [&] (float Value)
+		{
+			world.Watcher->Pump();   // the engine's frame begins with it
+			device.Update(1.0f / 60.0f);
+			game.Evaluate(&device);
+			const input::SInputActionState* const state = game.FindActionState("IA_Вперед");
+			value = state != nullptr ? state->Value : -1.0f;
+			presses += state != nullptr && state->bPressed ? 1u : 0u;
+			releases += state != nullptr && state->bReleased ? 1u : 0u;
+			return value == Value;
+		};
+		ASSERT_TRUE(frameReads(0.5f)) << value;
+
+		const double seconds = world.Watcher->GetSettings().MaxLatencyMs / 1000.0 + 3.0;
+		const assets::SFileWatcherStats before = world.Watcher->GetStats();
+		ASSERT_TRUE(platform::WriteFileText(mapFile, mapText("0.25")));
+		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(0.25f); }, seconds)) << "the saved map's scale; the last value was " << value;
+		// No KindOverride: the action's own kind counts. A button is down or not, whatever its binding's scale.
+		ASSERT_TRUE(platform::WriteFileText(actionFile, actionText("Button")));
+		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(1.0f); }, seconds)) << "the saved action's kind; the last value was " << value;
+		const assets::SFileWatcherStats after = world.Watcher->GetStats();
+		EXPECT_EQ(after.Bursts, before.Bursts) << "a save is no version control operation";
+		EXPECT_EQ(after.Rescans, before.Rescans) << "each file's own change is what reloads it";
+		EXPECT_EQ(presses, 1u) << "the first frame's";
+		EXPECT_EQ(releases, 0u) << "held through both reloads";
+		device.Clear();
+	}
+	world.Stop();
 }
 #endif
 

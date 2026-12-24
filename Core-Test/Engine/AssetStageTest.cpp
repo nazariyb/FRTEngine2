@@ -2814,7 +2814,6 @@ TEST_F(AssetStageTest, ACookedStageGivesAMaterialsDecidedTextureAsItsIdAndLoadsT
 	Start();
 	const SCookResult cook = World->Cook();
 	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
-	EXPECT_EQ(cook.RawRecords, 0u) << "the texture is cooked, not copied raw";
 	World->Exit(false);
 
 	const std::filesystem::path package = GetCookedDir(ProjectDirOf(Tree->Root), GetCurrentTarget());

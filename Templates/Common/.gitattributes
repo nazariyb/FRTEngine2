@@ -16,9 +16,6 @@ Plugins/*/Content/** -text
 *.ini text eol=lf
 *.hlsl text eol=lf
 *.hlsli text eol=lf
-# The input documents of today, until they become .frt documents.
-*.frtinputmap text eol=lf
-*.frtinputaction text eol=lf
 
 # Text formats the engine only imports reach the importer byte for byte as committed.
 *.gltf -text

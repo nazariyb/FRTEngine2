@@ -18,7 +18,8 @@
 // - an action is made in the folder that is there, however the map spells it, and in one folder when two maps spell a new one
 //   in two ways;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
-//   finding its actions where they moved to;
+//   finding its actions where they moved to; one that comes back beside the document it became is MIG002 too, and its message
+//   says to delete it, which the part never does;
 // - an action whose name has a dot is the file of that name.
 // Every tree holds at most fourteen files, in temp directories with non-ASCII names. Dev only: the migration is a dev tool.
 #include <gtest/gtest.h>
@@ -939,6 +940,49 @@ TEST(MigrateInputTest, AMapThatArrivesAfterTheMigrationIsMig002AndFindsItsAction
 	CMigrateRig rig(project, false);
 	const std::vector<SDiagnostic> problems = rig.Validate();
 	EXPECT_TRUE(std::none_of(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Mig002; }));
+}
+
+// The same branch had changed a file the migration moved: a merge keeps the old one, beside its document and with its GUID.
+// The part refuses it, so the message names what to do instead - but only where that document is the one beside it.
+TEST(MigrateInputTest, AFileThatComesBackBesideItsDocumentIsMig002SayingToDeleteIt)
+{
+	CInputProject project("Стара поруч з новою");
+	project.WriteFlyInput();
+	const SMigrateResult first = Migrate(project);
+	ASSERT_TRUE(first.bComplete) << Describe(first).CStr();
+	FString error;
+	ASSERT_TRUE(RecordMigration(project.Root(), "documents.input", nullptr, &error)) << error.CStr();
+	const flyinput::SFlyInputFile& action = flyinput::Actions[3];
+	project.WriteAsset(FString::Format("Input/{}{}", flyinput::Map.Name, flyinput::Map.Extension), flyinput::Map.Text, flyinput::Map.Guid);
+	project.WriteAsset(FString::Format("Input/{}{}", action.Name, action.Extension), action.Text, action.Guid);
+	// Beside a document that is no input action, and where an action was before it moved to another folder: neither is there twice.
+	project.WriteAsset("Input/Taken.frtinputaction", "version: 1\naction: Taken\n", JumpGuid);
+	project.WriteAsset("Input/Taken.frt", "$type: frt.Material\n$version: 4\nroughness: 0.5\n", FireGuid);
+	project.WriteAsset("Input/Moved.frtinputaction", "version: 1\naction: Moved\n", MapGuid);
+	project.Write("Рух/Moved.frt", AxisDocument);
+	project.Write("Рух/Moved.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\nFormerPaths:\n  - /Project/Input/Moved.frt\n", OtherMapGuid));
+
+	CMigrateRig rig(project, false);
+	std::map<FString, FString> messages;
+	for (const SDiagnostic& problem : rig.Validate())
+	{
+		if (problem.Code == Mig002)
+		{
+			EXPECT_EQ(problem.Severity, ESeverity::Warning);
+			messages.emplace(problem.Subject, problem.Message);
+		}
+	}
+	const auto said = [&messages] (FStringView Path) { const auto it = messages.find(FString(Path)); return it != messages.end() ? it->second : FString(); };
+	EXPECT_EQ(messages.size(), 4u);
+	EXPECT_EQ(said("/Project/Input/IAM_Editor.frtinputmap"), "'/Project/Input/IAM_Editor.frtinputmap' is a legacy input file, and "
+		"Schemas/Migrations.yml records documents.input: /Project/Input/IAM_Editor.frt beside it took its place, so nothing reads it: carry over "
+		"what a branch changed in it, if anything, and delete it with its .meta");
+	EXPECT_TRUE(said("/Project/Input/IA_MoveUp.frtinputaction").View().Contains("/Project/Input/IA_MoveUp.frt beside it took its place"))
+		<< said("/Project/Input/IA_MoveUp.frtinputaction").CStr();
+	for (const FStringView path : { FStringView("/Project/Input/Taken.frtinputaction"), FStringView("/Project/Input/Moved.frtinputaction") })
+	{
+		EXPECT_TRUE(said(path).View().Contains("run FRT.bat assets migrate documents to make it a .frt")) << said(path).CStr();
+	}
 }
 
 #else

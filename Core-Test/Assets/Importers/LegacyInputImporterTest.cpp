@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ImporterTestUtils.h"
+#include "../../Input/FlyInputFiles.h"
 
 #include "Assets/FileHash.h"
 #include "Input/InputActionData.h"
@@ -51,10 +52,12 @@ std::optional<input::EInputActionKind> GetKindTag (const SAnalyzeResult& Result)
 }
 
 
-TEST(LegacyInputImporterTest, DemoInputMapDeclaresItsActions)
+TEST(LegacyInputImporterTest, TheFlyCamerasMapDeclaresItsActions)
 {
-	const CMountTable mounts = ResolveDemoMounts();
-	const SAnalyzeResult result = AnalyzeAt(mounts, "/Project/Input/IAM_Editor.frtinputmap");
+	const CImporterTree tree("FlyCamera");
+	tree.Write("Input/IAM_Editor.frtinputmap", test::flyinput::Map.Text);
+	tree.Write("Input/IA_MoveForward.frtinputaction", test::flyinput::Actions[1].Text);
+	const SAnalyzeResult result = tree.Analyze("Input/IAM_Editor.frtinputmap");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Type, reflect::core_types::Get().InputActionMap);
@@ -70,7 +73,7 @@ TEST(LegacyInputImporterTest, DemoInputMapDeclaresItsActions)
 	EXPECT_EQ(edge->FromSub, 0u);
 	ASSERT_TRUE(result.ContentHash.has_value());
 
-	const SAnalyzeResult action = AnalyzeAt(mounts, "/Project/Input/IA_MoveForward.frtinputaction");
+	const SAnalyzeResult action = tree.Analyze("Input/IA_MoveForward.frtinputaction");
 	ASSERT_EQ(action.Status, EImportStatus::Analyzed) << DescribeDiagnostics(action).CStr();
 	EXPECT_EQ(action.Type, reflect::core_types::Get().InputAction);
 	EXPECT_EQ(GetKindTag(action), input::EInputActionKind::Button);

@@ -3,7 +3,9 @@
 // - 200 random maps over 2,000 frames of random device input give, action by action name, the states the version 1 class
 //   CInputActionMap gives for the same bindings, bit for bit (dead zones, scales, modifiers, every device, pads that come and
 //   go), whatever the order the old file held them in;
-// - the fly camera flies the same way with the migrated map as with the old file: 300 scripted frames, bit for bit;
+// - the fly camera flies the same way with the migrated map as with the old file: 300 scripted frames, bit for bit; and the
+//   Demo template's documents, whose actions say their kinds where the migrated map overrides them, give the migrated ones'
+//   states over 2,000 frames of random input;
 // - no device releases every action, no map has none, a binding that does not parse counts for nothing, an override decides
 //   over the action's kind, two evaluators of one map keep their own states;
 // - an edited map or an edited action takes effect at the next Evaluate; an action held through that, or through SetMap,
@@ -28,6 +30,7 @@
 #include "Assets/Types/DataTypesTestTypes.h"
 #include "Input/FlyInputFiles.h"
 
+#include "EnginePaths.h"
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Manager/AssetManager.h"
@@ -617,6 +620,63 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 	EXPECT_GT((newCamera.Transform.GetTranslation() - still.Transform.GetTranslation()).Size(), 1.0f) << "the camera moved";
 	EXPECT_GT((newCamera.Transform.GetRotation() - still.Transform.GetRotation()).Size(), 0.1f) << "and turned";
 	EXPECT_NE(newCamera.MovementSpeed, still.MovementSpeed);
+}
+
+TEST(InputMapEvaluatorTest, TheDemosDocumentsGiveTheMigratedOnesStatesWithoutTheirOverrides)
+{
+	FRT_TEST_MEMORY_POOL();
+	namespace fly = test::flyinput;
+	const auto readDemos = [] (const fly::SFlyInputFile& File)
+	{
+		const std::optional<FString> text = platform::ReadFileText(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Input"
+			/ FString::Format("{}.frt", File.Name).ToPath());
+		EXPECT_TRUE(text.has_value()) << FString(File.Name).CStr();
+		return text.value_or(FString());
+	};
+	const auto readMigrated = [] (const fly::SFlyInputFile& File) { return FString(File.Document); };
+	ASSERT_TRUE(readMigrated(fly::Map).Contains("KindOverride: Axis"));
+	EXPECT_FALSE(readDemos(fly::Map).Contains("KindOverride")) << "each action says its own kind";
+
+	// Every action's state of every frame, one after another. A world at a time: it holds the process's slot table.
+	constexpr uint32 frameCount = 2'000u;
+	const auto evaluate = [] (FString (*Read) (const fly::SFlyInputFile&))
+	{
+		CInputWorld world;
+		std::vector<SAssetId64> actions;
+		for (const fly::SFlyInputFile& action : fly::Actions)
+		{
+			const SGuid guid = *SGuid::Parse(action.Guid);
+			world.Add(guid, Read(action));
+			actions.push_back(MakeAssetId64(SAssetId { guid, 0u }));
+		}
+		const SGuid mapGuid = *SGuid::Parse(fly::Map.Guid);
+		world.Add(mapGuid, Read(fly::Map), actions);
+		CInputMapEvaluator input { world.Load(MakeAssetId64(SAssetId { mapGuid, 0u })) };
+		std::mt19937 random(20261224u);   // the same events each time
+		SDevice device;
+		std::vector<SStateBits> states;
+		for (uint32 frame = 0u; frame < frameCount; ++frame)
+		{
+			SendRandomFrame(random);
+			input.Evaluate(device.Tick());
+			for (const fly::SFlyInputFile& action : fly::Actions)
+			{
+				states.push_back(BitsOf(input.FindActionState(action.Name)));
+			}
+		}
+		return states;
+	};
+	const std::vector<SStateBits> migrated = evaluate(readMigrated);
+	const std::vector<SStateBits> demos = evaluate(readDemos);
+	ASSERT_EQ(migrated.size(), frameCount * std::size(fly::Actions));
+	ASSERT_EQ(demos.size(), migrated.size());
+	uint32 backwards = 0u;
+	for (size_t i = 0u; i < migrated.size(); ++i)
+	{
+		ASSERT_EQ(demos[i], migrated[i]) << "frame " << i / std::size(fly::Actions) << ", " << FString(fly::Actions[i % std::size(fly::Actions)].Name).CStr();
+		backwards += std::bit_cast<float>(migrated[i].Value) < 0.0f ? 1u : 0u;
+	}
+	EXPECT_GT(backwards, 500u) << "an axis goes both ways, a button does not";
 }
 
 

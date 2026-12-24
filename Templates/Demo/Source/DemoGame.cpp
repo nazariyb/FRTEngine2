@@ -1,6 +1,5 @@
 #include "DemoGame.h"
 
-#include "EnginePaths.h"
 #include "Entity.h"
 #include "WorldScene.h"
 #include "Assets/AssetRefConst.h"
@@ -12,7 +11,9 @@
 #include "Graphics/GeometryScript.h"
 #include "Graphics/MeshGeneration.h"
 #include "Graphics/Model.h"
-#include "Input/InputActionLibrary.h"
+#include "Input/InputActionData.h"
+#include "Input/InputMapEvaluator.h"
+#include "Input/InputSystem.h"
 #include "Math/Comp_LocalTransform.h"
 #include "Math/Comp_WorldTransform.h"
 
@@ -22,14 +23,8 @@ using namespace frt::graphics;
 
 namespace
 {
-// Everything the demo loads is in its project's Content/.
-std::filesystem::path Content (FStringView RelativePath)
-{
-	return paths::GetProjectContentDir() / RelativePath.ToPath();
-}
-
-// The models and materials BuildWorld builds with: named by the GUIDs in their metas, so a rename or a move keeps them; the
-// path is a hint the editor checks once (FRT_ASSET, Assets/AssetRefConst.h).
+// The models and materials BuildWorld builds with, and the input map BeginPlay plays with: named by the GUIDs in their metas,
+// so a rename or a move keeps them; the path is a hint the editor checks once (FRT_ASSET, Assets/AssetRefConst.h).
 constexpr assets::SAssetRefConst SkullModel = FRT_ASSET("b62e4a7261214016b78654921ddcafbf", "/Project/Models/Skull/scene.gltf");
 constexpr assets::SAssetRefConst DuckModel = FRT_ASSET("38cc1301eff24814951eedafd5800f8d", "/Project/Models/Duck/Duck.gltf");
 constexpr assets::SAssetRefConst SponzaModel = FRT_ASSET("6a206175ca79435082bc96b57a22904d", "/Project/Models/Sponza/Sponza.gltf");
@@ -37,6 +32,31 @@ constexpr assets::SAssetRefConst FloorMaterial = FRT_ASSET("186096d5de0a4d97bd21
 constexpr assets::SAssetRefConst PillarMaterial = FRT_ASSET("a843e4d9a7e349d9867a62ed740aafeb", "/Project/Models/Pillar/pillar_mat0.frt");
 constexpr assets::SAssetRefConst CubeMaterial = FRT_ASSET("58da2f02450d4cb8b97f75fc3a094821", "/Project/Models/Cube/cube_mat0.frt");
 constexpr assets::SAssetRefConst LightMaterial = FRT_ASSET("59a213952b164ae4b126ea31db683ab1", "/Project/Light/light_mat0.frt");
+constexpr assets::SAssetRefConst FlyMap = FRT_ASSET("7e8d9bb3b8b7450b958b27b53d5f659c", "/Project/Input/IAM_Editor.frt");
+
+float AxisValue (const input::CInputMapEvaluator& Input, FStringView Name)
+{
+	const input::SInputActionState* state = Input.FindActionState(Name);
+	return state != nullptr ? state->Value : 0.0f;
+}
+
+// What the fly camera does this frame, by the names IAM_Editor gives its actions.
+SFlyCameraInput ReadFlyCameraInput (const input::CInputMapEvaluator& Input, const input::CInputSystem& Device, const Vector2f& LookDelta)
+{
+	SFlyCameraInput out;
+	const input::SInputActionState* enableMove = Input.FindActionState("IA_EnableMove");
+	out.bActive = enableMove != nullptr && enableMove->bDown;
+	if (!out.bActive)
+	{
+		return out;
+	}
+	out.LookDelta = LookDelta;
+	out.Move = Vector3f::ForwardVector * AxisValue(Input, "IA_MoveForward")
+		+ Vector3f::LeftVector * AxisValue(Input, "IA_MoveLeft")
+		+ Vector3f::UpVector * AxisValue(Input, "IA_MoveUp");
+	out.Wheel = Device.GetMouseWheelDelta();
+	return out;
+}
 }
 
 void DemoGame::BuildWorld (const SGameContext& Context)
@@ -154,15 +174,20 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 
 void DemoGame::BeginPlay (const SGameContext& Context)
 {
-	FlyActions = Context.InputActions.LoadOrCreateActionMap(Content("Input/IAM_Editor.frtinputmap"));
+	// The map, and the actions it names with it. BeginPlay is a loading phase, as BuildWorld is.
+	Context.WorldAssets.Preload({ FlyMap });
+	Context.WorldAssets.WaitUntilComplete();
+	FlyInput = input::CInputMapEvaluator(Context.Assets.TryGet<input::SInputActionMapData>(FlyMap));
 }
 
 void DemoGame::Tick (const SGameContext& Context, const SGameFrame& Frame)
 {
+	// In a frame without input too (the editor's other panels have it): that releases what was held.
+	FlyInput.Evaluate(Frame.Input.Device);
 	// Flies on wall-clock time, so the camera still moves while the world is paused.
-	if (Frame.Input.Device && FlyActions)
+	if (Frame.Input.Device != nullptr)
 	{
-		const SFlyCameraInput fly = ReadFlyCameraInput(FlyActions->ActionMap, *Frame.Input.Device, Frame.Input.LookDelta);
+		const SFlyCameraInput fly = ReadFlyCameraInput(FlyInput, *Frame.Input.Device, Frame.Input.LookDelta);
 		UpdateFlyCamera(Context.World.Camera, fly, Frame.RealDeltaSeconds, Frame.Input.ViewAspect);
 	}
 }

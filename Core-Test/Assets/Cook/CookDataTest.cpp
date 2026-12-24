@@ -819,7 +819,6 @@ TEST_F(CookDataTest, ANoCookFieldReferencingANeverAssetIsNoCook001AndTheCookedAs
 	const SCookResult result = Cook();
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Report.Assets.size(), 2u);
-	EXPECT_TRUE(result.Report.Raw.empty());
 	ASSERT_EQ(result.Report.Excluded.size(), 1u);
 	EXPECT_EQ(result.Report.Excluded[0].Path, NeverPath);
 	CCookedRegistry cooked;

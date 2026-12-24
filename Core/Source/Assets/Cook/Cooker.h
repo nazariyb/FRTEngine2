@@ -22,12 +22,13 @@
  *   Content/AssetRegistry.bin               the cooked registry (Assets/Catalog/CookedRegistry.h)
  *   Metadata/CookReport.json                the report (Assets/Cook/CookReport.h)
  *   Metadata/CookedSources.txt              the mount paths of every file whose main asset the cook converted or the
- *                                           target excludes (below), and of each such file's companions (the files its
+ *                                           target excludes (below), of each such file's companions (the files its
  *                                           importer reads besides it, which its record names: a glTF's .bin buffers,
- *                                           an image no importer claims; M9a decision 38), one per line, sorted by
- *                                           bytes: what the packager (O6a) does not copy raw. A sub-asset lists no file
- *                                           of its own: a file whose main asset is copied raw ships, whatever is cooked
- *                                           from it
+ *                                           an image no importer claims; M9a decision 38), and of every version 1
+ *                                           input file the cook leaves out (below), one per line, sorted by bytes: what
+ *                                           the packager (O6a) does not copy raw. A sub-asset lists no file of its own:
+ *                                           any other file whose main asset is left out ships, whatever is cooked from
+ *                                           it
  *
  * Everything is written into `<Target>.tmp` and moved into place at the end, so a failed cook leaves the last good one:
  * `<Target>` goes to `<Target>.old`, `<Target>.tmp` to `<Target>`, and `<Target>.old` is deleted; when the second move
@@ -35,19 +36,22 @@
  * good cook only in `<Target>.old`: the next cook moves it back before anything else, whether that cook succeeds or not.
  *
  * The cook set (decision 32, §11.1 v1 AllIncluded): every asset record of a kind the cook converts (frt.DataAsset,
- * frt.DataTable and frt.Raw from M6, frt.Material from M7, frt.Texture from M8, frt.Model and frt.Mesh from M9a) in the
- * registry's mounts, and every sub-asset of such a kind whose importer names a build for it (M8 decision 29: a texture's
- * `variant:<Space>` sub-assets; M9a decision 38: a model's `mesh:#flat` and the `material:` entries Assimp imports, a
- * remapped one included), each with its own build step, chunk file, record and PATHS entries - a sub-asset follows its
+ * frt.DataTable and frt.Raw from M6, frt.Material from M7, frt.Texture from M8, frt.Model and frt.Mesh from M9a,
+ * frt.InputActionMap and frt.InputAction from M10) in the registry's mounts, and every sub-asset of such a kind whose
+ * importer names a build for it (M8 decision 29: a texture's `variant:<Space>` sub-assets; M9a decision 38: a model's
+ * `mesh:#flat` and the `material:` entries Assimp imports, a remapped one included), each with its own build step, chunk file, record and PATHS entries - a sub-asset follows its
  * file's cook rule and flags; one nothing builds (a glTF's external `image:` entries and the embedded ones no built material
  * uses or that are no PNG or JPEG, its glTF-native `mesh:<name>` entries, and a glTF material Assimp does not import, which Analyze flags NoBuild) is no
  * member of the set - an embedded image a built material uses has a Texture build since M9c (decisions 45, 49) and is one,
  * with its own chunk file and a PATHS entry `file#image:<label>`. Minus those whose effective cook
  * rule for the target (the rule files and the meta, the target's Targets: blocks applied) is Never or EditorOnly, or DevelopmentOnly without bDevelopmentContent, minus EditorOnly and type-excluded
  * records, minus the main assets whose importer (one this build has) names no build for them: nothing is ever built for
- * them, so nothing is cooked - a `.frtmat.yml`, as Material.Legacy names none since M7's piece C7d, which a migrated root
- * reports as MIG002, a warning that fails no cook (M7 decisions 20 and 35); the report's excluded list says why, and the
- * file ships raw, read by nothing. A record whose importer this build does not have (an unknown name, or a row without an
+ * them, so nothing is cooked - a `.frtmat.yml`, as Material.Legacy names none since M7's piece C7d, and a version 1 input
+ * file (`.frtinputmap`, `.frtinputaction`), as Input.Legacy names none, which a migrated root reports as MIG002, a warning
+ * that fails no cook (M7 decisions 20 and 35); the report's excluded list says why. A version 1 map beside the document it
+ * became does fail it, through the document: both have one primary name, an error of each (NAME001) until the old file is
+ * deleted. The `.frtmat.yml` ships raw, read by nothing; an input file ships in no form, whatever leaves it out:
+ * CookedSources.txt lists it, since the document it became is what a package reads. A record whose importer this build does not have (an unknown name, or a row without an
  * implementation) is not excluded, and its build fails the cook with BUILD001. Minus the target-excluded ones (§11.1: an
  * importer whose builder needs an RHI, for a target without one - every texture and variant for Win64-Headless, M8
  * decision 29), whose files CookedSources.txt lists when the main asset is one of them, since the target needs them in no
@@ -55,10 +59,9 @@
  * over the same record. Each
  * member is a root whose first instigator is "AllIncluded" ("Always (<rule>)" for a Cook: Always one). The closure
  * (§11.2): every Hard, Soft and Row edge of a cooked asset that is neither EditorOnly nor Build (references under
- * meta::NoCook and EditorOnly fields gather EditorOnly; a material's `base:` is Build) must reach an asset that is cooked,
- * target-excluded or of a kind the packager still copies raw (InputActionMap and InputAction until M10: listed `raw` in
- * the report; Model and Mesh were until M9a) - an edge to a sub-asset of a cooked kind needs that sub-asset itself cooked
- * or target-excluded, and a row edge its table; anything else - an edge that resolves to nothing, a
+ * meta::NoCook and EditorOnly fields gather EditorOnly; a material's `base:` is Build) must reach an asset that is cooked or
+ * target-excluded - an edge to a sub-asset of a cooked kind needs that sub-asset itself cooked or target-excluded, and a
+ * row edge its table; anything else - an edge that resolves to nothing, a
  * Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form, a sub-asset nothing builds - is COOK001 with the
  * instigator chain and why: a glTF's external `image:` entry names the image file to reference (its texture record; M9a
  * decision 14, M9c decision 48), an embedded one that no built material uses or that is no PNG or JPEG says so, a
@@ -80,20 +83,8 @@
  * imports of its mesh and materials), which the closure does not judge, is judged so whether an edge reaches it or not
  * (only a NoBuild material a Remap names stays the closure's): a sibling must be cooked itself, and one the registry does
  * not hold (Types.Exclude [frt.Mesh] drops a model's mesh, which its Model builder still imports) is COOK001 too.
- * COOK002: two records of the cook (raw ones included) with one SAssetId64, an alias that is another record's id or names
- * two, two different paths or primary names with one hash and different records, two type names with one hash.
- *
- * Raw records (M7 decision 11): every asset of a raw-copied kind that a cooked asset's Header imports (§11.3's
- * SCookedImport table, read back from its chunk file through ReadCookedContainer, the container's one reader, whatever
- * the Header's type - a texture's bulk-bearing Header included, M8 decisions 23 and 29 - so a material built from a
- * legacy file, whose edges are Build edges the closure does not follow, is covered too; one rule, no type check), once,
- * by its canonical id, goes into the cooked registry with no chunk, its asset and reflected types, its mount path in
- * NAMES and its own PATHS entry (by the PATHS rule below for its file's path): how a package turns an id a cooked asset
- * holds (a data asset's reference to an input map) back into the file it ships. They are not cooked: the packager copies
- * their files as before, and CookedSources.txt never lists them. Aliases follow them as they follow cooked assets. A
- * texture has none since M8, a model or mesh none since M9a: they are cooked, and an import of one is judged as above (a
- * model's imports of its own mesh and materials name this asset, zero GUID; a remapped material's is the `.frt` document's
- * cooked asset).
+ * COOK002: two records of the cook with one SAssetId64, an alias that is another record's id or names two, two different
+ * paths or primary names with one hash and different records, two type names with one hash.
  *
  * PATHS (decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
  * another live record's path equals it under the portable fold (PATH001 in dev: neither resolves), and each of its
@@ -174,11 +165,10 @@ struct SCookResult
 	// bKeepGoing, the first otherwise.
 	std::vector<SDiagnostic> Problems;
 	SCookReport Report;                  // also on a failure: what was planned (sizes once copied)
-	std::vector<FString> CookedSources;  // the files whose main asset is converted or target-excluded, sorted by bytes
+	std::vector<FString> CookedSources;  // what CookedSources.txt lists, sorted by bytes
 	hash::SContentHash CookId;
 	uint64 RegistryBytes = 0u;
 	uint64 ChunkFileBytes = 0u;          // every chunk file together
-	uint32 RawRecords = 0u;              // the registry's raw records (M7 decision 11; no texture's from M8, no model's or mesh's from M9a)
 	uint32 Retried = 0u;                 // copies that met a DDC miss and were rebuilt
 	SBuildServiceCounters Builds;        // what the service did during the cook (the difference of its counters; Translated its Translate runs)
 	// M9a decision 38: the Assimp imports during the cook (GetModelImportsCount's difference, Assets/Types/MeshTypes.h): the

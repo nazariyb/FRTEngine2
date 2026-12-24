@@ -1,20 +1,11 @@
 // Materials in the cook (Assets/Cook/Cooker.h, Assets/Catalog/CookedRegistry.h; AssetManager-Design §5.10, §11.1-§11.3;
-// M7 decisions 11, 35 and the stage-1 orchestrator's decision 3, M8 decisions 11, 29; pieces I7, I8), over a scratch project
+// M7 decision 35 and the stage-1 orchestrator's decision 3, M8 decision 29; pieces I7, I8), over a scratch project
 // with non-ASCII paths, a DDC of its own (never the machine's) and frt.Material documents that reference textures. Dev
 // builds only: the cooker drives the build service and the Material builder. Invariants:
 // - a material is cooked: one chunk file (its Header, the Material builder's container: the present mask, then the
 //   stream, importing its textures), a record of frt.Material, and its file in CookedSources.txt; from M8 its textures
 //   are cooked too (every included texture: one nothing imports as well), each a record with its chunks that the
-//   material's imports name, its image in CookedSources.txt, and no texture has a raw record (M7 had them raw);
-// - raw records keep their test on a kind still copied raw (M8 decision 11: input maps until M10, imported by a
-//   CookMaterialTest.Controls data asset's TSoftAssetRef): CookReport.json lists each `raw` with the data asset and field
-//   that reference it, CookedSources.txt never names it, and each has a raw record in AssetRegistry.bin: no chunk, its
-//   mount path in NAMES (FindRawMountPath) and its own PATHS entry; a map two data assets import has one raw record, and a
-//   map nothing cooked imports has none; a raw record's path whose hash another path of the cook has is COOK002, as a
-//   cooked record's is;
-// - a child process that mounts the cook (no cooking state of its own; the cook is for this build's target, so a
-//   *-Headless Core-Test mounts it too) answers FindRawMountPath and ResolvePath for the raw records as the cooking
-//   process wrote them, and answers no raw path for a cooked data asset;
+//   material's imports name, its image in CookedSources.txt;
 // - a material whose build fails fails the cook with BUILD001 and the step's failure text, whether the Material builder
 //   failed (a `base:` that names nothing, and since M8 a `base:` naming a texture, whose built header it refuses: M8
 //   decision 47) or the scheduler failed the step without running it (a cycle of two material bases - "cycle: <keys>" on
@@ -29,7 +20,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -42,10 +32,8 @@
 #include "TestCommon.h"
 #include "TestProcess.h"
 #include "Assets/Rules/RulesTestUtils.h"
-#include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
-#include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/ByteStream.h"
 #include "Assets/Catalog/CookedRegistry.h"
@@ -64,35 +52,10 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
-#include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
-
-
-namespace cookmaterialtest
-{
-// Core's frt.InputActionMap as a reference target (declared, never described: Core registers the type), as TestGame's
-// SInputActionMapTarget names it.
-struct SInputMapTarget {};
-
-// A data asset that references input maps, a kind the packager copies raw until M10: what keeps raw records under test
-// once textures are cooked (M8 decision 11; raw copies go in M12).
-struct SControls
-{
-	assets::TSoftAssetRef<SInputMapTarget> Map;
-	assets::TSoftAssetRef<SInputMapTarget> Fallback;
-};
-}
-
-FRT_DECLARE_TYPE(cookmaterialtest::SInputMapTarget, "frt.InputActionMap");
-FRT_DECLARE_TYPE(cookmaterialtest::SControls, "CookMaterialTest.Controls");
-
-FRT_REFLECT_STRUCT(cookmaterialtest::SControls, meta::DataAsset)
-	FRT_FIELD(Map)
-	FRT_FIELD(Fallback)
-FRT_REFLECT_END()
 
 
 namespace
@@ -110,23 +73,13 @@ constexpr const char* OnTextureGuid = "9d0e1f2a3b4c4d5e9f6a8b9c0d1e2f3a";
 constexpr const char* GoodGuid = "0e1f2a3b4c5d4e6f8a7b9c0d1e2f3a4b";
 constexpr const char* StrayGuid = "1f2a3b4c5d6e4f7a9b8c0d1e2f3a4b5c";
 
-constexpr const char* PilotMapGuid = "2a3b4c5d6e7f4a8b9c0d1e2f3a4b5c6d";
-constexpr const char* EditorMapGuid = "3b4c5d6e7f8a4b9c8d1e2f3a4b5c6d7e";
-constexpr const char* UnusedMapGuid = "4c5d6e7f8a9b4c0d9e2f3a4b5c6d7e8f";
-constexpr const char* PilotControlsGuid = "5d6e7f8a9b0c4d1e8f3a4b5c6d7e8f9a";
-constexpr const char* EditorControlsGuid = "6e7f8a9b0c1d4e2f9a4b5c6d7e8f9a0b";
-
 constexpr FStringLiteral RockTexturePath = "/Project/Текстури/Камінь.png";
 constexpr FStringLiteral MossTexturePath = "/Project/Текстури/Мох 苔藓.png";
 constexpr FStringLiteral UnusedTexturePath = "/Project/Текстури/Зайва.png";
 constexpr FStringLiteral RockMaterialPath = "/Project/Матеріали/Камінь.frt";
 constexpr FStringLiteral MossMaterialPath = "/Project/Матеріали/Мох.frt";
 constexpr FStringLiteral StrayPath = "/Project/Матеріали/Залишок.cooknobuild";
-constexpr FStringLiteral PilotMapPath = "/Project/Input/IAM_Пілот 飞行员.frtinputmap";
-constexpr FStringLiteral EditorMapPath = "/Project/Input/IAM_Редактор.frtinputmap";
-constexpr FStringLiteral UnusedMapPath = "/Project/Input/IAM_Зайва.frtinputmap";
-constexpr FStringLiteral PilotControlsPath = "/Project/Керування/Пілот.frt";
-constexpr FStringLiteral EditorControlsPath = "/Project/Керування/Редактор.frt";
+
 
 // A game importer that records an frt.Material and names no build for it (IAssetImporter::GetBuilds' default): a
 // `.frtmat.yml` once C7d has Material.Legacy name none, which a root whose ledger records documents.material reports as
@@ -227,16 +180,10 @@ std::vector<uint8> MakePng (uint8 Seed = 0u)
 	return png;
 }
 
-// An asset reference as a document writes it: the GUID and the path hint.
-FString ReferenceTo (const char* Guid, FStringView Path)
-{
-	return FString::Format("{{ $asset: {}, path: {} }}", Guid, Path);
-}
-
-// A texture reference, as a material document writes it.
+// A texture reference, as a material document writes it: the GUID and the path hint.
 FString TextureRef (const char* Guid, FStringView Path)
 {
-	return ReferenceTo(Guid, Path);
+	return FString::Format("{{ $asset: {}, path: {} }}", Guid, Path);
 }
 
 FString MaterialDocument (FStringView Body)
@@ -321,49 +268,6 @@ std::optional<std::vector<uint8>> ReadHeader (const CCookedRegistry& Registry, c
 }
 
 
-// "Core-Test --frt-test-child=cook-material-raw-paths <content dir> <id hex>...": registers CookMaterialTest.Controls (the
-// cooked data assets' type, which the mount's TYPES remap needs), mounts the loose cook's registry in <content dir> for
-// this build's target and prints one line per id, "<id> raw=<FindRawMountPath, or -> path=<ResolvePath of that path, or
-// ->"; exit 0 when it mounted, 3 (the diagnostic printed) when it was refused, 2 on a malformed command line, 4 when the
-// type does not register.
-int RunCookMaterialRawPaths (std::span<const FString> Arguments)
-{
-	if (Arguments.size() < 2u)
-	{
-		return 2;
-	}
-	const test::CScopedTestTypes types({ test::TypeDescOf<cookmaterialtest::SControls>() }, "Core-Test.CookMaterial");
-	if (!types.IsRegistered())
-	{
-		return 4;
-	}
-	CCookedRegistry registry;
-	SDiagnostic error;
-	if (!registry.Mount(Arguments[0].ToPath(), GetCurrentTarget(), &error))
-	{
-		std::printf("%s %s\n", FormatDiagnosticCode(error.Code).CStr(), error.Message.CStr());
-		return 3;
-	}
-	FString out;
-	for (const FString& argument : Arguments.subspan(1u))
-	{
-		const std::optional<uint64> id = argument.View().TryParse<uint64>(16u);
-		if (!id)
-		{
-			return 2;
-		}
-		const std::optional<FStringView> raw = registry.FindRawMountPath(SAssetId64 { *id });
-		const std::optional<SAssetId64> resolved = raw ? registry.ResolvePath(*raw) : std::nullopt;
-		out.AppendFormat("{:016x} raw={} path={}\n", *id, raw ? *raw : FStringView("-"),
-			resolved ? FString::Format("{:016x}", resolved->Value) : FString("-"));
-	}
-	std::fwrite(out.CStr(), 1u, out.Len(), stdout);
-	return 0;
-}
-
-const bool GRawPathsChildRegistered = test::RegisterChildMode("cook-material-raw-paths", &RunCookMaterialRawPaths);
-
-
 // ---------------- The fixture ----------------
 
 class CookMaterialTest : public ::testing::Test
@@ -429,22 +333,6 @@ protected:
 			TextureRef(RockTextureGuid, RockTexturePath), TextureRef(MossTextureGuid, MossTexturePath)).View());
 		WriteMaterial(MossMaterialPath, MossMaterialGuid, FString::Format("metallicRoughnessTexture: {}\nmetallic: 1\n",
 			TextureRef(MossTextureGuid, MossTexturePath)).View());
-	}
-
-	// Three input maps (raw until M10) and two CookMaterialTest.Controls data assets: Пілот references the pilot's map and,
-	// as its fallback, the editor's; Редактор references the editor's; IAM_Зайва nothing references. Needs the Controls type
-	// registered (CScopedTestTypes).
-	void WriteControlsProject () const
-	{
-		for (const auto& [path, guid] : { std::pair(PilotMapPath, PilotMapGuid), std::pair(EditorMapPath, EditorMapGuid),
-			std::pair(UnusedMapPath, UnusedMapGuid) })
-		{
-			WriteAsset(path, guid, FStringView("version: 1\n").AsBytes());
-		}
-		WriteAsset(PilotControlsPath, PilotControlsGuid, FString::Format("$type: CookMaterialTest.Controls\nMap: {}\nFallback: {}\n",
-			ReferenceTo(PilotMapGuid, PilotMapPath), ReferenceTo(EditorMapGuid, EditorMapPath)).View().AsBytes());
-		WriteAsset(EditorControlsPath, EditorControlsGuid, FString::Format("$type: CookMaterialTest.Controls\nMap: {}\n",
-			ReferenceTo(EditorMapGuid, EditorMapPath)).View().AsBytes());
 	}
 
 	CAssetRegistry& StartRegistry ()
@@ -522,9 +410,8 @@ protected:
 }
 
 
-// M8 (decision 29): a material and the textures it imports are all cooked - M7's case had the textures raw with raw
-// records; those records now belong to the kinds still copied raw, which the input-map case below keeps under test.
-TEST_F(CookMaterialTest, AMaterialAndItsTexturesAreCookedWithNoRawRecordAndCookedSourcesListsBoth)
+// M8 (decision 29): a material and the textures it imports are all cooked.
+TEST_F(CookMaterialTest, AMaterialAndItsTexturesAreCookedAndCookedSourcesListsBoth)
 {
 	WriteTexturedProject();
 	StartRegistry();
@@ -558,7 +445,6 @@ TEST_F(CookMaterialTest, AMaterialAndItsTexturesAreCookedWithNoRawRecordAndCooke
 	EXPECT_EQ(materials[0]->Path, RockMaterialPath);
 	EXPECT_EQ(materials[1]->Path, MossMaterialPath);
 	EXPECT_EQ(textures, (std::vector<FString> { FString(UnusedTexturePath), FString(RockTexturePath), FString(MossTexturePath) }));
-	EXPECT_TRUE(result.Report.Raw.empty()) << "no reference reaches a kind copied raw: " << result.Report.Raw.front().Path.CStr();
 
 	// CookedSources.txt: the materials and the images (the packager drops all their sources), in byte order.
 	const std::optional<FString> sources = platform::ReadFileText(output / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
@@ -568,8 +454,7 @@ TEST_F(CookMaterialTest, AMaterialAndItsTexturesAreCookedWithNoRawRecordAndCooke
 	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(RockMaterialPath), FString(MossMaterialPath), FString(UnusedTexturePath),
 		FString(RockTexturePath), FString(MossTexturePath) }));
 
-	// AssetRegistry.bin: the materials and the textures with their chunks, no raw record.
-	EXPECT_EQ(result.RawRecords, 0u);
+	// AssetRegistry.bin: the materials and the textures with their chunks.
 	CCookedRegistry registry;
 	SDiagnostic error;
 	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
@@ -582,9 +467,7 @@ TEST_F(CookMaterialTest, AMaterialAndItsTexturesAreCookedWithNoRawRecordAndCooke
 		const std::optional<uint32> record = registry.FindRecord(id);
 		ASSERT_TRUE(record.has_value()) << guid;
 		EXPECT_EQ(registry.Find(id)->AssetType, type) << guid;
-		EXPECT_EQ(registry.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw, 0u) << guid;
 		EXPECT_EQ(registry.GetChunkRange(*record).second, chunks) << guid;
-		EXPECT_FALSE(registry.FindRawMountPath(id).has_value()) << "a cooked asset has no raw path: " << guid;
 		EXPECT_TRUE(std::filesystem::exists(output / "Content" / GetLooseChunkPath(id).ToPath())) << guid;
 		EXPECT_EQ(registry.ResolvePath(path), id) << FString(path).CStr();
 	}
@@ -613,97 +496,6 @@ TEST_F(CookMaterialTest, AMaterialAndItsTexturesAreCookedWithNoRawRecordAndCooke
 	using graphics::EMaterialLeaf;
 	EXPECT_EQ(ReadCookedLe(view.Payload, 0u, 8u), graphics::GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)
 		| graphics::GetMaterialLeafBit(EMaterialLeaf::Roughness) | graphics::GetMaterialLeafBit(EMaterialLeaf::NormalTexture));
-}
-
-// Raw records (M7 decision 11) keep a test once textures are cooked (M8 decision 11): CookMaterialTest.Controls data assets
-// import input maps, a kind the packager copies raw until M10. Each imported map has a raw record in AssetRegistry.bin -
-// no chunk, its mount path in NAMES (FindRawMountPath), its own PATHS entry - once, though two data assets import
-// IAM_Редактор; IAM_Зайва, which nothing cooked imports, has none; CookReport.json lists each reference `raw` with the
-// data asset and field; CookedSources.txt names the data assets only. A child process that mounts the cook (no cooking
-// state of its own) answers FindRawMountPath and ResolvePath as the cooking process wrote them, and no raw path for a cooked
-// data asset. The cook is for this build's own target, so a *-Headless Core-Test's child mounts it too (M7's texture case
-// cooked for Win64-D3D12 and its child refused it there with LOAD005: S1 hand-off row 8).
-TEST_F(CookMaterialTest, AnInputMapADataAssetImportsHasARawRecordThatAChildProcessMountingTheCookResolves)
-{
-	const test::CScopedTestTypes types({ test::TypeDescOf<cookmaterialtest::SControls>() }, "Core-Test.CookMaterial");
-	ASSERT_TRUE(types.IsRegistered());
-	WriteControlsProject();
-	StartRegistry();
-	const ETarget target = GetCurrentTarget();
-	CBuildService& service = MakeService({ .Target = target });
-	const std::filesystem::path output = GetCookedDir(ProjectDir(), target);
-	const SCookResult result = Cook(service, output);
-	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
-
-	// The data assets are cooked; no input map is.
-	std::vector<FString> cooked;
-	for (const SCookReportAsset& asset : result.Report.Assets)
-	{
-		cooked.push_back(asset.Path);
-		EXPECT_EQ(asset.AssetType, "frt.DataAsset") << asset.Path.CStr();
-	}
-	EXPECT_EQ(cooked, (std::vector<FString> { FString(PilotControlsPath), FString(EditorControlsPath) }));
-
-	// The report lists the maps raw, each with the data asset and field that reference it.
-	const auto hasRaw = [&] (FStringView Path, FStringView From, FStringView Field)
-	{
-		return std::any_of(result.Report.Raw.begin(), result.Report.Raw.end(), [&] (const SCookReportRaw& Raw)
-		{
-			return Raw.Path == Path && Raw.AssetType == "frt.InputActionMap" && Raw.From == From && Raw.Field == Field;
-		});
-	};
-	EXPECT_TRUE(hasRaw(PilotMapPath, PilotControlsPath, "Map"));
-	EXPECT_TRUE(hasRaw(EditorMapPath, PilotControlsPath, "Fallback"));
-	EXPECT_TRUE(hasRaw(EditorMapPath, EditorControlsPath, "Map"));
-	EXPECT_EQ(result.Report.Raw.size(), 3u);
-
-	// CookedSources.txt: the data assets (the packager drops their sources), never a map.
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(PilotControlsPath), FString(EditorControlsPath) }));
-
-	// AssetRegistry.bin: the data assets with their chunks; one raw record per imported map (IAM_Редактор once, though two
-	// data assets import it), none for IAM_Зайва.
-	EXPECT_EQ(result.RawRecords, 2u);
-	CCookedRegistry registry;
-	SDiagnostic error;
-	ASSERT_TRUE(registry.Mount(output / "Content", target, &error)) << error.Message.CStr();
-	EXPECT_EQ(registry.GetRecordCount(), 4u);
-	for (const char* guid : { PilotControlsGuid, EditorControlsGuid })
-	{
-		const SAssetId64 id = IdOfGuid(guid);
-		const std::optional<uint32> record = registry.FindRecord(id);
-		ASSERT_TRUE(record.has_value()) << guid;
-		EXPECT_EQ(registry.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw, 0u);
-		EXPECT_EQ(registry.GetChunkRange(*record).second, 1u);
-		EXPECT_FALSE(registry.FindRawMountPath(id).has_value()) << "a cooked data asset has no raw path";
-	}
-	for (const auto& [guid, path] : { std::pair(PilotMapGuid, PilotMapPath), std::pair(EditorMapGuid, EditorMapPath) })
-	{
-		const SAssetId64 id = IdOfGuid(guid);
-		const std::optional<uint32> record = registry.FindRecord(id);
-		ASSERT_TRUE(record.has_value()) << guid;
-		EXPECT_EQ(registry.GetRecordFlags(*record), cooked_registry::RecordFlagRaw);
-		EXPECT_EQ(registry.GetChunkRange(*record).second, 0u);
-		EXPECT_EQ(registry.Find(id)->AssetType, EAssetTypeIndex::InputActionMap);
-		EXPECT_EQ(registry.FindRawMountPath(id), std::optional<FStringView>(path));
-		EXPECT_EQ(registry.ResolvePath(path), id) << "its own PATHS entry";
-		EXPECT_FALSE(std::filesystem::exists(output / "Content" / GetLooseChunkPath(id).ToPath())) << "no chunk file";
-	}
-	EXPECT_FALSE(registry.FindRecord(IdOfGuid(UnusedMapGuid)).has_value());
-	EXPECT_FALSE(registry.ResolvePath(UnusedMapPath).has_value());
-
-	// A child process that mounts the cook answers the raw paths as written (and none for a data asset).
-	ASSERT_TRUE(GRawPathsChildRegistered);
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "cook-material-raw-paths", FString::FromPath(output / "Content"),
-		FString::Format("{:016x}", IdOfGuid(PilotMapGuid).Value), FString::Format("{:016x}", IdOfGuid(EditorMapGuid).Value),
-		FString::Format("{:016x}", IdOfGuid(PilotControlsGuid).Value) };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
-	ASSERT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
-	const FString lines = child.Output.Replace("\r\n", "\n");
-	EXPECT_TRUE(lines.Contains(FString::Format("{:016x} raw={} path={:016x}\n", IdOfGuid(PilotMapGuid).Value, PilotMapPath,
-		IdOfGuid(PilotMapGuid).Value).View())) << lines.CStr();
-	EXPECT_TRUE(lines.Contains(FString::Format("{:016x} raw={} path={:016x}\n", IdOfGuid(EditorMapGuid).Value, EditorMapPath,
-		IdOfGuid(EditorMapGuid).Value).View())) << lines.CStr();
-	EXPECT_TRUE(lines.Contains(FString::Format("{:016x} raw=- path=-\n", IdOfGuid(PilotControlsGuid).Value).View())) << lines.CStr();
 }
 
 // Stage-1 orchestrator decision 3: BUILD001 is "failed or crashed build step" (§13.4), so the cook reports every failed step
@@ -792,12 +584,11 @@ TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeep
 	{
 		return Asset.AssetType == "frt.Material";
 	}), 5);
-	// M8 (decision 29): the texture Добрий imports is cooked, so it has no raw record (M7's expectation was 1).
+	// M8 (decision 29): the texture Добрий imports is cooked.
 	EXPECT_EQ(std::count_if(fixed.Report.Assets.begin(), fixed.Report.Assets.end(), [] (const SCookReportAsset& Asset)
 	{
 		return Asset.AssetType == "frt.Texture" && Asset.Path == RockTexturePath;
 	}), 1);
-	EXPECT_EQ(fixed.RawRecords, 0u) << "a cooked texture has no raw record";
 }
 
 // Decisions 20 and 35: a record of a cooked kind that nothing builds - its importer names no build for it, as
@@ -863,11 +654,9 @@ TEST_F(CookMaterialTest, TwoCooksWithMaterialsEachFromItsOwnEmptyDdcAreByteIdent
 	ASSERT_TRUE(a.bSucceeded) << DescribeProblems(a.Problems).CStr();
 	const SCookResult b = Cook(MakeService({ &ddcB, false }), outB);
 	ASSERT_TRUE(b.bSucceeded) << DescribeProblems(b.Problems).CStr();
-	// M8: and its three textures (M7: two builds, two raw records).
 	EXPECT_EQ(a.Builds.Builds, 5u) << "each cook builds its two materials and three textures into its empty DDC";
 	EXPECT_EQ(b.Builds.Builds, 5u);
 	EXPECT_EQ(a.CookId, b.CookId);
-	EXPECT_EQ(a.RawRecords, 0u);
 	EXPECT_TRUE(SameFiles(outA, outB));
 
 	// Warm: a new service over A's DDC builds nothing and writes the same bytes.
@@ -876,30 +665,4 @@ TEST_F(CookMaterialTest, TwoCooksWithMaterialsEachFromItsOwnEmptyDdcAreByteIdent
 	ASSERT_TRUE(warm.bSucceeded) << DescribeProblems(warm.Problems).CStr();
 	EXPECT_EQ(warm.Builds.Builds, 0u);
 	EXPECT_TRUE(SameFiles(outA, outWarm));
-}
-
-// A raw record's PATHS entry is checked as a cooked record's is: a raw path whose hash another path of the cook has (a test
-// seam over PATHS' hash; the project's only cooked path is the data asset's, so only the input map's raw path can collide)
-// is COOK002 naming both, and nothing moves into place. M7 built this on a texture's raw record; textures are cooked from M8,
-// so an input map (raw until M10) imported by a data asset stands in.
-TEST_F(CookMaterialTest, ARawRecordsPathWhoseHashAnotherPathHasIsCook002NamingBoth)
-{
-	const test::CScopedTestTypes types({ test::TypeDescOf<cookmaterialtest::SControls>() }, "Core-Test.CookMaterial");
-	ASSERT_TRUE(types.IsRegistered());
-	WriteAsset(EditorMapPath, EditorMapGuid, FStringView("version: 1\n").AsBytes());
-	WriteAsset(EditorControlsPath, EditorControlsGuid, FString::Format("$type: CookMaterialTest.Controls\nMap: {}\n",
-		ReferenceTo(EditorMapGuid, EditorMapPath)).View().AsBytes());
-	StartRegistry();
-	CBuildService& service = MakeService();
-	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
-	SCookOptions options;
-	options.PathHashForTest = [] (FStringView) -> uint64 { return 0x7A1C002ull; };
-	const SCookResult result = Cook(service, output, options);
-	EXPECT_FALSE(result.bSucceeded);
-	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
-	EXPECT_EQ(result.Problems[0].Code, Cook002);
-	EXPECT_EQ(result.Problems[0].Subject, EditorMapPath);
-	EXPECT_TRUE(result.Problems[0].Message.Contains(FString::Format("the paths {} ({}) and {} ({}) have one hash", EditorControlsPath, EditorControlsPath,
-		EditorMapPath, EditorMapPath).View())) << result.Problems[0].Message.CStr();
-	EXPECT_FALSE(std::filesystem::exists(output));
 }

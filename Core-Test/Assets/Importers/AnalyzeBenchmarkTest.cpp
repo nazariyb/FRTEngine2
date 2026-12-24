@@ -5,7 +5,8 @@
 // (the machine is shared), judged as ../BenchmarkBudget.h says: the 4.8 ms per file that §5.11's cold scan leaves
 // under FRT_PERF_STRICT=1, twice that as the regression guard of a whole Core-Test run (Sponza measured 3.7-8.3 ms in
 // single passes there, 1.9 ms alone). The material kinds read committed bytes from literals (BASE's, 0b338aa), not Demo's
-// files, so their figures stay comparable with main's across the content migrations (M7, piece L7); kinds are only
+// files, so their figures stay comparable with main's across the content migrations (M7, piece L7), and so do the two input
+// kinds (K5, K6: the bytes Demo's map and an action of it had in version 1's line formats, FlyInputFiles.h); kinds are only
 // appended, so no index moves: K7 a v3 legacy material, K8 the same material's `.frt` document (§5.11's "Analyze of a
 // typical file" target reads K4, K7 and K8); M9c's piece X appends K9, a 64x64 PSD, and K10, a 64x64 `.kra`, both written by
 // DccFixtures (their figures are new in M9c, judged relative from M10 on; the §7.1 target of about 5 ms is reported); M9c's
@@ -24,6 +25,7 @@
 
 #include "../BenchmarkBudget.h"
 #include "../DccFixtures.h"
+#include "../../Input/FlyInputFiles.h"
 #include "ImporterTestUtils.h"
 
 #include "Assets/Tools/ExternalTools.h"
@@ -136,8 +138,8 @@ constexpr SKind Kinds[] = {
 	{ "Model.Gltf (Duck)", "Models/Duck/Duck.gltf", ".gltf", 100u },
 	{ "Model.Gltf (Sponza, 95 objects)", "Models/Sponza/Sponza.gltf", ".gltf", 20u },
 	{ "Material.Legacy v2", {}, ".frtmat.yml", 200u, DuckMat0V2 },
-	{ "Input.Legacy map", "Input/IAM_Editor.frtinputmap", ".frtinputmap", 200u },
-	{ "Input.Legacy action", "Input/IA_MoveForward.frtinputaction", ".frtinputaction", 200u },
+	{ "Input.Legacy map", {}, ".frtinputmap", 200u, test::flyinput::Map.Text },
+	{ "Input.Legacy action", {}, ".frtinputaction", 200u, test::flyinput::Actions[1].Text },
 	{ "Material.Legacy v3", {}, ".frtmat.yml", 200u, SponzaMat12V3 },
 	{ "Document frt.Material", {}, ".frt", 200u, DuckMat0Document },
 	{ "Texture.Psd (64x64 RGBA RLE)", {}, ".psd", 200u, {}, &MakeBenchmarkPsd },

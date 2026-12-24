@@ -50,21 +50,20 @@ constexpr FMigrateRun ModelMaterialsRun = nullptr;
 
 /**
  * `documents` migrates per kind (M7 decision 19), each part with its function and recorded under its own name. A part
- * counts only while its step is available too. `input` has its function and is not available yet: the engine's and the
- * templates' own files are migrated first, from a build with this line changed, and the line's commit then turns it on for
- * every root.
+ * counts only while its step is available too.
  */
 constexpr SMigrationPart DocumentsParts[] =
 {
 	{ "material", "documents.material", "M7", true, DocumentsMaterialRun },
-	{ "input", "documents.input", "M10", false, DocumentsInputRun },
+	{ "input", "documents.input", "M10", true, DocumentsInputRun },
 };
 
 /**
  * §14.8's order, which `migrate --all` runs (Migrations.h). Each content migration runs from a build with its step's
  * availability changed but not committed, the content commit lands first, then the one-line commit that makes the step
  * available (M7 decision 19): texture-colorspaces (M8) became available after C8's content commit, model-materials (M9a)
- * after C9's (2ce29430, which recorded it in the engine's and both templates' Schemas/Migrations.yml).
+ * after C9's (2ce29430, which recorded it in the engine's and both templates' Schemas/Migrations.yml), and the part
+ * documents.input after the commit that turned the templates' input files into documents.
  */
 constexpr SMigrationStep Steps[] =
 {

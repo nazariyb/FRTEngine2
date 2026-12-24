@@ -1,5 +1,6 @@
 FormatVersion: 1
 Applied:
+  - documents.input
   - documents.material
   - material-refs
   - metas

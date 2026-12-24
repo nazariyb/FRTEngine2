@@ -8,8 +8,8 @@
 //   through ReadCookedMesh with its three streams' raw sizes as decision 20 lays them out (72, 4 and 28 bytes a record), and
 //   Duck's streams are the bytes MeshKernel-Demo.txt recorded from the runtime's code (vb, ib, rt, sec, stats); the model's
 //   Header imports its mesh, then its materials in Assimp's order, each this asset (zero GUID) or, for a label its meta
-//   remaps, the document's own GUID (Duck's two since C9); nothing of it is a raw record; CookedSources.txt lists the .gltf,
-//   its .bin companion and its image (and Duck's documents), so a package ships no model source;
+//   remaps, the document's own GUID (Duck's two since C9); CookedSources.txt lists the .gltf, its .bin companion and
+//   its image (and Duck's documents), so a package ships no model source;
 // - a cook from an empty DDC translates and imports each cooked glTF record exactly once (Builds.Translated and Imports, the
 //   cook summary's `translated` and `imports`), and a warm cook builds, translates and imports nothing;
 // - two byte-identical .gltf files in two folders, each beside a buffer of its own, are each translated from their own
@@ -17,8 +17,7 @@
 //   model's mesh never takes the first's intermediate from the DDC;
 // - every model step is deterministic (EBuildCheck::Determinism: `assets build --determinism-check` at unit level), and two
 //   cooks from empty DDCs of their own are byte-identical (`cook --verify` at unit level);
-// - a data asset that references a model and its mesh cooks with no raw reference and no raw record (M8 gave each a raw
-//   record);
+// - a data asset that references a model and its mesh cooks, and its references resolve to their cooked records;
 // - a SubAssets.Remap material's model imports the `.frt` document's cooked asset (which is cooked, and a hard dependency of
 //   the model's record) while the remapped `material:` sub-asset is cooked too; a Remap target the cook leaves out is one
 //   COOK001, on the remapped sub-asset that declares the edge, never a second on the model, whose dependencies are every
@@ -509,8 +508,8 @@ protected:
 // Duck cooked as Demo has it since C9: the model, its mesh, its two materials (its glTF one and Assimp's default, each
 // remapped and cooked all the same, decision 38) and the two documents that replace them are cooked chunks; the mesh's
 // streams are the golden's bytes; the model imports its mesh, then the documents in its materials' places, and those are its
-// hard dependencies; no raw record; CookedSources.txt lists the .gltf, its .bin, its image and the documents; the empty-DDC
-// cook translated and imported Duck once, a warm one nothing; every model step and each document builds twice to the same
+// hard dependencies; CookedSources.txt lists the .gltf, its .bin, its image and the documents; the empty-DDC cook
+// translated and imported Duck once, a warm one nothing; every model step and each document builds twice to the same
 // bytes.
 TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensBytesAndItsSourcesAreListed)
 {
@@ -541,8 +540,6 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	expectAsset(DuckDocumentPath, "frt.Material", 1u);
 	expectAsset(DuckDefaultDocumentPath, "frt.Material", 1u);
 	EXPECT_NE(FindAsset(result, DuckImagePath), nullptr) << "its image's texture";
-	EXPECT_TRUE(result.Report.Raw.empty()) << "nothing copied raw: " << result.Report.Raw.front().Path.CStr();
-	EXPECT_EQ(result.RawRecords, 0u);
 	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(DuckPath), FString(DuckBinPath), FString(DuckImagePath), FString(DuckDocumentPath),
 		FString(DuckDefaultDocumentPath) })) << "the .gltf, its .bin companion, its image and the two documents: the packager drops all five";
 	const std::optional<FString> sources = platform::ReadFileText(OutputOf("Кук", ETarget::Win64_D3D12) / "Metadata" / CookedSourcesFileName.ToPath(),
@@ -559,10 +556,7 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 		const std::optional<SAssetId64> id = registry.ResolvePath(path);
 		ASSERT_TRUE(id.has_value()) << FString(path).CStr() << " resolves in the cook";
 		EXPECT_EQ(*id, IdOf(path));
-		const std::optional<uint32> record = registry.FindRecord(*id);
-		ASSERT_TRUE(record.has_value());
-		EXPECT_EQ(registry.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw, 0u) << "no raw record: " << FString(path).CStr();
-		EXPECT_FALSE(registry.FindRawMountPath(*id).has_value());
+		EXPECT_TRUE(registry.FindRecord(*id).has_value()) << FString(path).CStr();
 	}
 	// Its hard dependencies (G1): its mesh, the Hard edge its record declares inside its file, and each remapped label's
 	// document, the Hard edge its Remap declares, in that material's place, as the dev catalog lists them, so a package's
@@ -654,9 +648,8 @@ TEST_F(CookModelTest, TwoCooksOfAModelFromEmptyDdcsAreByteIdentical)
 	other.Close();
 }
 
-// A data asset that references a model and its mesh: both cooked, so neither is a raw reference or a raw record (M8 listed
-// both raw and gave each a raw record), and the references resolve to the cooked records.
-TEST_F(CookModelTest, ADataAssetThatReferencesAModelAndItsMeshGetsNoRawReferenceOrRawRecord)
+// A data asset that references a model and its mesh: both are cooked, and the references resolve to the cooked records.
+TEST_F(CookModelTest, ADataAssetsReferencesToAModelAndItsMeshResolveToTheirCookedRecords)
 {
 	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelParts>() }, "Core-Test.CookModel");
 	ASSERT_TRUE(types.IsRegistered());
@@ -670,14 +663,8 @@ TEST_F(CookModelTest, ADataAssetThatReferencesAModelAndItsMeshGetsNoRawReference
 	EXPECT_NE(FindAsset(result, PartsPath), nullptr);
 	EXPECT_NE(FindAsset(result, ModelPath), nullptr);
 	EXPECT_NE(FindAsset(result, SubPath(ModelPath, FlatMeshLabel).View()), nullptr);
-	EXPECT_TRUE(result.Report.Raw.empty()) << "a model is no raw reference any more: " << result.Report.Raw.front().Path.CStr();
-	EXPECT_EQ(result.RawRecords, 0u) << "nor a raw record";
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
-	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
-	{
-		EXPECT_EQ(registry.GetRecordFlags(record) & cooked_registry::RecordFlagRaw, 0u) << FString(registry.GetDebugNameOf(record)).CStr();
-	}
 	EXPECT_EQ(registry.ResolvePath(ModelPath), IdOfGuid(ModelGuid));
 	EXPECT_EQ(registry.ResolvePath(SubPath(ModelPath, FlatMeshLabel).View()), IdOfGuid(ModelGuid, FlatMeshLabel));
 	EXPECT_EQ(registry.ResolvePath(ModelBinPath), std::nullopt) << "a companion is no record";
@@ -1221,7 +1208,8 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	// cook from the empty DDC: Duck translated and imported once; then warm: nothing.
 	const test::SProcessResult cook = run({ "cook" });
 	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains("; translated 1, imports 1; 0 raw reference(s), 0 raw record(s), ")) << cook.Output.CStr();
+	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("; translated 1, imports 1; 0 excluded; ")
+		: FStringView("; translated 1, imports 1; 1 excluded; "))) << "without an RHI its image is excluded: " << cook.Output.CStr();
 	const test::SProcessResult warm = run({ "cook", "--json" });
 	ASSERT_EQ(warm.ExitCode, 0) << warm.Output.CStr() << warm.Errors.CStr();
 	EXPECT_TRUE(warm.Output.Contains("\"built\":0,")) << warm.Output.CStr();
