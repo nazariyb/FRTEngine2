@@ -17,7 +17,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 

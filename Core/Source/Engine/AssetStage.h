@@ -247,7 +247,7 @@ public:
 	[[nodiscard]] assets::CAssetManager& GetAssets () const;
 	[[nodiscard]] assets::CLoadSet& GetModuleAssets () const;
 	// The engine-owned Global set (§10.5; not game-visible): what the engine holds for its life - the fonts and the
-	// defaults (M9a decision 35: the material façade's materials left it with the bridge). ShutDown and the exit barrier
+	// defaults. ShutDown and the exit barrier
 	// clear it before their leak reports. Asserted: between a successful StartUp and ShutDown.
 	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
@@ -272,20 +272,16 @@ public:
 
 	/**
 	 * The engine's door to CStreamableManager::CEngineAccess::RegisterTransient (M9a decision 34) for engine code outside the
-	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials, the material
-	 * façade's missing-material transient: a slot of the asset type named AssetType in Manager's type registry (its index
-	 * there; its reflected type the one of the same name) over Chunks (the Header first, handed over: never written after the
-	 * call) with Imports, published Now (Ready or Failed on return) - the slot of an identical registration still held when
-	 * there is one (M9b decision 19). The same registration, not a second one. An empty handle when the registry has no such
-	 * type. Main thread; never inside Finalize, Unload, a pool tick or a registry callback.
+	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials: a slot of the asset
+	 * type named AssetType in Manager's type registry (its index there; its reflected type the one of the same name) over
+	 * Chunks (the Header first, handed over: never written after the call) with Imports, published Now (Ready or Failed on
+	 * return) - the slot of an identical registration still held when there is one (M9b decision 19). The same registration,
+	 * not a second one. Where names the handle's request. An empty handle when the registry has no such type. Main thread;
+	 * never inside Finalize, Unload, a pool tick or a registry callback.
 	 */
 	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
-		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {});
-	// The same for a caller at Where, which names the handle's request. The form above, an export of game ABI 10 and so without
-	// the parameter, names a place inside this class.
-	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
-		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports,
-		std::source_location Where);
+		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {},
+		std::source_location Where = std::source_location::current());
 
 	// ---- The hosts' services (decisions 25, 27, 52; the stable log lines of piece K6) ----
 	/**

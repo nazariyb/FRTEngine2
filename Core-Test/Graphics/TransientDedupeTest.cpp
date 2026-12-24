@@ -58,7 +58,7 @@ SMesh MakeSphere ()
 	return graphics::mesh::GenerateSphere(.3f, 30u, 30u);
 }
 
-// A transient material of roughness Roughness under identity Identity (the façade's chunk), Ready on return.
+// A transient material of roughness Roughness under identity Identity (frt.Material's transient chunk), Ready on return.
 TAssetPtr<graphics::SMaterial> MakeTestMaterial (CStreamableManager& Manager, float Roughness, uint64 Identity)
 {
 	graphics::SMaterial material;

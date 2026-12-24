@@ -66,7 +66,7 @@
 #include "Assets/TextAssetIO.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -385,8 +385,8 @@ public:
 		return true;
 	}
 
-	// The read the Material builder and the bridge make of a v4 tree of Material, over Default, as the façade would hand it
-	// out (CMaterialMigrationCompare::ReadDocument, against Material's file).
+	// The read the Material builder and the bridge make of a v4 tree of Material, over Default, as the game would be
+	// handed it (CMaterialMigrationCompare::ReadDocument, against Material's file).
 	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterialFields& Default, SMaterialFields& Live, SDiagnostic& Error) const
 	{
 		return Comparer.ReadDocument(Root, Material.MountPath, Material.File, Default, Live, Error);

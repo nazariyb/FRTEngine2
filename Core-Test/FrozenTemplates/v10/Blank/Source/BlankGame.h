@@ -10,7 +10,7 @@
 class BlankGame final : public frt::GameInstance
 {
 public:
-	// Its reflected types: the scene and its shapes' rows (BlankData.h); the enums they hold come with them.
+	// Its reflected types: the scene and its shapes' rows (BlankData.h); the enum a row holds comes with them.
 	static void RegisterTypes (frt::SGameTypeRegistrar& Registrar)
 	{
 		FRT_REGISTER_TYPES(Registrar.Types, SBlankSceneData, SBlankShapeRow);

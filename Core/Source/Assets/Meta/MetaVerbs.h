@@ -104,7 +104,7 @@ struct SMigratePlan
 
 /**
  * migrate --material-uses=<file>[,<file>...] (M7 decision 17): the material-use recordings (Graphics/Render/
- * MaterialUseRecorder.h, format v1) the material steps compare over, for SMigrateContext::MaterialUseFiles. Each name is
+ * MaterialUseReader.h, format v1) the material steps compare over, for SMigrateContext::MaterialUseFiles. Each name is
  * a path relative to Base (AssetTool's working directory) unless absolute, and must be a file that exists; a name given
  * twice is taken once. False with Error (AssetTool's usage error) for an empty list or name, or a file that is not there.
  * Nothing is read here: the material steps read the recordings (ReadMaterialUses).

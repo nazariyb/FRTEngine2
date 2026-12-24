@@ -52,7 +52,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/GitVcsProvider.h"
 #include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"

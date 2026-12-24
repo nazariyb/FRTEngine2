@@ -541,8 +541,7 @@ bool CEditor::BuildEditWorld ()
 		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 		bScanCompleteAtFirstBuildWorld = registry == nullptr || registry->IsInitialScanComplete();
 	}
-	const SGameContext context { *EditWorld, Engine.GetAssets(), *EditWorldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
-		Engine.GetInputActions(), Engine.GetConfig() };
+	const SGameContext context { *EditWorld, Engine.GetAssets(), *EditWorldAssets, Engine.GetModuleAssets(), Engine.GetConfig() };
 	// The game's own time, its loads included (FRT.bat verify reports it beside the registry's wait before it). BuildWorld is a
 	// loading phase (design §8.11): what it requests loads as one batch, and the phase's end waits for it.
 	const uint64 start = platform::ReadTimestamp();

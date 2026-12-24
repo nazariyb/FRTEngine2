@@ -1,7 +1,7 @@
 #pragma once
 
 // v9's runtime model import, kept for the tests that compare with its frozen records (M9a piece R9b: module ABI 10 deleted
-// SRenderModel::LoadFromFile's import, decision 18): ImportModelScene is the one import function over the one I/O system
+// the runtime's import, decision 18): ImportModelScene is the one import function over the one I/O system
 // (ImportGltfScene over AssimpRecordingIo) with the test's own platform:: file source, and ImportLegacyMaterial the default
 // v9's ImportMaterial(N) gave a model's Assimp material N - the model kernel's description (ConvertMaterial), the material's
 // Assimp name (else "<stem>_mat<N>"), the shader names, each slot's texture file found next to the model (a percent-encoded

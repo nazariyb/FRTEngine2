@@ -9,8 +9,7 @@
 //   canonical id, one the catalog does not know keeps its authored id), a decided null names none, and the base colour flag
 //   is set exactly when the base colour id has a record;
 // - the Loading and Failed placeholder is one engine-owned SMaterial whose GPU table row equals the GPU scene's slot 0, with
-//   no texture; a handle to a material whose build fails holds it, with one LOAD001 line naming the referrer chain, and the
-//   material façade's handle is that slot (decision 5);
+//   no texture; every handle to a material whose build fails holds it, with one LOAD001 line naming the referrer chain;
 // - the GPU scene keys a material entry by its slot (decision 31): a reload refreshes the entry in place, its row index kept
 //   and HasMaterialVersionChanged set, and another material has a row of its own (dev builds, not Headless, as below);
 // - the GPU scene's regression check (CGpuScene::CheckMaterialEntries, M7 decision 24; dev builds) compares the entries the
@@ -1139,21 +1138,12 @@ using test::material_stage::CMaterialStage;
 using test::material_stage::IdOf;
 using test::material_stage::MaterialDocument;
 using test::material_stage::WriteAsset;
-
-SMaterial MakeDefault (float Roughness, float Metallic)
-{
-	SMaterial material;
-	material.Roughness = Roughness;
-	material.Metallic = Metallic;
-	return material;
-}
 }
 
 
-// Decisions 5 and 35: the façade hands out the material's slot, so a façade load and a handle load give one slot and one
-// payload whichever comes first, and the caller's default never reaches the payload (a default unlike SMaterial{} is only
-// reported, MIG002).
-TEST(MaterialTypeTest, AFacadeLoadAndAHandleLoadShareOneSlotWhicheverComesFirst)
+// Decision 35: a material asked for by its path, with the world's assets, and one loaded by its id are one slot and one
+// payload, whichever comes first, and what the document leaves out is SMaterial{}'s.
+TEST(MaterialTypeTest, AMaterialAskedForByPathAndByIdIsOneSlotWhicheverComesFirst)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 спільний");
@@ -1162,47 +1152,40 @@ TEST(MaterialTypeTest, AFacadeLoadAndAHandleLoadShareOneSlotWhicheverComesFirst)
 	ASSERT_TRUE(world.Start().IsEmpty());
 	assets::CStreamableManager& manager = world.Manager();
 
-	// The façade first (in a loading phase, as BuildWorld), then a handle.
+	// By its path first (in a loading phase, as BuildWorld), then by its id.
 	assets::TAssetPtr<SMaterial> brick;
 	{
 		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
-		brick = world.Library.LoadOrCreateMaterial(world.Content("Матеріали/Цегла.frt"), MakeDefault(0.9f, 0.1f));
+		brick = world.Request<SMaterial>("Матеріали/Цегла.frt");
 		ASSERT_TRUE(phase.End(30.0));
 	}
 	ASSERT_TRUE(brick.IsReady());
 	EXPECT_EQ(brick->Roughness, 0.25f);
-	EXPECT_EQ(brick->Metallic, SMaterial {}.Metallic) << "SMaterial{}'s, not the caller's default";
+	EXPECT_EQ(brick->Metallic, SMaterial {}.Metallic) << "the document leaves it out";
 	assets::TAssetPtr<SMaterial> brickHandle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
 	ASSERT_TRUE(brickHandle.IsReady());
 	EXPECT_EQ(brickHandle.GetSlot(), brick.GetSlot()) << "one slot";
 	EXPECT_EQ(brickHandle.Get(), brick.Get()) << "one payload";
 
-	// A handle first, then the façade: the same slot, the default reported and not applied.
+	// By its id first, then by its path: the same slot, nothing loaded again.
 	assets::TAssetPtr<SMaterial> mossHandle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidB) }, 10.0);
 	ASSERT_TRUE(mossHandle.IsReady());
 	const uint32 version = mossHandle.GetContentVersion();
-	test::CLogCapture capture;
-	assets::TAssetPtr<SMaterial> moss = world.Library.LoadOrCreateMaterial(world.Content("Матеріали/Мох.frt"), MakeDefault(0.9f, 0.1f));
+	assets::TAssetPtr<SMaterial> moss = world.Request<SMaterial>("Матеріали/Мох.frt");
 	ASSERT_TRUE(moss.IsReady());
 	EXPECT_EQ(moss.GetSlot(), mossHandle.GetSlot());
 	EXPECT_EQ(moss->Metallic, 0.75f);
-	EXPECT_EQ(moss->Roughness, SMaterial {}.Roughness) << "no late default re-applies";
+	EXPECT_EQ(moss->Roughness, SMaterial {}.Roughness);
 	EXPECT_EQ(moss.GetContentVersion(), version) << "nothing reloaded";
-	uint32 reported = 0u;
-	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
-	{
-		reported += entry.Line.Contains("MIG002") ? 1u : 0u;
-	}
-	EXPECT_EQ(reported, 1u) << "the default that differs from SMaterial{} is reported once";
 	brick.Reset();
 	brickHandle.Reset();
 	moss.Reset();
 	mossHandle.Reset();
 }
 
-// A material whose build fails: a handle to it holds the Failed placeholder (the GPU scene's slot 0 row), one LOAD001 line
-// names the referrer chain, and the façade - which hands out the slot since decision 5 - hands out that same failed slot.
-TEST(MaterialTypeTest, AHandleAndTheFacadeToAMaterialWhoseBuildFailsHoldTheFailedPlaceholder)
+// A material whose build fails: every handle to it, asked for with the world's assets or loaded by its id, is one slot that
+// holds the Failed placeholder (the GPU scene's slot 0 row), and one LOAD001 line names the referrer chain.
+TEST(MaterialTypeTest, EveryHandleToAMaterialWhoseBuildFailsHoldsTheFailedPlaceholder)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Матеріал 材质 збій");
@@ -1213,10 +1196,10 @@ TEST(MaterialTypeTest, AHandleAndTheFacadeToAMaterialWhoseBuildFailsHoldTheFaile
 	assets::CStreamableManager& manager = world.Manager();
 
 	test::CLogCapture capture;
-	assets::TAssetPtr<SMaterial> facade;
+	assets::TAssetPtr<SMaterial> asked;
 	{
 		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
-		facade = world.Library.LoadOrCreateMaterial(world.Content("Зламаний.frt"), MakeDefault(0.9f, 0.1f));
+		asked = world.Request<SMaterial>("Зламаний.frt");
 		(void)phase.End(30.0);
 	}
 	assets::TAssetPtr<SMaterial> handle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
@@ -1226,9 +1209,9 @@ TEST(MaterialTypeTest, AHandleAndTheFacadeToAMaterialWhoseBuildFailsHoldTheFaile
 		reflect::InvalidTypeId);
 	EXPECT_EQ(static_cast<const void*>(handle.Get()), placeholder) << "the handle holds the Failed placeholder";
 	EXPECT_EQ(RowOf(*handle), SlotZeroRow());
-	ASSERT_TRUE(facade.IsValid()) << "the façade's handle names the slot";
-	EXPECT_EQ(facade.GetSlot(), handle.GetSlot());
-	EXPECT_TRUE(facade.HasFailed());
+	ASSERT_TRUE(asked.IsValid());
+	EXPECT_EQ(asked.GetSlot(), handle.GetSlot());
+	EXPECT_TRUE(asked.HasFailed());
 	uint32 failures = 0u;
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
@@ -1238,7 +1221,7 @@ TEST(MaterialTypeTest, AHandleAndTheFacadeToAMaterialWhoseBuildFailsHoldTheFaile
 		}
 	}
 	EXPECT_EQ(failures, 1u) << "one LOAD001 line naming the material's referrer chain";
-	facade.Reset();
+	asked.Reset();
 	handle.Reset();
 }
 
@@ -1366,7 +1349,7 @@ TEST(MaterialTypeTest, AMaterialDocumentsTextureIsClaimedByItsIdThroughTheRealRe
 	ASSERT_TRUE(world.Start());
 	{
 		assets::SLoadingPhaseScope phase = world.World.Manager().BeginLoadingPhase("BuildWorld");
-		world.Material = world.World.Library.LoadOrCreateMaterial(world.World.Content("Матеріали/Мох.frt"), SMaterial {});
+		world.Material = world.World.Request<SMaterial>("Матеріали/Мох.frt");
 		ASSERT_TRUE(phase.End(30.0));
 	}
 	ASSERT_TRUE(world.Material.IsReady());

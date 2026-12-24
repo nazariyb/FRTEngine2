@@ -1,8 +1,8 @@
 // Input action maps in use (Input/InputMapEvaluator.h; AssetManager-Design §14.4), over map and action assets the streamable
 // manager loaded from the chunks the DataAsset builder writes. Invariants:
-// - 200 random maps over 2,000 frames of random device input give, action by action name, the states the version 1 class
-//   CInputActionMap gives for the same bindings, bit for bit (dead zones, scales, modifiers, every device, pads that come and
-//   go), whatever the order the old file held them in;
+// - 200 random maps over 2,000 frames of random device input give, action by action name, the states a version 1 map gave for
+//   the same bindings (ReferenceInputMap.h), bit for bit (dead zones, scales, modifiers, every device, pads that come and go),
+//   whatever the order the old file held them in;
 // - the fly camera flies the same way with the migrated map as with the old file: 300 scripted frames, bit for bit; and the
 //   Demo template's documents, whose actions say their kinds where the migrated map overrides them, give the migrated ones'
 //   states over 2,000 frames of random input;
@@ -21,7 +21,6 @@
 #include <map>
 #include <random>
 #include <span>
-#include <system_error>
 #include <vector>
 
 #include "TestCommon.h"
@@ -29,6 +28,7 @@
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Types/DataTypesTestTypes.h"
 #include "Input/FlyInputFiles.h"
+#include "Input/ReferenceInputMap.h"
 
 #include "EnginePaths.h"
 #include "Assets/AssetRef.h"
@@ -40,7 +40,6 @@
 #include "Graphics/Camera.h"
 #include "Graphics/FlyCamera.h"
 #include "Input/InputActionData.h"
-#include "Input/InputActions.h"
 #include "Input/InputBindingText.h"
 #include "Input/InputMapEvaluator.h"
 #include "Input/InputSystem.h"
@@ -386,21 +385,10 @@ void SendRandomFrame (std::mt19937& Random)
 		}
 	}
 }
-
-// An old map of Text, read from a file as its class reads one.
-void LoadOldMap (CInputActionMap& Map, FStringView Text)
-{
-	const std::filesystem::path path = std::filesystem::temp_directory_path()
-		/ FString::Format("FrtInputMapEvaluatorTest Тест {}.frtinputmap", GetCurrentProcessId()).ToPath();
-	ASSERT_TRUE(platform::WriteFileBytes(path, Text.AsBytes()));
-	EXPECT_TRUE(Map.LoadFromFile(path));
-	std::error_code ec;
-	std::filesystem::remove(path, ec);
-}
 }
 
 
-TEST(InputMapEvaluatorTest, RandomMapsGiveTheVersionOneClassesStatesBitForBit)
+TEST(InputMapEvaluatorTest, RandomMapsGiveTheStatesOfAVersionOneMapBitForBit)
 {
 	FRT_TEST_MEMORY_POOL();
 	constexpr uint32 MapCount = 200u;
@@ -420,7 +408,7 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheVersionOneClassesStatesBitForBit)
 
 	struct SPair
 	{
-		std::unique_ptr<CInputActionMap> Old;
+		std::unique_ptr<test::CReferenceInputMap> Old;
 		CInputMapEvaluator New;
 		std::vector<FString> Names;
 	};
@@ -473,9 +461,8 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheVersionOneClassesStatesBitForBit)
 			old += block;
 			pair.Names.push_back(name);
 		}
-		pair.Old = std::make_unique<CInputActionMap>();
-		ASSERT_NO_FATAL_FAILURE(LoadOldMap(*pair.Old, old));
-		ASSERT_EQ(pair.Old->GetActions().Count(), count);
+		pair.Old = std::make_unique<test::CReferenceInputMap>(old);
+		ASSERT_EQ(pair.Old->GetActionCount(), count);
 		world.Add(test::TestGuid(FirstMap + m), document, needs);
 		pair.New.SetMap(world.LoadMap(FirstMap + m));
 	}
@@ -498,7 +485,7 @@ TEST(InputMapEvaluatorTest, RandomMapsGiveTheVersionOneClassesStatesBitForBit)
 			ASSERT_EQ(pair.New.GetActionStates().size(), pair.Names.size());
 			for (const FString& name : pair.Names)
 			{
-				const SInputActionState* const old = static_cast<const CInputActionMap&>(*pair.Old).FindActionState(name);
+				const SInputActionState* const old = pair.Old->FindActionState(name);
 				ASSERT_NE(old, nullptr) << name.CStr();
 				ASSERT_EQ(BitsOf(pair.New.FindActionState(name)), BitsOf(old)) << "map " << m << ", frame " << frame << ", " << name.CStr();
 				++compared;
@@ -547,15 +534,14 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 	const SGuid mapGuid = *SGuid::Parse(fly::Map.Guid);
 	world.Add(mapGuid, fly::Map.Document, actions);
 	CInputMapEvaluator input { world.Load(MakeAssetId64(SAssetId { mapGuid, 0u })) };
-	CInputActionMap old;
-	ASSERT_NO_FATAL_FAILURE(LoadOldMap(old, fly::Map.Text));
+	test::CReferenceInputMap old(fly::Map.Text);
 
-	// What ReadFlyCameraInput reads of the old class, of the evaluator.
-	const auto readNew = [&] (const CInputSystem& Device, const Vector2f& Look)
+	// What a fly camera reads of its actions, whatever evaluated them.
+	const auto readFly = [] (const auto& Map, const CInputSystem& Device, const Vector2f& Look)
 	{
-		const auto value = [&] (FStringView Name) { const SInputActionState* state = input.FindActionState(Name); return state != nullptr ? state->Value : 0.0f; };
+		const auto value = [&] (FStringView Name) { const SInputActionState* state = Map.FindActionState(Name); return state != nullptr ? state->Value : 0.0f; };
 		graphics::SFlyCameraInput out;
-		const SInputActionState* const enable = input.FindActionState("IA_EnableMove");
+		const SInputActionState* const enable = Map.FindActionState("IA_EnableMove");
 		out.bActive = enable != nullptr && enable->bDown;
 		if (out.bActive)
 		{
@@ -609,8 +595,8 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 		const Vector2f look = system->GetMouseDelta();
 		old.Evaluate(*system);
 		input.Evaluate(system);
-		const graphics::SFlyCameraInput oldInput = graphics::ReadFlyCameraInput(old, *system, look);
-		const graphics::SFlyCameraInput newInput = readNew(*system, look);
+		const graphics::SFlyCameraInput oldInput = readFly(old, *system, look);
+		const graphics::SFlyCameraInput newInput = readFly(input, *system, look);
 		active += oldInput.bActive ? 1u : 0u;
 		graphics::UpdateFlyCamera(oldCamera, oldInput, 1.0f / 60.0f, 16.0f / 9.0f);
 		graphics::UpdateFlyCamera(newCamera, newInput, 1.0f / 60.0f, 16.0f / 9.0f);

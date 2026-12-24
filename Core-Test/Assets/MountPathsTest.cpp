@@ -7,7 +7,7 @@
 //   every mount - is nullopt without a mount table and the runtime's own join (folder / string, lexically normal,
 //   ToMountPath) with one;
 // - it equals the v9 runtime's claim, paths::ToMountPath(SMaterial::ResolveTexturePath(string)) - since module ABI 10
-//   assets::ResolveLegacyTexturePath against the requested file, the join a detached v9 façade's SourcePath made - for
+//   assets::ResolveLegacyTexturePath against the requested file, the join a detached v9 material library's SourcePath made - for
 //   every texture string of every recorded use of both templates' MaterialUses goldens (no GPU, no asset stage), with the
 //   arithmetic alone and with the template's mount table. The templates are read in place (the goldens; no content file
 //   is opened).
@@ -27,7 +27,7 @@
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Platform/Platform.h"
 
 using namespace frt;
@@ -107,7 +107,7 @@ private:
 }
 
 // Every texture string of every recorded use of both goldens: the arithmetic (and the table form) names the mount path the
-// runtime's claim resolved - ToMountPath of the string joined against the requested file, as the v9 detached façade's
+// runtime's claim resolved - ToMountPath of the string joined against the requested file, as the v9 detached library's
 // SourcePath joined it (ResolveLegacyTexturePath, SMaterial::ResolveTexturePath until module ABI 10, whose materials name
 // their textures by id: M9a decision 4).
 TEST(MountPaths, AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUseOfBothGoldens)

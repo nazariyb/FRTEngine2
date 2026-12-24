@@ -42,6 +42,14 @@ public:
 
 	/** Replaces this pool's contents with a copy of InSource, which must hold the same type. */
 	virtual void        CopyFrom(const IComponentPool& InSource) = 0;
+
+	// ----- Change tracking (TComponentPool's section of that name says what bumps each) -----
+
+	/** Moves on with every write and every mutable access: a consumer that kept an older value has something to read again. */
+	virtual uint64      GetVersion() const = 0;
+
+	/** Moves on only when the SET of entities changes. */
+	virtual uint64      GetStructuralVersion() const = 0;
 };
 
 
@@ -269,7 +277,20 @@ public:
 	// The const overloads are the ones to reach for in read-only systems: they leave
 	// the change-tracking state alone.
 
-	T*       GetData()                { return Data.GetData(); }
+	/**
+	 * Every component, writable. The pool can't see which ones are written through the pointer, so
+	 * the call itself counts as a write to all of them; a write through a pointer kept from an
+	 * earlier call is not seen.
+	 */
+	T* GetData()
+	{
+		for (uint32 block = 0u; block < GetBlockCount(); ++block)
+		{
+			MarkDirty(block * DirtyBlockSize);
+		}
+		++Version;
+		return Data.GetData();
+	}
 	const T* GetData() const          { return Data.GetData(); }
 
 	const EntityId* GetEntities() const { return Dense.GetData(); }
@@ -285,7 +306,7 @@ public:
 	// reported clean - only wrongly reported dirty, which costs recomputation and
 	// nothing else.
 
-	uint64 GetVersion() const { return Version; }
+	uint64 GetVersion() const override { return Version; }
 
 	/**
 	 * Bumped only when the SET of entities changes - an insert or a removal - and never by
@@ -297,7 +318,7 @@ public:
 	 * something order-dependent - a TLAS with per-instance shader-table offsets, say - can
 	 * refit against it and only rebuild when this changes.
 	 */
-	uint64 GetStructuralVersion() const { return StructuralVersion; }
+	uint64 GetStructuralVersion() const override { return StructuralVersion; }
 
 	uint32 GetBlockCount() const
 	{

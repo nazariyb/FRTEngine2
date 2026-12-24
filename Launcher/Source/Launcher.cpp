@@ -74,8 +74,7 @@ int RunGameLoop (CEngine& Engine)
 	std::unique_ptr<GameInstance> game;
 	const auto makeContext = [&]
 	{
-		return SGameContext { *world, Engine.GetAssets(), *worldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
-			Engine.GetInputActions(), config };
+		return SGameContext { *world, Engine.GetAssets(), *worldAssets, Engine.GetModuleAssets(), config };
 	};
 	CAutomation automation;
 

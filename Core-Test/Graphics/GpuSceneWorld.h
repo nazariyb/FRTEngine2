@@ -131,7 +131,7 @@ public:
 	int DeviceToken = 0;
 };
 
-// A transient material whose roughness is Roughness (the façade's way: frt.Material's transient chunk), Ready on return.
+// A transient material whose roughness is Roughness (frt.Material's transient chunk), Ready on return.
 inline assets::TAssetPtr<graphics::SMaterial> MakeMaterial (CGpuSceneWorld& World, float Roughness, uint64 Identity)
 {
 	graphics::SMaterial material;

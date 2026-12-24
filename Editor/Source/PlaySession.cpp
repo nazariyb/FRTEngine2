@@ -24,7 +24,7 @@ CPlaySession::~CPlaySession ()
 
 SGameContext CPlaySession::MakeContext () const
 {
-	return { *World, Engine.GetAssets(), *SessionAssets, Engine.GetModuleAssets(), Engine.GetMaterials(), Engine.GetInputActions(),
+	return { *World, Engine.GetAssets(), *SessionAssets, Engine.GetModuleAssets(),
 		Engine.GetConfig() };
 }
 

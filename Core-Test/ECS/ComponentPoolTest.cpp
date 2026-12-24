@@ -534,6 +534,34 @@ TEST(ComponentPoolChangeTracking, MutableAccessMarksDirty)
 	EXPECT_TRUE(pool.IsDirtySince(E(0), mark));
 }
 
+// GetData hands out every component at once, so it marks every block, the last and partly filled one included.
+TEST(ComponentPoolChangeTracking, MutableDenseAccessMarksEveryBlockDirty)
+{
+	FRT_TEST_MEMORY_POOL();
+	TComponentPool<Comp_LocalTransform> pool;
+	constexpr uint32 blockSize = TComponentPool<Comp_LocalTransform>::DirtyBlockSize;
+	constexpr uint32 count = blockSize * 2u + 1u;
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		pool.Add(E(i));
+	}
+	const uint64 mark = pool.GetVersion();
+	const uint64 structuralMark = pool.GetStructuralVersion();
+
+	const TComponentPool<Comp_LocalTransform>& constPool = pool;
+	EXPECT_EQ(constPool.GetData()[0].Translation.x, Real(0));
+	EXPECT_EQ(pool.GetVersion(), mark) << "a read";
+
+	pool.GetData()[blockSize].SetTranslation(Vector3r(5, 0, 0));
+	EXPECT_GT(pool.GetVersion(), mark);
+	EXPECT_EQ(pool.GetStructuralVersion(), structuralMark) << "the set of entities is the same";
+	ASSERT_EQ(pool.GetBlockCount(), 3u);
+	for (uint32 block = 0u; block < pool.GetBlockCount(); ++block)
+	{
+		EXPECT_TRUE(pool.IsBlockDirtySince(block, mark)) << "block " << block;
+	}
+}
+
 TEST(ComponentPoolChangeTracking, ConstAccessLeavesVersionAlone)
 {
 	FRT_TEST_MEMORY_POOL();

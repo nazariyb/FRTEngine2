@@ -13,8 +13,8 @@ class CMountTable;
 
 /**
  * The mount path of the file a caller's default texture string names for a material requested at RequestedMountPath: M7
- * decision 10's string rule (the default's relative strings anchored against the requested path's folder, F5's
- * AnchorTexturePaths in Graphics/Render/MaterialLibrary.cpp) as mount-path arithmetic (M8 decision 27), so `migrate
+ * decision 10's string rule (the default's relative strings anchored against the requested path's folder, as the engines up
+ * to game ABI 10 anchored them) as mount-path arithmetic (M8 decision 27), so `migrate
  * texture-colorspaces` sees the texture a recorded default-string use claims without a host, and gets the mount path the
  * runtime's claim resolves, paths::ToMountPath(SMaterial::ResolveTexturePath(string)): the GPU scene's (M8 decision 10).
  * Core-Test proves the two equal for every recorded use of both templates' MaterialUses goldens (MountPathsTest).

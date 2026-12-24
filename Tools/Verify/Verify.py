@@ -8,7 +8,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      the engine in Debug and Development (FRT.bat build), and the templates' game modules in both (--quick:
      in Development only, which the golden dumps load: Blank's documents are of its own types). The
      engine's build includes FrozenTemplate-Blank and FrozenTemplate-Demo (FROZEN_TEMPLATES): the templates'
-     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v8), built as games
+     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v10), built as games
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
      checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
      headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
@@ -23,7 +23,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
      self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
      (Tools/Lint/CheckPlatformTest.py), the unit tests of RelativePerf.py and of this script's own checks
-     (Tools/Verify/VerifyTest.py: the material uses, the docs' placeholders, the gate list, the steps --steps selects,
+     (Tools/Verify/VerifyTest.py: the docs' placeholders, the gate list, the steps --steps selects,
      --steps through FRT.bat),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
      -text file is checked out as committed (FRT.bat check-line-endings: the rules FRT.bat setup applies, in
@@ -140,13 +140,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      pair's own DDC are zero-filled and the warm capture taken again: the same image, those textures built again (M8 decision
      2's fix A end to end, damaged_warm_ddc). The captures step's in-place runs load the template's textures in
      deterministic mode (no claim-order break) and build from the shared DDC as its state says (check_builds_from).
-     Every in-place capture run is read-only: its builds line appends no BuildState record. Every one of these in-place capture runs in Development records its material uses
-     (-Assets:RecordMaterialUses=<file>, M7 decision 9) into a file of its own under Last/MaterialUses, and every use
-     each recording holds must be one of Core-Test/Assets/Golden/MaterialUses-<template>.txt (its GUID, its caller's
-     kind and its default's hash: a call site the migrations never saw fails the step), the step printing "material uses: <n> live
-     of <m> recorded, 0 unseen" per template with no live count fixed (M9a decision 40: once models are assets, models
-     call no material facade and the live uses shrink); those goldens are frozen migration input since M9a, which
-     nobody records again (--update-material-uses refuses). Then the
+     Every in-place capture run is read-only: its builds line appends no BuildState record. Then the
      launcher's module reload with data (V21): each of RELOAD_TEMPLATES' game module
      reloaded at a frame ([Automation] ReloadGameModuleAtFrame), as a newer build would be, with as many
      assets resident after it as before and nothing built, and since M9a (decision 44) no import, no cooked mesh uploaded or
@@ -235,17 +229,11 @@ belong in the merge message.
                       older one; an in-place run after a scratch copy's, the headless host's or a package's run over the
                       shared DDC, with no in-place run of its template before them, takes what it finds there as
                       unknown).
-                      Not with --record-baselines (it would record some captures and delete the others' baselines),
-                      --update-goldens or --update-material-uses. FRT.bat verify forwards it as --steps=<p> (Premake
-                      takes an option's value only after '='), every one given (M9a decision 56)
+                      Not with --record-baselines (it would record some captures and delete the others' baselines) or
+                      --update-goldens. FRT.bat verify forwards it as --steps=<p> (Premake takes an option's value
+                      only after '='), every one given (M9a decision 56)
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
-  --update-material-uses
-                      refused, and nothing runs (exit code 2): Core-Test/Assets/Golden/MaterialUses-<template>.txt are
-                      frozen migration input since M9a (decision 40), recorded by M7's G7 and C7c from behaviour
-                      observed before it was migrated, which nobody records again. Record into another file: a scripted
-                      run's -Assets:RecordMaterialUses=<file>, or the recordings every full verify's in-place Development
-                      captures leave under Last/MaterialUses
   --perf-ref=<commit> the nightly's benchmark reference instead of the merge-base with main (RelativePerf.py)
   --perf-cpus=<set>   its CPU set: auto (default: the cores of the largest L3), all, 0xFFFF or 0-15
   --perf-accept=<p>   figures the branch is knowingly slower in, let through as "accepted": fnmatch patterns
@@ -336,16 +324,16 @@ TEMPLATE_PLAY_DATA = {'Demo': 5, 'Blank': 2}
 # Of the latter, the ones of the game module's own types, which the module's barrier releases with the old code: what the exit
 # line counts ("[assets] exit: released <n> game payloads"). Blank's two; Demo's five are the engine's types.
 TEMPLATE_GAME_PAYLOADS = {'Demo': 0, 'Blank': 2}
-# The materials each template's world loads (M7: through the material facade, frt.Material assets, every one inside a
+# The materials each template's world loads (frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
-# M9a (piece R9b, re-derived after C9's content commit 2ce29430, with the switch and I9's cook merged): Demo loads no
-# material through the facade any more; its 34 are the 4 standalone documents DemoGame.cpp preloads by FRT_ASSET (floor,
+# M9a (piece R9b, re-derived after C9's content commit 2ce29430, with the switch and I9's cook merged): Demo's
+# 34 are the 4 standalone documents DemoGame.cpp preloads by FRT_ASSET (floor,
 # pillar, cube, light) and the 30 owned documents its three models import as their SubAssets.Remap targets (Sponza 26,
 # Duck 2, Skull 2: every material of the three import tables), loaded through each model's hard closure where the deleted
 # _mat<N> loop requested them before. The material: sub-assets they replace are never loaded (each is a document's base:,
 # built only as an upstream, TEMPLATE_UPSTREAM_STEPS); the default material FromMesh gives a mesh made without one is not
-# in the count (MATERIAL_ENTRIES counts it). Blank's 3 are its shapes' materials (Floor, Shape, Light), which no longer go
-# through the facade either (piece R9c, decision 43): a Blank.ShapeRow (version 2) names its material by a soft reference
+# in the count (MATERIAL_ENTRIES counts it). Blank's 3 are its shapes' materials (Floor, Shape, Light; piece R9c, decision
+# 43): a Blank.ShapeRow (version 2) names its material by a soft reference
 # (TSoftAssetRef: a table row holds no hard one, REF009), so BuildWorld, once the scene's wait has loaded the table,
 # preloads the materials of the rows it spawns into the world's load set, in spawn order and without repeats, and waits
 # again inside its loading phase (BlankGame.cpp:62-75); its four rows name three (Cube and Sphere both Shape). Seen as
@@ -601,27 +589,11 @@ GOLDENS = (
     ('Demo', 'Demo', ('--mount=Project',)),
     ('Blank', 'Blank', ('--mount=Project',)),
 )
-# M7 decision 9, M9a decision 40: the material-use recordings (Core/Source/Graphics/Render/MaterialUseRecorder.h). Every
-# in-place capture run of a template in this configuration records its material uses (-Assets:RecordMaterialUses=<file>),
-# and every use a recording holds must be a use of GOLDEN_DIR/MaterialUses-<template>.txt: the same material GUID, caller
-# kind (standalone, or model whatever model path and Assimp index follow model:) and default hash, a call site the
-# migrations saw (design 14.3 step 2 recomputes old(N) from the default each call site passed). Since M9a those goldens
-# are frozen migration input, as MaterialFields.txt is: M7's G7 and C7c recorded them from behaviour observed before it
-# was migrated, M9a's model-materials migration reads them, and nobody records them again (--update-material-uses
-# refuses: MATERIAL_USES_FROZEN). The live uses only shrink - models stop calling the material facade at R9b's switch
-# (Demo 0 live of 34), Blank's game code at R9c's (0 live of 3) - so the step fixes no live count.
-MATERIAL_USES_CONFIG = 'Development'
 # M8 decision 40: Core-Test's GPU tests - tests that need the hardware adapter (where DirectStorage refuses WARP: D8's
 # probe decides), named *GpuTest* and skipped unless FRT_GPU_TESTS=1. Every full verify runs them in this configuration,
 # under the GpuRun.py lock its caller holds (Verify.py takes no lock of its own).
 GPU_TESTS_FILTER = '*GpuTest*'
 GPU_TESTS_CONFIG = 'Development'
-# A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
-MATERIAL_USES_HEADER = b'# FRT material uses v1'
-# Why --update-material-uses refuses (M9a decision 40; parse_options prints it, and nothing runs).
-MATERIAL_USES_FROZEN = ('Core-Test/Assets/Golden/MaterialUses-Blank.txt and MaterialUses-Demo.txt are frozen migration input since '
-                        'M9a: record into another file (decision 40: a scripted run\'s -Assets:RecordMaterialUses=<file>; every '
-                        'full verify leaves its capture runs\' recordings under Local/Verify/Last/MaterialUses)')
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
@@ -633,9 +605,9 @@ SMOKE_TEXTURES = ('Demo',)
 # cook's reproducibility (two cooks from empty DDCs; V26's case-sensitive template copies) and the normal-suite runtime
 # benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount. M7 adds its materials'
 # tests: the field-equal check over every committed material and recorded use (V1, MaterialFieldEqualTest) with the
-# field golden, the material-use recorder and their shared readers, and the legacy read the golden came from; no
-# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases) and the
-# reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
+# field golden, the reader of the recorded material uses and their shared readers, and the legacy read the golden came from; no
+# material address reused (V3, MaterialAbaTest); the bridge, materials loaded by path (missing ones, spellings, phases:
+# MaterialLoadTest) and the reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
 # already); the Material builder, base: through the build service and the cooked-to-tree reader; the legacy conversion
 # and reader the migrations compare with, the two migrations and the step table; materials in the cook; the package
 # mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
@@ -690,11 +662,11 @@ SMOKE_TEXTURES = ('Demo',)
 # journal, RulesEngine's semantics hash over each importer's AnalyzeVersion: decision 51's first start), a former GUID
 # handed to another record listing what resolves through it (RegistryCatalog's case; these three and GltfImporterTest's
 # Remap case came with the S1 amendments' review round g12 and are named exactly, as their suites hold much else), the
-# transient meshes against the golden (TransientMeshGoldenTest), the facade (ModelFacadeTest), the GPU scene's
+# transient meshes against the golden (TransientMeshGoldenTest), models loaded by path (ModelLoadTest), the GPU scene's
 # HAsset keys and decision 44's upload count after a rebuild (GpuSceneKeyTest), a companion's rewrite and the reload cutoff
 # (CompanionReload, StreamableReloadCutoff), a world clone sharing handles (the brief's WorldCloneTest is the suite
 # WorldClone) and module-owned game asset types (GameAssetTypeTest). The brief also names
-# GameModule.FrozenV9DemoBuildsTheSameWorld (the frozen v9 Demo through the facades): it is compiled into Development
+# the frozen Demo's case (GameModule.FrozenV10DemoPlaysTheSameWorld now): it is compiled into Development
 # alone (FRT_BUILD_DEVELOPMENT, not Headless), so this list, which every Debug and Development Core-Test step checks,
 # cannot name it; Development's step runs it like any test. Content and the cook: migrate model-materials (the brief's
 # MigrateModelsTest is the suite MigrateModels), MIG002's _mat<N> pattern, texture-colorspaces from a glTF's slots,
@@ -709,8 +681,8 @@ SMOKE_TEXTURES = ('Demo',)
 # its cross-pool walk, admission, the over-budget line and G4-2 (CpuDataCrossPoolTest, decisions 9-13), and the one BLAS
 # queue with its count and the landing signal (BlasQueueTest, decisions 15-18 and 43 item 6). TransientDedupeTest's
 # DISABLED_RegistrationCost is decision 37's one-off figure, an orchestrator window's, which neither list runs. M9b's
-# changed cases stay in suites this list names already: StreamableTransient.* (the held rule), MaterialLibraryTest.* (the
-# façade's shared default), GpuGeometryPoolTest.* (kept versions, compaction per record), GpuSceneKeyTest.* (inactive
+# changed cases stay in suites this list names already: StreamableTransient.* (the held rule),
+# GpuGeometryPoolTest.* (kept versions, compaction per record), GpuSceneKeyTest.* (inactive
 # instances, a failed BLAS drawn in raster, no emitter over a mesh without an RT stream), LoadedAssetsPanelTest.*,
 # AssetStageTest.* (the BlasBuildsPerFrame key) and the benchmarks MeshStreamingBenchmarkTest.* and
 # StreamableBenchmarkTest.IdlePump*. Its hardware cases (L's LRU release and re-placement inside the three-mesh case, K2's
@@ -760,9 +732,9 @@ REGISTRY_GATE_TESTS = (
     'AssetStageTest.*', 'CookTest.TwoCooksEachFromItsOwnEmptyDdcAreByteIdentical', 'TemplateCookTest.*',
     'StreamableBenchmarkTest.ThousandSmall*', 'StreamableBenchmarkTest.IdlePump*',
     'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
-    'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseRecorder.*', 'MaterialGoldens.*',
-    'MaterialFieldsTest.*',
-    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialTypeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
+    'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseReader.*', 'MaterialGoldens.*',
+    'MaterialFieldsTest.*', 'MigrationNoteV11Test.*',
+    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialTypeTest.*', 'MaterialLoadTest.*', 'WatchedReloadTest.*',
     'MaterialBuilderTest.*', 'MaterialBuildServiceTest.*', 'ReadCookedTreeTest.*', 'LegacyMaterialTreeTest.*',
     'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
     'DataDocumentTest.*', 'LoadedAssetsPanelTest.*', 'TextAssetVersion.*', 'TextAssetValue.*',
@@ -793,7 +765,7 @@ REGISTRY_GATE_TESTS = (
     'AssetRegistry.AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFromItsJournal',
     'RulesEngine.TheSemanticsHashCoversEachImportersAnalyzeVersion',
     'RegistryCatalog.AFormerGuidHandedToAnotherRecordInOneCommitListsWhatResolvesThroughIt',
-    'TransientMeshGoldenTest.*', 'ModelFacadeTest.*', 'GpuSceneKeyTest.*', 'CompanionReload.*', 'StreamableReloadCutoff.*',
+    'TransientMeshGoldenTest.*', 'ModelLoadTest.*', 'GpuSceneKeyTest.*', 'CompanionReload.*', 'StreamableReloadCutoff.*',
     'WorldClone.*', 'GameAssetTypeTest.*',
     'MigrateModels.*', 'ProblemList.ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002OnceTheRootRecordsModelMaterials',
     'MigrateTextures.AGltfRootWithoutRecordingsIsMigratedFromTheGltfsMaterialSlots', 'CookModelTest.*', 'CookModelVerbTest.*',
@@ -1323,8 +1295,6 @@ class Gate:
         self.step_number = 0
         # (what, files, records, scan ms, BuildWorld wait ms) of every host start that logged its initial scan.
         self.initial_scans = []
-        # (template, label, recording, log) of every capture run that recorded its material uses (MATERIAL_USES_CONFIG).
-        self.material_use_records = []
         # --steps: the fnmatch patterns of the steps to run (empty: all of the mode's).
         self.only = step_patterns(getattr(options, 'steps', None))
         # Those of them that named a step of the mode, run or skipped (selected, skip); run() fails each of the others.
@@ -4036,23 +4006,15 @@ class Gate:
     # ---- captures ----
 
     def take_capture(self, config, exe, arguments, cwd, base, kind_arguments, label, ddc=None, extra_arguments=(),
-                     shared_cache=True, template=None):
+                     shared_cache=True):
         """Runs one scripted capture of Config into Base(.png, .pfm), checks its asset stage (check_asset_stage) and, as
         a start over the run's shared DDC (Shared Cache), its shader cache line (check_shader_cache); returns (the GPU's
         name, the log). Ddc: a DDC of the capture's own instead of the shared one (FRT_DDC_DIR); Extra Arguments follow
-        the recipe's. Template: the template a run in place captures, whose material uses the run records in
-        MATERIAL_USES_CONFIG (M7 decision 9) into a file of its own under <run dir>/MaterialUses, which the material-uses
-        step compares with the golden (material_use_records). No run logs MIG002 (M8, check_no_mig002); its time to idle
-        goes into the timings (note_time_to_idle) and its seconds into last_capture_seconds."""
+        the recipe's. No run logs MIG002 (M8, check_no_mig002); its time to idle goes into the timings
+        (note_time_to_idle) and its seconds into last_capture_seconds."""
         base.parent.mkdir(parents=True, exist_ok=True)
         for extension in ('.png', '.pfm'):
             base.with_suffix(extension).unlink(missing_ok=True)
-        recording = None
-        if template is not None and config == MATERIAL_USES_CONFIG:
-            recording = self.run_dir / 'MaterialUses' / f'MaterialUses-{template}-{log_name(label)}.txt'
-            recording.parent.mkdir(parents=True, exist_ok=True)
-            recording.unlink(missing_ok=True)
-            extra_arguments = (*extra_arguments, f'-Assets:RecordMaterialUses={recording}')
         gpu = []
 
         def on_line(line, _):
@@ -4074,8 +4036,6 @@ class Gate:
         if code != 0:
             raise StepFailed(ended(code, log) + ': ' +
                              '; '.join(tail(log, lines=2, pattern=r'error|fail|\[automation\]')) + f' (log: {log})')
-        if recording is not None:
-            self.material_use_records.append((template, label, recording, log))
         for extension in ('.png', '.pfm'):
             if not base.with_suffix(extension).exists():
                 raise StepFailed(f'no {base.name}{extension} written (log: {log})')
@@ -4202,8 +4162,7 @@ class Gate:
             # M8 (piece V8): in place, over the run's shared DDC, a warm run builds and decodes nothing (check_builds_from);
             # every run loads the template's materials and textures, in place with the pool's exit line in deterministic mode.
             warmth = self.take_ddc_warmth(name) if config != 'Release' else None
-            gpu, capture_log = self.take_capture(config, exe, arguments, cwd, base, kind_arguments, label,
-                                                 template=name if config != 'Release' else None)
+            gpu, capture_log = self.take_capture(config, exe, arguments, cwd, base, kind_arguments, label)
             self.note_gpu(gpu)
             text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
             # M9a (decisions 44, 52; piece V9): every capture's GpuGeometry exit line exact for a world built once - a packaged
@@ -4409,7 +4368,7 @@ class Gate:
                     base = captures / f'{name}-{kind}-{warmth}-{attempt}'
                     label = f'{name} {kind} ({config}, {warmth} DDC)' + (f' #{attempt}' if attempt > 1 else '')
                     gpu, capture_log = self.take_capture(config, exe, arguments, project_dir, base, kind_arguments, label,
-                                                         ddc=ddc, shared_cache=False, template=name)
+                                                         ddc=ddc, shared_cache=False)
                     self.note_gpu(gpu)
                     seconds.append(self.last_capture_seconds)
                     text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
@@ -4523,7 +4482,7 @@ class Gate:
             path.write_bytes(bytes(size))
         base = captures / f'{name}-{kind}-damaged'
         gpu, capture_log = self.take_capture(config, exe, arguments, project_dir, base, kind_arguments, f'{name} {kind} ({config}, damaged warm DDC)',
-                                             ddc=ddc, shared_cache=False, template=name)
+                                             ddc=ddc, shared_cache=False)
         self.note_gpu(gpu)
         text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
         self.check_asset_loads(text, capture_log, data=TEMPLATE_PLAY_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name),
@@ -4543,92 +4502,6 @@ class Gate:
         return (f'damaged warm DDC: its {DAMAGED_DDC_FILES} largest texture values zero-filled ({", ".join(f"{size / 1048576.0:.1f}" for size in sizes)} '
                 f'MiB, {len(owners)} texture(s)), {run_count} build(s) run, {decoded} image(s) decoded, each value written again, no LOAD00x, failed 0, '
                 f'the image identical ({compiled} shader(s) compiled, {hits} hit(s))')
-
-    # ---- the material-use recordings (M7; re-scoped by M9a decision 40) ----
-
-    # A use line of format v1 (MaterialUseRecorder.h): the material's GUID (32 hex) or -, the requested path, the caller -
-    # standalone, or model:<model path>#<Assimp index> - the default's hash (16 lowercase hex) and the default. A path is
-    # plain (no space, quote or backslash) or double-quoted with \" \\ \xHH escapes; a model's plain path ends at its last
-    # '#'. A call site is known by the GUID, the caller's kind and the hash (decision 40), not by the model's path and index
-    # (caller_kind): the material's GUID already names the model's material, and how the caller scope spells the model's
-    # path may change before R9b ends the model calls (K9 re-routes the load, S0d moves the recorder). The default is what
-    # the hash hashes.
-    MATERIAL_USE_LINE = re.compile(r'(?P<guid>[0-9A-Fa-f]{32}|-) (?:"(?:[^"\\]|\\.)*"|[^ "\\]+) '
-                                   r'(?P<caller>standalone|model:(?:"(?:[^"\\]|\\.)*"|[^ "\\]+)#(?:0|[1-9][0-9]*)) '
-                                   r'(?P<hash>[0-9a-f]{16}) \S.*')
-
-    @staticmethod
-    def caller_kind(caller):
-        """A use's caller's kind, decision 40's key: 'model' for model:<path>#<index>, else the caller (standalone)."""
-        return 'model' if caller.startswith('model:') else caller
-
-    @classmethod
-    def material_uses_of(cls, recorded):
-        """(uses, problem) of a material-use recording's bytes: uses, its lines after format v1's header in their order,
-        each (key, line) with key = (GUID in lower case, caller kind, default hash); problem, None or why the bytes are no
-        format v1 recording (no header, not UTF-8, the first line that is no use)."""
-        try:
-            text = recorded.decode('utf-8')
-        except UnicodeDecodeError as error:
-            return [], f'not UTF-8 ({error})'
-        lines = text.split('\n')
-        if lines[0] != MATERIAL_USES_HEADER.decode('ascii'):
-            return [], f'the first line is not {MATERIAL_USES_HEADER.decode("ascii")!r}'
-        uses = []
-        for number, line in enumerate(lines[1:], 2):
-            if not line:
-                continue
-            match = cls.MATERIAL_USE_LINE.fullmatch(line)
-            if not match:
-                return [], f'line {number} is no use of format v1: {line[:100]!r}'
-            uses.append(((match['guid'].lower(), cls.caller_kind(match['caller']), match['hash']), line))
-        return uses, None
-
-    def material_uses(self, log):
-        """M7 decision 9, re-scoped by M9a decision 40: every in-place capture run of a template in MATERIAL_USES_CONFIG
-        recorded its material uses (take_capture), and every use each recording holds is a use of
-        GOLDEN_DIR/MaterialUses-<template>.txt, the frozen migration input: the same GUID, caller kind and default hash
-        (material_uses_of), so a call site the migrations never saw fails the step. No live count is fixed: the live uses
-        shrink as M9a's switch takes the models off the material facade (Demo 0 live of 34) and R9c Blank's game code (0
-        live of 3). Positive evidence: the golden is format v1 with at least one use, each template has at least one
-        recording, each one format v1 (a header alone once nothing calls the facade), and the detail says per template
-        "material uses: <n> live of <m> recorded, 0 unseen" (n: the uses each run recorded, a range when the runs differ).
-        An unseen use fails with every such line in the log: migrate its call site; nobody records the golden again
-        (MATERIAL_USES_FROZEN)."""
-        details = []
-        for name in TEMPLATES:
-            golden_path = GOLDEN_DIR / f'MaterialUses-{name}.txt'
-            if not golden_path.exists():
-                raise StepFailed(f'no {golden_path.relative_to(ROOT)}: the frozen migration input the live uses are checked '
-                                 f'against (decision 40) is gone')
-            golden, problem = self.material_uses_of(golden_path.read_bytes())
-            if problem or not golden:
-                raise StepFailed(f'{golden_path.relative_to(ROOT)}: {problem or "it holds no use"}')
-            known = {key for key, _ in golden}
-            runs = [record for record in self.material_use_records if record[0] == name]
-            if not runs:
-                raise StepFailed(f'{name}: no {MATERIAL_USES_CONFIG} capture run in place recorded its material uses')
-            live = []
-            for _, label, recording, run_log in runs:
-                if not recording.exists():
-                    raise StepFailed(f'{name}: the run "{label}" wrote no {recording.name}: the material library did not record '
-                                     f'(log: {run_log})')
-                uses, problem = self.material_uses_of(recording.read_bytes())
-                if problem:
-                    raise StepFailed(f'{name}: the run "{label}" wrote no recording of format v1: {problem} ({recording})')
-                unseen = [line for key, line in uses if key not in known]
-                if unseen:
-                    with open(log, 'a', encoding='utf-8') as f:
-                        f.write(f'{name}: the run "{label}" ({recording}) recorded {len(unseen)} use(s) that '
-                                f'{golden_path.name} lacks (GUID, caller kind, default hash):\n' + ''.join(f'  {line}\n' for line in unseen))
-                    raise StepFailed(f'{name}: material uses: {len(uses)} live of {len(golden)} recorded, {len(unseen)} unseen in the '
-                                     f'run "{label}" (first: {unseen[0][:100]!r}; each one is in the log): a call site the '
-                                     f'migrations never saw, to migrate; {golden_path.name} is frozen (decision 40)')
-                live.append(len(uses))
-            counts = str(live[0]) if min(live) == max(live) else f'{min(live)}-{max(live)}'
-            details.append(f'{name}: material uses: {counts} live of {len(golden)} recorded, 0 unseen ({len(runs)} '
-                           f'run{"" if len(runs) == 1 else "s"})')
-        return '; '.join(details)
 
     # ---- the launcher's module reload and the headless host (M6) ----
 
@@ -5399,9 +5272,6 @@ class Gate:
                 for name, kinds in EMPTY_DDC_CAPTURES:
                     self.step(f'captures from an empty and a warm DDC, {name} ({config})', self.empty_and_warm_ddc, config, name, kinds,
                               needs=[('engine', config), (name, config)])
-            # M7 decision 9, M9a decision 40: what those runs recorded in MATERIAL_USES_CONFIG, each use one of the frozen goldens'.
-            self.step(f'material uses ({MATERIAL_USES_CONFIG})', self.material_uses,
-                      needs=[('engine', MATERIAL_USES_CONFIG), *((name, MATERIAL_USES_CONFIG) for name in TEMPLATES)])
             self.skip('captures with SyncLoadPolicy=Fail', 'skipped (M10)')
             for config in SMOKE_CONFIGS:
                 for name in RELOAD_TEMPLATES:
@@ -5471,8 +5341,6 @@ def parse_options(argv=None):
     group.add_argument('--nightly', action='store_true', help='everything, and the long checks')
     group.add_argument('--update-goldens', action='store_true',
                        help='write the registry\'s golden dumps again from FRT.bat assets, show the diff, run nothing else')
-    group.add_argument('--update-material-uses', action='store_true',
-                       help='refused since M9a: the material-use goldens are frozen migration input (decision 40)')
     parser.add_argument('--perf-ref', metavar='COMMIT', help='--nightly: the benchmark reference (default: the merge-base with main)')
     parser.add_argument('--perf-cpus', metavar='SET', help='--nightly: the benchmarks\' CPU set (auto, all, 0xFFFF, 0-15)')
     parser.add_argument('--perf-accept', metavar='PATTERNS', action='append',
@@ -5487,20 +5355,19 @@ def parse_options(argv=None):
     parser.add_argument('--steps', metavar='PATTERNS', action='append',
                         help='run only the steps of the mode these fnmatch patterns name (case-sensitive, comma-separated or the '
                              'option given again), besides the generates, the builds and git status; a pattern that names no step '
-                             'of the mode fails the run; not with --record-baselines, --update-goldens or --update-material-uses')
+                             'of the mode fails the run; not with --record-baselines or --update-goldens')
     options = parser.parse_args(argv)
     # A recording swaps a configuration's whole baseline directory in once its captures recorded (store_baselines): with some
     # captures left out it would delete the others' baselines, which are this machine's and in no repository. The update
-    # modes run no step, so --steps would be ignored there without a word. Checked first: VerifyTest.py tells by this
-    # refusal beside --update-material-uses, which runs nothing either way, that FRT.bat verify forwarded every --steps
-    # whole, by the patterns it names (repr: a pattern cut, merged or with a caret left in reads differently).
-    if options.steps and (options.record_baselines or options.update_goldens or options.update_material_uses):
+    # mode runs no step, so --steps would be ignored there without a word. Checked first: VerifyTest.py tells by this
+    # refusal, beside a tolerance that is refused either way, that FRT.bat verify forwarded every --steps whole, by the
+    # patterns it names (repr: a pattern cut, merged or with a caret left in reads differently).
+    if options.steps and (options.record_baselines or options.update_goldens):
         parser.error(f'--steps runs some of the gate\'s steps (here {", ".join(repr(p) for p in step_patterns(options.steps))}); '
-                     '--record-baselines, --update-goldens and --update-material-uses need all of theirs')
-    # M9a decision 40: the switch wrote Core-Test/Assets/Golden/MaterialUses-<template>.txt, which are frozen since M9a (the
-    # model-materials migration's input, recorded from behaviour before it was migrated): refused with the reason, nothing run.
-    if options.update_material_uses:
-        parser.error('--update-material-uses: ' + MATERIAL_USES_FROZEN)
+                     '--record-baselines and --update-goldens need all of theirs')
+    # No capture passes under one (nor under a NaN), after all the builds and tests a run makes first.
+    if not options.pt_tolerance >= 0.0:
+        parser.error(f'--pt-tolerance: {options.pt_tolerance:g} is no relative RMSE (0 or more)')
     return options
 
 
