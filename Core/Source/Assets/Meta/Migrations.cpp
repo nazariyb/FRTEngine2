@@ -5,7 +5,9 @@
 #include <optional>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaVerbs.h"
+#include "Assets/Meta/MigrateInput.h"
 #include "Assets/Meta/MigrateMaterials.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/MigrateTextures.h"
@@ -26,34 +28,36 @@ namespace
 using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
 
 /**
- * The material migrations, the texture one and the model one are dev only (MigrateMaterials.h, MigrateTextures.h,
- * MigrateModels.h; M7's conventions:
- * FRT_WITH_DEV_TOOLS), while this table is compiled into every build for the hosts' gate (FindMigrationGap reads names and
- * availability alone). A build without dev tools keeps their entries with no function, so it links without them; it has
- * no AssetTool to run them, and a plan there would call the missing function an engine bug (PlanMigrations'
- * InternalError).
+ * The material migrations, the input one, the texture one and the model one are dev only (MigrateMaterials.h, MigrateInput.h,
+ * MigrateTextures.h, MigrateModels.h; M7's conventions: FRT_WITH_DEV_TOOLS), while this table is compiled into every build
+ * for the hosts' gate (FindMigrationGap reads names and availability alone). A build without dev tools keeps their entries
+ * with no function, so it links without them; it has no AssetTool to run them, and a plan there would call the missing
+ * function an engine bug (PlanMigrations' InternalError).
  */
 #if FRT_WITH_DEV_TOOLS
 constexpr FMigrateRun MaterialRefsRun = &MigrateMaterialRefs;
 constexpr FMigrateRun DocumentsMaterialRun = &MigrateDocumentsMaterial;
+constexpr FMigrateRun DocumentsInputRun = &MigrateDocumentsInput;
 constexpr FMigrateRun TextureColorSpacesRun = &MigrateTextureColorSpaces;
 constexpr FMigrateRun ModelMaterialsRun = &MigrateModelMaterials;
 #else
 constexpr FMigrateRun MaterialRefsRun = nullptr;
 constexpr FMigrateRun DocumentsMaterialRun = nullptr;
+constexpr FMigrateRun DocumentsInputRun = nullptr;
 constexpr FMigrateRun TextureColorSpacesRun = nullptr;
 constexpr FMigrateRun ModelMaterialsRun = nullptr;
 #endif
 
 /**
  * `documents` migrates per kind (M7 decision 19), each part with its function and recorded under its own name. A part
- * counts only while its step is available too, so the material part is on here and the step's one bAvailable line (C7b's
- * commit) turns it on for every root; M10 turns `input` on by its own line and gives it its function.
+ * counts only while its step is available too. `input` has its function and is not available yet: the engine's and the
+ * templates' own files are migrated first, from a build with this line changed, and the line's commit then turns it on for
+ * every root.
  */
 constexpr SMigrationPart DocumentsParts[] =
 {
 	{ "material", "documents.material", "M7", true, DocumentsMaterialRun },
-	{ "input", "documents.input", "M10", false },
+	{ "input", "documents.input", "M10", false, DocumentsInputRun },
 };
 
 /**
@@ -132,7 +136,9 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
  * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, once the run
  * is complete, the record of Recorded, or in a dry run, which records nothing, Recorded added to DryRunRecorded instead,
  * the names the functions after it see as recorded (SMigrateContext::DryRunRecorded); a record that cannot be written
- * leaves it incomplete.
+ * leaves it incomplete. Nothing runs while the writer's journal holds an unfinished operation: the host finishes one at its
+ * start, so this one could not be finished. Its files are half way (moved and not written, say), and a step that finds
+ * nothing left to do among them would be recorded over a root that is not migrated.
  */
 SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral Recorded, const SMigrateContext& Context,
 	std::vector<FStringLiteral>& DryRunRecorded)
@@ -141,6 +147,12 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral R
 	if (Run == nullptr)
 	{
 		result.Error = FString::Format("{} has no function", What);
+		return result;
+	}
+	if (const std::optional<SOpJournalEntry> unfinished = Context.Writer != nullptr ? Context.Writer->GetUnfinished() : std::nullopt; unfinished.has_value())
+	{
+		result.Error = FString::Format("{} was not run: the operation '{}' is unfinished in {}. The next start tries to finish it and says what it cannot "
+			"write; nothing else in the root is written until then", What, unfinished->Op.Verb, unicode::ToDisplayText(FString::FromPath(Context.Writer->GetJournalPath())));
 		return result;
 	}
 	SMigrateContext context = Context;
@@ -164,12 +176,20 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral R
 	return result;
 }
 
+// Whether Root's file lists Name; an unreadable file lists nothing.
+[[nodiscard]] bool IsRecordedIn (const std::filesystem::path& Root, FStringView Name)
+{
+	SMigrationsFile file;
+	return ReadMigrations(Root, file) && IsRecorded(file, Name);
+}
+
 /**
  * Step's run: its function, or, for a step that migrates per kind, each available part's in the table's order, each
  * recorded on its own once complete (M7 decision 19), whatever the root records already (a stray a part's MIG002 names is
  * migrated by running the step again - after `material-refs` for a legacy material below version 4, which documents
- * refuses -, decision 20; a part's second run changes nothing else). The result is complete while every part is. A dry
- * run adds to DryRunRecorded what each complete function would have recorded (RunAndRecord).
+ * refuses -, decision 20; a part's second run changes nothing else), but for the parts Context.SkipParts names: `--all`
+ * runs only what the root does not record. The result is complete while every part that ran is, and says of each part what
+ * became of it. A dry run adds to DryRunRecorded what each complete function would have recorded (RunAndRecord).
  */
 SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context, std::vector<FStringLiteral>& DryRunRecorded)
 {
@@ -187,10 +207,27 @@ SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Conte
 	result.bComplete = true;
 	for (const SMigrationPart& part : Step.Parts)
 	{
-		if (part.bAvailable)
+		if (!part.bAvailable)
 		{
-			Merge(result, RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context, DryRunRecorded));
+			continue;
 		}
+		SMigratePartResult& outcome = result.Parts.emplace_back();
+		outcome.Name = part.Name;
+		outcome.Recorded = part.Recorded;
+		outcome.bWasRecorded = IsRecordedIn(Context.Root, part.Recorded);
+		if (std::any_of(Context.SkipParts.begin(), Context.SkipParts.end(), [&] (FStringLiteral Name) { return FStringView(Name) == FStringView(part.Recorded); }))
+		{
+			outcome.bSkipped = true;
+			outcome.bComplete = true;
+			outcome.bRecorded = outcome.bWasRecorded;
+			continue;
+		}
+		SMigrateResult ran = RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context, DryRunRecorded);
+		outcome.bComplete = IsComplete(ran);
+		outcome.bRecorded = IsRecordedIn(Context.Root, part.Recorded);
+		outcome.Changed = ran.Changed;
+		outcome.Refused = static_cast<uint32>(ran.Refused.size());
+		Merge(result, std::move(ran));
 	}
 	return result;
 }
@@ -430,6 +467,10 @@ SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root
 			const std::vector<FStringLiteral> names = GetMigrationRecordedNames(step);
 			const bool bRecorded = std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
 			(bRecorded ? plan.Recorded : plan.Steps).push_back(&step);
+			if (!bRecorded)
+			{
+				std::copy_if(names.begin(), names.end(), std::back_inserter(plan.RecordedParts), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+			}
 		}
 	}
 	for (const SMigrationStep* step : plan.Steps)

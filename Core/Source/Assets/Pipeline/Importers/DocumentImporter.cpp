@@ -12,6 +12,7 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/Pipeline/TreeCache.h"
 #include "Assets/Registry/TypeNames.h"
+#include "Input/InputBindingText.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeEdit.h"
@@ -54,6 +55,74 @@ double Lap (uint64& Start) noexcept
 {
 	const reflect::HDataNode node = Tree.GetRoot().FindChild(Key);
 	return node.IsScalar() && !node.IsNull() ? node.GetText() : FStringView();
+}
+
+/**
+ * The binding texts of an input map's document (Input/InputBindingText.h), each a DATA007 at its own line: an error for one
+ * that is no binding, a warning for the options that count for nothing. Core's types declare no validators of their own
+ * (TypeRegistry.cpp), so the check is the importer's, over the tree, where the lines still are.
+ */
+void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In, SAnalyzeResult& Out)
+{
+	const reflect::HDataNode actions = Tree.GetRoot().FindChild("Actions");
+	if (actions.IsSequence())
+	{
+		// The gatherer walks a keyed array written so, but the cook takes only a map by its key (CookArray, TreeWalkers.cpp).
+		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString("expected a map keyed by Name, found a sequence"), Data009);
+		diagnostic.FieldPath = "Actions";
+		diagnostic.Line = actions.GetLine();
+		diagnostic.Column = actions.GetColumn();
+		Out.Diagnostics.push_back(std::move(diagnostic));
+		return;
+	}
+	if (!actions.IsMap())
+	{
+		return;   // none, or something the gatherer reports
+	}
+	for (uint32 i = 0u; i < actions.GetCount(); ++i)
+	{
+		const reflect::HDataNode bindings = actions.GetValue(i).FindChild("Bindings");
+		if (!bindings.IsSequence())
+		{
+			continue;
+		}
+		const FStringView owner = actions.GetKey(i);
+		for (uint32 b = 0u; b < bindings.GetCount(); ++b)
+		{
+			const reflect::HDataNode node = bindings.GetValue(b);
+			if (!node.IsScalar() && !node.IsNull())
+			{
+				continue;   // a map or a list: the gatherer reports it
+			}
+			// An entry without a value has no text, and the cook writes it as an empty one.
+			const FStringView text = node.IsNull() ? FStringView() : node.GetText();
+			const auto report = [&] (ESeverity Severity, FStringView What)
+			{
+				SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, FString::Format("the binding '{}': {}", text, What), Data007);
+				diagnostic.FieldPath = FString::Format("Actions.{}.Bindings.{}", owner, b);
+				diagnostic.Line = node.GetLine();
+				diagnostic.Column = node.GetColumn();
+				Out.Diagnostics.push_back(std::move(diagnostic));
+			};
+			input::SInputBinding binding;
+			input::SInputBindingIssues issues;
+			if (!input::ParseInputBinding(text, binding, &issues))
+			{
+				report(ESeverity::Error, issues.Error);
+			}
+			if (!issues.Ignored.empty())
+			{
+				// In one: validate shows one problem of a code at a field.
+				FString ignored;
+				for (const FString& option : issues.Ignored)
+				{
+					ignored += ignored.IsEmpty() ? FStringView() : FStringView("; ");
+					ignored += option;
+				}
+				report(ESeverity::Warning, ignored);
+			}
+		}
+	}
 }
 
 /**
@@ -211,6 +280,10 @@ public:
 		timings.Upgrade += Lap(clock);
 
 		GatherFromTree(route->Type, route->RowType, tree, In, Out);
+		if (route->Type == reflect::core_types::Get().InputActionMap)
+		{
+			CheckInputBindings(tree, In, Out);
+		}
 		timings.Gather += Lap(clock);
 		Out.bThroughRedirect = Out.bThroughRedirect || bRedirect;
 		if (Out.bComputedTagsDeferred)
@@ -313,15 +386,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	}
 	else
 	{
-		const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-		if (type->Id == core.InputAction || type->Id == core.InputActionMap)
-		{
-			route.Problem = FString::Format("{} documents arrive in M10 (input stays .frtinputmap/.frtinputaction until then)", type->Name);
-		}
-		else
-		{
-			route.Problem = FString::Format("{} is {}, not a data asset: no document can be one", type->Name, DescribeRole(type->Role));
-		}
+		route.Problem = FString::Format("{} is {}, not a data asset: no document can be one", type->Name, DescribeRole(type->Role));
 		return route;
 	}
 	route.Type = type->Id;

@@ -56,7 +56,7 @@ std::vector<SRegistryDelta> MakeContent ()
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Input/Player.frtinputmap"));
 		SRecordUpsert map = MakeRecord("/Project/Input/Player.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-		map.Tags = { STagDecl { "Actions", STagValue::FromName("Move") }, STagDecl { "Actions", STagValue::FromName("Jump") } };
+		map.Tags = { STagDecl { "Actions.Name", STagValue::FromName("Move") }, STagDecl { "Actions.Name", STagValue::FromName("Jump") } };
 		map.Flags = ERecordFlags::Primary | ERecordFlags::LegacyReferences;
 		map.PrimaryName = "Player";
 		map.Edges = { MakePathEdge("/Project/Input/Move.frtinputaction", EDepFlags::Path), MakePathEdge("/Project/Input/Jump.frtinputaction", EDepFlags::Path) };
@@ -66,7 +66,9 @@ std::vector<SRegistryDelta> MakeContent ()
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Input/Jump.frtinputaction"));
 		SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
-		action.Tags = { STagDecl { "ValueType", STagValue::FromName("Button") } };
+		STagValue kind;
+		kind.Type = ETagType::Enum;
+		action.Tags = { STagDecl { "Kind", kind } };   // Button, the first
 		D.RecordUpserts.push_back(std::move(action));
 	});
 	add([] (SRegistryDelta& D) { D.FileUpserts.push_back(MakeFile("/Project/readme.txt", 7u, EFileClass::Unclaimed)); });

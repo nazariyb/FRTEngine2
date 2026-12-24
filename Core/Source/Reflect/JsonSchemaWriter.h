@@ -24,7 +24,8 @@ struct SDiagnostic;
  * - The root is an object that requires `$type`, whose `enum` lists every document type name with its FormerTypeNames,
  *   sorted, and declares `$version`, `$note` and `$rowIdMode`; its `allOf` holds one `if`/`then` branch per name (a
  *   former name gets a branch of its own) whose `then` is the `$ref` of that type's `$defs` entry. A document type is a
- *   bound struct of role DataAsset, or frt.DataTable (recognised by the TypeId core_types::DataTableName resolves to).
+ *   bound struct of role DataAsset, one that an asset type names as its DocumentType (SAssetTypeInfo), or frt.DataTable
+ *   (recognised by the TypeId core_types::DataTableName resolves to).
  *   An `allOf` with no branch is left out (draft-07 wants one schema at least).
  * - frt.DataTable's entry requires `$rowType` (an `enum` of every TableRow type's name and former names), declares
  *   `$rowVersion`, `Defaults` and `Rows` (row keys through `propertyNames.pattern`, §3.6), and discriminates again on

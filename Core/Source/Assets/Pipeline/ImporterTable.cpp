@@ -230,7 +230,7 @@ constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
 	{ "Model.Gltf", GltfExtensions, VersionGuid("02a3d75ba6dc45959e787747ffbe5f56"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
-	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
+	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("0299491ea5284da1bfa6b0dd9f1932d4"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
 	{ "Document", DocumentExtensions, VersionGuid("3966b195a6fd41618a43ff09d91c5e73"), EAssetTypeIndex::Unknown, {}, true },
 	{ "DataTable.Csv", {}, VersionGuid("4630b304c9eb4939a869b6556789f1ad"), EAssetTypeIndex::DataTable, CsvTableSettings, true },

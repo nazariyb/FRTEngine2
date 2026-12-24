@@ -273,14 +273,16 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Input/Map.frtinputmap", 80u, 93u));
 	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-	map.Tags = { STagDecl { "Actions", STagValue::FromName("Jump") }, STagDecl { "Actions", STagValue::FromName("Fire") } };
+	map.Tags = { STagDecl { "Actions.Name", STagValue::FromName("Jump") }, STagDecl { "Actions.Name", STagValue::FromName("Fire") } };
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	map.Edges.push_back(MakePathEdge("/Project/Input/Jump.frtinputaction", EDepFlags::Path));
 	delta.RecordUpserts.push_back(std::move(map));
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Input/Jump.frtinputaction", 20u, 94u));
 	SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
-	action.Tags = { STagDecl { "ValueType", STagValue::FromName("Button") } };
+	STagValue kind;
+	kind.Type = ETagType::Enum;
+	action.Tags = { STagDecl { "Kind", kind } };   // Button, the first
 	delta.RecordUpserts.push_back(std::move(action));
 
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Future.frt", 10u, 95u));

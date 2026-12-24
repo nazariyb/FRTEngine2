@@ -63,6 +63,9 @@
  *	           the step gets no warning (MIG001 covers a root behind). The message says to run FRT.bat assets migrate model-materials
  *	           --material-uses=<file> (with --engine on /Engine) to make it an override, or rename it if it is
  *	           standalone. It reads the files, so it is skipped with bQuick except for Paths.
+ *	  MIG002   a `.frtinputmap` or `.frtinputaction` asset in a repository root whose Schemas/Migrations.yml records
+ *	           documents.input: a version 1 input file left after `migrate documents`, a warning whose fix-it is its
+ *	           message's "run FRT.bat assets migrate documents" (with --engine on /Engine); per file in scope.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
@@ -77,6 +80,9 @@
  *	           id the view does not hold (no record, so no root of its own) is shown on the root of the scope's /Project,
  *	           else on the scope's root, under the same rule. Validators read the registry only, so bQuick runs them
  *	           too; without the game module none of its validators is registered, so only Core's run.
+ *	  DATA010  Input.ActionKinds (Assets/Validation/InputActionKinds.h), a warning per KindOverride of an input map
+ *	           document, saying whether it differs from its action's kind or repeats it. Under a validator's rule for a run
+ *	           limited to paths; it reads the documents, so not with bQuick but for Paths, and the cook does not run it.
  *
  * Without the game module's types (SValidateOptions::MissingGameModule, a project run whose module is not built or did
  * not load), a document or CSV table whose type is not registered waits for that module (Schemaless | StaleTags): its

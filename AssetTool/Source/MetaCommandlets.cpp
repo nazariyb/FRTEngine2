@@ -517,9 +517,30 @@ private:
 	const CCommandletContext& Context;
 };
 
+// What became of one part of a step that migrates per kind: its line, and its object for the summary's `parts`.
+CJsonObject PrintMigratePart (const CCommandletContext& Context, const assets::SMigratePartResult& Part, bool bDryRun)
+{
+	if (Part.bSkipped)
+	{
+		Context.Print(FString::Format("  {}: already recorded", Part.Recorded));
+	}
+	else
+	{
+		const FString record = Part.bWasRecorded ? FString("recorded before")
+			: Part.bRecorded ? FString("recorded")
+			: bDryRun ? FString("a dry run: nothing written")
+			: FString("not recorded");
+		Context.Print(FString::Format("  {}: {} file(s) {}, {} refused, {}", Part.Recorded, Part.Changed, bDryRun ? "to write" : "written", Part.Refused,
+			record));
+	}
+	return CJsonObject().AddString("part", Part.Recorded).AddUInt("changed", Part.Changed).AddUInt("refused", Part.Refused)
+		.AddBool("complete", Part.bComplete).AddBool("recorded", Part.bRecorded).AddBool("skipped", Part.bSkipped);
+}
+
 /**
- * One step's end, after its own lines: the files it left for a person, its problems, its error, then its summary. A step a
- * dry run did not preview (WaitsFor: the earlier step that would write first, RunMigrations) is its summary alone.
+ * One step's end, after its own lines: the files it left for a person, its problems, its error, a line per part of a step
+ * that migrates per kind, then its summary (with --json the parts are in it). A step a dry run did not preview (WaitsFor:
+ * the earlier step that would write first, RunMigrations) is its summary alone.
  */
 void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
 	const assets::SMigrationStep* WaitsFor, bool bDryRun)
@@ -530,7 +551,7 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
 			Step.Name, Root, WaitsFor->Name));
 		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", 0u)
 			.AddUInt("refused", 0u).AddBool("complete", false).AddBool("recorded", Result.bRecorded).AddBool("skipped", true)
-			.AddString("waitsFor", WaitsFor->Name).AddBool("dryRun", bDryRun));
+			.AddString("waitsFor", WaitsFor->Name).AddBool("dryRun", bDryRun).AddObjectArray("parts", {}));
 		return;
 	}
 	for (const FString& refused : Result.Refused)
@@ -546,6 +567,11 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
 	{
 		Context.PrintError(FString::Format("migrate {}: {}", Step.Name, Result.Error));
 	}
+	std::vector<CJsonObject> parts;
+	for (const assets::SMigratePartResult& part : Result.Parts)
+	{
+		parts.push_back(PrintMigratePart(Context, part, bDryRun));
+	}
 	const FString record = Result.bRecorded ? (Result.bWasRecorded ? FString::Format("{} already lists it", assets::MigrationsFile)
 			: FString::Format("recorded in {}", assets::MigrationsFile))
 		: bDryRun ? FString("a dry run: nothing written")
@@ -554,19 +580,19 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
 	Context.Print(FString::Format("migrate {} ({}): {} file(s) {}, {}", Step.Name, Root, Result.Changed, bDryRun ? "to write" : "written", record));
 	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", Result.Changed)
 		.AddUInt("refused", Result.Refused.size()).AddBool("complete", Result.bComplete).AddBool("recorded", Result.bRecorded)
-		.AddBool("skipped", false).AddString("waitsFor", "").AddBool("dryRun", bDryRun));
+		.AddBool("skipped", false).AddString("waitsFor", "").AddBool("dryRun", bDryRun).AddObjectArray("parts", parts));
 }
 }
 
 /**
  * migrate <step>|--all [--dry-run] [--material-uses=<file>[,<file>...]]: the content migrations §14.8 lists, through the
  * step table (Migrations.h; M7 decisions 17-19), each recording itself (or each available part) in the root's
- * Schemas/Migrations.yml once complete. A named step runs whatever the root records; --all runs every pending one in order
- * and names the ones recorded already; a step this engine cannot run yet names its milestone. --dry-run previews no step
- * after one that would write (each waits for it). --material-uses gives the material steps the recordings they compare
- * over, texture-colorspaces the default-string uses it takes from them (M8 decision 27), and model-materials the
- * ownership of each `_mat<N>` document and the call sites it compares (M9a decision 39). Core plans and runs
- * (PlanMigrations, RunMigrations); this prints.
+ * Schemas/Migrations.yml once complete. A named step runs whatever the root records; --all runs every pending step and
+ * part in order and names the ones recorded already; a step this engine cannot run yet names its milestone. --dry-run
+ * previews no step after one that would write (each waits for it). --material-uses gives the material steps the
+ * recordings they compare over, texture-colorspaces the default-string uses it takes from them (M8 decision 27), and
+ * model-materials the ownership of each `_mat<N>` document and the call sites it compares (M9a decision 39). Core plans
+ * and runs (PlanMigrations, RunMigrations); this prints.
  */
 int32 RunMigrate (CCommandletContext& Context)
 {
@@ -617,11 +643,20 @@ int32 RunMigrate (CCommandletContext& Context)
 	const FStringView root = Context.GetMountName();
 	for (const assets::SMigrationStep* step : plan.Recorded)
 	{
+		std::vector<CJsonObject> parts;
+		for (const assets::SMigrationPart& part : step->Parts)
+		{
+			if (part.bAvailable)
+			{
+				parts.push_back(PrintMigratePart(Context, { .Name = part.Name, .Recorded = part.Recorded, .bSkipped = true, .bComplete = true,
+					.bRecorded = true, .bWasRecorded = true }, bDryRun));
+			}
+		}
 		Context.Print(FString::Format("migrate {} ({}): {} lists it already: not run (migrate {} runs it again)", step->Name, root,
 			assets::MigrationsFile, step->Name));
 		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", step->Name).AddString("root", root).AddUInt("changed", 0u)
 			.AddUInt("refused", 0u).AddBool("complete", true).AddBool("recorded", true).AddBool("skipped", true).AddString("waitsFor", "")
-			.AddBool("dryRun", bDryRun));
+			.AddBool("dryRun", bDryRun).AddObjectArray("parts", parts));
 	}
 	if (plan.Steps.empty())
 	{
@@ -650,6 +685,8 @@ int32 RunMigrate (CCommandletContext& Context)
 	migrate.bDryRun = bDryRun;
 	migrate.MaterialUseFiles = materialUses;
 	migrate.Output = &output;
+	migrate.ProjectSalt = run.Lifecycle != nullptr ? run.Lifecycle->ProjectSalt.View() : FStringView();
+	migrate.SkipParts = plan.RecordedParts;
 	const bool bComplete = assets::RunMigrations(plan.Steps, migrate, [&] (const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
 		const assets::SMigrationStep* WaitsFor)
 	{

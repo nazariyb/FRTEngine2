@@ -503,7 +503,7 @@ TEST_F(SnapshotRoundTripTest, OneDamagedTypeTableDropsOnlyItsType)
 	EXPECT_TRUE(loaded.Live().GetTag(FindRecord(loaded.Live(), "/Project/Hero.gltf#mesh:Body"), "VertexCount", value));
 	EXPECT_FALSE(HasAnyFlags(GetData(loaded.Live(), "/Project/Input/Map.frtinputmap").Flags, ERecordFlags::StaleTags));
 	uint32 actions = 0u;
-	loaded.Live().ForEachTagValue(FindRecord(loaded.Live(), "/Project/Input/Map.frtinputmap"), "Actions", [&] (const STagValue&) { ++actions; });
+	loaded.Live().ForEachTagValue(FindRecord(loaded.Live(), "/Project/Input/Map.frtinputmap"), "Actions.Name", [&] (const STagValue&) { ++actions; });
 	EXPECT_EQ(actions, 2u);
 }
 
@@ -737,7 +737,7 @@ TEST_F(SnapshotTest, ARecordOfATypeThisBuildDoesNotKnowWaitsSchemaless)
 	EXPECT_TRUE(HasAllFlags(action.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(GetAnalyzeStamp(loaded.Live(), "/Project/Input/Jump.frtinputaction"), 0x77u);
 	STagValue value;
-	EXPECT_FALSE(loaded.Live().GetTag(action.Record, "ValueType", value));
+	EXPECT_FALSE(loaded.Live().GetTag(action.Record, "Kind", value));
 	EXPECT_EQ(loaded.GetRevision(), 5u);
 }
 

@@ -16,13 +16,15 @@ namespace frt::assets
 {
 namespace
 {
-TEST(AssetTypeKindsTest, OnlyFrtDataAssetIsADataAssetKindAmongCoresTypes)
+// Among Core's: frt.DataAsset, and the input types, whose documents the DataAsset builder cooks under asset types of their own.
+TEST(AssetTypeKindsTest, FrtDataAssetAndTheInputTypesAreTheDataAssetKindsAmongCoresTypes)
 {
 	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
 	for (uint32 i = 0u; i <= static_cast<uint32>(EAssetTypeIndex::DataTable); ++i)
 	{
 		const EAssetTypeIndex type = static_cast<EAssetTypeIndex>(i);
-		EXPECT_EQ(IsDataAssetKind(type), type == EAssetTypeIndex::DataAsset) << registry.Get(type).Name;
+		const bool bExpected = type == EAssetTypeIndex::DataAsset || type == EAssetTypeIndex::InputActionMap || type == EAssetTypeIndex::InputAction;
+		EXPECT_EQ(IsDataAssetKind(type), bExpected) << registry.Get(type).Name;
 	}
 	EXPECT_FALSE(IsDataAssetKind(EAssetTypeIndex::Invalid));
 }

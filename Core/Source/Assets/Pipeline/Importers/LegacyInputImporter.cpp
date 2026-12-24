@@ -1,10 +1,11 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 
+#include <utility>
 #include <vector>
 
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/Importers/LegacyInputReader.h"
 #include "Assets/Pipeline/Importers/LegacyTextReader.h"
-#include "Assets/TextAssetIO.h"
 #include "Containers/StringMap.h"
 #include "Reflect/DataTree.h"
 
@@ -15,46 +16,14 @@ namespace
 {
 using reflect::HDataNode;
 
-constexpr FStringLiteral InputFolder = "Input";
-constexpr FStringLiteral ActionExtension = ".frtinputaction";
-
 /**
- * The action file an input map's action name loads, as CInputActionLibrary::MakeActionPath builds it: the
- * mount's Input folder (ResolveInputContentRoot: the content root the map's runtime loads from, here the map's
- * own mount) joined with the name, plus ".frtinputaction" when the name's last segment has no extension
- * (std::filesystem's has_extension: a dot that is not the first character). nullopt for a name that leaves the
- * Input folder's mount or is not a relative path.
- */
-std::optional<FString> MakeActionMountPath (FStringView MapMountPath, FStringView Name, EReferenceProblem& OutProblem)
-{
-	FStringView mountName;
-	FStringView relative;
-	if (!SplitMountPath(MapMountPath, mountName, relative))
-	{
-		OutProblem = EReferenceProblem::NotRelative;
-		return std::nullopt;
-	}
-	std::optional<FString> path = ResolveFolderReference(JoinMountPath(mountName, InputFolder), Name, &OutProblem);
-	if (!path)
-	{
-		return std::nullopt;
-	}
-	const FStringView leaf = GetMountPathLeaf(*path);
-	const uint32 dot = leaf.FindLast('.');
-	if (dot == FStringView::NotFound || dot == 0u)
-	{
-		*path += ActionExtension;
-	}
-	return path;
-}
-
-/**
- * Input.Legacy (§14.4): `.frtinputmap` and `.frtinputaction`, line formats read as the runtime reads them
- * (LegacyTextReader.h). A map is an frt.InputActionMap: the Actions tag (each action name once, in file order), a
- * Path edge per action to the action file the runtime loads for it, and the Primary flag with PrimaryName = the
- * file's stem (§10: input maps are primary assets, type alias InputMap). An action is an frt.InputAction with the
- * ValueType tag (Button or Axis; the runtime's default Button when no `type:` parses). Both trees go through the
- * schema-free scan.
+ * Input.Legacy (§14.4): `.frtinputmap` and `.frtinputaction`, version 1 of input maps and actions, read as the runtime
+ * reads them (LegacyInputReader.h) and searched by the keys their documents have (Input/InputActionData.h). A map is an
+ * frt.InputActionMap: an Actions.Name tag per action name, each once, in file order; a Path edge per action to the action
+ * file the runtime loads for it; the Primary flag with PrimaryName = the file's stem (§10: input maps are primary assets,
+ * type alias InputMap). It writes no Actions.Action tag: that key's value is the action's id, which only a `$asset`
+ * reference holds; a name gives the edge alone, as a mount path in a document does. An action is an frt.InputAction with
+ * the Kind tag (the runtime's default Button when no `type:` parses). Both trees go through the schema-free scan.
  */
 class CLegacyInputImporter final : public IAssetImporter
 {
@@ -92,33 +61,23 @@ public:
 private:
 	static void AnalyzeAction (const SAnalyzeInput& In, FStringView Text, SAnalyzeResult& Out)
 	{
-		const reflect::CDataTree tree = ReadKeyValueTree(Text);
-		// Every `type:` line in turn, as LoadInputActionDefinition reads them: one the runtime cannot parse keeps
-		// the kind an earlier one set. The tree holds only the last line of a repeated key.
-		FStringView kind = "Button";
-		uint32 lineNumber = 0u;
-		for (const FStringView line : Text.Lines())
+		const SLegacyInputAction action = ReadLegacyInputAction(Text);
+		for (const SLegacyInputNote& note : action.Notes)
 		{
-			++lineNumber;
-			FStringView key;
-			FStringView value;
-			if (!text::TryParseKeyValue(line, &key, &value) || key != "type")
+			if (note.bUnknownKind)
 			{
-				continue;
-			}
-			const FStringView parsed = ParseInputActionKind(value);
-			if (parsed.IsEmpty())
-			{
-				SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning,
-					FString::Format("the action type '{}' is neither Button nor Axis: the runtime ignores it", value));
-				diagnostic.Line = lineNumber;
+				SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning, FString::Format("{}: the runtime ignores it", note.Text));
+				diagnostic.Line = note.Line;
 				diagnostic.FieldPath = "type";
 				Out.Diagnostics.push_back(std::move(diagnostic));
-				continue;
 			}
-			kind = parsed;
 		}
-		Out.Tags.push_back({ "ValueType", STagValue::FromName(kind) });
+		STagValue kind;
+		kind.Type = ETagType::Enum;
+		kind.Bits = static_cast<uint64>(action.Kind);
+		Out.Tags.push_back({ "Kind", std::move(kind) });
+		// The tree holds only the last line of a repeated key: enough for the scan, not for the kind.
+		const reflect::CDataTree tree = ReadKeyValueTree(Text);
 		GatherSchemaFree(tree, In, Out);
 	}
 
@@ -148,7 +107,7 @@ private:
 			}
 			if (names.insert(FString(text)).second)
 			{
-				Out.Tags.push_back({ "Actions", STagValue::FromName(text) });
+				Out.Tags.push_back({ "Actions.Name", STagValue::FromName(text) });
 			}
 			EReferenceProblem problem = EReferenceProblem::None;
 			std::optional<FString> target = MakeActionMountPath(In.FileMountPath, text, problem);

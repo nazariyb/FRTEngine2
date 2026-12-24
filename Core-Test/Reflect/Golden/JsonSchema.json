@@ -13,6 +13,8 @@
         "SchemaTest.Gun",
         "SchemaTest.Weapon",
         "frt.DataTable",
+        "frt.InputAction",
+        "frt.InputActionMap",
         "frt.Material"
       ]
     },
@@ -89,6 +91,36 @@
       },
       "then": {
         "$ref": "#/$defs/frt.DataTable"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "frt.InputAction"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/frt.InputAction"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "frt.InputActionMap"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/frt.InputActionMap"
       }
     },
     {
@@ -547,6 +579,72 @@
           }
         }
       ],
+      "additionalProperties": true
+    },
+    "frt.InputAction": {
+      "type": "object",
+      "properties": {
+        "Kind": {
+          "$ref": "#/$defs/frt.InputActionKind"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.InputActionEntry": {
+      "type": "object",
+      "properties": {
+        "Name": {
+          "type": "string"
+        },
+        "Action": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "KindOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/frt.InputActionKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "Bindings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.InputActionKind": {
+      "type": "string",
+      "enum": [
+        "Button",
+        "Axis"
+      ]
+    },
+    "frt.InputActionMap": {
+      "type": "object",
+      "properties": {
+        "Actions": {
+          "type": "object",
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/frt.InputActionEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "additionalProperties": true
     },
     "frt.Material": {
