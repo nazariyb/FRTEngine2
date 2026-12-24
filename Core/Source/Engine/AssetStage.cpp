@@ -362,9 +362,11 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 
 // The synchronous loads of the whole run, once per stage while its manager is still there, in every configuration (so a packaged
 // run is checked by it too): those made outside a loading phase (each an error, LOAD002, under [Assets] SyncLoadPolicy=Fail),
-// then the loading phases that held a request, each timed from its begin to the end of its wait, with their names in the order
-// they first ended. FRT.bat verify reads it after every run: the idle line's `sync loads` stops at the first idle frame, this
-// one counts what Tick, a module reload and the exit did too.
+// then the loading phases that held a request, their times added up, each from its begin to the end of its wait, with their names
+// in the order they first ended. The requests of a phase inside another are the outer one's too, so its time is in the sum
+// twice, as that of a module reload's BuildWorld is: the milliseconds compare two runs of a kind, they are not the time a run
+// spent loading. FRT.bat verify reads the line after every run: the idle line's `sync loads` stops at the first idle frame,
+// this one counts what Tick, a module reload and the exit did too.
 void LogSyncLoadsLine (const CStreamableManager& Manager, const CStreamableManager::CEngineAccess& Engine)
 {
 	const assets::SLoadingPhaseTotals phases = Engine.GetLoadingPhaseTotals();
