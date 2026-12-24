@@ -453,6 +453,7 @@ struct CLoadedAssetsModel::SImpl
 	std::shared_ptr<assets::SManagerLink> Link;
 	assets::SStreamingStats Stats;
 	std::vector<SLoadedAssetSet> Sets;
+	std::vector<std::pair<uint32, uint32>> Requests;   // the open requests' keys (SImpl::FindRequest), in issue order
 	std::vector<FString> SyncLoads;
 	std::vector<HAsset> Rows;
 	uint32 LiveCount = 0u;
@@ -501,6 +502,12 @@ struct CLoadedAssetsModel::SImpl
 	[[nodiscard]] CStreamableManager* GetManager () const noexcept
 	{
 		return GetManagerImpl() != nullptr ? Manager : nullptr;
+	}
+	// The Index-th listed request while it is open, else null.
+	[[nodiscard]] const assets::SRequest* FindListedRequest (uint32 Index) const noexcept
+	{
+		const CStreamableManager::SImpl* const impl = GetManagerImpl();
+		return impl != nullptr && Index < Requests.size() ? impl->FindRequest(Requests[Index].first, Requests[Index].second) : nullptr;
 	}
 
 	void ResetView ()
@@ -892,6 +899,23 @@ void CLoadedAssetsModel::Refresh (CStreamableManager& Manager)
 		return order != 0 ? order < 0 : A.Tag < B.Tag;
 	});
 
+	std::vector<std::pair<uint64, std::pair<uint32, uint32>>> requests;
+	for (uint32 index = 0u; index < impl.RequestHighWater; ++index)
+	{
+		const assets::SRequest* const request = impl.GetRequest(index);
+		const uint32 generation = request != nullptr ? request->Generation.load(std::memory_order_relaxed) : 0u;
+		if (generation != 0u)
+		{
+			requests.push_back({ request->Sequence, { index, generation } });
+		}
+	}
+	std::sort(requests.begin(), requests.end());
+	self.Requests.clear();
+	for (const auto& [sequence, key] : requests)
+	{
+		self.Requests.push_back(key);
+	}
+
 	self.SyncLoads.assign(impl.SyncLoadLocations.begin(), impl.SyncLoadLocations.end());
 	std::sort(self.SyncLoads.begin(), self.SyncLoads.end(), [] (const FString& A, const FString& B) { return A.Compare(B.View()) < 0; });
 
@@ -960,6 +984,7 @@ void CLoadedAssetsModel::Clear ()
 	self.Link.reset();
 	self.Stats = assets::SStreamingStats {};
 	self.Sets.clear();
+	self.Requests.clear();
 	self.SyncLoads.clear();
 	self.Rows.clear();
 	self.LiveCount = 0u;
@@ -994,6 +1019,104 @@ const assets::SStreamingStats& CLoadedAssetsModel::GetStats () const noexcept
 std::span<const SLoadedAssetSet> CLoadedAssetsModel::GetSets () const noexcept
 {
 	return Impl->Sets;
+}
+
+uint32 CLoadedAssetsModel::GetRequestCount () const noexcept
+{
+	return static_cast<uint32>(Impl->Requests.size());
+}
+
+SLoadedAssetRequest CLoadedAssetsModel::DescribeRequest (uint32 Index) const
+{
+	frt_assert(Index < Impl->Requests.size());
+	SLoadedAssetRequest line;
+	const assets::SRequest* const request = Impl->FindListedRequest(Index);
+	if (request == nullptr)
+	{
+		return line;
+	}
+	const CStreamableManager::SImpl& impl = *Impl->GetManagerImpl();
+	line.Key = request->Generation.load(std::memory_order_relaxed);
+	line.Sequence = request->Sequence;
+	line.Requester = FString::Format("{}:{}", request->RequesterFile, request->RequesterLine);
+	line.Set = request->SetTag != 0u ? assets::detail::GetLoadSetName(request->SetTag) : FString();
+	line.Priority = request->Priority;
+	line.Assets = static_cast<uint32>(request->Entries.size());
+	if (const assets::SRequestExpansion* const expansion = request->Expansion.get())
+	{
+		for (const assets::SRequestPart& part : expansion->Parts)
+		{
+			if (part.Query != nullptr)
+			{
+				line.Roots.push_back(FString("a query's answer"));
+			}
+			for (const assets::SRequestRoot& root : part.Roots)
+			{
+				line.Roots.push_back(impl.DescribeRoot(root));
+			}
+			for (const FString& bundle : part.Bundles)
+			{
+				if (std::find(line.Bundles.begin(), line.Bundles.end(), bundle) == line.Bundles.end())
+				{
+					line.Bundles.push_back(bundle);
+				}
+			}
+		}
+		line.Leaving = static_cast<uint32>(expansion->Leaving.size());
+	}
+	if (request->IsComplete())
+	{
+		const bool bFailures = (request->Flags.load(std::memory_order_acquire) & assets::SRequest::FlagFailures) != 0u;
+		line.State = bFailures ? FString("complete with failures") : FString("complete");
+	}
+	else if (request->bAdmissionHeld)
+	{
+		line.State = FString("held by admission control");
+	}
+	else if (request->Unresolved != 0u)
+	{
+		line.State = FString(impl.bGated ? "waiting for a module to come back" : "waiting for the asset scan");
+	}
+	else
+	{
+		line.State = FString::Format("loading ({}%)", request->ProgressPermille.load(std::memory_order_relaxed) / 10u);
+	}
+	return line;
+}
+
+std::vector<SLoadedAssetRequestEntry> CLoadedAssetsModel::DescribeRequestEntries (uint32 Index) const
+{
+	frt_assert(Index < Impl->Requests.size());
+	std::vector<SLoadedAssetRequestEntry> lines;
+	const assets::SRequest* const request = Impl->FindListedRequest(Index);
+	if (request == nullptr)
+	{
+		return lines;
+	}
+	const CStreamableManager::SImpl& impl = *Impl->GetManagerImpl();
+	const auto add = [&] (const assets::SRequestEntry& Entry, FString Origin, bool bLeaving)
+	{
+		SLoadedAssetRequestEntry& line = lines.emplace_back();
+		const bool bLive = impl.Table.IsLive(Entry.Slot);
+		line.Slot = bLive ? Entry.Slot : HAsset {};
+		line.State = bLive ? impl.Table.GetState(Entry.Slot) : Entry.bResolved ? EAssetState::Failed : EAssetState::Registered;
+		const SAssetId64 id = Entry.Id.IsValid() ? Entry.Id : bLive ? impl.Table.GetId64(Entry.Slot) : SAssetId64 {};
+		line.Name = id.IsValid() ? GetDebugName(impl, id) : !Entry.Path.IsEmpty() ? Entry.Path : FString("?");
+		line.Origin = std::move(Origin);
+		line.bLeaving = bLeaving;
+	};
+	for (size_t i = 0u; i < request->Entries.size(); ++i)
+	{
+		add(request->Entries[i], impl.DescribeOrigin(*request, i), false);
+	}
+	if (request->Expansion != nullptr)
+	{
+		for (const assets::SRequestEntry& entry : request->Expansion->Leaving)
+		{
+			add(entry, FString("no longer asked for: held until the new assets have loaded"), true);
+		}
+	}
+	return lines;
 }
 
 std::span<const FString> CLoadedAssetsModel::GetSyncLoadLocations () const noexcept
@@ -1365,6 +1488,80 @@ void DrawSets (const CLoadedAssetsModel& Model)
 		ImGui::EndTable();
 	}
 }
+
+FStringView GetPriorityName (assets::ELoadPriority Priority) noexcept
+{
+	switch (Priority)
+	{
+		case assets::ELoadPriority::Background: return "Background";
+		case assets::ELoadPriority::Normal: return "Normal";
+		case assets::ELoadPriority::High: return "High";
+		case assets::ELoadPriority::Critical: return "Critical";
+	}
+	return "?";
+}
+
+FString JoinNames (std::span<const FString> Names)
+{
+	FString text;
+	for (const FString& name : Names)
+	{
+		text.AppendFormat("{}{}", text.IsEmpty() ? "" : ", ", name);
+	}
+	return text;
+}
+
+// One tree node per open request; an open one lists its assets, each a button that selects its slot.
+void DrawRequests (CLoadedAssetsModel& Model)
+{
+	if (Model.GetRequestCount() == 0u)
+	{
+		ImGui::TextDisabled("No request is open.");
+		return;
+	}
+	const float height = std::min(240.0f, ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(Model.GetRequestCount() + 6u));
+	if (ImGui::BeginChild("##requests", ImVec2(0.0f, height)))
+	{
+		for (uint32 i = 0u; i < Model.GetRequestCount(); ++i)
+		{
+			const SLoadedAssetRequest request = Model.DescribeRequest(i);
+			FString line = FString::Format("{}: ", request.Sequence);
+			if (!request.Roots.empty())
+			{
+				line.AppendFormat("{} [{}], ", JoinNames(request.Roots), request.Bundles.empty() ? FString("no bundle") : JoinNames(request.Bundles));
+			}
+			line.AppendFormat("{} asset(s), {}, {}", request.Assets, GetPriorityName(request.Priority), request.State);
+			if (request.Leaving != 0u)
+			{
+				line.AppendFormat(", {} leaving", request.Leaving);
+			}
+			if (!request.Set.IsEmpty())
+			{
+				line.AppendFormat(", set {}", request.Set);
+			}
+			line.AppendFormat(", from {}", ShortRequester(request.Requester));
+			ImGui::PushID(static_cast<int>(request.Key));   // an opened request stays the one that is open when an earlier one goes
+			if (ImGui::TreeNode("##request", "%s", line.CStr()))
+			{
+				int row = 0;
+				for (const SLoadedAssetRequestEntry& entry : Model.DescribeRequestEntries(i))
+				{
+					ImGui::PushID(row++);
+					const FString text = FString::Format("{}: {}{}{}", entry.Name, GetAssetStateName(entry.State), entry.Origin.IsEmpty() ? "" : ", ",
+						entry.Origin);
+					if (ImGui::Selectable(text.CStr(), entry.Slot.IsValid() && Model.GetSelection() == entry.Slot) && entry.Slot.IsValid())
+					{
+						Model.Select(entry.Slot);
+					}
+					ImGui::PopID();
+				}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+	}
+	ImGui::EndChild();
+}
 }
 
 void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
@@ -1397,6 +1594,10 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 	if (ImGui::CollapsingHeader("Load sets"))
 	{
 		DrawSets(Model);
+	}
+	if (ImGui::CollapsingHeader("Requests"))
+	{
+		DrawRequests(Model);
 	}
 
 	if (ImGui::Button("Dump loaded"))

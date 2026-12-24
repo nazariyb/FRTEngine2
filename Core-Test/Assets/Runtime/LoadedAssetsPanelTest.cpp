@@ -4,6 +4,9 @@
 //   public and private refs and pins, the bytes its pools charge (the CpuData pool's charge), ContentVersion and first
 //   requester (this file and the line of the request), a Failed slot's error; its stats are the manager's GetStats;
 //   the load sets that hold slots are listed with their slots' resident bytes, which equal CLoadSet::GetResidentBytes;
+// - the open requests are listed in issue order, each with who made it, its set and state, and a bundle request's with its
+//   primary assets, its bundles and, per asset, the bundle and the primary asset it came by; one released since the last
+//   Refresh is an empty line;
 // - the filter (name, Failed only) and the sort (name, state, bytes; ascending and descending) choose and order the rows;
 //   the selection's explanation is the manager's ExplainResidency, and a slot that goes drops the selection;
 // - Retry is offered on a slot whose build failed, of a manager with a build provider, and only there (not on a slot
@@ -58,6 +61,7 @@
 #include "Assets/Types/DataTypesTestTypes.h"
 #include "Reflect/ScopedTestTypes.h"
 
+#include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataTableBuilder.h"
@@ -161,9 +165,20 @@ public:
 	// One frame with the panel's window over Manager; the draw data's vertex count.
 	int DrawFrame (ui::CLoadedAssetsPanel& Panel, CStreamableManager* Manager, bool& bOpen)
 	{
+		return DrawFrame(Panel, Manager, bOpen, [] {});
+	}
+
+	// The same; InWindow runs in the panel's window before the panel draws it (to open one of its nodes).
+	int DrawFrame (ui::CLoadedAssetsPanel& Panel, CStreamableManager* Manager, bool& bOpen, TFunctionRef<void ()> InWindow)
+	{
 		ImGui::NewFrame();
 		ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
 		ImGui::SetNextWindowSize(ImVec2(1200.0f, 880.0f));
+		if (ImGui::Begin(ui::CLoadedAssetsPanel::Name))
+		{
+			InWindow();
+		}
+		ImGui::End();
 		Panel.Draw(Manager, &bOpen);
 		ImGui::Render();
 		return ImGui::GetDrawData() != nullptr ? ImGui::GetDrawData()->TotalVtxCount : -1;
@@ -325,6 +340,116 @@ TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersion
 	world.Get().DumpLoaded(dump);
 	EXPECT_EQ(model.DumpLoaded(), dump);
 	EXPECT_TRUE(dump.Contains(a->Name.View()));
+}
+
+TEST(LoadedAssetsPanelTest, TheRequestsShowTheirPrimaryAssetsBundlesAndWhatTheseMadeOfThem)
+{
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .Mode = test::CFakeIoBackend::EMode::ManualStep });
+	CAssetManager manager(SAssetManagerDesc { .Catalog = &world.Catalog, .Streamable = &world.Get() });
+	for (uint32 i = 1u; i <= 5u; ++i)
+	{
+		world.AddAsset(TestId(i), test::STestAssetTypes::BlobIndex, { FString::Format("asset {}", i) });
+	}
+	world.Catalog.AddPrimary("PanelTest.Weapon", "Rifle", TestId(1u));
+	world.Catalog.SetBundle(TestId(1u), "UI", { TestId(2u) });
+	world.Catalog.SetBundle(TestId(1u), "World", { TestId(3u) });
+	const auto finish = [&] (const CStreamableHandle& Handle)
+	{
+		return world.Get().PumpUntil([&]
+		{
+			world.Fake.CompleteAll();
+			return Handle.IsComplete();
+		}, 10.0);
+	};
+
+	const uint32 rifleLine = __LINE__ + 1u;
+	CStreamableHandle rifle = manager.LoadPrimary(TestId(1u), { "UI" });
+	ASSERT_TRUE(finish(rifle));
+	CStreamableHandle plain = world.Get().Request(std::vector<SAssetId64> { TestId(4u) }, ELoadPriority::High);
+	CLoadSet set("Panel requests");
+	set.Preload(std::vector<SAssetId64> { TestId(5u) });
+	manager.ChangeBundles(rifle, { "World" }, { "UI" });   // a new place in the issue order: the last one
+
+	ui::CLoadedAssetsModel model;
+	model.Refresh(world.Get());
+	ASSERT_EQ(model.GetRequestCount(), 3u);
+	const ui::SLoadedAssetRequest first = model.DescribeRequest(0u);
+	EXPECT_TRUE(first.Roots.empty()) << "a request for plain assets";
+	EXPECT_EQ(first.Assets, 1u);
+	EXPECT_EQ(first.Priority, ELoadPriority::High);
+	EXPECT_EQ(first.State, "loading (0%)");
+	EXPECT_EQ(model.DescribeRequest(1u).Set, "Panel requests");
+	const ui::SLoadedAssetRequest changed = model.DescribeRequest(2u);
+	EXPECT_GT(changed.Sequence, first.Sequence);
+	EXPECT_EQ(changed.Roots, (std::vector<FString> { "PanelTest.Weapon:Rifle" }));
+	EXPECT_EQ(changed.Bundles, (std::vector<FString> { "World" }));
+	EXPECT_EQ(changed.Assets, 2u);
+	EXPECT_EQ(changed.Leaving, 1u);
+	EXPECT_TRUE(changed.Requester.EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", rifleLine).View())) << changed.Requester.CStr();
+
+	const std::vector<ui::SLoadedAssetRequestEntry> entries = model.DescribeRequestEntries(2u);
+	ASSERT_EQ(entries.size(), 3u);
+	EXPECT_EQ(entries[0].Slot, world.Table.Find(TestId(1u)));
+	EXPECT_EQ(entries[0].Origin, "the primary asset PanelTest.Weapon:Rifle");
+	EXPECT_EQ(entries[0].State, EAssetState::Ready);
+	EXPECT_EQ(entries[1].Slot, world.Table.Find(TestId(3u)));
+	EXPECT_EQ(entries[1].Name, FString::Format("/Project/Test/{:016x}", TestId(3u).Value));
+	EXPECT_EQ(entries[1].Origin, "bundle World of PanelTest.Weapon:Rifle");
+	EXPECT_NE(entries[1].State, EAssetState::Ready);
+	EXPECT_FALSE(entries[1].bLeaving);
+	EXPECT_EQ(entries[2].Slot, world.Table.Find(TestId(2u)));
+	EXPECT_TRUE(entries[2].bLeaving);
+
+#if !defined(FRT_HEADLESS)
+	{
+		// The section and the request's own node open, as a user opens them; the node is still that request's when an earlier one
+		// has gone from the list.
+		CImGuiFrames frames;
+		ui::CLoadedAssetsPanel panel;
+		bool bOpen = true;
+		const int closed = frames.DrawFrame(panel, &world.Get(), bOpen);
+		(void)frames.DrawFrame(panel, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
+		(void)frames.DrawFrame(panel, &world.Get(), bOpen, [&changed]
+		{
+			if (ImGui::BeginChild("##requests"))
+			{
+				ImGui::PushID(static_cast<int>(changed.Key));
+				ImGui::GetStateStorage()->SetInt(ImGui::GetID("##request"), 1);
+				ImGui::PopID();
+			}
+			ImGui::EndChild();
+		});
+		const int opened = frames.DrawFrame(panel, &world.Get(), bOpen);
+		EXPECT_GT(opened, closed) << "the requests and one's assets are drawn";
+
+		plain.Release();
+		(void)frames.DrawFrame(panel, &world.Get(), bOpen);
+		const int still = frames.DrawFrame(panel, &world.Get(), bOpen);
+		CImGuiFrames otherFrames;
+		ui::CLoadedAssetsPanel other;   // the same window with every node closed
+		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen);
+		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen, [] { ImGui::GetStateStorage()->SetInt(ImGui::GetID("Requests"), 1); });
+		(void)otherFrames.DrawFrame(other, &world.Get(), bOpen);
+		const int withoutAssets = otherFrames.DrawFrame(other, &world.Get(), bOpen);
+		EXPECT_GT(still, withoutAssets) << "its assets are listed though it is the second request now";
+	}
+#endif
+	plain.Release();
+	model.Refresh(world.Get());
+	ASSERT_EQ(model.GetRequestCount(), 2u);
+	EXPECT_NE(changed.Key, 0u);
+	EXPECT_EQ(model.DescribeRequest(1u).Key, changed.Key);
+	EXPECT_NE(model.DescribeRequest(0u).Key, changed.Key);
+
+	ASSERT_TRUE(finish(rifle));
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.DescribeRequest(1u).State, "complete");
+	EXPECT_EQ(model.DescribeRequest(1u).Leaving, 0u);
+	rifle.Release();
+	EXPECT_EQ(model.DescribeRequest(1u).Sequence, 0u) << "released since: nothing of it is read";
+	EXPECT_TRUE(model.DescribeRequestEntries(1u).empty());
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetRequestCount(), 1u);
 }
 
 TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeavesNoRequestOpen)

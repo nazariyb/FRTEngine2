@@ -123,6 +123,7 @@ public:
 		ELoadPriority Priority = ELoadPriority::Normal, std::source_location Where = std::source_location::current());
 	// One request for what Query answers, in its order. The query runs once, when the request resolves: assets that match
 	// later are not added. Nothing found is a completed handle; a query that does not compile is one with a failure (COOK004).
+	// One that ran while the game's module was missing, its new build not loaded, runs again when a build loads.
 	CStreamableHandle LoadByQuery (const SAssetQuery& Query, ELoadPriority Priority = ELoadPriority::Normal,
 		std::source_location Where = std::source_location::current());
 	// One request for the tables of these rows, each table once, in the order they first appear.

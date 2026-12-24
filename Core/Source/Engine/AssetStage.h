@@ -257,9 +257,11 @@ public:
 #endif
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
-	// After every CGameModule::Load of Module: when it loaded, the manager's resume and the dirty-documents hook (decision
-	// 25); when it did not, nothing - the release listener already resumed with no module loaded, so the slots of the
-	// released types stay Unbound without a LOAD001 blaming their types, and no transient build runs over released types.
+	// After every CGameModule::Load of Module: when it loaded, the wait for the records of the types that changed, which the
+	// registry gathers again (the game's next BuildWorld may ask for them, as the first one may for those of the initial
+	// scan), then the manager's resume and the dirty-documents hook (decision 25); when it did not, nothing - the release
+	// listener already resumed with no module loaded, so the slots of the released types stay Unbound without a LOAD001
+	// blaming their types, and no transient build runs over released types.
 	void OnModuleLoaded (const CGameModule& Module);
 	// [Automation] DeterministicStreaming (§8.10).
 	void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);

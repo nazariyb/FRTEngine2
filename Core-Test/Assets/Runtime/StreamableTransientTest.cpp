@@ -51,6 +51,7 @@
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -316,6 +317,36 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	EXPECT_FALSE(world.Table.IsLive(brokenSlot)) << "its importers' private refs went with them: freed in the same Pump";
 	EXPECT_EQ(world.Table.GetLiveCount(), liveBefore);
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "going logs nothing";
+}
+
+// A transient its loader refuses, at its decode or at its Finalize, in either form: its one LOAD001 names the code that
+// registered it. No path could: the asset has no file.
+TEST(StreamableTransient, AFailedTransientsLoad001NamesTheCodeThatRegisteredIt)
+{
+	CStreamableTestWorld world;
+	uint64 params = 0u;
+	for (const char* const text : { "fail-decode", "fail-finalize" })
+	{
+		for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
+		{
+			SCOPED_TRACE(FString::Format("{}, {}", text, publish == ETransientPublish::Now ? "Now" : "Pump").CStr());
+			const uint64 size = std::strlen(text);
+			SAssetHeapBlock bytes = world.Heap.Allocate(size, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+			std::memcpy(bytes.GetData(), text, size);
+			test::CLogCapture capture;
+			const std::source_location where = std::source_location::current();
+			CStreamableHandle handle = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Refused", ++params },
+				test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u), {}, publish, ELoadPriority::High, where);
+			ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+			EXPECT_EQ(world.StateOf(handle.GetSlot()), EAssetState::Failed);
+			EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+			const auto& lines = capture.GetEntries();
+			EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [&] (const test::CLogCapture::SEntry& Entry)
+			{
+				return Entry.Line.Contains("LOAD001") && Entry.Line.Contains(FString::Format("StreamableTransientTest.cpp:{}", where.line()));
+			})) << "the wait's LOAD002 names the place too";
+		}
+	}
 }
 
 // A registration that says where its caller is gives a handle named by that place - each handle of a shared slot by its own -

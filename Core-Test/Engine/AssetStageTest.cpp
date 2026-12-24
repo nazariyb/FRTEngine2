@@ -2376,6 +2376,7 @@ TEST_F(AssetStageTest, BaseToDefaultChangesThePayloadValueAndTheDamageQuery)
 	ASSERT_TRUE(held.Load());
 	EXPECT_EQ(CountQuery(*World->Stage->GetAssetRegistry(), "Damage>=11"), 0u);
 	ASSERT_TRUE(World->Reload("default").IsEmpty());
+	EXPECT_EQ(CountQuery(*World->Stage->GetAssetRegistry(), "Damage>=11"), 2u) << "before any frame: the game's next BuildWorld may ask";
 	ASSERT_TRUE(World->WaitIdle());
 	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(RifleRef)), held.Rifle);
 	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));

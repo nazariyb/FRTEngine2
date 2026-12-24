@@ -22,8 +22,8 @@
  * request no longer holds, so it stays loaded only until the next full Pump unless the caller takes a ref (the typed form
  * takes one); the request's own handle is released before it returns. When the wait times out or cannot progress it adds
  * a failure naming the id and the deadline and returns an invalid slot (an empty handle), so the test's next check fails
- * too. Unlike LoadNow it is not counted as one: SStreamingStats::LoadNowTotal and the sync-load accounting stay LoadNow's
- * own (a test of those counts calls LoadNow). Main thread.
+ * too. Unlike LoadNow it is not counted as one: SStreamingStats::LoadNowTotal and the sync-load accounting stay the
+ * subject's own (a test of those counts calls LoadNow, or waits itself): the wait is the end of a loading phase. Main thread.
  */
 namespace frt::test
 {
@@ -33,8 +33,9 @@ inline assets::HAsset LoadNowWithin (assets::CStreamableManager& Manager, assets
 	{
 		return {};
 	}
+	assets::SLoadingPhaseScope phase = Manager.BeginLoadingPhase("LoadNowWithin");
 	assets::CStreamableHandle request = Manager.Request(std::span<const assets::SAssetId64>(&Id, 1u), assets::ELoadPriority::High);
-	if (!request.WaitUntilComplete(Seconds))
+	if (!phase.End(Seconds))
 	{
 		ADD_FAILURE() << "the load of asset " << FString::Format("{:016x}", Id.Value).CStr() << " did not complete within " << Seconds
 			<< " s (or its wait could not progress)";

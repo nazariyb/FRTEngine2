@@ -3,6 +3,7 @@
 #include <memory>
 #include <source_location>
 #include <span>
+#include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
@@ -204,6 +205,10 @@ private:
  * Release drops the request's pins and refs and its pending callbacks; Cancel does the same at once and cancels the I/O
  * and builds nobody else pins (a cancel never fails a slot, §8.5). Callbacks run only inside the full Pump, step 9, in the
  * frame the request completes, and accumulate.
+ *
+ * A request for primary assets and their bundles (CAssetManager::LoadPrimary, LoadPrimaries) can be complete and then load
+ * again: when CAssetManager::ChangeBundles changes it, or when the primary assets' bundles change in the catalog. IsComplete
+ * is false until the new part has loaded, and the ids after those of the primary assets are others then.
  */
 class FRT_CORE_API CStreamableHandle
 {
@@ -228,9 +233,11 @@ public:
 	void Release ();
 	void Cancel ();
 	// Escalates, then PumpUntil(this complete) (§8.11): true when complete, false at the timeout (negative: none) or when
-	// nothing can complete it.
+	// nothing can complete it. On a request that is not complete, outside a loading phase, it is a synchronous load in
+	// gameplay: counted, and LOAD002 once per place, which is where the request was made.
 	bool WaitUntilComplete (double TimeoutSeconds = -1.0);
-	// The ids requested, in request order.
+	// The ids requested, in request order: a request for primary assets has theirs first, then their bundles' members, which it
+	// knows once the catalog's initial scan is complete.
 	[[nodiscard]] uint32 GetNum () const;
 	[[nodiscard]] SAssetId64 GetId (uint32 Index = 0u) const;
 	// Main thread: the slot of the Index-th id (invalid when out of range or released).
@@ -242,7 +249,9 @@ public:
 	void OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback);
 	// "MyGame.cpp:142": the requester's location (empty in Release).
 	[[nodiscard]] FStringView GetDebugName () const;
-	// One handle over every id of Handles, which keep their own requests.
+	// One request over everything Handles hold now, in their order: the same slots (a transient's too), with the closures that
+	// still load, and what of a handle was not resolved yet. The handles keep their own requests, and a later change of one of
+	// them does not change this one.
 	[[nodiscard]] static CStreamableHandle Combine (std::span<CStreamableHandle> Handles);
 
 private:
@@ -278,6 +287,14 @@ private:
 	friend class CStreamableManager;
 	CStreamableManager* Manager = nullptr;
 	uint32 Phase = 0u;
+};
+
+// The loading phases that have ended and held a request (CEngineAccess::GetLoadingPhaseTotals). Not module ABI.
+struct SLoadingPhaseTotals
+{
+	uint32 Count = 0u;
+	double Seconds = 0.0;         // from each one's begin to the end of its wait
+	std::vector<FString> Names;   // each once, in the order they first ended
 };
 
 /**
@@ -414,6 +431,8 @@ public:
 		// [Automation] DeterministicStreaming (§8.10): issue-ordered publication LatencyFrames after the request frame.
 		void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
 		void SetSyncLoadPolicy (ESyncLoadPolicy Policy);
+		// The loading phases so far: with SStreamingStats::SyncLoadsInGameplay, what a run says about its synchronous loads.
+		[[nodiscard]] SLoadingPhaseTotals GetLoadingPhaseTotals () const;
 		// The GPU residency tick at Textures.Update's position in CGpuScene::Update (decision 40): every registered pool's
 		// TickGpu (the GpuTextures pool's, M8 decision 5; CpuData's is empty).
 		void TickGpu (graphics::CRenderContext& Context);
@@ -436,33 +455,37 @@ public:
 		[[nodiscard]] CIoDispatcher& GetIoDispatcher () const;
 
 		// §6.7's resume after a module load (decision 24): Unbound slots re-finalize, rebuild or stay Unbound with
-		// LOAD001; remembered loads are re-issued; then the dirty-documents hook runs.
+		// LOAD001; remembered loads are re-issued; then the dirty-documents hook runs. The requests for primary assets and
+		// queries made since the module went read the catalog here, so a dev host calls it once the registry has gathered the
+		// records of the types that changed (CAssetRegistry::WaitUntilSettled).
 		void OnModuleLoaded ();
 		// K6: re-runs the transient build of every dirty document after a module load (decision 25).
 		void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
 
 		/**
-		 * §8.14 for engine use and tests (the public RegisterTransient<T> is M10's, a wrapper over this form; M9a decision
-		 * 34): a slot of AssetType/Type whose chunks are already in memory (Chunks: raw bytes, Header first), decoded and
-		 * finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never cooked,
-		 * and never found by an id lookup (transients stay out of the slot table's id map). A registration identical to one
-		 * still held - the same identity, asset and reflected type, chunk bytes and imports - gets a new handle to that slot
-		 * (M9b decision 19: the manager's one transient index; a Now registration only once the slot is Ready or Failed); any
-		 * other gets a slot of its own. Chunks are handed over: the slot keeps them for its life (its payload may adopt them,
-		 * and a later registration is compared with them), so the caller never writes them afterwards. Imports: its hard
-		 * dependencies by slot (STransientImport), each pinned with a private ref until it unloads. Publish: Pump (M6's form:
-		 * its request walks each import's closure as a request's walk does, so a wait on the handle finalizes them too; one
-		 * that shares a slot still loading pins that slot's closure as it stands) or Now (Ready, or Failed, on return; main
-		 * thread, never nested in Finalize, Unload, a pool tick or a registry callback). The handle holds it; once nothing
-		 * does, the next Pump frees it, Ready or Failed (never Cached: nothing could find it again), and its imports' private
-		 * refs go with it.
+		 * §8.14 for engine use and tests (CAssetManager::RegisterTransient<T> is the public, typed form over this one; M9a
+		 * decision 34): a slot of AssetType/Type whose chunks are already in memory (Chunks: raw bytes, Header first), decoded
+		 * and finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never
+		 * cooked, and never found by an id lookup (transients stay out of the slot table's id map). A registration identical to
+		 * one still held - the same identity, asset and reflected type, chunk bytes and imports - gets a new handle to that slot
+		 * (M9b decision 19: the manager's one transient index; a Now registration only once the slot is Ready or Failed, or
+		 * while a module reload is loading it again, which it then finishes); any other gets a slot of its own. Chunks are
+		 * handed over: the slot keeps them for its life (its payload may adopt them, and a later registration is compared with
+		 * them), so the caller never writes them afterwards. Imports: its hard dependencies by slot (STransientImport), each
+		 * pinned with a private ref until it unloads. Publish: Pump (M6's form: its request walks each import's closure as a
+		 * request's walk does, so a wait on the handle finalizes them too; one that shares a slot still loading pins that slot's
+		 * closure as it stands) or Now (Ready, or Failed, on return; main thread, never nested in Finalize, Unload, a pool tick
+		 * or a registry callback). The handle holds it; once nothing does, the next Pump frees it, Ready or Failed (never
+		 * Cached: nothing could find it again), and its imports' private refs go with it. After a module reload that brings its
+		 * type back with the same schema it loads again in its slot, from these chunks; with another schema it stays Unbound,
+		 * with one LOAD001.
 		 */
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},
 			ETransientPublish Publish = ETransientPublish::Pump, ELoadPriority Priority = ELoadPriority::High);
 		// The same for a caller at Where: the place its handle's request is named by (CStreamableHandle::GetDebugName, and
-		// ExplainResidency's line for an import the request still pins). The form above, an export of game ABI 10 and so without
-		// the parameter, names a place inside the manager.
+		// ExplainResidency's line for an import the request still pins), and a new slot's first requester. The form above, an
+		// export of game ABI 10 and so without the parameter, names a place inside the manager.
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
 			ELoadPriority Priority, std::source_location Where);

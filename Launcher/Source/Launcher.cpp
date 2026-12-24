@@ -134,7 +134,8 @@ int RunGameLoop (CEngine& Engine)
 	};
 
 	// The first world waits for the registry's initial scan (design §5.4: game code never sees "unknown"; M6 decision 52:
-	// the manager's PumpUntil, with the registry's progress lines); a hot reload's buildGame does not, the scan long done.
+	// the manager's PumpUntil, with the registry's progress lines). A hot reload waits inside CEngine::ReloadGameModule, for
+	// the records of the types that changed.
 	(void)stage.WaitBeforeBuildWorld();
 	const bool bFirstBuilt = buildGame();
 	// The first BuildWorld ran: the stage says once what it loaded when it is first idle ("[assets] idle at frame").
