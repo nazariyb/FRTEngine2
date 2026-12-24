@@ -8,7 +8,7 @@
 // FILES row shares its source's path bytes and takes no name, and keeps its path through all of that. A path edge with a
 // label ("file#label") leads where FindByPath of its text leads: the label exact, else the one sub-asset equal to it under the
 // fold, whatever comes, goes or is renamed later and in either commit order; another spelling of the label is REF006 as
-// another spelling of the file is.
+// another spelling of the file is. The notice of a redirect names the entry it leads to by the label that one has now.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -83,7 +83,8 @@ constexpr FStringLiteral HeroPath = "/Project/Hero.gltf";
 constexpr FStringLiteral HeroFormerPath = "/Project/Old/Hero.gltf";
 constexpr FStringLiteral UserPath = "/Project/M/user.frtmat.yml";
 
-// The model with these materials, as an importer declares it: a renamed one's new label is an alias.
+// The model with these materials, as an importer declares it: a renamed one's new label is an alias. It had another path once,
+// and took over the GUID of another model.
 void CommitHero (CRegistryStore& Store, std::initializer_list<SPart> Parts, FStringView Path = HeroPath)
 {
 	SRegistryDelta delta;
@@ -97,8 +98,20 @@ void CommitHero (CRegistryStore& Store, std::initializer_list<SPart> Parts, FStr
 			ERecordFlags::None, {} });
 	}
 	AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
+	model.Aliases.push_back(SAssetId { Guid("absorbed hero"), 0u });
 	delta.RecordUpserts.push_back(std::move(model));
 	Store.Commit(std::move(delta));
+}
+
+// The messages of UserPath's REF006, in its edges' order.
+std::vector<FString> GetNotices (const CRegistryView& View)
+{
+	std::vector<FString> texts;
+	for (const SDiagnostic& diagnostic : GetDiagnostics(View, FindRecord(View, UserPath), Ref006))
+	{
+		texts.push_back(diagnostic.Message);
+	}
+	return texts;
 }
 
 // For each path edge of UserPath, by its text: the label of the sub-asset or row it leads to, "-" for the file's own record (it
@@ -151,16 +164,7 @@ std::vector<FString> GetLabelTargets (const CRegistryStore& Store, const std::ve
 	adopted.AdoptImage(Store.Live().ExportImage({}), 5u);
 	EXPECT_FALSE(adopted.GetLastCommitStats().bReplayedImage);
 	EXPECT_EQ(read(adopted.Live()), targets) << "a start from the snapshot";
-	const auto messages = [] (const CRegistryView& View)
-	{
-		std::vector<FString> texts;
-		for (const SDiagnostic& diagnostic : GetDiagnostics(View, FindRecord(View, UserPath), Ref006))
-		{
-			texts.push_back(diagnostic.Message);
-		}
-		return texts;
-	};
-	EXPECT_EQ(messages(adopted.Live()), messages(Store.Live())) << "a start from the snapshot";
+	EXPECT_EQ(GetNotices(adopted.Live()), GetNotices(Store.Live())) << "a start from the snapshot";
 	return targets;
 }
 
@@ -408,6 +412,59 @@ TEST(RegistryIdentityTest, ALabelInAnotherCaseIsReportedAsAPathInAnotherCaseIs)
 	EXPECT_TRUE(messages("/Project/Hero.gltf#material:oak").empty());
 	CommitHero(store, { { "material:Elm", "material:Oak" }, { "material:Pine" } });
 	EXPECT_TRUE(messages("/Project/Hero.gltf#material:Oak").empty()) << "the label a renamed one had before is no spelling of its label";
+}
+
+// The notice of a redirect names the entry it leads to by the label that one has now, whichever way it goes: through the file's
+// former path, the GUID of a model this one absorbed, a row's former key. Each target stays the same (the entry keeps its id), so
+// only the referencing record's problems can follow. Seen failing with only targets that resolve anew looked at: all three
+// went on naming Oak and Blade.
+TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalledNow)
+{
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	const auto commitTable = [&store] (FStringView Key)
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/T.frt"));
+		SRecordUpsert table = MakeRecord("/Project/T.frt", reflect::core_types::Get().DataTable, "Document");
+		table.SubEntries.push_back(SSubEntryDecl { FString(Key), MakeRowId("Sword"), reflect::core_types::Get().Material, ERecordFlags::PinnedId, {} });
+		AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+		delta.RecordUpserts.push_back(std::move(table));
+		store.Commit(std::move(delta));
+	};
+	const SAssetId absorbed { Guid("absorbed hero"), MakeSubId("material:Oak") };
+	CommitHero(store, { { "material:Oak" }, { "material:Pine" } });
+	commitTable("Blade");
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile(UserPath));
+		SRecordUpsert& user = delta.RecordUpserts.emplace_back(MakeRecord(UserPath, reflect::core_types::Get().Material, "Material.Legacy"));
+		user.Edges.push_back(MakePathEdge("/Project/Old/Hero.gltf#material:Oak"));
+		user.Edges.push_back(MakeIdEdge(absorbed));
+		SEdgeDecl& byName = user.Edges.emplace_back();
+		byName.TargetName = "DataTable:T#Sword";
+		byName.Flags = EDepFlags::Declared | EDepFlags::Row;
+		store.Commit(std::move(delta));
+	}
+	const auto expectNotices = [&] (FStringView Label, FStringView Key, const char* What)
+	{
+		const std::vector<FString> expected = {
+			FString::Format("reference '/Project/Old/Hero.gltf' resolves to '/Project/Hero.gltf#{}' through its former path (FormerPaths)", Label),
+			FString::Format("reference '{{{}}}#{:016x}' resolves to '/Project/Hero.gltf#{}' through a consolidated GUID (Aliases)",
+				absorbed.Guid.ToString(), absorbed.SubId, Label),
+			FString::Format("reference 'DataTable:T#Sword' resolves to '/Project/T.frt#{}' through the row's $id pin (a renamed row keeps its old id)", Key) };
+		EXPECT_EQ(GetNotices(store.Live()), expected) << What;
+		CRegistryStore adopted;
+		adopted.AdoptImage(store.Live().ExportImage({}), 5u);
+		EXPECT_FALSE(adopted.GetLastCommitStats().bReplayedImage);
+		EXPECT_EQ(GetNotices(adopted.Live()), expected) << What << ", a start from the snapshot";
+	};
+	expectNotices("material:Oak", "Blade", "as they were committed");
+	CommitHero(store, { { "material:Elm", "material:Oak" }, { "material:Pine" } });
+	commitTable("Dagger");
+	expectNotices("material:Elm", "Dagger", "renamed in place: the same ids in the same order");
+	CommitHero(store, { { "material:Ash", "material:Oak" } });
+	expectNotices("material:Ash", "Dagger", "renamed in a list that lost another");
 }
 
 // ---------------- Former paths ----------------
