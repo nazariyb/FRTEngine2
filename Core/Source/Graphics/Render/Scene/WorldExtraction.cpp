@@ -127,10 +127,10 @@ TUniqueFunction<void (CWorldScene&)> GExtractionTestHook;
  * model and its bVisible - and what a const world still lets a const_cast or a test hook write. The legacy list: its
  * entity count, and per entity its address, its render model's address, the model's handle (index, generation), bVisible,
  * its portal's address and bEnabled. The ECS: how many pools the world has, and of each pool - whether extraction reads it
- * or not - its component id, its size and its change and structural versions, which every insert, removal and write through
- * the pool moves on, one that puts back what was there included. Not covered: a write past the pool, through a pointer
- * kept from an earlier Get, and STransform's mutable matrix scratch, a cache GetMatrix recomputes from the TRS on every
- * read.
+ * or not - its component id, its size and its change and structural versions, which every insert, removal and mutable access
+ * through the pool moves on, one that puts back what was there included. Not covered: a write past the pool, through a
+ * pointer kept from an earlier Get or GetData, and STransform's mutable matrix scratch, a cache GetMatrix recomputes from
+ * the TRS on every read.
  */
 struct SWorldDigest
 {

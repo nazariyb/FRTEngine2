@@ -17,8 +17,8 @@
 //   registers nothing.
 // - Dev builds with assertions: a write to the world inside extraction - the test hook (detail::SetExtractionTestHook)
 //   flipping a portal's bVisible, assigning another model, creating an ECS pool through the mutable View(), removing and adding
-//   again a component of a pool extraction does not read (its size kept), writing one's value there, taking one of a pool it
-//   reads through the mutable Get - fails the world digest's assert, named on stderr ("world digest"), and a FromMesh there
+//   again a component of a pool extraction does not read (its size kept), writing one's value there, by itself or through the
+//   pool's dense array, taking one of a pool it reads through the mutable Get - fails the world digest's assert, named on stderr ("world digest"), and a FromMesh there
 //   fails the SNoTransientScope's ("ExtractRenderScene"), each in a child process the parent waits for with a 10 s deadline; an equal
 //   write fires nothing (in-process, started with bVisible != bShowPortalMeshes, so M9a's write would fire it: seen failing
 //   with M9a's two lines put back).
@@ -616,6 +616,7 @@ enum class EExtractionWrite : uint8
 	RegisterTransient, // a FromMesh
 	ReAddUnread,       // a pool extraction does not read: the floor's Comp_LocalTransform removed and added again (same size)
 	WriteUnread,       // a pool extraction does not read: the floor's Comp_LocalTransform moved (every pool's size and entities kept)
+	WriteUnreadDense,  // the same pool, written through its dense array (GetData)
 	WriteRead          // a pool extraction reads: the floor's Comp_RenderModel through the mutable Get (a write by its rule)
 };
 
@@ -664,6 +665,9 @@ int RunExtractionWrite (EExtractionWrite Write)
 			case EExtractionWrite::WriteUnread:
 				World.GetEcsWorld().Get<Comp_LocalTransform>(floor).MoveBy(Vector3r::UpVector * 1.f);
 				break;
+			case EExtractionWrite::WriteUnreadDense:
+				World.GetEcsWorld().Pool<Comp_LocalTransform>().GetData()[0].MoveBy(Vector3r::UpVector * 1.f);
+				break;
 			case EExtractionWrite::WriteRead:
 				(void)World.GetEcsWorld().Get<graphics::Comp_RenderModel>(floor);
 				break;
@@ -682,6 +686,7 @@ int RunCreatePool (std::span<const FString>) { return RunExtractionWrite(EExtrac
 int RunRegisterTransient (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::RegisterTransient); }
 int RunReAddUnread (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::ReAddUnread); }
 int RunWriteUnread (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteUnread); }
+int RunWriteUnreadDense (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteUnreadDense); }
 int RunWriteRead (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteRead); }
 
 const bool bFlipVisibleRegistered = test::RegisterChildMode("extraction-flip-visible", &RunFlipVisible);
@@ -690,6 +695,7 @@ const bool bCreatePoolRegistered = test::RegisterChildMode("extraction-create-po
 const bool bRegisterTransientRegistered = test::RegisterChildMode("extraction-register-transient", &RunRegisterTransient);
 const bool bReAddUnreadRegistered = test::RegisterChildMode("extraction-re-add-unread", &RunReAddUnread);
 const bool bWriteUnreadRegistered = test::RegisterChildMode("extraction-write-unread", &RunWriteUnread);
+const bool bWriteUnreadDenseRegistered = test::RegisterChildMode("extraction-write-unread-dense", &RunWriteUnreadDense);
 const bool bWriteReadRegistered = test::RegisterChildMode("extraction-write-read", &RunWriteRead);
 
 struct SChildResult
@@ -780,6 +786,17 @@ TEST(WorldExtractionReadOnly, ARemoveAndAddInAPoolExtractionDoesNotReadFailsTheW
 TEST(WorldExtractionReadOnly, AValueWriteInAPoolExtractionDoesNotReadFailsTheWorldDigestInAChild)
 {
 	const SChildResult child = RunChild("extraction-write-unread");
+	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("world digest")) << child.Errors.CStr();
+}
+
+// The same write through the pool's dense array, whose mutable GetData counts as a write to all of it. Seen failing while
+// GetData handed the array out and moved no version: the child exited with 0.
+TEST(WorldExtractionReadOnly, AWriteThroughAPoolsDenseArrayFailsTheWorldDigestInAChild)
+{
+	const SChildResult child = RunChild("extraction-write-unread-dense");
 	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();

@@ -45,7 +45,7 @@ public:
 
 	// ----- Change tracking (TComponentPool's section of that name says what bumps each) -----
 
-	/** Moves on with every write: a consumer that kept an older value has something to read again. */
+	/** Moves on with every write and every mutable access: a consumer that kept an older value has something to read again. */
 	virtual uint64      GetVersion() const = 0;
 
 	/** Moves on only when the SET of entities changes. */
@@ -277,7 +277,20 @@ public:
 	// The const overloads are the ones to reach for in read-only systems: they leave
 	// the change-tracking state alone.
 
-	T*       GetData()                { return Data.GetData(); }
+	/**
+	 * Every component, writable. The pool can't see which ones are written through the pointer, so
+	 * the call itself counts as a write to all of them; a write through a pointer kept from an
+	 * earlier call is not seen.
+	 */
+	T* GetData()
+	{
+		for (uint32 block = 0u; block < GetBlockCount(); ++block)
+		{
+			MarkDirty(block * DirtyBlockSize);
+		}
+		++Version;
+		return Data.GetData();
+	}
 	const T* GetData() const          { return Data.GetData(); }
 
 	const EntityId* GetEntities() const { return Dense.GetData(); }
