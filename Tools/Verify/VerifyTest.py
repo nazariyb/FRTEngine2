@@ -808,7 +808,7 @@ class OwnerRestart(unittest.TestCase):
     pattern before it does not read; since the switch the served steps hold the template's Model and Mesh steps
     (TEMPLATE_MODEL_STEPS), and the counts are checked against the template's sources."""
 
-    SERVED = verify.Gate.template_builds(verify.SCRATCH_TEMPLATE) + verify.ENGINE_FONTS
+    SERVED = verify.Gate.template_builds(verify.SCRATCH_TEMPLATE, played=False) + verify.ENGINE_FONTS
     UPSTREAMS = verify.TEMPLATE_UPSTREAM_STEPS[verify.SCRATCH_TEMPLATE]
 
     def setUp(self):
@@ -970,6 +970,68 @@ class OwnerRestart(unittest.TestCase):
             self.assertEqual(verify.TEMPLATE_GLTF_MODELS[name], len(models), name)
             self.assertEqual(verify.TEMPLATE_MODEL_STEPS[name], steps, name)
             self.assertEqual(verify.TEMPLATE_UPSTREAM_STEPS[name], len(bases) + len(translated), name)
+
+
+class TemplateData(unittest.TestCase):
+    """TEMPLATE_DATA, TEMPLATE_PLAY_DATA and TEMPLATE_GAME_PAYLOADS as each template's sources give them, never a run, and the
+    checks that take each: an editor run reports what BuildWorld loads, a run of the game what BeginPlay loads too."""
+
+    @staticmethod
+    def data_of(name):
+        """(the data documents Name's world loads by the end of BuildWorld, the same after BeginPlay, those of the latter of the
+        game module's own types): the FRT_ASSET constants each of the two preloads (Templates/<T>/Source/<T>Game.cpp) and what
+        their records in Registry-<T>.txt reach through hard edges, less the kinds other constants count."""
+        source = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
+        guids = dict(re.findall(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("([0-9a-f]{32})", "[^"]+"\);', source))
+        bodies = dict(re.findall(r'^void \w+::(\w+) \([^\n]*\n\{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL))
+        types, edges = {}, {}
+        current = None
+        for line in (verify.GOLDEN_DIR / f'Registry-{name}.txt').read_text(encoding='utf-8').splitlines():
+            if record := re.match(r'    record guid=([0-9a-f]{32}) type=(\S+)(?: rowtype=(\S+))?', line):
+                current = record.group(1)
+                types[current] = record.group(3) or record.group(2)
+                edges[current] = []
+            elif (edge := re.match(r'    edge \{([0-9a-f]{32})\} .*?flags=(\S+)', line)) and 'Hard' in edge.group(2).split('|'):
+                edges[current].append(edge.group(1))
+
+        def closure(functions):
+            pending = [guids[ref.strip()] for function in functions for preload in re.findall(r'Preload\(\{([^}]*)\}\)', bodies.get(function, ''))
+                       for ref in preload.split(',') if ref.strip()]
+            reached = set()
+            while pending:
+                guid = pending.pop()
+                if guid not in reached:
+                    reached.add(guid)
+                    pending += edges.get(guid, [])
+            return {guid for guid in reached if types[guid] not in ('frt.Model', 'frt.Mesh', 'frt.Material', 'frt.Texture', 'frt.Raw')}
+
+        played = closure(('BuildWorld', 'BeginPlay'))
+        return closure(('BuildWorld',)), played, {guid for guid in played if not types[guid].startswith('frt.')}
+
+    def test_the_counts_follow_the_game_modules_and_the_registry_goldens(self):
+        for name in verify.TEMPLATES:
+            built, played, own = self.data_of(name)
+            with self.subTest(name=name):
+                self.assertEqual(verify.TEMPLATE_DATA[name], len(built))
+                self.assertEqual(verify.TEMPLATE_PLAY_DATA[name], len(played))
+                self.assertEqual(verify.TEMPLATE_GAME_PAYLOADS[name], len(own))
+        self.assertGreater(verify.TEMPLATE_PLAY_DATA['Demo'], verify.TEMPLATE_DATA['Demo'], 'a template whose BeginPlay loads')
+
+    def test_a_run_that_plays_builds_what_begin_play_loads_too(self):
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        for name in verify.TEMPLATES:
+            still, played = verify.Gate.template_builds(name, played=False), verify.Gate.template_builds(name, played=True)
+            self.assertEqual(played - still, verify.TEMPLATE_PLAY_DATA[name] - verify.TEMPLATE_DATA[name], name)
+
+            def line(hits):
+                return (f'[assets] builds: 0 run, {hits} ddc hits, 0 state hits (0 main thread), 0 state appends, 0 images decoded, 0 translated, '
+                        '0 imports\n')
+            with self.subTest(name=name):
+                self.assertIn('warm: 0 run', gate.check_builds_from('warm', name, line(still), 'log', played=False))
+                self.assertIn('warm: 0 run', gate.check_builds_from('warm', name, line(played), 'log'))
+                with self.assertRaises(verify.StepFailed) as failure:
+                    gate.check_builds_from('warm', name, line(played - 1), 'log')
+                self.assertIn(f'at least {played} DDC and state hits', str(failure.exception))
 
 
 class PackagedModels(unittest.TestCase):
@@ -1684,7 +1746,7 @@ class BlasDeferredCapture(unittest.TestCase):
         its geometry line reading Deferred deferred builds."""
         cooked, meshes, drawn = self.counts(name)
         textures = verify.TEMPLATE_TEXTURES[name]
-        return (f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
+        return (f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_PLAY_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
                 f'{verify.TEMPLATE_MATERIALS[name]}, texture {textures}, model {verify.TEMPLATE_MODELS[name]}, mesh '
                 f'{verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
                 f'[assets] textures: claimed {textures} (distinct), published {textures} (distinct), replaced 0, failed 0, issue-order '
@@ -1761,14 +1823,14 @@ class ModuleReloadStep(unittest.TestCase):
         textures = verify.TEMPLATE_TEXTURES[name]
         models = verify.TEMPLATE_MODELS[name]
         meshes = verify.TEMPLATE_MESHES[name]
-        hits = verify.Gate.template_builds(name) + verify.ENGINE_FONTS
+        hits = verify.Gate.template_builds(name, played=True) + verify.ENGINE_FONTS
 
         def fake_run(command, log, **_):
             with open(log, 'a', encoding='utf-8') as out:
                 out.write(f'[assets] stage: backend={verify.Gate.expected_backend()[0]} target=Win64-D3D12 source=ddc\n'
                           '[assets] gpu device: attached\n'
                           '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
-                          f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw 4, material {verify.TEMPLATE_MATERIALS[name]}, '
+                          f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_PLAY_DATA[name]}, raw 4, material {verify.TEMPLATE_MATERIALS[name]}, '
                           f'texture {textures}, model {models}, mesh {meshes}), failed 0, sync loads 0\n'
                           f"[launcher] reloading game module '{name}' at frame 60 ([Automation] ReloadGameModuleAtFrame)\n"
                           + reload +
@@ -2017,7 +2079,7 @@ class RefixRunChecks(unittest.TestCase):
         gate.run_dir = root / 'Last'
         log = root / 'capture.log'
         models, meshes = verify.TEMPLATE_MODELS[name], verify.TEMPLATE_MESHES[name]
-        log.write_text(f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
+        log.write_text(f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_PLAY_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
                        f'{verify.TEMPLATE_MATERIALS[name]}, texture {verify.TEMPLATE_TEXTURES[name]}, model {models}, mesh {meshes}), failed 0, sync '
                        f'loads 0\n{geometry}[assets] exit: released 2 game payloads, 0 leaked\n', encoding='utf-8')
         with mock.patch.object(verify.Gate, 'take_capture', lambda self, *args, **kwargs: ('GPU', str(log))), \
@@ -2056,7 +2118,7 @@ class RefixRunChecks(unittest.TestCase):
             with open(log, 'a', encoding='utf-8') as out:
                 out.write(f'[assets] stage: backend={verify.Gate.expected_backend()[0]} target=Win64-Headless source=ddc\n'
                           '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
-                          f'[assets] idle at frame 3: loaded 13 (data {verify.TEMPLATE_DATA[name]}, raw 0, material {verify.TEMPLATE_MATERIALS[name]}, '
+                          f'[assets] idle at frame 3: loaded 13 (data {verify.TEMPLATE_PLAY_DATA[name]}, raw 0, material {verify.TEMPLATE_MATERIALS[name]}, '
                           f'texture 0, model {verify.TEMPLATE_MODELS[name]}, mesh {verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
                           + builds + '[assets] exit: released 2 game payloads, 0 leaked\n')
             return 0, 1.0
@@ -2069,7 +2131,7 @@ class RefixRunChecks(unittest.TestCase):
 
     def test_a_headless_run_over_a_warm_ddc_builds_nothing(self):
         name = verify.HEADLESS_TEMPLATE
-        least = verify.TEMPLATE_MATERIALS[name] + verify.TEMPLATE_DATA[name] + verify.TEMPLATE_MODEL_STEPS[name]
+        least = verify.TEMPLATE_MATERIALS[name] + verify.TEMPLATE_PLAY_DATA[name] + verify.TEMPLATE_MODEL_STEPS[name]
 
         def builds(run=0, hits=least, decoded=0, translated=0, imports=0):
             return (f'[assets] builds: {run} run, 0 ddc hits, {hits} state hits ({hits} main thread), 0 state appends, {decoded} images decoded, '

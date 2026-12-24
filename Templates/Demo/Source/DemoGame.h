@@ -1,12 +1,8 @@
 #pragma once
 
 #include "GameInstance.h"
+#include "Input/InputMapEvaluator.h"
 
-
-namespace frt::input
-{
-struct SInputActionMapAsset;
-}
 
 // The demo: a static showcase scene (Sponza, models, a skylight portal) with a fly-through
 // camera on RMB + WASD.
@@ -21,5 +17,5 @@ public:
 	void Tick (const frt::SGameContext& Context, const frt::SGameFrame& Frame) override;
 
 private:
-	frt::input::SInputActionMapAsset* FlyActions = nullptr;   // IAM_Editor: RMB + WASD fly camera
+	frt::input::CInputMapEvaluator FlyInput;   // IAM_Editor: RMB + WASD fly camera
 };

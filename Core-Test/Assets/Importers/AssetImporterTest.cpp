@@ -454,8 +454,8 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	constexpr FStringLiteral Buffer = "/Project/Models/Duck/Duck0.bin";
 	constexpr FStringLiteral Texture = "/Project/Models/Duck/DuckCM.png";
 	constexpr FStringLiteral Material = "/Project/Models/Duck/Duck_mat0.frt";
-	constexpr FStringLiteral InputMap = "/Project/Input/IAM_Editor.frtinputmap";
-	constexpr FStringLiteral Action = "/Project/Input/IA_MoveUp.frtinputaction";
+	constexpr FStringLiteral InputMap = "/Project/Input/IAM_Editor.frt";
+	constexpr FStringLiteral Action = "/Project/Input/IA_MoveUp.frt";
 
 	SRegistryDelta delta;
 	delta.Mounts.push_back(SMountUpsert { "Engine", false, EngineMountId });
@@ -533,7 +533,7 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	});
 	EXPECT_TRUE(bMaterialBase);
 	EXPECT_TRUE(bMaterialTexture);
-	// Only IA_MoveUp's file is registered here: three of the map's four edges wait for theirs.
+	// Only IA_MoveUp's file is registered here: three of the map's four edges, one per action, wait for theirs.
 	EXPECT_EQ(countUnresolved(InputMap), std::pair(4u, 3u));
 
 	STagValue width;

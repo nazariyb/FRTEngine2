@@ -2,6 +2,7 @@
 
 #include "EnginePaths.h"
 #include "Assets/FileWatcherService.h"
+#include "Log/Log.h"
 #include "Platform/FileSystem.h"
 
 
@@ -25,6 +26,8 @@ CInputActionLibrary::~CInputActionLibrary ()
 	Unwatch();
 }
 
+// A name or a path without a file gets what a file would have been created with - a Button, a map without actions - and no
+// file: these line formats are version 1, which nothing writes any more (input maps and actions are .frt documents).
 SInputActionDefinitionAsset* CInputActionLibrary::LoadOrCreateAction (FStringView Name)
 {
 	const FStringView key = MakeActionKey(Name);
@@ -46,7 +49,7 @@ SInputActionDefinitionAsset* CInputActionLibrary::LoadOrCreateAction (FStringVie
 	}
 	else
 	{
-		(void)SaveInputActionDefinition(asset.SourcePath, asset.Action);
+		log::Warning("input", "no input action file {}: {} is a Button (input actions are .frt documents now)", FString::FromPath(asset.SourcePath), Name);
 	}
 
 	asset.LastWriteTime = std::filesystem::last_write_time(asset.SourcePath, ec);
@@ -78,7 +81,7 @@ SInputActionMapAsset* CInputActionLibrary::LoadOrCreateActionMap (const std::fil
 	}
 	else
 	{
-		asset.ActionMap.SaveToFile(resolvedPath);
+		log::Warning("input", "no input map file {}: it has no actions (input maps are .frt documents now)", FString::FromPath(resolvedPath));
 	}
 
 	asset.LastWriteTime = std::filesystem::last_write_time(resolvedPath, ec);

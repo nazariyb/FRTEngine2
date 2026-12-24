@@ -442,11 +442,11 @@ TEST(QueryLookupTest, ARowWhoseKeyIsNotItsIdIsFoundByKeyAfterARelabelACompaction
 
 TEST(QueryLookupTest, TheDemosInputMapIsFoundAsInputMapIAM_EditorThroughItsRealImporter)
 {
-	// The Demo template's own file (read in place) through the Input.Legacy importer the registry service runs: its
-	// asset type gives the alias InputMap, the importer the PrimaryName.
+	// The Demo template's own file (read in place) through the Document importer the registry service runs: its reflected
+	// type gives the alias InputMap and makes it primary, its stem the PrimaryName.
 	const CMountTable mounts = frt::test::importers::ResolveDemoMounts();
 	SRegistryDelta delta = MakeMounts();
-	for (const FStringView path : { FStringView("/Project/Input/IAM_Editor.frtinputmap"), FStringView("/Project/Input/IA_MoveUp.frtinputaction") })
+	for (const FStringView path : { FStringView("/Project/Input/IAM_Editor.frt"), FStringView("/Project/Input/IA_MoveUp.frt") })
 	{
 		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
 		SAnalyzeResult result = frt::test::importers::AnalyzeAt(mounts, path);
@@ -456,10 +456,10 @@ TEST(QueryLookupTest, TheDemosInputMapIsFoundAsInputMapIAM_EditorThroughItsRealI
 	CRegistryStore store;
 	store.Commit(std::move(delta));
 	const CRegistryView& view = store.Live();
-	EXPECT_EQ(PathOf(view, view.FindPrimary("InputMap", "IAM_Editor")), "/Project/Input/IAM_Editor.frtinputmap");
-	EXPECT_EQ(PathOf(view, view.FindPrimaryText("inputmap:iam_editor")), "/Project/Input/IAM_Editor.frtinputmap");
+	EXPECT_EQ(PathOf(view, view.FindPrimary("InputMap", "IAM_Editor")), "/Project/Input/IAM_Editor.frt");
+	EXPECT_EQ(PathOf(view, view.FindPrimaryText("inputmap:iam_editor")), "/Project/Input/IAM_Editor.frt");
 	EXPECT_FALSE(view.FindPrimary("InputMap", "IA_MoveUp").has_value()) << "an action is not primary";
-	EXPECT_EQ(Query(view, "is:primary"), List({ "/Project/Input/IAM_Editor.frtinputmap" }));
+	EXPECT_EQ(Query(view, "is:primary"), List({ "/Project/Input/IAM_Editor.frt" }));
 }
 
 TEST(QueryLookupTest, APrimaryNameTheProducerGaveWinsOverTheStem)
