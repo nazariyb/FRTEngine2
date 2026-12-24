@@ -360,6 +360,25 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
 }
 
+// The synchronous loads of the whole run, once per stage while its manager is still there, in every configuration (so a packaged
+// run is checked by it too): those made outside a loading phase (each an error, LOAD002, under [Assets] SyncLoadPolicy=Fail),
+// then the loading phases that held a request, their times added up, each from its begin to the end of its wait, with their names
+// in the order they first ended. The requests of a phase inside another are the outer one's too, so its time is in the sum
+// twice, as that of a module reload's BuildWorld is: the milliseconds compare two runs of a kind, they are not the time a run
+// spent loading. FRT.bat verify reads the line after every run: the idle line's `sync loads` stops at the first idle frame,
+// this one counts what Tick, a module reload and the exit did too.
+void LogSyncLoadsLine (const CStreamableManager& Manager, const CStreamableManager::CEngineAccess& Engine)
+{
+	const assets::SLoadingPhaseTotals phases = Engine.GetLoadingPhaseTotals();
+	FString names;
+	for (const FString& name : phases.Names)
+	{
+		names.AppendFormat("{}{}", names.IsEmpty() ? "" : ", ", name);
+	}
+	log::Info(log::Assets, "sync loads: gameplay {}, phases {} in {:.1f} ms ({})", Manager.GetStats().SyncLoadsInGameplay, phases.Count,
+		phases.Seconds * 1000.0, names);
+}
+
 // M9a decision 23's honest CPU total for the exit line: every slot's CPU charge, whatever its pool, which from M9b is the
 // CpuData pool's one sum, its budget's input too (decision 9).
 double ChargedMiB (CStreamableManager& Manager)
@@ -1067,6 +1086,7 @@ void CAssetStage::ShutDown ()
 			log::Info(log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", gamePayloads, leaked, chargedMiB);
 			s.bExitLinePrinted = true;
 		}
+		LogSyncLoadsLine(*s.Manager, engine);
 		// The data types' pool is the manager's; their placeholders go once no slot can show them.
 		assets::SetDataTypesPool(nullptr);
 		s.Assets.reset();

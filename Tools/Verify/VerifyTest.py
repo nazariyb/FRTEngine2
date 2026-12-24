@@ -9,8 +9,9 @@ and V9's refix: a packaged capture's geometry line (exact, imports 0), the headl
 reloads' builds, and the raw Content/ a package of the headless cook would copy; and M9c's (piece V): every template host's and
 AssetTool summary's tools counters (located 0, started 0), the scratch copy's DCC stage (the notice without Blender, the .blend part
 and its one make_fixtures.py run with it, Steam's state), the smoke's DCC lines against dcc.json, and the determinism check of a
-.blend (its two outcomes and a malformed third), with Tools/Verify/DccFixturesTest.py's cases of the Python DCC writers. No
-Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+.blend (its two outcomes and a malformed third), with Tools/Verify/DccFixturesTest.py's cases of the Python DCC writers; and every
+editor and game run's synchronous loads (its line, the step that asks for every run's, which runs each step makes), and a
+package's answers to queries beside the project's. No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
 runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
 (Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
 step).
@@ -19,6 +20,7 @@ step).
 
 Standard library only.
 """
+import ast
 import contextlib
 import io
 import json
@@ -34,6 +36,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
 sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
 import Verify as verify  # noqa: E402
+
+
+def sync_loads_line(*phases, gameplay=0):
+    """The asset stage's teardown line of a run whose loading phases of these names (BuildWorld alone when none is given)
+    requested something."""
+    phases = phases or ('BuildWorld',)
+    return f'[assets] sync loads: gameplay {gameplay}, phases {len(phases)} in 12.3 ms ({", ".join(phases)})\n'
 
 
 class ParseOptions(unittest.TestCase):
@@ -73,12 +82,15 @@ class StepsNameSteps(unittest.TestCase):
         gate.run_dir = Path(folder.name) / 'Last'
         gate.logs = gate.run_dir / 'Logs'
         ran = []
+        self.declared = {}
 
-        def fake_step(gate_, name, function, *arguments, needs=(), makes=()):
+        def fake_step(gate_, name, function, *arguments, needs=(), makes=(), runs=()):
             if not gate_.selected(name):
                 gate_.report(name, 'left out', None, '--steps')
                 return False
             ran.append(name)
+            if runs:
+                self.declared[name] = list(runs)
             gate_.report(name, 'ok', 0.0)
             return True
         with mock.patch.object(verify.Gate, 'step', fake_step), mock.patch.object(verify, 'git', lambda *arguments: ''), \
@@ -96,6 +108,33 @@ class StepsNameSteps(unittest.TestCase):
         self.assertIn('git status', always)
         self.assertIn('build engine (Debug)', always)
 
+    def test_an_earlier_run_s_log_that_something_holds_open_is_emptied_and_one_that_cannot_be_fails_the_run(self):
+        def leave(gate):
+            for name in ('Logs/01-build.log', 'Logs/02-smoke.log', 'Captures/Shot.pfm'):
+                (gate.run_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (gate.run_dir / name).write_text(sync_loads_line(), encoding='utf-8')
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        gate.run_dir = Path(folder.name) / 'Last'
+        gate.logs = gate.run_dir / 'Logs'
+        leave(gate)
+        log = gate.logs / '01-build.log'
+        with open(log, 'ab'):   # as mspdbsrv holds it: shared for reading and writing, not for deletion
+            gate.empty_run_dir()
+            self.assertEqual([(path.name, path.stat().st_size) for path in gate.run_dir.rglob('*') if path.is_file()], [(log.name, 0)])
+        gate.empty_run_dir()
+        self.assertFalse(gate.run_dir.exists())
+        gate.empty_run_dir()   # nothing to remove
+
+        def in_use(gate_):
+            raise PermissionError(13, 'Permission denied', str(log))
+        output = io.StringIO()
+        with mock.patch.object(verify.Gate, 'empty_run_dir', in_use), mock.patch.object(verify.Gate, 'step') as step, contextlib.redirect_stdout(output):
+            self.assertEqual(gate.run(), 1)
+        step.assert_not_called()
+        self.assertIn('01-build.log', output.getvalue())
+
     def test_a_pattern_that_names_no_step_of_the_mode_fails_the_run(self):
         # The brief's own spelling: no step is called "captures", and quick mode has no capture at all; a case slip; an
         # exact name holding the comma that separates patterns.
@@ -112,8 +151,67 @@ class StepsNameSteps(unittest.TestCase):
                 self.assertIn('names no step of the', failed[0][1])
 
     def test_a_step_the_mode_skips_is_named(self):
-        code, ran, _, failed = self.run_gate('--steps=captures with SyncLoadPolicy=Fail')
+        code, ran, _, failed = self.run_gate('--steps=capture with auto exposure')
         self.assertEqual((code, ran, failed), (0, [], []))
+
+    # The steps of the full mode that start the editor or a game, each with the runs it must make: what the step after them
+    # all asks a checked "[assets] sync loads:" line of.
+    FULL_RUNS = {
+        **{f'smoke {name} in place ({config})': [''] for config in ('Debug', 'Development') for name in ('Demo', 'Blank')},
+        **{f'texture contents from an empty and a warm DDC, Demo ({config})': ['empty DDC', 'warm DDC'] for config in ('Debug', 'Development')},
+        'smoke on a scratch copy (Development)': ['Git', 'None', 'owner start 1', 'owner start 2'],
+        'smoke on scratch copies of Blank (Development)': ['Git', 'None'],
+        'capture Demo raster (Debug)': ['Demo Raster (Debug)'],
+        'capture Demo path traced (Debug)': ['Demo PathTraced (Debug)'],
+        'capture Demo raster (Development)': ['Demo Raster (Development)'],
+        'capture Demo path traced (Development)': ['Demo PathTraced (Development)'],
+        'capture Demo raster at BlasBuildsPerFrame=1 (Development)': ['Demo Raster (Development) at BlasBuildsPerFrame=1'],
+        'captures from an empty and a warm DDC, Demo (Debug)': ['Demo Raster (Debug, empty DDC)', 'Demo Raster (Debug, warm DDC)',
+                                                                'Demo PathTraced (Debug, empty DDC)', 'Demo PathTraced (Debug, warm DDC)'],
+        'captures from an empty and a warm DDC, Blank (Debug)': ['Blank Raster (Debug, empty DDC)', 'Blank Raster (Debug, warm DDC)'],
+        'captures from an empty and a warm DDC, Demo (Development)': [
+            'Demo Raster (Development, empty DDC)', 'Demo Raster (Development, warm DDC)', 'Demo Raster (Development, damaged warm DDC)',
+            'Demo PathTraced (Development, empty DDC)', 'Demo PathTraced (Development, warm DDC)'],
+        'captures from an empty and a warm DDC, Blank (Development)': ['Blank Raster (Development, empty DDC)',
+                                                                      'Blank Raster (Development, warm DDC)'],
+        **{f'launcher module reload with data, {name} ({config})': [''] for config in ('Debug', 'Development') for name in ('Blank', 'Demo')},
+        'headless data load, Blank (Development-Headless)': [''],
+        **{f'capture {name} {kind} (Release)': [f'{name} {what} (Release)'] for name in ('Demo', 'Blank')
+           for kind, what in (('raster', 'Raster'), ('path traced', 'PathTraced'))},
+        **{f'packaged smoke run, {name} (Release)': [''] for name in ('Demo', 'Blank')},
+    }
+    NIGHTLY_RUNS = {
+        **{f'captures with -Ddc:Verify=100 ({config})': [f'Demo Raster ({config}, -Ddc:Verify=100)'] for config in ('Debug', 'Development')},
+        'packaged smoke run, Blank (Release-Headless)': [''],
+    }
+
+    def test_each_mode_names_the_editor_and_game_runs_it_must_make_and_judges_their_loads_after_the_last(self):
+        step = verify.Gate.SYNC_LOADS_STEP
+        self.assertEqual(step, 'captures with SyncLoadPolicy=Fail')
+        for mode, runs in (((), self.FULL_RUNS), (('--nightly',), {**self.FULL_RUNS, **self.NIGHTLY_RUNS})):
+            with self.subTest(mode=mode):
+                code, ran, _, failed = self.run_gate(*mode)
+                self.assertEqual((code, failed), (0, []))
+                self.assertEqual(self.declared, runs)
+                self.assertGreater(ran.index(step), max(ran.index(name) for name in runs))
+        self.assertEqual(sum(map(len, self.FULL_RUNS.values())), 43)
+        code, ran, _, failed = self.run_gate('--quick')
+        self.assertEqual((code, failed, self.declared), (0, [], {}), 'the quick mode starts no editor and no game')
+        self.assertNotIn(step, ran)
+
+    def test_each_package_s_queries_are_compared_after_it_is_made(self):
+        for mode, packages in ((('--quick',), []), ((), [('Demo', 'Release'), ('Blank', 'Release')]),
+                               (('--nightly',), [('Demo', 'Release'), ('Blank', 'Release'), ('Blank', 'Release-Headless')])):
+            with self.subTest(mode=mode):
+                _, ran, _, _ = self.run_gate(*mode)
+                asked = [name for name in ran if name.startswith('cooked types and queries')]
+                self.assertEqual(asked, [f'cooked types and queries of the package, {name} ({config})' for name, config in packages])
+                for step, (name, config) in zip(asked, packages):
+                    self.assertGreater(ran.index(step), ran.index(f'package {name} ({config})'))
+
+    def test_a_recording_names_two_captures_of_each_kind(self):
+        self.run_gate('--record-baselines')
+        self.assertEqual(self.declared['capture Demo raster (Debug)'], ['Demo Raster (Debug) #1', 'Demo Raster (Debug) #2'])
 
     def test_the_blas_deferred_capture_is_a_step_of_the_full_modes_development_captures_alone(self):
         """M9b decision 43 item 1 (sub-piece K2): BLAS_DEFERRED_CAPTURE's step follows its template's captures in its
@@ -675,7 +773,8 @@ class OwnerRestart(unittest.TestCase):
                 out.write(f"[game] module '{verify.SCRATCH_NAME}' loaded\n"
                           '[smoke]   ok    owner restart: idle at frame 22; closing through its window (WM_CLOSE)\n'
                           f'[assets] builds: {run_count} run, {ddc_hits} ddc hits, {state_hits} state hits ({main_thread} main thread), '
-                          f'{appends} state appends, {decoded} images decoded, {translated} translated, {imports} imports\n')
+                          f'{appends} state appends, {decoded} images decoded, {translated} translated, {imports} imports\n'
+                          + sync_loads_line())
             self.state_log.write_bytes(b'')
             return 0, 1.6
         with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'engine_startup', lambda: None):
@@ -1049,12 +1148,13 @@ class PackagedModels(unittest.TestCase):
         content = root / 'Templates' / self.NAME / 'Content'
         sources = {'Models/Duck/Duck.gltf': b'{}', 'Models/Duck/Duck0.bin': b'\0', 'Models/Duck/DuckCM.png': b'\0',
                    'Materials/floor_mat0.frt': b'$type: frt.Material\n', 'Models/Duck/Duck.gltf.meta': b'{}', 'Data/Notes.txt': b'kept',
-                   'Input/IAM_Old.frtinputmap': b'version: 1\n', 'Input/IA_Old.FrtInputAction': b'version: 1\n'}
+                   'Input/IAM_Old.frtinputmap': b'version: 1\n', 'Input/IA_Old.FrtInputAction': b'version: 1\n',
+                   'Input/IA_Move.frtinputaction.old': b'version: 1\n'}
         for relative, data in sources.items():
             (content / relative).parent.mkdir(parents=True, exist_ok=True)
             (content / relative).write_bytes(data)
         listed = ['Models/Duck/Duck.gltf', 'Models/Duck/Duck0.bin', 'Models/Duck/DuckCM.png', 'Materials/floor_mat0.frt', 'Input/IAM_Old.frtinputmap',
-                  'Input/IA_Old.FrtInputAction']
+                  'Input/IA_Old.FrtInputAction', 'Input/IA_Move.frtinputaction.old']
         cooked_sources = output / 'Metadata' / 'CookedSources.txt'
         cooked_sources.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1190,6 +1290,7 @@ class PackagedModels(unittest.TestCase):
         (content / 'Input' / 'IAM_Fly.frt').write_bytes(b'$type: frt.InputActionMap\n')
         self.assertIn('no older input file', self.gate.check_package_materials(self.output, self.NAME, cook))
         for name, data in (('Input/IAM_Old.frtinputmap', b'version: 1\n'), ('Input/IA_Old.FRTINPUTACTION', b'version: 1\n'),
+                           ('Input/IA_Move.frtinputaction.old', b'version: 1\n'), ('Input/IAM.FrtInputLayout', b'version: 1\n'),
                            ('Input/Old.frtmat.yml', b'{}'), ('Input/Rock.frt', b'$type: frt.Material\n')):
             with self.subTest(name=name):
                 (content / name).write_bytes(data)
@@ -1635,8 +1736,8 @@ class BlasDeferredCapture(unittest.TestCase):
             log.write_text(text, encoding='utf-8')
             return log
 
-        def take_capture(config_, exe_, arguments, cwd, base, kind_arguments, label, extra_arguments=()):
-            del config_, exe_, arguments, cwd, kind_arguments
+        def take_capture(config_, name_, exe_, arguments, cwd, base, kind_arguments, label, extra_arguments=()):
+            del config_, name_, exe_, arguments, cwd, kind_arguments
             taken.append(label)
             deferred = verify.Gate.blas_deferred_at_one(name) if 'BlasBuildsPerFrame=1' in ' '.join(extra_arguments) else default_deferred
             return 'the GPU', write(base, gate.logs / f'capture-{verify.log_name(label)}.log', self.capture_text(name, deferred))
@@ -1676,7 +1777,8 @@ class ModuleReloadStep(unittest.TestCase):
     twice - published = cooked + 2 x transient meshes (Demo 15, Blank 8; M9b decision 22), and so blas built (one record per
     drawn mesh since M9b's C4, decision 15; Demo 17 before it) - the counters seen to count."""
 
-    def run_step(self, name, reload, geometry, tools='[assets] tools: located 0 started 0 exports 0 retries 0 kills 0\n'):
+    def run_step(self, name, reload, geometry, tools='[assets] tools: located 0 started 0 exports 0 retries 0 kills 0\n',
+                 sync_loads=sync_loads_line('BuildWorld', 'BeginPlay')):
         gate = verify.Gate(verify.parse_options(['--quick']))
         gate.ddc_warmth[name] = 'warm'
         textures = verify.TEMPLATE_TEXTURES[name]
@@ -1698,7 +1800,7 @@ class ModuleReloadStep(unittest.TestCase):
                           'claim-order breaks 0, uploaded 1.0 MiB, peak staging 1.0 MiB\n'
                           + geometry +
                           f'[assets] builds: 0 run, 0 ddc hits, {hits} state hits ({hits} main thread), 0 state appends, 0 images decoded, 0 '
-                          'translated, 0 imports\n[assets] exit: released 2 game payloads, 0 leaked\n' + tools)
+                          'translated, 0 imports\n[assets] exit: released 2 game payloads, 0 leaked\n' + tools + sync_loads)
             return 0, 2.0
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -1983,7 +2085,7 @@ class RefixRunChecks(unittest.TestCase):
                           '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
                           f'[assets] idle at frame 3: loaded 13 (data {verify.TEMPLATE_PLAY_DATA[name]}, raw 0, material {verify.TEMPLATE_MATERIALS[name]}, '
                           f'texture 0, model {verify.TEMPLATE_MODELS[name]}, mesh {verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
-                          + builds + '[assets] exit: released 2 game payloads, 0 leaked\n')
+                          + builds + '[assets] exit: released 2 game payloads, 0 leaked\n' + sync_loads_line())
             return 0, 1.0
         with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'BINARIES', Path(folder.name)):
             (Path(folder.name) / f'Launcher-{verify.HEADLESS_CONFIG}.exe').write_bytes(b'')
@@ -2444,6 +2546,385 @@ class DccWithoutBlender(unittest.TestCase):
     def test_without_blender_the_blend_record_stays_unavailable(self):
         self.assertIsInstance(self.run_step(lambda blends: self.records(blends, 'ImporterUnavailable'), blender=False), str)
         self.assertIsInstance(self.run_step(lambda blends: self.records(blends, 'Analyzed'), blender=False), verify.StepFailed)
+
+
+class SyncLoads(unittest.TestCase):
+    """The synchronous loads of every editor and game run: Gate.check_sync_loads over the asset stage's teardown line, each
+    place that starts such a run asking it of the run's output, and Gate.sync_load_runs, which asks it of every run a step had
+    to make."""
+
+    LAUNCHED = ('UI start-up', 'BuildWorld', 'BeginPlay')
+    exe = 'Game.exe'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.gate = verify.Gate(verify.parse_options([]))
+        self.gate.run_dir, self.gate.logs = self.root / 'Last', self.root / 'Last' / 'Logs'
+        self.gate.logs.mkdir(parents=True)
+
+    def run_one(self, output, part=''):
+        """run_host over a process that writes Output into the step's one log, below its command line, as run does."""
+        def fake_run(command, log, **_):
+            with open(log, 'a', encoding='utf-8', newline='') as out:
+                out.write(f'$ {" ".join(map(str, command))}\n{output}# exit code 0 after 1.0 s\n\n')
+            return 0, 1.0
+        with mock.patch.object(verify, 'run', fake_run):
+            self.gate.run_host([self.exe], self.root / 'one.log', part)
+
+    def check(self, text, name='Demo', launcher=True):
+        self.gate.host_runs.clear()
+        self.run_one(text)
+        try:
+            self.gate.check_sync_loads(name, launcher)
+        except verify.StepFailed as failure:
+            self.assertIsNone(self.gate.host_runs[self.gate.current_host], 'a run that failed the check is not a checked one')
+            return str(failure)
+        self.assertTrue(self.gate.host_runs[self.gate.current_host])
+        return None
+
+    def test_no_load_in_gameplay_and_the_worlds_phases_pass(self):
+        self.assertIsNone(self.check('[assets] stage: up\n' + sync_loads_line(*self.LAUNCHED)))
+        self.assertIsNone(self.check(sync_loads_line('UI start-up', 'BuildWorld', 'EditorCommands'), launcher=False), 'an editor has no BeginPlay')
+        self.assertIsNone(self.check(sync_loads_line('UI start-up', 'BuildWorld'), 'Blank'), "Blank's game loads nothing more in BeginPlay")
+        # A smoke step that makes a load fail on purpose logs other codes.
+        self.assertIsNone(self.check('[assets] LOAD001 /Project/DccSmoke/Smoke.blend: IMP010\n' + sync_loads_line(*self.LAUNCHED)))
+        # The code in a path, of the command line too, is no load.
+        self.exe = 'C:/LOAD002/Game.exe'
+        self.assertIsNone(self.check('[assets] LOAD001 /Project/LOAD002 test.png: no such file\n' + sync_loads_line(*self.LAUNCHED)))
+        self.assertIsNone(self.check(sync_loads_line(*self.LAUNCHED).replace('\n', '\r\n')))
+
+    def test_a_run_is_judged_by_its_own_output_whatever_its_log_holds_before(self):
+        good = sync_loads_line(*self.LAUNCHED)
+        self.assertIsNone(self.check(good))
+        self.assertIn('0 "[assets] sync loads:', self.check('[assets] exit: released 2 game payloads, 0 leaked\n'), 'the line before is another run\'s')
+        self.assertIsNone(self.check(good), 'and no second line of this one')
+        self.assertIn('1 synchronous load(s)', self.check(sync_loads_line(*self.LAUNCHED, gameplay=1)))
+        self.assertIsNone(self.check(good))
+
+    def test_each_slip_fails(self):
+        good = sync_loads_line(*self.LAUNCHED)
+        for what, text, name, expected in (
+                ('no line', '[assets] exit: released 2 game payloads, 0 leaked\n', 'Demo', '0 "[assets] sync loads:'),
+                ('the idle line\'s count is another', '[assets] idle at frame 7: loaded 1 (data 1), failed 0, sync loads 0\n', 'Demo',
+                 '0 "[assets] sync loads:'),
+                ('two lines', good + good, 'Demo', '2 "[assets] sync loads:'),
+                ('a line a game quotes', '[game] the last run: ' + good, 'Demo', '0 "[assets] sync loads:'),
+                ('a line that goes on', good.strip() + ' so far\n', 'Demo', '0 "[assets] sync loads:'),
+                ('a load in gameplay', sync_loads_line(*self.LAUNCHED, gameplay=1), 'Demo', '1 synchronous load(s) outside a loading phase'),
+                ('a load in gameplay the line does not count', '[assets] LOAD002 a synchronous load outside a loading phase at Game.cpp:12\n' + good, 'Demo',
+                 '; [assets] LOAD002 a synchronous load outside a loading phase at Game.cpp:12 (log: '),
+                ('no BuildWorld', sync_loads_line('UI start-up', 'BeginPlay'), 'Demo', 'no BuildWorld among the phases'),
+                ('no phase', '[assets] sync loads: gameplay 0, phases 0 in 0.0 ms ()\n', 'Blank', 'no BuildWorld among the phases'),
+                ('a name that only holds it', sync_loads_line('BuildWorldLater'), 'Blank', 'no BuildWorld among the phases'),
+                ('no BeginPlay where the game loads its input', sync_loads_line('UI start-up', 'BuildWorld'), 'Demo', 'no BeginPlay among the phases')):
+            with self.subTest(what=what):
+                failure = self.check(text, name)
+                self.assertIsNotNone(failure)
+                self.assertIn(expected, failure)
+
+    def hosts(self):
+        """{which run: (a call that makes it, the output it must have before its loads are judged)}, for each place that
+        starts an editor or a game."""
+        gate, root = self.gate, self.root
+        log = root / 'step.log'
+        project = root / 'Copy'
+        (project / verify.BUILD_STATE_LOG).parent.mkdir(parents=True, exist_ok=True)
+        (project / verify.BUILD_STATE_LOG).write_bytes(b'')
+        (root / 'Game.exe').write_bytes(b'')
+        for exe in ('Editor-Development-Default.exe', 'Launcher-Development-Default.exe', f'Launcher-{verify.HEADLESS_CONFIG}.exe'):
+            (root / exe).write_bytes(b'')
+
+        def module(name):
+            return f"[game] module '{name}' loaded\n"
+
+        def stage(source='ddc', target='Win64-D3D12', renderer=True):
+            return (f'[assets] stage: backend={verify.Gate.expected_backend()[0]} target={target} source={source}\n'
+                    + ('[assets] gpu device: attached\n' if renderer else '')
+                    + ('[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n' if source == 'ddc' else ''))
+        return {
+            'the editor smoke': (lambda: gate.smoke(log, 'Demo', 'Development'), module('Demo')),
+            'a scratch copy\'s smoke': (lambda: gate.scratch_smoke_run(log, {}, 'Development', project, project, root, root, 'Git', root),
+                                       ''),
+            'an owner start': (lambda: gate.owner_restart(log, {}, 'Development', project, project, root, root),
+                               '[smoke]   ok    owner restart: idle at frame 22; closing through its window (WM_CLOSE)\n'
+                               + module(verify.SCRATCH_NAME)),
+            'the texture contents': (lambda: gate.texture_contents(log, 'Development', 'Demo'), module('Demo')),
+            'a capture': (lambda: gate.take_capture('Development', 'Demo', root / 'Game.exe', [], root, root / 'Shot', (), 'Demo Raster',
+                                                    shared_cache=False), stage()),
+            'a packaged capture': (lambda: gate.take_capture('Release', 'Demo', root / 'Game.exe', [], root, root / 'Shot', (), 'Demo Raster'),
+                                   stage('loose')),
+            'a module reload': (lambda: gate.module_reload(log, 'Demo', 'Development'), stage()),
+            'the headless host': (lambda: gate.headless_data_load(log, 'Blank', verify.HEADLESS_CONFIG),
+                                  stage(target='Win64-Headless', renderer=False)),
+            'a packaged run': (lambda: gate.packaged_smoke(log, 'Demo', 'Release-Default'), stage('loose')),
+        }
+
+    def start(self, what, line=''):
+        """hosts' What, the one run it starts writing the output the checks before that of the loads ask for, then Line (and a
+        capture's images), and exiting with 0; returns (the command of the run, how the call failed: nothing is written for the
+        checks after it)."""
+        call, output = self.hosts()[what]
+        commands = []
+        for log in (self.root / 'step.log', *self.gate.logs.glob('*.log')):
+            log.unlink(missing_ok=True)
+
+        def fake_run(command, log, **_):
+            commands.append([str(part) for part in command])
+            for extension in ('.png', '.pfm'):
+                (self.root / f'Shot{extension}').write_bytes(b'')
+            with open(log, 'a', encoding='utf-8') as out:
+                out.write(output + line)
+            return 0, 1.0
+        self.gate.host_runs.clear()
+        with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'BINARIES', self.root), \
+                mock.patch.object(verify, 'engine_startup', lambda: None), mock.patch.object(verify.Gate, 'env_for', lambda gate, log: {}), \
+                mock.patch.object(verify.Gate, 'package_dir', lambda gate, name, config='Release-Default': self.root):
+            try:
+                call()
+                failure = ''
+            except verify.StepFailed as error:
+                failure = str(error)
+        return commands[0], failure
+
+    def test_every_run_is_told_to_fail_and_asked_for_its_line(self):
+        for what in self.hosts():
+            with self.subTest(what=what):
+                command, failure = self.start(what)
+                self.assertEqual([part for part in command if 'SyncLoadPolicy' in part], ['-Assets:SyncLoadPolicy=Fail'])
+                self.assertIn('"[assets] sync loads:', failure)
+                self.assertEqual(list(self.gate.host_runs.values()), [None])
+                _, failure = self.start(what, sync_loads_line('UI start-up', 'BeginPlay'))
+                self.assertIn('no BuildWorld among the phases', failure)
+                _, failure = self.start(what, sync_loads_line(*self.LAUNCHED))
+                self.assertNotIn('sync loads', failure)
+                checked = next(iter(self.gate.host_runs.values()))
+                self.assertEqual(checked, (', '.join(self.LAUNCHED), sync_loads_line(*self.LAUNCHED).strip()))
+
+    def test_no_editor_or_game_starts_beside_run_host(self):
+        """In Verify.py's source: run itself is called for tools alone, never with what only an editor or a game takes."""
+        source = (Path(verify.__file__)).read_text(encoding='utf-8')
+        host = re.compile(r'-Automation:|-Editor:|engine_startup|exes\[0\]')
+        calls = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
+        own = [node for node in calls if isinstance(node.func, ast.Name) and node.func.id == 'run']
+        through = [node for node in calls if isinstance(node.func, ast.Attribute) and node.func.attr == 'run_host']
+        self.assertEqual([node.lineno for node in own if host.search(ast.unparse(node))], [])
+        self.assertEqual(len(through), 8)
+        self.assertTrue(all(host.search(ast.unparse(node)) for node in through))
+
+    def test_a_capture_s_recipe_does_not_name_it(self):
+        self.gate.gpu = 'the GPU'
+        with mock.patch.object(verify, 'git', lambda *arguments: b''):
+            self.gate.write_manifest(self.root)
+        self.assertNotIn('SyncLoadPolicy', (self.root / 'Baseline.ini').read_text(encoding='utf-8'))
+
+    def judge(self):
+        """sync_load_runs as a step: (its status, its detail)."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.gate.step(self.gate.SYNC_LOADS_STEP, self.gate.sync_load_runs)
+        return self.gate.results[-1][1], self.gate.results[-1][3]
+
+    def host_step(self, name, parts, output=sync_loads_line(*LAUNCHED), started=None):
+        """A step that declares Parts and starts Started of them (all by default), each run's output Output."""
+        def make(log):
+            del log
+            for part in parts if started is None else started:
+                self.run_one(output, part)
+                self.gate.check_sync_loads('Demo', launcher=True)
+            return ''
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.gate.step(name, make, runs=parts)
+
+    def test_every_run_a_step_must_make_is_listed_once_it_left_a_checked_line(self):
+        self.host_step('smoke', ('',))
+        self.host_step('captures', ('empty DDC', 'warm DDC'))
+        status, detail = self.judge()
+        self.assertEqual((status, detail), ('ok', '3 runs, gameplay 0 in each; 3 with the phases UI start-up, BuildWorld, BeginPlay: smoke | '
+                                                  'captures: empty DDC | captures: warm DDC'))
+        log = next(self.gate.logs.glob('*SyncLoadPolicy*.log')).read_text(encoding='utf-8')
+        self.assertEqual(log.splitlines()[1], 'captures: empty DDC: ' + sync_loads_line(*self.LAUNCHED).strip())
+
+    def test_a_run_that_never_started_or_left_no_checked_line_fails_the_step(self):
+        self.host_step('smoke', ('',))
+        self.host_step('captures', ('empty DDC', 'warm DDC'), started=('empty DDC',))   # it passed, and made one run less
+        self.assertEqual(self.judge()[0], 'FAILED')
+        self.assertIn('1 of 3 editor and game runs left no checked "[assets] sync loads:" line: captures: warm DDC (log: ', self.judge()[1])
+        self.host_step('captures', ('empty DDC', 'warm DDC'))
+        self.assertEqual(self.judge()[0], 'ok')
+        self.host_step('reload', ('',), output=sync_loads_line(gameplay=2))
+        self.assertIn('1 of 4 editor and game runs left no checked "[assets] sync loads:" line: reload (log: ', self.judge()[1])
+
+    def test_a_run_no_step_declared_is_asked_for_its_line_too(self):
+        self.host_step('smoke', (), started=('a second attempt',), output=sync_loads_line(gameplay=1))
+        self.assertIn('smoke: a second attempt', self.judge()[1])
+
+    def test_a_step_that_could_not_run_still_expects_its_runs_and_one_left_out_does_not(self):
+        self.gate.broken.add(('engine', 'Debug'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.gate.step('smoke (Debug)', lambda log: '', needs=[('engine', 'Debug')], runs=('',))
+        self.assertIn('smoke (Debug)', self.judge()[1])
+        gate = self.gate = verify.Gate(verify.parse_options(['--steps=smoke Demo,captures with SyncLoadPolicy=Fail']))
+        gate.run_dir, gate.logs = self.root / 'Last', self.root / 'Last' / 'Logs'
+        self.host_step('smoke Demo', ('',))
+        self.host_step('smoke Blank', ('',))
+        self.assertEqual(self.judge(), ('ok', '1 runs, gameplay 0 in each; 1 with the phases UI start-up, BuildWorld, BeginPlay: smoke Demo'))
+
+    def test_with_no_run_there_is_nothing_to_judge(self):
+        status, detail = self.judge()
+        self.assertEqual(status, 'FAILED')
+        self.assertIn('no editor or game run in this verify', detail)
+
+
+class CookedQueries(unittest.TestCase):
+    """Gate.cooked_queries over a cook's report and AssetTool's answers this test writes: the project (query --cooked) and the
+    package (query --cooked-registry) answer alike, what the report lists, and the report and dump types --cooked list the
+    types COOKED_TYPES names."""
+
+    NAME = 'Demo'
+    SHIPPED = dict.fromkeys(((NAME, 'Win64-D3D12'), (NAME, 'Win64-Headless')), ('frt.DataTable', 'frt.Material', 'frt.Mesh', 'frt.Texture'))
+    REPORT = {'assetList': [{'id': 'a1', 'path': '/Project/Textures/A.png', 'type': 'frt.Texture'},
+                            {'id': 'a2', 'path': '/Project/Textures/B.png', 'type': 'frt.Texture'},
+                            {'id': 'b1', 'path': '/Project/Models/Duck/Duck.gltf#mesh:#flat', 'type': 'frt.Mesh'},
+                            {'id': 'c1', 'path': '/Project/Materials/M.frt', 'type': 'frt.Material'},
+                            {'id': 'c2', 'path': '/Project/Models/Duck/Duck.gltf#material:M', 'type': 'frt.Material'},
+                            {'id': 'd1', 'path': '/Project/Data/T.csv', 'type': 'frt.DataTable'}]}
+
+    def types(self):
+        return [{'kind': 'type', 'name': 'frt.Texture', 'assets': 2, 'subAssets': 0}, {'kind': 'type', 'name': 'frt.Mesh', 'assets': 0, 'subAssets': 1},
+                {'kind': 'type', 'name': 'frt.Material', 'assets': 1, 'subAssets': 1}, {'kind': 'type', 'name': 'frt.DataTable', 'assets': 1, 'subAssets': 0},
+                {'kind': 'type', 'name': 'Game.Unused', 'assets': 0, 'subAssets': 0}, {'kind': 'rowType', 'name': 'Game.Row', 'tables': 1, 'rows': 4}]
+
+    def answer(self, text, package):
+        """What both sides say, unless a test changes it."""
+        del package
+        if text in verify.REFUSED_COOKED_QUERIES:
+            return 2, [{'error': f'COOK004 {text}', 'exitCode': 2, 'column': 1}]
+        ids = {'type:frt.Texture': ['a1', 'a2'], 'type:frt.Mesh': ['b1'], 'type:frt.Material': ['c1'], 'type:frt.DataTable': ['d1']}.get(text, ['a2', 'a1'])
+        return 0, [{'id': id_, 'name': id_} for id_ in ids] + [{'shown': len(ids)}]
+
+    def run_step(self, change=None, types=None, packaged=True, report=None, config=None):
+        """The step with Change(text, whether of the package, the answer) in place of an answer, over the package of Config (none:
+        the step's own default); its detail or its StepFailed. self.asked: the scopes each text was asked in."""
+        target = 'Win64-Headless' if config == 'Release-Headless' else 'Win64-D3D12'
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        package = Path(folder.name)
+        if packaged:
+            (package / 'Content').mkdir()
+            (package / verify.COOKED_REGISTRY_FILE).write_bytes(b'')
+        self.asked = {}
+
+        def query(gate, log, command, codes, env=None):
+            text, scope = command[command.index('query') + 1:command.index('query') + 3]
+            self.asked.setdefault(text, []).append(scope)
+            in_package = scope == f'--cooked-registry={package / verify.COOKED_REGISTRY_FILE}'
+            self.assertTrue(in_package or scope == f'--cooked={target}', scope)
+            answer = self.answer(text, in_package)
+            code, lines = change(text, in_package, answer) if change else answer
+            self.assertIn(code, codes)
+            return code, lines
+
+        def dump(gate, log, command, code):
+            self.assertIn(f'--cooked={target}', command)
+            return self.types() if types is None else types
+
+        def package_dir(gate, name, of='Release-Default'):
+            self.assertEqual(of, config or 'Release-Default')
+            return package
+
+        def cook_report(name, of):
+            self.assertEqual(of, target)
+            return Path('CookReport.json'), report or self.REPORT
+        gate = verify.Gate(verify.parse_options([]))
+        with mock.patch.object(verify.Gate, 'assets_json_codes', query), mock.patch.object(verify.Gate, 'assets_json', dump), \
+                mock.patch.object(verify.Gate, 'package_dir', package_dir), mock.patch.object(verify, 'COOKED_TYPES', self.SHIPPED), \
+                mock.patch.object(verify.Gate, 'cook_report', staticmethod(cook_report)):
+            try:
+                return gate.cooked_queries(Path('log'), self.NAME, *([config] if config else []))
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_equal_answers_pass_and_every_type_and_text_is_asked_of_both(self):
+        result = self.run_step()
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn('4 cooked types', result)
+        self.assertIn('type:frt.Texture 2, type:frt.Mesh 1, type:frt.Material 1, type:frt.DataTable 1', result)
+        self.assertEqual(set(self.asked), {'type:frt.Texture', 'type:frt.Mesh', 'type:frt.Material', 'type:frt.DataTable',
+                                           *verify.COOKED_QUERIES[self.NAME], *verify.REFUSED_COOKED_QUERIES})
+        self.assertTrue(all(len(scopes) == 2 and scopes[0] != scopes[1] for scopes in self.asked.values()))
+
+    def test_a_headless_package_is_asked_for_its_own_target(self):
+        result = self.run_step(config='Release-Headless')
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn('4 cooked types', result)
+
+    def test_every_template_asks_for_a_name_a_primary_name_an_order_and_a_limit_and_two_refusals(self):
+        self.assertEqual(set(verify.COOKED_QUERIES), set(verify.TEMPLATES))
+        for name, texts in verify.COOKED_QUERIES.items():
+            for part in ('$Name:', '$PrimaryName=', 'order:$PrimaryName', ' desc ', 'limit:'):
+                self.assertTrue(any(part in text for text in texts), f'{name}: {part}')
+        self.assertEqual(len(verify.REFUSED_COOKED_QUERIES), 2)
+
+    def test_each_slip_fails(self):
+        name = '$PrimaryName=IAM_Editor'
+        refused = verify.REFUSED_COOKED_QUERIES[0]
+
+        def only_package(text_, change):
+            return lambda text, package, answer: change(answer) if package and text == text_ else answer
+
+        def both(text_, change):
+            return lambda text, package, answer: change(answer) if text == text_ else answer
+        for what, change, expected in (
+                ('another order in the package', only_package(name, lambda a: (a[0], [a[1][1], a[1][0], a[1][2]])), 'answered otherwise by the package'),
+                ('a line less in the package', only_package(name, lambda a: (a[0], a[1][:-1])), 'answered otherwise by the package'),
+                ('a column in one of them alone', only_package(name, lambda a: (a[0], [{**a[1][0], 'primaryName': 'x'}, *a[1][1:]])),
+                 'answered otherwise by the package'),
+                ('another exit code', only_package(name, lambda a: (2, a[1])), 'answered otherwise by the package'),
+                ('a type found in neither', both('type:frt.Texture', lambda a: (0, [{'shown': 0}])), 'finds 0 asset(s)'),
+                ('a type found in part by both', both('type:frt.Texture', lambda a: (0, [a[1][0], {'shown': 1}])), 'not the 2 of'),
+                ('nothing found by either', both(name, lambda a: (0, [{'shown': 0}])), 'finds 0 asset(s)'),
+                ('an editor scope answered by both', both(refused, lambda a: (0, [{'id': 'a1'}, {'shown': 1}])), 'not refused with COOK004'),
+                ('refused for another reason', both(refused, lambda a: (2, [{'error': "no type has a tag 'dir'", 'exitCode': 2, 'column': 1}])),
+                 'not refused with COOK004')):
+            with self.subTest(what=what):
+                failure = self.run_step(change)
+                self.assertIsInstance(failure, verify.StepFailed, str(failure))
+                self.assertIn(expected, str(failure))
+        self.assertIsInstance(self.run_step(packaged=False), verify.StepFailed)
+
+    def test_the_listed_types_are_the_report_s(self):
+        types = self.types()
+        for what, listed, expected in (
+                ('a type not listed', types[1:], 'frt.Texture not listed, not (2, 0)'),
+                ('an asset too few', [{**types[0], 'assets': 1}, *types[1:]], 'frt.Texture (1, 0), not (2, 0)'),
+                ('its sub-assets not counted', [*types[:2], {**types[2], 'subAssets': 0}, *types[3:]], 'frt.Material (1, 0), not (1, 1)'),
+                ('a type that ships nothing', [*types, {'kind': 'type', 'name': 'frt.Raw', 'assets': 1, 'subAssets': 0}], 'frt.Raw (1, 0), not there'),
+                ('no rows', types[:-1], 'the rows of 0 table(s), not 1')):
+            with self.subTest(what=what):
+                failure = self.run_step(types=listed)
+                self.assertIsInstance(failure, verify.StepFailed, str(failure))
+                self.assertIn(expected, str(failure))
+
+    def test_a_type_missing_from_the_report_and_the_dump_alike_fails_and_so_does_one_more(self):
+        assets = self.REPORT['assetList']
+        self.assertIsInstance(self.run_step(report={'assetList': assets}), str)
+        for what, report, listed, expected in (
+                ('one less', assets[2:], self.types()[1:], 'lists the types frt.DataTable, frt.Material, frt.Mesh, not frt.DataTable, frt.Material, '
+                                                           'frt.Mesh, frt.Texture (COOKED_TYPES)'),
+                ('one more', [*assets, {'id': 'e1', 'path': '/Engine/Font.ttf', 'type': 'frt.Raw'}],
+                 [*self.types(), {'kind': 'type', 'name': 'frt.Raw', 'assets': 1, 'subAssets': 0}], 'frt.Raw, frt.Texture, not frt.DataTable'),
+                ('no asset', [], [], 'lists the types of no asset, not frt.DataTable')):
+            with self.subTest(what=what):
+                failure = self.run_step(types=listed, report={'assetList': report})
+                self.assertIsInstance(failure, verify.StepFailed, str(failure))
+                self.assertIn(expected, str(failure))
+                self.assertEqual(self.asked, {})
+
+    def test_every_package_that_is_asked_has_its_types(self):
+        self.assertEqual(set(verify.COOKED_TYPES), {(name, 'Win64-D3D12') for name in verify.TEMPLATES} | {(verify.HEADLESS_TEMPLATE, 'Win64-Headless')})
+        for (name, _), types in verify.COOKED_TYPES.items():
+            self.assertEqual(list(types), sorted(set(types)), name)
 
 
 # Tools/Verify/DccFixturesTest.py's cases run here too (the 'verify self-test' step): the Python DCC writers.

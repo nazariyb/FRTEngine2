@@ -1556,7 +1556,7 @@ TEST(CookedRegistryTest, TenThousandRandomByteFlipsAreRefusedOrReadWithinTheFile
 // entries): beside its texture it mounts, Find answers it as an frt.Texture, its chunks are its own (the loose chunk source
 // names its own chunk file), its "file#label" path resolves to it under the fold, its file's former path with the label too,
 // a label the cook has no record of resolves to nothing (never to a row of the file), and the dump shows its SubId.
-TEST(CookedRegistryTest, ACookedSubAssetIsAFormatTwoRecordWithItsOwnChunksAndItsOwnFileHashLabelPaths)
+TEST(CookedRegistryTest, ACookedSubAssetIsARecordWithItsOwnChunksAndItsOwnFileHashLabelPaths)
 {
 	constexpr FStringLiteral File = "/Project/Текстури/Камінь Rock.png";
 	constexpr FStringLiteral Former = "/Project/Старі/Камінь.png";

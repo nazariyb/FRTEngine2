@@ -14,8 +14,10 @@
 //   load) and keeps no asset reference; a font that does not read is left out, a missing primary is ImGui's own font;
 // - the hosts' services (decisions 25, 27, 52): the wait before BuildWorld completes a cold scan and logs the line
 //   FRT.bat verify reads; the idle line comes once, after NoteWorldBuilt, counting each asset published since StartUp by
-//   kind; the reload line reports the figures around a reload; an open document's edits load as transient builds, an
-//   undo back to the file publishes the file's tree, and the dirty-documents hook builds the edit again after a reload;
+//   kind; the sync loads line comes once, at ShutDown, with the whole run's synchronous loads outside a phase and the
+//   phases that held a request; the reload line reports the figures around a reload; an open document's edits load as
+//   transient builds, an undo back to the file publishes the file's tree, and the dirty-documents hook builds the edit again
+//   after a reload;
 // - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
 //   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once, whether it breaks the $type or keeps
 //   it and fails to build (a field of the wrong shape, a body that does not parse: the last good output decision 54 keeps
@@ -1169,6 +1171,55 @@ TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsE
 	EXPECT_EQ(lines[0].Number(7), 0u) << "no mesh";
 	EXPECT_EQ(lines[0].Number(8), 0u);
 	EXPECT_EQ(lines[0].Number(9), 1u);
+}
+
+// The teardown line of the whole run's synchronous loads, `[assets] sync loads: gameplay <k>, phases <n> in <ms> ms (<names>)`,
+// which FRT.bat verify requires of every run: once, from ShutDown and never before it (the exit barrier included); k counts
+// a load made after the idle line too, which that line cannot; a phase that ran twice counts twice and is named once, in the
+// order the phases first ended; one that held no request neither counts nor is named.
+TEST_F(AssetStageTest, TheSyncLoadsLineIsLoggedOnceAtShutDownWithTheGameplayLoadsAndThePhasesThatHeldARequest)
+{
+	Start();
+	test::CLogCapture capture;
+	CLoadSet set("World");
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		set.Preload({ HeroRef });
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("EditorCommands");
+	}
+	for (const SAssetRefConst& ref : { AmmoRef, RifleRef })
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BeginPlay");
+		set.Preload({ ref });
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	World->Stage->NoteWorldBuilt();
+	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "idle at frame") != 0u; })) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "failed 0, sync loads 0"), 1u) << DescribeLines(capture).CStr();
+	std::vector<uint8> blob;
+	ASSERT_TRUE(World->Assets().ReadRaw(BlobRef, blob));   // after the idle line, outside a phase: as a Tick's LoadNow
+	set.Clear();
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	EXPECT_EQ(CountLines(capture, "sync loads: "), 0u) << "the stage may still load: " << DescribeLines(capture).CStr();
+	World->Stage->ShutDown();
+	World->Stage->ShutDown();
+	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] sync loads: ");
+	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+	ASSERT_EQ(lines[0].Numbers.size(), 3u) << lines[0].Line.CStr();
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] sync loads: gameplay 1, phases 3 in {} ms (BuildWorld, BeginPlay)\n", lines[0].Numbers[2]));
+	EXPECT_TRUE(lines[0].Numbers[2].Contains(".")) << "milliseconds with a decimal: " << lines[0].Line.CStr();
+}
+
+// A run that loaded nothing still says so: a missing line is a stage that did not shut down, never one with nothing to say.
+TEST_F(AssetStageTest, AStageThatLoadedNothingLogsTheSyncLoadsLineWithZerosAndNoName)
+{
+	Start();
+	test::CLogCapture capture;
+	World->Stage->ShutDown();
+	EXPECT_EQ(CountLines(capture, "[assets] sync loads: gameplay 0, phases 0 in 0.0 ms ()\n"), 1u) << DescribeLines(capture).CStr();
 }
 
 // ---------------- Resolution (decisions 4, 5) ----------------
