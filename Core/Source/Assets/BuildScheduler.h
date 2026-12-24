@@ -73,6 +73,15 @@
  * stamp, so two runs of one key never run at once; its outcome's stamp says how old it is. A stamp of 0 on either side
  * keeps the join, as without stamps.
  *
+ * Repairs. A step may fail on something its key does not name and a repair brings back: the build service's stored output
+ * of a step it needed, gone or damaged. Its run says so (SBuildStepResult::bRepairable), and the failure is then no answer
+ * to whoever asks for the key next: once it finished, the step stops answering the key, as one older than its asker does
+ * (see Stamps), so a later request or need gets a new step, which finds what was repaired, never the old failure again,
+ * however long a request keeps the failed step. What waited for the step fails with it, and is repairable for the same
+ * reason, down a chain of needs whatever joined it when; each such request's outcome says so (SBuildOutcome::bRepairable),
+ * and running it again is up to its owner, which has the repair made and decides how often. A step that fails for its own
+ * reason goes on answering its key as before.
+ *
  * Cancellation. Cancel(request) ends the request (its outcome is Cancelled) and releases its step, which
  * is cancelled only when nothing else needs it - no other request, no step waiting for its output (§7.9:
  * "cancelled only when no other request pins its output"). A cancelled step's queued run is dropped, a
@@ -160,6 +169,7 @@ enum class EBuildStepStatus : uint8
 struct SBuildStepResult
 {
 	EBuildStepStatus Status = EBuildStepStatus::Succeeded;
+	bool bRepairable = false;             // Failed: on what a repair brings back (see Repairs in the class comment)
 	std::vector<uint8> Output;            // Succeeded: the step's output (opaque here; values and records later)
 	std::vector<FString> Diagnostics;     // problems, as text lines until structured diagnostics are stored per step
 	std::vector<FString> NeededSteps;     // NeedInputs: the keys of the steps to build first
@@ -229,6 +239,9 @@ struct SBuildOutcome
 	uint64 Request = 0u;
 	FString Key;
 	EBuildOutcome Outcome = EBuildOutcome::Cancelled;
+	// Failed: its step, or one that step needed at any depth, failed on what a repair brings back (see Repairs in the class
+	// comment), so a new request may succeed.
+	bool bRepairable = false;
 	std::shared_ptr<const std::vector<uint8>> Output;   // Succeeded: the step's output, shared with other requests for it
 	std::vector<FString> Diagnostics;
 	uint32 Restarts = 0u;                               // how often the step ran again after needing inputs
@@ -292,8 +305,9 @@ public:
 	/**
 	 * Requests a step's output and returns the request (its sequence number, from 1). The step joins
 	 * an existing one with the same key (Step.Run is then dropped unused), unless that one finished with
-	 * a stamp older than Step.Stamp (see Stamps); otherwise it is new. The second form asks the resolver
-	 * for the step (OnComplete gets Failed when there is none), Stamp being the asker's.
+	 * a stamp older than Step.Stamp (see Stamps) or failed repairably (see Repairs); otherwise it is new.
+	 * The second form asks the resolver for the step (OnComplete gets Failed when there is none), Stamp
+	 * being the asker's.
 	 */
 	uint64 Request (SBuildStep Step, EBuildPriority Priority, FBuildCompletion OnComplete = nullptr);
 	uint64 Request (FStringView Key, EBuildPriority Priority, FBuildCompletion OnComplete = nullptr, uint64 Stamp = 0u);
@@ -317,7 +331,7 @@ public:
 	uint32 CancelUnstarted (std::span<const uint64> RequestIds);
 	// The finished step with Key stops answering it: the next Request or Need of Key gets a new step (the one Request is
 	// given, or the resolver's), while the requests and steps that hold this one keep it, and its output, until they let go
-	// (what a finished step older than its asker gets by itself: see Stamps).
+	// (what a finished step older than its asker, or one that failed repairably, gets by itself: see Stamps and Repairs).
 	// The build service's repair of an upstream whose stored output a step found unreadable (M8 decision 2): a finished step
 	// that handed that output on must not hand it to the steps that need the repair. False when no step has Key or its step
 	// has not finished.
@@ -401,6 +415,7 @@ private:
 		std::vector<FString> Diagnostics;
 		uint64 Stamp = 0u;                 // its step's (see Stamps)
 		uint64 OldestStamp = 0u;           // its own, and once it finished the oldest of its needs' too (MakeOutcome's)
+		bool bRepairable = false;          // Failed: its run said so, or the need it failed on had failed so (see Repairs)
 		SBuildAdmission Admission;         // its step's (see Admission)
 		bool bAdmitted = false;            // it holds a place of its class: from its start until its run let go of it
 	};
@@ -438,11 +453,12 @@ private:
 	bool CancelRequest (uint64 RequestId);
 	SNode* FindNode (uint64 Id);
 	const SNode* FindNode (uint64 Id) const;
-	// The node for Step's key, created (queued) when there is none, or when the one there finished older than Step.Stamp
-	// (detached from the key: see Stamps).
+	// The node for Step's key, created (queued) when there is none, or when the one there no longer answers an asker of
+	// Step.Stamp (HasStoppedAnswering: it is detached from the key).
 	uint64 GetOrCreateNode (SBuildStep&& Step, EBuildPriority Priority, uint64 Sequence);
-	// Node has finished, and with a stamp older than Stamp (both non-zero): it no longer answers an asker of that stamp.
-	[[nodiscard]] static bool IsOlderFinished (const SNode& Node, uint64 Stamp) noexcept;
+	// Node has finished, and no longer answers an asker of stamp Stamp: with an older one (both non-zero: see Stamps), or it
+	// failed repairably (see Repairs).
+	[[nodiscard]] static bool HasStoppedAnswering (const SNode& Node, uint64 Stamp) noexcept;
 	void Pin (SNode& Node);
 	void Unpin (uint64 Id);
 	// Raises Node and what it needs to (Priority, Sequence) where that is more urgent.
@@ -480,6 +496,9 @@ private:
 	// Final states: records it, wakes or fails what waits for it, releases what it needed.
 	void Finish (SNode& Node, EBuildStepState State);
 	void Fail (SNode& Node, FString Message);
+	// Fails Waiter, the step NeedKey it needs having ended in NeedState without an output: repairably when that one failed so
+	// (see Repairs).
+	void FailOnNeed (SNode& Waiter, const FString& NeedKey, EBuildStepState NeedState, bool bNeedRepairable);
 	// Node Waiter waits for Need: whether Need (through what it waits for) waits for Waiter. Path gets
 	// the keys from Need to Waiter when it does.
 	bool WaitsFor (uint64 Need, uint64 Waiter, std::vector<uint64>& Path) const;

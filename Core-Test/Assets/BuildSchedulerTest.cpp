@@ -4,7 +4,9 @@
 // new step while what holds the old one keeps its output; stamps (§7.9): a finished step whose stamp is older than its
 // asker's (a request's, or a step's that names it in a Need) stops answering its key and the asker gets a new step, while
 // a running one is joined, and an outcome carries the oldest stamp of its step and of every step it needed, a failed one
-// included; a step that returns Need runs again once the steps it named are built, and sees
+// included; a step that failed on what a repair brings back (SBuildStepResult::bRepairable) fails what waits for it the same
+// way, down a chain and whenever it joined, and answers no later asker of its key, while one that failed for its own reason
+// goes on answering; a step that returns Need runs again once the steps it named are built, and sees
 // their outputs; a fourth Need, or steps that need each other, fail with a cycle error instead of waiting
 // forever; a failed or missing input fails its step without another run; cancelling a request cancels its
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
@@ -1017,6 +1019,104 @@ TEST(BuildSchedulerTest, CancellingARequestReleasesTheInputsNothingElseNeeds)
 	EXPECT_EQ(outcomes.Find(common)->Outcome, EBuildOutcome::Succeeded);
 	EXPECT_EQ(log.Count("Top"), 1u);
 	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+// A failure over something a repair brings back (a stored input gone behind a step that says it is there) is no answer to
+// who asks next: with the failed steps held by requests that wait their turn (sequence order), a request made after the
+// failure gets new steps all the way down and succeeds, while every request that waited - for the step itself, for one that
+// needs it, for one two needs away - fails, told that a repair may mend it. A failure of the step's own goes on answering its
+// key: the later request fails on it at once, nothing runs again, and nobody is told of a repair.
+TEST(BuildSchedulerTest, AStepThatFailedOnWhatARepairBringsBackAnswersNoLaterAskerAndItsWaitersFailTheSameWay)
+{
+	for (const bool bRepairable : { true, false })
+	{
+		SCOPED_TRACE(bRepairable ? "a failure a repair mends" : "a failure of its own");
+		SGate longGate;
+		SGate upGate;
+		CRunLog log;
+		std::atomic<uint32> upRuns = 0u;
+		CFakeSteps steps;
+		steps.Add("Long", GatedStep(longGate, log));
+		// Up's first run waits for upGate and fails; a second one succeeds.
+		steps.Add("Up", [&] (CBuildStepContext& Context)
+		{
+			log.Add(Context.GetKey());
+			if (upRuns.fetch_add(1u) == 0u)
+			{
+				upGate.Wait();
+				SBuildStepResult result = SBuildStepResult::Failure("up is torn");
+				result.bRepairable = bRepairable;
+				return result;
+			}
+			return SBuildStepResult::Success(Bytes("up"));
+		});
+		for (const auto& [key, needed] : { std::pair { FStringView("Mid"), FStringView("Up") }, std::pair { FStringView("Top"), FStringView("Mid") },
+			std::pair { FStringView("Late"), FStringView("Mid") } })
+		{
+			steps.Add(key, [&log, need = FString(needed)] (CBuildStepContext& Context)
+			{
+				log.Add(Context.GetKey());
+				const std::vector<uint8>* const input = Context.FindInput(need);
+				return input != nullptr ? SBuildStepResult::Success(*input) : SBuildStepResult::Need({ need });
+			});
+		}
+		jobs::CWorkerPool pool(Threads(3));
+		SBuildSchedulerDesc desc;
+		desc.CommitOrder = jobs::ECommitOrder::Sequence;
+		CBuildScheduler scheduler(pool, steps.MakeResolver(), desc);
+		SOutcomes outcomes;
+
+		// Long holds every commit back, so the failed steps stay with the requests that wait for their turn.
+		const uint64 longest = scheduler.Request("Long", EBuildPriority::Visible, outcomes.Collect());
+		const uint64 top = scheduler.Request("Top", EBuildPriority::Visible, outcomes.Collect());
+		const uint64 mid = scheduler.Request("Mid", EBuildPriority::Visible, outcomes.Collect());
+		ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&]
+		{
+			return upGate.bReached.load() && scheduler.FindStepState("Top") == EBuildStepState::WaitingForInputs
+				&& scheduler.FindStepState("Mid") == EBuildStepState::WaitingForInputs;
+		}));
+		const uint64 up = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
+		upGate.Open();
+		ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return scheduler.FindStepState("Top") == EBuildStepState::Failed; }));
+		EXPECT_EQ(scheduler.FindStepState("Mid"), EBuildStepState::Failed);
+		EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Failed);
+		EXPECT_TRUE(outcomes.List.empty()) << "all wait for Long's turn";
+
+		// Asked for after the failure: by a need two levels up, and by requests of the failed keys themselves.
+		const uint64 late = scheduler.Request("Late", EBuildPriority::Visible, outcomes.Collect());
+		const uint64 midAgain = scheduler.Request("Mid", EBuildPriority::Visible, outcomes.Collect());
+		const uint64 upAgain = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
+		const EBuildStepState expected = bRepairable ? EBuildStepState::Succeeded : EBuildStepState::Failed;
+		EXPECT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return scheduler.FindStepState("Late") == expected; }));
+		longGate.Open();
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 7u; }, TestTimeoutSeconds));
+
+		const auto expect = [&] (uint64 Request, EBuildOutcome Outcome, bool bExpectRepairable, FStringView Line, const char* Name)
+		{
+			SCOPED_TRACE(Name);
+			const SBuildOutcome* const outcome = outcomes.Find(Request);
+			ASSERT_NE(outcome, nullptr);
+			EXPECT_EQ(outcome->Outcome, Outcome) << Join(outcome->Diagnostics).CStr();
+			EXPECT_EQ(outcome->bRepairable, bExpectRepairable);
+			if (Outcome == EBuildOutcome::Failed)
+			{
+				EXPECT_EQ(outcome->Diagnostics, std::vector<FString> { FString(Line) });
+			}
+		};
+		expect(longest, EBuildOutcome::Succeeded, false, "", "Long");
+		expect(top, EBuildOutcome::Failed, bRepairable, "its input 'Mid' failed", "Top");
+		expect(mid, EBuildOutcome::Failed, bRepairable, "its input 'Up' failed", "Mid");
+		expect(up, EBuildOutcome::Failed, bRepairable, "up is torn", "Up");
+		const EBuildOutcome later = bRepairable ? EBuildOutcome::Succeeded : EBuildOutcome::Failed;
+		expect(late, later, false, "its input 'Mid' failed", "Late");
+		expect(midAgain, later, false, "its input 'Up' failed", "Mid, asked for again");
+		expect(upAgain, later, false, "up is torn", "Up, asked for again");
+		EXPECT_EQ(log.Count("Up"), bRepairable ? 2u : 1u) << "one new step for the three later askers, or none";
+		EXPECT_EQ(steps.GetResolveCount("Up"), bRepairable ? 2u : 1u);
+		EXPECT_EQ(steps.GetResolveCount("Mid"), bRepairable ? 2u : 1u);
+		EXPECT_EQ(steps.GetResolveCount("Top"), 1u);
+		EXPECT_TRUE(scheduler.IsIdle());
+	}
 }
 
 // One commit order for a host (§7.8): a scheduler takes the pool's unless its desc names one, so a

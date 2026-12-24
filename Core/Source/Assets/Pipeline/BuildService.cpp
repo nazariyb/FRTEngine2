@@ -1093,6 +1093,7 @@ struct SStepPlan
 	bool bDeleteRecord = false;          // ... and what of the record is damaged goes first (DeleteRecordIfDamaged)
 	FString DeleteBucket;
 	hash::SContentHash DeleteKey;
+	uint64 Repair = 0u;                  // ... and which one it is (SAssetState::Repair): its upstream commit ends no later one
 	bool bCrashed = false;
 	std::optional<hash::SContentHash> CrashedKey;
 	FString CrashedWhy;                  // a tool step's crash this session (M9c decision 18): what its refusal says again
@@ -1123,7 +1124,8 @@ struct SStepOutcome
 	SBuildStateEntry Entry;              // StaticKey, KeyBlob, Inputs, Key, Locations, Source, Status, Diagnostics
 	std::vector<SAssetHeapBlock> Blocks; // transient outputs, in chunk order
 	// The stored upstream outputs this run found unreadable (GetUpstream; also in the service's CDamagedUpstreams, which any
-	// failed commit may take first): its failed request runs again for them (CommitStore, M8 decision 2).
+	// failed commit may take first): its failure is one a repair mends (Resolve's SBuildStepResult::bRepairable), so every
+	// request that failed on this step runs again for them (CommitStore, M8 decision 2).
 	std::vector<SDamagedUpstream> DamagedUpstreams;
 	// M9c, a tool step's (decisions 16, 18, 29): the identity its key holds; its request ended two processes (the session's
 	// Crashed entry, with ToolCrash's lines) or a hard cancel ended it (nothing is committed); and, once it succeeded, the
@@ -1158,6 +1160,7 @@ struct SUpstreamCommit
 	bool bRestarted = false;
 	bool bRecordFailure = true;
 	bool bCrashRefused = false;
+	bool bRepairable = false;           // it failed on a stored upstream output it could not read (its result's)
 	bool bVerified = false;             // -Ddc:Verify rebuilt its hit ...
 	bool bVerifyMismatch = false;       // ... and the values differed (BUILD002, the last of Entry's diagnostics)
 	bool bDeterminismMismatch = false;  // a determinism check's two builds differed ("D:I:")
@@ -3380,19 +3383,25 @@ struct CBuildService::SImpl
 		platform::SCodeStamp ModuleCodeStamp;
 		FString Failure;                       // why it failed (also beside a Ready last good output)
 		bool bRetry = false;                   // a Retry cleared it: the next plan builds a recorded failure again
-		bool bBypass = false;                  // decision 36: rebuild without trusting BuildState or the DDC
+		// Decision 36's rebuild, armed: every plan of the step is made with it - without trusting BuildState or the DDC - until
+		// a run planned with it has committed that built, or failed for a reason of its own (EndRepair: CommitStore,
+		// CommitUpstreamRuns). A run that is cancelled, or that built nothing because a step it needs failed or an upstream of its
+		// own was damaged, leaves it armed, also when the asset's own request settles on that failure: BuildState's entry still
+		// names the output the read failed on. Repair says which one it is (RepairsArmed when it was armed).
+		bool bBypass = false;
 		bool bDeleteRecord = false;
 		FString DeleteBucket;
 		hash::SContentHash DeleteKey;
-		// The request while Building: its priority, and UpstreamRepairs when it was made. A request that fails after an
-		// upstream repair runs its step again, at most MaxUpstreamRepairRetries times in a row (M8 decision 2).
+		uint64 Repair = 0u;
+		// The request while Building: its priority. One that fails because its step, or a step that one needed at any depth,
+		// could not read a stored upstream output runs its step again, at most MaxUpstreamRepairRetries times in a row (M8
+		// decision 2).
 		EBuildPriority RequestPriority = EBuildPriority::Visible;
-		uint64 RepairsAtRequest = 0u;
 		uint32 RepairRetries = 0u;
 	};
 
-	// How often in a row a request runs its step again because an upstream it needed was repaired meanwhile: one per
-	// level of a base chain whose records a power loss damaged at once.
+	// How often in a row a request runs its step again because of an unreadable upstream output: one per level of a base
+	// chain whose values a power loss damaged at once.
 	static constexpr uint32 MaxUpstreamRepairRetries = 3u;
 
 	struct STransientState
@@ -3411,10 +3420,9 @@ struct CBuildService::SImpl
 		bool bDone = false;
 		bool bFailed = false;
 		FString Failure;
-		// The request while it runs: its priority, and UpstreamRepairs when it was made. A check that fails after an upstream
-		// repair is requested again, at most MaxUpstreamRepairRetries times in a row, as a Store step's request is (EnsureCheck).
+		// The request while it runs: its priority. A check that fails because of an unreadable upstream output is requested
+		// again, at most MaxUpstreamRepairRetries times in a row, as a Store step's request is (EnsureCheck).
 		EBuildPriority RequestPriority = EBuildPriority::Visible;
-		uint64 RepairsAtRequest = 0u;
 		uint32 RepairRetries = 0u;
 	};
 
@@ -3435,7 +3443,7 @@ struct CBuildService::SImpl
 	std::map<SAssetId64, SUnsavedPublication> Unsaved;                // unsaved documents' transient builds in it
 	std::set<SAssetId64> Changed;
 	CDamagedUpstreams DamagedUpstreams;         // reported by steps (GetUpstream), taken by ApplyUpstreamRepairs
-	uint64 UpstreamRepairs = 0u;                // upstream repairs given so far (owner thread)
+	uint64 RepairsArmed = 0u;                   // decision 36's rebuilds armed so far: the last one's number (SAssetState::Repair)
 	// Upstreams (scheduler keys, "A:" and "I:") whose repair was armed while a step of theirs planned without it still
 	// answered their key: DetachStaleUpstreams.
 	std::set<FString> StaleUpstreams;
@@ -3467,10 +3475,11 @@ struct CBuildService::SImpl
 	// its stored intermediate (M8 decision 2) and a Retry of the record's steps.
 	struct STranslateState
 	{
-		bool bBypass = false;
+		bool bBypass = false;   // armed as an asset's is (SAssetState)
 		bool bDeleteRecord = false;
 		FString DeleteBucket;
 		hash::SContentHash DeleteKey;
+		uint64 Repair = 0u;
 		ETranslateRetry Retry = ETranslateRetry::None;
 	};
 	std::map<SAssetId64, STranslateState> Translates;   // by record id
@@ -4069,6 +4078,7 @@ struct CBuildService::SImpl
 			plan.bDeleteRecord = state->second.bDeleteRecord;
 			plan.DeleteBucket = state->second.DeleteBucket;
 			plan.DeleteKey = state->second.DeleteKey;
+			plan.Repair = state->second.Repair;
 		}
 		result.Run = std::move(run);
 		return result;
@@ -4477,8 +4487,9 @@ struct CBuildService::SImpl
 		else if (const std::optional<SAssetId64> id = ParseStoreKey(Key); id && !bQuiesced)
 		{
 			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then), from
-			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, the
-			// scheduler's Stamps) may have its commit still queued, which goes into Entries first.
+			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, or
+			// failed on what a repair brings back: the scheduler's Stamps and Repairs) may have its commit still queued, which
+			// goes into Entries first.
 			CommitUpstreamRuns();
 			// A LabelsPending record's labels wait for its Translate step (decision 30): asked for at the priority of the step
 			// that needs this one, and made at the next commit point outside the resolve (EnsureTranslate defers it).
@@ -4494,16 +4505,17 @@ struct CBuildService::SImpl
 				// answers it (CommitStore, Ensure). Else a run planned only for a step that needs the asset would find the
 				// recorded failure the Retry asks to build again, and that step would settle on it.
 				p.bRetry = state->second.bRetry;
-				// An upstream whose stored output a step found unreadable takes its repair here (ApplyUpstreamRepairs): its own
-				// Ensure would, but a step that only needs it is resolved without one, and nothing commits it.
+				// An upstream whose stored output a step found unreadable is planned with its repair here (ApplyUpstreamRepairs),
+				// as its own Ensure would: a step that only needs it is resolved without one. The repair stays armed until that
+				// run has committed (CommitUpstreamRuns): one that fails on a damaged upstream of its own, or is cancelled, has
+				// rebuilt nothing, and the asset's own request may be open on an earlier run of the repair that failed so.
 				if (state->second.bBypass)
 				{
 					p.bBypass = true;
 					p.bDeleteRecord = state->second.bDeleteRecord;
 					p.DeleteBucket = state->second.DeleteBucket;
 					p.DeleteKey = state->second.DeleteKey;
-					state->second.bBypass = false;
-					state->second.bDeleteRecord = false;
+					p.Repair = state->second.Repair;
 				}
 			}
 			run = std::move(plan.Run);
@@ -4513,22 +4525,17 @@ struct CBuildService::SImpl
 		else if (const std::optional<SAssetId64> record = ParseTranslateKey(Key); record && !bQuiesced)
 		{
 			// A record's Translate step its steps need (GetIntermediate, M9a decision 12), planned now with what its state arms
-			// (a repair, a Retry), which it takes. Never requested: its run commits its entry itself - and the commit of its last
-			// run may still be queued, which goes into Entries first, as for a Store step above.
+			// (a repair, which its commit ends; a Retry, which it takes). Never requested: its run commits its entry itself - and
+			// the commit of its last run may still be queued, which goes into Entries first, as for a Store step above.
 			CommitUpstreamRuns();
 			SPlanResult plan = MakeTranslatePlan(*record);
 			if (!plan.Run)
 			{
 				return std::nullopt;
 			}
-			if (const auto state = Translates.find(*record); state != Translates.end())
+			if (const auto state = Translates.find(*record); state != Translates.end() && plan.Run->Plan.bRetry)
 			{
-				state->second.bBypass = false;
-				state->second.bDeleteRecord = false;
-				if (plan.Run->Plan.bRetry)
-				{
-					state->second.Retry = ETranslateRetry::Running;   // taken: carried by every plan until a run commits (ETranslateRetry)
-				}
+				state->second.Retry = ETranslateRetry::Running;   // taken: carried by every plan until a run commits (ETranslateRetry)
 			}
 			run = std::move(plan.Run);
 			run->Plan.bCommitAsUpstream = true;
@@ -4588,6 +4595,11 @@ struct CBuildService::SImpl
 		{
 			CStepRunner runner(*run, Context);
 			SBuildStepResult result = runner.Execute();
+			// A step that failed on a stored upstream output it could not read (reported to DamagedUpstreams, for the repair)
+			// answers nobody who asks after that, and what fails because it did is told why: the scheduler's Repairs, which
+			// CommitStore and EnsureCheck go by. Not a crash refusal, and not a check whose two builds differed (BUILD002).
+			result.bRepairable = result.Status == EBuildStepStatus::Failed && !run->Outcome.DamagedUpstreams.empty()
+				&& !run->Outcome.bCrashRefused && !run->Outcome.bDeterminismMismatch;
 			const SStepPlan& plan = run->Plan;
 			if (plan.bCommitAsUpstream && plan.UpstreamCommits != nullptr && result.Status != EBuildStepStatus::NeedInputs)
 			{
@@ -4603,6 +4615,7 @@ struct CBuildService::SImpl
 				commit.bRestarted = out.bRestarted;
 				commit.bRecordFailure = out.bRecordFailure;
 				commit.bCrashRefused = out.bCrashRefused;
+				commit.bRepairable = result.bRepairable;
 				commit.bVerified = out.bVerified;
 				commit.bVerifyMismatch = out.bVerifyMismatch;
 				commit.bDeterminismMismatch = out.bDeterminismMismatch;
@@ -4747,7 +4760,25 @@ struct CBuildService::SImpl
 				++Counters.VerifyMismatches;
 				log::Error(log::Assets, "{}", commit.Entry.Diagnostics.empty() ? FString("BUILD002") : commit.Entry.Diagnostics.back());
 			}
-			// (A repair it ran was taken from its state when Resolve planned it: nothing to end here.)
+			// The repair it was planned with ends as a requested step's does (EndRepair, CommitStore): it built, or failed for a
+			// reason of its own. Not when it failed on a damaged upstream of its own - it built nothing, and the next plan still
+			// rebuilds; one that a failed step failed hands no commit on - nor one armed since it was planned (a read of what it
+			// handed on failed after all).
+			if (plan.bBypass && !commit.bRepairable)
+			{
+				if (plan.Translator != nullptr)
+				{
+					if (const auto state = Translates.find(plan.RecordId); state != Translates.end() && state->second.Repair == plan.Repair)
+					{
+						EndRepair(state->second, run);
+					}
+				}
+				else if (const auto state = Assets.find(plan.Id); state != Assets.end() && state->second.Repair == plan.Repair)
+				{
+					EndRepair(state->second, run);
+				}
+				InvalidateJudgements();   // no judgement of this pump distrusts its entry any more
+			}
 			if (commit.bCrashRefused)
 			{
 				++Counters.CrashedRefusals;   // a crashed Translate step refused (a tool's crash this session included), as CommitStore counts
@@ -5021,12 +5052,15 @@ struct CBuildService::SImpl
 	/**
 	 * Requests Run's step, stamped with the revision its plan read (§7.9 "Cancellation", the scheduler's Stamps). Its plan is
 	 * always offered to the resolver (Pending): the scheduler takes it when it makes a new step for the key - none answers
-	 * the key, or the one that does finished at an older revision than this plan (so a request never takes a finished result
-	 * older than what it planned with, and its Retry and repair flags are its own) - and it is dropped when the request
-	 * joins the step that answers the key (an unfinished one, or one finished at this plan's revision). OutRun, when given,
-	 * gets the run the request rides - its own, or the joined step's - which its commit reads: never Runs[key] at commit
-	 * time, which a newer step of the key may hold by then (a need planned later that found this step finished and older
-	 * resolves a new one).
+	 * the key, or the one that did has finished and answers it no longer. That is one finished at an older revision than this
+	 * plan (so a request never takes a finished result older than what it planned with, and its Retry and repair flags are
+	 * its own), and, whatever its revision, one that failed on what a repair brings back (the scheduler's Repairs: so a
+	 * request run again after the repair, by CommitStore or EnsureCheck, gets a step of its own and not that failure, though
+	 * another request may still hold it). The plan is dropped when the request joins the step that answers the key: an
+	 * unfinished one, or one finished at this plan's revision that did not fail so. OutRun, when given, gets the run the
+	 * request rides - its own, or the joined step's - which its commit reads: never Runs[key] at commit time, which a newer
+	 * step of the key may hold by then (a need planned later that found this step finished, and older or failed so, resolves
+	 * a new one).
 	 */
 	uint64 RequestStep (const std::shared_ptr<SStepRun>& Run, EBuildPriority Priority, FBuildCompletion OnComplete,
 		std::shared_ptr<SStepRun>* OutRun = nullptr)
@@ -5308,6 +5342,7 @@ struct CBuildService::SImpl
 			bool* bDeleteRecord = nullptr;
 			FString* deleteBucket = nullptr;
 			hash::SContentHash* deleteKey = nullptr;
+			uint64* repair = nullptr;
 			if (damaged.bTranslate)
 			{
 				STranslateState& state = Translates[damaged.Id];
@@ -5315,6 +5350,7 @@ struct CBuildService::SImpl
 				bDeleteRecord = &state.bDeleteRecord;
 				deleteBucket = &state.DeleteBucket;
 				deleteKey = &state.DeleteKey;
+				repair = &state.Repair;
 			}
 			else
 			{
@@ -5323,6 +5359,7 @@ struct CBuildService::SImpl
 				bDeleteRecord = &state.bDeleteRecord;
 				deleteBucket = &state.DeleteBucket;
 				deleteKey = &state.DeleteKey;
+				repair = &state.Repair;
 			}
 			if ((*bBypass && *deleteKey == damaged.Key) || IsRepairUnderway(key))
 			{
@@ -5330,11 +5367,11 @@ struct CBuildService::SImpl
 			}
 			StaleUpstreams.insert(key);
 			++Counters.Misses;
-			++UpstreamRepairs;
 			*bBypass = true;
 			*bDeleteRecord = true;
 			*deleteBucket = std::move(damaged.Bucket);
 			*deleteKey = damaged.Key;
+			*repair = ++RepairsArmed;
 			InvalidateJudgements();
 			FString name = ToHex64(damaged.Id.Value);
 			SAssetData data;
@@ -5352,8 +5389,9 @@ struct CBuildService::SImpl
 	 * The upstreams ApplyUpstreamRepairs armed while a step of theirs planned without the repair - one that handed the
 	 * damaged output on - still answered their key: once that step has finished and no request of the upstream's own waits
 	 * to commit on it, it stops answering (CBuildScheduler::DetachFinished). The steps that hold it keep its output; the next
-	 * step that needs the upstream is resolved anew and gets the repair (Resolve). Done for one once its repair was handed on
-	 * or ended, or nothing answers its key. Owner thread: after every repair and every commit round (Tick, PumpUntil).
+	 * step that needs the upstream is resolved anew and gets the repair (Resolve). Done for one once a step planned with its
+	 * repair answers its key, the repair ended, or nothing answers its key. Owner thread: after every repair and every commit
+	 * round (Tick, PumpUntil).
 	 */
 	void DetachStaleUpstreams ()
 	{
@@ -5382,8 +5420,11 @@ struct CBuildService::SImpl
 		}
 	}
 
-	// Decision 36's rebuild (a run planned with the repair) ends its asset's repair: it built, or failed for good.
-	static void EndRepair (SAssetState& State, const SStepRun& Run)
+	// Decision 36's rebuild (a run planned with the repair) ends its asset's repair, or its Translate step's (State: SAssetState
+	// or STranslateState). For a run that built, or failed for a reason of its own; the callers leave out one that built nothing
+	// because of a step it needs (SAssetState::bBypass).
+	template <typename TState>
+	static void EndRepair (TState& State, const SStepRun& Run)
 	{
 		if (Run.Plan.bBypass)
 		{
@@ -5414,9 +5455,9 @@ struct CBuildService::SImpl
 		Counters.Builds += out.BuildCount;
 		Counters.Restarts += Outcome.Restarts;
 		Counters.JournalAppends += out.JournalLines;
-		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
-		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
-		// so the next plan still rebuilds. A Retry is served the same way: by a run planned with it - this request's own, or
+		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for a reason of its own). A step planned
+		// without it - one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair
+		// distrusts, so the next plan still rebuilds. A Retry is served the same way: by a run planned with it - this request's own, or
 		// one it joined that a need of the asset planned while the Retry was armed (Resolve's "A:" branch carries it) - or by a
 		// success, as the fast path's Ready is. A failure of a run planned without it - one this request joined that was
 		// planned before the Retry came, or its own that ran when the Retry came - leaves the asset for a plan with it (below);
@@ -5499,18 +5540,19 @@ struct CBuildService::SImpl
 		}
 
 		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal. A stored upstream output that a
-		// step found unreadable gets decision 36's rebuild first, and a request that failed while one did runs its step once
+		// step found unreadable gets decision 36's rebuild first, and a request that failed because of one runs its step once
 		// more, with what it reported unlogged: the upstream is rebuilt and overwritten for it (M8 decision 2), instead of
-		// failing every consumer until it loads itself. "While one did": a repair armed since the request (one level of a base
-		// chain: the upstream's own step found its upstream damaged), or an upstream this run found damaged itself, whatever
-		// commit armed its repair - an earlier request's, which took this run's report first, included.
+		// failing every consumer until it loads itself. "Because of one" is what the failure itself says
+		// (SBuildOutcome::bRepairable): this step could not read it, or a step this one needs could not, at any depth of a base
+		// chain. Neither when the repair was armed (this request may have been made after it, and have joined a step planned
+		// before it) nor which commit armed it (an earlier request's may have taken the report first) says anything, and a
+		// step that failed for its own reason settles, whatever was repaired meanwhile. The step it failed on answers its key no
+		// more, so the run again finds the repair, not that failure.
 		ApplyUpstreamRepairs();
-		const bool bUpstreamRepaired = state.RepairsAtRequest != UpstreamRepairs || !out.DamagedUpstreams.empty();
-		if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
+		if (Outcome.bRepairable && repairRetries < MaxUpstreamRepairRetries && !bKeepUnsaved)
 		{
-			// A repair this run was planned with stays armed: it built nothing (it failed on an upstream it found damaged, or
-			// on one a repair was armed for meanwhile), so the run again must still rebuild, not take as current the entry
-			// whose stored output a read failed on.
+			// A repair this run was planned with stays armed: it built nothing, so the run again must still rebuild, not take
+			// as current the entry whose stored output a read failed on.
 			state.Status = EAssetStatus::Unknown;
 			const EEnsureResult again = Ensure(Id, state.RequestPriority, EBuildCheck::None);
 			if (again == EEnsureResult::Building)
@@ -5537,7 +5579,14 @@ struct CBuildService::SImpl
 		// ends the repair.
 		const bool bRepairing = run->Plan.bBypass || state.bBypass;
 		const hash::SContentHash distrusted = run->Plan.bBypass ? run->Plan.DeleteKey : state.DeleteKey;
-		EndRepair(state, *run);
+		// A run that failed on a step it needs (bRestarted: the scheduler failed it) or on damage it found (and may not run again
+		// for) built nothing, and nothing is recorded for it: the step's entry still names the distrusted output, and is current
+		// again once what the step needs is mended. The repair stays armed, so the plan made then builds that output instead of
+		// answering Ready with it.
+		if (!out.bRestarted && !Outcome.bRepairable)
+		{
+			EndRepair(state, *run);
+		}
 		++Counters.Failed;
 		FString why;
 		for (const FString& line : out.Entry.Diagnostics)
@@ -5926,6 +5975,7 @@ struct CBuildService::SImpl
 		p.bDeleteRecord = state.bDeleteRecord;
 		p.DeleteBucket = state.DeleteBucket;
 		p.DeleteKey = state.DeleteKey;
+		p.Repair = state.Repair;
 		state.StepText = p.StepText;
 		state.Step = p.Step;
 		NoteBuilder(state, p.KeyParts);
@@ -5995,8 +6045,9 @@ struct CBuildService::SImpl
 		// build again. One planned with it - a need of the asset resolved while its Retry stayed armed (Resolve's "A:" branch
 		// carries it) - is let go all the same: this plan then finds a success it recorded current, or builds again past a
 		// failure it recorded (one more build for the one Retry). A finished step planned at an older registry revision than
-		// this plan stops answering the key by itself (RequestStep, the scheduler's Stamps); a running one is joined, and the
-		// commit is decided as of the plan it ran (MarkCommitted).
+		// this plan, or one that failed on what a repair brings back, whatever its revision, stops answering the key by itself
+		// (RequestStep, the scheduler's Stamps and Repairs); a running one is joined, and the commit is decided as of the plan
+		// it ran (MarkCommitted).
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
 		if (p.bBypass || p.bRetry)
 		{
@@ -6004,7 +6055,6 @@ struct CBuildService::SImpl
 		}
 		state.Status = EAssetStatus::Building;
 		state.RequestPriority = Priority;
-		state.RepairsAtRequest = UpstreamRepairs;
 		state.RequestRegistryRevision = p.Stamp;   // what the plan read: its commit decides as of it, or of an older plan it rests on
 		state.RequestBuilderRevision = CBuilderRegistry::Get().GetRevision();
 		state.Request = RequestStep(plan.Run, Priority, [this, Id] (const SBuildOutcome& Outcome) { CommitStore(Id, Outcome); }, &state.RequestRun);
@@ -6045,7 +6095,6 @@ struct CBuildService::SImpl
 		plan.Run->Plan.bCrashed = false;
 		const FString key = plan.Run->Plan.SchedulerKey;
 		check.RequestPriority = Priority;
-		check.RepairsAtRequest = UpstreamRepairs;
 		check.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome)
 		{
 			CommitUpstreamRuns();
@@ -6060,16 +6109,14 @@ struct CBuildService::SImpl
 			}
 			// A check reads what its upstreams stored - its record's Translate step's intermediate (ReadDeclared), an asset's
 			// output (GetUpstream) - from a step that may be a state hit of BuildState with no record behind it in this DDC (an
-			// empty or collected one). Such a stored output gets decision 36's rebuild, and a check that failed while one did
-			// is requested again - what it reported unlogged, and not counted as a check - as CommitStore runs a Store step's
-			// request again (M8 decision 2): its need of the upstream is planned anew, with the repair. "While one did": a repair
-			// armed since the request, or an upstream this run found damaged itself. Not a check whose two builds differed
-			// (BUILD002: its own verdict, never a damaged input's).
+			// empty or collected one). Such a stored output gets decision 36's rebuild, and a check that failed because of one -
+			// its own read, or that of a step it needs - is requested again, what it reported unlogged, and not counted as a
+			// check, as CommitStore runs a Store step's request again (M8 decision 2): its need of the upstream is planned anew,
+			// with the repair. Not a check whose two builds differed (BUILD002: its own verdict, never a damaged input's).
 			if (Outcome.Outcome == EBuildOutcome::Failed)
 			{
 				ApplyUpstreamRepairs();
-				const bool bUpstreamRepaired = done.RepairsAtRequest != UpstreamRepairs || (out != nullptr && !out->DamagedUpstreams.empty());
-				if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && (out == nullptr || !out->bDeterminismMismatch))
+				if (Outcome.bRepairable && repairRetries < MaxUpstreamRepairRetries)
 				{
 					done.Request = 0u;
 					done.bDone = false;
@@ -6298,6 +6345,7 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 		}
 	}
 	state.bBypass = true;
+	state.Repair = ++Impl->RepairsArmed;
 	if (const auto entry = Impl->Entries.find(state.StepText); entry != Impl->Entries.end() && entry->second.Key.IsValid())
 	{
 		state.bDeleteRecord = true;
