@@ -5,8 +5,9 @@
 // key that appeared in the same change, with the pin fix-it as data, and the pin makes it resolve again; the id ledger's
 // retired ids resolve (also after a compaction, and in either commit order; a retired id with two canonical ids resolves
 // to the live one, and with two live ones to the last of them; a live redirect wins over them all, in every order of the
-// commits, after a compaction and over an adopted image; a pruned alias hands its id to the ledger) and a vanished row id it
-// holds is REF002 with no referrer, unless the ledger retires it again; REF003 compares a reference's expected type with
+// commits, after a compaction and over an adopted image; a pruned alias hands its id to the ledger; a reference by a retired
+// id counts for the row its entry names, and an entry whose row is gone leaves its id to the alias of the whole GUID) and a
+// vanished row id it holds is REF002 with no referrer, unless the ledger retires it again; REF003 compares a reference's expected type with
 // its target's (derived types accepted, and a base a module reload changed followed), DATA005 with the field's
 // AllowedTypes (editor data); a hard reference cycle is REF004 on each of its records, named by path, until it is broken
 // or loses a record; REF009 counts the hard closure of a table whose row type holds a hard reference and of a primary
@@ -640,7 +641,9 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 	// Two ledgers hold more than one canonical id for a retired one: what a live record's own redirects say wins over them (Sword's
 	// meta lists B, the row Coin has Silver's pin), and with none the greatest canonical id that resolves, the later line of a ledger:
 	// whatever the order of the commits, after a compaction, and in a store that took the records from an image. The order of the
-	// files is the other one each time (Rifle before Sword), so a rule that goes by it gives other answers.
+	// files is the other one each time (Rifle before Sword), so a rule that goes by it gives other answers. The table absorbed
+	// another one, M: one entry gives M's Gold to the row Silver, one gives M's Silver to a row that never was, which leaves it to the
+	// alias of the whole M; the references by those ids and what the rows count of them follow.
 	const SRowIdTypes types;
 	const auto guidOf = [] (uint32 Index) { return SGuid::Parse(FString::Format("5e0f000{}a1b24c3d8e4f5a6b7c8d9e01", Index)).value_or(SGuid {}); };
 	const SGuid table = guidOf(1u);
@@ -650,11 +653,14 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 	const SGuid greater = guidOf(5u);
 	const SGuid b = guidOf(6u);      // Sword's meta lists it
 	const SGuid n = guidOf(7u);      // no meta lists it
+	const SGuid m = guidOf(8u);      // the table's former twin, in the ledger alone
 	const auto row = [&] (FStringView Key) { return SAssetId { table, MakeRowId(Key) }; };
 	const SIdLedgerSet project { "Project", { SIdLedgerAlias { row("Coin"), row("Gold") }, SIdLedgerAlias { row("Money"), row("Gold") },
-		SIdLedgerAlias { SAssetId { b, 0u }, SAssetId { sword, 0u } }, SIdLedgerAlias { SAssetId { n, 0u }, SAssetId { lesser, 0u } } } };
+		SIdLedgerAlias { SAssetId { b, 0u }, SAssetId { sword, 0u } }, SIdLedgerAlias { SAssetId { n, 0u }, SAssetId { lesser, 0u } },
+		SIdLedgerAlias { SAssetId { m, 0u }, SAssetId { table, 0u } } } };
 	const SIdLedgerSet engine { "Engine", { SIdLedgerAlias { row("Coin"), row("Silver") }, SIdLedgerAlias { SAssetId { b, 0u }, SAssetId { rifle, 0u } },
-		SIdLedgerAlias { SAssetId { n, 0u }, SAssetId { greater, 0u } } } };
+		SIdLedgerAlias { SAssetId { n, 0u }, SAssetId { greater, 0u } }, SIdLedgerAlias { SAssetId { m, MakeRowId("Gold") }, row("Silver") },
+		SIdLedgerAlias { SAssetId { m, MakeRowId("Silver") }, row("Lead") } } };
 	const auto ledgerDelta = [] (const SIdLedgerSet& Ledger)
 	{
 		SRegistryDelta delta;
@@ -685,6 +691,14 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 		edge.ExpectedType = types.Item;
 		return edge;
 	};
+	const auto makeRifle = [&] (FStringView Path, const SAssetId& Ammo)
+	{
+		SEdgeDecl edge = idEdge(Ammo.Guid, "Ammo");
+		edge.Target = Ammo;
+		edge.Flags = EDepFlags::Declared | EDepFlags::Row;
+		edge.ExpectedType = types.Ammo;
+		return MakeAsset(Path, types.Rifle, { edge });
+	};
 	std::vector<SRegistryDelta> deltas(4u);
 	AddRecord(deltas[0], makeTable({ { "Money", MakeRowId("Gold") }, { "Coin", MakeRowId("Silver") } }));
 	AddRecord(deltas[0], makeAsset("/Project/Rifle.frt", rifle));
@@ -692,6 +706,9 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 	AddRecord(deltas[2], makeAsset("/Project/Alpha.frt", lesser));
 	AddRecord(deltas[3], makeAsset("/Project/Zeta.frt", greater));
 	AddRecord(deltas[3], MakeAsset("/Project/Shop.frt", types.Shop, { idEdge(b, "Gift"), idEdge(n, "Item") }));
+	AddRecord(deltas[3], makeRifle("/Project/ByGold.frt", SAssetId { m, MakeRowId("Gold") }));
+	AddRecord(deltas[3], makeRifle("/Project/BySilver.frt", SAssetId { m, MakeRowId("Silver") }));
+	AddRecord(deltas[3], makeRifle("/Project/ByCoin.frt", row("Coin")));
 	deltas.push_back(ledgerDelta(project));
 	deltas.push_back(ledgerDelta(engine));
 
@@ -707,6 +724,21 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 		return FString::Format("Coin {}, Money {}, B {} ({}), N {} ({})", pathOf(View, row("Coin")), pathOf(View, row("Money")), pathOf(View, SAssetId { b, 0u }),
 			ResolvedPath(View, "/Project/Shop.frt", "Gift"), pathOf(View, SAssetId { n, 0u }), ResolvedPath(View, "/Project/Shop.frt", "Item"));
 	};
+	// What the references to the table's rows lead to, what each row counts of them, and the references that name no row.
+	const auto describeRows = [&] (const CRegistryView& View)
+	{
+		const SRecordId ammo = FindRecord(View, AmmoPath);
+		FString text = FString::Format("M's Gold {}, M's Silver {}", pathOf(View, SAssetId { m, MakeRowId("Gold") }), pathOf(View, SAssetId { m, MakeRowId("Silver") }));
+		for (const FStringView path : { FStringView("/Project/ByGold.frt"), FStringView("/Project/BySilver.frt"), FStringView("/Project/ByCoin.frt") })
+		{
+			text.AppendFormat("; {} {}{}", path, ResolvedPath(View, path), ProblemsAt(View, path, Ref002).empty() ? "" : " REF002");
+		}
+		text.AppendFormat("; Gold {}, Silver {}, Lead {}", View.GetRowReferrerCount(ammo, MakeRowId("Gold")), View.GetRowReferrerCount(ammo, MakeRowId("Silver")),
+			View.GetRowReferrerCount(ammo, MakeRowId("Lead")));
+		return text;
+	};
+	const FString expectedRows = "M's Gold /Project/Data/Ammo.frt#Coin, M's Silver /Project/Data/Ammo.frt#Coin; /Project/ByGold.frt /Project/Data/Ammo.frt#Coin; "
+		"/Project/BySilver.frt /Project/Data/Ammo.frt#Coin; /Project/ByCoin.frt /Project/Data/Ammo.frt#Coin; Gold 0, Silver 3, Lead 0";
 	const FString expected = "Coin /Project/Data/Ammo.frt#Coin, Money /Project/Data/Ammo.frt#Money, B /Project/Sword.frt (/Project/Sword.frt), "
 		"N /Project/Zeta.frt (/Project/Zeta.frt)";
 	std::vector<uint32> order(deltas.size());
@@ -721,22 +753,26 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 			store.Commit(SRegistryDelta(deltas[index]));
 		}
 		ASSERT_EQ(describe(store.Live()), expected) << "order " << orders;
+		ASSERT_EQ(describeRows(store.Live()), expectedRows) << "order " << orders;
 		if (orders % 24u == 0u)
 		{
 			store.CompactTables();
 			ASSERT_EQ(describe(store.Live()), expected) << "order " << orders << ", compacted";
+			ASSERT_EQ(describeRows(store.Live()), expectedRows) << "order " << orders << ", compacted";
 			// CAssetRegistry's order at a start: the snapshot, then the ledgers' files; and a store that has them already.
 			CRegistryStore adopted;
 			adopted.AdoptImage(store.Live().ExportImage({}), 1u);
 			adopted.Commit(ledgerDelta(orders % 48u == 0u ? project : engine));
 			adopted.Commit(ledgerDelta(orders % 48u == 0u ? engine : project));
 			ASSERT_EQ(describe(adopted.Live()), expected) << "order " << orders << ", from an image";
+			ASSERT_EQ(describeRows(adopted.Live()), expectedRows) << "order " << orders << ", from an image";
 			CRegistryStore replayed;
 			replayed.Commit(MakeMounts());
 			replayed.Commit(ledgerDelta(project));
 			replayed.Commit(ledgerDelta(engine));
 			replayed.AdoptImage(store.Live().ExportImage({}), 9u);
 			ASSERT_EQ(describe(replayed.Live()), expected) << "order " << orders << ", an image over the ledgers";
+			ASSERT_EQ(describeRows(replayed.Live()), expectedRows) << "order " << orders << ", an image over the ledgers";
 		}
 		++orders;
 	}
@@ -753,6 +789,7 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 	}
 	store.Commit(std::move(all));
 	EXPECT_EQ(describe(store.Live()), expected) << "one commit";
+	EXPECT_EQ(describeRows(store.Live()), expectedRows) << "one commit";
 
 	// What follows moves the ids as records come and go, and the references to them with it.
 	const auto commit = [&] (auto&& Fill)
@@ -775,15 +812,193 @@ TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatReso
 	// A row that is gone takes no id from one that is there: Silver's row first, then Gold's.
 	(void)commit([&] (SRegistryDelta& Delta) { AddRecord(Delta, makeTable({ { "Money", MakeRowId("Gold") } })); });
 	EXPECT_EQ(pathOf(store.Live(), row("Coin")), "/Project/Data/Ammo.frt#Money") << "the ledger's Coin -> Gold";
+	EXPECT_EQ(describeRows(store.Live()), "M's Gold /Project/Data/Ammo.frt#Money, M's Silver <none>; /Project/ByGold.frt /Project/Data/Ammo.frt#Money; "
+		"/Project/BySilver.frt /Project/Data/Ammo.frt REF002; /Project/ByCoin.frt /Project/Data/Ammo.frt#Money; Gold 2, Silver 1, Lead 0") << "Silver's entry leads nowhere";
 	(void)commit([&] (SRegistryDelta& Delta) { AddRecord(Delta, makeTable({ { "Tin", MakeRowId("Silver") } })); });
 	EXPECT_EQ(pathOf(store.Live(), row("Coin")), "/Project/Data/Ammo.frt#Tin") << "the ledger's Coin -> Silver";
 	EXPECT_EQ(pathOf(store.Live(), row("Money")), "<none>");
 	(void)commit([&] (SRegistryDelta& Delta) { AddRecord(Delta, makeTable({ { "Money", MakeRowId("Gold") }, { "Coin", MakeRowId("Silver") } })); });
 	EXPECT_EQ(describe(store.Live()), expected);
+	EXPECT_EQ(describeRows(store.Live()), expectedRows);
 	// Without the ledgers the live redirects alone are left.
 	(void)commit([&] (SRegistryDelta& Delta) { Delta.IdLedgers = { SIdLedgerSet { "Project", {} }, SIdLedgerSet { "Engine", {} } }; });
 	EXPECT_EQ(describe(store.Live()), "Coin /Project/Data/Ammo.frt#Coin, Money /Project/Data/Ammo.frt#Money, B /Project/Sword.frt (/Project/Sword.frt), "
 		"N <none> (<unresolved>)");
+}
+
+TEST(RowIdentityTest, AReferenceByAnIdTheLedgerGivesToAnotherRowCountsForThatOneAndOnceItIsGoneForTheRowOfItsOwnId)
+{
+	// The table absorbed another one, whose row Pistol its row Rifle took over: the ledger has the whole GUID and an entry of
+	// Pistol's own, while the table has a Pistol too. A reference by the retired Pistol is one to Rifle everywhere: in the lookup
+	// by id, at both ends of the edge, in the counts of the rows, a query and the notice. When Rifle is gone the entry leads
+	// nowhere and decides nothing: the GUID's own alias gives the row of that id, as in the catalog and in a package. With no
+	// such alias the reference is a dangling one to Rifle.
+	const SRowIdTypes types;
+	const SGuid retired = GuidOf("/Project/Gone/Ammo.frt");
+	const auto old = [&] (FStringView Key) { return SAssetId { retired, MakeRowId(Key) }; };
+	const auto now = [&] (FStringView Key) { return SAssetId { GuidOf(AmmoPath), MakeRowId(Key) }; };
+	const SIdLedgerAlias whole { SAssetId { retired, 0u }, SAssetId { GuidOf(AmmoPath), 0u } };
+	const SIdLedgerAlias pistol { old("Pistol"), now("Rifle") };
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	const auto commitLedger = [&] (std::vector<SIdLedgerAlias> Aliases)
+	{
+		SRegistryDelta delta;
+		delta.IdLedgers.push_back(SIdLedgerSet { "Project", std::move(Aliases) });
+		store.Commit(std::move(delta));
+	};
+	const auto commitTable = [&] (std::initializer_list<SRow> Rows)
+	{
+		SRegistryDelta delta;
+		AddRecord(delta, MakeTable(AmmoPath, types.Ammo, Rows));
+		store.Commit(std::move(delta));
+	};
+	SRegistryDelta records;
+	AddRecord(records, MakeTable(AmmoPath, types.Ammo, { { "Pistol" }, { "Rifle" } }));
+	const auto addRifle = [&] (FStringView Path, const SAssetId& Ammo)
+	{
+		SEdgeDecl edge = IdEdge(AmmoPath, Ammo.SubId, types.Ammo, "Ammo", EDepFlags::Row);
+		edge.Target = Ammo;
+		AddRecord(records, MakeAsset(Path, types.Rifle, { edge }));
+	};
+	addRifle("/Project/ByOldPistol.frt", old("Pistol"));
+	addRifle("/Project/ByOldRifle.frt", old("Rifle"));
+	addRifle("/Project/ByPistol.frt", now("Pistol"));
+	store.Commit(std::move(records));
+
+	const auto expect = [&] (FStringView Oldest, uint32 Pistols, uint32 Rifles, const std::vector<FString>& Broken, const char* When)
+	{
+		SCOPED_TRACE(When);
+		const CRegistryView& view = store.Live();
+		EXPECT_EQ(ResolvedPath(view, "/Project/ByOldPistol.frt"), Oldest);
+		const SRecordId ammo = FindRecord(view, AmmoPath);
+		EXPECT_EQ(view.GetRowReferrerCount(ammo, MakeRowId("Pistol")), Pistols);
+		EXPECT_EQ(view.GetRowReferrerCount(ammo, MakeRowId("Rifle")), Rifles);
+		EXPECT_EQ(query_test::Query(view, "is:broken-ref"), Broken);
+		// The lookup by id, and the row's own list of what references it.
+		const std::optional<SRecordId> found = view.Find(old("Pistol"));
+		SAssetData data;
+		EXPECT_EQ(found && view.GetRecord(*found, data) ? data.MountPath : FString(AmmoPath), Oldest);
+		bool bListed = false;
+		if (found)
+		{
+			view.ForEachReferencer(*found, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+			{
+				bListed = bListed || Edge.From == FindRecord(view, "/Project/ByOldPistol.frt");
+			});
+		}
+		EXPECT_EQ(bListed, found.has_value());
+	};
+	commitLedger({ whole });
+	expect("/Project/Data/Ammo.frt#Pistol", 2u, 1u, {}, "the GUID's alias alone");
+	commitLedger({ whole, pistol });
+	expect("/Project/Data/Ammo.frt#Rifle", 1u, 2u, {}, "Pistol's own entry");
+	EXPECT_EQ(query_test::Query(store.Live(), "ref:/Project/Data/Ammo.frt#Rifle"), query_test::List({ "/Project/ByOldPistol.frt", "/Project/ByOldRifle.frt" }));
+	EXPECT_EQ(query_test::Query(store.Live(), "ref:/Project/Data/Ammo.frt#Pistol"), query_test::List({ "/Project/ByPistol.frt" }));
+	const std::vector<SDiagnostic> notice = ProblemsAt(store.Live(), "/Project/ByOldPistol.frt", Ref006);
+	ASSERT_EQ(notice.size(), 1u);
+	EXPECT_TRUE(notice[0].Message.View().Contains("Ammo.frt#Rifle")) << notice[0].Message.CStr();
+
+	// A line for another id changes no record: a ledger read again has nobody analyze anything.
+	const auto revisionOf = [&] { SAssetData data; return store.Live().GetRecord(FindRecord(store.Live(), "/Project/ByOldPistol.frt"), data) ? data.Revision : 0u; };
+	const uint64 revision = revisionOf();
+	commitLedger({ whole, pistol, SIdLedgerAlias { SAssetId { GuidOf("/Project/Gone/Other.frt"), 0u }, SAssetId { GuidOf("/Project/ByPistol.frt"), 0u } } });
+	EXPECT_EQ(revisionOf(), revision);
+
+	commitTable({ { "Pistol" } });
+	expect("/Project/Data/Ammo.frt#Pistol", 2u, 1u, query_test::List({ "/Project/ByOldRifle.frt" }), "Rifle is gone");
+	EXPECT_EQ(ProblemsAt(store.Live(), AmmoPath, Ref002).size(), 1u) << "the ledger holds the lost row's id still";
+	commitTable({ { "Pistol" }, { "Rifle" } });
+	expect("/Project/Data/Ammo.frt#Rifle", 1u, 2u, {}, "Rifle is back");
+
+	commitLedger({ pistol });
+	expect("/Project/Data/Ammo.frt#Rifle", 1u, 1u, query_test::List({ "/Project/ByOldRifle.frt" }), "no alias of the whole GUID");
+	commitTable({ { "Pistol" } });
+	expect(AmmoPath, 1u, 1u, query_test::List({ "/Project/ByOldPistol.frt", "/Project/ByOldRifle.frt" }), "no alias of the whole GUID, and Rifle is gone");
+	const std::vector<SDiagnostic> dangling = ProblemsAt(store.Live(), "/Project/ByOldPistol.frt", Ref002);
+	ASSERT_EQ(dangling.size(), 1u);
+	EXPECT_TRUE(dangling[0].Message.View().Contains("Ammo.frt#Rifle")) << dangling[0].Message.CStr();
+
+	// The alias of the whole GUID may come and go without a word of the ledger's: the table's meta lists the GUID, or the ledger
+	// gives it to a table that is not there yet, which has a Pistol of its own.
+	const auto commitAbsorbing = [&] (std::vector<SAssetId> Aliases)
+	{
+		SRegistryDelta delta;
+		SRecordUpsert table = MakeTable(AmmoPath, types.Ammo, { { "Pistol" } });
+		table.Aliases = std::move(Aliases);
+		AddRecord(delta, std::move(table));
+		store.Commit(std::move(delta));
+	};
+	commitAbsorbing({ SAssetId { retired, 0u } });
+	expect("/Project/Data/Ammo.frt#Pistol", 2u, 1u, query_test::List({ "/Project/ByOldRifle.frt" }), "the meta lists the GUID");
+	commitAbsorbing({});
+	expect(AmmoPath, 1u, 1u, query_test::List({ "/Project/ByOldPistol.frt", "/Project/ByOldRifle.frt" }), "the meta lists it no more");
+	constexpr FStringLiteral laterPath = "/Project/Data/Later.frt";
+	commitLedger({ pistol, SIdLedgerAlias { SAssetId { retired, 0u }, SAssetId { GuidOf(laterPath), 0u } } });
+	expect(AmmoPath, 1u, 1u, query_test::List({ "/Project/ByOldPistol.frt", "/Project/ByOldRifle.frt" }), "a table that is not there yet");
+	SRegistryDelta later;
+	AddRecord(later, MakeTable(laterPath, types.Ammo, { { "Pistol" } }));
+	store.Commit(std::move(later));
+	expect("/Project/Data/Later.frt#Pistol", 1u, 0u, query_test::List({ "/Project/ByOldRifle.frt" }), "it is there");
+}
+
+TEST(RowIdentityTest, AnEntryThatLeadsNowhereLeavesNoIdOfAnAssetThatIsThereToTheAliasOfItsGuid)
+{
+	// The ledger says that A was consolidated into C once, and A is there again: A's own ids are A's, whatever the alias of its
+	// GUID says. A reference to a row that A lost, whose entry leads to another row it lost, stays a dangling one of A's.
+	const SRowIdTypes types;
+	constexpr FStringLiteral otherPath = "/Project/Data/Other.frt";
+	const auto rowOf = [] (FStringView Path, FStringView Key) { return SAssetId { GuidOf(Path), MakeRowId(Key) }; };
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMounts();
+	delta.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { GuidOf(AmmoPath), 0u }, SAssetId { GuidOf(otherPath), 0u } },
+		SIdLedgerAlias { rowOf(AmmoPath, "Pistol"), rowOf(AmmoPath, "Rifle") } } });
+	AddRecord(delta, MakeTable(AmmoPath, types.Ammo, { { "Gold" } }));
+	AddRecord(delta, MakeTable(otherPath, types.Ammo, { { "Pistol" } }));
+	AddRecord(delta, MakeAsset("/Project/ByPistol.frt", types.Rifle, { IdEdge(AmmoPath, MakeRowId("Pistol"), types.Ammo, "Ammo", EDepFlags::Row) }));
+	store.Commit(std::move(delta));
+	EXPECT_FALSE(store.Live().Find(rowOf(AmmoPath, "Pistol")).has_value());
+	const std::vector<SDiagnostic> dangling = ProblemsAt(store.Live(), "/Project/ByPistol.frt", Ref002);
+	ASSERT_EQ(dangling.size(), 1u);
+	EXPECT_TRUE(dangling[0].Message.View().Contains("/Project/Data/Ammo.frt#")) << dangling[0].Message.CStr();
+}
+
+TEST(RowIdentityTest, AReferenceByTheIdOfAKeyFollowsTheKeyFromOnePinnedRowToAnother)
+{
+	// The two rows keep their ids whatever their keys are, so the table's rows are the same ones each time, and the id of the
+	// key Money leads to the table all along: what changes is the row it leads to, and with it what the rows count.
+	const SRowIdTypes types;
+	CRegistryStore store;
+	const auto commitTable = [&] (FStringView GoldKey, FStringView SilverKey)
+	{
+		SRegistryDelta delta;
+		AddRecord(delta, MakeTable(AmmoPath, types.Ammo, { { GoldKey, MakeRowId("Gold") }, { SilverKey, MakeRowId("Silver") } }));
+		store.Commit(std::move(delta));
+	};
+	const auto counts = [&]
+	{
+		const SRecordId table = FindRecord(store.Live(), AmmoPath);
+		return FString::Format("{}, Gold {}, Silver {}", ResolvedPath(store.Live(), "/Project/ByMoney.frt"), store.Live().GetRowReferrerCount(table, MakeRowId("Gold")),
+			store.Live().GetRowReferrerCount(table, MakeRowId("Silver")));
+	};
+	SRegistryDelta first = MakeMounts();
+	AddRecord(first, MakeAsset("/Project/ByMoney.frt", types.Rifle, { IdEdge(AmmoPath, MakeRowId("Money"), types.Ammo, "Ammo", EDepFlags::Row) }));
+	store.Commit(std::move(first));
+	commitTable("Money", "Coin");
+	EXPECT_EQ(counts(), "/Project/Data/Ammo.frt#Money, Gold 1, Silver 0");
+	commitTable("Coin", "Money");
+	EXPECT_EQ(counts(), "/Project/Data/Ammo.frt#Money, Gold 0, Silver 1") << "the rows swapped their keys";
+
+	// With no row of that key the ledger's line gives it to Gold's row; a row that takes the key wins, and gives it back.
+	SRegistryDelta ledger;
+	ledger.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { GuidOf(AmmoPath), MakeRowId("Money") }, SAssetId { GuidOf(AmmoPath), MakeRowId("Gold") } } } });
+	store.Commit(std::move(ledger));
+	commitTable("Tin", "Coin");
+	EXPECT_EQ(counts(), "/Project/Data/Ammo.frt#Tin, Gold 1, Silver 0") << "the ledger's";
+	commitTable("Tin", "Money");
+	EXPECT_EQ(counts(), "/Project/Data/Ammo.frt#Money, Gold 0, Silver 1") << "a live row's";
+	commitTable("Tin", "Coin");
+	EXPECT_EQ(counts(), "/Project/Data/Ammo.frt#Tin, Gold 1, Silver 0") << "the ledger's again";
 }
 
 TEST(RowIdentityTest, ALedgersCanonicalRowIdThatTheLedgerRetiresAgainIsNoRef002)

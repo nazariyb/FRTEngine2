@@ -2625,6 +2625,19 @@ private:
 		}
 	}
 
+	// Called before an entry of the alias index comes or goes: the targets of its GUID resolve again, and for an id with a SubId
+	// the sub-entry it led to before this commit is kept (AliasSubsBefore).
+	void TouchAlias (const SAssetId& Id)
+	{
+		TouchedGuids.insert(HashGuid(Id.Guid));
+		if (Id.SubId != 0u && !AliasSubsBefore.contains(Id))
+		{
+			uint32 row = InvalidRow;
+			uint64 sub = 0u;
+			AliasSubsBefore.emplace(Id, ResolveAlias(T, Id, row, sub) ? sub : Id.SubId);
+		}
+	}
+
 	// Takes a record's aliases and former paths out of the indices; the targets they could name re-resolve. The lists - the
 	// former names and the bundle members too, which UpdateFormerNames and the edges' targets index - stay behind as garbage
 	// (few records have any).
@@ -2639,8 +2652,8 @@ private:
 		for (uint32 i = aliases.Begin; i < aliases.Begin + aliases.Count; ++i)
 		{
 			const SAssetId id = T.AliasEntries[i].Id;
+			TouchAlias(id);
 			T.Indices.Aliases.Erase(HashAliasKey(id), i, Epoch);
-			TouchedGuids.insert(HashGuid(id.Guid));
 		}
 		const SPoolRange former = T.Redirects.FormerPaths[redirect];
 		for (uint32 i = former.Begin; i < former.Begin + former.Count; ++i)
@@ -2783,9 +2796,9 @@ private:
 		const uint32 aliasBegin = T.AliasEntries.Size();
 		for (const SAliasEntry& entry : entries)
 		{
+			TouchAlias(entry.Id);
 			const uint32 index = T.AliasEntries.Append(entry, Epoch);
 			T.Indices.Aliases.Insert(HashAliasKey(entry.Id), index, Epoch);
-			TouchedGuids.insert(HashGuid(entry.Id.Guid));
 		}
 		std::vector<uint32> pathIds;
 		pathIds.reserve(formerPaths.size());
@@ -2876,12 +2889,11 @@ private:
 		{
 			return;
 		}
-		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
+		TouchAlias(alias.Alias.Retired);
 		T.Indices.Aliases.Erase(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
 		T.AliasEntries.Set(alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
 		++T.GarbagePoolItems;
-		TouchedGuids.insert(retiredHash);
-		EraseIndexed(W.LedgerByRetiredGuid, retiredHash, Index);
+		EraseIndexed(W.LedgerByRetiredGuid, HashGuid(alias.Alias.Retired.Guid), Index);
 		alias.Entry = InvalidRow;
 	}
 
@@ -2927,15 +2939,18 @@ private:
 	/**
 	 * The ledger entries [First, End), all those of one Retired id: each at the record that its Canonical GUID names now, and one
 	 * of them at most in the alias index. None while a live redirect holds the id: what the project's files say now wins over
-	 * its history. Else the last one whose Canonical id is there, the later line of a ledger's file. With none such, the last
-	 * one whose record is there: a reference by the id is a dangling one of that record's.
+	 * its history. Else the last one whose Canonical id is there, the later line of a ledger's file. With none such, none when
+	 * an alias of the whole Retired GUID answers for the id (HasWholeAlias): what leads nowhere decides nothing, as in the catalog
+	 * and a package. Else the last one whose record is there: a reference by the id is a dangling one of that record's.
 	 * It reads nothing but the tables, so the order of the commits, a compaction and an adopted image change no answer; and it
 	 * runs whenever a record of one of these GUIDs changes (SyncLedger), so an alias pruned from a meta hands its id to the
-	 * ledger in the same commit.
+	 * ledger in the same commit. The entries of a whole GUID come before those of its sub-entries (W.Ledger's order), and one
+	 * that came or went touches the GUID, so the groups of the ids it answers for follow it.
 	 */
 	void BindLedgerGroup (uint32 First, uint32 End)
 	{
-		const bool bLive = HasLiveRedirect(W.Ledger[First].Alias.Retired);
+		const SAssetId retired = W.Ledger[First].Alias.Retired;
+		const bool bLive = HasLiveRedirect(retired);
 		uint32 chosen = InvalidRow;
 		bool bChosenIsThere = false;
 		for (uint32 i = First; i < End; ++i)
@@ -2954,6 +2969,10 @@ private:
 				bChosenIsThere = bThere;
 			}
 		}
+		if (chosen != InvalidRow && !bChosenIsThere && retired.SubId != 0u && HasWholeAlias(retired.Guid))
+		{
+			chosen = InvalidRow;
+		}
 		for (uint32 i = First; i < End; ++i)
 		{
 			if (i != chosen)
@@ -2966,11 +2985,19 @@ private:
 			return;
 		}
 		SWriterState::SLedgerAlias& alias = W.Ledger[chosen];
-		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
-		alias.Entry = T.AliasEntries.Append(SAliasEntry { alias.Alias.Retired, alias.Record, alias.Alias.Canonical.SubId }, Epoch);
-		T.Indices.Aliases.Insert(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
-		TouchedGuids.insert(retiredHash);
-		W.LedgerByRetiredGuid.emplace(retiredHash, chosen);
+		TouchAlias(retired);
+		alias.Entry = T.AliasEntries.Append(SAliasEntry { retired, alias.Record, alias.Alias.Canonical.SubId }, Epoch);
+		T.Indices.Aliases.Insert(HashAliasKey(retired), alias.Entry, Epoch);
+		W.LedgerByRetiredGuid.emplace(HashGuid(retired.Guid), chosen);
+	}
+
+	// Whether an alias of the whole GUID answers for its sub-entries' ids: one is in the index, and no live record has the GUID
+	// (its own ids are that record's: ResolveTarget).
+	[[nodiscard]] bool HasWholeAlias (const SGuid& Guid) const
+	{
+		uint32 row = InvalidRow;
+		uint64 sub = 0u;
+		return FindGuidRecord(Guid) == InvalidRow && ResolveAlias(T, SAssetId { Guid, 0u }, row, sub);
 	}
 
 	// Visits the entries of each Retired id: [First, End) of W.Ledger, which is sorted by it.
@@ -4753,15 +4780,29 @@ private:
 		return bCompanion;
 	}
 
+	// Whether the alias that a redirected target goes by names another sub-entry of its record than before this commit: the target
+	// itself says the same (it holds the id as declared), and what reads GetResolvedSub does not.
+	[[nodiscard]] bool LeadsToAnotherSub (const STargetRow& Target) const
+	{
+		if (Target.Kind != ETargetKind::Guid || !Target.bRedirected || Target.TargetSub == 0u)
+		{
+			return false;
+		}
+		const auto before = AliasSubsBefore.find(SAssetId { Target.Guid, Target.TargetSub });
+		return before != AliasSubsBefore.end() && before->second != GetResolvedSub(T, Target);
+	}
+
 	void ApplyTargetResolution (uint32 Row)
 	{
 		SGraphTables& graph = T.Graph;
 		++TargetsResolved;
 		const STargetRow current = graph.Targets[Row];
 		const STargetRow resolved = ResolveTarget(current);
-		if (resolved.State == current.State && resolved.Resolved == current.Resolved && resolved.TargetSub == current.TargetSub
+		const bool bSame = resolved.State == current.State && resolved.Resolved == current.Resolved && resolved.TargetSub == current.TargetSub
 			&& resolved.bSpellingDiffers == current.bSpellingDiffers && resolved.bRedirected == current.bRedirected
-			&& resolved.FilePartLength == current.FilePartLength)
+			&& resolved.FilePartLength == current.FilePartLength;
+		const bool bOtherSub = bSame && LeadsToAnotherSub(resolved);
+		if (bSame && !bOtherSub)
 		{
 			return;
 		}
@@ -4775,8 +4816,8 @@ private:
 		}
 		graph.Targets.Set(Row, resolved, Epoch);
 		// What it named went or moved: it resolved before, and now to something else or nothing.
-		const bool bLost = current.Resolved != InvalidRow && current.State == ETargetState::Resolved
-			&& (resolved.State != ETargetState::Resolved || resolved.Resolved != current.Resolved || resolved.TargetSub != current.TargetSub);
+		const bool bLost = bOtherSub || (current.Resolved != InvalidRow && current.State == ETargetState::Resolved
+			&& (resolved.State != ETargetState::Resolved || resolved.Resolved != current.Resolved || resolved.TargetSub != current.TargetSub));
 		ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry)
 		{
 			if (!Touched.contains(Entry.Source))
@@ -8050,6 +8091,7 @@ private:
 	std::unordered_set<uint32> DirtySubjects;
 	std::unordered_set<uint32> TargetsToResolve;
 	std::unordered_set<uint64> TouchedGuids;
+	std::map<SAssetId, uint64> AliasSubsBefore;      // an id with a SubId whose alias index entry came or went -> the SubId it led to before (TouchAlias)
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name whose directory entries or rows changed
 	std::unordered_set<uint32> RowRefsDirty;         // ASSETS rows whose row references UpdateRowReferrersOfChanged collects again
 	// DATA007 against what changed since (MarkStaleValidations): the delta's SRegistryDelta::ValidatedAtRevision, the
