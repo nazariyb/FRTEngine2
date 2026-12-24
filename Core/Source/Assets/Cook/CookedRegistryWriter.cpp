@@ -97,8 +97,8 @@ public:
 class CPool
 {
 public:
-	explicit CPool (CNarrow& InNarrow) noexcept
-		: Narrow(InNarrow)
+	explicit CPool (CNarrow& InAsU32) noexcept
+		: AsU32(InAsU32)
 	{}
 
 	// Begins with another pool's bytes as they are, so that its offsets are this one's too. False: Pool is not one.
@@ -117,7 +117,7 @@ public:
 			{
 				return false;
 			}
-			Offsets.emplace(FString(FStringView(Pool.data() + at + sizeof(length), length)), Narrow(at));
+			Offsets.emplace(FString(FStringView(Pool.data() + at + sizeof(length), length)), AsU32(at));
 			at += sizeof(length) + length;
 		}
 		Bytes.assign(Pool.begin(), Pool.end());
@@ -130,7 +130,7 @@ public:
 		{
 			return it->second;
 		}
-		const uint32 offset = Narrow(Bytes.size());
+		const uint32 offset = AsU32(Bytes.size());
 		PutU32(Bytes, Text.Len());
 		Bytes.insert(Bytes.end(), reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 		Offsets.emplace(FString(Text), offset);
@@ -142,7 +142,7 @@ public:
 	uint64 Count = 0u;
 
 private:
-	CNarrow& Narrow;
+	CNarrow& AsU32;
 	std::unordered_map<FString, uint32> Offsets;
 };
 
@@ -160,7 +160,7 @@ private:
 
 // TYPETABLES or ROWTABLES: the entries, the columns of all tables, then the arrays, each at a multiple of 8.
 [[nodiscard]] std::vector<uint8> MakeTables (std::span<const SCatalogTable> Tables, bool bRowTables, TFunctionRef<uint16 (reflect::TypeId Type)> TypeIndex,
-	CPool& Strings, CNarrow& Narrow)
+	CPool& Strings, CNarrow& AsU32)
 {
 	uint64 columnCount = 0u;
 	for (const SCatalogTable& table : Tables)
@@ -187,9 +187,9 @@ private:
 			PutU64(entries, table.Owner.Value);
 		}
 		PutU32(entries, TypeIndex(table.Type));
-		PutU32(entries, Narrow(table.Ids.size()));
-		PutU32(entries, Narrow(table.Columns.size()));
-		PutU32(entries, bRowTables ? Narrow(table.KeyIds.size()) : 0u);
+		PutU32(entries, AsU32(table.Ids.size()));
+		PutU32(entries, AsU32(table.Columns.size()));
+		PutU32(entries, bRowTables ? AsU32(table.KeyIds.size()) : 0u);
 		PutU64(entries, columnsAt);
 		PutU64(entries, put(table.Ids));
 		PutU64(entries, bRowTables ? put(table.KeyIds) : put(table.SubAssets));
@@ -204,7 +204,7 @@ private:
 			PutU64(columns, put(column.Present));
 			PutU64(columns, column.bMultiValue ? put(column.Ranges) : 0u);
 			PutU64(columns, column.bMultiValue ? put(column.Pool) : 0u);
-			PutU32(columns, Narrow(column.Pool.size()));
+			PutU32(columns, AsU32(column.Pool.size()));
 			PutU32(columns, 0u);
 		}
 	}
@@ -266,7 +266,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	uint64 (*const hashBundle) (FStringView) = Desc.HashBundle != nullptr ? Desc.HashBundle : &HashCookedText;
 	const SCatalogView noView;
 	const SCatalogView& view = Desc.View != nullptr ? *Desc.View : noView;
-	CNarrow narrow;
+	CNarrow asU32;
 
 	// Records, ascending by id.
 	std::vector<uint32> order(Desc.Records.size());
@@ -356,7 +356,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	{
 		return fail(FString::Format("{} types, more than {}", used.size(), NoTypeIndex));
 	}
-	CPool strings(narrow);
+	CPool strings(asU32);
 	if (!strings.Start(view.Strings))
 	{
 		return fail("the view's strings are no pool of strings");
@@ -386,7 +386,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	std::vector<uint8> sections[SectionCount];
 	uint32 counts[SectionCount] = {};
 	const auto section = [&sections] (ECookedSection Section) -> std::vector<uint8>& { return sections[static_cast<uint32>(Section)]; };
-	const auto setCount = [&] (ECookedSection Section, uint64 Count) { counts[static_cast<uint32>(Section)] = narrow(Count); };
+	const auto setCount = [&] (ECookedSection Section, uint64 Count) { counts[static_cast<uint32>(Section)] = asU32(Count); };
 
 	// TYPES and the strings they name.
 	{
@@ -395,7 +395,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		for (const SCookedTypeDesc* type : types)
 		{
 			const uint32 name = strings.Add(type->Name);
-			const uint32 formerFirst = narrow(formerNames.size());
+			const uint32 formerFirst = asU32(formerNames.size());
 			for (const FString& former : type->FormerNames)
 			{
 				formerNames.push_back(strings.Add(former));
@@ -424,14 +424,14 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	// TYPETABLES and ROWTABLES.
 	{
 		const auto indexOf = [&] (reflect::TypeId Type) { return typeIndex(ECookedTypeKind::Reflected, FString(GetTypeName(Type))); };
-		section(ECookedSection::TypeTables) = MakeTables(view.Types, false, indexOf, strings, narrow);
+		section(ECookedSection::TypeTables) = MakeTables(view.Types, false, indexOf, strings, asU32);
 		setCount(ECookedSection::TypeTables, view.Types.size());
-		section(ECookedSection::RowTables) = MakeTables(view.Rows, true, indexOf, strings, narrow);
+		section(ECookedSection::RowTables) = MakeTables(view.Rows, true, indexOf, strings, asU32);
 		setCount(ECookedSection::RowTables, view.Rows.size());
 	}
 
 	// IDS, RECORDS, CHUNKS, HARDDEPS, NAMES.
-	CPool names(narrow);
+	CPool names(asU32);
 	std::vector<uint8>& idBytes = section(ECookedSection::Ids);
 	std::vector<uint8> guidColumn, subIdColumn, firstChunkColumn, debugNameColumn, assetTypeColumn, typeColumn, rowTypeColumn, flagsColumn,
 		chunkColumn, chunkCountColumn;
@@ -447,7 +447,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		PutU64(idBytes, id);
 		guidColumn.insert(guidColumn.end(), record.Id.Guid.Bytes, record.Id.Guid.Bytes + SGuid::Size);
 		PutU64(subIdColumn, record.Id.SubId);
-		PutU32(firstChunkColumn, record.Chunks.empty() ? NoChunk : narrow(chunkCount));
+		PutU32(firstChunkColumn, record.Chunks.empty() ? NoChunk : asU32(chunkCount));
 		PutU32(debugNameColumn, Desc.bDebugNames && !record.DebugName.IsEmpty() ? names.Add(record.DebugName) : NoString);
 		PutU16(assetTypeColumn, typeIndex(ECookedTypeKind::AssetType, record.AssetType));
 		PutU16(typeColumn, typeIndex(ECookedTypeKind::Reflected, record.Type));
@@ -489,7 +489,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 				depFlags.push_back(bRow ? HardDepFlagRow : 0u);
 			}
 		}
-		depOffsets.push_back(narrow(depTargets.size()));
+		depOffsets.push_back(asU32(depTargets.size()));
 	}
 	setCount(ECookedSection::Ids, order.size());
 	setCount(ECookedSection::Chunks, chunkCount);
@@ -684,8 +684,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			PutU64(bytes, bundle.Id);
 			PutU64(bytes, bundle.NameHash);
 			PutU32(bytes, strings.Add(bundle.Desc->Name));
-			PutU32(bytes, narrow(first));
-			PutU32(bytes, narrow(members.size() - first));
+			PutU32(bytes, asU32(first));
+			PutU32(bytes, asU32(members.size() - first));
 			PutU32(bytes, 0u);
 		}
 		for (const uint64 member : members)
@@ -741,7 +741,7 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		header[HeaderHashOffset + b] = static_cast<uint8>(headerHash >> (8u * b));
 	}
 	std::memcpy(Out.data(), header.data(), HeaderBytes);
-	if (narrow.bLost)
+	if (asU32.bLost)
 	{
 		Out.clear();
 		return fail("it has more entries or bytes than its 32-bit counts and offsets hold");
