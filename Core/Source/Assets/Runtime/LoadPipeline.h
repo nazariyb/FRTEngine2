@@ -84,6 +84,9 @@
  * when it had not settled, else once everything new has (SRequestExpansion::Leaving), so a swap never shows neither. When
  * admission holds the new part, what leaves goes at once: it may be what keeps the pool over its budget.
  *
+ * A primary asset, asked for or found in a bundle, whose slot was made for its id when no asset or one of another type had it
+ * cannot load while anybody holds that slot (IsHeldAsAnotherAsset): the expansion lists it, and leaves its bundles out.
+ *
  * Admission (decision 20; M8 decision 49): a Background or Normal request made while the pool of any of its entries (the
  * catalog's asset type -> IAssetType::GetPool(), else CpuData) is over budget is held - its entries unresolved, no closure
  * walked, no pin taken - unless it starts no load (every entry Ready, or loading for a request admitted before); an id with

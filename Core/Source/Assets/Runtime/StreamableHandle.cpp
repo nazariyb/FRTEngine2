@@ -899,6 +899,12 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		uint32 Root = 0u;
 		uint32 Bundle = 0u;
 	};
+	// A primary asset that this request cannot get brings no members: they would be loaded and held for nothing. (Without a
+	// request nobody asks for the slot yet, and who holds it now may have let go by then.)
+	const auto isRefused = [&] (HAsset Slot)
+	{
+		return Request != nullptr && IsHeldAsAnotherAsset(Slot);
+	};
 	std::vector<std::pair<SAssetId64, uint32>> roots;   // those whose bundles are read, with their places
 	SPrimaryAssetId primary;
 	for (uint32 i = 0u; i < Part.Roots.size(); ++i)
@@ -960,14 +966,21 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 		{
 			Out.Visited.push_back(watched.Value);
 		}
-		// A primary asset that this request cannot get brings no members: they would be loaded and held for nothing. (Without a
-		// request nobody asks for the slot yet, and who holds it now may have let go by then.)
-		const HAsset slot = entry.Keep != SEntryOrigin::None ? Request->Entries[entry.Keep].Slot : Request != nullptr ? Table.Find(asset) : HAsset {};
-		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(slot)) && !IsHeldAsAnotherAsset(slot))
+		const HAsset slot = entry.Keep != SEntryOrigin::None ? Request->Entries[entry.Keep].Slot : Table.Find(asset);
+		if (bPrimary && !entry.bFailed && (entry.Keep == SEntryOrigin::None || Table.IsLive(slot)))
 		{
-			seen.insert(asset.Value);
-			seen.insert(entry.Id.Value);
-			roots.emplace_back(asset, i);
+			// A refused slot may be that of an id which became another name of the asset. The asset itself has another slot then, so
+			// it is not in the list yet: a bundle that names it adds it.
+			const bool bRefused = isRefused(slot);
+			if (!bRefused || slot == Table.Find(asset))
+			{
+				seen.insert(asset.Value);
+				seen.insert(entry.Id.Value);
+			}
+			if (!bRefused)
+			{
+				roots.emplace_back(asset, i);
+			}
 		}
 	}
 
@@ -1032,8 +1045,11 @@ void CStreamableManager::SImpl::ExpandPart (SRequestPart& Part, uint32 PartIndex
 			}
 			if (Catalog.GetPrimaryId(member, primary) && read.emplace(member.Value, step.Bundle).second)
 			{
-				steps.push_back(SStep { member, step.Root, step.Bundle });
 				Out.Visited.push_back(member.Value);
+				if (!isRefused(Table.Find(member)))
+				{
+					steps.push_back(SStep { member, step.Root, step.Bundle });
+				}
 			}
 		}
 		if (Request != nullptr)

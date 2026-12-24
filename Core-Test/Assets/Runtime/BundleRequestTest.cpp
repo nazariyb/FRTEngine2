@@ -16,12 +16,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <source_location>
+#include <thread>
 #include <vector>
 
 #include "Assets/BenchmarkBudget.h"
@@ -869,14 +871,16 @@ TEST(BundleRequest, LoadPrimaryOfSomethingElseIsACompletedFailedHandle)
 }
 
 // An id that nothing had when it was asked for keeps its failed entry while anybody holds it, so when its asset appears its
-// bundles stay away too: the request that is there and one made meanwhile load nothing for it. Asked for after both let go, it
-// loads with its members.
+// bundles stay away too: the request that is there and one made meanwhile load nothing for it, whether they ask for the asset
+// or find it in the bundle of another one. Asked for after all let go, it loads with its members.
 TEST(BundleRequest, AnAssetThatAppearsUnderAHeldUnknownIdBringsNoMembers)
 {
 	CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
 	world.AddBlobs(2u, 4u);
 	world.AddWeapon(3u, "Bow");
 	world.SetBundle(3u, "UI", { 4u });
+	world.AddWeapon(5u, "Rack");
+	world.SetBundle(5u, "UI", { 1u });
 	const SAssetId64 ids[] = { TestId(1u), TestId(3u) };
 	uint32 runs = 0u;
 	CStreamableHandle handle = world.Manager.LoadPrimaries(ids, { "UI" });
@@ -897,6 +901,15 @@ TEST(BundleRequest, AnAssetThatAppearsUnderAHeldUnknownIdBringsNoMembers)
 	ASSERT_TRUE(world.Finish(meanwhile));
 	EXPECT_TRUE(meanwhile.HasFailures());
 	EXPECT_EQ(NumbersOf(meanwhile), (std::vector<uint32> { 1u }));
+	CStreamableHandle asMember = world.Manager.LoadPrimary(TestId(5u), { "UI" });
+	ASSERT_TRUE(world.Finish(asMember));
+	EXPECT_TRUE(asMember.HasFailures());
+	EXPECT_EQ(NumbersOf(asMember), (std::vector<uint32> { 5u, 1u }));
+	const SAssetId64 bothIds[] = { TestId(1u), TestId(5u) };
+	CStreamableHandle asBoth = world.Manager.LoadPrimaries(bothIds, { "UI" });
+	ASSERT_TRUE(world.Finish(asBoth));
+	EXPECT_TRUE(asBoth.HasFailures());
+	EXPECT_EQ(NumbersOf(asBoth), (std::vector<uint32> { 1u, 5u })) << "asked for: no member besides";
 	world.World.Pump();
 	EXPECT_EQ(world.ReadsOf(1u), 0u);
 	EXPECT_EQ(world.ReadsOf(2u), 0u) << "a member was loaded for an asset that cannot be";
@@ -904,15 +917,49 @@ TEST(BundleRequest, AnAssetThatAppearsUnderAHeldUnknownIdBringsNoMembers)
 
 	handle.Release();
 	meanwhile.Release();
+	asMember.Release();
+	asBoth.Release();
 	CStreamableHandle found = world.Manager.LoadPrimary(TestId(1u), { "UI" });
 	ASSERT_TRUE(world.Finish(found));
 	EXPECT_FALSE(found.HasFailures());
 	EXPECT_EQ(NumbersOf(found), (std::vector<uint32> { 1u, 2u }));
 	EXPECT_EQ(world.PublicOf(2u), 1u);
+	asMember = world.Manager.LoadPrimary(TestId(5u), { "UI" });
+	ASSERT_TRUE(world.Finish(asMember));
+	EXPECT_FALSE(asMember.HasFailures());
+	EXPECT_EQ(NumbersOf(asMember), (std::vector<uint32> { 5u, 1u, 2u }));
+}
+
+// An id that nothing had becomes another name of an asset (a consolidation). Its failed entry stays, but the asset has a slot
+// of its own: as a member of another primary asset's bundle it comes in there, with its members.
+TEST(BundleRequest, AnAssetUnderAHeldUnknownAliasStillLoadsAsAMember)
+{
+	CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
+	world.AddBlobs(2u, 2u);
+	world.AddWeapon(1u, "Rifle");
+	world.SetBundle(1u, "UI", { 2u });
+	world.AddWeapon(3u, "Rack");
+	world.SetBundle(3u, "UI", { 1u });
+	const SAssetId64 ids[] = { TestId(99u), TestId(3u) };
+	CStreamableHandle handle = world.Manager.LoadPrimaries(ids, { "UI" });
+	ASSERT_TRUE(world.Finish(handle));
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 99u, 3u, 1u, 2u }));
+	const HAsset failed = handle.GetSlot(0u);
+
+	world.World.Catalog.AddAlias(TestId(99u), TestId(1u));
+	world.World.Catalog.MarkChanged(TestId(99u));
+	world.World.Pump();
+	ASSERT_TRUE(world.Finish(handle));
+	EXPECT_TRUE(handle.HasFailures());
+	EXPECT_EQ(handle.GetSlot(0u), failed);
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 99u, 3u, 1u, 2u }));
+	EXPECT_EQ(world.StateOf(1u), EAssetState::Ready);
+	EXPECT_EQ(world.PublicOf(2u), 1u);
 }
 
 // A primary asset that failed keeps its members, since it loads in its slot once it is mended; one that became another type
-// meanwhile does not load in that slot, and its members go.
+// meanwhile does not load in that slot, and its members go, until it is of its former type again. The same for one that is
+// itself a member.
 TEST(BundleRequest, AFailedPrimaryAssetOfAnotherTypeLetsItsMembersGo)
 {
 	CBundleWorld world(SStreamableWorldDesc { .bProvider = true });
@@ -920,10 +967,15 @@ TEST(BundleRequest, AFailedPrimaryAssetOfAnotherTypeLetsItsMembersGo)
 	world.World.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "fail-decode" });
 	world.AddWeapon(1u, "Rifle");
 	world.SetBundle(1u, "UI", { 2u });
+	world.AddWeapon(3u, "Rack");
+	world.SetBundle(3u, "UI", { 1u });
 	CStreamableHandle handle = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+	CStreamableHandle rack = world.Manager.LoadPrimary(TestId(3u), { "UI" });
 	ASSERT_TRUE(world.Finish(handle));
+	ASSERT_TRUE(world.Finish(rack));
 	EXPECT_EQ(world.StateOf(1u), EAssetState::Failed);
 	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 2u }));
+	EXPECT_EQ(NumbersOf(rack), (std::vector<uint32> { 3u, 1u, 2u }));
 	world.World.Catalog.MarkChanged(TestId(1u));
 	world.World.Pump();
 	ASSERT_TRUE(world.Finish(handle));
@@ -933,10 +985,31 @@ TEST(BundleRequest, AFailedPrimaryAssetOfAnotherTypeLetsItsMembersGo)
 	world.World.Catalog.MarkChanged(TestId(1u));
 	world.World.Pump();
 	ASSERT_TRUE(world.Finish(handle));
+	ASSERT_TRUE(world.Finish(rack));
 	EXPECT_EQ(world.StateOf(1u), EAssetState::Failed);
 	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u }));
+	EXPECT_EQ(NumbersOf(rack), (std::vector<uint32> { 3u, 1u }));
 	world.World.Pump();
 	EXPECT_EQ(world.PublicOf(2u), 0u);
+
+	world.World.SetChunks(TestId(1u), {});   // its next data is a file of its own, as a build's is
+	world.AddBlobs(1u, 1u);
+	world.World.Catalog.MarkChanged(TestId(1u));
+	world.World.Pump();
+	for (uint32 frame = 0u; frame < 1000u && world.StateOf(1u) != EAssetState::Ready; ++frame)
+	{
+		world.World.Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	ASSERT_EQ(world.StateOf(1u), EAssetState::Ready);
+	ASSERT_TRUE(world.Finish(handle));
+	ASSERT_TRUE(world.Finish(rack));
+	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 2u }));
+	EXPECT_EQ(NumbersOf(rack), (std::vector<uint32> { 3u, 1u, 2u }));
+	EXPECT_EQ(world.PublicOf(2u), 2u);
+	world.World.Pump();
+	EXPECT_FALSE(handle.HasFailures());
+	EXPECT_FALSE(rack.HasFailures());
 }
 
 TEST(BundleRequest, LoadRowsReadsATableOnce)
