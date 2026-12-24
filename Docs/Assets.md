@@ -1105,7 +1105,10 @@ in "Primary assets and bundles at run time (M10)" and "Runtime queries (M10)".
 A game asks for few assets by name, a weapon, a level, an input map, and wants what belongs to them, but not all of it at
 once: a menu needs a weapon's icon and not its model. So a type of data asset may be *primary* (`meta::Primary("Weapon")`:
 its assets are `Weapon:<file stem>`), and its soft references may be in named *bundles*; a request names an asset and the
-bundles it wants, and holds all of that until its handle goes. In a game's code:
+bundles it wants, and holds all of that until its handle goes. In a game's code, without its includes (`Assets/AssetRef.h`
+and `Reflect/ReflectMacros.h` for the type; `Assets/Manager/AssetManager.h`, `Assets/Manager/LoadSet.h`,
+`Graphics/Render/TextureAsset.h` and `Hash/StableHash.h` for the calls), its `using namespace frt`, the declarations of its
+two classes and its own `DrawCard`:
 
 ```cpp
 // Weapons.h
@@ -1120,6 +1123,14 @@ struct SWeaponData
 	frt::assets::TSoftAssetRef<frt::graphics::STexture> Icon;
 	frt::assets::TSoftAssetRef<frt::graphics::SMaterial> Skin;
 };
+
+FRT_DECLARE_ENUM_REFLECTION(ERarity,
+	FRT_ENUM_ENTRY(ERarity, Common),
+	FRT_ENUM_ENTRY(ERarity, Rare),
+	FRT_ENUM_ENTRY(ERarity, Epic));
+FRT_DECLARE_TYPE(ERarity, "Arms.Rarity");
+FRT_DECLARE_TYPE(SWeaponData, "Arms.WeaponData");
+// The game's RegisterTypes makes the engine know the type: FRT_REGISTER_TYPES(Registrar.Types, SWeaponData).
 
 // Weapons.cpp
 float ComputeDps (const SWeaponData& Weapon) { return Weapon.Damage * Weapon.RoundsPerSecond; }
@@ -1153,7 +1164,7 @@ void CWeaponMenu::Draw ()
 		return;
 	}
 	const assets::TAssetPtr<SWeaponData> weapon = Selected.Get<SWeaponData>();   // entry 0 is the weapon itself
-	DrawCard(weapon->DisplayName, weapon->Icon.TryGet());   // in bundle "UI", so it is resident while Selected lives
+	DrawCard(weapon->DisplayName, weapon->Icon.TryGet());   // no load: "UI" holds the icon; empty if it failed, or after Equip
 }
 
 // The same request, now for the world: the weapon stays loaded, the skin comes, then the icon goes.
@@ -1171,12 +1182,15 @@ void CWeaponMenu::Close ()
 }
 
 // ArmsGame.cpp
-// A weapon made at run time: an asset like any other, without a file, alive while something holds it.
-void ArmsGame::ForgeTwin (const SGameContext& Context, const SWeaponData& Weapon, uint32 Seed)
+// A weapon made at run time: an asset like any other, without a file, alive while something holds it. Its identity names
+// all it is made from, the weapon as it is loaded now and the seed: the same twin made again shares the slot.
+void ArmsGame::ForgeTwin (const SGameContext& Context, const assets::TAssetPtr<SWeaponData>& Weapon, uint32 Seed)
 {
-	SWeaponData twin = Weapon;
+	SWeaponData twin = *Weapon;
 	twin.Damage *= 1.f + 0.1f * static_cast<float>(Seed % 5u);
-	Twin = Context.Assets.RegisterTransient(std::move(twin), { "Arms.Forge", Seed });
+	const uint64 madeFrom[] = { Weapon.GetId().Value, Weapon.GetContentVersion(), Seed };
+	const uint64 paramsHash = hash::Xxh3_64(std::span(reinterpret_cast<const uint8*>(madeFrom), sizeof(madeFrom)));
+	Twin = Context.Assets.RegisterTransient(std::move(twin), { "Arms.Forge", paramsHash });
 }
 
 // The next level: what both levels use stays loaded, the rest of the old one leaves before the new one is read.
@@ -1236,15 +1250,15 @@ void ArmsGame::EnterLevel (std::span<const assets::SAssetId64> LevelWeapons)
   `DataAsset` type or a `graphics::SMaterial` and returns a Ready handle: a slot of its own, with a derived id and no file,
   that lives while something holds it (a type that is not reflected does not compile, geometry goes through
   `SRenderModel::FromMesh`, and a reflected type of another role is refused with one error). After a successful call the
-  payload is a default object, and what the slot serves never changes. The identity names the content: the same identity
-  with equal content gives the slot that is still held, with other content the payload registers apart and logs one
-  `transient identity collision`, so a wrong identity costs a share and never gives a wrong asset. Each hard reference in
-  the payload must name an asset with a file that is loaded now and of the type the field names; the slot holds it. Any
-  other is refused with one `LOAD001` that names the field's path and the caller's line, and the payload stays as it was. A
-  soft reference that names no asset with a file is empty in the slot, with a warning. Transient and EditorOnly fields have
-  their defaults, and a hard reference in a NoCook field is not held. A transient's first requester is the place that
-  registered it, so the leak report and `DumpLoaded` name it. What a module reload does to one is in "Module reload with
-  data".
+  payload is a default object, and what the slot serves never changes. The identity names the content: `paramsHash` is a
+  hash of everything the payload depends on. The same identity with equal content gives the slot that is still held, with
+  other content the payload registers apart and logs one `transient identity collision`, so a wrong identity costs a share
+  and never gives a wrong asset. Each hard reference in the payload must name an asset with a file that is loaded now and
+  of the type the field names; the slot holds it. Any other is refused with one `LOAD001` that names the field's path and
+  the caller's line, and the payload stays as it was. A soft reference that names no asset with a file is empty in the
+  slot, with a warning. Transient and EditorOnly fields have their defaults, and a hard reference in a NoCook field is not
+  held. A transient's first requester is the place that registered it, so the leak report and `DumpLoaded` name it. What a
+  module reload does to one is in "Module reload with data".
 - `ExplainResidency` and `DumpLoaded` name the bundle and the primary asset through which a request holds a slot; the
   Loaded assets window lists the requests ("The Loaded assets window").
 
