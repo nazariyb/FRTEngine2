@@ -3901,7 +3901,7 @@ meta.
   does not know (warnings with no code, which `ResolveFile` ignores: the rules' value stands); `VCS001` for rule files and
   text sources (`--quick` reads none but the paths asked for); `VCS003` over every pair, one `StatusOf` per provider (its
   `File` the half the VCS does not track);
-  since M10 `RULE003` for a primary asset outside its type's `Directories`, and, but in a `--quick` run, `NAME003` as
+  since M10 `RULE003` for a primary asset outside its type's `Directories`, and, except in a `--quick` run, `NAME003` as
   information for a former name that no reference in the data uses;
   `MIG001` per repository root, and since M7 `MIG002` per `.frtmat.yml` asset of a root whose file records
   `documents.material`, since M8 per texture field of a material document whose texture is built in another space
