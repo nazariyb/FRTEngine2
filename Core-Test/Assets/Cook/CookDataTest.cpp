@@ -30,6 +30,7 @@
 //   table;
 // - the rows of a table that another was consolidated into resolve by their ids under that one's GUID, as in dev, where an entry of
 //   the id ledger that names such an id itself wins;
+// - bundle members of a primary asset that name no asset are a COOK001 for each path or GUID they name, on the first field that does;
 // - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
 //   table loads, once it is loaded and when its chunk is gone is a table of that type with no rows, which TDataTable<TRow> takes.
 // Core-TestGame and AssetTool exist in Debug and Development only: the tests that need them skip in Release, saying why.
@@ -142,12 +143,22 @@ struct SItemChanged
 	assets::TAssetRef<SItemChanged> Preview;
 	int32 Weight = 0;
 };
+
+// A primary asset with the members of two bundles.
+struct SPack
+{
+	assets::TSoftAssetRef<SItem> First;
+	assets::TSoftAssetRef<SItem> Second;
+	assets::TSoftAssetRef<SItem> Again;
+	assets::TSoftAssetRef<SItem> Other;
+};
 }
 
 FRT_DECLARE_TYPE(cookdatatest::SDevOnly, "CookDataTest.DevOnly");
 FRT_DECLARE_TYPE(cookdatatest::SRow, "CookDataTest.Row");
 FRT_DECLARE_TYPE(cookdatatest::SItem, "CookDataTest.Item");
 FRT_DECLARE_TYPE(cookdatatest::SItemChanged, "CookDataTest.Item");
+FRT_DECLARE_TYPE(cookdatatest::SPack, "CookDataTest.Pack");
 
 FRT_REFLECT_STRUCT(cookdatatest::SDevOnly, meta::DataAsset)
 	FRT_FIELD(Value)
@@ -174,6 +185,13 @@ FRT_REFLECT_STRUCT(cookdatatest::SItemChanged, meta::DataAsset)
 	FRT_FIELD(Ammo)
 	FRT_FIELD(Preview, meta::NoCook)
 	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookdatatest::SPack, meta::Primary("CookDataPack"))
+	FRT_FIELD(First, meta::Bundle("Extras"))
+	FRT_FIELD(Second, meta::Bundle("Extras"))
+	FRT_FIELD(Again, meta::Bundle("Extras"))
+	FRT_FIELD(Other, meta::Bundle("Others"))
 FRT_REFLECT_END()
 
 
@@ -1155,6 +1173,25 @@ TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAn
 		EXPECT_EQ(cooked.ResolveAlias(id), dev.ResolveAlias(id)) << FString(former).CStr();
 	}
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Cannon"))).IsValid());
+}
+
+TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001ForEachTheyName)
+{
+	const test::CScopedTestTypes pack({ test::TypeDescOf<SPack>() }, "Core-Test.CookDataPack");
+	ASSERT_TRUE(pack.IsRegistered());
+	WriteDocument("Data/Набір.frt", SwordGuid, FString::Format("$type: CookDataTest.Pack\nFirst: /Project/Data/Немає.frt\nSecond: /Project/Data/Зник.frt\n"
+		"Again: /Project/Data/Немає.frt\nOther: {{ $asset: {} }}\n", NeverGuid).View());
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	EXPECT_FALSE(result.bSucceeded);
+	EXPECT_EQ(CountCode(result.Problems, Cook001), 3u) << DescribeProblems(result.Problems).CStr();
+	for (const FStringView field : { FStringView("First"), FStringView("Second"), FStringView("Other") })
+	{
+		const SDiagnostic* const problem = FindProblem(result.Problems, Cook001, "/Project/Data/Набір.frt", field);
+		ASSERT_NE(problem, nullptr) << FString(field).CStr() << DescribeProblems(result.Problems).CStr();
+		EXPECT_TRUE(problem->Message.Contains("resolves to nothing")) << problem->Message.CStr();
+	}
 }
 
 TEST_F(CookDataTest, ATableWithNoRowsKeepsItsRowTypeInTheCookWhileItLoadsOnceLoadedAndWhenItsChunkIsGone)

@@ -223,7 +223,7 @@ struct SCookAsset
 [[nodiscard]] std::vector<SCookedBundleDesc> CollectBundles (const CRegistryView& View, const SAssetData& Asset, TFunctionRef<bool (uint64 Id)> IsCooked)
 {
 	std::vector<SCookedBundleDesc> bundles;
-	std::vector<std::pair<FStringView, uint64>> said;
+	std::vector<std::pair<FStringView, uint64>> said;   // the bundle and the id; a member whose text names nothing was COOK001
 	View.ForEachBundleMember(Asset.Record, [&] (const SBundleMemberView& Member)
 	{
 		auto bundle = std::find_if(bundles.begin(), bundles.end(), [&Member] (const SCookedBundleDesc& Bundle) { return EqualPortable(Bundle.Name, Member.Bundle); });
