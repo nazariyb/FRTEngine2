@@ -312,6 +312,20 @@ static_assert(sizeof(SCatalogKeyId) == 16u);
 	}
 	return {};
 }
+
+// Whether every cook by this executable has a table of the type, whatever assets and rule files the project has: the type has
+// a key with meta::CookTag, and if it is a row type, meta::CookRowTags. CheckTableKeys refuses it without columns.
+[[nodiscard]] bool CooksKeys (reflect::TypeId Type) noexcept
+{
+	if (!IsBoundRecordType(Type))
+	{
+		return false;
+	}
+	const reflect::STypeInfo& type = *reflect::CTypeRegistry::Get().Get(Type);
+	const std::span<const reflect::STagKeyInfo> keys = GetTagKeys(Type);
+	return (type.Role != reflect::ETypeRole::TableRow || HasAnyFlags(type.Flags, reflect::EFieldFlags::CookRowTags))
+		&& std::any_of(keys.begin(), keys.end(), [] (const reflect::STagKeyInfo& Key) { return HasAnyFlags(Key.Flags, ETagFlags::CookTag); });
+}
 }
 
 
@@ -1245,6 +1259,26 @@ FString CCookedRegistry::SImpl::BindTables ()
 			if (FString error = CheckTableKeys(tables[t], bRowTables); !error.IsEmpty())
 			{
 				return error;
+			}
+		}
+	}
+	// A cook has a table of each type with keys to cook, assets or none: without it a query of the type would not compile here,
+	// where dev finds nothing. A file written without a view has no table at all, and answers no query.
+	if (!TypeTables.empty() || !RowTables.empty())
+	{
+		std::vector<bool> withTable(reflect::CTypeRegistry::Get().GetCount(), false);
+		for (const SCatalogTable& table : TypeTables)
+		{
+			withTable[static_cast<size_t>(table.Type)] = true;
+		}
+		for (size_t t = 0u; t < withTable.size(); ++t)
+		{
+			const reflect::TypeId type = static_cast<reflect::TypeId>(t);
+			if (!withTable[t] && CooksKeys(type))
+			{
+				SCatalogTable missing;
+				missing.Type = type;
+				return CheckTableKeys(missing, false);
 			}
 		}
 	}

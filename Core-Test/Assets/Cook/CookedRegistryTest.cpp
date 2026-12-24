@@ -19,8 +19,9 @@
 //   package without path lookup has no path. The writer refuses bundle names of one hash (COOK002), a member that is no record
 //   and a former name that is another asset's; the mount refuses a view of other records than the file's;
 // - a table whose keys are not what this executable cooks - a meta::CookTag taken away or added, a computed tag gone or of
-//   another type, meta::CookRowTags, a type that is primary no more - is refused with LOAD005 naming the type and the key; a type with
-//   cooked keys that this executable does not have is passed over where no record names it, and refused where one does;
+//   another type, meta::CookRowTags, a type that is primary no more - is refused with LOAD005 naming the type and the key, and so
+//   is a cook without the table of a type that has such keys here; a type with cooked keys that this executable does not have is
+//   passed over where no record names it, and refused where one does;
 // - types out of order, and former names that are not each type's own run, are refused;
 // - a hostile file is refused or read, never read past its end: every field of the entries and columns set to values that do
 //   not fit, and 10,000 random byte flips, each behind corrected checksums and with an inaccessible page after the last byte;
@@ -375,6 +376,7 @@ public:
 			View.AddAsset(Types.Relic, { MakeAssetId64(RelicOf(i)), FString::Format("Корона {}", i), values, false, RelicName(i) });
 		}
 		View.AddType(Types.Helmet);   // cooked keys and no asset: a query over every gear asks for its keys too
+		View.AddType(Types.Shield);
 		AddRecord(Handle(), Types.Gear, "/Project/Спорядження/Обладунок 0.frt#part:Handle");
 		View.AddAsset(Types.Gear, { MakeAssetId64(Handle()), "part:Handle", {}, true });
 		for (uint32 t = 0u; t < 4u; ++t)
@@ -608,6 +610,10 @@ TEST(CookedRegistryTest, ARowResolvesByItsKeyAPinnedRowThroughItsKeyAliasAndAKey
 	for (uint32 i = 0u; i < 3u; ++i)
 	{
 		view.AddAsset(GetReflectedTypeOf(EAssetTypeIndex::Raw), { IdOf(i), FString::Format("Ресурс {}", i), {} });
+	}
+	for (const reflect::TypeId type : { types.Gear, types.Helmet, types.Shield, types.Relic, types.StatRow })
+	{
+		view.AddType(type);   // a cook has a table of each type with cooked keys
 	}
 	view.AddTable(tableId, types.PlainRow);
 	for (const auto& [key, id] : rows)
@@ -1077,6 +1083,45 @@ TEST(CookedRegistryTest, ACookedTypeThatThisExecutableDoesNotHaveIsPassedOverWhe
 	EXPECT_TRUE(Refuses(with, "names the reflected type CookTest.KeyedOther, which this executable does not register"));
 }
 
+TEST(CookedRegistryTest, TheMountRefusesACookWithoutTheTableOfATypeThatThisExecutableCooksKeysOf)
+{
+	using namespace cookedregistrytest;
+	const std::vector<uint8> keyed = WriteKeyed<SKeyed>();
+	const std::vector<uint8> rows = WriteKeyed<SKeyedRow>();
+	const std::vector<uint8> noView = Write(MakeSyntheticRegistry(2u));
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRow>(), test::TypeDescOf<SKeyedOther>() };
+		ASSERT_TRUE(types.IsRegistered());
+		EXPECT_TRUE(Refuses(rows, "was cooked with other query keys of CookTest.Keyed"));
+	}
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedOther>() };
+		ASSERT_TRUE(types.IsRegistered());
+		EXPECT_TRUE(Refuses(keyed, "was cooked with other query keys of CookTest.KeyedOther than this executable's: it has no Rank, which is cooked here"));
+		EXPECT_TRUE(Refuses(keyed, "; package the game again (FRT.bat package)"));
+		CCookedRegistry registry;
+		SDiagnostic error;
+		SCookedMountOptions options;
+		options.Target = GetCurrentTarget();
+		EXPECT_TRUE(registry.MountBytes(noView, options, "test.bin", &error)) << "written without a view: " << error.Message.CStr();
+	}
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRow>() };
+		ASSERT_TRUE(types.IsRegistered());
+		EXPECT_TRUE(Refuses(keyed, "of CookTest.KeyedRow than this executable's: it has none for the rows, which meta::CookRowTags cooks here"));
+	}
+	{
+		// Keys that no cook has are none to miss.
+		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRowPlain>(), test::TypeDescOf<SRemapped>() };
+		ASSERT_TRUE(types.IsRegistered());
+		CCookedRegistry registry;
+		SDiagnostic error;
+		SCookedMountOptions options;
+		options.Target = GetCurrentTarget();
+		EXPECT_TRUE(registry.MountBytes(keyed, options, "test.bin", &error)) << error.Message.CStr();
+	}
+}
+
 TEST(CookedRegistryTest, TheMountRefusesTypesOutOfOrderAndFormerNamesThatAreNotEachTypesOwn)
 {
 	CQueryableRegistry source(2u);
@@ -1099,7 +1144,7 @@ TEST(CookedRegistryTest, TheMountRefusesTypesOutOfOrderAndFormerNamesThatAreNotE
 	uint32 withNames = 0u;
 	for (const SCookedType& type : registry.GetTypes())
 	{
-		EXPECT_EQ(type.FormerNames.size(), type.Kind == ECookedTypeKind::Reflected && type.Name != "CatalogTest.Helmet" ? 2u : 0u)
+		EXPECT_EQ(type.FormerNames.size(), type.Kind == ECookedTypeKind::Reflected && type.Name != "CatalogTest.Helmet" && type.Name != "CatalogTest.Shield" ? 2u : 0u)
 			<< FString(type.Name).CStr();
 		withNames += type.FormerNames.empty() ? 0u : 1u;
 	}
