@@ -8,7 +8,9 @@
 //   material and a material made in code, and its map's actions and the copied ReadFlyCameraInput follow the device, with no
 //   synchronous load and no LOAD00x line; a Tick without a device releases what was held;
 // - over a project without the map: BeginPlay logs one LOAD001, the game holds no map, Tick runs, and nothing under Content/
-//   is written, where version 10 made the file.
+//   is written, where version 10 made the file;
+// - over a map that does not load when Play starts: the game plays on without its actions, and has them within the frames
+//   that load the repaired file, with no new Play.
 
 // What a version 10 game that flies a camera and loads a model by path includes already.
 #include "GameInstance.h"
@@ -77,7 +79,7 @@ public:
 		// Edit 1, was: Actions = Context.InputActions.LoadOrCreateActionMap(content / "Input/IAM_Editor.frtinputmap");
 		Context.WorldAssets.Preload({ Map });
 		Context.WorldAssets.WaitUntilComplete();
-		Input = input::CInputMapEvaluator(Context.Assets.TryGet<input::SInputActionMapData>(Map));
+		Input = input::CInputMapEvaluator(Context.Assets.LoadNow<input::SInputActionMapData>(Map));
 	}
 
 	void Tick (const SGameContext&, const SGameFrame& Frame) override
@@ -240,6 +242,19 @@ TEST(MigrationNoteV11Test, TheNoteNamesEveryIncludeItsEditsNeed)
 	}
 }
 
+// The call that takes the map, in the note and in this file's game, word for word: the tests below are about that one.
+TEST(MigrationNoteV11Test, TheNoteTakesTheMapAsTheGameOfThisFileDoes)
+{
+	const std::filesystem::path engine = paths::GetEngineDir();
+	const std::optional<FString> readme = platform::ReadFileText(engine / "README.md");
+	const std::optional<FString> source = platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11Test.cpp");
+	ASSERT_TRUE(readme.has_value() && source.has_value());
+	const FStringView note = readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
+	const FStringView call = source->View().SplitFirst("\t\tInput = input::CInputMapEvaluator(").Right.SplitFirst(");").Left;
+	ASSERT_TRUE(call.EndsWith("<input::SInputActionMapData>(Map)")) << FString(call).CStr();
+	EXPECT_TRUE(note.Contains(FString::Format("`{}`", call))) << FString(call).CStr() << " is not in the note";
+}
+
 TEST(MigrationNoteV11Test, TheThreeSourceEditsLoadPlayAndReleaseAsTheNoteSays)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -324,7 +339,7 @@ TEST(MigrationNoteV11Test, AMapTheProjectLacksIsOneLoad001AndNoFileAndTheGamePla
 		CNoteGame game;
 		test::CLogCapture capture;
 		ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
-		EXPECT_FALSE(game.Input.GetMap().IsValid()) << "TryGet gave a null pointer";
+		EXPECT_FALSE(game.Input.GetMap().IsValid()) << "an id that is unknown has no type, so LoadNow gave an empty pointer";
 		input::CInputSystem device;
 		device.Clear();
 		device.SetDefaultWindow(NoteWindow);
@@ -347,5 +362,71 @@ TEST(MigrationNoteV11Test, AMapTheProjectLacksIsOneLoad001AndNoFileAndTheGamePla
 	EXPECT_TRUE(stage.WaitIdle());
 	EXPECT_EQ(List(stage.Content("")), before) << "BeginPlay wrote below Content/";
 	stage.Stop();
+}
+
+// Seen failing with TryGet in BeginPlay, which gives an empty pointer for a map that did not load: nothing then follows the
+// file.
+TEST(MigrationNoteV11Test, AMapWithABrokenLineWorksOnceItIsRepairedWithoutANewPlay)
+{
+	FRT_TEST_MEMORY_POOL();
+	const FStringView good = test::flyinput::Map.Document;
+	struct SCase
+	{
+		FString Name;
+		FString Document;
+	};
+	const SCase cases[] = {
+		{ FString("a list that is never closed"), FString(good).Replace("      - Key W scale=1\n", "      - [ Key W scale=1\n") },
+		{ FString("a reference that is none"), FString(good).Replace("$asset: 69260ebe9b61454a892f65cea0e6bcc5", "$asset: forward") },
+	};
+	for (const SCase& c : cases)
+	{
+		SCOPED_TRACE(c.Name.CStr());
+		CMaterialStage stage("Нотатка 迁移 зламана мапа");
+		ASSERT_TRUE(WriteProject(stage, true));
+		const std::filesystem::path file = stage.Content("Input/IAM_Editor.frt");
+		ASSERT_NE(c.Document, good);
+		ASSERT_TRUE(platform::WriteFileText(file, c.Document));
+		ASSERT_TRUE(stage.Start({ .bWatcher = true }).IsEmpty());
+		const uint64 syncBefore = stage.Manager().GetStats().SyncLoadsInGameplay;
+		{
+			CWorldScene world;
+			ASSERT_TRUE(world.Initialize());
+			const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+			CNoteGame game;
+			ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
+			input::CInputSystem device;
+			device.Clear();
+			device.SetDefaultWindow(NoteWindow);
+			SendW(true);
+			const auto tick = [&]
+			{
+				device.Update(1.0f / 60.0f);
+				SGameFrame frame;
+				frame.Input.Device = &device;
+				game.Tick(context, frame);
+			};
+			for (uint32 i = 0u; i < 3u; ++i)
+			{
+				tick();
+				stage.Frame();
+			}
+			EXPECT_TRUE(game.Input.GetActionStates().empty());
+			EXPECT_EQ(game.Forward, 0.0f);
+
+			ASSERT_TRUE(platform::WriteFileText(file, good));
+			EXPECT_TRUE(stage.FramesUntil([&]
+			{
+				stage.Watcher->Pump();   // as the engine's loop does each frame
+				tick();
+				return !game.Input.GetActionStates().empty();
+			}));
+			EXPECT_EQ(game.Input.GetActionStates().size(), std::size(test::flyinput::Actions));
+			EXPECT_EQ(game.Forward, 1.0f) << "W is held";
+			device.Clear();
+		}
+		EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, syncBefore) << "BeginPlay is a loading phase";
+		stage.Stop();
+	}
 }
 #endif
