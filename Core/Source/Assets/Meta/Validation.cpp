@@ -763,16 +763,32 @@ private:
 
 	// ---- The input files: MIG002's pattern for version 1 ones, and the documents' kind overrides ----
 
-	// A .frtinputmap or .frtinputaction asset (Input.Legacy's) in a root that migrated its input files.
+	// A .frtinputmap or .frtinputaction asset (Input.Legacy's) in a root that migrated its input files. Beside the document it
+	// became - a branch made before the migration brings the old file back - the part would refuse it, so the message says to
+	// delete it: nothing reads it, and an old map has its document's primary name besides (NAME001, an error of both).
 	void CheckLegacyInput (const SFileData& File)
 	{
-		if (File.Class != EFileClass::Asset || (!importers::IsLegacyInputMapPath(File.MountPath) && !importers::IsLegacyInputActionPath(File.MountPath)))
+		const bool bMap = importers::IsLegacyInputMapPath(File.MountPath);
+		if (File.Class != EFileClass::Asset || (!bMap && !importers::IsLegacyInputActionPath(File.MountPath)))
 		{
 			return;
 		}
 		const SMount* mount = MountOf(File.MountPath);
 		if (mount == nullptr || !RecordsStep(*mount, DocumentsInputStep))
 		{
+			return;
+		}
+		const FStringView extension = bMap ? importers::LegacyInputMapExtension : importers::LegacyInputActionExtension;
+		const FString document = FString::Format("{}.frt", File.MountPath.LeftChop(extension.Len()));
+		SAssetData beside;
+		// A former path may resolve to a document elsewhere, so verify that its file is the one beside this one.
+		if (const std::optional<SRecordId> record = View.FindByPath(document); record.has_value() && View.GetRecord(*record, beside)
+			&& beside.MountPath.View().Equals<ESearchCase::IgnoreCase>(document)
+			&& beside.AssetType == (bMap ? EAssetTypeIndex::InputActionMap : EAssetTypeIndex::InputAction))
+		{
+			Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: {} beside it took its "
+				"place, so nothing reads it: carry over what a branch changed in it, if anything, and delete it with its .meta",
+				ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep, ToDisplayText(beside.MountPath)));
 			return;
 		}
 		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: run FRT.bat assets migrate "

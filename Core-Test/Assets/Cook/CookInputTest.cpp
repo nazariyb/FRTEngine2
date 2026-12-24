@@ -8,6 +8,8 @@
 //   file is in CookedSources.txt too, so a package ships no input file no part of the engine reads;
 // - a map document whose action reference names such a version 1 action fails the cook with COOK001, which says why the
 //   action has no cooked form;
+// - a version 1 action beside the document it became is left out like any other; a version 1 map there fails the cook with
+//   NAME001 on the document, whose primary name it has, until it is deleted;
 // - a second cook over the same DDC builds nothing.
 #include <gtest/gtest.h>
 
@@ -138,6 +140,52 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	EXPECT_EQ(key.Actions, 4u);
 	EXPECT_TRUE(key.State.bPressed);
 	EXPECT_EQ(key.State.Value, 1.0f);
+#endif
+}
+
+// What a merge from a branch made before the migration leaves: the old files beside their documents, with the GUIDs the
+// documents took over.
+TEST(CookInputTest, AnOldActionBesideItsDocumentIsLeftOutAndAnOldMapThereFailsTheCookUntilItIsDeleted)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
+#else
+	FRT_TEST_MEMORY_POOL();
+	namespace flyinput = test::flyinput;
+	const flyinput::SFlyInputFile& action = flyinput::Actions[3];
+	const FString oldMap = FString::Format("Input/{}{}", flyinput::Map.Name, flyinput::Map.Extension);
+	const FString oldAction = FString::Format("Input/{}{}", action.Name, action.Extension);
+	test::CInputPipeline project("Кук старе поруч");
+	project.WriteFlyInput();
+	project.Write(oldAction, action.Text, action.Guid);
+	project.Write(oldMap, flyinput::Map.Text, flyinput::Map.Guid);
+	project.Scan();
+	project.StartService();
+	const std::filesystem::path output = GetCookedDir(project.Tree.Tree.ProjectDir(), GetCurrentTarget());
+	const SCookResult refused = CookInput(project, output);
+	EXPECT_FALSE(refused.bSucceeded);
+	ASSERT_EQ(refused.Problems.size(), 1u) << test::rules::DescribeDiagnostics(refused.Problems).CStr();
+	EXPECT_EQ(refused.Problems.front().Code, Name001);
+	EXPECT_EQ(refused.Problems.front().Subject, "/Project/Input/IAM_Editor.frt");
+	EXPECT_TRUE(refused.Problems.front().Message.Contains("/Project/Input/IAM_Editor.frtinputmap")) << refused.Problems.front().Message.CStr();
+
+	std::error_code ec;
+	const std::filesystem::path content = project.Tree.Tree.ProjectContent();
+	EXPECT_TRUE(std::filesystem::remove(content / oldMap.ToPath(), ec)) << ec.value();
+	EXPECT_TRUE(std::filesystem::remove(content / FString::Format("{}.meta", oldMap).ToPath(), ec)) << ec.value();
+	project.Rescan("/Project/Input");
+	const SCookResult result = CookInput(project, output);
+	ASSERT_TRUE(result.bSucceeded) << test::rules::DescribeDiagnostics(result.Problems).CStr();
+	EXPECT_EQ(result.Report.Assets.size(), 5u);
+	ASSERT_EQ(result.Report.Excluded.size(), 1u);
+	EXPECT_EQ(result.Report.Excluded.front().Path, "/Project/Input/IA_MoveUp.frtinputaction");
+	EXPECT_EQ(result.Report.Excluded.front().Reason, NeverBuilt);
+	EXPECT_EQ(result.CookedSources.size(), 6u);
+	EXPECT_EQ(std::count(result.CookedSources.begin(), result.CookedSources.end(), FString("/Project/Input/IA_MoveUp.frtinputaction")), 1);
+	CCookedRegistry registry;
+	SDiagnostic error;
+	ASSERT_TRUE(registry.Mount(output / "Content", GetCurrentTarget(), &error)) << error.Message.CStr();
+	EXPECT_TRUE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(action.Guid).value_or(SGuid {}) })).has_value()) << "the document's GUID, still its";
 #endif
 }
 

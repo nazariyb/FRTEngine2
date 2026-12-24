@@ -48,9 +48,10 @@
  * records, minus the main assets whose importer (one this build has) names no build for them: nothing is ever built for
  * them, so nothing is cooked - a `.frtmat.yml`, as Material.Legacy names none since M7's piece C7d, and a version 1 input
  * file (`.frtinputmap`, `.frtinputaction`), as Input.Legacy names none, which a migrated root reports as MIG002, a warning
- * that fails no cook (M7 decisions 20 and 35); the report's excluded list says why. The `.frtmat.yml` ships raw, read by
- * nothing; an input file ships in no form, whatever leaves it out: CookedSources.txt lists it, since the document it became
- * is what a package reads. A record whose importer this build does not have (an unknown name, or a row without an
+ * that fails no cook (M7 decisions 20 and 35); the report's excluded list says why. A version 1 map beside the document it
+ * became does fail it, through the document: both have one primary name, an error of each (NAME001) until the old file is
+ * deleted. The `.frtmat.yml` ships raw, read by nothing; an input file ships in no form, whatever leaves it out:
+ * CookedSources.txt lists it, since the document it became is what a package reads. A record whose importer this build does not have (an unknown name, or a row without an
  * implementation) is not excluded, and its build fails the cook with BUILD001. Minus the target-excluded ones (§11.1: an
  * importer whose builder needs an RHI, for a target without one - every texture and variant for Win64-Headless, M8
  * decision 29), whose files CookedSources.txt lists when the main asset is one of them, since the target needs them in no
