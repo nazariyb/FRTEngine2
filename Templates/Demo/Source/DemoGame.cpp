@@ -66,8 +66,10 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 	// wait: BuildWorld is a loading phase, so it counts as no synchronous load of gameplay.
 	Context.WorldAssets.Preload({ SkullModel, DuckModel, SponzaModel, FloorMaterial, PillarMaterial, CubeMaterial, LightMaterial });
 	Context.WorldAssets.WaitUntilComplete();
-	const auto material = [&Context] (const assets::SAssetRefConst& Ref) { return Context.Assets.TryGet<SMaterial>(Ref); };
-	const auto model = [&Context] (const assets::SAssetRefConst& Ref) { return Context.Assets.TryGet<SRenderModel>(Ref); };
+	// LoadNow waits for nothing after that; unlike TryGet it also gives the handle of an asset that did not load, so its entity
+	// shows it once its file is repaired.
+	const auto material = [&Context] (const assets::SAssetRefConst& Ref) { return Context.Assets.LoadNow<SMaterial>(Ref); };
+	const auto model = [&Context] (const assets::SAssetRefConst& Ref) { return Context.Assets.LoadNow<SRenderModel>(Ref); };
 
 	World.Camera.Transform.SetTranslation(4.9f, 2.2f, -1.5f);
 	World.Camera.Transform.SetRotation(-0.038f, -1.356f, .0f);
