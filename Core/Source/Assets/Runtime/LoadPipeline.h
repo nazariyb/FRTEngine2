@@ -541,7 +541,7 @@ struct CStreamableManager::SImpl
 	uint32 NextPhaseId = 1u;
 	bool bInCallbacks = false;
 	uint32 OpenExpansions = 0u;                       // open requests with an SRequestExpansion
-	uint64 CatalogChanges = 0u;                       // the ids the catalog's change feed named so far
+	uint64 CatalogChanges = 0u;                       // the ids the catalog's change feed named and the modules replaced so far
 	std::vector<uint64> ChangedRecords;               // those it named since bundle requests last followed them (kept only while there are any)
 	uint64 FollowedEpoch = 0u;                        // FirstBoundEpoch when they last did: another one is a barrier since
 	// FirstBoundEpoch as of the last pump, wait round or CEngineAccess::OnModuleLoaded; while it is another one, no bundle
@@ -564,7 +564,10 @@ struct CStreamableManager::SImpl
 	// ---- Bundle requests ----
 	// Whether the catalog can say now what a bundle request holds: not during its initial scan or a module's replacement.
 	[[nodiscard]] bool CanExpandRequests () const;
-	// The replaced module's records are in (ExpandableEpoch): the requests that waited for them are expanded.
+	// The replaced module's records are in (ExpandableEpoch): requests may be expanded again, those admission holds anew, for
+	// they were expanded from the records before. True when a barrier ran since the last call.
+	bool AllowExpansion ();
+	// The same, and the requests that waited for it are expanded at once.
 	void ExpandWaitingRequests ();
 	// A request for Part: its primary assets as entries to begin with, the rest once it is expanded. bFixed: a query's.
 	CStreamableHandle MakeBundleRequest (SRequestPart Part, bool bFixed, ELoadPriority Priority, FStringView File, uint32 Line, uint32 SetTag = 0u);

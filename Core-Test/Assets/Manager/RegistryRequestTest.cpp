@@ -7,8 +7,8 @@
 // - a query's request is what CAssetManager::Query answers, in its order;
 // - a request made during the initial scan finds what the scan found;
 // - a member that stops shipping leaves a live request, and comes back when it ships again;
-// - a module that comes back unchanged moves nothing; one whose bundles or keys changed reaches the requests that live, and
-//   the ones made while it was away, once its records are gathered again.
+// - a module that comes back unchanged moves nothing; one whose bundles or keys changed reaches the requests that live, the
+//   ones made while it was away and the ones that admission held all the time, once its records are gathered again.
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
@@ -60,13 +60,14 @@ using test::manager::SPart;
 using test::manager::SWeapon;
 
 
-// A primary type of a module, before and after a change of its code: Badge moves from the bundle "UI" to "World", and Power,
-// which the first build gathers nothing of, becomes a key a query may name.
+// A primary type of a module, before and after a change of its code: Badge moves from the bundle "UI" to "World", Power, which
+// the first build gathers nothing of, becomes a key a query may name, and Grade has another default.
 namespace frt::test::registry_request
 {
 struct SRigBefore
 {
 	int32 Power = 0;
+	int32 Grade = 1;
 	assets::TSoftAssetRef<manager::SPart> Badge;
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
@@ -74,6 +75,7 @@ struct SRigBefore
 struct SRigAfter
 {
 	int32 Power = 0;
+	int32 Grade = 5;
 	assets::TSoftAssetRef<manager::SPart> Badge;
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
@@ -84,12 +86,14 @@ FRT_DECLARE_TYPE(frt::test::registry_request::SRigAfter, "RequestTest.Rig");
 
 FRT_REFLECT_STRUCT(frt::test::registry_request::SRigBefore, meta::Primary("TestRig"))
 	FRT_FIELD(Power, meta::NotSearchable)
+	FRT_FIELD(Grade, meta::CookTag)
 	FRT_FIELD(Badge, meta::Bundle("UI"))
 	FRT_FIELD(Body, meta::Bundle("World"))
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::test::registry_request::SRigAfter, meta::Primary("TestRig"))
 	FRT_FIELD(Power, meta::CookTag)
+	FRT_FIELD(Grade, meta::CookTag)
 	FRT_FIELD(Badge, meta::Bundle("World"))
 	FRT_FIELD(Body, meta::Bundle("World"))
 FRT_REFLECT_END()
@@ -233,7 +237,7 @@ public:
 	}
 
 	// Without a pump the initial scan has begun and cannot end: the registry commits what it finds in its pump alone.
-	void Start ()
+	void Start (uint64 CpuDataBudgetBytes = SStreamableDesc {}.CpuDataBudgetBytes)
 	{
 		FString error;
 		ASSERT_TRUE(Ddc.Open(Tree.Tree.Root / "Ddc", &error)) << error.CStr();
@@ -261,6 +265,7 @@ public:
 		desc.BuildProvider = Service.get();
 		desc.WorkerPool = &Pool;
 		desc.Heap = &Heap;
+		desc.CpuDataBudgetBytes = CpuDataBudgetBytes;
 		Streamable = std::make_unique<CStreamableManager>(desc);
 		SetDataTypesPool(&GetCpuDataPool(*Streamable));
 		Assets = std::make_unique<CAssetManager>(SAssetManagerDesc { .Catalog = Catalog.get(), .Streamable = Streamable.get() });
@@ -331,16 +336,20 @@ public:
 };
 
 /**
- * The module that has the rig's type, over a world that has nothing in flight. Replace is a reload as CEngine::ReloadGameModule
- * runs it: the module's release, Inside while it is away, its types from the new build, every listener told of the load, and the
- * asset stage's resume.
+ * The module that has the rig's type, over a world that has nothing in flight. Unload and Load are the two halves of a reload as
+ * CEngine::ReloadGameModule runs it: the module's release; its types from the new build, every listener told of the load, and
+ * the asset stage's resume.
  */
 class CRigModule
 {
 public:
 	explicit CRigModule (const reflect::STypeDesc* Rig) { Types.emplace({ Rig }, "Core-Test.Rig"); }
 
-	void Unload () { Types.reset(); }
+	void Unload (CRequestWorld& World)
+	{
+		RunBarrier(World, Types->GetImage());
+		Types.reset();
+	}
 
 	void Load (CRequestWorld& World, const reflect::STypeDesc* Rig, bool bChanged)
 	{
@@ -355,6 +364,14 @@ public:
 	}
 
 private:
+	static void RunBarrier (CRequestWorld& World, const platform::SModuleImage& Image)
+	{
+		platform::SModuleReleaseSteps steps;
+		steps.DrainPool = [&World] { World.Pool.CancelAllAndDrain(); };
+		platform::RunModuleRelease(Image, steps);
+		World.Pool.BumpEpoch();
+	}
+
 	std::optional<test::CScopedTestTypes> Types;
 };
 }
@@ -539,7 +556,7 @@ TEST(RegistryRequestTest, AModuleThatComesBackUnchangedMovesNoMember)
 	for (const bool bFramesWithout : { false, true })
 	{
 		SCOPED_TRACE(bFramesWithout ? "frames without the module" : "back at once");
-		module.Unload();
+		module.Unload(world);
 		EXPECT_EQ(world.StateOf(rig), EAssetState::Unbound);
 		for (uint32 i = 0u; i < (bFramesWithout ? 5u : 0u); ++i)
 		{
@@ -578,7 +595,7 @@ TEST(RegistryRequestTest, WhatAModuleBringsBackChangedReachesTheRequestsBeforeAn
 	ASSERT_EQ(IdsOf(ui), (std::vector<SAssetId64> { big, badge }));
 	ASSERT_EQ(IdsOf(whole), IdsOf({ "Rigs/Big.frt", "Parts/Body.frt" }));
 
-	module.Unload();
+	module.Unload(world);
 	const SAssetQuery strongRigs = SAssetQuery().Where(&SRigAfter::Power, ECompare::Ge, 10);
 	CStreamableHandle query = world.Assets->LoadByQuery(strongRigs);
 	CStreamableHandle live = world.Assets->LoadPrimary(IdOf("Rigs/Small.frt"), { "UI" });
@@ -605,5 +622,70 @@ TEST(RegistryRequestTest, WhatAModuleBringsBackChangedReachesTheRequestsBeforeAn
 	const TAssetPtr<SRigAfter> rig = query.Get<SRigAfter>();
 	ASSERT_TRUE(rig);
 	EXPECT_EQ(rig->Power, 20);
+}
+
+/**
+ * Three requests that admission holds when the module goes: a query's, a combined one and a live one. The rigs' payloads, which
+ * kept the pool over its budget, go with the module, so the host's resume admits all three at once, before any frame. What they
+ * were expanded to came from the old build's records; what they load is what the new build's say.
+ */
+TEST(RegistryRequestTest, WhatAdmissionHoldsThroughAReloadIsReadFromTheNewBuildsRecords)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::manager::CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CRigModule module(test::TypeDescOf<SRigBefore>());
+	CRequestWorld world;
+	world.WriteParts({ "Badge", "Weight" });
+	world.Write("Rigs/Big.frt", "$type: RequestTest.Rig\nGrade: 2\nBadge: /Project/Parts/Badge.frt\n");
+	world.Write("Rigs/Small.frt", "$type: RequestTest.Rig\n");
+	world.Start(1u);
+	const SAssetId64 big = IdOf("Rigs/Big.frt");
+	const SAssetId64 little = IdOf("Rigs/Small.frt");
+	const SAssetId64 badge = IdOf("Parts/Badge.frt");
+	const SAssetId64 weight = IdOf("Parts/Weight.frt");
+	const auto load = [&] (SAssetId64 Id) { return world.Streamable->Request(std::span<const SAssetId64>(&Id, 1u), ELoadPriority::High); };
+	CStreamableHandle filler = load(weight);
+	ASSERT_TRUE(world.RunUntilIdle());
+	ASSERT_EQ(world.StateOf(weight), EAssetState::Ready);
+
+	// A combined request has something to expand only when its sources wait for the scan or, as here, for a module.
+	module.Unload(world);
+	CStreamableHandle query = world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Lt, 3).OrderBy("Grade", false));
+	CStreamableHandle live = world.Assets->LoadPrimary(big, { "UI" });
+	CStreamableHandle sources[] = { world.Assets->LoadPrimary(big, { "UI" }), world.Assets->LoadPrimary(little, { "UI" }) };
+	CStreamableHandle combined = CStreamableHandle::Combine(sources);
+	for (CStreamableHandle& source : sources)
+	{
+		source.Release();
+	}
+	module.Load(world, test::TypeDescOf<SRigBefore>(), false);
+	CStreamableHandle rig = load(little);
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		world.Pump();
+		return rig.IsComplete();
+	}, std::chrono::seconds(60)));
+	filler.Release();
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.Pump();
+	}
+	ASSERT_EQ(world.StateOf(weight), EAssetState::Registered) << "the rig alone keeps the pool over its budget";
+	ASSERT_EQ(world.Streamable->GetStats().AdmissionWaiting, 3u);
+	ASSERT_EQ(IdsOf(query), (std::vector<SAssetId64> { big, little }));
+	ASSERT_EQ(IdsOf(live), (std::vector<SAssetId64> { big, badge }));
+	ASSERT_EQ(IdsOf(combined), (std::vector<SAssetId64> { big, badge, little }));
+
+	module.Unload(world);
+	module.Load(world, test::TypeDescOf<SRigAfter>(), true);
+	EXPECT_EQ(world.Streamable->GetStats().AdmissionWaiting, 0u) << "before any frame";
+	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big })) << "the other's grade is 5 now";
+	EXPECT_EQ(IdsOf(live), (std::vector<SAssetId64> { big }));
+	EXPECT_EQ(IdsOf(combined), (std::vector<SAssetId64> { big, little }));
+	ASSERT_TRUE(world.RunUntilIdle([&] { EXPECT_NE(world.StateOf(badge), EAssetState::Ready) << "no request asks for it"; }));
+	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big }));
+	EXPECT_EQ(IdsOf(combined), (std::vector<SAssetId64> { big, little }));
+	EXPECT_TRUE(world.IsLoaded(query) && world.IsLoaded(live) && world.IsLoaded(combined));
 }
 #endif

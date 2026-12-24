@@ -574,6 +574,65 @@ TEST(BundleRequest, AdmissionDecidesForTheWholeExpansion)
 	world.World.Engine().UnregisterPool(pool);
 }
 
+// A module is replaced while admission holds a live request and a combined one, and their bundle lists something else when it is
+// back; no change of a record says so. Whatever admits them first - the host's resume, a wait or a frame, with room in the pool
+// again, or a raised priority without it - admits what the bundle lists now.
+TEST(BundleRequest, WhatAdmissionHoldsIsReadAgainOnceAModuleIsBack)
+{
+	enum class EFirst : uint8 { Resume, Priority, Wait, Frame };
+	for (const EFirst first : { EFirst::Resume, EFirst::Priority, EFirst::Wait, EFirst::Frame })
+	{
+		SCOPED_TRACE(static_cast<uint32>(first));
+		CFakePool pool;
+		CBundleWorld world;
+		pool.Attach(world.World, world.World.Types.Blob);
+		world.AddBlobs(2u, 5u);
+		world.AddModel(1u, {});
+		world.AddWeapon(1u, "Rifle");
+		world.SetBundle(1u, "UI", { 2u, 3u });
+		CStreamableHandle full = world.World.Get().Request(std::vector<SAssetId64> { TestId(5u) });
+		ASSERT_TRUE(world.Finish(full));
+		pool.Budget = 5u;
+		CStreamableHandle live;
+		CStreamableHandle combined;
+		ReplaceModule(world.World, [&]
+		{
+			live = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+			CStreamableHandle source = world.Manager.LoadPrimary(TestId(1u), { "UI" });
+			combined = CStreamableHandle::Combine(std::span<CStreamableHandle>(&source, 1u));
+		});
+		world.World.Pump();
+		ASSERT_EQ(world.World.Get().GetStats().AdmissionWaiting, 2u);
+		ASSERT_EQ(NumbersOf(combined), Join({ { 1u }, ById({ 2u, 3u }) }));
+
+		platform::SModuleReleaseSteps steps;
+		steps.DrainPool = [&] { world.World.Pool.CancelAllAndDrain(); };
+		platform::RunModuleRelease({}, steps);
+		world.World.Pool.BumpEpoch();
+		world.SetBundle(1u, "UI", { 3u, 4u });
+		pool.Budget = first == EFirst::Priority ? 5u : ~0ull;
+		if (first == EFirst::Resume || first == EFirst::Priority)
+		{
+			world.World.Engine().OnModuleLoaded();
+		}
+		if (first == EFirst::Priority)
+		{
+			live.SetPriority(ELoadPriority::High);
+			combined.SetPriority(ELoadPriority::High);
+		}
+		if (first == EFirst::Frame)
+		{
+			world.World.Pump();
+		}
+		ASSERT_TRUE(world.Finish(live));
+		ASSERT_TRUE(world.Finish(combined));
+		EXPECT_EQ(NumbersOf(live), Join({ { 1u }, ById({ 3u, 4u }) }));
+		EXPECT_EQ(NumbersOf(combined), Join({ { 1u }, ById({ 3u, 4u }) }));
+		EXPECT_EQ(world.ReadsOf(2u), 0u);
+		world.World.Engine().UnregisterPool(pool);
+	}
+}
+
 // Twenty members that each need a blob of their own, with their primary asset: one batch at the backend.
 TEST(BundleRequest, AnExpansionWithItsClosuresIsOneBatch)
 {

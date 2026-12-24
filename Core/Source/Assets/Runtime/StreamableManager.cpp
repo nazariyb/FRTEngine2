@@ -2926,7 +2926,7 @@ uint32 CStreamableManager::SImpl::WaitRound (EPumpScope Scope)
 	{
 		ResumeAfterBarrier(false);   // a barrier with no module load after it (an exit): resumed by the first pump
 	}
-	ExpandableEpoch = FirstBoundEpoch;   // the requests that waited for a module are expanded below
+	(void)AllowExpansion();   // the requests that waited for a module are expanded below
 	uint32 progressed = Pool.PumpCompletions();
 	++NoWaitDepth;   // a registry callback or the provider's commit may not wait (§8.11)
 	Catalog.Tick(Scope);
@@ -3218,7 +3218,7 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	{
 		ResumeAfterBarrier(false);   // a barrier with no module load after it (an exit)
 	}
-	ExpandableEpoch = FirstBoundEpoch;   // the requests that waited for a module are expanded in step 2
+	(void)AllowExpansion();   // the requests that waited for a module are expanded in step 2
 
 	// 1. Zero refs: Ready goes Cached, a load nobody wants stops; a ref taken in between wins (the drain re-checks).
 	uint32 progressed = Table.DrainZeroQueue([this] (HAsset Slot) { OnZero(Slot); });

@@ -1053,9 +1053,21 @@ bool CStreamableManager::SImpl::CanExpandRequests () const
 	return !bGated && ExpandableEpoch == FirstBoundEpoch && Catalog.IsInitialScanComplete();
 }
 
+bool CStreamableManager::SImpl::AllowExpansion ()
+{
+	if (std::exchange(ExpandableEpoch, FirstBoundEpoch) == FirstBoundEpoch)
+	{
+		return false;
+	}
+	// Counted here, before anything is admitted: the barrier unloaded the module's payloads, so a pool may have room now for
+	// what it held back, and the change feed names the module's records only in the next pump or wait round, if at all.
+	++CatalogChanges;
+	return true;
+}
+
 void CStreamableManager::SImpl::ExpandWaitingRequests ()
 {
-	if (std::exchange(ExpandableEpoch, FirstBoundEpoch) != FirstBoundEpoch)
+	if (AllowExpansion())
 	{
 		(void)ResolvePendingRequests();
 		(void)AdvanceLoads();
@@ -1341,7 +1353,6 @@ uint32 CStreamableManager::SImpl::FollowCatalogChanges ()
 		return 0u;
 	}
 	FollowedEpoch = FirstBoundEpoch;
-	CatalogChanges += bEveryOne ? 1u : 0u;   // the requests admission holds expand again too, before it admits them
 	std::vector<uint64> changed = std::exchange(ChangedRecords, {});
 	std::sort(changed.begin(), changed.end());
 	std::vector<std::pair<uint64, uint32>> follow;   // in issue order, so that what they load is the same in every run
