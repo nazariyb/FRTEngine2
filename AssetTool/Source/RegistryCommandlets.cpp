@@ -880,23 +880,13 @@ std::vector<FString> ReadCookedColumn (const assets::SCatalogView& View, const S
 }
 
 /**
- * query --cooked: the query as CAssetManager::Query (or QueryRows) runs it in a package, in the package's order. The columns
- * are what the package holds: $Name, $Type, $Path and each cooked key of the results' types, or the ones --columns names.
+ * The query as CAssetManager::Query (or QueryRows) runs it in a package, in the package's order, over the catalog's view. The
+ * columns are what the package holds: $Name, $Type, $Path and each cooked key of the results' types, or the ones --columns
+ * names. ExitCode once it is printed.
  */
-int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, assets::ETarget Target)
+int32 AnswerCookedQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, const assets::SCatalogView& view,
+	const assets::ICatalog& Catalog, int32 ExitCode)
 {
-	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "query", {}, run); result != ExitSuccess)
-	{
-		return result;
-	}
-	SCookedQueries cooked;
-	const int32 exitCode = MakeCookedQueries(Context, "query", *run.Registry, Target, cooked);
-	if (cooked.Catalog == nullptr)
-	{
-		return exitCode;
-	}
-	const assets::SCatalogView& view = cooked.Data.View;
 	SDiagnostic error;
 	std::vector<SCookedResult> results;
 	const auto fail = [&]
@@ -910,7 +900,7 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 	if (Query.Records == assets::ERecordScope::Rows)
 	{
 		std::vector<assets::SRowKey> rows;
-		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, rows, error))
+		if (!assets::RunCatalogQuery(view, Catalog, Query, rows, error))
 		{
 			return fail();
 		}
@@ -920,7 +910,7 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 			result.Table = assets::FindCatalogRowTable(view, row.Table);
 			result.Row = *assets::FindCatalogRow(*result.Table, row.RowId);
 			result.Id = FString::Format("{:016x}", row.RowId);
-			cooked.Catalog->GetDebugName(row.Table, result.Path);
+			Catalog.GetDebugName(row.Table, result.Path);
 			result.Path += '#';
 			for (const FString& name : ReadCookedColumn(view, result, "$Name", nullptr))
 			{
@@ -931,21 +921,25 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 	else
 	{
 		std::vector<assets::SAssetId64> ids;
-		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, ids, error))
+		if (!assets::RunCatalogQuery(view, Catalog, Query, ids, error))
 		{
 			return fail();
 		}
-		// The type is the registry's to say, not the catalog's: Find there is the loader's, and walks what each asset loads from.
-		const assets::CRegistryView& records = run.Registry->Live();
 		for (const assets::SAssetId64 id : ids)
 		{
-			assets::SAssetData data;
-			(void)records.GetRecord(*records.Find(id), data);
+			// The type is the view's to say, not the catalog's: a dev catalog's Find is the loader's, and walks what an asset loads from.
 			SCookedResult& result = results.emplace_back();
-			result.Table = assets::FindCatalogTypeTable(view, data.Type);
-			result.Row = *assets::FindCatalogRow(*result.Table, id.Value);
+			for (const assets::SCatalogTable& table : view.Types)
+			{
+				if (const std::optional<uint32> row = assets::FindCatalogRow(table, id.Value))
+				{
+					result.Table = &table;
+					result.Row = *row;
+					break;
+				}
+			}
 			result.Id = FString::Format("{:016x}", id.Value);
-			cooked.Catalog->GetDebugName(id, result.Path);
+			Catalog.GetDebugName(id, result.Path);
 		}
 	}
 
@@ -1019,7 +1013,39 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 	}
 	Context.Print(FString::Format("{} record(s)", results.size()));
 	Context.PrintJson(CJsonObject().AddUInt("shown", results.size()));
-	return exitCode;
+	return ExitCode;
+}
+
+// query --cooked: over what a package of Target would hold, made from the registry as the cook makes it.
+int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, assets::ETarget Target)
+{
+	SRegistryRun run;
+	if (const int32 result = OpenRegistry(Context, "query", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	SCookedQueries cooked;
+	const int32 exitCode = MakeCookedQueries(Context, "query", *run.Registry, Target, cooked);
+	return cooked.Catalog != nullptr ? AnswerCookedQuery(Context, Text, Query, cooked.Data.View, *cooked.Catalog, exitCode) : exitCode;
+}
+
+// query --cooked-registry=<file>: over a cook's or a package's own AssetRegistry.bin, whatever target it is for, mounted as
+// its executable mounts it. No registry is scanned.
+int32 RunCookedRegistryQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, FStringView Argument)
+{
+	const std::filesystem::path file = std::filesystem::absolute(Argument.ToPath());
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
+	if (!bytes)
+	{
+		return Context.Fail(ExitUsage, FString::Format("query: --cooked-registry={} cannot be read", ToDisplayText(FString::FromPath(file))));
+	}
+	assets::CCookedRegistry registry;
+	SDiagnostic error;
+	if (!registry.MountBytes(std::move(*bytes), {}, FString::FromPath(file), &error))
+	{
+		return Context.Fail(ExitProblems, FString::Format("query: {} {}", FormatDiagnosticCode(error.Code), error.Message));
+	}
+	return AnswerCookedQuery(Context, Text, Query, *registry.GetView(), registry, ExitSuccess);
 }
 }
 
@@ -1032,7 +1058,8 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
  * key), $Path ("<table>#<key>") and every tag key of the rows' types that is not Hidden, in column order
  * (CollectColumnKeys), enums by name and numbers with their units, as the Data Browser shows them.
  * --cooked[=<target>] runs the query as a package of that target (without one: this executable's) would: over what ships
- * alone, COOK004 for what a package has not (RunCookedQuery).
+ * alone, COOK004 for what a package has not (RunCookedQuery). --cooked-registry=<file> runs it over that cook's own
+ * AssetRegistry.bin (RunCookedRegistryQuery).
  */
 int32 RunQuery (CCommandletContext& Context)
 {
@@ -1047,7 +1074,12 @@ int32 RunQuery (CCommandletContext& Context)
 		text += argument;
 	}
 
+	const std::optional<FString> cookedRegistry = Context.FindOption("cooked-registry");
 	std::optional<assets::ETarget> cookedTarget;
+	if (Context.HasOption("cooked-registry") || (cookedRegistry && (cookedRegistry->IsEmpty() || AsksForCooked(Context))))
+	{
+		return Context.Fail(ExitUsage, "query: --cooked-registry=<file> takes a cook's AssetRegistry.bin, and no --cooked beside it");
+	}
 	if (AsksForCooked(Context))
 	{
 		cookedTarget = FindCookedTarget(Context, "query");
@@ -1117,6 +1149,10 @@ int32 RunQuery (CCommandletContext& Context)
 	if (cookedTarget)
 	{
 		return RunCookedQuery(Context, text, *query, *cookedTarget);
+	}
+	if (cookedRegistry)
+	{
+		return RunCookedRegistryQuery(Context, text, *query, *cookedRegistry);
 	}
 
 	SRegistryRun run;
@@ -2493,19 +2529,18 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 	{
 		return Context.Fail(ExitUsage, FString::Format("dump cooked-registry: {} cannot be read", ToDisplayText(FString::FromPath(file))));
 	}
-	std::vector<uint8> copy = *bytes;
 	assets::CCookedRegistry registry;
 	assets::SCookedMountOptions options;
 	options.bRemapTypes = false;
 	SDiagnostic error;
-	if (!registry.MountBytes(std::move(*bytes), options, FString::FromPath(file), &error))
+	if (!registry.MountMemory(*bytes, options, FString::FromPath(file), &error))
 	{
 		return Context.Fail(ExitProblems, FString::Format("dump cooked-registry: {} {}", FormatDiagnosticCode(error.Code), error.Message));
 	}
 	assets::CCookedRegistry remapped;
 	const assets::SCookedMountOptions remap;
 	SDiagnostic remapError;
-	const bool bRemaps = remapped.MountBytes(std::move(copy), remap, FString::FromPath(file), &remapError);
+	const bool bRemaps = remapped.MountMemory(*bytes, remap, FString::FromPath(file), &remapError);
 	if (Context.bJson)
 	{
 		Context.PrintJson(CJsonObject().AddString("kind", "cooked-registry").AddString("target", registry.GetTargetName())
@@ -2516,12 +2551,10 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 		{
 			const assets::SCookedType* assetType = registry.GetAssetType(r);
 			const assets::SCookedType* type = registry.GetType(r);
-			// A raw record (M7 decision 11): "raw" true, its mount path as "name", no chunk.
 			Context.PrintJson(CJsonObject().AddString("kind", "record").AddString("id", FString::Format("{:016x}", registry.GetIds()[r]))
 				.AddString("guid", registry.GetAssetId(r).Guid.ToString()).AddString("assetType", assetType != nullptr ? assetType->Name : FStringView())
 				.AddString("type", type != nullptr ? type->Name : FStringView()).AddString("name", registry.GetDebugNameOf(r))
-				.AddUInt("chunks", registry.GetChunkRange(r).second)
-				.AddBool("raw", (registry.GetRecordFlags(r) & assets::cooked_registry::RecordFlagRaw) != 0u));
+				.AddUInt("chunks", registry.GetChunkRange(r).second));
 		}
 		return ExitSuccess;
 	}
@@ -2547,7 +2580,8 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
  * through ReadCookedMeshPayload (each chunk's raw size and BLAKE3-160 on its chunk line), and a model's imports in order
  * (mesh, then materials in Assimp order, each named by the registry) through ReadCookedModel - a
  * loose cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
- * (CCookedRegistry::DumpText: raw records marked with their mount paths) with whether this executable would mount it.
+ * (CCookedRegistry::DumpText: the records, and what runtime queries, bundles and primary names read) with whether this
+ * executable would mount it.
  * dump bundles <asset> (DumpBundles) and dump types [--cooked[=<target>]] (DumpTypes): a primary asset's bundles, and the
  * record types with their keys or what ships of them.
  * Exit 1 when a chunk does not match its hash, the file is no cooked registry, or a shipped record is not settled.

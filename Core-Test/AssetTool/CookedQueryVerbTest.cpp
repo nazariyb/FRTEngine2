@@ -1,10 +1,11 @@
 // AssetTool's verbs over what a package would hold (design §10.6, §13.1), on a scratch project whose rule file ships two of
 // the engine's keys: `query --cooked` answers a runtime query as the package does - its records, its columns, its order, its
-// refusals - for this executable's target or a named one, `dump types` tells which keys ship and `--cooked` what ships of
-// them, and `dump bundles` refuses an asset that is not primary. With the test game's types besides: `dump bundles` prints a
-// bundle's members, what a member brings by its own bundle and what the package leaves out; `query`, with --cooked and
-// without, and `dump types --cooked` answer with every record's computed tags; a name an asset had before finds it in a query,
-// and `explain` lists those names. Release builds no AssetTool: skipped there.
+// refusals - for this executable's target or a named one, `query --cooked-registry` of a file a cook wrote, `dump types`
+// tells which keys ship and `--cooked` what ships of them, and `dump bundles` refuses an asset that is not primary. With the
+// test game's types besides: `dump bundles` prints a bundle's members, what a member brings by its own bundle and what the
+// package leaves out; `query`, with --cooked and without, and `dump types --cooked` answer with every record's computed tags,
+// and a cook from cold ships those of thousands; a name an asset had before finds it in a query, and `explain` lists those
+// names. Release builds no AssetTool: skipped there.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -21,6 +22,8 @@
 #include "TestGame/TestGame.h"
 #include "TestProcess.h"
 
+#include "Assets/Cook/Cooker.h"
+#include "Assets/Targets.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
@@ -184,6 +187,37 @@ TEST_F(CookedQueryVerbTest, ACookedQueryAnswersWithThePackagesRecordsColumnsAndO
 	EXPECT_TRUE(headless.Output.Contains("0 record(s)")) << "a target with no RHI has no textures: " << headless.Output.CStr();
 }
 
+// The file a cook wrote answers as `--cooked` does; the project behind it has moved on.
+TEST_F(CookedQueryVerbTest, ACookedRegistryFileAnswersAQueryAsThePackageItIsPartOf)
+{
+	// The row type is no type of this project, which a cook does not take.
+	std::error_code ec;
+	std::filesystem::remove_all(Tree->Tree.ProjectContent() / "Tables", ec);
+	const test::SProcessResult cook = Run({ "cook", "--target=Win64-D3D12" });
+	ASSERT_EQ(cook.ExitCode, 0) << cook.Errors.CStr() << cook.Output.CStr();
+	const FString file = FString::FromPath(assets::GetCookedDir(Tree->Tree.ProjectDir(), assets::ETarget::Win64_D3D12) / "Content" / "AssetRegistry.bin");
+	const std::vector<FString> query { "query", "type:Texture order:Width", "--json" };
+	const auto with = [] (std::vector<FString> Arguments, const FString& More) { Arguments.push_back(More); return Arguments; };
+	const test::SProcessResult project = Run(with(query, "--cooked=Win64-D3D12"));
+	ASSERT_EQ(LinesOf(project.Output).size(), 3u) << project.Output.CStr() << project.Errors.CStr();
+	WriteImage("Art/Clay.tga", 8u);
+	const test::SProcessResult cooked = Run(with(query, "--cooked-registry=" + file));
+	EXPECT_EQ(cooked.ExitCode, 0) << cooked.Errors.CStr();
+	EXPECT_EQ(LinesOf(cooked.Output), LinesOf(project.Output));
+	EXPECT_EQ(LinesOf(Run(with(query, "--cooked=Win64-D3D12")).Output).size(), 4u) << "the project has one more";
+
+	const test::SProcessResult uncooked = Run({ "query", "type:Texture Height>1", "--cooked-registry=" + file });
+	EXPECT_EQ(uncooked.ExitCode, 2);
+	EXPECT_TRUE(uncooked.Errors.Contains("COOK004 `Height` is not cooked for `frt.Texture`")) << uncooked.Errors.CStr();
+	EXPECT_EQ(Run({ "query", "type:Texture", "--cooked-registry=" + file, "--cooked" }).ExitCode, 2) << "one of the two";
+	EXPECT_EQ(Run({ "query", "type:Texture", "--cooked-registry" }).ExitCode, 2) << "no file";
+	EXPECT_EQ(Run({ "query", "type:Texture", "--cooked-registry=" + file + ".none" }).ExitCode, 2);
+	ASSERT_TRUE(platform::WriteFileText(Tree->Tree.ProjectDir() / "Other.bin", "no registry"));
+	const test::SProcessResult other = Run({ "query", "type:Texture", "--cooked-registry=Other.bin" });
+	EXPECT_EQ(other.ExitCode, 1);
+	EXPECT_TRUE(other.Errors.Contains("LOAD005")) << other.Errors.CStr();
+}
+
 TEST_F(CookedQueryVerbTest, ACookedQueryRefusesWhatAPackageLacks)
 {
 	const test::SProcessResult uncooked = Run({ "query", "type:Texture Height>1", "--cooked" });
@@ -274,6 +308,49 @@ TEST_F(CookedQueryGameTest, AVerbThatAnswersByComputedTagsWaitsForThem)
 	const test::SProcessResult types = Run({ "dump", "types", "--cooked" });
 	EXPECT_EQ(types.ExitCode, 0) << types.Errors.CStr();
 	EXPECT_EQ(LineAfter(types.Output, "TestGame.Kit: 3 asset(s), 0 sub-asset(s)"), "  $Name Name, $PrimaryName Name, PartCount Int64") << types.Output.CStr();
+}
+
+// The kits' tags take the main thread longer than one frame gives them, and nothing has them yet: the cook waits for all of them
+// and writes what one writes that finds them in the registry's snapshot and the payloads in the DDC.
+TEST_F(CookedQueryGameTest, ACookFromColdHoldsEveryComputedTagAndWritesWhatAWarmOneDoes)
+{
+	constexpr uint32 KitCount = 2000u;
+	std::error_code ec;
+	std::filesystem::remove_all(Tree->Tree.ProjectContent() / "Tables", ec);   // its row type is none of the game's
+	std::vector<FString> expected { "$Name     PartCount" };
+	for (uint32 i = 0u; i < KitCount; ++i)
+	{
+		FString text("$type: TestGame.Kit\n");
+		for (uint32 part = 0u; part < i % 4u; ++part)
+		{
+			text += FString::Format("{}  - {}\n", part == 0u ? "Parts:\n" : "", RefTo(FString::Format("Kits/Kit_{:04}.frt", part)));
+		}
+		Write(FString::Format("Kits/Kit_{:04}.frt", i), text);
+		expected.push_back(FString::Format("Kit_{:04}  {}", i, i % 4u));
+	}
+	expected.push_back(FString::Format("{} record(s)", KitCount));
+	const std::filesystem::path file = assets::GetCookedDir(Tree->Tree.ProjectDir(), assets::ETarget::Win64_D3D12) / "Content" / "AssetRegistry.bin";
+	const auto cook = [&] (const char* Which)
+	{
+		const test::SProcessResult run = Run({ "cook", "--target=Win64-D3D12" });
+		EXPECT_EQ(run.ExitCode, 0) << Which << ": " << run.Errors.CStr() << run.Output.CStr();
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
+		EXPECT_TRUE(bytes.has_value()) << Which;
+		return bytes.value_or(std::vector<uint8> {});
+	};
+	const std::vector<uint8> cold = cook("the first cook");
+	ASSERT_FALSE(cold.empty());
+	const test::SProcessResult query = Run({ "query", "type:TestGame.Kit order:$Name", "--columns=$Name,PartCount", "--limit=100000",
+		"--cooked-registry=" + FString::FromPath(file) });
+	EXPECT_EQ(query.ExitCode, 0) << query.Errors.CStr();
+	const std::vector<FString> lines = LinesOf(query.Output);
+	ASSERT_EQ(lines.size(), expected.size());
+	EXPECT_EQ(std::mismatch(lines.begin(), lines.end(), expected.begin()).first - lines.begin(), static_cast<ptrdiff_t>(lines.size()))
+		<< "the first line that is another";
+	const test::SProcessResult scan = Run({ "scan" });
+	EXPECT_EQ(scan.ExitCode, 0) << scan.Errors.CStr() << scan.Output.CStr();
+	const std::vector<uint8> warm = cook("the second cook");
+	EXPECT_TRUE(cold == warm) << cold.size() << " and " << warm.size() << " bytes";
 }
 
 TEST_F(CookedQueryGameTest, ANameAnAssetHadBeforeFindsItAndExplainListsIt)

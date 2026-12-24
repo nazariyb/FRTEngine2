@@ -8,6 +8,7 @@
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
+#include "Assets/Catalog/CatalogView.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Io/ChunkCodec.h"
 #include "Assets/Io/IoTypes.h"
@@ -19,19 +20,20 @@
 
 
 /**
- * The cooked registry's writer (AssetManager-Design §5.10; M6 decision 34, M7 decision 11, M8 decision 29; pieces I6, I7,
- * I8): one SCookedRegistryDesc in, the bytes of `Content/AssetRegistry.bin` out, in the format Assets/Catalog/CookedRegistry.h
- * lays out (cooked_registry::FormatVersion, 2: raw records). A cooked sub-asset (M8: a texture's `variant:<Space>`) is a
- * record like any other - its SAssetId's SubId, its own chunks, its own PATHS entries "file#label" - which format 2's
- * layout already holds, so M8 changes no byte of the format and the version stays 2. Pure: no I/O, no
- * registry, no global but the hash functions, so the same description always gives the same bytes (two cooks of the same
- * inputs are byte-identical, `cook --verify`), and a test can write a registry of synthetic records straight through it
- * (CookedRegistryTest's mount fixture). The cooker (Assets/Cook/Cooker.h) fills the description from the asset registry.
+ * The cooked registry's writer (AssetManager-Design §5.10; M6 decision 34, M8 decision 29; pieces I6, I7, I8): one
+ * SCookedRegistryDesc in, the bytes of `Content/AssetRegistry.bin` out, in the format Assets/Catalog/CookedRegistry.h
+ * lays out (cooked_registry::FormatVersion). A cooked sub-asset (a texture's `variant:<Space>`) is a record like any other -
+ * its SAssetId's SubId, its own chunks, its own PATHS entries "file#label". No I/O and no asset registry, and of globals only
+ * the hash functions and, for the view's types, the type registry: the same description always gives the same bytes (two cooks
+ * of the same inputs are byte-identical, `cook --verify`), and a test can write a registry of synthetic records straight
+ * through it (CookedRegistryTest's mount fixture). The cooker (Assets/Cook/Cooker.h) fills the description from the asset
+ * registry.
  *
  * Order. Records go out ascending by SAssetId64 (IDS; the record index is the slot index), whatever order the description
- * lists them in; TYPES ascending by (kind, name bytes); CHUNKS by (asset, index); ALIASES, PATHS and PRIMARY by their keys;
- * STRINGS interned in that order (types, their former names, then primary aliases and names in record order); NAMES in
- * record order. Hard dependencies keep the description's order per record, each target once.
+ * lists them in; TYPES ascending by (kind, name bytes); CHUNKS by (asset, index); ALIASES, PATHS, PRIMARY and BUNDLES by
+ * their keys; TYPETABLES and ROWTABLES as the view has them. STRINGS starts with the view's pool as it is, then interns the
+ * types and their former names, the tables' column names, then the primary aliases and names and the bundle names in record
+ * order; NAMES in record order. Hard dependencies keep the description's order per record, each target once.
  *
  * Refusals (false, the reason in OutError; nothing is written): a record without an id or asset type, two records with
  * one SAssetId64, a type name no SCookedTypeDesc describes (or of the wrong kind), two type names with one NameHash, more
@@ -39,7 +41,10 @@
  * maps to two ids, two different paths (or primary names) with one hash and different records - the collisions COOK002
  * names (the cooker checks them first, to name the assets; this is the writer's own guard) - and one path (under the
  * portable fold) given to two records, which is no collision but the caller's to settle (the cooker gives each path to
- * the record dev's FindByPath resolves it to); a raw record (RecordFlagRaw) with a chunk or without its mount path.
+ * the record dev's FindByPath resolves it to); two bundle names with one hash (COOK002 too), a bundle member that no record
+ * is; a table of the view whose type this process does not register or whose arrays do not fit its rows; more entries or
+ * bytes than the format's u32 counts and offsets hold. Whether the view is of these records is the mount's to check, which
+ * the cooker does with what it wrote.
  *
  * Compiled in every configuration; only the cooker and Core-Test call it (FRT_WITH_DEV_TOOLS hosts).
  */
@@ -75,6 +80,13 @@ struct SCookedChunkDesc
 	hash::SContentHash RawHash;
 };
 
+// A primary asset's bundle, by its declared name.
+struct SCookedBundleDesc
+{
+	FString Name;
+	std::vector<SAssetId64> Members;   // records of the cook, in any order; none: the bundle is there and nothing of it ships
+};
+
 struct SCookedRecordDesc
 {
 	SAssetId Id;                    // its SAssetId64 is MakeAssetId64(Id)
@@ -83,9 +95,7 @@ struct SCookedRecordDesc
 	FString RowType;                // a table's row type; empty: none
 	uint16 Flags = 0u;              // cooked_registry::RecordFlag*
 	uint16 Chunk = 0u;              // §11.2's chunk; 0 in M6
-	// NAMES, when the description has bDebugNames; empty: none. A raw record's (RecordFlagRaw, no chunk) is its mount path,
-	// required, and written whatever bDebugNames says (M7 decision 11).
-	FString DebugName;
+	FString DebugName;              // NAMES, when the description has bDebugNames; empty: none
 	std::vector<SCookedChunkDesc> Chunks;
 	// The canonical targets of its hard edges (bRow: a row of the target table), each once, in a stable order.
 	std::vector<std::pair<SAssetId64, bool>> HardDependencies;
@@ -94,27 +104,34 @@ struct SCookedRecordDesc
 	std::vector<FString> Paths;
 	FString PrimaryAlias;           // both set: in PRIMARY as Alias:Name
 	FString PrimaryName;
+	std::vector<FString> FormerNames;   // names Alias:Name still finds it by; one equal to PrimaryName under the fold adds nothing
+	std::vector<SCookedBundleDesc> Bundles;
 };
 
 struct SCookedRegistryDesc
 {
 	ETarget Target = ETarget::Win64_D3D12;
 	bool bDebugNames = true;
+	bool bPathLookup = true;                 // Cook.PathLookup; false: the records' Paths are not written
 	std::vector<SCookedTypeDesc> Types;      // every name the records use (others are left out)
 	std::vector<SCookedRecordDesc> Records;
+	// TYPETABLES and ROWTABLES: the runtime queries' view of exactly these records (BuildCatalogView). Null: neither is
+	// written, so no query, no GetTag and no row key finds anything in the package.
+	const SCatalogView* View = nullptr;
 	// ALIASES: alias id -> canonical id (a record's, or a row's or sub-asset's of one: a pinned row, a renamed label).
 	std::vector<std::pair<SAssetId64, SAssetId64>> Aliases;
 	// PATHS' hash (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
 	uint64 (*HashPath) (FStringView MountPath) = nullptr;
+	// The same for the names of bundles.
+	uint64 (*HashBundle) (FStringView Name) = nullptr;
 };
 
 /**
- * The ALIASES a table needs so that CCookedRegistry::ResolveRow finds each of its rows by key as dev's FindTableRow does,
- * with no ROWTABLES (M10): for each row (key, SubId) of the table Table whose SubId is not the id its key derives
+ * The ALIASES a table needs so that the id a row's key gives finds the row as dev's alias index does (an id written before
+ * the row was pinned or renamed): for each row (key, SubId) of the table Table whose SubId is not the id its key derives
  * (MakeSubId("row:" + key): a `$id` pin, a row renamed through the meta's SubAssets.Renamed), the derived id -> the row's
  * id, appended to Out in Rows' order. Left out: an empty key or one holding ':' (no row's), and a derived id that is
- * another row's SubId (that row keeps its own id; the key then resolves to it in a package, where dev finds the pinned
- * row - a pin onto another row's key, which nothing else needs). The cooker adds them after the live aliases, each where
+ * another row's SubId (that row keeps its own id). The cooker adds them after the live aliases, each where
  * no live alias has that id.
  */
 FRT_CORE_API void AppendRowKeyAliases (const SGuid& Table, std::span<const std::pair<FString, uint64>> Rows,

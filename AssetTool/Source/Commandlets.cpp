@@ -20,7 +20,7 @@ int32 RunNewGuid (CCommandletContext& Context);
 int32 RunLock (CCommandletContext& Context);
 
 constexpr FStringLiteral DdcOptions[] = { "max-gb", "ddc" };
-constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit", "cooked" };
+constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit", "cooked", "cooked-registry" };
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
 constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target", "cooked" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
@@ -58,10 +58,11 @@ constexpr SCommandlet Commandlets[] =
 		"prints what it found and did", true },
 	{ "status", &RunStatus, "status: the registry's problems by code and source, each mount's VCS provider and files waiting for a meta, "
 		"unclaimed files by folder and extension, the scan state and the derived-data cache's size", false },
-	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows] [--cooked[=<target>]]: the registry records a query matches, in the search "
+	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows] [--cooked[=<target>]|--cooked-registry=<file>]: the registry records a query matches, in the search "
 		"syntax (type:Texture Width>=1024 dir:/Project/Textures label:Hero -label:Debug ref:X is:broken-ref order:Width desc ...); --rows "
 		"matches data-table rows instead (rows type:AmmoRow, table:Ammo), its default columns $Name, $Path and the rows' fields; --cooked "
-		"answers as a package of the target would at run time, over what ships alone (COOK004: a key or a scope no package has); a term "
+		"answers as a package of the target would at run time, over what ships alone (COOK004: a key or a scope no package has), "
+		"--cooked-registry as the package with that AssetRegistry.bin; a term "
 		"may start with one dash, and every argument after -- is text", false, QueryOptions, true },
 	{ "refs", &RunRefs, "refs <asset>: the edges an asset declares (a mount path, #label for a sub-asset, or a unique name), with flags "
 		"and field paths", false },
