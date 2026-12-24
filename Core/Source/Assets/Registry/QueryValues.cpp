@@ -51,17 +51,21 @@ bool ResolveType (const SQueryType& Term, FIsQueryable IsQueryable, SResolvedTyp
 		for (uint32 t = 0u; t < typeCount; ++t)
 		{
 			const reflect::TypeId candidate = static_cast<reflect::TypeId>(t);
-			if (candidate == Type || !IsQueryable(candidate))
+			if (candidate == Type)
 			{
 				continue;
 			}
-			// The base chain, bounded by the type count, so a malformed cycle cannot loop.
+			// The base chain, bounded by the type count, so a malformed cycle cannot loop. Most types have none, so it is
+			// walked before IsQueryable is asked.
 			const reflect::STypeInfo* info = types.Get(candidate);
 			for (uint32 depth = 0u; info != nullptr && info->Base != reflect::InvalidTypeId && depth < typeCount; ++depth)
 			{
 				if (info->Base == Type)
 				{
-					Out.Types.push_back(candidate);
+					if (IsQueryable(candidate))
+					{
+						Out.Types.push_back(candidate);
+					}
 					break;
 				}
 				info = types.Get(info->Base);
