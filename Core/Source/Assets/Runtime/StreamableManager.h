@@ -245,7 +245,8 @@ public:
 	// Main thread: a strong typed handle (decision 51's check).
 	template <typename T>
 	[[nodiscard]] TAssetPtr<T> Get (uint32 Index = 0u) const { return TAssetPtr<T>::FromSlot(GetSlot(Index)); }
-	// Runs once, inside the full Pump in the frame the request completes (at once in the next Pump when complete now).
+	// Runs once, inside the full Pump in the frame the request completes (at once in the next Pump when complete now). One that
+	// has not run when its request ends is dropped, as the last thing the request does: it may own this handle.
 	void OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback);
 	// "MyGame.cpp:142": the requester's location (empty in Release).
 	[[nodiscard]] FStringView GetDebugName () const;

@@ -288,13 +288,20 @@ CStreamableManager::~CStreamableManager ()
 	if (impl.OpenRequests != 0u)
 	{
 		log::Error(log::Assets, "the streamable manager goes with {} request(s) still open: released now", impl.OpenRequests);
-		for (uint32 index = 0u; index < impl.RequestHighWater; ++index)
+		// Again until none is open: what dies with a request's callback may have made another, in a record the walk was past.
+		for (bool bFound = true; bFound;)
 		{
-			if (SRequest* request = impl.GetRequest(index); request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u)
+			bFound = false;
+			for (uint32 index = 0u; index < impl.RequestHighWater; ++index)
 			{
-				impl.ReleaseRequest(*request, index, true);
+				if (SRequest* request = impl.GetRequest(index); request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u)
+				{
+					impl.ReleaseRequest(*request, index, true);
+					bFound = true;
+				}
 			}
 		}
+		frt_assert(impl.OpenRequests == 0u);
 	}
 	// Whatever still loads stops (UnloadAll normally ran first): reloads in flight go, then every load's reads are
 	// cancelled and its decode tasks dropped.

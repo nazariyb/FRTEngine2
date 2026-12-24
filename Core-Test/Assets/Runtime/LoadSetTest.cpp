@@ -5,10 +5,14 @@
 // - A set's Preload is one Request, WaitUntilComplete one wait over every request of the set; progress and IsComplete
 //   follow its requests; AddSlot holds one more public ref; FRT_ASSET constants preload by GUID or, path-only, through the
 //   catalog's path index; Clear drops everything and a destroyed set clears itself.
+// - What goes with a dropped request's callback may use the set: what it loads into the set is the set's, a set that is being
+//   destroyed drops that too, and a set such a callback owns goes with it.
 // Every wait is bounded (M7 decisions 39, 40): WaitUntilComplete with a deadline or test::LoadNowWithin (BoundedWaits.h).
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <map>
+#include <memory>
 
 #include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
@@ -132,4 +136,90 @@ TEST(LoadSet, PreloadWaitProgressAddSlotConstantsAndClear)
 	set->Preload(std::span<const SAssetId64>(&a, 1u));
 	set.reset();   // a destroyed set clears itself
 	EXPECT_EQ(world.CountOf(slotA, ESlotCount::Public), 0u);
+}
+
+// The object that a callback of one of its requests owns loads into the set as it goes, which is while the set is cleared: the new
+// request is the set's, and the next Clear drops it. While the set is destroyed there is no next Clear: it goes at once.
+TEST(LoadSet, WhatADroppedCallbackLoadsIntoTheSetIsTheSets)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 c = TestId(3u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "c" });
+	const HAsset slotC = test::LoadNowWithin(world.Get(), c, 10.0);
+	ASSERT_TRUE(slotC.IsValid());
+	const auto publicOf = [&] (SAssetId64 Id)
+	{
+		const HAsset slot = world.Table.Find(Id);
+		return world.Table.IsLive(slot) ? world.CountOf(slot, ESlotCount::Public) : 0u;
+	};
+	assets::detail::AddPublicRef(slotC);   // the caller's ref
+	const uint32 refsOfC = publicOf(c);
+
+	auto owned = std::make_unique<CLoadSet>("Play");
+	CLoadSet* const set = owned.get();
+	const auto addRequest = [&]
+	{
+		CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+		handle.OnComplete([atEnd = std::shared_ptr<void>(nullptr, [&, set] (void*)
+		{
+			set->Preload(std::span<const SAssetId64>(&b, 1u));
+			set->AddSlot(slotC);
+		})] (CStreamableHandle&) {});
+		set->Add(std::move(handle));
+	};
+	addRequest();
+	set->Clear();
+	EXPECT_FALSE(set->IsEmpty());
+	EXPECT_EQ(world.Get().GetStats().Requests, 1u);
+	EXPECT_EQ(publicOf(a), 0u);
+	EXPECT_EQ(publicOf(c), refsOfC + 1u);
+	ASSERT_TRUE(set->WaitUntilComplete(10.0));
+	EXPECT_EQ(publicOf(b), 1u);
+	EXPECT_EQ(world.Table.GetSets(world.Table.Find(b)).size(), 1u);
+	set->Clear();
+	EXPECT_TRUE(set->IsEmpty());
+	EXPECT_EQ(world.Get().GetStats().Requests, 0u);
+	EXPECT_EQ(publicOf(b), 0u);
+	EXPECT_EQ(publicOf(c), refsOfC);
+	EXPECT_TRUE(world.Table.GetSets(slotC).empty());
+
+	addRequest();
+	owned.reset();
+	EXPECT_EQ(world.Get().GetStats().Requests, 0u) << "a request of a set that is gone";
+	EXPECT_EQ(publicOf(a), 0u);
+	EXPECT_EQ(publicOf(b), 0u);
+	EXPECT_EQ(publicOf(c), refsOfC);
+	assets::detail::ReleasePublicRef(slotC);
+}
+
+// A callback of one of its requests owns the set: clearing it ends the request, and the set with it.
+TEST(LoadSet, ASetThatACallbackOfItsRequestOwnsGoesWithTheRequest)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+	const HAsset slotB = test::LoadNowWithin(world.Get(), b, 10.0);
+	ASSERT_TRUE(slotB.IsValid());
+	assets::detail::AddPublicRef(slotB);   // the caller's ref
+	const uint32 refs = world.CountOf(slotB, ESlotCount::Public);
+	auto owner = std::make_shared<CLoadSet>("Play");
+	const std::weak_ptr<CLoadSet> owned = owner;
+	CLoadSet* const set = owner.get();
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	handle.OnComplete([owner] (CStreamableHandle&) {});
+	owner.reset();
+	set->Add(std::move(handle));
+	set->AddSlot(slotB);
+	set->Clear();
+	EXPECT_TRUE(owned.expired());
+	EXPECT_EQ(world.Get().GetStats().Requests, 0u);
+	EXPECT_EQ(world.CountOf(slotB, ESlotCount::Public), refs);
+	EXPECT_TRUE(world.Table.GetSets(slotB).empty());
+	assets::detail::ReleasePublicRef(slotB);
 }

@@ -70,7 +70,8 @@ public:
 	// which since M9a (decision 23) every slot carries whatever its pool - a texture's or a mesh's CPU copy too, not only the
 	// slots the CpuData pool's budget acts on.
 	[[nodiscard]] uint64 GetResidentBytes () const;
-	// Drops every ref and request; zeros go to the soft caches.
+	// Drops every ref and request; zeros go to the soft caches. What a callback dropped with a request loads into the set as it
+	// goes is not cleared: the set holds it.
 	void Clear ();
 
 	/**

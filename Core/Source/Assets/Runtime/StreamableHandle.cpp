@@ -560,10 +560,22 @@ void CStreamableManager::SImpl::GetRequestBytes (const SRequest& Request, uint64
 	OutTotal += Request.Unresolved;   // an id not known yet weighs a byte
 }
 
+void CStreamableManager::SImpl::EndRequest (uint32 Index, uint32 Generation, bool bCancel)
+{
+	SImpl* const impl = Generation != 0u ? GetCurrent() : nullptr;
+	if (SRequest* const request = impl != nullptr ? impl->FindRequest(Index, Generation) : nullptr)
+	{
+		impl->ReleaseRequest(*request, Index, bCancel);
+	}
+}
+
 void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index, bool bCancel)
 {
 	frt_assert(IsMainThread());
-	Request.Callbacks.clear();   // Release and Cancel drop pending callbacks (§8.4)
+	// Release and Cancel drop pending callbacks (§8.4). They die at the very end, when the record is whole again and free and
+	// nothing here is used any more: what a callback owns goes with it, which may be this request's own handle, or an object that
+	// ends or makes other requests.
+	const std::vector<TUniqueFunction<void (CStreamableHandle&)>> dropped = std::exchange(Request.Callbacks, {});
 	std::vector<HAsset> touched;
 	if (bCancel)
 	{
@@ -1496,7 +1508,7 @@ CStreamableHandle& CStreamableHandle::operator= (CStreamableHandle&& Other) noex
 {
 	if (this != &Other)
 	{
-		Release();
+		const CStreamableHandle old(std::move(*this));   // ends its request last: a callback that goes with it may own this handle
 		Index = std::exchange(Other.Index, 0u);
 		Generation = std::exchange(Other.Generation, 0u);
 	}
@@ -1549,32 +1561,12 @@ void CStreamableHandle::SetPriority (ELoadPriority Priority)
 
 void CStreamableHandle::Release ()
 {
-	if (Generation == 0u)
-	{
-		return;
-	}
-	CStreamableManager::SImpl* impl = CStreamableManager::SImpl::GetCurrent();
-	if (SRequest* request = impl != nullptr ? impl->FindRequest(*this) : nullptr)
-	{
-		impl->ReleaseRequest(*request, Index, false);
-	}
-	Index = 0u;
-	Generation = 0u;
+	CStreamableManager::SImpl::EndRequest(std::exchange(Index, 0u), std::exchange(Generation, 0u), false);
 }
 
 void CStreamableHandle::Cancel ()
 {
-	if (Generation == 0u)
-	{
-		return;
-	}
-	CStreamableManager::SImpl* impl = CStreamableManager::SImpl::GetCurrent();
-	if (SRequest* request = impl != nullptr ? impl->FindRequest(*this) : nullptr)
-	{
-		impl->ReleaseRequest(*request, Index, true);
-	}
-	Index = 0u;
-	Generation = 0u;
+	CStreamableManager::SImpl::EndRequest(std::exchange(Index, 0u), std::exchange(Generation, 0u), true);
 }
 
 bool CStreamableHandle::WaitUntilComplete (double TimeoutSeconds)

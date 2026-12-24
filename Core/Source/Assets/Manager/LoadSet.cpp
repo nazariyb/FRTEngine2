@@ -186,7 +186,10 @@ CLoadSet::CLoadSet (FStringView Name)
 
 CLoadSet::~CLoadSet ()
 {
-	Clear();
+	while (!IsEmpty())
+	{
+		Clear();   // again for what a callback that went with a request loaded into the set
+	}
 	GetLiveSets().erase(this);
 }
 
@@ -386,12 +389,13 @@ void CLoadSet::Clear ()
 			}
 		}
 	}
-	Impl->Requests.clear();
-	for (const HAsset slot : Impl->Slots)
+	// The set is empty before its requests end, and not used afterwards: what dies with a request's callback may load into the
+	// set, which is the set's then, or own the set.
+	const std::vector<CStreamableHandle> requests = std::exchange(Impl->Requests, {});
+	for (const HAsset slot : std::exchange(Impl->Slots, {}))
 	{
 		detail::ReleasePublicRef(slot);
 	}
-	Impl->Slots.clear();
 }
 
 void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetId64> NewIds, std::initializer_list<FStringView> Bundles,

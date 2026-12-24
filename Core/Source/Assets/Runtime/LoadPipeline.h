@@ -561,6 +561,9 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] static std::pair<uint32, uint32> KeyOf (const CStreamableHandle& Handle) noexcept;
 	CStreamableHandle MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority, FStringView File, uint32 Line,
 		uint32 SetTag = 0u, std::unique_ptr<SRequestExpansion> Expansion = nullptr);
+	// The end of a handle's request, by what the handle held: the handle is empty by then, since it may go with a callback of the
+	// request. Nothing for an empty or stale one, or without a manager.
+	static void EndRequest (uint32 Index, uint32 Generation, bool bCancel);
 	void ReleaseRequest (SRequest& Request, uint32 Index, bool bCancel);
 	void ResolveEntries (SRequest& Request);
 
