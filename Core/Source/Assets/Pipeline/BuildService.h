@@ -169,11 +169,11 @@ class CWorkerPool;
  * BUILD002 fails the checks of every step that needs it. A difference is BUILD002: logged as an error line naming the step,
  * counted, and for a check the step's result.
  *
- * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
- * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too, and aborts an external tool's
- * request still in flight, which commits nothing: M9c decision 18), waits until no worker holds a
- * step any more, so every journaled step has its E line, then compacts and closes BuildState.log and BuildJournal.log;
- * after it nothing is appended.
+ * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels the ones
+ * no worker has started, whether they are queued or wait in the pool, lets the ones on workers finish and commits them (for
+ * up to 60 s, then it cancels them too, and aborts an external tool's request still in flight, which commits nothing: M9c
+ * decision 18), waits until no worker holds a step any more, so every journaled step has its E line, then compacts and
+ * closes BuildState.log and BuildJournal.log; after it nothing is appended.
  *
  * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
  * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener

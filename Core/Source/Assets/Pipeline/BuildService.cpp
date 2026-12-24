@@ -6455,57 +6455,45 @@ void CBuildService::Quiesce ()
 	{
 		return;
 	}
-	// Gate: no step starts from here. Queued and waiting steps are cancelled; running ones finish and commit.
+	// Gate: no step starts from here. Every step that no worker has started - queued, waiting for inputs, or handed to the pool and
+	// waiting there for a worker - is cancelled, and the ones on workers finish and commit. In one call that admits nothing: a
+	// place that one cancel gave back would go to a step that the next one was about to reach.
 	Impl->bQuiesced = true;
-	std::vector<uint64> cancel;
+	std::vector<uint64> requests;
 	for (const auto& [id, state] : Impl->Assets)
 	{
 		if (state.Status == SImpl::EAssetStatus::Building)
 		{
-			const auto run = Impl->Runs.find(MakeStoreKey(id));
-			const std::optional<EBuildStepState> stepState = run != Impl->Runs.end() ? Impl->Scheduler->FindStepState(run->first)
-				: std::optional<EBuildStepState>();
-			if (!stepState || *stepState != EBuildStepState::Running)
-			{
-				cancel.push_back(state.Request);
-			}
+			requests.push_back(state.Request);
 		}
 	}
 	for (const auto& [id, transient] : Impl->Transients)
 	{
 		if (transient.InFlightRequest != 0u)
 		{
-			const std::optional<EBuildStepState> stepState = Impl->Scheduler->FindStepState(MakeTransientKey(id, transient.InFlightRevision));
-			if (!stepState || *stepState != EBuildStepState::Running)
-			{
-				cancel.push_back(transient.InFlightRequest);
-			}
+			requests.push_back(transient.InFlightRequest);
 		}
 	}
-	for (const auto& [id, check] : Impl->Checks)
-	{
-		if (check.Request != 0u && !check.bDone)
-		{
-			cancel.push_back(check.Request);
-		}
-	}
-	// EnsureTranslate's requests (M9c decisions 29 and 30): a queued Translate step is cancelled like every queued step, and a
-	// running one finishes and commits - else the wait below would admit the hosts' pending exports one after another.
+	// EnsureTranslate's requests (M9c decisions 29 and 30) as well, or the wait below would admit the hosts' pending exports one
+	// after another.
 	for (const auto& [record, translate] : Impl->TranslateRequests)
 	{
 		if (translate.Request != 0u)
 		{
-			const std::optional<EBuildStepState> stepState = Impl->Scheduler->FindStepState(MakeTranslateKey(record).View());
-			if (!stepState || *stepState != EBuildStepState::Running)
-			{
-				cancel.push_back(translate.Request);
-			}
+			requests.push_back(translate.Request);
 		}
 	}
-	for (const uint64 request : cancel)
+	(void)Impl->Scheduler->CancelUnstarted(requests);
+	// A check commits nothing, so nobody waits for one: it is cancelled on its worker too.
+	std::vector<uint64> checks;
+	for (const auto& [id, check] : Impl->Checks)
 	{
-		(void)Impl->Scheduler->Cancel(request);
+		if (check.Request != 0u && !check.bDone)
+		{
+			checks.push_back(check.Request);
+		}
 	}
+	Impl->Scheduler->CancelAll(checks);
 	for (auto& [id, transient] : Impl->Transients)
 	{
 		transient.PendingTree.reset();

@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -47,8 +48,8 @@
  * its new priority. One atomic exchange decides whether a worker starts a run or the scheduler takes it back, so a started
  * step is never stopped for a more urgent one. A step that has returned holds its place until the next pump delivers its
  * completion. With jobs::ECommitOrder::Sequence that is after the completions of all the pool's work before it, and no run
- * is ever taken back, on purpose: which step a reproducible tool starts next then follows from the order of its work, not
- * from which worker was faster.
+ * is taken back for a more urgent step, on purpose: which step a reproducible tool starts next then follows from the order of
+ * its work, not from which worker was faster.
  *
  * Steps. A step's key names it: two requests for the same key share one run (the second joins the first,
  * §7.6 "build once"; but see Stamps), and its run callable gets a CBuildStepContext. A step never spawns tasks and never
@@ -79,7 +80,9 @@
  * its key is not admitted: a new step for the key waits in the queue, and steps of other keys pass it. So two
  * runs of one key never run at once, whether one of them was cancelled or not, and the runs on workers never
  * exceed the limit. A draining run counts as Running (GetStats), and PumpUntil goes on for it, so who waits
- * until nothing runs any more waits for it too; it is no step, so IsIdle does not count it.
+ * until nothing runs any more waits for it too; it is no step, so IsIdle does not count it. An owner that wants
+ * what has started finished and nothing else started (an exit) cancels its requests with CancelUnstarted: the same
+ * exchange as in The limit tells a run on a worker, which goes on and commits, from one that waits in the pool.
  *
  * Admission (M9c decision 17; §7.8, §7.3 "the per-tool queue"). A step may carry an admission class
  * (SBuildStep::Admission): the steps of one class run at most its Limit at once - 1 for the serial class of a builder
@@ -238,7 +241,8 @@ using FBuildCompletion = TUniqueFunction<void (const SBuildOutcome& Outcome)>;
 enum class EBuildStepState : uint8
 {
 	Queued,             // waiting for a place under the limit, or in its admission class
-	Running,            // handed to the pool: on a worker, or waiting there for one (see The limit in the class comment)
+	Running,            // handed to the pool: on a worker, or waiting there for one (see The limit in the class comment;
+	                    // CancelUnstarted tells the two apart)
 	WaitingForInputs,   // returned Need; restarts once its inputs have finished
 	Succeeded,
 	Failed,
@@ -300,6 +304,15 @@ public:
 	bool Escalate (uint64 Request, EBuildPriority Priority);
 	// Cancels every open request, starting none of their steps: the workers it frees wait for the next Tick.
 	void CancelAll ();
+	// The same for these requests alone; one that has finished or does not exist is passed over.
+	void CancelAll (std::span<const uint64> RequestIds);
+	/**
+	 * CancelAll for those of these requests whose step no worker has started: one that is queued, waits for inputs, or was
+	 * handed to the pool and waits there, whose run then never starts. A step on a worker goes on, and its request with it. A
+	 * run of an older epoch, whose result nobody gets (see Epochs), counts as not started. A step that another request or
+	 * step still needs goes back to the queue. Returns how many requests it cancelled.
+	 */
+	uint32 CancelUnstarted (std::span<const uint64> RequestIds);
 	// The finished step with Key stops answering it: the next Request or Need of Key gets a new step (the one Request is
 	// given, or the resolver's), while the requests and steps that hold this one keep it, and its output, until they let go
 	// (what a finished step older than its asker gets by itself: see Stamps).
@@ -419,7 +432,7 @@ private:
 	using SQueueEntry = std::tuple<uint8, uint64, uint64>;
 
 	void CheckOwnerThread () const;
-	// Cancel without its Admit (CancelAll admits nothing).
+	// Cancel without its Admit (CancelAll and CancelUnstarted admit nothing).
 	bool CancelRequest (uint64 RequestId);
 	SNode* FindNode (uint64 Id);
 	const SNode* FindNode (uint64 Id) const;

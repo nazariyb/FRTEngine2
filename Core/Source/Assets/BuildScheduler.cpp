@@ -298,14 +298,43 @@ void CBuildScheduler::CancelAll ()
 	{
 		open.push_back(id);
 	}
+	CancelAll(open);
+}
+
+void CBuildScheduler::CancelAll (std::span<const uint64> RequestIds)
+{
+	CheckOwnerThread();
 	// No Admit between the cancels, nor after them. Cancelling a step whose run still waits in the pool frees its place,
 	// and admitting then would hand it to a queued step this loop cancels next: the pool could start that run before the
 	// cancel reached it, and at a module barrier's Gate a step's callable - possibly the module's code - would run once
 	// more. With every request cancelled no step is left to admit; the next Tick admits whatever else there is.
-	for (const uint64 id : open)
+	for (const uint64 id : RequestIds)
 	{
 		CancelRequest(id);
 	}
+}
+
+uint32 CBuildScheduler::CancelUnstarted (std::span<const uint64> RequestIds)
+{
+	CheckOwnerThread();
+	// No Admit here either, for CancelAll's reason.
+	const uint64 epoch = Pool.GetEpoch();
+	uint32 cancelled = 0u;
+	for (const uint64 id : RequestIds)
+	{
+		const auto request = Requests.find(id);
+		SNode* const node = request != Requests.end() ? FindNode(request->second.Node) : nullptr;
+		if (node != nullptr && node->State == EBuildStepState::Running && node->RunEpoch >= epoch)
+		{
+			if (node->Run == nullptr || !TakeBack(*node))
+			{
+				continue;   // a worker has started it, or it has just returned
+			}
+			Enqueue(*node);   // as if it had never been handed over: the cancel drops it, unless something else needs it
+		}
+		cancelled += CancelRequest(id) ? 1u : 0u;
+	}
+	return cancelled;
 }
 
 void CBuildScheduler::SetModuleBarrierHook (TUniqueFunction<void (platform::EModuleReleasePhase Phase)> Hook)
