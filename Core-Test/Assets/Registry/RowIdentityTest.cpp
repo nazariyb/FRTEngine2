@@ -634,7 +634,10 @@ TEST(RowIdentityTest, ALedgersRetiredIdWithTwoCanonicalIdsResolvesToTheLiveOneAn
 	store.Commit(std::move(pruned));
 	EXPECT_EQ(ResolvedPath(store.Live(), "/Project/Shop.frt", "Gift"), "/Project/C.frt");
 	EXPECT_EQ(store.Live().Find(SAssetId { a, 0u }), FindRecord(store.Live(), "/Project/C.frt"));
-	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref006).size(), 1u) << "still a redirect";
+	// The reference leads to the same asset as before, by the ledger now. Seen failing with only targets that resolve anew looked at.
+	notice = ProblemsAt(store.Live(), "/Project/Shop.frt", Ref006);
+	ASSERT_EQ(notice.size(), 1u) << "still a redirect";
+	EXPECT_TRUE(notice[0].Message.View().EndsWith("through the id ledger (Schemas/Ids.lock.yml)")) << notice[0].Message.CStr();
 }
 
 TEST(RowIdentityTest, ALiveRedirectWinsOverTheLedgersEntriesAndTheirLastThatResolvesWinsInEveryOrderOfTheCommits)

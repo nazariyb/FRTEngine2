@@ -2648,6 +2648,7 @@ private:
 	void TouchAlias (const SAssetId& Id)
 	{
 		TouchedGuids.insert(HashGuid(Id.Guid));
+		TouchedAliasGuids.insert(HashGuid(Id.Guid));
 		if (Id.SubId != 0u && !AliasSubsBefore.contains(Id))
 		{
 			uint32 row = InvalidRow;
@@ -4826,7 +4827,15 @@ private:
 			&& resolved.Resolved == current.Resolved && GetSubBefore(current) != GetResolvedSub(T, resolved);
 		if (bSame && !bOtherSub)
 		{
-			return;   // what the entry it leads to is called, or whether it is there, may have changed: NoteSubEntryChanges
+			// The target says the same. What the entry it leads to is called, or whether it is there, is NoteSubEntryChanges' to
+			// follow; what a redirect goes through (DescribeRedirect) may be another thing now: the id ledger, once a meta lists
+			// the alias or the former name no more. An upsert queues every Guid target of its record, so for those only an
+			// alias of the GUID that came or went counts.
+			if (resolved.bRedirected && (resolved.Kind != ETargetKind::Guid || TouchedAliasGuids.contains(HashGuid(resolved.Guid))))
+			{
+				ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
+			}
+			return;
 		}
 		if (current.Resolved != InvalidRow)
 		{
@@ -8120,6 +8129,7 @@ private:
 	std::unordered_set<uint32> DirtySubjects;
 	std::unordered_set<uint32> TargetsToResolve;
 	std::unordered_set<uint64> TouchedGuids;
+	std::unordered_set<uint64> TouchedAliasGuids;    // HashGuid of the ids whose alias index entries came or went (TouchAlias)
 	std::map<SAssetId, uint64> AliasSubsBefore;      // an id with a SubId whose alias index entry came or went -> the SubId it led to before (TouchAlias)
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name whose directory entries or rows changed
 	std::unordered_set<uint32> RowRefsDirty;         // ASSETS rows whose row references UpdateRowReferrersOfChanged collects again
