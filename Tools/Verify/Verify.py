@@ -181,7 +181,7 @@ build, from the DDC in place and from the loose cook in a package; and a host wi
 device ("[assets] gpu device: attached"), a headless one none.
 Steps that later milestones bring print "skipped (<why>)". It ends with a summary table and the timings a
 commit message reports (the hosts' "[assets] initial scan:" lines among them: the scan and how long
-BuildWorld waited for it - a Debug or Development host must print it before its first BuildWorld - and their
+BuildWorld waited for it and for the records' computed tags - a Debug or Development host must print it before its first BuildWorld - and their
 "[world] BuildWorld:" and "[module] reload:" times, and since M8 each capture's and editor run's time to idle, from its
 first frame's end to its "[assets] idle at frame" line), and exits with 1 when any step failed. --nightly also checks
 that builds and cooks repeat (design 13.5): assets build --determinism-check over each template (each step built
@@ -3119,10 +3119,10 @@ class Gate:
     # The material document whose base: line each template's in-place smoke checks (decision 63): Demo's Duck_mat1.frt, whose base is
     # the material Assimp appends to Duck.gltf (C9's content commit); Blank's documents name no base.
     INSPECTOR_BASES = {'Demo': ('Duck_mat1.frt', '/Project/Models/Duck/Duck.gltf#material:#default')}
-    # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
+    # The GPU scene's material entries against the material payloads (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
     # end of the first rendered Update that followed the world's build, each module reload and the material reload: each
     # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries), and
-    # it ends with the live bridge materials left out as not drawn (", <u> undrawn", M8 decision 39), which the detail shows.
+    # it ends with the live entries left out as not drawn (", <u> undrawn", M8 decision 39), which the detail shows.
     SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?), (\d+) undrawn\s*$',
                                              re.MULTILINE)
     # What the checks must follow (decisions 24 and 37: each event's check seen, not the world's alone): the world's build,
@@ -3181,7 +3181,7 @@ class Gate:
         unchecked = [event for event in events if not any(event in after for _, after, _ in entries)]
         if unchecked:
             raise StepFailed('no "[smoke] ok material entries: <n> checked after ..., <u> undrawn" line after ' + ', '.join(unchecked)
-                             + f': the GPU scene\'s material entries were not checked against the material bridge then (log: {log})')
+                             + f': the GPU scene\'s material entries were not checked against the material payloads then (log: {log})')
         wrong_entries = [f'{count} after {after}' for count, after, _ in entries if expected_entries is not None and count != expected_entries]
         if wrong_entries:
             raise StepFailed(f'material entries checked: {", ".join(wrong_entries)}, not {expected_entries} (MATERIAL_ENTRIES; log: {log})')

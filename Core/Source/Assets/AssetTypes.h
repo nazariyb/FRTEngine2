@@ -44,8 +44,8 @@ struct STypeInfo;
  */
 namespace frt::assets
 {
-// The runtime loader of an asset type (§8.5; Runtime/AssetType.h): frt.Raw's, frt.DataAsset's and frt.DataTable's from
-// M6 (Assets/Types/), null for every other asset type until its milestone.
+// The runtime loader of an asset type (§8.5; Runtime/AssetType.h): Core's are in Assets/Types/; null for a type nothing
+// loads at run time.
 class IAssetType;
 // The registrar member SGameTypeRegistrar::AssetTypes (Engine/GameTypes.h): MakeModuleAssetTypeRegistrar's result.
 struct SAssetTypeRegistrar;

@@ -69,13 +69,13 @@ class CEditor;
  * read-only process, draws its rows, filters by code, and its "Go to" lists an entry's asset in the
  * Assets panel.
  *
- * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): at the end of the first
+ * And the GPU scene's material table against the material payloads (asset-manager M7 decision 24): at the end of the first
  * rendered Update that followed the world's build, each module reload and the material reload, before any Pump can write
- * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material whose GPU entry that Update
- * drew has its entry's Version and table row (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
+ * a material again (CGpuScene::RequestMaterialEntriesCheck), every material whose GPU entry that Update
+ * drew has its slot's ContentVersion and its payload's table row there (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
  * counted apart as undrawn, not compared), reported the frame after: "[smoke] ok material entries: <n> checked after
- * <what>, <u> undrawn", n the entries compared, a count FRT.bat verify records per template, and u the live bridge
- * materials left out as not drawn (M8 decision 39).
+ * <what>, <u> undrawn", n the entries compared, a count FRT.bat verify records per template, and u the live
+ * entries left out as not drawn (M8 decision 39).
  *
  * And the inspector over materials (asset-manager M7 decision 26; piece V7): in a project with Blank's Floor material (by
  * its meta's GUID) the inspector opens it - read-only in place, editable on a scratch copy - and draws every field of

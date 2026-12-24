@@ -211,9 +211,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 
 	// 4c. The file watcher, in dev builds, headless too: the systems that reload files subscribe to it
-	//     (Assets/FileWatcherService.h) - the input actions here, the renderer's shader programs below,
-	//     the asset registry (whose deltas reload assets, materials included, through the pipeline), the
-	//     editor's input files. It watches nothing until they do - no thread, no handle - and nothing at
+	//     (Assets/FileWatcherService.h) - the asset registry (whose deltas reload assets, materials and
+	//     input maps included, through the pipeline), the renderer's shader programs below, the editor's
+	//     input files. It watches nothing until they do - no thread, no handle - and nothing at
 	//     all with [Assets] Watch=0 (scripted runs).
 #if FRT_WITH_DEV_TOOLS
 	FileWatcher = std::make_unique<assets::CFileWatcherService>(assets::SFileWatcherSettings::FromConfig(Config));

@@ -128,11 +128,14 @@ class CConfig;
 // manager: nothing makes one from a path any more, and no file is written because a game asked for it.
 // - SGameContext (GameInstance.h) is five references: World, Assets, WorldAssets, ModuleAssets and
 //   Config, 40 bytes. An input map, a material and a model are named with FRT_ASSET, loaded through a
-//   load set and read with CAssetManager::TryGet;
+//   load set (Preload, WaitUntilComplete) and taken with CAssetManager::LoadNow, which loads nothing
+//   after that wait and, unlike TryGet, also gives the handle of one that did not load;
 // - the input payloads a game reads (Input/InputActionData.h): SInputActionData, SInputActionEntry,
 //   SInputActionMapData and SInputActionState; and the object that turns a map and a device into
 //   states, input::CInputMapEvaluator (Input/InputMapEvaluator.h: one pointer, every member out of
-//   line). The engine evaluates no map: whoever reads the actions owns an evaluator;
+//   line). The engine evaluates no map: whoever reads the actions owns an evaluator. With them the
+//   frame it reads them in, SGameFrame and SGameInput (GameInstance.h), and what a game makes of the
+//   actions for the fly camera, graphics::SFlyCameraInput, with UpdateFlyCamera (Graphics/FlyCamera.h);
 // - CAssetManager's typed surface (Assets/Manager/AssetManager.h) and the value types it passes: the
 //   primary asset names (SPrimaryAssetId, Assets/PrimaryAssetId.h, 32 bytes), the queries
 //   (SAssetQuery with its term structs, Assets/Registry/AssetQuery.h) and the identity of an asset

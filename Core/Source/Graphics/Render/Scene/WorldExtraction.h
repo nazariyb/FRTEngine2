@@ -55,8 +55,8 @@ FRT_CORE_API void BuildPortalMeshes (CWorldScene& World);
  * with a portal, the portal is enabled and Options.bShowPortalMeshes is set - its RenderModel->bVisible is not read - else
  * its RenderModel->bVisible is set. No transient may be registered inside it (an assets::SNoTransientScope, dev builds), and in
  * dev builds with assertions a digest of the world - the legacy entity count; per entity its render model and portal, the
- * model's handle, bVisible and bEnabled; the ECS pools, their sizes and last entities, and the versions of the pools
- * extraction reads - is asserted equal before and after. STransform's mutable matrix scratch, recomputed from its TRS on every read, is no state
+ * model's handle, bVisible and bEnabled; the ECS pools, and of each, whether extraction reads it or not, its
+ * size and its value and structural versions - is asserted equal before and after. STransform's mutable matrix scratch, recomputed from its TRS on every read, is no state
  * and not in the digest (a known limit for any later extraction off the main thread). Main thread.
  */
 FRT_CORE_API void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& Options, CGpuScene& Scene);

@@ -674,7 +674,7 @@ public:
 	 * (a) The texture fields of each document of the root's effective tree (M8 decision 27: `base:` included): per slot, the
 	 * field of the first document along its `base:` chain that decides the leaf - its own key, else its base's, and so on, as
 	 * the Material builder merges them over [defaults, base, document] - when that reference is non-null. A field a document
-	 * inherits is a use of that document as well as of its base, since each one's bridge entry claims it at run time; its
+	 * inherits is a use of that document as well as of its base, since each one's material claims it at run time; its
 	 * rewrite is the base's, which holds the field. A document whose chain cannot be read counts its own fields alone (a
 	 * warning: its build reports the chain).
 	 */
@@ -879,7 +879,7 @@ public:
 				}
 				decided = *mask;
 			}
-			// Missing (`-`, or a GUID no record has now): the runtime hands out the caller's default, every leaf undecided.
+			// Missing (`-`, or a GUID no record has now): the runtime then handed out the caller's default, every leaf undecided.
 			const graphics::SMaterialFields defaults = graphics::MakeRecordedDefault(use);
 			const FString caller = use.IsStandalone() ? FString("standalone") : FString::Format("model:{}#{}", use.ModelPath, use.AssimpIndex);
 			for (uint32 slot = 0u; slot < Slots.size(); ++slot)

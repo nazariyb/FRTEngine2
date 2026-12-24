@@ -130,8 +130,8 @@ struct SAssetStageFigures
 
 /**
  * The asset stage (AssetManager-Design §8.1 steps 6-7; M6 decisions 6, 35, 38, 39, 50, 52; piece K6): the one owner of the
- * asset runtime. CEngine holds one; its DDC, file watcher and mount table stay CEngine's (the shader cache and input actions
- * use them too) and are lent to the stage.
+ * asset runtime. CEngine holds one; its DDC, file watcher and mount table stay CEngine's (the shader cache and
+ * the shader programs use them too) and are lent to the stage.
  *
  * StartUp, in decision 39's order, after the game module and FinalizeRegistrations:
  *   dev (Development-Headless included, decision 35):
@@ -291,10 +291,11 @@ public:
 	 * What a host calls before its first BuildWorld (decision 52; §5.4: game code never sees "unknown"): the manager's
 	 * PumpUntil(IsInitialScanComplete), the one wait, which drives the registry's commits, with the progress lines
 	 * CAssetRegistry::WaitBeforeBuildWorld printed while it lasts (`[assets] waiting for the initial scan of <n> mount(s)`,
-	 * then about once a second `[assets] initial scan: <listed> files listed, <analyzed> analyzed so far`), then
+	 * then about once a second `[assets] initial scan: <listed> files listed, <analyzed> analyzed so far`), then for every
+	 * record's computed tags (CAssetRegistry::WaitUntilSettled: queries of the game read them), then
 	 * `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms (analyzed <a>, hashed
 	 * <h>)`. A quiesced registry's scan never completes: no wait then. Without a project registry (cooked mode, no project,
-	 * [Assets] Registry=0) it logs nothing and returns 0. Returns the milliseconds waited.
+	 * [Assets] Registry=0) it logs nothing and returns 0. Returns the milliseconds of both waits.
 	 */
 	double WaitBeforeBuildWorld ();
 	/**
