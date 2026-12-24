@@ -467,6 +467,15 @@ int32 RunCook (CCommandletContext& Context)
 			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
 		}
 	}
+	// The computed tags of types no worker may construct follow the scan, and the records the resolution above analyzed
+	// again: a package's queries read them, so the cook waits for them all, and refuses to cook a record that has none coming.
+	std::vector<FString> pending;
+	if (!run.Registry->WaitUntilSettled(-1.0, &pending))
+	{
+		return Context.Fail(ExitInternalError, pending.empty() ? FString("cook: the registry's records did not settle")
+			: FString::Format("cook: {} still waits for its computed tags ({} record(s) in all): its type went while it was read",
+				ToDisplayText(pending.front()), pending.size()));
+	}
 	bool bFailed = false;
 	bool bFirst = true;
 	for (const assets::ETarget target : *targets)
