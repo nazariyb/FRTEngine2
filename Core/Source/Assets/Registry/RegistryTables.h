@@ -1328,6 +1328,33 @@ FRT_CORE_API uint32 FindRecordRowsByFormerPath (const SRegistryTables& Tables, F
  * entry for an id is in the index only while no record claims that id (SIdLedgerAlias). False: none.
  */
 FRT_CORE_API bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& OutRow, uint64& OutSub) noexcept;
+/**
+ * What a reference by Id leads to, as FindRecordValueById64 gives it (InvalidRow: nothing). The record that has the GUID now, the
+ * preferred one of several, answers for its entries alone, the renamed ones by an alias of theirs too; only when none has it do
+ * the aliases lead to another record. The one rule for the validators' lookups (validation::MakeViewLookup) and for whether what
+ * they saw still holds (CRegistryStore), beside ResolveTarget, which also says how a target resolved.
+ */
+[[nodiscard]] inline uint32 FindReferencedValue (const SRegistryTables& Tables, const SAssetId& Id) noexcept
+{
+	uint32 holder = InvalidRow;
+	Tables.Indices.RecordsByGuid.ForEach(HashGuid(Id.Guid), [&] (uint32 Row)
+	{
+		if (Tables.Assets.File[Row] != InvalidRow && Tables.Assets.Guid[Row] == Id.Guid && IsPreferredGuidRow(Tables, Row, holder))
+		{
+			holder = Row;
+		}
+		return true;
+	});
+	uint32 entry = Id.SubId != 0u && holder != InvalidRow ? FindSubEntryRow(Tables, holder, Id.SubId) : InvalidRow;
+	uint32 aliased = InvalidRow;
+	uint64 aliasedSub = 0u;
+	if ((Id.SubId != 0u ? entry : holder) == InvalidRow && ResolveAlias(Tables, Id, aliased, aliasedSub) && (holder == InvalidRow || holder == aliased))
+	{
+		holder = aliased;
+		entry = Id.SubId != 0u ? FindSubEntryRow(Tables, aliased, aliasedSub) : InvalidRow;
+	}
+	return Id.SubId == 0u ? holder : entry != InvalidRow ? SubEntryBit | entry : InvalidRow;
+}
 // The SubId a resolved target names in its record: TargetSub, or for a Guid target resolved through an alias the SubId
 // the alias maps it to (ResolveAlias, so what a lookup by the id finds), under the record's own GUID or a former one.
 [[nodiscard]] FRT_CORE_API uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) noexcept;

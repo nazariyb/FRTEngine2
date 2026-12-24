@@ -7361,49 +7361,19 @@ private:
 		bool operator== (const SLead& Other) const noexcept { return Sub == Other.Sub && File == Other.File; }
 	};
 
-	// Nothing: an empty SLead. By an id: the entry of the GUID's record, or the one the alias index gives (ResolveTarget's rule).
+	// Nothing: an empty SLead.
 	[[nodiscard]] static SLead FindLead (const CRegistryView& View, const STargetRow& Target, FStringView Text)
 	{
 		const SRegistryTables& tables = GetTables(View);
-		uint32 record = InvalidRow;
-		uint32 entry = InvalidRow;
-		if (Target.Kind == ETargetKind::Guid)
+		const uint32 value = Target.Kind == ETargetKind::Guid ? FindReferencedValue(tables, SAssetId { Target.Guid, Target.TargetSub })
+			: (Target.Kind == ETargetKind::Path ? View.FindByPath(Text) : View.FindPrimaryText(Text)).value_or(SRecordId {}).Value;
+		if (value == InvalidRow)
 		{
-			bool bRedirected = false;
-			const std::optional<SRecordId> holder = View.Find(SAssetId { Target.Guid, 0u }, &bRedirected);
-			record = holder && !bRedirected ? holder->Value : InvalidRow;
-			if (Target.TargetSub != 0u)
-			{
-				entry = record != InvalidRow ? FindSubEntryRow(tables, record, Target.TargetSub) : InvalidRow;
-				uint32 aliased = InvalidRow;
-				uint64 aliasedSub = 0u;
-				if (entry == InvalidRow && ResolveAlias(tables, SAssetId { Target.Guid, Target.TargetSub }, aliased, aliasedSub)
-					&& (record == InvalidRow || record == aliased))
-				{
-					record = aliased;
-					entry = FindSubEntryRow(tables, aliased, aliasedSub);
-				}
-				if (entry == InvalidRow)
-				{
-					return {};
-				}
-			}
-			else if (holder)
-			{
-				record = holder->Value;
-			}
+			return {};
 		}
-		else
-		{
-			const std::optional<SRecordId> found = Target.Kind == ETargetKind::Path ? View.FindByPath(Text) : View.FindPrimaryText(Text);
-			if (found)
-			{
-				record = View.GetOwner(*found).Value;
-				entry = found->IsSubEntry() ? found->Value & ~SubEntryBit : InvalidRow;
-			}
-		}
-		return record != InvalidRow ? SLead { tables.Paths.Get(tables.Files.Path[tables.Assets.File[record]]), entry != InvalidRow ? tables.SubEntries.SubId[entry] : 0u }
-			: SLead {};
+		const bool bEntry = (value & SubEntryBit) != 0u;
+		const uint32 record = bEntry ? tables.SubEntries.Owner[value & ~SubEntryBit] : value;
+		return SLead { tables.Paths.Get(tables.Files.Path[tables.Assets.File[record]]), bEntry ? tables.SubEntries.SubId[value & ~SubEntryBit] : 0u };
 	}
 
 	/**

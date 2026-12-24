@@ -802,6 +802,74 @@ TEST(ValidatorRecheckTest, AStepThatEndsWithAnotherOfAnOlderViewIsJudgedInItsOwn
 	registry.ShutDown();
 }
 
+TEST(ValidatorRecheckTest, AWeaponThatReachesItsTableThroughARetiredGuidIsValidatedAsTheReferenceResolves)
+{
+	// A consolidation: the weapon names a GUID that another table's meta lists among its Aliases. The reference resolves
+	// (REF006), so its validator finds the row too.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const FString kept = MakeDerivedGuid(SGuid {}, "recheck-test", "kept").ToString();
+	const FString retired = MakeDerivedGuid(SGuid {}, "recheck-test", "retired").ToString();
+	const auto makeMeta = [] (const FString& Guid, FStringView Rest) { return FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest); };
+	const auto makeWeapon = [&] (FStringView Name, FStringView Row)
+	{
+		return FString::Format("$type: DocTest.Weapon\nDisplayName: {}\nAmmo: {{ $asset: {}, row: {} }}\n", Name, retired, Row);
+	};
+	const FString project[] = { FString("/Project") };
+	for (const bool bInPlace : { true, false })
+	{
+		SCOPED_TRACE(bInPlace ? "the table takes another GUID in place" : "another table takes the GUID over");
+		const test::rules::CRulesTree tree("Об'єднання таблиць");
+		tree.WriteEngineRules("FormatVersion: 1\n");
+		tree.WriteProjectRules("FormatVersion: 1\n");
+		tree.WriteProjectContent("Data/Ammo.frt", AmmoTable);
+		tree.WriteProjectContent("Data/Ammo.frt.meta", makeMeta(retired, "").View());
+		jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+		CAssetRegistry registry(MakeDesc(tree, pool, 16u));
+		registry.Start();
+		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+		ASSERT_TRUE(Settle(pool, registry));
+		tree.WriteProjectContent("Weapons/Rifle.frt", makeWeapon("Rifle", "Rifle556").View());
+		tree.WriteProjectContent("Weapons/Ghost.frt", makeWeapon("Ghost", "Ghost").View());
+		ASSERT_TRUE(registry.ScanPathsSynchronous(project, 60.0));
+		ASSERT_EQ(CountProblems(registry.Live(), RiflePath, Data007), 0u) << Dump(registry.Live()).CStr();
+		ASSERT_EQ(CountProblems(registry.Live(), "/Project/Weapons/Ghost.frt", Data007), 1u);
+
+		const FString takesOver = makeMeta(kept, FString::Format("Aliases: [ {} ]\n", retired).View());
+		if (bInPlace)
+		{
+			tree.WriteProjectContent("Data/Ammo.frt.meta", takesOver.View());
+		}
+		else
+		{
+			std::error_code ec;
+			ASSERT_TRUE(std::filesystem::remove(tree.Tree.ProjectContent() / "Data" / "Ammo.frt", ec));
+			ASSERT_TRUE(std::filesystem::remove(tree.Tree.ProjectContent() / "Data" / "Ammo.frt.meta", ec));
+			tree.WriteProjectContent("Data/AllAmmo.frt", AmmoTable);
+			tree.WriteProjectContent("Data/AllAmmo.frt.meta", takesOver.View());
+		}
+		ASSERT_TRUE(registry.ScanPathsSynchronous(project, 60.0));
+		ASSERT_TRUE(Settle(pool, registry));
+		// Whatever the store asked for, the weapon analyzed once more says the same.
+		for (const bool bAgain : { false, true })
+		{
+			SCOPED_TRACE(bAgain ? "analyzed once more" : "as the scans left it");
+			if (bAgain)
+			{
+				ASSERT_TRUE(registry.RequestAnalyze(RiflePath));
+				ASSERT_TRUE(Settle(pool, registry));
+			}
+			const CRegistryView& view = registry.Live();
+			const std::vector<SDependencyView> ammo = GetDependencies(view, FindRecord(view, RiflePath));
+			ASSERT_EQ(ammo.size(), 1u);
+			EXPECT_TRUE(ammo[0].bRedirected && ammo[0].To.IsSubEntry()) << Dump(view).CStr();
+			EXPECT_EQ(CountProblems(view, RiflePath, Data007), 0u) << Dump(view).CStr();
+			EXPECT_EQ(CountProblems(view, "/Project/Weapons/Ghost.frt", Data007), 1u) << "no table has that row";
+		}
+		registry.ShutDown();
+	}
+}
+
 TEST(ValidatorRecheckTest, AValueEditedInATableComparesNoReferenceOfItsRowsAndChecksNoReferrer)
 {
 	// The table's rows have references of their own, and weapons name its rows in every way: a value edited with the list of

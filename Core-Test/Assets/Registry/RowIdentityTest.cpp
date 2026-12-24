@@ -438,6 +438,73 @@ TEST(RowIdentityTest, TheValidatorsLookupsAnswerFromTheViewsIndicesThroughPinsAn
 	EXPECT_FALSE(lookup.GetTag(lookup.Context, table, MakeRowId("Shotgun"), "Damage", &value));
 }
 
+// The references the registry resolves through a retired id (REF006) lead a validator's lookup to the same record and entry,
+// though all it has of an asset is the 64 bits of its id; and a sub-asset is found by its id, renamed or not, as by the id
+// its label has now.
+TEST(RowIdentityTest, TheValidatorsLookupsFollowRetiredIdsAndFindASubAssetByItsId)
+{
+	const SRowIdTypes types;
+	constexpr FStringView heroPath = "/Project/Data/Hero.gltf";
+	const SGuid consolidated = GuidOf("/Project/Data/OldAmmo.frt");   // a whole GUID the table's meta lists
+	const SGuid retired = GuidOf("/Project/Data/OlderAmmo.frt");      // one that only a line of the id ledger knows
+	const SGuid retiredHero = GuidOf("/Project/Data/OldHero.gltf");
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	SRecordUpsert table = MakeTable(AmmoPath, types.Ammo, { { "Pistol9" }, { "Rifle556", MakeRowId("Rifle") } });
+	table.Aliases.push_back(SAssetId { consolidated, 0u });
+	AddRecord(delta, std::move(table));
+	SRecordUpsert hero = query_test::MakeRecord(heroPath, reflect::core_types::Get().Model, "Model.Gltf");
+	hero.SubEntries = { SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Torso"), reflect::core_types::Get().Mesh, ERecordFlags::None, { query_test::Int("VertexCount", 7) } },
+		SSubEntryDecl { "mesh:Head", MakeSubId("mesh:Head"), reflect::core_types::Get().Mesh, ERecordFlags::None, { query_test::Int("VertexCount", 9) } } };
+	AppendRenamedSubAliases(hero.Guid, hero.SubEntries, hero.Aliases);
+	hero.Aliases.push_back(SAssetId { retiredHero, 0u });
+	AddRecord(delta, std::move(hero));
+	delta.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { retired, MakeRowId("Musket") }, SAssetId { GuidOf(AmmoPath), MakeRowId("Pistol9") } },
+		SIdLedgerAlias { SAssetId { GuidOf(AmmoPath), MakeRowId("Pistol") }, SAssetId { GuidOf(AmmoPath), MakeRowId("Pistol9") } } } });
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const reflect::SValidateLookup lookup = validation::MakeViewLookup(view);
+	const auto rowOf = [&] (const SGuid& Table, FStringView Key, uint64 RowId) -> uint64
+	{
+		uint64 row = 0u;
+		return lookup.FindRow(lookup.Context, MakeAssetId64(SAssetId { Table, 0u }), Key, RowId, &row) ? row : 0u;
+	};
+	const auto tagOf = [&] (const SAssetId& Asset, uint64 RowId, FStringView Key) -> int64
+	{
+		reflect::SComputedValue value;
+		return lookup.GetTag(lookup.Context, MakeAssetId64(Asset), RowId, Key, &value) ? static_cast<int64>(value.Bits) : -1;
+	};
+	const uint64 rifle = MakeRowId("Rifle");
+	const uint64 pistol = MakeRowId("Pistol9");
+
+	EXPECT_EQ(rowOf(consolidated, FStringView(), pistol), pistol);
+	EXPECT_EQ(rowOf(consolidated, FStringView(), rifle), rifle);
+	EXPECT_EQ(rowOf(consolidated, "Pistol9", 0u), pistol);
+	EXPECT_EQ(rowOf(consolidated, FStringView(), MakeRowId("Shotgun")), 0u);
+	EXPECT_EQ(rowOf(retired, FStringView(), MakeRowId("Musket")), pistol) << "by the ledger's line of that very id";
+	EXPECT_EQ(rowOf(retired, FStringView(), pistol), 0u) << "the ledger says nothing of the GUID's other rows";
+	EXPECT_EQ(rowOf(GuidOf("/Project/Data/Never.frt"), FStringView(), pistol), 0u);
+	EXPECT_EQ(rowOf(GuidOf(AmmoPath), FStringView(), MakeRowId("Pistol")), pistol) << "a line of the ledger for a row of the table itself";
+	EXPECT_EQ(rowOf(GuidOf(AmmoPath), "Pistol", 0u), 0u) << "the ledger keeps ids: a reference by the key alone dangles";
+	EXPECT_FALSE(view.FindPrimaryText("DataTable:Ammo#Pistol").has_value()) << "and so says the registry";
+	EXPECT_EQ(tagOf(SAssetId { consolidated, 0u }, pistol, "Damage"), 10);
+	EXPECT_EQ(tagOf(SAssetId { retired, 0u }, MakeRowId("Musket"), "Damage"), 10);
+
+	const SGuid heroGuid = GuidOf(heroPath);
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Head")), MakeSubId("mesh:Head"));
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Torso")), MakeSubId("mesh:Torso")) << "the renamed one, by its own id";
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Body")), MakeSubId("mesh:Torso")) << "and by the id of its label";
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Tail")), 0u);
+	EXPECT_EQ(tagOf(SAssetId { heroGuid, MakeSubId("mesh:Head") }, 0u, "VertexCount"), 9);
+	EXPECT_EQ(tagOf(SAssetId { heroGuid, MakeSubId("mesh:Body") }, 0u, "VertexCount"), 7) << "a sub-asset's whole id, by its label's";
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Head") }, 0u, "VertexCount"), 9) << "under the consolidated GUID";
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Torso") }, 0u, "VertexCount"), 7);
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Body") }, 0u, "VertexCount"), -1) << "the label is newer than the GUID's end";
+	EXPECT_FALSE(view.Find(SAssetId { retiredHero, MakeSubId("mesh:Body") }).has_value()) << "and the registry finds nothing by it either";
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Tail") }, 0u, "VertexCount"), -1);
+}
+
 
 // ---------------- REF002 ----------------
 
