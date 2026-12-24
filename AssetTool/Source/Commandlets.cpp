@@ -98,7 +98,8 @@ constexpr SCommandlet Commandlets[] =
 		"Safety.AutoRepairMetas); a file that has a meta is an error, and then nothing is written", true, {}, false, false },
 	{ "migrate", &RunMigrate, "migrate <step>|--all [--dry-run]: content migrations (design §14.8), "
 		"the steps metas, material-refs, documents, texture-colorspaces and model-materials, each recorded in Schemas/Migrations.yml once "
-		"complete (documents by its parts: documents.material); a step this engine cannot run yet names the milestone that brings it; "
+		"complete (documents by its parts: documents.material and documents.input); a step this engine cannot run yet names the milestone that "
+		"brings it; "
 		"metas: a meta for every included file without one, with reproducible GUIDs; --all runs every pending step in order; "
 		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over and texture-colorspaces takes "
 		"default-string uses from; --dry-run writes nothing, "
@@ -126,16 +127,16 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
-	// Cook v0 (M6, materials from M7, textures from M8, models and meshes from M9a; CookCommandlets.cpp). It builds through
-	// the same service as build, so it takes the writer lock to append BuildState; a read-only or guest run keeps it in memory.
-	// Its output, Local/Cooked/<Target>/, is the cook's own.
+	// Cook v0 (M6, materials from M7, textures from M8, models and meshes from M9a, input maps and actions from M10;
+	// CookCommandlets.cpp). It builds through the same service as build, so it takes the writer lock to append BuildState; a
+	// read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
 	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
-		"tables, materials, textures (with their variant: sub-assets; none for a target without a renderer), models (with their mesh:#flat "
-		"and material: sub-assets; a target without a renderer cooks meshes without their RT stream) and raw files for each target (a "
+		"tables, input maps and actions, materials, textures (with their variant: sub-assets; none for a target without a renderer), "
+		"models (with their mesh:#flat and material: sub-assets; a target without a renderer cooks meshes without their RT stream) and raw files for each target (a "
 		"target, or a platform: Win64 is every target of it; default this build's own) into Local/Cooked/<Target>/ (loose: Content/Chunks, "
 		"Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into place only when the whole cook succeeds; "
-		"prints built, hit, translated and Assimp import counts; input maps and actions still ship raw, each one a cooked asset imports "
-		"with a raw record in AssetRegistry.bin; CookedSources.txt lists a cooked model's companions (its .bin buffers) too; "
+		"prints built, hit, translated and Assimp import counts and how many assets are left out; CookedSources.txt, the files a package "
+		"does not copy, lists a cooked model's companions (its .bin buffers) and an input file of version 1 (migrate documents) too; "
 		"--development-content cooks DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, failed build "
 		"steps as BUILD001) instead of the first, --verify cooks twice from empty DDCs, compares the bytes and checks every chunk of the "
 		"first against its DDC value's raw hash",
