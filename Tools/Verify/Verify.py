@@ -5413,8 +5413,23 @@ class Gate:
 
     # ---- the whole run ----
 
+    def empty_run_dir(self):
+        """Removes what an earlier verify left in the run directory. A log of it can still be open: a build leaves mspdbsrv or
+        an MSBuild node behind that holds the output handle (run), and Windows removes no such file. It is emptied instead,
+        for a step appends to its log and reads it whole, so an earlier run's lines would be taken for this one's. Raises
+        OSError for a file that cannot even be emptied."""
+        remove_tree(self.run_dir)
+        for path in self.run_dir.rglob('*'):
+            if path.is_file():
+                with open(path, 'wb'):
+                    pass
+
     def run(self):
-        shutil.rmtree(self.run_dir, ignore_errors=True)
+        try:
+            self.empty_run_dir()
+        except OSError as error:
+            print(f'verify FAILED: a file of an earlier run is in use and would be read as this run\'s: {error}', flush=True)
+            return 1
         self.logs.mkdir(parents=True, exist_ok=True)
         (self.run_dir / 'UserData').mkdir(parents=True, exist_ok=True)
         status_before = git('status', '--porcelain')

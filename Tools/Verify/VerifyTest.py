@@ -108,6 +108,33 @@ class StepsNameSteps(unittest.TestCase):
         self.assertIn('git status', always)
         self.assertIn('build engine (Debug)', always)
 
+    def test_an_earlier_run_s_log_that_something_holds_open_is_emptied_and_one_that_cannot_be_fails_the_run(self):
+        def leave(gate):
+            for name in ('Logs/01-build.log', 'Logs/02-smoke.log', 'Captures/Shot.pfm'):
+                (gate.run_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (gate.run_dir / name).write_text(sync_loads_line(), encoding='utf-8')
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        gate.run_dir = Path(folder.name) / 'Last'
+        gate.logs = gate.run_dir / 'Logs'
+        leave(gate)
+        log = gate.logs / '01-build.log'
+        with open(log, 'ab'):   # as mspdbsrv holds it: shared for reading and writing, not for deletion
+            gate.empty_run_dir()
+            self.assertEqual([(path.name, path.stat().st_size) for path in gate.run_dir.rglob('*') if path.is_file()], [(log.name, 0)])
+        gate.empty_run_dir()
+        self.assertFalse(gate.run_dir.exists())
+        gate.empty_run_dir()   # nothing to remove
+
+        def in_use(gate_):
+            raise PermissionError(13, 'Permission denied', str(log))
+        output = io.StringIO()
+        with mock.patch.object(verify.Gate, 'empty_run_dir', in_use), mock.patch.object(verify.Gate, 'step') as step, contextlib.redirect_stdout(output):
+            self.assertEqual(gate.run(), 1)
+        step.assert_not_called()
+        self.assertIn('01-build.log', output.getvalue())
+
     def test_a_pattern_that_names_no_step_of_the_mode_fails_the_run(self):
         # The brief's own spelling: no step is called "captures", and quick mode has no capture at all; a case slip; an
         # exact name holding the comma that separates patterns.
