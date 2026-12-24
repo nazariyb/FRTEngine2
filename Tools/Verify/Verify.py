@@ -156,7 +156,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (TEMPLATE_MATERIALS), no synchronous load, and at exit Blank's payloads released and none leaked, and (M8) its textures from their cooked chunks (TEMPLATE_TEXTURES); each
      package's cook converted M8's BASE count plus its textures (BASE_COOKED, COOK_TEXTURES) and, M9a, its models and
      meshes (COOK_MODELS, COOK_MESHES), the package holds no material source (no .frtmat.yml, no .frt of type
-     frt.Material), no older input file (.frtinputmap, .frtinputaction), no source image under its Content/ and no model source (MODEL_SOURCE_EXTENSIONS: no .gltf, .glb or
+     frt.Material), no older input file (.frtinput*), no source image under its Content/ and no model source (MODEL_SOURCE_EXTENSIONS: no .gltf, .glb or
      .bin buffer; check_package_models; each cooked mesh's chunks today's bytes, MESH_GOLDEN's vb, ib and rt, read by
      assets dump chunk), and its chunk files - one per converted asset at its loose path, none besides - texture bytes and
      size are printed (check_package_textures); each packaged run's GpuGeometry exit line shows imports 0 and, with a
@@ -519,8 +519,10 @@ REFUSED_COOKED_QUERIES = ('dir:/Project', 'type:frt.Material roughness>0.5')
 TEXTURE_COOK_TARGETS = ('Win64-D3D12',)
 # The image files a package never holds once textures are cooked (M8 decision 29): no source image under its Content/.
 IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.tga', '.bmp')
-# The files .frt documents replaced (materials, input maps and actions): no template has one, and no package holds one.
-LEGACY_DOCUMENT_EXTENSIONS = ('.frtmat.yml', '.frtinputmap', '.frtinputaction')
+# The files .frt documents replaced (materials, input maps and actions), by the end of a path, whatever follows their extension
+# (a copy put aside as IA_Move.frtinputaction.old is no input either, and would ship raw): no template has one, and no
+# package holds one.
+LEGACY_DOCUMENT = re.compile(r'\.(?:frtmat\.yml|frtinput)[^/\\]*$', re.IGNORECASE)
 # M8 decisions 10 and 46 (piece V8): the editor's smoke test checks the GPU scene's texture claims once the asset manager is
 # idle ("[smoke] ok texture claims: <n> checked, 0 stale"): n, the drawn material entries whose claims it compared, per
 # template, measured by V8's in-place runs, Debug and Development: every material entry of the world (MATERIAL_ENTRIES) and
@@ -4893,7 +4895,7 @@ class Gate:
         Its cook (Cook, the COOK_LINE match of FRT.bat package's log) converted exactly BASE_COOKED (M8's BASE, its materials
         cooked and its textures not) plus the template's COOK_TEXTURES for a target with a renderer (TEXTURE_COOK_TARGETS)
         and, M9a (decision 38), its COOK_MODELS and COOK_MESHES for every target, and no material source and no older input file is
-        in the package: none of LEGACY_DOCUMENT_EXTENSIONS and no `*.frt` whose `$type` is frt.Material anywhere in it (the
+        in the package: no file LEGACY_DOCUMENT finds and no `*.frt` whose `$type` is frt.Material anywhere in it (the
         packager drops what CookedSources.txt lists). Returns a detail text (the count and the `.frt` files looked at), or raises
         StepFailed."""
         if not cook:
@@ -4908,7 +4910,7 @@ class Gate:
             raise StepFailed(f'the cook converted {cooked} asset(s) for {target}, not {base + textures + models + meshes}: BASE\'s {base} '
                              f'(BASE_COOKED, its materials among them), {name}\'s {textures} textures (COOK_TEXTURES), its {models} models '
                              f'(COOK_MODELS) and its {meshes} meshes (COOK_MESHES)')
-        legacy = sorted(str(p.relative_to(output)) for p in output.rglob('*') if p.name.lower().endswith(LEGACY_DOCUMENT_EXTENSIONS))
+        legacy = sorted(str(p.relative_to(output)) for p in output.rglob('*') if LEGACY_DOCUMENT.search(p.name))
         documents = [p for p in output.rglob('*.frt') if p.is_file()]
         sources = sorted(str(p.relative_to(output)) for p in documents if self.is_material_document(p.read_bytes()))
         if legacy or sources:
@@ -5335,12 +5337,12 @@ class Gate:
         """M9a (decisions 37, 38; piece V9): what a package of Project's cook for Target (at Cooked) would copy of the project's
         raw Content/ (packaged_raw_content) holds no model source or companion buffer (MODEL_SOURCE_EXTENSIONS), no source image
         (IMAGE_EXTENSIONS: a headless cook lists the images too, though it converts none), no material source and no older input
-        file (LEGACY_DOCUMENT_EXTENSIONS, or a `*.frt` whose $type is frt.Material): the cook's CookedSources.txt lists each one it
+        file (LEGACY_DOCUMENT, or a `*.frt` whose $type is frt.Material): the cook's CookedSources.txt lists each one it
         converted or excluded, and the packager drops what it lists. Returns a detail text, or raises StepFailed."""
         shipped = self.packaged_raw_content(project, cooked)
         content = project / 'Content'
-        stray = [relative for relative in shipped if relative.lower().endswith(MODEL_SOURCE_EXTENSIONS + IMAGE_EXTENSIONS + LEGACY_DOCUMENT_EXTENSIONS)
-                 or (relative.lower().endswith('.frt') and self.is_material_document((content / relative).read_bytes()))]
+        stray = [relative for relative in shipped if relative.lower().endswith(MODEL_SOURCE_EXTENSIONS + IMAGE_EXTENSIONS)
+                 or LEGACY_DOCUMENT.search(relative) or (relative.lower().endswith('.frt') and self.is_material_document((content / relative).read_bytes()))]
         if stray:
             raise StepFailed(f'a package of the {target} cook would copy {len(stray)} source(s) from {content}, e.g. {stray[0]}: not in the cook\'s '
                              f'Metadata/CookedSources.txt, so FRT.bat package keeps it (models, images, materials and input ship cooked)')

@@ -1148,12 +1148,13 @@ class PackagedModels(unittest.TestCase):
         content = root / 'Templates' / self.NAME / 'Content'
         sources = {'Models/Duck/Duck.gltf': b'{}', 'Models/Duck/Duck0.bin': b'\0', 'Models/Duck/DuckCM.png': b'\0',
                    'Materials/floor_mat0.frt': b'$type: frt.Material\n', 'Models/Duck/Duck.gltf.meta': b'{}', 'Data/Notes.txt': b'kept',
-                   'Input/IAM_Old.frtinputmap': b'version: 1\n', 'Input/IA_Old.FrtInputAction': b'version: 1\n'}
+                   'Input/IAM_Old.frtinputmap': b'version: 1\n', 'Input/IA_Old.FrtInputAction': b'version: 1\n',
+                   'Input/IA_Move.frtinputaction.old': b'version: 1\n'}
         for relative, data in sources.items():
             (content / relative).parent.mkdir(parents=True, exist_ok=True)
             (content / relative).write_bytes(data)
         listed = ['Models/Duck/Duck.gltf', 'Models/Duck/Duck0.bin', 'Models/Duck/DuckCM.png', 'Materials/floor_mat0.frt', 'Input/IAM_Old.frtinputmap',
-                  'Input/IA_Old.FrtInputAction']
+                  'Input/IA_Old.FrtInputAction', 'Input/IA_Move.frtinputaction.old']
         cooked_sources = output / 'Metadata' / 'CookedSources.txt'
         cooked_sources.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1289,6 +1290,7 @@ class PackagedModels(unittest.TestCase):
         (content / 'Input' / 'IAM_Fly.frt').write_bytes(b'$type: frt.InputActionMap\n')
         self.assertIn('no older input file', self.gate.check_package_materials(self.output, self.NAME, cook))
         for name, data in (('Input/IAM_Old.frtinputmap', b'version: 1\n'), ('Input/IA_Old.FRTINPUTACTION', b'version: 1\n'),
+                           ('Input/IA_Move.frtinputaction.old', b'version: 1\n'), ('Input/IAM.FrtInputLayout', b'version: 1\n'),
                            ('Input/Old.frtmat.yml', b'{}'), ('Input/Rock.frt', b'$type: frt.Material\n')):
             with self.subTest(name=name):
                 (content / name).write_bytes(data)
