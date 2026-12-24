@@ -207,13 +207,31 @@ struct SScratch
 	std::filesystem::path Path;
 };
 
+// What tells a write that went wrong from a read that did, once a value of the DDC is not the one its record names: whether
+// the file reads the same again, and where a copy of it is kept, for the test's own folder goes with the test.
+FString KeepWrongValue (const std::filesystem::path& File, const std::vector<uint8>& FirstRead)
+{
+	const std::optional<std::vector<uint8>> again = ReadFile(File);
+	FString text(!again ? "a second read fails" : *again == FirstRead ? "a second read gives the same bytes" : "a second read gives other bytes");
+	std::error_code ec;
+	const std::filesystem::path folder = std::filesystem::temp_directory_path(ec) / "FRT wrong DDC values";
+	const std::filesystem::path kept = folder / FString::Format("{}-{}.val", FString::FromPath(File.stem()), platform::GetCurrentProcessId()).ToPath();
+	FString error;
+	if (platform::WriteFileAtomic(kept, std::span<const uint8>(FirstRead), true, &error))
+	{
+		text.AppendFormat("; the first read's are kept in '{}'", FString::FromPath(kept));
+	}
+	return text;
+}
+
 // What one step's published values make, against its golden line; empty when it is the line's.
 FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLocation>& Locations, const SGoldenLine& Line)
 {
 	std::vector<std::vector<uint8>> values;
 	for (const SDdcValueLocation& location : Locations)
 	{
-		const std::optional<std::vector<uint8>> file = ReadFile(Ddc.GetRoot() / location.File.View().ToPath());
+		const std::filesystem::path path = Ddc.GetRoot() / location.File.View().ToPath();
+		const std::optional<std::vector<uint8>> file = ReadFile(path);
 		if (!file || location.Offset + location.StoredSize > file->size())
 		{
 			return FString::Format("{} cannot be read", location.File);
@@ -225,13 +243,13 @@ FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLoca
 			std::optional<std::vector<uint8>> raw = compression::DecompressZstd(stored, location.RawSize);
 			if (!raw)
 			{
-				return FString::Format("{} does not inflate", location.File);
+				return FString::Format("{} does not inflate; {}", location.File, KeepWrongValue(path, *file));
 			}
 			stored = std::move(*raw);
 		}
 		if (stored.size() != location.RawSize || hash::HashContent(stored) != location.RawHash)
 		{
-			return FString::Format("{}: {} bytes, not the record's {} of its hash", location.File, stored.size(), location.RawSize);
+			return FString::Format("{}: {} bytes, not the record's {} of its hash; {}", location.File, stored.size(), location.RawSize, KeepWrongValue(path, *file));
 		}
 		values.push_back(std::move(stored));
 	}
