@@ -1317,7 +1317,7 @@ FRT_CORE_API uint32 FindRecordRowsByFormerPath (const SRegistryTables& Tables, F
  */
 FRT_CORE_API bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& OutRow, uint64& OutSub) noexcept;
 // The SubId a resolved target names in its record: TargetSub, or for a Guid target resolved through an alias the SubId
-// the alias maps it to.
+// the alias maps it to (ResolveAlias, so what a lookup by the id finds), under the record's own GUID or a former one.
 [[nodiscard]] FRT_CORE_API uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) noexcept;
 // The METAS and TOMBSTONES row of a GUID, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept;

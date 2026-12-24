@@ -1210,8 +1210,8 @@ TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotL
 // ---------------- Version 10's game code plays today's world (M9a decision 1; M10 decision 41) ----------------
 //
 // FrozenTemplate-Demo is the Demo's game code as it was at module ABI 10 (Core-Test/FrozenTemplates/v10/Demo) with the v11
-// note's edits (its `// MIGRATION v11:` lines: the input map's load, its evaluator, the fly camera's reading), rebuilt
-// against today's headers. Built over the Demo template in place - a dev stage, read-only, CPU-only (no GPU pool installed),
+// note's edits (its `// MIGRATION v11:` lines: the input map's load, its evaluator, the fly camera's reading, the call that
+// takes its models and materials), rebuilt against today's headers. Built over the Demo template in place - a dev stage, read-only, CPU-only (no GPU pool installed),
 // a DDC of its own - and played as the Launcher builds and plays a world (a new world and its load set, BuildWorld and
 // BeginPlay each inside a loading phase, then a Tick a frame), it gives what the live Demo (Templates/Demo) gives:
 // - every entity in the same place, bit for bit, with the same model id - the glTF's record, Ready, or the transient id the

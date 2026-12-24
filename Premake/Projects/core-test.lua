@@ -148,11 +148,12 @@ testGameProject("Core-TestGameStale", "Stale")
 -- the IDE never opens the frozen project (gameProject passes no -Project= for an OutputDir build).
 --
 -- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
--- lists, each marked "// MIGRATION v<N>:" in the source. Version 11 (asset manager M10) lists three:
--- the Demo has the input map's load, its evaluator and the fly camera's reading, which is game code
--- since; Blank needs none. A game that also held models and materials by path makes the other two
--- (Core-Test/Engine/MigrationNoteV11Test.cpp compiles and runs them: version 10's templates had
--- neither). A milestone that bumps the version replaces the copy with its predecessor's templates.
+-- lists, each marked "// MIGRATION v<N>:" in the source. Of version 11's (asset manager M10) the Demo
+-- has the input map's load, its evaluator, the fly camera's reading, which is game code since, and the
+-- call that takes its models and materials after the preload; Blank needs none. A game that held models
+-- and materials by path makes the whole of those two edits (Core-Test/Engine/MigrationNoteV11Test.cpp
+-- compiles and runs them: version 10's templates had neither). A milestone that bumps the version
+-- replaces the copy with its predecessor's templates.
 for _, name in ipairs({ "Blank", "Demo" }) do
 	local dir = rootpath("Core-Test/FrozenTemplates/v10/" .. name)
 	gameProject({

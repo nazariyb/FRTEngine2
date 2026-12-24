@@ -280,7 +280,8 @@ struct SProblemsClear { FString MountPath; EProblemSource Source = EProblemSourc
  * The redirects of one owner root's id ledger (Meta/IdLedger.h, §4.6, decision 16; M5): Retired resolves to Canonical
  * through the alias index when Retired is no live id and no record's own redirect (a meta's or a table's) has it: a live
  * redirect wins. Of several entries with one Retired the last (by Canonical) whose record, sub-asset or row is there
- * counts, whatever the order of the commits. A vanished row id the ledger holds as a Canonical is REF002
+ * counts, whatever the order of the commits; with none such, an alias of Retired's whole GUID gives the sub-entry of the
+ * same id, and only without one does the id lead to what is gone. A vanished row id the ledger holds as a Canonical is REF002
  * even with no referrer; Names are its former primary names (SIdLedgerName). Root names the root by its main mount
  * ("Engine", "Project"). A set replaces that root's
  * previous one, and an empty one drops it (no ledger, or Safety.IdLedger off). Applied after the record upserts; never
