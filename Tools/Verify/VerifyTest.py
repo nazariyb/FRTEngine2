@@ -2692,7 +2692,7 @@ class SyncLoads(unittest.TestCase):
         for what in self.hosts():
             with self.subTest(what=what):
                 command, failure = self.start(what)
-                self.assertEqual(command[-1:], list(verify.SYNC_LOAD_ARGUMENTS))
+                self.assertEqual([part for part in command if 'SyncLoadPolicy' in part], ['-Assets:SyncLoadPolicy=Fail'])
                 self.assertIn('"[assets] sync loads:', failure)
                 self.assertEqual(list(self.gate.host_runs.values()), [None])
                 _, failure = self.start(what, sync_loads_line('UI start-up', 'BeginPlay'))
