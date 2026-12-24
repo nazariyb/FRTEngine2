@@ -184,7 +184,7 @@ MyGame-Win64/
   dstorage.dll, dstoragecore.dll,                DirectStorage's runtime, which the asset system reads through
   DirectStorage-NOTICES.txt
   MyGame.frtpackage                              marks the package: the game finds everything beside it
-  Content/AssetRegistry.bin, Content/Chunks/     the cook's output: the data assets, tables, materials, textures and fonts, cooked
+  Content/AssetRegistry.bin, Content/Chunks/     the cook's output: the data assets, input maps, tables, materials, textures, models and fonts, cooked
   Content/, Config/                              the project's, without the sources the cook converted
   Engine/Content/Shaders                         the engine's shader sources (compiled at run time until M12)
   Engine/Content/Fonts                           the fonts' licenses (the fonts themselves ship cooked)

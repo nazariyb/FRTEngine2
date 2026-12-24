@@ -349,7 +349,7 @@ and `Registry`, whose severities are fixed.
 | `LOAD004` | a cooked stream that does not read: an import index outside the cooked import table, or bytes the type cannot take (an import the catalog cannot resolve is no failure: it keeps its authored id) | error | the data, table and raw decoders (M6) |
 | `LOAD005` | a loose cook's cooked registry does not match the executable: a missing file, a registry of an older format (since M10 format 2, from before the tables of queries, too: package again), a type whose cooked query keys are not this executable's, or which has some here and no table in the file (since M10; package again), an unknown type name, a `TypeVersion`, `SchemaHash`, `DefaultsHash` or (rows loaded in place) `LayoutHash` mismatch, a bad header or section hash, `CookId` or `Target`, a malformed section | fatal | the cooked-registry mount at start-up (Release, M6) |
 | `COOK001` | a cooked asset references an uncooked or `Never` asset, with the instigator chain (`<instigator> → <referrer>.<field> → <target>: <reason>`); since M7 also a record whose importer names no build (a leftover `.frtmat.yml`) and until M9a a model's `material:` sub-asset (cooked since: "Models (M9a)"); since M8 a sub-asset of a cooked kind that nothing builds - a glTF's external `image:` entry ("reference the image file <path> (its texture record)"; until M9c "no build in M9a: reference the image file") or since M9c an embedded one with no build ("image:<label> has no build: an image embedded in the model that no built material uses or that is no PNG or JPEG, or a file no importer claims"), and since M9a a glTF-native `mesh:<name>` entry ("built only under Hierarchy: Preserve") and a glTF material Assimp does not import ("material:<label> is used by no mesh Assimp imports", from any file, its own model's included) -, and an import of a cooked Header that no reference of the asset makes (a material's textures from its `base:`) and that is neither cooked nor target-excluded, reported on the importer with the import and why | error | `cook` (M6) |
-| `COOK002` | an `SAssetId64` or path-hash collision in the cook (two different texts with one hash), two bundle names of one type with one hash, two live redirects that give one id to two assets, or a meta's `Aliases:` entry that is the id of another cooked asset; never the id ledger's entries, never sub-asset labels that differ only in case, and never a renamed sub-asset's label whose id another sub-asset of its file keeps | error | `cook` (M6) |
+| `COOK002` | an `SAssetId64` or path-hash collision in the cook (two different texts with one hash), two different bundle names with one hash (of one type or of two), two live redirects that give one id to two assets, or a meta's `Aliases:` entry that is the id of another cooked asset; never the id ledger's entries, never sub-asset labels that differ only in case, and never a renamed sub-asset's label whose id another sub-asset of its file keeps | error | `cook` (M6) |
 | `COOK004` | a runtime query, or a tag read by a game, names something a package does not have: a field without `meta::CookTag` (the message names the type and the field), rows of a type without `meta::CookRowTags`, an editor scope such as `$Folder` or an unlisted label; the query does not compile, in dev exactly as in a package (M10) | error | where a query is compiled: `CAssetManager` at run time |
 | `BUILD001` | a build step failed or crashed; the builder or the scheduler says why (a material's `base:` that names nothing, is no material, names a sub-asset by a native id (`sub: $hex`; name a model material by its label), names a label its model no longer has (at `base`, since M9a), or whose output the build service cannot hand over (built in memory only, or gone from the DDC); since M9a a glTF's Translate step - Assimp's error, `Hierarchy: Preserve` (at `Settings.Hierarchy`), an unknown setting name or a non-positive `ScaleFactor` at its field, a missing `.bin` (naming its URI), Assimp's material count or a named material differing from the glTF's, a colliding label -, a `SubAssets.Remap` target that is no `frt.Material` (at `SubAssets.Remap.<label>`), and a Translate step that asks for an upstream (`GetUpstream`, `GetIntermediate`) or returns `NeedInputs`; since M8 a `base:` that names a texture, whose Header the Material builder refuses ("base: the output of <id> is no cooked Header: a reflected payload has bulk chunks"), an image that does not decode, and one whose sides pass 16384 once `MaxSize` is applied; a cycle; an input with no build step) | error | the build service and its builders (M6; material bases M7); `cook`: every failed build step of a cooked asset, the builder's or the scheduler's (`cycle: ...`, `its input '...' failed`, `needs '...', and there is no build step for it`), as `its build failed: <the step's failure text>`, a failed rebuild after a DDC value that could not be copied included, and an importer this build does not have (M7); `--keep-going` lists every one |
 | `IMP010` | an importer unavailable on this machine: the external tool it needs is missing, too old or cannot start (a `.blend` without Blender: "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`", or the precise reason); the file stays registered as `ImporterUnavailable`, keeps its meta and identity, is never built and never dropped, and it and the sub-assets the registry holds resolve to the Failed placeholder with the text (a sub-asset id the registry never held answers as an unknown id until M11) (M9c) | warning; error for an asset in a cook set or an `assets build` | Analyze; `cook`, `assets build` |
@@ -428,7 +428,8 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the meta operation in progress (checksummed frames, flushed before the first file is touched; removed when it ends), each write with what its file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs and the meta verbs |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
-held is rebuilt (design §5.3). Every section other than `ASSETS` and `DEPS` is at layout 4: M4 filled `ALIASES`,
+held is rebuilt (design §5.3). `ASSETS` is at layout 7, `DEPS` at 6, `ALIASES` and `TYPETABLES` at 5 and every other section
+at 4: M4 filled `ALIASES`,
 `FORMERPATHS`, `METAS` and `TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and
 layout 4 writes `METAS` as its blocks (each copy naming its block and its source file), so an older snapshot is not
 used: one cold start (M6 moved `TYPETABLES` to layout 5 and the journal to format 7: see "First start after M6"). M5 moved `ASSETS` and `DEPS` to layout 5 (two type columns, type names in one `TYPES` table
@@ -464,10 +465,11 @@ changed, has no record or a `StaleTags` one, or its `AnalyzeStamp` or importer c
 (its folder's or an ancestor's `Assets.yml`, its mount's `Config/Assets.yml`, the engine's for every other mount, or a
 snapshot whose `RulesBasis` differs) is re-evaluated in memory; anything else costs a stat. `RULE002` is computed per
 folder once companions are known; a record that starts or stops naming a companion in a folder its scan did not cover
-queues a scan of that folder, which recomputes its `RULE002`. The editor and the dev Launcher wait for the initial scan before their first
-`BuildWorld` (since M6 `CAssetStage::WaitBeforeBuildWorld`, the streamable manager's `PumpUntil(IsInitialScanComplete)`,
-so the scan wait and the asset loads share one wait) and log `[assets] initial scan: <files> files, <records> records,
-<ms> ms; BuildWorld waited <ms> ms (analyzed <a>, hashed <h>)`. `Pump` (in `BeginFrame`; since M6 the registry catalog's
+queues a scan of that folder, which recomputes its `RULE002`. The editor and the dev Launcher wait before their first
+`BuildWorld` for the initial scan (since M6 `CAssetStage::WaitBeforeBuildWorld`, the streamable manager's
+`PumpUntil(IsInitialScanComplete)`, so the scan wait and the asset loads share one wait) and since M10 for every record's
+computed tags ("Settled records" below), and log `[assets] initial scan: <files> files, <records> records, <ms> ms;
+BuildWorld waited <ms> ms (analyzed <a>, hashed <h>)`, the last time being both waits'. `Pump` (in `BeginFrame`; since M6 the registry catalog's
 tick in the stage's `Pump`) commits at most 2 ms of deltas per frame, and a wait commits whole deltas; panels poll
 `GetRevision()`, engine systems may subscribe to `OnAssetsChanged`. At exit `Quiesce()` (M6, decision 6) stops repairs
 and the watcher, finishes the deferred computed tags, commits what is queued, writes the exit snapshot while the game's
@@ -595,7 +597,8 @@ static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(R
 - **Registering.** `CEngine::StartUp` (every host, Release included): components, `RegisterCoreTypes()` (the builtins,
   the custom value types, `frt.DataTable`, one import-facts type per M4 record type, whose fields reproduce M4's tag keys
   (since M7 `frt.Material` takes its slot as `graphics::SMaterialData`, a `DataAsset` type with its six groups and
-  `frt.AlphaMode`: "Materials (M7)"), and the importer-settings types), config, memory, worker pool, then the game
+  `frt.AlphaMode`: "Materials (M7)"; since M10 `frt.InputActionMap` and `frt.InputAction` take theirs, `DataAsset` types
+  too: "Input actions and maps (M10)"), and the importer-settings types), config, memory, worker pool, then the game
   module: load, ABI check,
   `FrtRegisterGameTypes` (`FRT_REGISTER_TYPES` registers each listed type and the same-image types its fields reach;
   builtins resolve to Core's entries), `FinalizeRegistrations()` (derived data: tag keys, reference fields, the default
@@ -663,8 +666,9 @@ static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(R
   type.
 - **The JSON Schema** (`Reflect/JsonSchemaWriter.h`, design §6.8): `assets schemas` writes one draft-07 schema for every
   `.frt` document type, discriminated by `$type` (and by `$rowType` for `frt.DataTable`): the engine's committed
-  `Schemas/frt.schema.json` (Core's types: `frt.DataTable` and, since M7, `frt.Material` with its six groups,
-  `frt.AlphaMode`, `frt.Color` and the reserved `base` key as a reference map), a project's `Local/Schemas/frt.schema.json`
+  `Schemas/frt.schema.json` (Core's types: `frt.DataTable`; since M7 `frt.Material` with its six groups,
+  `frt.AlphaMode`, `frt.Color` and the reserved `base` key as a reference map; since M10 `frt.InputAction` and
+  `frt.InputActionMap` with their entry and kind), a project's `Local/Schemas/frt.schema.json`
   (Core's and the module's, regenerated by the owner editor after a reload that changed a schema). Enums by name, Range
   as minimum/maximum, Tooltip as description, keyed arrays as objects; unknown keys stay legal, and `null` is accepted
   wherever a file may hold a tombstone. It needs editor data, so only a tool build writes or checks it. Since M7
@@ -701,7 +705,8 @@ Rows:
 - **Analyze** (`Pipeline/Importers/DocumentImporter.h`). The Document importer reads and hashes the file in one pass and
   routes it by its header alone (`Reflect/DocumentHeader.h`: `$type` first, as a plain name on one line, then the
   following `$`-keys while they are plain scalars): to the asset type that names the type as its document type
-  (`frt.DataTable`; since M7 `frt.Material`), else to `frt.DataAsset` for a registered type of role `DataAsset`;
+  (`frt.DataTable`; since M7 `frt.Material`; since M10 `frt.InputActionMap` and `frt.InputAction`), else to
+  `frt.DataAsset` for a registered type of role `DataAsset`;
   anything else is `TYPE001`. A
   document a `Types` filter excludes is registered `TypeExcluded` without a parse; `$type` not first is `TYPE004` and a
   full parse. Parsed trees are cached in the DDC's `Intermediate` bucket, keyed by content hash and parser version
@@ -857,7 +862,7 @@ derived-data cache, in a package from the cook's loose chunks, through the same 
 materials load through it too ("Materials (M7)"), since M8 textures, into the renderer's `GpuTextures` pool ("Textures
 (M8)"), and since M9a models and meshes, a mesh's GPU data into the renderer's `GpuGeometry` pool ("Models (M9a)"). Input
 actions and maps are data assets like a game's own since M10
-("Input actions and maps (M10)"), so nothing loads by path any more. What a game asks for by name, by bundle and by query is
+("Input actions and maps (M10)"), so no kind is left that loads another way. What a game asks for by name, by bundle and by query is
 in "Primary assets and bundles at run time (M10)" and "Runtime queries (M10)".
 
 - **The asset stage** (`CAssetStage`, `Engine/AssetStage.{h,cpp}`) owns the asset runtime of a host: the registry (dev),
@@ -1227,7 +1232,8 @@ void ArmsGame::EnterLevel (std::span<const assets::SAssetId64> LevelWeapons)
   name, and that place of the request has failed. An id that is not a primary asset, or a null one, is one error per
   request and a failed place. A member the cook does not ship is left out with one line per request; a member id without a
   record is left out with one warning. A bundle name that no type of the primary assets declares is one warning per
-  request. A query that does not compile is `COOK004`, and the request completes with a failure. A failed place 0 of
+  request. A query that does not compile is one error (`COOK004` when a package lacks what it names, else without a
+  code), and the request completes with a failure. A failed place 0 of
   `LoadPrimary` has no members, for as long as somebody holds that entry, also when the asset appears: release every handle
   on it and ask again. The same holds for a failed asset whose record names another type now, and for a member that is a
   primary asset itself: it is listed as failed and brings none of its own.
@@ -1236,7 +1242,8 @@ void ArmsGame::EnterLevel (std::span<const assets::SAssetId64> LevelWeapons)
   without a reference. What is no longer wanted and had loaded is held until everything added has settled, by this change
   or by an earlier one that still loads, then goes to the soft cache; what was still loading is let go at once. When
   admission control holds the added part, the old part goes first, so a swap cannot wait for itself. A change that changes
-  nothing does nothing, and a request that waits for admission keeps its place. An `OnComplete` callback runs once, while
+  nothing does nothing; one that changes what a worked-out request loads gives it the place of the call in the load order,
+  also while it waits for admission. An `OnComplete` callback runs once, while
   the request is complete: when a callback changes the bundles, those after it wait until the new part is there. A query's
   request, a combined one, a plain one and an empty handle are refused with one error.
 - **Requests and the catalog's changes.** A live request follows its primary assets: when their bundles change in the
@@ -1263,7 +1270,7 @@ void ArmsGame::EnterLevel (std::span<const assets::SAssetId64> LevelWeapons)
   and never gives a wrong asset. Each hard reference in the payload must name an asset with a file that is loaded now and
   of the type the field names; the slot holds it. Any other is refused with one `LOAD001` that names the field's path and
   the caller's line, and the payload stays as it was. A soft reference that names no asset with a file is empty in the
-  slot, with a warning. Transient and EditorOnly fields have their defaults, and a hard reference in a NoCook field is not
+  slot: with a warning in a data asset, silently for a material's texture. Transient and EditorOnly fields have their defaults, and a hard reference in a NoCook field is not
   held. A transient's first requester is the place that registered it, so the leak report and `DumpLoaded` name it. What a
   module reload does to one is in "Module reload with data".
 - `ExplainResidency` and `DumpLoaded` name the bundle and the primary asset through which a request holds a slot; the
@@ -1280,13 +1287,15 @@ less, because a package holds less.
   `meta::CookTag` - a field, or a computed tag (`meta::ComputedTag<&Fn>("DPS", meta::CookTag)`) - and what a rule file
   lists in `Cook.CookedTags`: engine types' keys, and `$Labels` for any type. Rows need `meta::CookRowTags` on their type
   besides; without it a row can be loaded by its key and not found by a query. `$PrimaryName` is the asset's name as
-  `Alias:Name` finds it: the name its document gives, else its file's stem.
-- **Anything else does not compile: `COOK004`**, in dev exactly as in a package, and the message says what to add (``
+  `Alias:Name` finds it: its file's stem, or the name its importer stored.
+- **Anything else does not compile**, in dev exactly as in a package. What a package lacks is `COOK004`, and the message
+  says what to add (``
   `Damage` is not cooked for `Arms.WeaponData`: add `meta::CookTag` ``); an EditorOnly key can't be added, and a folder, a
   label that is not listed, free text, `ref:` and `is:` are the editor's. Of several types in the scope, one that lacks the
   key drops out, as in the editor, and one that has it and does not cook it is an error. The scope is this executable's
   types, so the same query compiles or fails alike in dev and in a package; a query without a type term is about the types
-  that assets can have, so a key that only a nested struct or an importer's settings have is unknown to it. A query that
+  that assets can have, so a key that only a nested struct or an importer's settings have is unknown to it. A query that is
+  wrong in itself (an unknown key, a value of another type, rows asked of `Query`) has no code. One that
   does not compile returns 0, empties the result, fills `OutError` and is logged once per message.
 - **References** in a query are a mount path or `Alias:Name`, and a row of a data table is either of them with `#Row`
   behind it, by the row's key or by one it was renamed from; a data table may go by its bare name where a query names a
@@ -1534,7 +1543,9 @@ less, because a package holds less.
   found per run, so a load over more than three such levels ends Failed. `EnsureNow` and `PumpUntil` default to no
   timeout: a caller bounds its waits. At exit
   `Quiesce` cancels every step that no worker has started, the ones that wait in the pool for a worker included, and
-  starts none in between; a step on a worker finishes and commits.
+  starts none in between. A requested step on a worker finishes and commits (for up to 60 s, then it is cancelled too);
+  one that only a cancelled request needed is let go with it: its result is dropped and it runs again at the next start,
+  but for a tool's step, whose success commits.
 - **Transient builds** (`ECachePolicy::Transient`, in memory, never written to the DDC or `BuildState`): an open
   document's unsaved edits (decision 25, "The inspector (M6)"), a source flagged `VCS001` (CRLF in a hashed text file:
   it builds in memory and still loads) and a builder that always builds transient. A dependent of such an upstream
@@ -1703,7 +1714,8 @@ M10 changed it.
   payload is a u64 present mask (little endian; bit *i* is leaf *i* in the order above, set when the asset decides the
   leaf by its own key or its `base:` chain) followed by `SMaterialData`'s cooked stream; textures are soft imports.
 - **Asking for a material.** A game names it with an `FRT_ASSET` constant or a mount path, preloads it into
-  `Context.WorldAssets`, waits there, and holds what `Context.Assets.TryGet<graphics::SMaterial>` gives: a
+  `Context.WorldAssets`, waits there, and holds what `Context.Assets.LoadNow<graphics::SMaterial>` gives, which waits for
+  nothing after that and, unlike `TryGet`, is also the handle of a material that did not load, so its repaired file shows: a
   `TAssetPtr<SMaterial>`, the material's one slot, whatever spelling named it (a former `.frtmat.yml` path resolves
   through `FormerPaths`). Inside a loading phase a request returns at once, the pointer valid and not yet ready, and the
   phase's end completes it, so every material is final before `BuildWorld`, `BeginPlay` or a module reload returns; outside
@@ -1794,10 +1806,10 @@ M10 changed it.
   `Core-Test/Graphics/Golden/MaterialFields.txt` holds the compared fields (decision 36: the 18 authored fields, the
   resolved texture files and `Flags`) of every committed material per recorded use, as the legacy runtime read them; its
   test wrote it from the `.frtmat.yml` files and keeps it as a frozen record since the migrations, and
-  `MaterialFieldEqualTest` (verification V1) requires every material, built and loaded through the builder, the decode
-  and the bridge, to give those fields bit for bit for each recorded use (since M8 a decided texture field is read from
-  the bridge entry's id and present mask and turned into its file's mount path through the template's registry, which
-  is what the golden's resolved file is).
+  `MaterialFieldEqualTest` (verification V1) requires every material, built by the builder, decoded and finalized by the
+  material asset type (until M9a through the bridge), to give those fields bit for bit for each recorded use (since M8 a
+  decided texture field is read from an id, since M9a the payload's, and the present mask, and turned into its file's mount
+  path through the template's registry, which is what the golden's resolved file is).
 - **Legacy materials.** After M7 nothing loads a `.frtmat.yml` ("Mounts, records and ids"): a project made before M7 is
   `MIG001` and opens read-only until `FRT.bat assets migrate --all` ("The meta verbs"), and until then its legacy
   materials are the Failed placeholder, with one `LOAD001` each; a `.frtmat.yml` left in a migrated root is `MIG002`.
@@ -2415,8 +2427,8 @@ references, was accepted with the limit under "Known limits".
   there asserts and names the scope on stderr; Release has none of it. With assertions (Debug, Development) a world
   digest is asserted equal before and after extraction, a mismatch named on stderr ("world digest"); it covers the legacy
   entity count, per entity its render model, model handle, `bVisible`, portal and `bEnabled`, the ECS pool count with
-  each pool's id, size and last dense entity, and every pool's value and structural versions (until game module ABI 11
-  gave `IComponentPool` its `GetVersion` and `GetStructuralVersion`, those of the four pools extraction reads alone). Its
+  each pool's id, size, and value and structural versions (until game module ABI 11 gave `IComponentPool` its `GetVersion`
+  and `GetStructuralVersion`, each pool's last dense entity, and the versions of the four pools extraction reads alone). Its
   dev test seam is
   `graphics::detail::SetExtractionTestHook` (called after the body, before the second digest, inside the scope); tests
   read the instances extraction adds from the scene's frame instances (Core-Test's `CGpuSceneTestAccess::FrameInstances`),
@@ -2985,10 +2997,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   without `--verify` its Assimp imports as well) and
   `"tools": {"located","started","exports","retries","kills"}`, so a step proves whether a Translate or a Blender start
   happened; `status` locates once per tool it lists.
-- **The run's DDC.** `build` and `cook` need the run's DDC; `scan`, `status`, `validate` (and `--fix`), `new-meta`,
+- **The run's DDC.** `build`, `cook` and `dump asset` need the run's DDC; `scan`, `status`, `validate` (and `--fix`), `new-meta`,
   `migrate` and `resave` read it when it opens, its tree cache and a `.blend`'s label index, so a `.blend` analyzed
   there gets the sub-entries the index holds, as in the editor; when it cannot open they run without it and print
-  `<verb>: no label index of a tool importer is read (<why>)`. The read verbs (`query`, `refs`, `dump`, ...) read none.
+  `<verb>: no label index of a tool importer is read (<why>)`. The read verbs (`query`, `refs`, the other
+  `dump`s, ...) read none; `dump asset` builds through it, and its registry reads no label index.
 - **`assets validate` and the pre-commit hook** (§13.3 item 6). `IMP010` is a warning, so `assets validate --ci` (and
   the opt-in pre-commit hook, which runs `validate --staged --quick --ci`) fails on a staged `.blend` where Blender is
   missing. A team whose members do not all have Blender lowers it in `Config/Assets.yml`: `Validation: { IMP010: Info
@@ -3173,8 +3186,8 @@ skip.
 ## Cooking and packages (M6)
 
 - **Cook v0** (design §11; `Assets/Cook/Cooker.h`; `assets cook`) cooks `frt.DataAsset`, `frt.DataTable`, `frt.Raw`
-  (the engine's fonts), since M7 `frt.Material`, since M8 `frt.Texture` and since M9a `frt.Model` and `frt.Mesh` (M9a
-  decision 38), with every sub-asset of a cooked kind that its importer names a build for (M8 decision 29: a texture's
+  (the engine's fonts), since M7 `frt.Material`, since M8 `frt.Texture`, since M9a `frt.Model` and `frt.Mesh` (M9a
+  decision 38) and since M10 `frt.InputActionMap` and `frt.InputAction`, with every sub-asset of a cooked kind that its importer names a build for (M8 decision 29: a texture's
   `variant:<Space>`; since M9a a model's `mesh:#flat` and its `material:` sub-assets, each a cooked asset with its own
   chunk file), into `Local/Cooked/<Target>/`:
   - `Content/Chunks/<aa>/<AssetId64>.chunk`, one file per asset (a cooked sub-asset's its own), the Header chunk at 0 and
@@ -3255,14 +3268,16 @@ skip.
   follow.
   - `BUNDLES`: for each bundle of each shipped primary asset the direct members that ship, by id, ordered by (asset, hash
     of the bundle's name). A member that does not ship is left out, with a line in the cook's log for each. One that names no
-    asset fails the cook like any other reference that does not resolve (`COOK001`). Two bundle names of one type with one hash
-    are `COOK002`.
-  - `TYPETABLES`: per asset type, by name, the ids of its assets and sub-assets and a column per cooked key
-    (`meta::CookTag`, `Cook.CookedTags`): the cells, which rows have a value, and a list key's ranges and items.
-  - `ROWTABLES`: per table, by id, its row type - of an empty table too -, its rows' ids, the hashes of its row keys, and for
+    asset fails the cook like any other reference that does not resolve (`COOK001`). Two different bundle names with one
+    hash, of one type or of two, are `COOK002`.
+  - `TYPETABLES`: per reflected type that has a shipped record or a cooked key, by name, the ids of its assets and
+    sub-assets, a column for `$Name`, for a primary type's `$PrimaryName` and for `$Labels` where it is cooked, and one per
+    cooked key (`meta::CookTag`, `Cook.CookedTags`): the cells, which rows have a value, and a list key's ranges and items.
+  - `ROWTABLES`: per table, by id, its row type - of an empty table too -, its rows' ids, for each key whose
+    row's id is not the key's hash (a pinned or a renamed row's) that hash with the id, and for
     a row type with `meta::CookRowTags` the same kind of columns; any other table's rows ship as ids alone. A cooked
-    `ResolveRow` answers a key by these hashes first, then a row whose id is the key's hash (a renamed row's old key), and
-    nothing for a key the table lacks, as dev does; `path#key` likewise.
+    `ResolveRow` looks a key's hash up among these first, then among the row ids (every other row's key, and a renamed row's
+    old one), and answers nothing for a key the table lacks, as dev does; `path#key` likewise.
 
   Every array lies at a multiple of 8 from the section's start, and the mount reads them where they are, without a copy. It
   checks every hash, bound, order and text, the target, the `CookId` and every `TYPES` entry by name (`TypeVersion`, the
@@ -3298,12 +3313,13 @@ skip.
   (whenever the checkout vendors `ThirdParty/DirectStorage/`), the cook's `Content/Chunks/` and `Content/AssetRegistry.bin`,
   the raw `Content/` and the engine's shaders (a Release-Headless package has no renderer and, since M7, no
   `Engine/Content/Shaders`) without metas and without every source in the cook's `Metadata/CookedSources.txt` (Lua
-  copies the list C++ wrote; since M7 the materials', since M8 the images), `Config/`, `Engine/Config/Engine.ini`,
+  copies the list C++ wrote; since M7 the materials', since M8 the images, since M9a the models', since M10 the input maps'
+  and actions'), `Config/`, `Engine/Config/Engine.ini`,
   `Engine/Content/Fonts/` without the fonts, which ship cooked (`OFL.txt`, `Roboto-LICENSE.txt` and `README.md`: the
   fonts' licenses), and the `.frtpackage` marker. Nothing of `Local/` is copied, and an `--output` inside
   `Local/Cooked` is refused. A packaged run mounts the cook (`[assets] stage: ... source=loose`), installs the package's
-  mount table ("Materials (M7)") and reads the data assets, tables, materials, textures (M8), models and meshes (M9a)
-  and fonts from its chunks; it decodes no image and runs no Assimp (its geometry exit line says `imports 0`; Release
+  mount table ("Materials (M7)") and reads the data assets, tables, materials, textures (M8), models and meshes (M9a),
+  input maps and actions (M10) and fonts from its chunks; it decodes no image and runs no Assimp (its geometry exit line says `imports 0`; Release
   still links Assimp until M12). Until M9a packaged Release ran Assimp on `.gltf` sources, and a model's default
   texture strings resolved through the cooked `PATHS`; a model's mount path resolves through the cooked `PATHS` too, so
   the source need not exist.
@@ -3906,7 +3922,8 @@ meta.
   text sources (`--quick` reads none but the paths asked for); `VCS003` over every pair, one `StatusOf` per provider (its
   `File` the half the VCS does not track);
   since M10 `RULE003` for a primary asset outside its type's `Directories`, and, except in a `--quick` run, `NAME003` as
-  information for a former name that no reference in the data uses;
+  information for a former name that no reference in the data uses, and `DATA010` from `Input.ActionKinds`, a warning per
+  input map entry whose `KindOverride` it questions (for the paths asked for with `--quick` too);
   `MIG001` per repository root, and since M7 `MIG002` per `.frtmat.yml` asset of a root whose file records
   `documents.material`, since M8 per texture field of a material document whose texture is built in another space
   than its slot's, in a root whose file records `texture-colorspaces`, since M9a per `_mat<N>` material document left
@@ -4117,8 +4134,8 @@ meta.
 ## One file watcher (M2)
 
 Every system that reloads files in dev builds learns about changes from one watcher instead of polling timestamps:
-the asset registry (and through it, since M6, the streamable manager's asset reloads, which since M7 reload materials),
-input actions and maps, shader programs and the editor's input files. Release builds watch nothing.
+the asset registry (and through it, since M6, the streamable manager's asset reloads, which reload materials since M7 and
+input actions and maps since M10), shader programs and the editor's input files. Release builds watch nothing.
 
 ### `platform::IFileWatcher` (`Platform/FileWatcher.h`)
 
@@ -4173,7 +4190,8 @@ null in Release and in tool hosts), its disk checks on `CEngine::GetWorkerPool()
 | `CEditorInput` | `Editor/Config/EditorInput.ini` and `Local/Editor/EditorInput.ini` | both read again on the next frame |
 
 A removed file keeps what was loaded. The game module's DLL keeps its own exclusive-open "linker done" probe.
-`CMaterialLibrary` and `CInputActionLibrary` are passed to game modules and changed layout, so the game module ABI was 7.
+`CMaterialLibrary` and `CInputActionLibrary` were passed to game modules then (until ABI 11) and changed layout, so the
+game module ABI became 7.
 Since M7 the material library subscribes to nothing: its watcher, `SetFileWatcher` and the renderer's per-frame
 `ReloadModifiedMaterials` are gone, and a material's file reaches it through the registry (`Pump`'s asset reload,
 "Materials (M7)"), with no game-facing layout change (ABI 9). Since M10 the input action library is gone as well: an edited
@@ -4236,7 +4254,7 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `dump bundles <asset>` | the bundles of a primary asset: each name its type declares, the members a package holds of it, what a request for that bundle loads besides the asset (a member that is a primary asset brings its own members under the same name), and the members the package leaves out. An asset that is not primary is a usage error (exit 2) |
 | `dump types [--cooked[=<target>]]` | the types a record can have, by name: the asset type, the primary alias, the bundles, and every tag key with its value type, the cooked ones marked. `--cooked`: what ships of them for that target (without one: this build's): how many assets and sub-assets of each type and which keys a runtime query can name, then the rows of the shipped tables by row type, one without `meta::CookRowTags` saying that no runtime query reads its rows; exit 1, once it has printed, when a record that ships is not settled |
 | `dump asset <asset> [--target=<T>]`, `dump chunk <file>`, `dump cooked-registry <file>` | (M6) an asset built through the build service, each chunk read back from the DDC and checked against its raw hash, with its §11.3 container (versions, type id, imports, bulk values) and, for a data asset, its payload read back through the reflected cooked reader and written as its document (since M7 a material's as `present mask <hex>: <the decided leaves' key paths>` and then its stream read back with `ReadCookedTree` and written as its document, its texture references by GUID; since M8 a texture's header - format, size, colour space, mip count, mean colour as floats and bit patterns, tight and footprint bytes - and its mip table: each mip's size, row pitch, rows, its chunk or its bands' chunks with the rows a band holds, and its offset there; since M9a a mesh's header - counts, vertex and RT layouts, flags, bounds as floats and bits - each section and each stream's chunk (a target without an RHI: no RT stream), and a model's import table - its mesh import and each material import with the id it names; every container is read through `ReadCookedContainer`, which refuses one of another version with its reason, and a texture for a target without an RHI is one with no build); a loose cook's chunk file (`Content/Chunks/<aa>/<id>.chunk`), each chunk checked against the `CHUNKS` entry of the cooked registry beside it; a cooked registry's deterministic dump (header, sections with their hashes, types, records with their chunks and hard dependencies, aliases, paths, primary names - an earlier one as `(by a former name, <hash>)` -, bundles with their members, and the tables runtime queries read: rows, columns with their types and how many values each has, key ids) and whether this executable would mount it (`LOAD005` otherwise). Exit 1 when a chunk does not match its hash or the file is no cooked registry |
-| `validate [paths] [--staged] [--quick] [--fix] [--ci]` | design §13.4 over the run's own mounts (below): the registry's problems, the lifecycle's, and the rules only it runs. `--staged`: the files the VCS has staged (Git), a mount under `None` whole; `--quick`: the lifecycle hashes nothing (no new file is paired or given a meta by content) and no text source is read but the paths asked for; the scan still analyzes, and so hashes, new and changed files; `--fix`: `fix` first. Since M5 also the documents' and tables' problems (`TYPE001`-`005`, `DATA001`-`009`, `ROW001`, `REF002`-`004`, `REF009`, `NAME001`), `META010` (a root whose mounts have `Safety.IdLedger` on and whose `Schemas/Ids.lock.yml` lacks a live redirect), a table meta's `SubAssets.Renamed` written without `row:` (a warning), since M10 `RULE003` (a primary asset outside its type's `Directories`) and `NAME003` (a former name that resolves to nothing, and, without `--quick`, as information one that no reference in the data uses), and the project's schema lock against the game module's types (`TYPE002`; in a whole-project run, or with `--staged` when the lock itself is staged). Without the game module (not built, or it does not load) a document or table whose type is not registered is not reported: one `TYPE001` info on `/Project` says how many were not checked and that the lock was not either, so a fresh clone passes `--ci`. Exit 1 on an error, with `--ci` also on a warning (infos pass) |
+| `validate [paths] [--staged] [--quick] [--fix] [--ci]` | design §13.4 over the run's own mounts (below): the registry's problems, the lifecycle's, and the rules only it runs. `--staged`: the files the VCS has staged (Git), a mount under `None` whole; `--quick`: the lifecycle hashes nothing (no new file is paired or given a meta by content) and no text source is read but the paths asked for; the scan still analyzes, and so hashes, new and changed files; `--fix`: `fix` first. Since M5 also the documents' and tables' problems (`TYPE001`-`005`, `DATA001`-`009`, `ROW001`, `REF002`-`004`, `REF009`, `NAME001`), `META010` (a root whose mounts have `Safety.IdLedger` on and whose `Schemas/Ids.lock.yml` lacks a live redirect), a table meta's `SubAssets.Renamed` written without `row:` (a warning), since M10 `RULE003` (a primary asset outside its type's `Directories`), `NAME003` (a former name that resolves to nothing, and, without `--quick`, as information one that no reference in the data uses) and `DATA010` from `Input.ActionKinds` (a `KindOverride` of an input map that differs from its action's kind or repeats it; with `--quick` only for the paths asked for), and the project's schema lock against the game module's types (`TYPE002`; in a whole-project run, or with `--staged` when the lock itself is staged). Without the game module (not built, or it does not load) a document or table whose type is not registered is not reported: one `TYPE001` info on `/Project` says how many were not checked and that the lock was not either, so a fresh clone passes `--ci`. Exit 1 on an error, with `--ci` also on a warning (infos pass) |
 | `fix [paths]` | `validate --fix` under another name: the safe repairs (create a missing meta, restore a verified copy, fix a meta's case, re-GUID duplicates while `Safety.AutoResolveDuplicates` is on; a `.frt` copy's `$asset` references to the other copies of its batch follow their new GUIDs, in the same op), then (M5) the row pin of each `REF002` that names the row which took the lost id's place (`$id` written into that row of the `.frt` table: the problems panel's Apply), and the id ledger of each root whose mounts have `Safety.IdLedger` on gets the redirects it lacks; then what remains. Never a relink, "keep A, alias B" or a canonical rewrite |
 | `new-meta <file...>` | a meta now for each file named, with the GUID automatic creation derives (not gated by `Safety.AutoRepairMetas`); a file that has a meta, or takes none, is an error, and then nothing is written. Exit 1 then |
 | `migrate <step>\|--all [--dry-run] [--material-uses=<file>[,<file>...]]` | content migrations (design §14.8) through the step table (`Migrations.h`; M7 decisions 17-19): `metas`, `material-refs`, `documents`, `texture-colorspaces`, `model-materials`, in that order, each a function; a step this engine cannot run yet is refused naming the milestone that brings it (exit 2). A step records itself in the root's `Schemas/Migrations.yml` once it is complete (nothing refused, no error); `documents` records each of its available parts instead (`documents.material` from M7, `documents.input` from M10). A named step runs whatever the root records; `--all` runs every pending step (one whose names the file lacks) in order and names the ones it records already. `metas`: a meta for every included file that has none, with reproducible GUIDs; recorded once no file is left without one (exit 1 until then). `texture-colorspaces` (M8): each used texture's colour space written into its meta (`Settings.ColorSpace`, and `Settings.Variants` for a texture used in two or more spaces, whose documents' fields then claim `sub: "variant:<Space>"`), from the material documents' texture fields, since M9a the glTF models' material slots, and with `--material-uses` the recorded default-string uses; refused while the root does not record `material-refs` and while a `REF007` remains (until M9a also in a root with a glTF model but no `--material-uses`). `model-materials` (M9a): each `<stem>_mat<N>.frt` document a recorded model call used becomes the override of the model's imported material (its `base:`, and the model meta's `SubAssets.Remap`), compared per recorded call site through the real pipeline first; it needs `--material-uses` while such a document is not migrated and the root does not record the step ("The meta verbs"). `--material-uses` names the material-use recordings (§14.1; comma-separated, each relative to the working directory unless absolute) that the material steps compare over and from which `texture-colorspaces` takes the default-string uses; an empty list or a missing file is a usage error. `--dry-run` writes nothing, neither content nor the registry's own `Local/Assets` files: it is read-only by request, as `--ci` is, so it takes no lock and runs beside an open editor. Its preview is the run's: a file or meta with the read-only attribute, which the run leaves without a meta, is listed as refused. A dry run previews each step over the tree as it is, so once one step would write files the steps after it are not previewed (`not previewed`: each waits for that step, whose run they would build on, and counts neither way); run that step, then preview again. A step that would write no file but would record itself counts as recorded for the steps after it, so `texture-colorspaces` previews after a `material-refs` that has nothing to convert, as the run records `material-refs` first; `migrate texture-colorspaces --dry-run` alone still refuses a root that does not record it. A root whose `Schemas/Migrations.yml` cannot be read (malformed, or a newer engine's) runs no step (exit 1). Exit 0 when every step that ran is complete, 1 when one left a file for a person or failed (its problems alone decide neither its record nor the exit code), 2 for a usage error, 3 for an internal error |
@@ -4346,7 +4364,9 @@ worktree on the machine shares it, without locks.
   pending delete: `platform::ProbeOpenSharingReadOnly`), the rebuild runs in memory, as beside a damaged file that is
   held: stored, it would publish the same files, and its read would fail on the same holder. A value or record whose
   replace fails, past its retries, because another writer stored the same bytes counts as stored.
-- **Never in a key:** paths, the asset's own GUID, timestamps, machine names.
+- **Never in a key:** disk paths, timestamps, machine names, and, where the output does not depend on them, an asset's mount
+  path and identity: a Translate step's key holds its source's mount path, and the step of a data asset, a table, or an
+  embedded or layered image its record's id ("Builders and BuildState (M6)").
 - **Per-project state**: `Local/Assets/BuildState.log` (append-only, checksummed step records: KeyBlob, inputs, Key,
   status; since M6 format 2 with each step's value locations and source stamp, since M8 format 3 with the AnalyzeStamp
   each step was keyed with) and `Local/Assets/BuildJournal.log` (a
