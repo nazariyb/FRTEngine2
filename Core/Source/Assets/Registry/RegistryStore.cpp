@@ -499,6 +499,7 @@ public:
 	void Apply (SRegistryDelta& Delta)
 	{
 		ValidatedAtRevision = Delta.ValidatedAtRevision;
+		ValidatedIn = Delta.ValidatedIn;
 		KeepLabelsOfPendingResults(Delta);
 		for (const FString& path : Delta.FolderRemoves)
 		{
@@ -2554,7 +2555,10 @@ private:
 				}
 				bCameOrWent = true;
 				vanished.insert(id);
-				vanished.insert(MakeLabelSubId(label));
+				if (const uint64 labelId = MakeLabelSubId(label); !before.contains(labelId))
+				{
+					vanished.insert(labelId);   // else another entry has it as its own, there or gone as that one is
+				}
 				if (!label.View().Contains(':'))
 				{
 					W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { label, appeared };
@@ -2916,7 +2920,8 @@ private:
 		alias.Entry = InvalidRow;
 	}
 
-	// Puts ledger entry Index at Record (InvalidRow: at none), out of the alias index when it was at another.
+	// Puts ledger entry Index at Record (InvalidRow: at none), out of the alias index when it was at another. The table it was at
+	// recomputes its REF002: it stays when another file of its GUID answers for the GUID now.
 	void SetLedgerRecord (uint32 Index, uint32 Record)
 	{
 		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
@@ -2925,6 +2930,7 @@ private:
 			return;
 		}
 		DropLedgerEntry(Index);
+		MarkLedgerTable(alias);
 		if (alias.Record != InvalidRow)
 		{
 			EraseIndexed(W.LedgerByRecord, alias.Record, Index);
@@ -3120,6 +3126,20 @@ private:
 		}
 	}
 
+	// The ids the ledger answers for in the alias index, each with its record and the Canonical id.
+	[[nodiscard]] std::map<SAssetId, std::pair<uint32, SAssetId>> GetLedgerAnswers () const
+	{
+		std::map<SAssetId, std::pair<uint32, SAssetId>> answers;
+		for (const SWriterState::SLedgerAlias& alias : W.Ledger)
+		{
+			if (alias.Entry != InvalidRow)
+			{
+				answers.emplace(alias.Alias.Retired, std::pair(alias.Record, alias.Alias.Canonical));
+			}
+		}
+		return answers;
+	}
+
 	/**
 	 * Finish's first step: the ledger's alias index entries and former names follow the ledger (a new set rebuilds them all),
 	 * the records of their assets' GUIDs (one upserted or removed in this commit moves its entries) and the live redirects of
@@ -3132,6 +3152,9 @@ private:
 		if (bLedgerChanged)
 		{
 			bLedgerChanged = false;
+			// The rebuild takes every entry out and puts it back: only the ids that lead elsewhere after it count as touched.
+			std::unordered_set<uint64> touched = TouchedAliasGuids;
+			const std::map<SAssetId, std::pair<uint32, SAssetId>> before = GetLedgerAnswers();
 			for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 			{
 				MarkLedgerTable(W.Ledger[i]);
@@ -3164,6 +3187,19 @@ private:
 			{
 				MarkLedgerTable(alias);
 			}
+			const std::map<SAssetId, std::pair<uint32, SAssetId>> after = GetLedgerAnswers();
+			for (const auto& [these, others] : { std::pair(&before, &after), std::pair(&after, &before) })
+			{
+				for (const auto& [retired, answer] : *these)
+				{
+					const auto other = others->find(retired);
+					if (other == others->end() || other->second != answer)
+					{
+						touched.insert(HashGuid(retired.Guid));
+					}
+				}
+			}
+			TouchedAliasGuids = std::move(touched);
 			return;
 		}
 		if (W.Ledger.empty() || TouchedGuids.empty())
@@ -3619,7 +3655,8 @@ private:
 	/**
 	 * The record's sub-entry rows: reused in place (bReuse, CanReuseSubEntries) or appended. True when the row keys may
 	 * differ from what they were - appended rows, or a reused row whose label changed - so a name target "Alias:Name#Row"
-	 * into this record has to look again (UpdatePrimary); false for a re-upsert that kept every label.
+	 * into this record has to look again (UpdatePrimary), and when a row's id is a pin's now or is one no more, which the
+	 * notices of its redirects say (DescribeRedirect); false for a re-upsert that kept every label.
 	 */
 	bool WriteSubEntries (uint32 Row, const SGuid& Guid, const std::vector<SSubPlan>& Plan, FStringView Path, bool bReuse)
 	{
@@ -3628,6 +3665,7 @@ private:
 		if (bReuse)
 		{
 			bool bLabelsChanged = false;
+			bool bPinsChanged = false;
 			const uint32 first = assets.FirstSub[Row];
 			for (uint32 i = 0u; i < Plan.size(); ++i)
 			{
@@ -3642,7 +3680,9 @@ private:
 					subs.Key.Set(sub, key, Epoch);
 					InsertUnderivedRow(Row, sub);
 				}
-				subs.Flags.SetIfChanged(sub, GetSubEntryFlags(decl), Epoch);
+				const ERecordFlags flags = GetSubEntryFlags(decl);
+				bPinsChanged = bPinsChanged || HasAnyFlags(flags, ERecordFlags::PinnedId) != HasAnyFlags(subs.Flags[sub], ERecordFlags::PinnedId);
+				subs.Flags.SetIfChanged(sub, flags, Epoch);
 				const uint64 id64 = MakeAssetId64(SAssetId { Guid, Plan[i].SubId }).Value;
 				if (subs.AssetId64[sub] != id64)
 				{
@@ -3656,7 +3696,7 @@ private:
 			{
 				RankSubEntries(Row);
 			}
-			return bLabelsChanged;
+			return bLabelsChanged || bPinsChanged;
 		}
 		const uint32 first = subs.Owner.Size();
 		for (const SSubPlan& plan : Plan)
@@ -4013,11 +4053,12 @@ private:
 	 */
 	void UpdatePrimary (uint32 Row, bool bRowsChanged)
 	{
-		UpdateCurrentName(Row, bRowsChanged);
-		UpdateFormerNames(Row, bRowsChanged);
+		const bool bNameChanged = UpdateCurrentName(Row, bRowsChanged);
+		UpdateFormerNames(Row, bRowsChanged || bNameChanged);
 	}
 
-	void UpdateCurrentName (uint32 Row, bool bRowsChanged)
+	// Returns whether the record's entry changed: came, went, or has another name or alias.
+	bool UpdateCurrentName (uint32 Row, bool bRowsChanged)
 	{
 		SPrimaryTable& primaries = T.Primaries;
 		uint32 aliasId = InvalidRow;
@@ -4040,7 +4081,7 @@ private:
 				{
 					TouchPrimaryKey(entry);
 				}
-				return;
+				return false;
 			}
 			TouchPrimaryKey(entry);
 			PresenceChanged.insert(Row);
@@ -4053,17 +4094,19 @@ private:
 		{
 			TouchPrimaryKey(AddPrimaryEntry(Row, aliasId, nameId));
 			PresenceChanged.insert(Row);
+			return true;
 		}
+		return entry != InvalidRow;
 	}
 
 	/**
 	 * A record's claims in SFormerNameTable after its current name was filed (UpdateCurrentName), its meta's list set
 	 * (SetRedirects) or the ledger's names bound (BindLedgerName): its meta's former names, then the ledger's for the same
-	 * alias that the meta does not list, none of them its current name. A key whose claims change - or any of them when the
-	 * record's row keys may (bRowsChanged: "Alias:FormerName#Row") - is touched as a current name's is. While no record has a
-	 * former name, a record that has none costs one test.
+	 * alias that the meta does not list, none of them its current name. A key whose claims change - or any of them when what they
+	 * lead to does (bTargetChanged: the row keys, for "Alias:FormerName#Row", or the current name, which the notice of a use
+	 * quotes) - is touched as a current name's is. While no record has a former name, a record that has none costs one test.
 	 */
-	void UpdateFormerNames (uint32 Row, bool bRowsChanged)
+	void UpdateFormerNames (uint32 Row, bool bTargetChanged)
 	{
 		SFormerNameTable& former = T.FormerPrimaries;
 		const uint32 redirect = T.Assets.Redirect[Row];
@@ -4130,7 +4173,7 @@ private:
 		{
 			bSame = former.Alias[entries[i]] == claims[i].Alias && former.Name[entries[i]] == claims[i].Name && former.Source[entries[i]] == claims[i].Source;
 		}
-		if (bSame && !bRowsChanged)
+		if (bSame && !bTargetChanged)
 		{
 			return;
 		}
@@ -4830,8 +4873,10 @@ private:
 			// The target says the same. What the entry it leads to is called, or whether it is there, is NoteSubEntryChanges' to
 			// follow; what a redirect goes through (DescribeRedirect) may be another thing now: the id ledger, once a meta lists
 			// the alias or the former name no more. An upsert queues every Guid target of its record, so for those only an
-			// alias of the GUID that came or went counts.
-			if (resolved.bRedirected && (resolved.Kind != ETargetKind::Guid || TouchedAliasGuids.contains(HashGuid(resolved.Guid))))
+			// alias of the GUID that came or went counts. A name that leads nowhere is queued when the asset of that name or its
+			// rows changed, and whether that is a REF002, of which table and with which candidate, is asked there (CheckReference).
+			if (resolved.bRedirected ? resolved.Kind != ETargetKind::Guid || TouchedAliasGuids.contains(HashGuid(resolved.Guid))
+				: resolved.Kind == ETargetKind::Name && resolved.State == ETargetState::Unresolved)
 			{
 				ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
 			}
@@ -4848,8 +4893,16 @@ private:
 		graph.Targets.Set(Row, resolved, Epoch);
 		// What it named went or moved: it resolved before, and now to something else or nothing. For another sub-entry of the same
 		// record, the one it led to is still there (renamed, say): one that went is NoteSubEntryChanges' to find, and where
-		// there was none (a label the file did not have yet) nothing is lost.
-		const bool bLost = bOtherSub || (current.Resolved != InvalidRow && current.State == ETargetState::Resolved
+		// there was none (a label the file did not have yet) nothing is lost. A record that took another GUID in place, and that an
+		// alias of the old one still leads to, keeps no entry under the ids of before, though their SubIds may be its new ones.
+		const bool bOtherGuid = resolved.Kind == ETargetKind::Guid && !current.bRedirected && resolved.bRedirected && resolved.Resolved == current.Resolved
+			&& T.Assets.Guid[resolved.Resolved] != resolved.Guid;
+		const auto leadsElsewhere = [&] ()
+		{
+			const SLead before = FindLead(*Store.Acquire(), current, FStringView());
+			return !before.File.IsEmpty() && !(before == FindLead(Store.LiveView, resolved, FStringView()));
+		};
+		const bool bLost = bOtherSub || (bOtherGuid && leadsElsewhere()) || (current.Resolved != InvalidRow && current.State == ETargetState::Resolved
 			&& (resolved.State != ETargetState::Resolved || resolved.Resolved != current.Resolved
 				|| (resolved.TargetSub != current.TargetSub && FindSubEntryRow(T, current.Resolved, current.TargetSub) != InvalidRow)));
 		ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry)
@@ -6932,7 +6985,7 @@ private:
 	void AppendLedgerProblems (uint32 Row, FStringView Path, std::vector<SDiagnostic>& Out)
 	{
 		const auto [begin, end] = W.LedgerByRecord.equal_range(Row);
-		if (begin == end)
+		if (begin == end || T.Assets.AssetType[Row] != EAssetTypeIndex::DataTable)   // a model's lost sub-asset is no row, and takes no pin
 		{
 			return;
 		}
@@ -7288,6 +7341,102 @@ private:
 		return true;
 	}
 
+	// The view this delta's validators looked in; null when it is not known, for a replayed delta or one that gives an older
+	// revision alone. A delta that names none was validated against the commit before this one.
+	[[nodiscard]] std::shared_ptr<const CRegistryView> GetValidatedView () const
+	{
+		if (ValidatedIn != nullptr)
+		{
+			return ValidatedIn;
+		}
+		const bool bLast = ValidatedAtRevision == 0u || (ValidatedAtRevision != ValidatedBeforeAnEarlierCommit && ValidatedAtRevision + 1u >= Revision);
+		return bLast ? Store.Acquire() : nullptr;
+	}
+
+	// What a reference leads to in a view, as a validator's lookup finds it: the file and the entry of it (0: the record).
+	struct SLead
+	{
+		FStringView File;
+		uint64 Sub = 0u;
+		bool operator== (const SLead& Other) const noexcept { return Sub == Other.Sub && File == Other.File; }
+	};
+
+	// Nothing: an empty SLead. By an id: the entry of the GUID's record, or the one the alias index gives (ResolveTarget's rule).
+	[[nodiscard]] static SLead FindLead (const CRegistryView& View, const STargetRow& Target, FStringView Text)
+	{
+		const SRegistryTables& tables = GetTables(View);
+		uint32 record = InvalidRow;
+		uint32 entry = InvalidRow;
+		if (Target.Kind == ETargetKind::Guid)
+		{
+			bool bRedirected = false;
+			const std::optional<SRecordId> holder = View.Find(SAssetId { Target.Guid, 0u }, &bRedirected);
+			record = holder && !bRedirected ? holder->Value : InvalidRow;
+			if (Target.TargetSub != 0u)
+			{
+				entry = record != InvalidRow ? FindSubEntryRow(tables, record, Target.TargetSub) : InvalidRow;
+				uint32 aliased = InvalidRow;
+				uint64 aliasedSub = 0u;
+				if (entry == InvalidRow && ResolveAlias(tables, SAssetId { Target.Guid, Target.TargetSub }, aliased, aliasedSub)
+					&& (record == InvalidRow || record == aliased))
+				{
+					record = aliased;
+					entry = FindSubEntryRow(tables, aliased, aliasedSub);
+				}
+				if (entry == InvalidRow)
+				{
+					return {};
+				}
+			}
+			else if (holder)
+			{
+				record = holder->Value;
+			}
+		}
+		else
+		{
+			const std::optional<SRecordId> found = Target.Kind == ETargetKind::Path ? View.FindByPath(Text) : View.FindPrimaryText(Text);
+			if (found)
+			{
+				record = View.GetOwner(*found).Value;
+				entry = found->IsSubEntry() ? found->Value & ~SubEntryBit : InvalidRow;
+			}
+		}
+		return record != InvalidRow ? SLead { tables.Paths.Get(tables.Files.Path[tables.Assets.File[record]]), entry != InvalidRow ? tables.SubEntries.SubId[entry] : 0u }
+			: SLead {};
+	}
+
+	/**
+	 * Whether a reference of the live record Row, from a source that runs validators, leads to something else than in Before.
+	 * One that led nowhere there counts when the record failed alone: what a validator passed without is not looked for again, or
+	 * every record that a scan reads before what it names would be analyzed twice.
+	 * Before null (GetValidatedView): whether one leads nowhere now, which is all that can be told.
+	 */
+	[[nodiscard]] bool LeadsElsewhere (uint32 Row, const CRegistryView* Before)
+	{
+		const bool bFailed = HasValidatorFailure(Row);
+		bool bElsewhere = false;
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			if (bElsewhere || !RunsValidators(Row, edge.FromSub))
+			{
+				return;
+			}
+			++ReferencesCompared;
+			const STargetRow& target = T.Graph.Targets[edge.Target];
+			const FStringView text = target.Text != InvalidRow ? T.Paths.Get(target.Text) : FStringView();
+			const SLead before = Before != nullptr ? FindLead(*Before, target, text) : SLead {};
+			if (Before != nullptr && !bFailed && before.File.IsEmpty())
+			{
+				return;
+			}
+			const SLead now = FindLead(Store.LiveView, target, text);
+			bElsewhere = Before != nullptr ? !(now == before) : now.File.IsEmpty();
+		});
+		return bElsewhere;
+	}
+
 	/**
 	 * Validators' DATA007 against what changed since they looked (open item 14). A worker validates against the view its
 	 * Analyze was submitted with, and a main-thread step against Live() as it began, so a record's DATA007 may name a
@@ -7300,12 +7449,18 @@ private:
 	 *   this commit added, re-rowed or re-named (PresenceChanged), or to one the change ring lists after the delta's
 	 *   ValidatedAtRevision (a commit its validators did not see; a ring that dropped those revisions counts every target).
 	 * In those cases only a record with a DATA007 among its Analyze problems is flagged (a validator's own code is not told
-	 * from the gatherer's). A removal also reaches a validator that passed (LostReferences): a reference whose record, row or
-	 * sub-asset went or moved (its target resolved to something else or nothing, its id led to one row through an alias and
-	 * leads to another now, or what it names left its table or file) flags its record when its source - the record's type, or
-	 * its row's row type - runs validators on a typed instance; a lookup no reference of the record names is not followed. A replayed
-	 * delta journaled with ValidatedBeforeAnEarlierCommit counts every target as changed: revisions are its own process's,
-	 * and a crash costs one more Analyze, never a stale DATA007. The flags settle: a record analyzed again sees its
+	 * from the gatherer's). A validator that passed is reached too, when its source - the record's type, or its row's row
+	 * type - runs validators on a typed instance; a lookup no reference of the record names is not followed:
+	 * - LostReferences: a reference the record had before this commit, whose record, row or sub-asset went or moved (its target
+	 *   resolved to something else or nothing, its id led to one row through an alias and leads to another now, or what it
+	 *   names left its table or file);
+	 * - a record this delta brings, by its references as they are now (LeadsElsewhere): one that leads to something else than in
+	 *   the view its validators looked in, whatever came, went, moved or was renamed in between, flags it, passed or failed
+	 *   (passed: when it led to something there).
+	 *   Asked of a record whose references this commit wrote or resolved anew, or lost, and of every one when that view is not
+	 *   the one before this commit; any other's lead where they led.
+	 * A replayed delta journaled with ValidatedBeforeAnEarlierCommit counts every target as changed: revisions are its own
+	 * process's, and a crash costs one more Analyze, never a stale DATA007. The flags settle: a record analyzed again sees its
 	 * targets as they are, its own commit re-rows and re-names nothing it references, and the ring holds no change of them
 	 * after its new view.
 	 */
@@ -7319,19 +7474,32 @@ private:
 				stale.push_back(row);
 			}
 		}
+		const std::unordered_set<uint32> brought(ValidatedRecords.begin(), ValidatedRecords.end());
+		std::unordered_set<uint32> broughtLost;
 		for (const uint64 lost : LostReferences)
 		{
 			const uint32 row = static_cast<uint32>(lost >> 32u);
-			if (RunsValidators(row, static_cast<uint32>(lost & 0xFFFFFFFFu)))
+			if (brought.contains(row))
+			{
+				broughtLost.insert(row);   // perhaps by a reference it has no more: its present ones are asked below
+			}
+			else if (RunsValidators(row, static_cast<uint32>(lost & 0xFFFFFFFFu)))
 			{
 				stale.push_back(row);   // a validator that passed may fail now that what it found is gone
 			}
 		}
+		const std::shared_ptr<const CRegistryView> before = GetValidatedView();
+		const bool bOlderView = before == nullptr || before->GetRevision() + 1u < Revision;
 		std::unordered_set<uint64> changedSince;
 		bool bRingRead = false;
 		bool bRingDropped = false;
-		for (const uint32 row : ValidatedRecords)
+		for (const uint32 row : brought)
 		{
+			if ((bOlderView || EdgesChanged.contains(row) || broughtLost.contains(row)) && LeadsElsewhere(row, before.get()))
+			{
+				stale.push_back(row);
+				continue;
+			}
 			if (!HasValidatorFailure(row))
 			{
 				continue;
@@ -7489,6 +7657,7 @@ private:
 		// Registry problems of every record whose edges or targets changed.
 		std::vector<uint32> dirty(DirtyRecords.begin(), DirtyRecords.end());
 		std::sort(dirty.begin(), dirty.end());
+		RecordsChecked += static_cast<uint32>(dirty.size());
 		for (const uint32 row : dirty)
 		{
 			RecomputeRegistryProblems(row);
@@ -8138,6 +8307,7 @@ private:
 	// sub-asset where one came or went, the targets this commit made, and the records it added, re-rowed or re-named.
 	uint64 ValidatedAtRevision = 0u;
 	std::vector<uint32> ValidatedRecords;
+	std::shared_ptr<const CRegistryView> ValidatedIn;   // SRegistryDelta::ValidatedIn
 	std::unordered_set<uint32> RevalidateCandidates;
 	std::unordered_set<uint64> LostReferences;       // (source row << 32) | FromSub of references whose target went or moved
 	std::unordered_set<uint32> NewTargets;
@@ -8165,9 +8335,11 @@ public:
 	std::vector<FString> CompanionClassChanges;
 	// The PATHS ids of the companions' FILES rows this commit added, removed or gave another stat (NoteCompanionFile).
 	std::vector<uint32> CompanionFileChanges;
-	// SRegistryCommitStats::TargetsResolved and RowReferenceRecords.
+	// SRegistryCommitStats::TargetsResolved, RowReferenceRecords, RecordsChecked and ReferencesCompared.
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
+	uint32 RecordsChecked = 0u;
+	uint32 ReferencesCompared = 0u;
 	// SRegistryCommitStats::RevalidateFiles (MarkStaleValidations).
 	std::vector<FString> RevalidateFiles;
 };
@@ -8253,6 +8425,8 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.CompanionClassChanges = std::move(writer.CompanionClassChanges);
 	LastStats.TargetsResolved = writer.TargetsResolved;
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
+	LastStats.RecordsChecked = writer.RecordsChecked;
+	LastStats.ReferencesCompared = writer.ReferencesCompared;
 	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
@@ -8392,6 +8566,7 @@ void CRegistryStore::FinishTypeCommit (CWriter& TypeWriter)
 	LastStats.RecordsChanged = static_cast<uint32>(changes.size());
 	LastStats.TargetsResolved = TypeWriter.TargetsResolved;
 	LastStats.RowReferenceRecords = TypeWriter.RowReferenceRecords;
+	LastStats.RecordsChecked = TypeWriter.RecordsChecked;
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{

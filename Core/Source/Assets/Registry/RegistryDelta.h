@@ -313,6 +313,8 @@ struct SIdLedgerSet
 // of the process that journaled it: the store counts every target of the records the delta brings as changed since.
 inline constexpr uint64 ValidatedBeforeAnEarlierCommit = ~uint64(0);
 
+class CRegistryView;
+
 struct SRegistryDelta
 {
 	uint64 Sequence = 0;
@@ -342,6 +344,12 @@ struct SRegistryDelta
 	 * revision, else 0: a replaying store's revisions are not the journal's, so it cannot tell what changed since.
 	 */
 	uint64 ValidatedAtRevision = 0;
+	/**
+	 * That view itself, where the producer has it (CAssetRegistry's jobs and steps do): a record the delta brings is validated
+	 * again when one of its references leads to something else now than in this view, whether its validators failed or passed.
+	 * Null: the view before this commit, unless ValidatedAtRevision is older. In memory only, never journaled.
+	 */
+	std::shared_ptr<const CRegistryView> ValidatedIn;
 
 	// Nothing to apply (Sequence aside).
 	[[nodiscard]] bool IsEmpty () const noexcept

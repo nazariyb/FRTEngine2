@@ -90,7 +90,8 @@ inline constexpr uint32 JournalFormatVersion = 8u;
 inline constexpr uint32 JournalHeaderBytes = 40u;
 
 // The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence and ValidatedAtRevision
-// included (ReadJournal reduces the latter to ValidatedBeforeAnEarlierCommit or 0 against the commit's revision).
+// included (ReadJournal reduces the latter to ValidatedBeforeAnEarlierCommit or 0 against the commit's revision), but for
+// ValidatedIn, a view of the process that made it.
 FRT_CORE_API void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<uint8>& Out);
 // nullopt when the bytes are not exactly one encoded delta.
 [[nodiscard]] FRT_CORE_API std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes);

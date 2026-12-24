@@ -191,7 +191,8 @@ const CRegistryView& ViewOf (void* Context) noexcept
 
 // The record of one of a table's rows by key or RowId: a row's key (exact), then a pinned row whose pin is that key's
 // derived id (the key it had before a rename, §4.3); a RowId (its SubId), then the alias index (the current key's id of
-// a pinned row, a CSV row renamed through SubAssets.Renamed, an id ledger entry).
+// a pinned row, a CSV row renamed through SubAssets.Renamed, an id ledger entry), whatever another file of the table's GUID
+// has: what the registry says such a reference leads to (REF002, the referrer counts).
 std::optional<SRecordId> FindTableRowRecord (const CRegistryView& View, SRecordId Table, FStringView Key, uint64 RowId)
 {
 	if (!Key.IsEmpty())
@@ -211,8 +212,14 @@ std::optional<SRecordId> FindTableRowRecord (const CRegistryView& View, SRecordI
 	{
 		return std::nullopt;
 	}
-	const std::optional<SRecordId> aliased = View.Find(SAssetId { owner.Id.Guid, RowId });
-	return aliased.has_value() && aliased->IsSubEntry() && View.GetOwner(*aliased) == Table ? aliased : std::nullopt;
+	uint32 record = InvalidRow;
+	uint64 sub = 0u;
+	if (!ResolveAlias(GetTables(View), SAssetId { owner.Id.Guid, RowId }, record, sub) || record != Table.Value)
+	{
+		return std::nullopt;
+	}
+	const uint32 row = FindSubEntryRow(GetTables(View), record, sub);
+	return row != InvalidRow ? std::optional<SRecordId>(SRecordId { SubEntryBit | row, Table.Revision }) : std::nullopt;
 }
 
 // The primary directory (CRegistryView::FindPrimary, the per-commit Alias:Name index).

@@ -7,11 +7,15 @@
 // from the table reaches the weapon whose validator found it and passed: it is analyzed again and reports DATA007. So does
 // an id that leads to another row than before: an alias's, which a row of that very id takes over, or that moves to another
 // row. A sub-asset that goes or comes does the same for the weapons that name one of its file. The id ledger read at a start, which leads an id to the row it named in the last session too, has nobody analyze.
+// A record that a commit brings is judged by its references as they are now, passed or failed: one that leads elsewhere than in
+// the view its validators looked in has it analyzed again, and none that it named before counts. One that passed without what it
+// names is left alone when that comes.
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <initializer_list>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -417,4 +421,222 @@ TEST(ValidatorRecheckTest, TheIdLedgerReadAfterTheSnapshotAnalyzesNoWeaponAgainF
 	ASSERT_EQ(countGold(), 1u) << "ByGold alone";
 	EXPECT_EQ(CommitAndGetRevalidated(next, MakeLedger()), std::vector<FString> {});
 	EXPECT_EQ(countGold(), 2u) << "ByMoney too, by the ledger's line";
+}
+
+// ---------------- Store level: a weapon that comes with its reference, or after what the reference names ----------------
+
+namespace
+{
+SEdgeDecl EdgeToRow (FStringView Key)
+{
+	SEdgeDecl edge;
+	edge.Target = SAssetId { MakeProvisionalGuid(AmmoPath), MakeRowId(Key) };
+	edge.TargetPath = FString(AmmoPath);
+	return edge;
+}
+
+SEdgeDecl EdgeByName (FStringView Text)
+{
+	SEdgeDecl edge;
+	edge.TargetName = FString(Text);
+	return edge;
+}
+
+// A weapon at Path with one reference; bFailed: with a validator's DATA007.
+void AddWeapon (SRegistryDelta& Delta, FStringView Path, SEdgeDecl Edge, bool bFailed = false)
+{
+	Edge.Flags = EDepFlags::Declared | EDepFlags::Row;
+	Edge.FieldPath = "Ammo";
+	Edge.ExpectedType = test::CScopedTestTypes::Find<SAmmoRow>();
+	SRecordUpsert weapon = query_test::MakeRecord(Path, test::CScopedTestTypes::Find<SWeaponData>(), "Document");
+	weapon.Edges.push_back(std::move(Edge));
+	Delta.FileUpserts.push_back(query_test::MakeFile(Path, 100u));
+	Delta.RecordUpserts.push_back(std::move(weapon));
+	SProblemsSet problems { FString(Path), EProblemSource::Analyze, {} };
+	if (bFailed)
+	{
+		problems.Diagnostics.push_back(SDiagnostic { ESeverity::Error, Data007, FString(Path), FString(), 0u, 0u, "Ammo", "no such row" });
+	}
+	Delta.Problems.push_back(std::move(problems));
+}
+
+void CommitTable (CRegistryStore& Store, std::initializer_list<SRow> Rows)
+{
+	SRegistryDelta delta = MakeAmmo(Rows);
+	delta.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+	Store.Commit(std::move(delta));
+}
+using FPaths = std::vector<FString>;
+}
+
+TEST(ValidatorRecheckTest, AWeaponThatFailedOnAKeyItsTableTakesInTheSameCommitIsValidatedAgain)
+{
+	// The row keeps its id and its place, so the table's record and its row's are the ones of before: the key alone is new.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	for (const bool bTableFirst : { true, false })
+	{
+		SCOPED_TRACE(bTableFirst ? "table first" : "weapons first");
+		const auto addWeapons = [] (SRegistryDelta& Delta)
+		{
+			AddWeapon(Delta, "/Project/ById.frt", EdgeToRow("Rifle556"), true);
+			AddWeapon(Delta, "/Project/ByLabel.frt", MakePathEdge("/Project/Data/Ammo.frt#Rifle556"), true);
+			AddWeapon(Delta, "/Project/ByName.frt", EdgeByName("DataTable:Ammo#Rifle556"), true);
+			AddWeapon(Delta, "/Project/ByGhost.frt", EdgeByName("DataTable:Ammo#Ghost"), true);
+		};
+		CRegistryStore store;
+		CommitTable(store, { { "Rifle" } });
+		SRegistryDelta delta;
+		if (!bTableFirst)
+		{
+			addWeapons(delta);
+		}
+		SRegistryDelta table = MakeAmmo({ { "Rifle556", "Rifle" } });
+		delta.FileUpserts.push_back(std::move(table.FileUpserts[0]));
+		delta.RecordUpserts.push_back(std::move(table.RecordUpserts[0]));
+		if (bTableFirst)
+		{
+			addWeapons(delta);
+		}
+		EXPECT_EQ(CommitAndGetRevalidated(store, std::move(delta)), (FPaths { "/Project/ById.frt", "/Project/ByLabel.frt", "/Project/ByName.frt" }))
+			<< "Ghost is no key before and after";
+		SRegistryDelta again;
+		AddWeapon(again, "/Project/ById.frt", EdgeToRow("Rifle556"));
+		AddWeapon(again, "/Project/ByLabel.frt", MakePathEdge("/Project/Data/Ammo.frt#Rifle556"));
+		AddWeapon(again, "/Project/ByName.frt", EdgeByName("DataTable:Ammo#Rifle556"));
+		EXPECT_EQ(CommitAndGetRevalidated(store, std::move(again)), FPaths {}) << "it settles";
+	}
+}
+
+TEST(ValidatorRecheckTest, AWeaponThatPassedOnARowThatWentBeforeOrWithItsOwnCommitIsValidatedAgain)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const auto addWeapons = [] (SRegistryDelta& Delta, bool bFailed)
+	{
+		AddWeapon(Delta, "/Project/ById.frt", EdgeToRow("Sword"), bFailed);
+		AddWeapon(Delta, "/Project/ByLabel.frt", MakePathEdge("/Project/Data/Ammo.frt#Sword"), bFailed);
+		AddWeapon(Delta, "/Project/ByName.frt", EdgeByName("DataTable:Ammo#Sword"), bFailed);
+		AddWeapon(Delta, "/Project/ByTin.frt", EdgeToRow("Tin"));
+	};
+	const FPaths lost { "/Project/ById.frt", "/Project/ByLabel.frt", "/Project/ByName.frt" };
+	enum class EWhen { OneCommit, ACommitLater, ACommitLaterWithoutTheView, AfterAWeaponThatNamesItToo, AfterAnEarlierSaveOfItsOwn };
+	for (const EWhen when : { EWhen::OneCommit, EWhen::ACommitLater, EWhen::ACommitLaterWithoutTheView, EWhen::AfterAWeaponThatNamesItToo, EWhen::AfterAnEarlierSaveOfItsOwn })
+	{
+		SCOPED_TRACE(static_cast<int32>(when));
+		CRegistryStore store;
+		CommitTable(store, { { "Sword" }, { "Tin" } });
+		if (when == EWhen::AfterAWeaponThatNamesItToo)
+		{
+			SRegistryDelta other;   // the reference's target is known, so the commit of the weapons resolves nothing
+			AddWeapon(other, "/Project/Other.frt", EdgeToRow("Sword"));
+			AddWeapon(other, "/Project/OtherByLabel.frt", MakePathEdge("/Project/Data/Ammo.frt#Sword"));
+			AddWeapon(other, "/Project/OtherByName.frt", EdgeByName("DataTable:Ammo#Sword"));
+			store.Commit(std::move(other));
+		}
+		else if (when == EWhen::AfterAnEarlierSaveOfItsOwn)
+		{
+			SRegistryDelta earlier;   // the table's commit flags them, and the Analyze that began before it must not end that
+			addWeapons(earlier, false);
+			store.Commit(std::move(earlier));
+		}
+		const std::shared_ptr<const CRegistryView> view = store.Acquire();
+		SRegistryDelta delta = MakeAmmo({ { "Tin" } });
+		if (when != EWhen::OneCommit)
+		{
+			store.Commit(std::move(delta));
+			delta = SRegistryDelta {};
+			delta.ValidatedAtRevision = view->GetRevision();
+			delta.ValidatedIn = when != EWhen::ACommitLaterWithoutTheView ? view : nullptr;
+		}
+		addWeapons(delta, false);
+		EXPECT_EQ(CommitAndGetRevalidated(store, std::move(delta)), lost) << "Tin is there";
+		SRegistryDelta again;
+		addWeapons(again, true);
+		EXPECT_EQ(CommitAndGetRevalidated(store, std::move(again)), FPaths {}) << "it settles, by a view that has no Sword";
+	}
+}
+
+TEST(ValidatorRecheckTest, AWeaponThatNoLongerNamesTheRowItsTableLosesIsNotValidatedAgain)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryStore store;
+	CommitWeapons(store, { { "Money" }, { "Gold" } });
+	SRegistryDelta delta = MakeAmmo({ { "Gold" } });
+	AddWeapon(delta, "/Project/ByMoney.frt", EdgeToRow("Gold"));
+	EXPECT_EQ(CommitAndGetRevalidated(store, std::move(delta)), FPaths {}) << "its validators looked for Gold";
+}
+
+TEST(ValidatorRecheckTest, AWeaponWhoseAmmoIdIsARowsOwnIsNotValidatedAgainWhenTheRowOfThatKeyGoes)
+{
+	// The row Money keeps Gold's id, and the row Coin has Money's: a reference by the id of the key Money names Coin.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryStore store;
+	CommitWeapons(store, { { "Money", "Gold" }, { "Coin", "Money" } });
+	EXPECT_EQ(CommitAndGetRevalidated(store, MakeAmmo({ { "Coin", "Money" } })), (FPaths { "/Project/ByGold.frt" }));
+}
+
+TEST(ValidatorRecheckTest, AWeaponWhoseTableTakesAnotherGuidThatTheLedgerLeadsToIsValidatedAgainForTheRowItLoses)
+{
+	// The table's file and the ids of its rows stay; the ledger leads the old GUID's Gold to a row of the new one that is not there.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const SGuid now = MakeProvisionalGuid("/Project/Data/Other.frt");
+	CRegistryStore store;
+	CommitWeapons(store, { { "Gold" }, { "Money" } });
+	SRegistryDelta ledger;
+	ledger.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { MakeProvisionalGuid(AmmoPath), MakeRowId("Gold") }, SAssetId { now, MakeRowId("Tin") } } } });
+	store.Commit(std::move(ledger));
+	SRegistryDelta delta = MakeAmmo({ { "Money", "Gold" } });
+	delta.RecordUpserts[0].Guid = now;
+	delta.RecordUpserts[0].Aliases.clear();
+	AppendRenamedSubAliases(now, delta.RecordUpserts[0].SubEntries, delta.RecordUpserts[0].Aliases);
+	EXPECT_EQ(CommitAndGetRevalidated(store, std::move(delta)), (FPaths { "/Project/ByMoney.frt", "/Project/ByGold.frt" })) << "nothing leads to Money any more";
+}
+
+TEST(ValidatorRecheckTest, AValueEditedInATableComparesNoReferenceOfItsRowsAndChecksNoReferrer)
+{
+	// The table's rows have references of their own, and weapons name its rows in every way: a value edited with the list of
+	// its rows and their references as they were costs the table's own record alone, whatever number of rows it has.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr uint32 RowCount = 2000u;
+	const auto makeTable = [&] (int64 Damage)
+	{
+		SRecordUpsert table = query_test::MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
+		table.Flags = ERecordFlags::Primary;
+		for (uint32 i = 0u; i < RowCount; ++i)
+		{
+			const FString key = FString::Format("Row_{}", i);
+			SSubEntryDecl sub { key, MakeRowId(key), test::CScopedTestTypes::Find<SAmmoRow>(), ERecordFlags::None, {} };
+			sub.Tags = { query_test::Int("Damage", i == 7u ? Damage : 1) };
+			table.SubEntries.push_back(std::move(sub));
+			SEdgeDecl edge = EdgeByName(FString::Format("DataTable:Ammo#Row_{}", (i + 1u) % RowCount));
+			edge.Flags = EDepFlags::Declared | EDepFlags::Row;
+			edge.FromSub = MakeRowId(key);
+			edge.FieldPath = FString::Format("Rows.{}.Tracer", key);
+			table.Edges.push_back(std::move(edge));
+		}
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(query_test::MakeFile(AmmoPath, 100u));
+		delta.RecordUpserts.push_back(std::move(table));
+		return delta;
+	};
+	CRegistryStore store;
+	SRegistryDelta first = makeTable(1);
+	first.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+	AddWeapon(first, "/Project/ById.frt", EdgeToRow("Row_7"));
+	AddWeapon(first, "/Project/ByLabel.frt", MakePathEdge("/Project/Data/Ammo.frt#Row_7"));
+	AddWeapon(first, "/Project/ByName.frt", EdgeByName("DataTable:Ammo#Row_7"));
+	store.Commit(std::move(first));
+	EXPECT_GE(store.GetLastCommitStats().ReferencesCompared, 1u);
+	store.Commit(makeTable(2));
+	const SRegistryCommitStats& stats = store.GetLastCommitStats();
+	EXPECT_EQ(stats.ReferencesCompared, 0u);
+	EXPECT_LE(stats.RecordsChecked, 1u);
+	EXPECT_LE(stats.TargetsResolved, 1u) << "ById's, of the table's GUID";
+	EXPECT_EQ(stats.RowReferenceRecords, 0u);
+	EXPECT_EQ(stats.RevalidateFiles, FPaths {});
 }

@@ -571,14 +571,18 @@ uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 S
 	{
 		return InvalidRow;
 	}
-	const uint64 id64 = MakeAssetId64(SAssetId { Tables.Assets.Guid[AssetRow], SubId }).Value;
-	const uint32 value = FindRecordValueById64(Tables, id64);
-	if (value == InvalidRow || (value & SubEntryBit) == 0u)
+	// Its own entry, also when a preferred record has the same GUID, and so the same ids (FindRecordValueById64).
+	uint32 found = InvalidRow;
+	Tables.Indices.RecordsById64.ForEach(MixRegistryKey(MakeAssetId64(SAssetId { Tables.Assets.Guid[AssetRow], SubId }).Value), [&] (uint32 Value)
 	{
-		return InvalidRow;
-	}
-	const uint32 sub = value & ~SubEntryBit;
-	return Tables.SubEntries.Owner[sub] == AssetRow && Tables.SubEntries.SubId[sub] == SubId ? sub : InvalidRow;
+		const uint32 sub = Value & ~SubEntryBit;
+		if ((Value & SubEntryBit) != 0u && Tables.SubEntries.Owner[sub] == AssetRow && Tables.SubEntries.SubId[sub] == SubId)
+		{
+			found = sub;
+		}
+		return found == InvalidRow;
+	});
+	return found;
 }
 
 uint32 FindSubAssetRow (const SRegistryTables& Tables, uint32 AssetRow, FStringView Label) noexcept
