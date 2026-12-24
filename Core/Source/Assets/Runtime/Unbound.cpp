@@ -312,6 +312,7 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 	{
 		return;
 	}
+	bModuleGone = !bModuleLoaded;
 	// The module loaded now registered its asset types (M9a decision 8): a released index it registered again loads
 	// through its new object; one it did not stays the Unbound sentinel type's, and its slots stay Unbound below.
 	RebindReleasedTypes();

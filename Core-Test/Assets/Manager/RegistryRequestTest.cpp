@@ -8,7 +8,8 @@
 // - a request made during the initial scan finds what the scan found;
 // - a member that stops shipping leaves a live request, and comes back when it ships again;
 // - a module that comes back unchanged moves nothing; one whose bundles or keys changed reaches the requests that live, the
-//   ones made while it was away and the ones that admission held all the time, once its records are gathered again.
+//   ones made while it was away and the ones that admission held all the time, once its records are gathered again;
+// - when the new build does not load, a request is answered without the module's types, and its query again when a build does.
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
@@ -21,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "Assets/Manager/ManagerTestTypes.h"
@@ -61,13 +63,15 @@ using test::manager::SWeapon;
 
 
 // A primary type of a module, before and after a change of its code: Badge moves from the bundle "UI" to "World", Power, which
-// the first build gathers nothing of, becomes a key a query may name, and Grade has another default.
+// the first build gathers nothing of, becomes a key a query may name, and Grade has another default. Spare names a rig, an asset
+// of the module's own type.
 namespace frt::test::registry_request
 {
 struct SRigBefore
 {
 	int32 Power = 0;
 	int32 Grade = 1;
+	assets::TSoftAssetRef<SRigBefore> Spare;
 	assets::TSoftAssetRef<manager::SPart> Badge;
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
@@ -76,6 +80,7 @@ struct SRigAfter
 {
 	int32 Power = 0;
 	int32 Grade = 5;
+	assets::TSoftAssetRef<SRigAfter> Spare;
 	assets::TSoftAssetRef<manager::SPart> Badge;
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
@@ -87,6 +92,7 @@ FRT_DECLARE_TYPE(frt::test::registry_request::SRigAfter, "RequestTest.Rig");
 FRT_REFLECT_STRUCT(frt::test::registry_request::SRigBefore, meta::Primary("TestRig"))
 	FRT_FIELD(Power, meta::NotSearchable)
 	FRT_FIELD(Grade, meta::CookTag)
+	FRT_FIELD(Spare, meta::Bundle("Spare"))
 	FRT_FIELD(Badge, meta::Bundle("UI"))
 	FRT_FIELD(Body, meta::Bundle("World"))
 FRT_REFLECT_END()
@@ -94,6 +100,7 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::test::registry_request::SRigAfter, meta::Primary("TestRig"))
 	FRT_FIELD(Power, meta::CookTag)
 	FRT_FIELD(Grade, meta::CookTag)
+	FRT_FIELD(Spare, meta::Bundle("Spare"))
 	FRT_FIELD(Badge, meta::Bundle("World"))
 	FRT_FIELD(Body, meta::Bundle("World"))
 FRT_REFLECT_END()
@@ -338,7 +345,8 @@ public:
 /**
  * The module that has the rig's type, over a world that has nothing in flight. Unload and Load are the two halves of a reload as
  * CEngine::ReloadGameModule runs it: the module's release; its types from the new build, every listener told of the load, and
- * the asset stage's resume.
+ * the asset stage's resume. FailToLoad is the second half when the new build does not load, and the Load after it releases
+ * nothing but runs a barrier all the same, as CGameModule::Load does.
  */
 class CRigModule
 {
@@ -351,8 +359,19 @@ public:
 		Types.reset();
 	}
 
+	void FailToLoad ()
+	{
+		const uint16 rig = test::CScopedTestTypes::Find<SRigBefore>();
+		platform::NotifyModuleLoaded(platform::SModuleLoadInfo { platform::SModuleImage {}, std::span<const uint16>(&rig, 1u) });
+		bFailed = true;
+	}
+
 	void Load (CRequestWorld& World, const reflect::STypeDesc* Rig, bool bChanged)
 	{
+		if (std::exchange(bFailed, false))
+		{
+			RunBarrier(World, platform::SModuleImage {});
+		}
 		Types.emplace(std::initializer_list<const reflect::STypeDesc*> { Rig }, "Core-Test.Rig");
 		ASSERT_TRUE(Types->IsRegistered());
 		const uint16 rig = test::CScopedTestTypes::Find<SRigBefore>();
@@ -373,6 +392,7 @@ private:
 	}
 
 	std::optional<test::CScopedTestTypes> Types;
+	bool bFailed = false;
 };
 }
 
@@ -687,5 +707,87 @@ TEST(RegistryRequestTest, WhatAdmissionHoldsThroughAReloadIsReadFromTheNewBuilds
 	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big }));
 	EXPECT_EQ(IdsOf(combined), (std::vector<SAssetId64> { big, little }));
 	EXPECT_TRUE(world.IsLoaded(query) && world.IsLoaded(live) && world.IsLoaded(combined));
+}
+
+/**
+ * The new build does not load, and frames go by until one does. A request made meanwhile, or while the module was replaced, is
+ * answered at once: a query fails, for nobody knows its type, and nothing waits for a build that may never come. When a build
+ * loads, the queries are asked again, a combined request's too, or they would lack the module's assets for good. A failure from
+ * before all this stays one. The bundles are the last build's all the time, so no member leaves.
+ */
+TEST(RegistryRequestTest, WhatWasAskedForAfterAFailedReloadIsReadAgainWhenAModuleIsBack)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::manager::CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CRigModule module(test::TypeDescOf<SRigBefore>());
+	CRequestWorld world;
+	world.WriteParts({ "Icon" });
+	world.Write("Rigs/Big.frt", "$type: RequestTest.Rig\nGrade: 2\nSpare: /Project/Rigs/Small.frt\n");
+	world.Write("Rigs/Small.frt", "$type: RequestTest.Rig\n");
+	world.Write("Weapons/Rifle.frt", "$type: ManagerTest.Weapon\nIcon: /Project/Parts/Icon.frt\n");
+	world.Start();
+	const SAssetId64 big = IdOf("Rigs/Big.frt");
+	const SAssetId64 little = IdOf("Rigs/Small.frt");
+	const SAssetId64 rifle = IdOf("Weapons/Rifle.frt");
+	const SAssetId64 icon = IdOf("Parts/Icon.frt");
+	test::CLogCapture capture;
+	CStreamableHandle live = world.Assets->LoadPrimary(big, { "Spare" });
+	CStreamableHandle refused = world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Power, ECompare::Ge, 3));
+	ASSERT_TRUE(world.RunUntilIdle());
+	ASSERT_TRUE(refused.IsComplete() && refused.HasFailures()) << "Power is no key of this build";
+	ASSERT_EQ(IdsOf(live), (std::vector<SAssetId64> { big, little }));
+
+	std::vector<CStreamableHandle> queries;
+	std::vector<CStreamableHandle> empty;
+	std::vector<CStreamableHandle> combined;
+	const auto ask = [&]
+	{
+		queries.push_back(world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Lt, 3).OrderBy("Grade", false)));
+		empty.push_back(world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Gt, 100)));
+		CStreamableHandle sources[] = { world.Assets->LoadPrimary(big, { "Spare" }), world.Assets->LoadPrimary(rifle, { "UI" }),
+			world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Eq, 2)) };
+		combined.push_back(CStreamableHandle::Combine(sources));
+		for (CStreamableHandle& source : sources)
+		{
+			source.Release();
+		}
+	};
+	module.Unload(world);
+	ask();
+	CStreamableHandle withRefused[] = { std::move(refused), world.Assets->LoadPrimary(rifle, { "UI" }) };
+	const CStreamableHandle stillRefused = CStreamableHandle::Combine(withRefused);
+	module.FailToLoad();
+	ASSERT_TRUE(world.RunUntilIdle());
+	ask();
+	ASSERT_TRUE(world.RunUntilIdle()) << "no request waits for the module";
+	for (size_t i = 0u; i < 2u; ++i)
+	{
+		SCOPED_TRACE(i);
+		EXPECT_TRUE(queries[i].IsComplete() && queries[i].HasFailures());
+		EXPECT_EQ(queries[i].GetNum(), 0u);
+		EXPECT_TRUE(empty[i].IsComplete() && empty[i].HasFailures());
+		EXPECT_EQ(IdsOf(combined[i]), (std::vector<SAssetId64> { big, little, rifle, icon }));
+		EXPECT_TRUE(combined[i].IsComplete() && combined[i].HasFailures());
+	}
+	EXPECT_EQ(IdsOf(live), (std::vector<SAssetId64> { big, little }));
+	EXPECT_EQ(world.StateOf(icon), EAssetState::Ready) << "what is not the module's loads";
+
+	module.Load(world, test::TypeDescOf<SRigBefore>(), true);
+	ASSERT_TRUE(world.RunUntilIdle());
+	EXPECT_EQ(IdsOf(live), (std::vector<SAssetId64> { big, little }));
+	EXPECT_TRUE(world.IsLoaded(live));
+	for (size_t i = 0u; i < 2u; ++i)
+	{
+		SCOPED_TRACE(i);
+		EXPECT_EQ(IdsOf(queries[i]), (std::vector<SAssetId64> { big, little }));
+		EXPECT_TRUE(world.IsLoaded(queries[i]));
+		EXPECT_TRUE(empty[i].IsComplete() && !empty[i].HasFailures()) << "it compiles now, and finds nothing";
+		EXPECT_EQ(IdsOf(combined[i]), (std::vector<SAssetId64> { big, little, rifle, icon, big }));
+		EXPECT_TRUE(world.IsLoaded(combined[i]));
+	}
+	EXPECT_TRUE(stillRefused.IsComplete() && stillRefused.HasFailures());
+	EXPECT_EQ(CountLines(capture, "which the cook does not ship"), 0u);
+	EXPECT_EQ(CountLines(capture, "declares the bundle"), 0u);
 }
 #endif

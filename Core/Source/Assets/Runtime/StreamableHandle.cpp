@@ -1117,8 +1117,10 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	ExpandRequest(Request, target);
 	expansion.bPending = false;
 	expansion.ExpandedAt = CatalogChanges;
+	expansion.bWithoutModule = bModuleGone;
 	expansion.Visited = std::move(target.Visited);
-	expansion.bQueryFailed = expansion.bQueryFailed || target.bQueryFailed;
+	const bool bQueryFailed = expansion.bSourceFailed || target.bQueryFailed;
+	bool bChanged = std::exchange(expansion.bQueryFailed, bQueryFailed) != bQueryFailed;
 
 	// What the request holds now, by id: its entries but those that stay where they are, then what an earlier change was about
 	// to let go, which moves back when it is wanted again.
@@ -1155,7 +1157,6 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 		return it != last ? it : byId.end();
 	};
 
-	bool bChanged = false;
 	Request.Entries.clear();
 	expansion.Origins.clear();
 	for (SRequestTarget::SEntry& want : target.Entries)
@@ -1223,7 +1224,8 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	if (!expansion.bFixed)
 	{
 		// The pins are of the closures that still load: those of the entries that stay are taken again first, so nothing both
-		// targets need is without one. (A fixed request only waits for its first expansion: nothing of it leaves.)
+		// targets need is without one. (A fixed request keeps its pins until it is complete: a combined one's are of what its
+		// sources loaded, which no walk from its own entries finds.)
 		const std::vector<HAsset> pins = std::exchange(Request.Pins, {});
 		const bool bPins = std::exchange(Request.bPinsHeld, false);
 		std::vector<HAsset> started;
@@ -1348,6 +1350,11 @@ uint32 CStreamableManager::SImpl::FollowCatalogChanges ()
 		return 0u;
 	}
 	const bool bEveryOne = FollowedEpoch != FirstBoundEpoch;   // a module was replaced: its types may declare other bundles
+	const auto isFinal = [&] (const SRequestExpansion& Expansion)
+	{
+		// What a query's or a combined request found while the module was gone was never its answer, only the best there was.
+		return Expansion.bFixed && !(bEveryOne && Expansion.bWithoutModule && !bModuleGone);
+	};
 	if ((ChangedRecords.empty() && !bEveryOne) || !CanExpandRequests())
 	{
 		return 0u;
@@ -1360,7 +1367,7 @@ uint32 CStreamableManager::SImpl::FollowCatalogChanges ()
 	{
 		const SRequest* const request = GetRequest(index);
 		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Expansion == nullptr
-			|| request->Expansion->bFixed || request->Expansion->bPending || !request->bAdmitted)
+			|| isFinal(*request->Expansion) || request->Expansion->bPending || !request->bAdmitted)
 		{
 			continue;   // one that is pending or held expands before it loads anything
 		}
@@ -1664,9 +1671,10 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 			file = request->RequesterFile;
 			line = request->RequesterLine;
 		}
-		// What is not expanded yet is copied as what it asks for, and expanded for the combined request.
+		// What is not expanded yet is copied as what it asks for, and expanded for the combined request. So is what a query
+		// found while the module was gone, for it is asked again when one is back.
 		const SRequestExpansion* const source = request->Expansion.get();
-		const bool bPending = source != nullptr && source->bPending;
+		const bool bPending = source != nullptr && (source->bPending || (source->bFixed && source->bWithoutModule));
 		const uint32 firstPart = static_cast<uint32>(expansion->Parts.size());
 		if (bPending)
 		{
@@ -1677,7 +1685,8 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 				expansion->Parts.back().Position += own;
 			}
 		}
-		expansion->bQueryFailed = expansion->bQueryFailed || (source != nullptr && source->bQueryFailed);
+		expansion->bSourceFailed = expansion->bSourceFailed || (source != nullptr && (bPending ? source->bSourceFailed : source->bQueryFailed));
+		expansion->bQueryFailed = expansion->bSourceFailed;
 		for (size_t i = 0u; i < request->Entries.size(); ++i)
 		{
 			const SRequestEntry& entry = request->Entries[i];

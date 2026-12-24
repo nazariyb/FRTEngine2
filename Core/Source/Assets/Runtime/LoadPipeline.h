@@ -258,7 +258,10 @@ struct SRequestExpansion
 	uint64 ExpandedAt = 0u;                   // SImpl::CatalogChanges when it was expanded
 	bool bPending = true;                     // not expanded since it was made, or since its names changed in a barrier
 	bool bFixed = false;                      // a query's or a combined request: it neither changes its bundles nor follows the catalog
+	bool bWithoutModule = false;              // expanded while the module was gone (SImpl::bModuleGone): a fixed one is expanded once
+	                                          // more when a module is back
 	bool bQueryFailed = false;                // a query of it does not compile: a failure of the request
+	bool bSourceFailed = false;               // the same of a query that a combined request's source had asked already
 };
 
 // What a bundle request's expansion asks for, in order (SImpl::ExpandRequest).
@@ -592,7 +595,7 @@ struct CStreamableManager::SImpl
 	// CAssetManager::ChangeBundles. Null, or why the request cannot change.
 	[[nodiscard]] const char* ChangeRequestBundles (const CStreamableHandle& Handle, std::span<const FStringView> Add, std::span<const FStringView> Remove);
 	// Step 2: the bundle requests whose primary assets' records changed, and every one after a module barrier, are retargeted;
-	// returns how many changed.
+	// returns how many changed. A fixed one only when it was expanded while the module was gone and one is back.
 	uint32 FollowCatalogChanges ();
 	// The catalog's change feed named Id, in a full Pump or in a wait.
 	void NoteCatalogChange (SAssetId64 Id);
@@ -697,6 +700,8 @@ struct CStreamableManager::SImpl
 	std::vector<HAsset> UnboundSlots;                 // Unbound slots the next resume decides
 	std::unique_ptr<CStreamableReleaseListener> ReleaseListener;
 	bool bListening = false;
+	bool bModuleGone = false;                         // the last barrier was resumed without a module: the new build did not load, or
+	                                                  // the engine exits. A query then knows none of the module's types
 	bool bGated = false;                              // from a barrier's Gate to its resume: nothing new is issued
 	bool bBarrierRunning = false;                     // from Gate to AfterUnload
 	// The pool's epoch when the last barrier ended (0: none yet): a decode output stamped at or after it was built since the
