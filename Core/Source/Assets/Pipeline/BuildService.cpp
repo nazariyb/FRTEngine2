@@ -4487,8 +4487,9 @@ struct CBuildService::SImpl
 		else if (const std::optional<SAssetId64> id = ParseStoreKey(Key); id && !bQuiesced)
 		{
 			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then), from
-			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, the
-			// scheduler's Stamps) may have its commit still queued, which goes into Entries first.
+			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, or
+			// failed on what a repair brings back: the scheduler's Stamps and Repairs) may have its commit still queued, which
+			// goes into Entries first.
 			CommitUpstreamRuns();
 			// A LabelsPending record's labels wait for its Translate step (decision 30): asked for at the priority of the step
 			// that needs this one, and made at the next commit point outside the resolve (EnsureTranslate defers it).
@@ -5051,12 +5052,15 @@ struct CBuildService::SImpl
 	/**
 	 * Requests Run's step, stamped with the revision its plan read (§7.9 "Cancellation", the scheduler's Stamps). Its plan is
 	 * always offered to the resolver (Pending): the scheduler takes it when it makes a new step for the key - none answers
-	 * the key, or the one that does finished at an older revision than this plan (so a request never takes a finished result
-	 * older than what it planned with, and its Retry and repair flags are its own) - and it is dropped when the request
-	 * joins the step that answers the key (an unfinished one, or one finished at this plan's revision). OutRun, when given,
-	 * gets the run the request rides - its own, or the joined step's - which its commit reads: never Runs[key] at commit
-	 * time, which a newer step of the key may hold by then (a need planned later that found this step finished and older
-	 * resolves a new one).
+	 * the key, or the one that did has finished and answers it no longer. That is one finished at an older revision than this
+	 * plan (so a request never takes a finished result older than what it planned with, and its Retry and repair flags are
+	 * its own), and, whatever its revision, one that failed on what a repair brings back (the scheduler's Repairs: so a
+	 * request run again after the repair, by CommitStore or EnsureCheck, gets a step of its own and not that failure, though
+	 * another request may still hold it). The plan is dropped when the request joins the step that answers the key: an
+	 * unfinished one, or one finished at this plan's revision that did not fail so. OutRun, when given, gets the run the
+	 * request rides - its own, or the joined step's - which its commit reads: never Runs[key] at commit time, which a newer
+	 * step of the key may hold by then (a need planned later that found this step finished, and older or failed so, resolves
+	 * a new one).
 	 */
 	uint64 RequestStep (const std::shared_ptr<SStepRun>& Run, EBuildPriority Priority, FBuildCompletion OnComplete,
 		std::shared_ptr<SStepRun>* OutRun = nullptr)
@@ -6041,8 +6045,9 @@ struct CBuildService::SImpl
 		// build again. One planned with it - a need of the asset resolved while its Retry stayed armed (Resolve's "A:" branch
 		// carries it) - is let go all the same: this plan then finds a success it recorded current, or builds again past a
 		// failure it recorded (one more build for the one Retry). A finished step planned at an older registry revision than
-		// this plan stops answering the key by itself (RequestStep, the scheduler's Stamps); a running one is joined, and the
-		// commit is decided as of the plan it ran (MarkCommitted).
+		// this plan, or one that failed on what a repair brings back, whatever its revision, stops answering the key by itself
+		// (RequestStep, the scheduler's Stamps and Repairs); a running one is joined, and the commit is decided as of the plan
+		// it ran (MarkCommitted).
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
 		if (p.bBypass || p.bRetry)
 		{
