@@ -71,7 +71,6 @@
 #include "Graphics/Model.h"
 #include "Graphics/SceneExtraction.h"
 #include "Graphics/Render/MaterialData.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"

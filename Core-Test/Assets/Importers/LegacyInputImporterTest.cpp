@@ -1,6 +1,6 @@
 // The Input.Legacy importer's Analyze (E3, design §14.4): `.frtinputmap` and `.frtinputaction` are line formats (they
 // repeat `action:` and `bind:`), read as the runtime reads them and searched by the keys their documents have - an input map
-// gets an Actions.Name tag per action, one Path edge per action to the action file CInputActionLibrary loads for it in the
+// gets an Actions.Name tag per action, one Path edge per action to the action file an engine up to game ABI 10 loads for it in the
 // map's mount, and the Primary flag with its stem as PrimaryName; an action gets Kind, the runtime's default Button when no
 // `type:` parses.
 #include <gtest/gtest.h>

@@ -118,7 +118,7 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 #include "Assets/TextAssetIO.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"

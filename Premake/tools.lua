@@ -117,12 +117,6 @@ newoption
 
 newoption
 {
-	trigger     = "update-material-uses",
-	description = "verify: refused since M9a: the templates' material-use goldens are frozen migration input (M9a decision 40)"
-}
-
-newoption
-{
 	trigger     = "record-baselines",
 	description = "verify: record the captures as the new baselines instead of comparing with them"
 }
@@ -2604,17 +2598,12 @@ newaction
 		if _OPTIONS["quick"] and _OPTIONS["nightly"] then
 			fail("verify: --quick or --nightly, not both")
 		end
-		for _, update in ipairs({ "update-goldens", "update-material-uses" }) do
-			if _OPTIONS[update] and (_OPTIONS["quick"] or _OPTIONS["nightly"] or _OPTIONS["record-baselines"]) then
-				fail("verify: --" .. update .. " runs nothing else; give it alone")
-			end
-		end
-		if _OPTIONS["update-goldens"] and _OPTIONS["update-material-uses"] then
-			fail("verify: --update-goldens or --update-material-uses, not both")
+		if _OPTIONS["update-goldens"] and (_OPTIONS["quick"] or _OPTIONS["nightly"] or _OPTIONS["record-baselines"]) then
+			fail("verify: --update-goldens runs nothing else; give it alone")
 		end
 		local interpreter = python() or fail("verify: needs Python 3 (the py launcher or python on PATH)")
 		local command = interpreter .. " -I " .. quoted(rootpath("Tools/Verify/Verify.py"))
-		for _, switch in ipairs({ "quick", "nightly", "record-baselines", "update-goldens", "update-material-uses", "visible" }) do
+		for _, switch in ipairs({ "quick", "nightly", "record-baselines", "update-goldens", "visible" }) do
 			if _OPTIONS[switch] then
 				command = command .. " --" .. switch
 			end
@@ -2627,7 +2616,7 @@ newaction
 			command = command .. " --pt-tolerance=" .. string.format("%.17g", tolerance)
 		end
 		-- --steps=<patterns> (M9a decision 56): every one given (_OPTIONS keeps the last), to Verify.py, which refuses it
-		-- beside --record-baselines and the update modes. Patterns hold spaces, '*' and '(': argumentText, never quoted().
+		-- beside --record-baselines and --update-goldens. Patterns hold spaces, '*' and '(': argumentText, never quoted().
 		for _, patterns in ipairs(optionValues("steps")) do
 			command = command .. " " .. argumentText("--steps=" .. patterns)
 		end

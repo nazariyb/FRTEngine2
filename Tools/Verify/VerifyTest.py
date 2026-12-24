@@ -1,8 +1,6 @@
-"""Unit tests of Tools/Verify/Verify.py's own checks, where they can run without a build: the material-uses step re-scoped
-by M9a decision 40 (every live use one of the frozen golden's by GUID, caller kind and default hash; no live count fixed), the
-refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
-failed, the steps --steps selects (a pattern that names none fails the run), FRT.bat verify's forwarding of --steps (M9a
-decision 56), the owner restart's builds lines (M8 decision 25) and the package step's cooked models and meshes (M9a
+"""Unit tests of Tools/Verify/Verify.py's own checks, where they can run without a build: the docs step's [[
+placeholder check, the Core-Test step's gate-list check when a test failed, the command lines it refuses, the steps --steps
+selects (a pattern that names none fails the run), FRT.bat verify's forwarding of --steps (M9a decision 56), the owner restart's builds lines (M8 decision 25) and the package step's cooked models and meshes (M9a
 decision 38), and V9's M9a checks: the templates' model, mesh and transient counts against their sources, the smoke test's
 mesh contents against MeshKernel-Demo.txt, the GpuGeometry pool's exit and first-idle lines, the module reload lines (the
 smoke test's and the launcher step's), play shares handles, the inspector's base: line, the scratch copy's model lines, and
@@ -37,181 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the scrip
 sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
 import Verify as verify  # noqa: E402
 
-HEADER = verify.MATERIAL_USES_HEADER.decode('ascii')
-GUID_A = '0174a075301c40e59e0251559ceca35f'
-GUID_B = '186096d5de0a4d97bd218ed55f297ac3'
-DEFAULT = '{ albedo: { color: [ 1, 1, 1, 1 ], texture: "" }, metallic: 0 }'
 
-
-def use(guid=GUID_A, path='/Project/Models/Sponza/Sponza_mat6.frtmat.yml', caller='model:/Project/Models/Sponza/Sponza.gltf#6',
-        default_hash='e3ed85f0f826ad1f', default=DEFAULT):
-    return f'{guid} {path} {caller} {default_hash} {default}'
-
-
-def recording(*lines):
-    return ('\n'.join((HEADER, *lines)) + '\n').encode('utf-8')
-
-
-def golden_lines(name):
-    text = (verify.GOLDEN_DIR / f'MaterialUses-{name}.txt').read_text(encoding='utf-8')
-    return [line for line in text.split('\n')[1:] if line]
-
-
-class MaterialUseLines(unittest.TestCase):
-    """material_uses_of: format v1's lines (MaterialUseRecorder.h), keyed by GUID, caller and default hash."""
-
-    def test_both_frozen_goldens_read_whole_with_distinct_keys(self):
-        for name, count in (('Demo', 34), ('Blank', 3)):
-            with self.subTest(name=name):
-                uses, problem = verify.Gate.material_uses_of((verify.GOLDEN_DIR / f'MaterialUses-{name}.txt').read_bytes())
-                self.assertIsNone(problem)
-                self.assertEqual(len(uses), count)
-                self.assertEqual(len({key for key, _ in uses}), count)
-
-    def test_the_key_is_the_guid_the_caller_kind_and_the_hash(self):
-        # Decision 40: the caller's kind, not the model's path and Assimp index that follow model:.
-        uses, problem = verify.Gate.material_uses_of(recording(use(), use(guid=GUID_B.upper(), path='/Project/Light/light_mat0.frt',
-                                                                        caller='standalone', default_hash='a386840526b34507')))
-        self.assertIsNone(problem)
-        self.assertEqual([key for key, _ in uses], [(GUID_A, 'model', 'e3ed85f0f826ad1f'),
-                                                    (GUID_B, 'standalone', 'a386840526b34507')])
-
-    def test_quoted_paths_a_hash_in_a_model_path_and_no_guid(self):
-        lines = (use(guid='-', path='""'),
-                 use(path='"/Project/My Models/a \\"b\\" \\\\ \\x01.frt"'),
-                 use(caller='model:"/Project/My Models/Duck.gltf"#0'),
-                 use(caller='model:/Project/Models/A#B.gltf#12'))
-        uses, problem = verify.Gate.material_uses_of(recording(*lines))
-        self.assertIsNone(problem)
-        self.assertEqual([verify.Gate.MATERIAL_USE_LINE.fullmatch(line)['caller'] for _, line in uses],
-                         ['model:/Project/Models/Sponza/Sponza.gltf#6'] * 2 +
-                         ['model:"/Project/My Models/Duck.gltf"#0', 'model:/Project/Models/A#B.gltf#12'])
-        self.assertEqual([key[1] for key, _ in uses], ['model'] * 4)
-        self.assertEqual(uses[0][0][0], '-')
-
-    def test_what_is_no_recording_of_format_v1_is_refused_with_its_line(self):
-        for recorded, what in ((b'', 'first line'), (b'# FRT material uses v2\n', 'first line'), (b'\xff\xfe', 'UTF-8'),
-                               (recording(use(caller='model:/Project/Duck.gltf')), 'line 2'),
-                               (recording(use(), use(default_hash='E3ED85F0F826AD1F')), 'line 3'),
-                               (recording(use(guid='0174a075')), 'line 2'), (recording(use(default='')), 'line 2'),
-                               (recording(use(caller='model:/Project/Duck.gltf#01')), 'line 2'),
-                               (recording(use(path='/Project/a b.frt')), 'line 2')):
-            with self.subTest(recorded=recorded[:120]):
-                uses, problem = verify.Gate.material_uses_of(recorded)
-                self.assertEqual(uses, [])
-                self.assertIn(what, problem or '')
-
-
-class MaterialUsesStep(unittest.TestCase):
-    """Gate.material_uses over recordings this test writes, against the committed (frozen) goldens."""
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.dir = Path(folder.name)
-        self.gate = verify.Gate(verify.parse_options(['--quick']))
-        self.log = self.dir / 'material-uses.log'
-
-    def record(self, name, label, data):
-        path = self.dir / f'MaterialUses-{name}-{label}.txt'
-        if data is not None:
-            path.write_bytes(data)
-        self.gate.material_use_records.append((name, label, path, self.dir / f'{label}.log'))
-
-    def run_step(self):
-        return self.gate.material_uses(self.log)
-
-    def test_recordings_equal_to_the_goldens_pass_with_their_counts(self):
-        for name in verify.TEMPLATES:
-            golden = (verify.GOLDEN_DIR / f'MaterialUses-{name}.txt').read_bytes()
-            self.record(name, 'raster', golden)
-            self.record(name, 'empty', golden)
-        self.assertEqual(self.run_step(), 'Demo: material uses: 34 live of 34 recorded, 0 unseen (2 runs); '
-                                          'Blank: material uses: 3 live of 3 recorded, 0 unseen (2 runs)')
-
-    def test_no_live_count_is_fixed_a_header_alone_and_a_subset_pass(self):
-        # After R9b's switch Demo records no use, and Blank's three until R9c's merge (decision 40).
-        self.record('Demo', 'raster', recording())
-        self.record('Demo', 'empty', recording(*golden_lines('Demo')[:5]))
-        self.record('Blank', 'raster', recording(*golden_lines('Blank')[1:]))
-        self.assertEqual(self.run_step(), 'Demo: material uses: 0-5 live of 34 recorded, 0 unseen (2 runs); '
-                                          'Blank: material uses: 2 live of 3 recorded, 0 unseen (1 run)')
-
-    def test_a_live_use_the_golden_lacks_fails_the_step_whichever_key_field_moved(self):
-        demo = golden_lines('Demo')
-        model_line = next(line for line in demo if line.split(' ')[2].startswith('model:'))
-        guid, path, caller, default_hash, default = model_line.split(' ', 4)
-        blank_guid, blank_path, blank_caller, blank_hash, blank_default = golden_lines('Blank')[0].split(' ', 4)
-        self.assertEqual(blank_caller, 'standalone')
-        moved = {'guid': ('Demo', demo, model_line, ' '.join((GUID_B, path, caller, default_hash, default))),
-                 'model to standalone': ('Demo', demo, model_line, ' '.join((guid, path, 'standalone', default_hash, default))),
-                 'standalone to model': ('Blank', golden_lines('Blank'), golden_lines('Blank')[0],
-                                         ' '.join((blank_guid, blank_path, 'model:/Project/Blank.gltf#0', blank_hash, blank_default))),
-                 'hash': ('Demo', demo, model_line, ' '.join((guid, path, caller, '0123456789abcdef', default)))}
-        for field, (name, lines, replaced, changed) in moved.items():
-            with self.subTest(field=field):
-                self.gate.material_use_records.clear()
-                self.log.unlink(missing_ok=True)
-                other = 'Blank' if name == 'Demo' else 'Demo'
-                self.record(other, 'raster', recording())
-                self.record(name, 'raster', recording(*(line for line in lines if line != replaced), changed))
-                with self.assertRaises(verify.StepFailed) as failure:
-                    self.run_step()
-                self.assertIn(f'{name}: material uses: {len(lines)} live of {len(lines)} recorded, 1 unseen in the run "raster"',
-                              str(failure.exception))
-                self.assertIn(changed, self.log.read_text(encoding='utf-8'))
-
-    def test_the_requested_path_is_not_part_of_the_key(self):
-        guid, path, caller, default_hash, default = golden_lines('Blank')[0].split(' ', 4)
-        self.record('Demo', 'raster', recording())
-        self.record('Blank', 'raster', recording(' '.join((guid, '/Project/Materials/Elsewhere.frt', caller, default_hash, default))))
-        self.assertIn('Blank: material uses: 1 live of 3 recorded, 0 unseen', self.run_step())
-
-    def test_a_models_path_and_index_are_not_part_of_the_key(self):
-        # Decision 40 keys by caller kind: a model call site the migrations saw, whose model path the caller scope spells
-        # otherwise (a resolved or quoted path) or whose Assimp index moved, is still that call site.
-        lines = []
-        for number, line in enumerate(golden_lines('Demo')):
-            guid, path, caller, default_hash, default = line.split(' ', 4)
-            if caller.startswith('model:'):
-                caller = ('model:"P:/Engine/Templates/Demo/Content/A Model.gltf"#' if number % 2 else 'model:/Project/Other.gltf#') + str(number)
-            lines.append(' '.join((guid, path, caller, default_hash, default)))
-        self.record('Demo', 'raster', recording(*lines))
-        self.record('Blank', 'raster', recording())
-        self.assertIn('Demo: material uses: 34 live of 34 recorded, 0 unseen', self.run_step())
-
-    def test_a_missing_or_malformed_recording_and_a_template_with_none_fail(self):
-        cases = {'no file': (None, 'wrote no'),
-                 'no header': (b'0174a075301c40e59e0251559ceca35f /P standalone 0123456789abcdef {}\n', 'format v1'),
-                 'a bad line': (recording('not a use'), 'line 2 is no use')}
-        for what, (data, expected) in cases.items():
-            with self.subTest(what=what):
-                self.gate.material_use_records.clear()
-                self.record('Demo', what.replace(' ', '-'), data)
-                self.record('Blank', 'raster', recording())
-                with self.assertRaises(verify.StepFailed) as failure:
-                    self.run_step()
-                self.assertIn(expected, str(failure.exception))
-        self.gate.material_use_records.clear()
-        self.record('Demo', 'raster', recording())
-        with self.assertRaises(verify.StepFailed) as failure:
-            self.run_step()
-        self.assertIn('Blank: no Development capture run in place recorded', str(failure.exception))
-
-
-class UpdateMaterialUses(unittest.TestCase):
-    def test_the_switch_is_refused_with_the_reason_and_runs_nothing(self):
-        for argv, reason in ((['--update-material-uses'], 'frozen migration input since M9a: record into another file'),
-                             (['--update-material-uses', '--steps=x, y*', '--steps=,(z)'],
-                              "--steps runs some of the gate's steps (here 'x', 'y*', '(z)');")):
-            with self.subTest(argv=argv):
-                stderr = io.StringIO()
-                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_:
-                    verify.parse_options(argv)
-                self.assertEqual(exit_.exception.code, 2)
-                self.assertIn(reason, stderr.getvalue())
-        self.assertFalse(hasattr(verify.Gate, 'update_material_uses'))
-
+class ParseOptions(unittest.TestCase):
     def test_steps_still_parse_and_are_refused_beside_the_modes_that_need_every_step(self):
         options = verify.parse_options(['--quick', '--steps=docs name*,lint *', '--steps=Core-Test (Development)'])
         self.assertEqual(verify.Gate(options).only, ['docs name*', 'lint *', 'Core-Test (Development)'])
@@ -219,6 +44,21 @@ class UpdateMaterialUses(unittest.TestCase):
             with self.subTest(argv=argv):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     verify.parse_options(argv)
+
+    def test_a_tolerance_no_capture_can_pass_under_is_refused(self):
+        self.assertEqual(verify.parse_options(['--pt-tolerance=0']).pt_tolerance, 0.0)
+        for value in ('-1', 'nan'):
+            with self.subTest(value=value):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_:
+                    verify.parse_options([f'--pt-tolerance={value}'])
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn(f'--pt-tolerance: {value} is no relative RMSE', stderr.getvalue())
+
+    def test_the_material_use_goldens_have_no_switch(self):
+        # They are frozen migration input and nothing can record them again.
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            verify.parse_options(['--update-material-uses'])
 
 
 class StepsNameSteps(unittest.TestCase):
@@ -760,12 +600,14 @@ class GtestNames(unittest.TestCase):
 
 
 class FrtBatForwardsSteps(unittest.TestCase):
-    """FRT.bat verify (Premake/tools.lua) hands every --steps=<patterns> to Verify.py whole. With --update-material-uses,
-    which Verify.py refuses whatever comes with it, the refusal names --steps only when --steps arrived, with the patterns
-    it got: one split at its space stops argparse earlier, at an unrecognized argument, all dropped leave the
-    frozen-goldens refusal, and one dropped or altered (only the last forwarded, a caret left in) changes the patterns
-    named. Every outcome runs nothing - the test first checks, in this process, that this Verify.py refuses both command
-    lines, so that it never starts a run that would build, start the engine and record."""
+    """FRT.bat verify (Premake/tools.lua) hands every --steps=<patterns> to Verify.py whole. With --update-goldens and a
+    tolerance below zero, which Verify.py refuses whatever comes with it, the refusal names --steps only when --steps
+    arrived, with the patterns it got: one split at its space stops argparse earlier, at an unrecognized argument, all
+    dropped leave the tolerance's refusal, and one dropped or altered (only the last forwarded, a caret left in) changes
+    the patterns named. Every outcome runs nothing - the test first checks, in this process, that this Verify.py refuses
+    both command lines, so that it never starts a run that would write a golden, build or start the engine."""
+
+    REFUSED = ('--update-goldens', '--pt-tolerance=-1')
 
     def frt_verify(self, *arguments):
         for argv in (list(arguments), [argument for argument in arguments if not argument.startswith('--steps')]):
@@ -780,7 +622,7 @@ class FrtBatForwardsSteps(unittest.TestCase):
         if not verify.FRT.is_file() or os.name != 'nt':
             self.skipTest('no FRT.bat')
         # Spaces, '*', parentheses, a second '=' and a ':' (step names hold them all), the option given twice and a comma.
-        code, output = self.frt_verify('--update-material-uses', '--steps=capture Demo (Debug)*',
+        code, output = self.frt_verify(*self.REFUSED, '--steps=capture Demo (Debug)*',
                                        '--steps=lint *,captures with -Ddc:Verify=100 (*)')
         self.assertNotEqual(code, 0)
         self.assertNotIn('unrecognized arguments', output)
@@ -789,12 +631,12 @@ class FrtBatForwardsSteps(unittest.TestCase):
         self.assertIn("--steps runs some of the gate's steps (here 'capture Demo (Debug)*', 'lint *', "
                       "'captures with -Ddc:Verify=100 (*)');", output)
 
-    def test_update_material_uses_is_refused_through_frt_bat(self):
+    def test_the_command_line_the_other_case_adds_steps_to_is_refused_through_frt_bat(self):
         if not verify.FRT.is_file() or os.name != 'nt':
             self.skipTest('no FRT.bat')
-        code, output = self.frt_verify('--update-material-uses')
+        code, output = self.frt_verify(*self.REFUSED)
         self.assertNotEqual(code, 0)
-        self.assertIn('frozen migration input since M9a: record into another file', output)
+        self.assertIn('--pt-tolerance: -1 is no relative RMSE', output)
 
 
 class OwnerRestart(unittest.TestCase):

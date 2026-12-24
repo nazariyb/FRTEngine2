@@ -7,10 +7,10 @@
 // SMaterialFields, the migrations' record) with every texture written as the mount path of its file: the built material's
 // textures as their records' files (CMaterialMigrationCompare's ReadMaterialData), the legacy strings resolved against the
 // model's folder (CompareTextures). Every leaf is decided (the present mask is MaterialAllLeavesMask, §14.1). And the legacy
-// default is the golden's: its recorder text hashes to MeshKernel-Demo.txt's `default <hash>` for that model and index
+// default is the golden's: its recorded text hashes to MeshKernel-Demo.txt's `default <hash>` for that model and index
 // (K9a's frozen record), so the reproduction is the material v9 recorded. Sponza's 25 imported materials differ from one
 // another, so a wrong Assimp order (decision 10) fails here.
-// Development and Debug (the builders and the recorder are dev tools; Release skips). Joins REGISTRY_GATE_TESTS in K9's
+// Development and Debug (the builders and the recordings' code are dev tools; Release skips). Joins REGISTRY_GATE_TESTS in K9's
 // merge.
 #include <gtest/gtest.h>
 
@@ -30,7 +30,7 @@
 #include "Assets/Types/CookedContainer.h"
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 

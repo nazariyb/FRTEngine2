@@ -21,8 +21,7 @@
  * publishes it with ContentVersion + 1 and the old one unloads with bSwapped. The Loading and Failed placeholder is one
  * engine-owned SMaterial whose GPU table values equal the GPU scene's slot 0 (M7 decision 24). Pool: CpuData.
  *
- * M7's material bridge (one live SMaterial per GUID for the façade) is gone with the v10 bump (decision 35): the payload is
- * the material, handles name it, and the GPU scene keys its entries by the slot's HAsset (decision 31).
+ * The payload is the material: handles name it, and the GPU scene keys its entries by the slot's HAsset (decision 31).
  */
 namespace frt::assets
 {
@@ -34,9 +33,8 @@ class ICatalog;
 
 /**
  * A transient material's Header chunk (decision 34; Core-internal): a cooked frt.Material, every leaf decided, holding
- * Material's 18 authored fields - what SRenderModel::FromMesh registers for a model without a material (SMaterial{}), and
- * the material façade for a path that resolves to no material (the caller's default, decision 5: a missing material renders
- * the default, its textures included) - so a transient material goes through the same Decode and Finalize as a cooked one.
+ * Material's 18 authored fields - what SRenderModel::FromMesh registers for a model without a material (SMaterial{}) - so
+ * a transient material goes through the same Decode and Finalize as a cooked one.
  * Each texture id Catalog names by a persistent id (ICatalog::FindAssetId) is kept as a cooked document keeps it: an import
  * {GUID, sub-id} of the chunk's table, which Finalize resolves to the canonical id (and UseBaseColorTexture follows the base
  * colour's record); a texture no catalog names - none given, or an id no record holds - has no import to give and stays

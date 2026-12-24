@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstddef>
-#include <filesystem>
 
 #include "Core.h"
 #include "Mesh.h"
@@ -16,35 +15,20 @@
 
 namespace frt::graphics
 {
-class CMaterialLibrary;
-}
-
-
-namespace frt::graphics
-{
 /**
  * A model (AssetManager-Design §6.2, §8.5, §14.3; M9a decisions 2, 5, 34; module ABI from v10): the frt.Model payload. Weak
  * handles to its mesh and to its materials in the model's material order (a glTF's in Assimp index order, the appended
  * default last), resolved when the model loaded: the model's slot holds private refs to them, so a handle stays valid while
  * the payload lives, and Resolve() gives a TAssetPtr on the main thread. A null handle is an import that resolved to no
  * asset (the GPU scene draws the default material for it). Read-only: a payload is shared by every holder of its slot.
- * 32 bytes.
+ * 32 bytes. Game code names a model with an FRT_ASSET constant, loads it with Context.WorldAssets.Preload and
+ * WaitUntilComplete, and gets it from Context.Assets.TryGet<SRenderModel>.
  */
 struct SRenderModel
 {
 	assets::TAssetHandle<SMesh> Mesh;
 	assets::TAssetSpan<assets::TAssetHandle<SMaterial>> Materials;
 
-	/**
-	 * The model at File (a path under the project's or the engine's Content/ mount), loaded through the asset manager
-	 * Library is attached to - a façade until module ABI 11 (M10; decision 5): the path resolves to the model's id (in a
-	 * package through the cooked paths, so the source need not exist), and the model loads with the current loading phase
-	 * (inside BuildWorld: with the world), else as one synchronous load (LOAD002 under SyncLoadPolicy=Fail). A path that
-	 * resolves to no frt.Model (missing, another type, outside every mount) logs LOAD001 once per path and gives a null
-	 * handle; a detached library gives a null handle and reads nothing. The version-10 way: an FRT_ASSET constant,
-	 * Context.WorldAssets.Preload, WaitUntilComplete, Context.Assets.TryGet<SRenderModel>.
-	 */
-	FRT_CORE_API static assets::TAssetPtr<SRenderModel> LoadFromFile (const std::filesystem::path& File, CMaterialLibrary& Library);
 	/**
 	 * A model of Mesh with one material (decision 34): the mesh completed through ComputeMeshDerived (its RT stream, bounds
 	 * and section data) and registered as a transient frt.Mesh, then a transient frt.Model naming it and Material - with no

@@ -21,7 +21,7 @@
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 
 using namespace frt;
 using namespace frt::graphics;

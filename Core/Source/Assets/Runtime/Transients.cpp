@@ -268,13 +268,6 @@ FString DescribeTransient (const CStreamableManager::SImpl& Impl, HAsset Slot)
 
 CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType,
 	reflect::TypeId Type, std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
-	ELoadPriority Priority)
-{
-	return RegisterTransient(Identity, AssetType, Type, Chunks, Imports, Publish, Priority, std::source_location::current());
-}
-
-CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType,
-	reflect::TypeId Type, std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
 	ELoadPriority Priority, std::source_location Where)
 {
 	return RegisterTransientSlot(*Manager.Impl, Identity, AssetType, Type, Chunks, Imports, Publish, Priority, Where);

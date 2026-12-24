@@ -429,8 +429,6 @@ void CRenderer::ReleaseAssetClaims ()
 	}
 }
 
-CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
-
 void CRenderer::AbandonFrame ()
 {
 	if (bCommandListRecording)

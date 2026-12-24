@@ -70,7 +70,7 @@ public:
 	explicit CMaterialMigrationCompare (const SMigrateContext& InContext);
 
 	/**
-	 * The read the Material builder and the bridge make of a document tree, over Default, as the façade would hand it out:
+	 * The read the Material builder and the bridge make of a document tree, over Default, as the game would be handed it:
 	 * ReadEffective onto SMaterialData and the present mask of Root's keys (Subject MountPath), then ReadMaterialData.
 	 * False with Error (the walk's first error: its field, line and message) when the tree does not read as frt.Material.
 	 */

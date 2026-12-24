@@ -21,11 +21,10 @@
 #include "Engine/AssetStage.h"
 #include "Hash/StableHash.h"
 #include "Log/Log.h"
-#include "Render/MaterialLibrary.h"
 
 
 // The model and mesh payloads' construction at run time (Model.h, Mesh.h; AssetManager-Design §8.14, §14.3; M9a decisions 3, 5,
-// 34): MakeMesh, the transients of FromMesh and the model façade. A model file is never imported at run time any more: its
+// 34): MakeMesh and the transients of FromMesh. A model file is never imported at run time any more: its
 // Translate step and the Mesh and Model builders made the cooked mesh and model the asset types load (decision 18).
 namespace frt::graphics
 {
@@ -119,12 +118,6 @@ SMesh MakeMesh (std::span<const SVertex> Vertices, std::span<const uint32> Indic
 	return mesh;
 }
 
-
-assets::TAssetPtr<SRenderModel> SRenderModel::LoadFromFile (const std::filesystem::path& File, CMaterialLibrary& Library)
-{
-	// Decision 5: the façade's one rule, through the library's attached asset manager (null when detached).
-	return assets::TAssetPtr<SRenderModel>::FromSlot(CMaterialLibrary::CEngineAccess(Library).LoadAsset(File, assets::EAssetTypeIndex::Model));
-}
 
 assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material)
 {

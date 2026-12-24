@@ -45,7 +45,7 @@ struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
  *
  * Module ABI v9 (decision 2, Engine/GameModule.h): game code reaches the const queries through CAssetManager::GetCatalog
  * and CStreamableManager::GetCatalog, so ICatalog, which Core implements and the game calls, grows only by appending
- * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the five
+ * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the six
  * after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
  * non-const members are the manager's alone.
  *

@@ -67,7 +67,7 @@
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/Compression.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"

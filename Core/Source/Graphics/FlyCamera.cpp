@@ -2,41 +2,12 @@
 
 #include <DirectXMath.h>
 
-#include "Containers/StringView.h"
 #include "Graphics/Camera.h"
-#include "Input/InputActions.h"
-#include "Input/InputSystem.h"
 #include "Math/MathUtility.h"
 
 
 namespace frt::graphics
 {
-namespace
-{
-float AxisValue (const input::CInputActionMap& Actions, FStringView Name)
-{
-	const input::SInputActionState* state = Actions.FindActionState(Name);
-	return state ? state->Value : 0.0f;
-}
-}
-
-SFlyCameraInput ReadFlyCameraInput (const input::CInputActionMap& Actions, const input::CInputSystem& Device, const Vector2f& LookDelta)
-{
-	SFlyCameraInput out;
-	const input::SInputActionState* enableMove = Actions.FindActionState("IA_EnableMove");
-	out.bActive = enableMove && enableMove->bDown;
-	if (!out.bActive)
-	{
-		return out;
-	}
-	out.LookDelta = LookDelta;
-	out.Move = Vector3f::ForwardVector * AxisValue(Actions, "IA_MoveForward")
-		+ Vector3f::LeftVector * AxisValue(Actions, "IA_MoveLeft")
-		+ Vector3f::UpVector * AxisValue(Actions, "IA_MoveUp");
-	out.Wheel = Device.GetMouseWheelDelta();
-	return out;
-}
-
 void UpdateFlyCamera (CCamera& Camera, const SFlyCameraInput& Input, float DeltaSeconds, float ViewAspect)
 {
 	if (!Input.bActive)

@@ -1,24 +1,19 @@
-// The model façade of module ABI 10 (Graphics/Model.h SRenderModel::LoadFromFile; AssetManager-Design §14.7; M9a decisions
-// 2, 5, 21; piece R9b): v9's LoadFromFile(path, library) kept for game code until v11, now a façade over frt.Model assets.
+// Models loaded as a game loads them (AssetManager-Design §14.7): asked for with a world's assets, or by an explicit LoadNow.
 // Invariants, over a dev stage (CMaterialStage, MaterialStageWorld.h) of a scratch project holding Demo's Duck folder:
-// - inside a loading phase, LoadFromFile(<absolute path of Duck.gltf>, Library) returns the model's slot at once and it is
-//   Ready when the phase ends, with no synchronous load: the slot TryGet<SRenderModel>(FRT_ASSET(<Duck GUID>, <path>))
-//   gives, its payload naming the Duck's mesh (its vertex and index counts the golden's) and its two materials;
-// - outside a phase it is Ready on return and counts one synchronous load (LOAD002 once under SyncLoadPolicy=Fail); a
-//   resident model waits for nothing;
-// - a missing path, a path to an asset of another type and a path outside every mount each give a null handle and one
-//   LOAD001 naming the path, once per path;
-// - a detached library gives a null handle and reads nothing;
+// - inside a loading phase, a request for the Duck gives the model's slot at once and it is Ready when the phase ends, with
+//   no synchronous load: the slot TryGet<SRenderModel>(FRT_ASSET(<Duck GUID>, <path>)) gives, its payload naming the Duck's
+//   mesh (its vertex and index counts the golden's) and its two materials;
+// - outside a phase LoadNow returns it Ready and counts one synchronous load (LOAD002 once under SyncLoadPolicy=Fail);
+//   TryGet gives the resident model with no wait and no count;
+// - a path that names nothing gives an empty pointer and a LOAD001 naming it; a path to an asset of another type gives an
+//   empty pointer and one LOAD001 naming both types (a Debug build asserts there);
 // - over a loose cook with the .gltf absent (every configuration, Release included: the cooked writers are Core's), the path
 //   resolves through the cook's PATHS: in a loading phase the model is Ready when the phase ends - its mesh and its material
-//   the cooked ones its hard dependencies pinned - and the slot its FRT_ASSET constant gives; outside a phase it is Ready on
-//   return with one synchronous load; a missing path and one outside every mount each give one LOAD001 and a null handle;
-//   a Cached model whose mesh was evicted meanwhile (its pool's eviction walk) is not handed out as it is: outside a phase
-//   the façade's call is one more counted synchronous load that loads it again in its own slot, Ready on return with a live
-//   mesh (decision 2), never the Cached payload naming the mesh's old slot.
-// The two cases that load the Duck rest on the tip's fd2d9499 and b5666db4 (a zero-GUID import resolves to the owner's own
-// sub-asset; a model's dev closure holds its own mesh and materials): without them the model fails its Finalize with LOAD001
-// "its mesh ... is no asset this load holds".
+//   the cooked ones its hard dependencies pinned - and the slot its FRT_ASSET constant gives; outside a phase LoadNow returns
+//   it Ready with one synchronous load; a path that names nothing gives an empty pointer and a LOAD003;
+//   a Cached model whose mesh was evicted meanwhile (its pool's eviction walk) is not handed out as it is: LoadNow is one
+//   more counted synchronous load that loads it again in its own slot, Ready on return with a live mesh, never the Cached
+//   payload naming the mesh's old slot.
 // Every wait is bounded. The dev pipeline builds the Duck: Release skips the stage's cases.
 #include <gtest/gtest.h>
 
@@ -28,14 +23,13 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <vector>
 
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/LogCapture.h"
-
-#include "Graphics/MaterialTestAccess.h"
 
 #include "Assets/AssetRefConst.h"
 #include "Assets/AssetTypes.h"
@@ -61,7 +55,6 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
-#include "Graphics/Render/MaterialLibraryAttach.h"
 #include "Graphics/Mesh.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
@@ -127,7 +120,7 @@ bool CopyDuck (CMaterialStage& World)
 }
 
 
-TEST(ModelFacadeTest, InALoadingPhaseLoadFromFileIsReadyWhenThePhaseEndsAndIsTheSlotTryGetGives)
+TEST(ModelLoadTest, InALoadingPhaseARequestedModelIsReadyWhenThePhaseEndsAndIsTheSlotTryGetGives)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Модель 模型 фаза");
@@ -138,7 +131,7 @@ TEST(ModelFacadeTest, InALoadingPhaseLoadFromFileIsReadyWhenThePhaseEndsAndIsThe
 
 	test::CLogCapture capture;
 	assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
-	assets::TAssetPtr<SRenderModel> duck = SRenderModel::LoadFromFile(world.Content(FStringView("Models/Duck/Duck.gltf")), world.Library);
+	assets::TAssetPtr<SRenderModel> duck = world.Request<SRenderModel>("Models/Duck/Duck.gltf");
 	ASSERT_TRUE(duck.IsValid()) << "the model's slot, at once";
 	EXPECT_FALSE(duck.IsReady()) << "until the phase's end it loads";
 	ASSERT_TRUE(phase.End(120.0));
@@ -150,7 +143,7 @@ TEST(ModelFacadeTest, InALoadingPhaseLoadFromFileIsReadyWhenThePhaseEndsAndIsThe
 	duck.Reset();
 }
 
-TEST(ModelFacadeTest, OutsideAPhaseLoadFromFileIsReadyOnReturnAndCountsASyncLoadWhichIsLoad002UnderTheFailPolicy)
+TEST(ModelLoadTest, OutsideAPhaseLoadNowIsReadyOnReturnAndCountsASyncLoadWhichIsLoad002UnderTheFailPolicy)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Модель 模型 синхронно");
@@ -161,19 +154,19 @@ TEST(ModelFacadeTest, OutsideAPhaseLoadFromFileIsReadyOnReturnAndCountsASyncLoad
 	const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
 
 	test::CLogCapture capture;
-	assets::TAssetPtr<SRenderModel> duck = SRenderModel::LoadFromFile(world.Content(FStringView("Models/Duck/Duck.gltf")), world.Library);
+	assets::TAssetPtr<SRenderModel> duck = world.Assets().LoadNow<SRenderModel>(DuckRef);
 	EXPECT_TRUE(IsTheDuck(duck)) << "Ready on return";
 	EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore + 1u) << "counted as a synchronous load";
 	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u) << "LOAD002 under [Assets] SyncLoadPolicy=Fail";
-	// A resident model waits for nothing and counts nothing.
-	const assets::TAssetPtr<SRenderModel> again = SRenderModel::LoadFromFile(world.Content(FStringView("Models/Duck/Duck.gltf")), world.Library);
+	// Resident now: what a game that must not wait asks with.
+	const assets::TAssetPtr<SRenderModel> again = world.Assets().TryGet<SRenderModel>(DuckRef);
 	EXPECT_EQ(again.GetSlot(), duck.GetSlot());
 	EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore + 1u);
 	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u);
 	duck.Reset();
 }
 
-TEST(ModelFacadeTest, AMissingANonModelAndAnOutsideMountPathEachGiveOneLoad001AndANullHandle)
+TEST(ModelLoadTest, AMissingPathIsLoad001AndAPathOfAnotherTypeIsAnEmptyPointer)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Модель 模型 шляхи");
@@ -181,34 +174,18 @@ TEST(ModelFacadeTest, AMissingANonModelAndAnOutsideMountPathEachGiveOneLoad001An
 	ASSERT_TRUE(world.Start().IsEmpty());
 
 	test::CLogCapture capture;
-	const std::filesystem::path missing = world.Content(FStringView("Models/Немає.gltf"));
-	const std::filesystem::path texture = world.Content(FStringView("Models/Duck/DuckCM.png"));
-	const std::filesystem::path outside = std::filesystem::temp_directory_path() / "FRT поза 外 mounts" / "Duck.gltf";
-	for (uint32 round = 0u; round < 2u; ++round)
-	{
-		EXPECT_FALSE(SRenderModel::LoadFromFile(missing, world.Library).IsValid()) << "a missing file";
-		EXPECT_FALSE(SRenderModel::LoadFromFile(texture, world.Library).IsValid()) << "a texture is no frt.Model";
-		EXPECT_FALSE(SRenderModel::LoadFromFile(outside, world.Library).IsValid()) << "a path outside every mount";
-	}
-	EXPECT_EQ(CountLines(capture, "LOAD001"), 3u) << "one line per path, however often it is asked";
-	EXPECT_EQ(CountLines(capture, "Немає.gltf"), 1u);
-	EXPECT_EQ(CountLines(capture, "DuckCM.png"), 1u);
-	EXPECT_EQ(CountLines(capture, "Duck.gltf"), 1u) << "the outside path's line (the Duck itself was never asked for)";
+	EXPECT_FALSE(world.Assets().LoadNow<SRenderModel>("/Project/Models/Немає.gltf").IsValid()) << "a missing file";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	EXPECT_EQ(CountLines(capture, "the path /Project/Models/Немає.gltf names no asset the catalog holds"), 1u);
+	EXPECT_FALSE(world.Assets().LoadNow<SRenderModel>("/Elsewhere/Models/Duck/Duck.gltf").IsValid()) << "a path under no mount";
+	EXPECT_EQ(CountLines(capture, "the path /Elsewhere/Models/Duck/Duck.gltf names no asset the catalog holds"), 1u);
+#if !FRT_BUILD_DEBUG   // a Debug build asserts where the wrong type is asked for
+	EXPECT_FALSE(world.Assets().LoadNow<SRenderModel>("/Project/Models/Duck/DuckCM.png").IsValid()) << "a texture is no frt.Model";
+	EXPECT_FALSE(world.Request<SRenderModel>("Models/Duck/DuckCM.png").IsValid());
+	EXPECT_EQ(CountLines(capture, "a handle of type frt.Model refers to an asset of type frt.Texture"), 1u) << "said once per asset";
+#endif
 }
 #endif
-
-
-// A detached library (no asset stage attached it, as in a host before CEngine attaches it) gives a null handle and reads
-// nothing, in every configuration.
-TEST(ModelFacadeTest, ADetachedLibraryGivesANullHandleAndReadsNothing)
-{
-	FRT_TEST_MEMORY_POOL();
-	CMaterialLibrary library;
-	test::CLogCapture capture;
-	const std::filesystem::path duck = paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck" / "Duck.gltf";
-	EXPECT_FALSE(SRenderModel::LoadFromFile(duck, library).IsValid());
-	EXPECT_TRUE(capture.GetEntries().empty()) << "no line, no read";
-}
 
 
 // ---------------- Over a loose cook (every configuration) ----------------
@@ -231,7 +208,7 @@ class CCookedDuck
 {
 public:
 	CCookedDuck ()
-		: Root(std::filesystem::temp_directory_path() / FString::Format("FRT Фасад 外观 кук {}", platform::GetCurrentProcessId()).ToPath())
+		: Root(std::filesystem::temp_directory_path() / FString::Format("FRT Модель 模型 кук {}", platform::GetCurrentProcessId()).ToPath())
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Root, ec);
@@ -391,15 +368,13 @@ private:
 };
 
 /**
- * A cooked asset stage over Cook, as a packaged game starts one: the package's mount table installed for paths::ToMountPath
- * (as CEngine installs it) and the façade attached as CEngine attaches it; Stop releases the façade's requests, detaches it
- * and shuts the stage down, then puts the mount table back.
+ * A cooked asset stage over Cook, as a packaged game starts one, with the package's mount table.
  */
 class CCookedStage
 {
 public:
 	explicit CCookedStage (const CCookedDuck& Cook, bool bFailSyncLoads = false)
-		: Pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u, .Name = "FRT FacadeCook" })
+		: Pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u, .Name = "FRT ModelCook" })
 	{
 		if (bFailSyncLoads)
 		{
@@ -413,14 +388,6 @@ public:
 		desc.Mounts = Cook.Mounts;
 		desc.CookedContentDir = Cook.CookContent();
 		bStarted = Stage.StartUp(desc);
-		if (bStarted)
-		{
-			Previous = paths::GetMountTable();
-			paths::SetMountTable(Cook.Mounts);
-			graphics::SMaterialLibraryAttach attach;
-			attach.Assets = &Stage.GetAssets();
-			test::CMaterialTestAccess::Engine(Library).Attach(attach);
-		}
 	}
 
 	~CCookedStage () { Stop(); }
@@ -433,18 +400,13 @@ public:
 		if (bStarted)
 		{
 			bStarted = false;
-			test::CMaterialTestAccess::Engine(Library).ReleaseRequests();
-			test::CMaterialTestAccess::Engine(Library).Attach({});
 			Stage.ShutDown();
-			paths::SetMountTable(Previous);
 		}
 	}
 
 	config::CConfig Config;
 	jobs::CWorkerPool Pool;
 	CAssetStage Stage;
-	CMaterialLibrary Library;
-	std::shared_ptr<const assets::CMountTable> Previous;
 	bool bStarted = false;
 };
 
@@ -479,13 +441,13 @@ uint32 CountCookedLines (const test::CLogCapture& Capture, FStringView Text)
 }
 
 
-TEST(ModelFacadeTest, OverALooseCookWithTheGltfAbsentTheCookedPathLoadsInAPhaseAndOutsideOneAndABadPathIsLoad001)
+TEST(ModelLoadTest, OverALooseCookWithTheGltfAbsentTheCookedPathLoadsInAPhaseAndOutsideOneAndABadPathIsLoad003)
 {
 	FRT_TEST_MEMORY_POOL();
 	const CCookedDuck cook;
 	ASSERT_TRUE(cook.bOk) << cook.Error.CStr();
-	const std::filesystem::path duck = cook.ProjectContent() / "Models" / "Duck" / "Duck.gltf";
-	ASSERT_FALSE(std::filesystem::exists(duck)) << "the source is absent";
+	ASSERT_FALSE(std::filesystem::exists(cook.ProjectContent() / "Models" / "Duck" / "Duck.gltf")) << "the source is absent";
+	constexpr FStringLiteral duck = "/Project/Models/Duck/Duck.gltf";
 	{
 		CCookedStage stage(cook);
 		ASSERT_TRUE(stage.bStarted) << stage.Stage.GetStartUpError().CStr();
@@ -493,21 +455,19 @@ TEST(ModelFacadeTest, OverALooseCookWithTheGltfAbsentTheCookedPathLoadsInAPhaseA
 		const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
 		test::CLogCapture capture;
 		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
-		assets::TAssetPtr<SRenderModel> model = SRenderModel::LoadFromFile(duck, stage.Library);
-		ASSERT_TRUE(model.IsValid()) << "the cooked path resolved, the slot at once";
+		const std::optional<assets::SAssetId64> id = stage.Stage.GetAssets().Resolve(duck);
+		ASSERT_TRUE(id.has_value()) << "the cooked path resolved";
+		assets::CStreamableHandle request = manager.Request(std::span<const assets::SAssetId64>(&*id, 1u));
+		assets::TAssetPtr<SRenderModel> model = request.Get<SRenderModel>();
+		ASSERT_TRUE(model.IsValid()) << "the slot at once";
 		ASSERT_TRUE(phase.End(30.0));
 		EXPECT_TRUE(IsTheCookedDuck(model));
 		EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore) << "no synchronous load";
 		EXPECT_EQ(stage.Stage.GetAssets().TryGet<SRenderModel>(CookedDuckRef).GetSlot(), model.GetSlot()) << "the FRT_ASSET constant's slot";
 
-		const std::filesystem::path missing = cook.ProjectContent() / "Models" / "Немає.gltf";
-		const std::filesystem::path outside = cook.Root / "Elsewhere" / "Duck.gltf";
-		for (uint32 round = 0u; round < 2u; ++round)
-		{
-			EXPECT_FALSE(SRenderModel::LoadFromFile(missing, stage.Library).IsValid());
-			EXPECT_FALSE(SRenderModel::LoadFromFile(outside, stage.Library).IsValid());
-		}
-		EXPECT_EQ(CountCookedLines(capture, "LOAD001"), 2u) << "one line per path";
+		EXPECT_FALSE(stage.Stage.GetAssets().LoadNow<SRenderModel>("/Project/Models/Немає.gltf").IsValid());
+		EXPECT_EQ(CountCookedLines(capture, "LOAD003"), 1u);
+		EXPECT_EQ(CountCookedLines(capture, "the path /Project/Models/Немає.gltf names no asset the catalog holds"), 1u);
 		model.Reset();
 	}
 	{
@@ -516,7 +476,7 @@ TEST(ModelFacadeTest, OverALooseCookWithTheGltfAbsentTheCookedPathLoadsInAPhaseA
 		assets::CStreamableManager& manager = *stage.Stage.GetStreamableManager();
 		const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
 		test::CLogCapture capture;
-		assets::TAssetPtr<SRenderModel> model = SRenderModel::LoadFromFile(duck, stage.Library);
+		assets::TAssetPtr<SRenderModel> model = stage.Stage.GetAssets().LoadNow<SRenderModel>(duck);
 		EXPECT_TRUE(IsTheCookedDuck(model)) << "Ready on return";
 		EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore + 1u) << "one synchronous load";
 		EXPECT_EQ(CountCookedLines(capture, "LOAD002"), 1u) << "LOAD002 under SyncLoadPolicy=Fail";
@@ -524,17 +484,15 @@ TEST(ModelFacadeTest, OverALooseCookWithTheGltfAbsentTheCookedPathLoadsInAPhaseA
 	}
 }
 
-// Decision 2 through the façade: a Cached model whose mesh its pool evicted names the mesh's old slot, so the façade may not
-// hand it out as it was cached (IsReady would hold, its mesh handle would resolve to nothing, and a loading phase would have
-// no request to wait for); outside a phase the call is the counted synchronous load, which loads the model again in its own
-// slot over a new mesh. The cooked stage's mesh slots belong to a recording geometry pool, whose eviction walk takes them
+// A Cached model whose mesh its pool evicted names the mesh's old slot, so it may not be handed out as it was cached (IsReady
+// would hold, its mesh handle would resolve to nothing): LoadNow is a counted synchronous load, which loads the model again in
+// its own slot over a new mesh. The cooked stage's mesh slots belong to a recording geometry pool, whose eviction walk takes them
 // alone (the model is CpuData's): TrimPool in dev builds, the same walk from that pool's budget pressure in Release.
-TEST(ModelFacadeTest, OverALooseCookACachedModelWhoseMeshWasEvictedLoadsAgainInItsSlotThroughTheFacade)
+TEST(ModelLoadTest, OverALooseCookACachedModelWhoseMeshWasEvictedLoadsAgainInItsSlot)
 {
 	FRT_TEST_MEMORY_POOL();
 	const CCookedDuck cook;
 	ASSERT_TRUE(cook.bOk) << cook.Error.CStr();
-	const std::filesystem::path duck = cook.ProjectContent() / "Models" / "Duck" / "Duck.gltf";
 	test::CRecordingGeometryPool pool;
 	const assets::CScopedGeometryPool installed(pool);
 	CCookedStage stage(cook);
@@ -547,7 +505,7 @@ TEST(ModelFacadeTest, OverALooseCookACachedModelWhoseMeshWasEvictedLoadsAgainInI
 	assets::HAsset modelSlot;
 	assets::HAsset oldMesh;
 	{
-		const assets::TAssetPtr<SRenderModel> model = SRenderModel::LoadFromFile(duck, stage.Library);
+		const assets::TAssetPtr<SRenderModel> model = stage.Stage.GetAssets().LoadNow<SRenderModel>(CookedDuckRef);
 		ASSERT_TRUE(IsTheCookedDuck(model));
 		modelSlot = model.GetSlot();
 		oldMesh = model->Mesh.Handle;
@@ -566,7 +524,7 @@ TEST(ModelFacadeTest, OverALooseCookACachedModelWhoseMeshWasEvictedLoadsAgainInI
 	ASSERT_EQ(assets::detail::GetState(modelSlot), assets::EAssetState::Cached) << "the model is CpuData's, not that pool's";
 
 	const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
-	assets::TAssetPtr<SRenderModel> again = SRenderModel::LoadFromFile(duck, stage.Library);
+	assets::TAssetPtr<SRenderModel> again = stage.Stage.GetAssets().LoadNow<SRenderModel>(CookedDuckRef);
 	EXPECT_TRUE(IsTheCookedDuck(again)) << "Ready on return, its mesh live: not the Cached payload naming the mesh's old slot";
 	EXPECT_EQ(again.GetSlot(), modelSlot) << "loaded again in its own slot";
 	EXPECT_NE(again.IsValid() ? again->Mesh.Handle : assets::HAsset {}, oldMesh);
