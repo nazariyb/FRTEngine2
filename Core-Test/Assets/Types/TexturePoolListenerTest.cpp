@@ -1,7 +1,7 @@
 // Core-Test's check for installed texture pools (Core-Test/TestMain.cpp; M8 decision 40; piece S0b): a test that leaves a
 // texture pool installed fails, and the test after it starts with none. Checked in a child Core-Test, as the material
-// bridge's check is (MaterialBridgeListenerTest.cpp): the child's verdicts of a test that leaks a pool on purpose (only
-// when FRT_TEST_LEAK_TEXTURE_POOL=1 asks it to) and of a test whose scoped pool goes with it; the same child run without
+// bridge's check was until M9a: the child's verdicts of a test that leaks a pool on purpose (only when
+// FRT_TEST_LEAK_TEXTURE_POOL=1 asks it to) and of a test whose scoped pool goes with it; the same child run without
 // the switch passes, so the failure is the check's verdict on the leak and nothing else. The pool is a stub of
 // assets::ITexturePool (asset-side), so the check runs in Headless builds too.
 #include <gtest/gtest.h>
