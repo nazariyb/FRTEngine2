@@ -1090,6 +1090,31 @@ TEST(QueryLookupTest, AReleasedStubNeverHidesTheLiveTypeRenamedFromItsName)
 	EXPECT_EQ(Query(view, "type=LookupStub.Blade"), blades);
 }
 
+// A type term takes the types derived from its own, but not a released module's: such a stub is still in the type registry
+// with its base, and a view without records of it has nothing to look in. The message of an unknown key lists the scope.
+TEST(QueryLookupTest, ATypeTermLeavesOutADerivedTypeOfAReleasedModule)
+{
+	const test::CScopedTestTypes items { { test::TypeDescOf<lookuptest::SItem>() }, "Core-Test.Items" };
+	ASSERT_TRUE(items.IsRegistered());
+	std::optional<test::CScopedTestTypes> swords;
+	swords.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<lookuptest::SSword>() }, "Core-Test.Swords");
+	ASSERT_TRUE(swords->IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	const CRegistryView& view = store.Live();
+	const FString loaded = QueryError(view, "type:Lookup.Item Nope=1").Message;
+	EXPECT_TRUE(loaded.Contains("Lookup.Item")) << loaded.CStr();
+	EXPECT_TRUE(loaded.Contains("Lookup.Sword")) << loaded.CStr();
+
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<lookuptest::SSword>();
+	swords.reset();
+	const reflect::STypeInfo* stub = reflect::CTypeRegistry::Get().Get(sword);
+	ASSERT_NE(stub, nullptr);
+	ASSERT_FALSE(stub->bBound);
+	ASSERT_EQ(stub->Base, test::CScopedTestTypes::Find<lookuptest::SItem>()) << "the stub still derives from it";
+	EXPECT_EQ(QueryError(view, "type:Lookup.Item Nope=1").Message, "no type in scope (Lookup.Item) has a tag 'Nope'");
+}
+
 TEST(QueryLookupTest, RowsTablesAndTheThreeReferenceFormsOfRefAndDep)
 {
 	const SLookupTypes types;
