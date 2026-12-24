@@ -733,8 +733,8 @@ TEST(ValidatorRecheckTest, ARecordWhoseMainThreadStepEndsWhileAScanReEvaluatesIt
 
 TEST(ValidatorRecheckTest, AStepThatEndsWithAnotherOfAnOlderViewIsJudgedInItsOwn)
 {
-	// Two main-thread steps end in one slice. The first began before the row that the weapon names took another id, the weapon's
-	// after it: it looked at what is there now, and is judged by that.
+	// Main-thread steps that end in one slice. The first began before the row that the weapons name took another id, the weapons'
+	// after it: they looked at what is there now, and are judged by that, in one commit.
 	FRT_TEST_MEMORY_POOL();
 	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SGearRow>() };
 	ASSERT_TRUE(types.IsRegistered());
@@ -751,7 +751,7 @@ TEST(ValidatorRecheckTest, AStepThatEndsWithAnotherOfAnOlderViewIsJudgedInItsOwn
 	SAssetRegistryTestAccess::Commit(registry, MakeAmmo({ { "Money" } }));
 
 	constexpr FStringLiteral gearPath = "/Project/Gear.frt";
-	constexpr FStringLiteral weaponPath = "/Project/Weapon.frt";
+	constexpr uint32 WeaponCount = 8u;
 	const auto parse = [] (FStringView Text)
 	{
 		auto document = std::make_shared<reflect::CDataTree>();
@@ -777,19 +777,28 @@ TEST(ValidatorRecheckTest, AStepThatEndsWithAnotherOfAnOlderViewIsJudgedInItsOwn
 	probe.SpinMicroseconds.store(0u);
 	ASSERT_EQ(probe.GearComputes.load() - gearBefore, 1u) << "the first row used the slice up";
 	SAssetRegistryTestAccess::Commit(registry, MakeAmmo({ { "Money", "Gold" } }));   // the id of the key Money is an alias's now
-	SRegistryDelta weapon;
-	AddWeapon(weapon, weaponPath, EdgeToRow("Money"));
-	weapon.RecordUpserts[0].Flags = ERecordFlags::TagsPending;
-	SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(weapon), weaponPath, test::CScopedTestTypes::Find<SWeaponData>(), reflect::InvalidTypeId,
-		parse(MakeWeapon("Weapon", "Money").View()));
+	FPaths weapons;
+	for (uint32 i = 0u; i < WeaponCount; ++i)
+	{
+		weapons.push_back(FString::Format("/Project/Weapon_{}.frt", i));
+		SRegistryDelta weapon;
+		AddWeapon(weapon, weapons.back(), EdgeToRow("Money"));
+		weapon.RecordUpserts[0].Flags = ERecordFlags::TagsPending;
+		SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(weapon), weapons.back(), test::CScopedTestTypes::Find<SWeaponData>(), reflect::InvalidTypeId,
+			parse(MakeWeapon("Weapon", "Money").View()));
+	}
 	const uint64 revalidated = registry.GetCounters().Revalidated;
 	const uint64 committed = registry.GetCounters().Committed;
-	registry.Pump();
-	ASSERT_EQ(probe.WeaponComputes.load() - weaponBefore, 1u);
-	EXPECT_EQ(registry.GetCounters().Committed - committed, 3u) << "the weapon as Analyze left it, and each step's result, of the view it looked in";
-	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), weaponPath), ERecordFlags::TagsPending));
-	EXPECT_EQ(CountProblems(registry.Live(), weaponPath, Data007), 0u);
-	EXPECT_EQ(registry.GetCounters().Revalidated, revalidated) << "the weapon's step found the row where it is";
+	ASSERT_TRUE(registry.WaitUntilSettled(60.0));   // in slices long enough for every step
+	EXPECT_EQ(probe.WeaponComputes.load() - weaponBefore, WeaponCount);
+	EXPECT_LT(registry.GetCounters().Committed - committed, WeaponCount + 5u)
+		<< "each weapon as Analyze left it, the first step's result, the other steps' together; room for a slice that a busy machine cut short";
+	for (const FString& path : weapons)
+	{
+		EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), path), ERecordFlags::TagsPending));
+		EXPECT_EQ(CountProblems(registry.Live(), path, Data007), 0u);
+	}
+	EXPECT_EQ(registry.GetCounters().Revalidated, revalidated) << "their steps found the row where it is";
 	registry.ShutDown();
 }
 

@@ -3539,9 +3539,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
 	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
 	 * view per slice, not per record. A step resumed from an earlier call has a commit of its own when others came since it
-	 * began. A bounded call leaves a table's follow-up to the next call, which starts with it, when
-	 * what is left of its budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at
-	 * once.
+	 * began. A bounded call leaves a table's follow-up to the next call, which starts with it, when what is left of its
+	 * budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at once.
 	 */
 	void RunDeferredSlice (double BudgetMs)
 	{
@@ -3621,6 +3620,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				RetireDeferred(run.Item);
 			}
 			DeferredCurrent.reset();
+			if (Batch.ValidatedIn != nullptr && Batch.ValidatedIn->GetRevision() != Store->GetRevision())
+			{
+				// A step resumed from an earlier call, with commits since it began. A delta's records are judged against the one
+				// view it names (MarkStaleValidations), and the steps that follow begin with the present one.
+				CommitDelta(std::move(Batch));
+				Batch = SRegistryDelta {};
+			}
 			if (Spent())
 			{
 				return;
@@ -3633,13 +3639,6 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	// when the step was parked instead (its type a stub since its rows ran: computed again after the next load).
 	bool PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
 	{
-		if (Batch.ValidatedIn != nullptr && Batch.ValidatedIn->GetRevision() != Run.BeganIn->GetRevision())
-		{
-			// A delta's records are judged against the one view it names (MarkStaleValidations): the step before looked in an
-			// older one, this one would be taken for as old.
-			CommitDelta(std::move(Batch));
-			Batch = SRegistryDelta {};
-		}
 		if (WaitsForReleasedType(Run.Item))
 		{
 			ParkDeferred(std::move(Run.Item));
@@ -3651,7 +3650,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return false;
 		}
 		const CRegistryView& view = Store->Live();
-		Batch.ValidatedAtRevision = Run.BeganIn->GetRevision();   // its rows ran over slices, commits between them
+		Batch.ValidatedAtRevision = Run.BeganIn->GetRevision();   // the same for every step of the batch (RunDeferredSteps)
 		Batch.ValidatedIn = Run.BeganIn;
 		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
 		computed.FileMountPath = Run.Item.Path;
