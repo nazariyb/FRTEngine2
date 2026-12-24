@@ -2759,7 +2759,6 @@ TEST_F(AssetStageTest, ACookedStageGivesAMaterialsDecidedTextureAsItsIdAndLoadsT
 	const CScopedMountTable mounts(packageMounts);   // as Release's CEngine installs it
 	const SAssetId64 texture = MaterialIdOf(FRT_STAGE_STONE_TEXTURE_GUID);
 	const CCookedRegistry& registry = *World->Stage->GetCookedRegistry();
-	EXPECT_FALSE(registry.FindRawMountPath(texture).has_value()) << "no raw record";
 #if defined(FRT_HEADLESS)
 	const bool bTextureCooked = false;   // decision 34: the Headless target excludes every texture
 #else

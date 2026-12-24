@@ -85,10 +85,11 @@ public:
 	// A mount path, with an optional "#label" for a sub-entry, under the portable fold, FormerPaths followed (the cook
 	// writes them into PATHS, decision 4); never a file-system search.
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePath (FStringView MountPath) const = 0;
-	// Alias:Name, the alias case-insensitive (§10.2; FormerNames from M10).
+	// Alias:Name, both under the portable fold (§10.2): the asset with that name, else the one that had it (its meta's
+	// FormerNames) when no other asset did.
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const = 0;
-	// The row RowKey of the table Table (its key, or a pinned alias): what `DataTable:Name#Row` resolves to. Until M10
-	// a cooked catalog answers a key the table lacks with its derived id (a reference that resolves to nothing).
+	// The row RowKey of the table Table: what `DataTable:Name#Row` resolves to. The row with that key, else the one whose id
+	// the key gives (a renamed row that keeps its old key's id); nothing for a key no row has or had, in a package as in dev.
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const = 0;
 
 	// "Blank.SceneData:BlankScene", a mount path, or what the catalog has (cooked Release without NAMES: the id in hex);

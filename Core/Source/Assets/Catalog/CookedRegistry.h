@@ -279,8 +279,6 @@ public:
 	// Points into the mounted file, until the next mount. Without the types' remap its tables have no type, so no query runs.
 	[[nodiscard]] const SCatalogView* GetView () const override;
 	[[nodiscard]] bool HasPathLookup () const override;
-	// Nothing, for any id: a package holds no asset as a raw file. A module built against this ABI version may still name it.
-	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;
 	[[nodiscard]] bool IsInitialScanComplete () const override { return true; }
 
 	// ---- What the file holds (tools, CLooseChunkSource, tests) ----

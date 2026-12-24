@@ -1460,11 +1460,6 @@ std::optional<SAssetId64> CCookedRegistry::ResolveRow (SAssetId64 Table, FString
 	return row ? std::optional<SAssetId64>(MakeAssetId64(SAssetId { FindAssetId(id)->Guid, *row })) : std::nullopt;
 }
 
-std::optional<FStringView> CCookedRegistry::FindRawMountPath (SAssetId64 /*Id*/) const
-{
-	return std::nullopt;
-}
-
 bool CCookedRegistry::HasPathLookup () const
 {
 	return (Impl->Flags & HeaderFlagPathLookup) != 0u;
