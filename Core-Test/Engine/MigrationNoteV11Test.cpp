@@ -254,7 +254,8 @@ TEST(MigrationNoteV11Test, TheNoteTakesTheMapAsTheGameOfThisFileDoes)
 	const FStringView call = source->View().SplitFirst("\t\tInput = input::CInputMapEvaluator(").Right.SplitFirst(");").Left;
 	ASSERT_TRUE(call.EndsWith("<input::SInputActionMapData>(Map)")) << FString(call).CStr();
 	EXPECT_TRUE(note.Contains(FString::Format("`{}`", call))) << FString(call).CStr() << " is not in the note";
-	for (const FStringView file : { FStringView("Templates/Demo/Source/DemoGame.cpp") })
+	for (const FStringView file : { FStringView("Templates/Demo/Source/DemoGame.cpp"),
+		FStringView("Core-Test/FrozenTemplates/v10/Demo/Source/DemoGame.cpp") })
 	{
 		const std::optional<FString> game = platform::ReadFileText(engine / file.ToPath());
 		ASSERT_TRUE(game.has_value()) << FString(file).CStr();

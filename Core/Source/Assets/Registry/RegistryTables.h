@@ -1312,7 +1312,8 @@ FRT_CORE_API uint32 FindRecordRowsByFormerPath (const SRegistryTables& Tables, F
 /**
  * The alias index (§5.2): the record an alias names for Id, and the SubId it resolves to. An alias of exactly Id (a
  * renamed sub-asset, or a consolidated main asset) first, else one of {Id.Guid, 0} (a consolidated GUID: OutSub =
- * Id.SubId). Several records claiming one alias: the one whose file comes first in CompareFileOrder. False: none.
+ * Id.SubId). Several records claiming one alias: the one whose file comes first in CompareFileOrder. The id ledger's
+ * entry for an id is in the index only while no record claims that id (SIdLedgerAlias). False: none.
  */
 FRT_CORE_API bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& OutRow, uint64& OutSub) noexcept;
 // The SubId a resolved target names in its record: TargetSub, or for a Guid target resolved through an alias the SubId

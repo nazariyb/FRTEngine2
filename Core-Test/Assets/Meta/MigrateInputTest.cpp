@@ -573,7 +573,8 @@ TEST(MigrateInputTest, CommentsAndLinesThatCountForNothingAreReportedAndLeftOut)
 {
 	CInputProject project("Коментарі");
 	project.WriteAsset("Input/Jump.frtinputaction", "version: 1\n# FRT input action\n# стрибок\naction: Jump\nicon: jump.png\ntype: button\n", JumpGuid);
-	project.WriteAsset("Input/Map.frtinputmap", "version: 1\n# FRT input actions\naction: Jump\n// пробіл\nbind: Key Space scale=2 turbo=1\n", MapGuid);
+	project.WriteAsset("Input/Map.frtinputmap", "version: 1\n# FRT input actions\naction: Jump\n// пробіл\nbind: Key Space scale=2 turbo=1\n"
+		"bind: GamepadAxis LeftY scale=nan deadzone=0.25\n", MapGuid);
 	CCollectedOutput output;
 	const SMigrateResult result = Migrate(project, &output);
 	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
@@ -583,11 +584,13 @@ TEST(MigrateInputTest, CommentsAndLinesThatCountForNothingAreReportedAndLeftOut)
 	EXPECT_TRUE(output.Has("omits     /Project/Input/Jump.frtinputaction:5: 'icon' is no key of this format")) << said.CStr();
 	EXPECT_TRUE(output.Has("omits     /Project/Input/Map.frtinputmap:4: the comment '// пробіл'")) << said.CStr();
 	EXPECT_TRUE(output.Has("omits     /Project/Input/Map.frtinputmap:5: the binding 'Key Space scale=2 turbo=1': 'turbo' is no option")) << said.CStr();
-	EXPECT_EQ(std::count_if(output.Lines.begin(), output.Lines.end(), [] (const FString& Line) { return Line.Contains("omits"); }), 4);
+	EXPECT_TRUE(output.Has("omits     /Project/Input/Map.frtinputmap:6: the binding 'GamepadAxis LeftY scale=nan deadzone=0.25': 'scale=nan' has no value of scale"))
+		<< said.CStr();
+	EXPECT_EQ(std::count_if(output.Lines.begin(), output.Lines.end(), [] (const FString& Line) { return Line.Contains("omits"); }), 5);
 	ASSERT_EQ(output.Json.size(), 4u) << "what each of the two documents omits, then the files";
 	EXPECT_TRUE(output.Json[0].Contains("\"lines\":[\"3: the comment '# стрибок'\",\"5: 'icon' is no key of this format\"]")) << output.Json[0].CStr();
 	EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument);
-	EXPECT_TRUE(project.Read("Input/Map.frt").Contains("    Bindings:\n      - Key Space scale=2\n")) << project.Read("Input/Map.frt").CStr();
+	EXPECT_TRUE(project.Read("Input/Map.frt").Contains("    Bindings:\n      - Key Space scale=2\n      - GamepadAxis LeftY deadzone=0.25\n")) << project.Read("Input/Map.frt").CStr();
 }
 
 // A map that cannot be a document as it stands is left as it is with a problem at each line at fault; the files beside it move.
