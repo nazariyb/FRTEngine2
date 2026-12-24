@@ -25,9 +25,9 @@
 //   one `validate` shows: a Validation: list of its folder's rule files applies, the deepest first (the project's root's
 //   for an empty subject);
 // - a pinned and a renamed row (a `$id` pin keeping the old key's id) of a cooked table resolve in the mounted cook by key
-//   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key, which dev resolves to nothing, answers the
-//   renamed row in a cook (its derived id is the pin; no ROWTABLES until M10); a data asset whose hard row reference still
-//   says the old key depends on the table.
+//   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key leads to the renamed row (its derived id is
+//   the pin) and a key no row ever had to nothing; a data asset whose hard row reference still says the old key depends on the
+//   table.
 // Core-TestGame and AssetTool exist in Debug and Development only: the tests that need them skip in Release, saying why.
 #include <gtest/gtest.h>
 
@@ -1089,13 +1089,14 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 		EXPECT_TRUE(dev.has_value()) << FString(path).CStr();
 		EXPECT_EQ(cooked.ResolvePath(path), dev) << FString(path).CStr();
 	}
-	// The old key is no key of the table: dev answers nothing for it, while a cook (no ROWTABLES until M10) answers the id it
-	// derives (CCookedRegistry::ResolveRow), which here is the pin, so the renamed row. A row reference that stores that id
-	// (`row: Rifle`, Меч's) is canonical in both.
+	// The old key is no key of the table, but the id it derives is the pin: it leads to the renamed row. A row reference that
+	// stores that id (`row: Rifle`, Меч's) is canonical in both. A key no row ever had leads nowhere.
 	EXPECT_FALSE(view.FindRow(*table, "Rifle").has_value());
 	EXPECT_FALSE(view.FindByPath("/Project/Data/Набої.frt#Rifle").has_value());
 	EXPECT_EQ(cooked.ResolveRow(tableId, "Rifle"), std::optional<SAssetId64>(rifle)) << "the old key's derived id is the pin";
 	EXPECT_EQ(cooked.ResolvePath("/Project/Data/Набої.frt#Rifle"), std::optional<SAssetId64>(rifle));
+	EXPECT_FALSE(cooked.ResolveRow(tableId, "Cannon").has_value());
+	EXPECT_FALSE(cooked.ResolvePath("/Project/Data/Набої.frt#Cannon").has_value());
 
 	// Меч depends on the table through its row (the old key resolved to the renamed row in dev).
 	std::vector<std::pair<SAssetId64, bool>> dependencies;

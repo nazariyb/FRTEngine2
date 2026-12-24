@@ -917,6 +917,16 @@ int32 RunSize (CCommandletContext& Context)
 			Context.PrintJson(CJsonObject().AddString("kind", "chunk").AddString("target", report->Target).AddString("chunk", total.Name)
 				.AddUInt("assets", total.Assets).AddUInt("rawBytes", total.RawBytes).AddUInt("storedBytes", total.StoredBytes));
 		}
+		if (!report->RegistrySections.empty())
+		{
+			Context.Print("  the registry, which a package keeps in memory whole, by section:");
+		}
+		for (const assets::SCookReportRegistrySection& section : report->RegistrySections)
+		{
+			Context.Print(FString::Format("    {:<18} {:>6} entries {:>12}", section.Name, section.Entries, FormatBytes(section.Bytes)));
+			Context.PrintJson(CJsonObject().AddString("kind", "registrySection").AddString("target", report->Target).AddString("section", section.Name)
+				.AddUInt("entries", section.Entries).AddUInt("bytes", section.Bytes));
+		}
 		Context.Print(FString::Format("  the {} largest:", top));
 		for (const assets::SCookReportAsset* asset : assets::GetCookReportLargest(*report, top))
 		{

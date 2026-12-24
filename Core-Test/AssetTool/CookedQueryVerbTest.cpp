@@ -1,6 +1,6 @@
 // AssetTool's verbs over what a package would hold (design §10.6, §13.1), on a scratch project whose rule file ships two of
 // the engine's keys: `query --cooked` answers a runtime query as the package does - its records, its columns, its order, its
-// refusals - for this executable's target or a named one, `dump types` tells which keys ship and `--cooked` what ships of
+// refusals - for this executable's target or a named one, `query --cooked-registry` of a file a cook wrote, `dump types` tells which keys ship and `--cooked` what ships of
 // them, and `dump bundles` refuses an asset that is not primary. With the test game's types besides: `dump bundles` prints a
 // bundle's members, what a member brings by its own bundle and what the package leaves out; `query`, with --cooked and
 // without, and `dump types --cooked` answer with every record's computed tags; a name an asset had before finds it in a query,
@@ -21,6 +21,8 @@
 #include "TestGame/TestGame.h"
 #include "TestProcess.h"
 
+#include "Assets/Cook/Cooker.h"
+#include "Assets/Targets.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
@@ -182,6 +184,37 @@ TEST_F(CookedQueryVerbTest, ACookedQueryAnswersWithThePackagesRecordsColumnsAndO
 	const test::SProcessResult headless = Run({ "query", "type:Texture", "--cooked=Win64-Headless" });
 	ASSERT_EQ(headless.ExitCode, 0) << headless.Errors.CStr();
 	EXPECT_TRUE(headless.Output.Contains("0 record(s)")) << "a target with no RHI has no textures: " << headless.Output.CStr();
+}
+
+// The file a cook wrote answers as `--cooked` does; the project behind it has moved on.
+TEST_F(CookedQueryVerbTest, ACookedRegistryFileAnswersAQueryAsThePackageItIsPartOf)
+{
+	// The row type is no type of this project, which a cook does not take.
+	std::error_code ec;
+	std::filesystem::remove_all(Tree->Tree.ProjectContent() / "Tables", ec);
+	const test::SProcessResult cook = Run({ "cook", "--target=Win64-D3D12" });
+	ASSERT_EQ(cook.ExitCode, 0) << cook.Errors.CStr() << cook.Output.CStr();
+	const FString file = FString::FromPath(assets::GetCookedDir(Tree->Tree.ProjectDir(), assets::ETarget::Win64_D3D12) / "Content" / "AssetRegistry.bin");
+	const std::vector<FString> query { "query", "type:Texture order:Width", "--json" };
+	const auto with = [] (std::vector<FString> Arguments, const FString& More) { Arguments.push_back(More); return Arguments; };
+	const test::SProcessResult project = Run(with(query, "--cooked=Win64-D3D12"));
+	ASSERT_EQ(LinesOf(project.Output).size(), 3u) << project.Output.CStr() << project.Errors.CStr();
+	WriteImage("Art/Clay.tga", 8u);
+	const test::SProcessResult cooked = Run(with(query, "--cooked-registry=" + file));
+	EXPECT_EQ(cooked.ExitCode, 0) << cooked.Errors.CStr();
+	EXPECT_EQ(LinesOf(cooked.Output), LinesOf(project.Output));
+	EXPECT_EQ(LinesOf(Run(with(query, "--cooked=Win64-D3D12")).Output).size(), 4u) << "the project has one more";
+
+	const test::SProcessResult uncooked = Run({ "query", "type:Texture Height>1", "--cooked-registry=" + file });
+	EXPECT_EQ(uncooked.ExitCode, 2);
+	EXPECT_TRUE(uncooked.Errors.Contains("COOK004 `Height` is not cooked for `frt.Texture`")) << uncooked.Errors.CStr();
+	EXPECT_EQ(Run({ "query", "type:Texture", "--cooked-registry=" + file, "--cooked" }).ExitCode, 2) << "one of the two";
+	EXPECT_EQ(Run({ "query", "type:Texture", "--cooked-registry" }).ExitCode, 2) << "no file";
+	EXPECT_EQ(Run({ "query", "type:Texture", "--cooked-registry=" + file + ".none" }).ExitCode, 2);
+	ASSERT_TRUE(platform::WriteFileText(Tree->Tree.ProjectDir() / "Other.bin", "no registry"));
+	const test::SProcessResult other = Run({ "query", "type:Texture", "--cooked-registry=Other.bin" });
+	EXPECT_EQ(other.ExitCode, 1);
+	EXPECT_TRUE(other.Errors.Contains("LOAD005")) << other.Errors.CStr();
 }
 
 TEST_F(CookedQueryVerbTest, ACookedQueryRefusesWhatAPackageLacks)

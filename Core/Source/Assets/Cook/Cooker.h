@@ -84,9 +84,16 @@
  * (only a NoBuild material a Remap names stays the closure's): a sibling must be cooked itself, and one the registry does
  * not hold (Types.Exclude [frt.Mesh] drops a model's mesh, which its Model builder still imports) is COOK001 too.
  * COOK002: two records of the cook with one SAssetId64, an alias that is another record's id or names two, two different
- * paths or primary names with one hash and different records, two type names with one hash.
+ * paths or primary names with one hash and different records, two type names or two bundle names with one hash.
  *
- * PATHS (decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
+ * What a package answers of its assets comes from the same registry view as the cook set, by the functions the dev catalog
+ * asks: the queries' tables are BuildCatalogView's, a primary asset's name GetPrimaryName's with the former names that lead to
+ * it in dev, and a bundle's members its direct ones that are in the cook set (the log says each one that is not). A record
+ * whose computed tags are still pending would be cooked with those keys absent, so it fails the cook, named: whoever cooks
+ * waits first (CAssetRegistry::WaitUntilSettled). What was written is mounted before it is moved into place, as the package's
+ * start will mount it, so LOAD005 is the cook's failure and not the package's.
+ *
+ * PATHS (none with Cook.PathLookup: false; decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
  * another live record's path equals it under the portable fold (PATH001 in dev: neither resolves), and each of its
  * FormerPaths that dev resolves to it - no live record is at that path now (a file at an old path takes it over) and, of
  * the records listing it, its file comes first in CompareFileOrder. Moving a file and creating another at its old path is

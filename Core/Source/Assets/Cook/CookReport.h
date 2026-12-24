@@ -13,19 +13,18 @@
  * `Local/Cooked/<Target>/Metadata/CookReport.json`, what `assets size` renders and `assets why` reads the instigator chains
  * from. Per cooked asset (a cooked sub-asset, a texture's `variant:`, its own entry, its path "file#label") its id, GUID,
  * mount path, asset type and type, chunk, chunk count, raw and stored sizes and its chunk file's size, its first instigator
- * chain and the rule that set its cook rule; the references to kinds the cook does not convert yet, which the packager
- * copies raw (`raw`, with the asset and field that reference them: input maps and actions from M9a, when models and meshes
- * became cooked; models, meshes and input in M8); the assets the target excludes; totals per asset type and per chunk; the
- * 50 largest assets by stored bytes. From M8 the per-type totals include frt.Texture: its raw bytes are the RGBA8 mip
- * chains in the GPU copy layout (each chunk's footprint total), its stored bytes those after zstd where it saved 5% or
- * more (§11.7's size model). From M9a they include frt.Model (a Header: its import table and material index list) and
+ * chain and the rule that set its cook rule; the assets the cook leaves out, each with why; totals per asset type and per
+ * chunk; the 50 largest assets by stored bytes; the cooked registry's size, section by section (a package keeps it in
+ * memory whole). The per-type totals include frt.Texture: its raw bytes are the RGBA8 mip chains in the GPU copy layout
+ * (each chunk's footprint total), its stored bytes those after zstd where it saved 5% or more
+ * (§11.7's size model). From M9a they include frt.Model (a Header: its import table and material index list) and
  * frt.Mesh (a Header with its section table, then the Vertices, Indices and RtVertices streams, 72, 4 and 28 bytes a
  * record, no RtVertices for a target without an RHI; M9a decision 20), each a sub-asset `file#mesh:#flat` of its model, and
  * a model's `material:` sub-assets count as frt.Material.
  *
  * Deterministic: no time, no absolute path, no machine name; every list in a fixed order (assets and excluded by mount path
- * in byte order, raw references by target then referrer then field, totals by name and number, the largest by stored bytes
- * then mount path), so two cooks of the same inputs write the same bytes. One JSON object, one list element per line.
+ * in byte order, totals by name and number, the largest by stored bytes then mount path, the registry's sections as they
+ * lie in the file), so two cooks of the same inputs write the same bytes. One JSON object, one list element per line.
  * Read back through reflect::ParseJson (Reflect/DataTreeJson.h, the engine's one JSON reader).
  */
 namespace frt::assets
@@ -54,19 +53,19 @@ struct SCookReportAsset
 	FString ToolVersion;
 };
 
-struct SCookReportRaw
-{
-	FString Path;            // the referenced asset, copied raw by the packager
-	FString AssetType;
-	FString From;            // the cooked asset that references it
-	FString Field;
-};
-
 struct SCookReportExcluded
 {
 	FString Path;
 	FString AssetType;
 	FString Reason;          // "the Texture builder needs an RHI", "Cook: Never (Config/Assets.yml:7)"
+};
+
+// A section of AssetRegistry.bin (Assets/Catalog/CookedRegistry.h).
+struct SCookReportRegistrySection
+{
+	FString Name;            // "IDS", "TYPETABLES"
+	uint32 Entries = 0u;
+	uint64 Bytes = 0u;
 };
 
 struct SCookReport
@@ -76,8 +75,8 @@ struct SCookReport
 	FString CookId;          // 40 hex digits
 	bool bDevelopmentContent = false;
 	std::vector<SCookReportAsset> Assets;
-	std::vector<SCookReportRaw> Raw;
 	std::vector<SCookReportExcluded> Excluded;
+	std::vector<SCookReportRegistrySection> RegistrySections;   // empty: the cook failed before it wrote one
 };
 
 // A totals row (per asset type, or per chunk with Name its number).
