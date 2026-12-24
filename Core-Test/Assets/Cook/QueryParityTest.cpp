@@ -8,8 +8,8 @@
 //   had before, and every row the same id, by its key, by the key it had before and by one no row has.
 // The project has what may set the two apart: rules that leave assets out for each target or for one, bundle members that do not
 // ship (textures without an RHI, references the cook does not follow), references by a GUID that was consolidated away, an asset's
-// and a table's, names two assets had, names another asset has now, renamed rows, rows that swapped their keys, empty tables and
-// tables whose rows ship as ids alone.
+// and a table's, the GUID of an asset that does not ship among another's former ones, names two assets had, names another asset has
+// now, renamed rows, rows that swapped their keys, empty tables and tables whose rows ship as ids alone.
 // Two cooks of it, each from its own empty DDC and its own scan, write the same bytes.
 //
 // A query's seed is its index plus BaseSeed, so a failure is repeated by its number.
@@ -144,6 +144,9 @@ constexpr FStringLiteral Texts[] = { "Acme", "ACME", "acme tools", "Straße", "S
 [[nodiscard]] bool HasFormerGuid (uint32 Table) { return Table % 3u == 1u; }
 // The tables whose rows the outfits name, both of which have a former GUID.
 constexpr uint32 RowTables[] = { 1u, 4u };
+// A part that does not ship, whose GUID a part that ships lists among its former ones: the id is still the first one's.
+constexpr uint32 HiddenPart = 3u;
+constexpr uint32 HeirPart = 6u;
 [[nodiscard]] FString RowKey (uint32 Row) { return FString::Format("{}_{:02}", Row % 5u == 0u ? "row" : "Row", Row); }
 // The row that has this one's old key: rows 4 and 6 of a table swapped theirs.
 [[nodiscard]] uint32 SwappedRow (uint32 Row) { return Row == 4u ? 6u : 4u; }
@@ -247,6 +250,10 @@ protected:
 			if (i % 6u == 0u)
 			{
 				meta.Aliases.push_back(FormerGuidOf(PartPath(i)));
+			}
+			if (i == HeirPart)
+			{
+				meta.Aliases.push_back(GuidOf(PartPath(HiddenPart)));
 			}
 			WriteFile(PartPath(i), FString::Format("$type: ManagerTest.Part\nWeight: {}\n", i), std::move(meta));
 		}
@@ -856,6 +863,8 @@ void QueryParityTest::CheckParity (ETarget Target, bool bPathLookup, uint32 Quer
 			EXPECT_EQ(package.ResolveAlias(id), ifShipped(dev.ResolveAlias(id)).value_or(SAssetId64 {})) << PartPath(i).CStr();
 		}
 	}
+	EXPECT_FALSE(shipped.contains(IdOf(PartPath(HiddenPart)).Value));
+	EXPECT_TRUE(shipped.contains(IdOf(PartPath(HeirPart)).Value));
 }
 }
 

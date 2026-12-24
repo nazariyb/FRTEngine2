@@ -995,9 +995,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken)));
 				continue;
 			}
-			if (const std::optional<SRecordId> live = view.Find(SAssetId64 { alias }); live && live->IsSubEntry())
+			if (view.Find(SAssetId64 { alias }))
 			{
-				continue;   // a row has this id, though the key of another gives it (two that swapped their keys): it is that row's, as in dev
+				// Something has this id now, and in dev the id is its own: a row, though the key of another gives it (two that
+				// swapped their keys), or an asset that does not ship, which a package must not answer with another one.
+				continue;
 			}
 			if (const auto [it, bAdded] = aliases.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
