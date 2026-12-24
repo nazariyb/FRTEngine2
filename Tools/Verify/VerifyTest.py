@@ -2515,6 +2515,7 @@ class SyncLoads(unittest.TestCase):
     to make."""
 
     LAUNCHED = ('UI start-up', 'BuildWorld', 'BeginPlay')
+    exe = 'Game.exe'
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -2524,11 +2525,20 @@ class SyncLoads(unittest.TestCase):
         self.gate.run_dir, self.gate.logs = self.root / 'Last', self.root / 'Last' / 'Logs'
         self.gate.logs.mkdir(parents=True)
 
+    def run_one(self, output, part=''):
+        """run_host over a process that writes Output into the step's one log, below its command line, as run does."""
+        def fake_run(command, log, **_):
+            with open(log, 'a', encoding='utf-8', newline='') as out:
+                out.write(f'$ {" ".join(map(str, command))}\n{output}# exit code 0 after 1.0 s\n\n')
+            return 0, 1.0
+        with mock.patch.object(verify, 'run', fake_run):
+            self.gate.run_host([self.exe], self.root / 'one.log', part)
+
     def check(self, text, name='Demo', launcher=True):
-        self.gate.current_host = ('a step', '')
-        self.gate.host_runs = {self.gate.current_host: None}
+        self.gate.host_runs.clear()
+        self.run_one(text)
         try:
-            self.gate.check_sync_loads(text, 'log', name, launcher)
+            self.gate.check_sync_loads(name, launcher)
         except verify.StepFailed as failure:
             self.assertIsNone(self.gate.host_runs[self.gate.current_host], 'a run that failed the check is not a checked one')
             return str(failure)
@@ -2541,6 +2551,18 @@ class SyncLoads(unittest.TestCase):
         self.assertIsNone(self.check(sync_loads_line('UI start-up', 'BuildWorld'), 'Blank'), "Blank's game loads nothing more in BeginPlay")
         # A smoke step that makes a load fail on purpose logs other codes.
         self.assertIsNone(self.check('[assets] LOAD001 /Project/DccSmoke/Smoke.blend: IMP010\n' + sync_loads_line(*self.LAUNCHED)))
+        # The code in a path, of the command line too, is no load.
+        self.exe = 'C:/LOAD002/Game.exe'
+        self.assertIsNone(self.check('[assets] LOAD001 /Project/LOAD002 test.png: no such file\n' + sync_loads_line(*self.LAUNCHED)))
+        self.assertIsNone(self.check(sync_loads_line(*self.LAUNCHED).replace('\n', '\r\n')))
+
+    def test_a_run_is_judged_by_its_own_output_whatever_its_log_holds_before(self):
+        good = sync_loads_line(*self.LAUNCHED)
+        self.assertIsNone(self.check(good))
+        self.assertIn('0 "[assets] sync loads:', self.check('[assets] exit: released 2 game payloads, 0 leaked\n'), 'the line before is another run\'s')
+        self.assertIsNone(self.check(good), 'and no second line of this one')
+        self.assertIn('1 synchronous load(s)', self.check(sync_loads_line(*self.LAUNCHED, gameplay=1)))
+        self.assertIsNone(self.check(good))
 
     def test_each_slip_fails(self):
         good = sync_loads_line(*self.LAUNCHED)
@@ -2549,8 +2571,11 @@ class SyncLoads(unittest.TestCase):
                 ('the idle line\'s count is another', '[assets] idle at frame 7: loaded 1 (data 1), failed 0, sync loads 0\n', 'Demo',
                  '0 "[assets] sync loads:'),
                 ('two lines', good + good, 'Demo', '2 "[assets] sync loads:'),
+                ('a line a game quotes', '[game] the last run: ' + good, 'Demo', '0 "[assets] sync loads:'),
+                ('a line that goes on', good.strip() + ' so far\n', 'Demo', '0 "[assets] sync loads:'),
                 ('a load in gameplay', sync_loads_line(*self.LAUNCHED, gameplay=1), 'Demo', '1 synchronous load(s) outside a loading phase'),
-                ('a load in gameplay the line does not count', '[assets] LOAD002 /Project/A.png: at Game.cpp:12\n' + good, 'Demo', 'LOAD002 /Project/A.png'),
+                ('a load in gameplay the line does not count', '[assets] LOAD002 a synchronous load outside a loading phase at Game.cpp:12\n' + good, 'Demo',
+                 '; [assets] LOAD002 a synchronous load outside a loading phase at Game.cpp:12 (log: '),
                 ('no BuildWorld', sync_loads_line('UI start-up', 'BeginPlay'), 'Demo', 'no BuildWorld among the phases'),
                 ('no phase', '[assets] sync loads: gameplay 0, phases 0 in 0.0 ms ()\n', 'Blank', 'no BuildWorld among the phases'),
                 ('a name that only holds it', sync_loads_line('BuildWorldLater'), 'Blank', 'no BuildWorld among the phases'),
@@ -2664,10 +2689,10 @@ class SyncLoads(unittest.TestCase):
     def host_step(self, name, parts, output=sync_loads_line(*LAUNCHED), started=None):
         """A step that declares Parts and starts Started of them (all by default), each run's output Output."""
         def make(log):
+            del log
             for part in parts if started is None else started:
-                with mock.patch.object(verify, 'run', lambda command, log_, **_: (0, 1.0)):
-                    self.gate.run_host(['Game.exe'], log, part)
-                self.gate.check_sync_loads(output, log, 'Demo', launcher=True)
+                self.run_one(output, part)
+                self.gate.check_sync_loads('Demo', launcher=True)
             return ''
         with contextlib.redirect_stdout(io.StringIO()):
             return self.gate.step(name, make, runs=parts)

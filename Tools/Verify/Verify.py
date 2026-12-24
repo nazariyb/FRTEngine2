@@ -1352,6 +1352,8 @@ class Gate:
         self.host_runs = {}
         self.current_step = ''
         self.current_host = None
+        # Where the last such run's output is: (its log, the byte its command line starts at), what check_sync_loads reads.
+        self.host_output = None
 
         env = dict(os.environ)
         # Never the user's own; every process gets a directory of its own below this one (env_for).
@@ -1469,6 +1471,7 @@ class Gate:
         Every start of an editor or a game goes through here."""
         self.current_host = (self.current_step, part)
         self.host_runs[self.current_host] = None
+        self.host_output = (log, Path(log).stat().st_size if Path(log).exists() else 0)
         return run([*command, *SYNC_LOAD_ARGUMENTS], log, **options)
 
     # ---- builds ----
@@ -2326,9 +2329,11 @@ class Gate:
     ASSETS_DDC_VERIFY_LINE = re.compile(r'\[assets\] ddc verify: (\d+) checked, (\d+) differed \(BUILD002\)')
     LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
     # Every host's teardown line of its synchronous loads (CAssetStage::ShutDown, every configuration): how many ran outside a
-    # loading phase, then the phases in which something was requested, their time together and their names, each once.
-    SYNC_LOADS_LINE = re.compile(r'\[assets\] sync loads: gameplay (\d+), phases (\d+) in ([\d.]+) ms \(([^\r\n]*)\)')
-    SYNC_LOAD_IN_GAMEPLAY = re.compile(r'\bLOAD002\b')
+    # loading phase, then the phases in which something was requested, their times added up (a phase inside another, as a module
+    # reload's BuildWorld, is in both) and their names, each once. A line of its own: what a game prints of one is none.
+    SYNC_LOADS_LINE = re.compile(r'^\[assets\] sync loads: gameplay (\d+), phases (\d+) in ([\d.]+) ms \(([^\r\n]*)\)(?=\r?$)', re.MULTILINE)
+    # Such a load, as the streamable manager logs it. The code elsewhere in a line, as in a file's name, is none.
+    SYNC_LOAD_IN_GAMEPLAY = re.compile(r'^\[assets\] LOAD002\b[^\r\n]*', re.MULTILINE)
     # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
     NO_COOKED_REGISTRY = re.compile(r'No cooked registry at .*')
 
@@ -2483,23 +2488,26 @@ class Gate:
         the world's records are all asked for before the one-a-Update queue runs dry (Demo 3 + 6 - 1 = 8, Blank 0 + 4 - 1 = 3)."""
         return TEMPLATE_GLTF_MODELS.get(name, 0) + TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0) - 1
 
-    def check_sync_loads(self, text, log, name, launcher):
-        """The synchronous loads of the run run_host started last, a run of Name's game with SYNC_LOAD_ARGUMENTS whose whole
-        output is Text: exactly one "[assets] sync loads:" line, gameplay 0, with BuildWorld among the phases that requested
+    def check_sync_loads(self, name, launcher):
+        """The synchronous loads of the run run_host started last, a run of Name's game with SYNC_LOAD_ARGUMENTS, over what
+        that run alone wrote (host_output: a log may hold more before it, and an earlier run's line must not stand in for one it
+        did not print): exactly one "[assets] sync loads:" line, gameplay 0, with BuildWorld among the phases that requested
         something, and BeginPlay when the run is the Launcher's or a package's (Launcher) and the game loads data there
         (TEMPLATE_PLAY_DATA over TEMPLATE_DATA; an editor's Play begins inside its phase EditorCommands). The phases are the
         evidence that the count was taken where the game loads: a run that asked for nothing in BuildWorld would read gameplay
         0 as well. The line's count decides; that no LOAD002 is logged is asked besides, and only that code: a smoke step that
         makes a load fail on purpose logs others. Marks the run checked (host_runs), or raises StepFailed."""
+        log, since = self.host_output
+        text = Path(log).read_bytes()[since:].decode('utf-8', errors='replace')
         lines = list(self.SYNC_LOADS_LINE.finditer(text))
         if len(lines) != 1:
             raise StepFailed(f'{len(lines)} "[assets] sync loads: gameplay <n>, phases <n> in <ms> ms (<names>)" line(s), not 1: the asset stage did '
                              f'not count its synchronous loads at its teardown (log: {log})')
         line = lines[0]
-        reported = next((entry.strip() for entry in text.splitlines() if self.SYNC_LOAD_IN_GAMEPLAY.search(entry)), None)
+        reported = self.SYNC_LOAD_IN_GAMEPLAY.search(text)
         if int(line.group(1)) or reported:
             raise StepFailed(f'{line.group(0)}: {line.group(1)} synchronous load(s) outside a loading phase, not 0'
-                             + (f'; {reported[:200]}' if reported else '') + f' (log: {log})')
+                             + (f'; {reported.group(0)[:200]}' if reported else '') + f' (log: {log})')
         required = ['BuildWorld']
         if launcher and TEMPLATE_PLAY_DATA.get(name, 0) > TEMPLATE_DATA.get(name, 0):
             required.append('BeginPlay')
@@ -2711,7 +2719,7 @@ class Gate:
             failures = re.findall(r'^\[smoke\]\s+FAIL\s+(.*)$', text, re.MULTILINE)
             raise StepFailed(ended(code, log) + (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else ''))
         self.check_module(text, log, name)
-        self.check_sync_loads(text, log, name, launcher=False)
+        self.check_sync_loads(name, launcher=False)
         self.note_time_to_idle(f'editor, {name} ({config})', times)
         shaders = self.check_shader_cache(config, f'smoke {name}', log)
         registry = self.check_smoke_registry(name, config, text, log)
@@ -3210,7 +3218,7 @@ class Gate:
             raise StepFailed(ended(code, log, since) + f' ({provider})' +
                              (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else '') +
                              f' (the copy is kept: {root})')
-        self.check_sync_loads(text, log, template, launcher=False)   # over the DCC step's expected failures too: none of them is a LOAD002
+        self.check_sync_loads(template, launcher=False)   # over the DCC step's expected failures too: none of them is a LOAD002
         # M9c (piece V): the textures the DCC step loaded, which the pool's exit line counts beside the template's; and the loads its
         # Unavailable step fails on purpose (LOAD001 naming a DccSmoke asset with IMP010: the held model's reload, then the Failed
         # placeholder of its new request), which leave the run's other checks.
@@ -3466,7 +3474,7 @@ class Gate:
                 raise StepFailed(f'owner start {start}: no "[smoke] ok owner restart: ... closing through its window (WM_CLOSE)" line: it did not '
                                  f'close through its window (the copy is kept: {root})')
             self.check_module(text, log, SCRATCH_NAME)
-            self.check_sync_loads(text, log, SCRATCH_TEMPLATE, launcher=False)
+            self.check_sync_loads(SCRATCH_TEMPLATE, launcher=False)
             self.check_no_mig002(text, log)
             counts.append(self.build_counts(text, log))
             # M9a (decision 44; piece V9): neither start translates or imports a scene - start 1 finds its Model and Mesh steps'
@@ -4103,7 +4111,7 @@ class Gate:
                 raise StepFailed(f'{warmth} DDC: ' + ended(code, log, since) + (': ' + '; '.join(f.strip() for f in failures[:3])
                                                                                if failures else '') + f' (the DDC is kept: {ddc})')
             self.check_module(text, log, name)
-            self.check_sync_loads(text, log, name, launcher=False)
+            self.check_sync_loads(name, launcher=False)
             self.note_time_to_idle(f'editor texture checks, {name} ({config}, {warmth} DDC)', times)
             self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
             hits, compiled = self.shader_counts(text, log)
@@ -4169,7 +4177,7 @@ class Gate:
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         self.note_time_to_idle(f'capture {label}', times)
         self.check_asset_stage(text, log, self.cook_target(config), 'loose' if config == 'Release' else 'ddc', renderer=True)
-        self.check_sync_loads(text, log, name, launcher=True)
+        self.check_sync_loads(name, launcher=True)
         self.check_no_mig002(text, log)
         if config != 'Release':
             # A scripted run in place is read-only (M7 decision 31): it appends no BuildState record. Release builds nothing.
@@ -4708,7 +4716,7 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
-        self.check_sync_loads(text, log, name, launcher=True)
+        self.check_sync_loads(name, launcher=True)
         self.read_initial_scan(f'launcher with a module reload, {name} ({config})', log, required=True)
         if not self.SCRIPTED_RELOAD_LINE.search(text):
             raise StepFailed(f'no "[launcher] reloading game module ... at frame {frame}" line: the automation did not reload (log: {log})')
@@ -4755,7 +4763,7 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=False)
-        self.check_sync_loads(text, log, name, launcher=True)
+        self.check_sync_loads(name, launcher=True)
         # M8 decision 34: a headless host installs no GpuTextures pool and claims no texture.
         loads = self.check_asset_loads(text, log, data=TEMPLATE_PLAY_DATA.get(name), raw=0, materials=TEMPLATE_MATERIALS.get(name), textures=0,
                                        models=TEMPLATE_MODELS.get(name), meshes=TEMPLATE_MESHES.get(name))
@@ -5126,7 +5134,7 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + (missing.group(0).strip()[:160] if missing else
                                                         '; '.join(tail(log, lines=2, pattern=r'error|fail|LOAD00'))) + f' (log: {log})')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'loose', renderer=not headless)
-        self.check_sync_loads(text, log, name, launcher=True)
+        self.check_sync_loads(name, launcher=True)
         # M8: the package's textures load from their cooked chunks (none in a Release-Headless package, which claims none).
         loads = self.check_asset_loads(text, log, data=TEMPLATE_PLAY_DATA.get(name), raw=0 if headless else ENGINE_FONTS,
                                        released=TEMPLATE_GAME_PAYLOADS.get(name) or None,
