@@ -31,6 +31,11 @@
  *	           (a companion, an unclaimed file);
  *	  a meta's settings that the effective importer has no field for, that are no value of their field, and an
  *	  `Importer:` pin this build does not know (ResolveFile ignores them, so the rules' value stands): warnings, no code;
+ *	  RULE003  a primary asset outside every directory that PrimaryAssetTypes gives its type (only with
+ *	           SValidateOptions::Rules), a warning;
+ *	  NAME003  as information: a former name of a meta that resolves and that no reference in the data uses, so the meta may
+ *	           drop it once no code and no save uses it either (one that resolves to nothing is the registry's warning). Not
+ *	           with bQuick;
  *	  VCS001   CRLF in a hashed FRT text file the lifecycle does not read: a rule file, a `.yml`, `.frt`, `.csv`, `.ini`,
  *	           `.frtinputmap` or `.frtinputaction` source (metas are the lifecycle's). Not with bQuick, except for Paths;
  *	  VCS003   a pair the VCS tracks differently, one StatusOf per provider over every pair in scope ("commit it"), its

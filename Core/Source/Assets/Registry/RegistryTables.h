@@ -634,7 +634,7 @@ struct STargetRow
 	ETargetKind Kind = ETargetKind::Path;
 	ETargetState State = ETargetState::Unresolved;
 	bool bSpellingDiffers = false;      // resolved under the fold with a spelling other than the file's (REF006)
-	bool bRedirected = false;           // resolved through an alias or a FormerPath (REF006, is:redirected)
+	bool bRedirected = false;           // resolved through an alias, a former path, name or row key (REF006, is:redirected)
 };
 
 // A record keeps one edge per distinct (FromSub, Target, Flags) (§5.2 "one edge per distinct (target, sub,

@@ -940,8 +940,8 @@ REGISTRY_GATE_TESTS = (
 # TextureBuildBenchmarkTest.DISABLED_TheDccSourcesOfTwoKBuildBesideAPng (the log's decision 35: a 2K PSD and Krita build
 # beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window. M10 adds the runtime
 # queries' benchmark (CatalogQueryBenchmarkTest: the executor beside the editor's engine case by case, and what a commit
-# costs the dev view), reported and never judged. AssetManagerTransientBenchmark stays out: it prints its times and records
-# no figure, so RelativePerf would have nothing of it to compare or to list.
+# costs the dev view) and the transients' (AssetManagerTransientBenchmark: one registration of a material and of a 1 KB data
+# asset), both reported and never judged.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -955,7 +955,7 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
     'MeshStreamingBenchmarkTest.SixtyFourCookedMeshesFinalizeThroughThePool',
     'MeshStreamingBenchmarkTest.OneLargeCookedMeshFinalizesWithoutACopy',
     'MeshStreamingBenchmarkTest.IdlePumpWithTwoHundredResidentMeshes',
-    'CatalogQueryBenchmarkTest.*',
+    'CatalogQueryBenchmarkTest.*', 'AssetManagerTransientBenchmark.*',
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the

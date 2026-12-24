@@ -1,7 +1,8 @@
 // CAssetManager's and CLoadSet's game-facing declarations (AssetManager.h, LoadSet.h; design §10.5, §10.7) over the fake
-// catalog: which calls compile, primary names through Resolve, GetPrimaryAssetIds and TryGet, and what a call whose work is
-// not built yet answers - a completed handle with failed entries and one error, and nothing loaded or changed. With them the
-// fake catalog's own answers for primary names, former names and bundles, which every test of requests rests on.
+// catalog: which calls compile, primary names through Resolve, GetPrimaryAssetIds and TryGet, that each load call is a
+// request of its caller's, a transition between two sets, and what a query, a tag read and a transient answer where there is
+// nothing to give. With them the fake catalog's own answers for primary names, former names and bundles, which every test of
+// requests rests on.
 #include <gtest/gtest.h>
 
 #include <memory>

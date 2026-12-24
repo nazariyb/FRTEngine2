@@ -291,7 +291,7 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
  * Texture -> Texture for the asset and for each variant:<Space> sub-asset (M8 decisions 22, 26); Model.Gltf none until
  * M9a's piece K9b, then Model for the asset, Mesh for its mesh:#flat and Material for each material: entry Assimp imports
  * (M9a decisions 9, 10, 17; none for image:, a glTF-native mesh: or a material Assimp does not import); Input.Legacy none
- * until M10. Appends to Out. Any thread.
+ * (Analyze only: its files are read to migrate them). Appends to Out. Any thread.
  */
 FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

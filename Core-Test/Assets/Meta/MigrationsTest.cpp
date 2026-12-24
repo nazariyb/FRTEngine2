@@ -623,10 +623,9 @@ TEST_F(MigrationsTest, ADryRunTellsEachStepWhatItsEarlierCompleteStepsWouldRecor
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "docs.z", "done", "first" }));
 }
 
-// The engine's table: an unknown step names every step, and every step is runnable since C9's availability commit (only
-// documents' input part, M10's, is not). A fake table: a step it cannot run yet names the milestone that brings it and the
-// steps it has, a step whose parts are all unavailable is refused alike, and a runnable step with no function is an
-// internal error that runs nothing.
+// The engine's table: an unknown step names every step, and every step and part it has is runnable. A fake table: a step it
+// cannot run yet names the milestone that brings it and the steps it has, a step whose parts are all unavailable is refused
+// alike, and a runnable step with no function is an internal error that runs nothing.
 TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 {
 	CRulesTree tree("Пізніший крок");

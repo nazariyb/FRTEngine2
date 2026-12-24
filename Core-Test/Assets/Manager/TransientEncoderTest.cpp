@@ -29,6 +29,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/BenchmarkBudget.h"
 #include "Assets/Manager/ManagerTestTypes.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Log/LogCapture.h"
@@ -1238,7 +1239,7 @@ TEST(AssetManagerTransientBarrier, DeterministicStreamingPublishesRegistrationsA
 // ---------------- What it costs ----------------
 
 // The time of one registration, for the record: a material, and a data asset of about 1 KB with one hard reference. Each is
-// timed over registrations of distinct content that stay held. No limit is checked.
+// timed over 1000 registrations of distinct content that stay held. The figures are reported, never judged.
 TEST(AssetManagerTransientBenchmark, RegisterTransientOfAMaterialAndOfAOneKilobyteDataAsset)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1247,7 +1248,7 @@ TEST(AssetManagerTransientBenchmark, RegisterTransientOfAMaterialAndOfAOneKiloby
 	CTransientWorld world;
 	const CStreamableHandle part = world.LoadPart(1u, 17);
 	constexpr uint32 Count = 1000u;
-	const auto measure = [] (const char* What, auto&& Register)
+	const auto measure = [] (const char* Median, const char* Percentile, auto&& Register)
 	{
 		std::vector<double> times;
 		times.reserve(Count);
@@ -1258,12 +1259,12 @@ TEST(AssetManagerTransientBenchmark, RegisterTransientOfAMaterialAndOfAOneKiloby
 			times.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
 		}
 		std::sort(times.begin(), times.end());
-		std::printf("[          ] RegisterTransient of %s: median %.2f us, 95th percentile %.2f us (%u registrations)\n", What, times[Count / 2u],
-			times[Count * 95u / 100u], Count);
+		bench::CheckBudget("[transient]", Median, times[Count / 2u], bench::SBudget {}, "us", "", false);
+		bench::CheckBudget("[transient]", Percentile, times[Count * 95u / 100u], bench::SBudget {}, "us", "", false);
 	};
 	std::vector<TAssetPtr<graphics::SMaterial>> materials(Count);
 	std::vector<TAssetPtr<SWeapon>> weapons(Count);
-	measure("a material", [&] (uint32 I)
+	measure("MaterialMedianUs", "MaterialP95Us", [&] (uint32 I)
 	{
 		graphics::SMaterial material;
 		material.Roughness = static_cast<float>(I) / static_cast<float>(Count);
@@ -1281,7 +1282,7 @@ TEST(AssetManagerTransientBenchmark, RegisterTransientOfAMaterialAndOfAOneKiloby
 			payloads[i].Traits.Add(FString::Format("Trait number {} of this weapon", trait));
 		}
 	}
-	measure("a 1 KB data asset", [&] (uint32 I)
+	measure("DataAssetMedianUs", "DataAssetP95Us", [&] (uint32 I)
 	{
 		weapons[I] = world.Manager.RegisterTransient(std::move(payloads[I]), SDerivedIdentity { "Test.Weapon", I });
 	});

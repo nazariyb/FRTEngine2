@@ -87,7 +87,7 @@ enum class EPumpScope : uint8
 };
 
 // [Assets] SyncLoadPolicy (decision 38): a synchronous load outside a loading phase is counted and logged once (Count)
-// or is LOAD002 (Fail; M6 implements it, the capture gate is M10's, decision 49).
+// or is LOAD002 (Fail; verify runs every editor and game run with it).
 enum class ESyncLoadPolicy : uint8
 {
 	Count,

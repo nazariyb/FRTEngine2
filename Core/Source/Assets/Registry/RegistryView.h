@@ -414,7 +414,7 @@ public:
 	/**
 	 * Parse (§5.8), compile and run in one call - the search box, `FRT.bat assets query`. nullopt on a parse or
 	 * compile error (OutError positioned in Text); else the match count as Run returns it. OutNotes receives the
-	 * compile notes ("is:redirected matches nothing until its milestone"); it is cleared first.
+	 * compile notes ("is:unsaved matches nothing until its milestone"); it is cleared first.
 	 */
 	std::optional<uint32> RunText (FStringView Text, std::vector<SRecordId>& Out, SDiagnostic* OutError = nullptr,
 		SQueryStats* OutStats = nullptr, std::vector<SDiagnostic>* OutNotes = nullptr) const;

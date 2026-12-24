@@ -76,6 +76,28 @@ testing::AssertionResult MoveFolder (const std::filesystem::path& From, const st
 	return platform::MoveFolderNoReplace(From, To, &error) ? testing::AssertionSuccess() : testing::AssertionFailure() << error.CStr();
 }
 
+// Win32's replacement of a file, asked again for up to about ten seconds while a program that opened the new file or the old
+// one, a virus scanner most likely, lets nobody move it: an editor's save would be refused then, and writes nothing.
+template <typename FReplace>
+testing::AssertionResult ReplaceOnceFree (FReplace&& Replace)
+{
+	DWORD error = ERROR_SUCCESS;
+	for (uint32 i = 0u; i < 200u; ++i)
+	{
+		if (Replace())
+		{
+			return testing::AssertionSuccess();
+		}
+		error = GetLastError();
+		if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_UNABLE_TO_REMOVE_REPLACED)
+		{
+			break;
+		}
+		std::this_thread::sleep_for(50ms);
+	}
+	return testing::AssertionFailure() << "error " << error;
+}
+
 const char* KindName (assets::EFileChange Kind)
 {
 	switch (Kind)
@@ -482,15 +504,21 @@ TEST_P(FileWatcherServiceTest, AtomicSavesChangeTheIdentityAndAreStillOneModifie
 	// S5: temporary file, then MoveFileEx(REPLACE_EXISTING) (VS Code's atomic path, .NET File.Move).
 	Recorder.Clear();
 	WriteText(File("Документ.yml.tmp"), "v: 2\n");
-	ASSERT_TRUE(MoveFileExW(File("Документ.yml.tmp").c_str(), File("Документ.yml").c_str(), MOVEFILE_REPLACE_EXISTING));
+	ASSERT_TRUE(ReplaceOnceFree([&]
+	{
+		return MoveFileExW(File("Документ.yml.tmp").c_str(), File("Документ.yml").c_str(), MOVEFILE_REPLACE_EXISTING);
+	}));
 	Flush();
 	EXPECT_TRUE(Recorder.HasOnly("Документ.yml", assets::EFileChange::Modified)) << Recorder.Describe().CStr();
 
 	// S4: ReplaceFileW with a backup (.NET File.Replace, many Win32 applications).
 	Recorder.Clear();
 	WriteText(File("Документ.yml.new"), "v: 3\n");
-	ASSERT_TRUE(ReplaceFileW(File("Документ.yml").c_str(), File("Документ.yml.new").c_str(), File("Документ.yml.bak").c_str(), 0u, nullptr,
-		nullptr));
+	ASSERT_TRUE(ReplaceOnceFree([&]
+	{
+		return ReplaceFileW(File("Документ.yml").c_str(), File("Документ.yml.new").c_str(), File("Документ.yml.bak").c_str(), 0u, nullptr,
+			nullptr);
+	}));
 	Flush();
 	EXPECT_TRUE(Recorder.HasOnly("Документ.yml", assets::EFileChange::Modified)) << Recorder.Describe().CStr();
 	EXPECT_EQ(Recorder.Changes.size(), 1u) << Recorder.Describe().CStr();
