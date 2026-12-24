@@ -485,7 +485,9 @@ TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrel
 }
 
 // A game that plays and reads its map each frame, a key held all along: the map's document saved from a text editor, then
-// an action's, each decides the held key's value a few frames later. Nothing but the frames waits for the watcher here.
+// an action's, each decides the held key's value a few frames later. Nothing but the frames waits for the watcher here, and
+// both are told as the settled changes they are: within the watcher's longest settle window and the seconds a busy machine
+// may take to build and load a small document, and held back by nothing (a burst, a rescan).
 TEST_F(WatchedReloadTest, ASavedInputMapAndThenASavedActionDecideAHeldKeyWhileTheGamePlays)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -537,11 +539,16 @@ TEST_F(WatchedReloadTest, ASavedInputMapAndThenASavedActionDecideAHeldKeyWhileTh
 		};
 		ASSERT_TRUE(frameReads(0.5f)) << value;
 
+		const double seconds = world.Watcher->GetSettings().MaxLatencyMs / 1000.0 + 3.0;
+		const assets::SFileWatcherStats before = world.Watcher->GetStats();
 		ASSERT_TRUE(platform::WriteFileText(mapFile, mapText("0.25")));
-		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(0.25f); })) << "the saved map's scale; the last value was " << value;
+		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(0.25f); }, seconds)) << "the saved map's scale; the last value was " << value;
 		// No KindOverride: the action's own kind counts. A button is down or not, whatever its binding's scale.
 		ASSERT_TRUE(platform::WriteFileText(actionFile, actionText("Button")));
-		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(1.0f); })) << "the saved action's kind; the last value was " << value;
+		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(1.0f); }, seconds)) << "the saved action's kind; the last value was " << value;
+		const assets::SFileWatcherStats after = world.Watcher->GetStats();
+		EXPECT_EQ(after.Bursts, before.Bursts) << "a save is no version control operation";
+		EXPECT_EQ(after.Rescans, before.Rescans) << "each file's own change is what reloads it";
 		EXPECT_EQ(presses, 1u) << "the first frame's";
 		EXPECT_EQ(releases, 0u) << "held through both reloads";
 		device.Clear();
