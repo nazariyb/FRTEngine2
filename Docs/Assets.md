@@ -3011,7 +3011,7 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `<verb>: no label index of a tool importer is read (<why>)`. The read verbs (`query`, `refs`, the other
   `dump`s, ...) read none; `dump asset` builds through it, and its registry reads no label index.
 - **`assets validate` and the pre-commit hook** (§13.3 item 6). `IMP010` is a warning, so `assets validate --ci` (and
-  the opt-in pre-commit hook, which runs `validate --staged --quick --ci`) fails on a staged `.blend` where Blender is
+  the pre-commit hook, which runs `validate --staged --quick --ci`) fails on a staged `.blend` where Blender is
   missing. A team whose members do not all have Blender lowers it in `Config/Assets.yml`: `Validation: { IMP010: Info
   }`.
 - **Build and cook.** `IMP010` is an error for a cook-set member: the cook fails and nothing of that record is built.
@@ -3780,8 +3780,9 @@ tool.
 **The pre-commit hook** (`Tools/GitHooks/pre-commit`, bash under Git for Windows) is on in every clone `FRT.bat setup` ran
 in: setup, or `setup --hooks` alone, sets `core.hooksPath` (relative for an engine inside the clone, absolute for a shared
 one), `--hooks=off` clears it and keeps it off (`frt.hooks=off` in the clone's config, which a later setup respects until
-`setup --hooks`), `FRT.bat new` only prints the hint, and `git commit --no-verify` skips it once. A `core.hooksPath` that is not FRT's (husky, a team's
-folder) is never replaced or cleared: setup refuses and names it, since git runs the hooks of one folder only. That folder
+`setup --hooks`), `FRT.bat new` only prints the hint, and `git commit --no-verify` skips it once. A `core.hooksPath` that
+is not FRT's (husky, a team's folder) is never replaced or cleared: setup refuses and names it, since git runs the hooks
+of one folder only; a plain setup leaves a person's global one on too. That folder
 would silence the clone's own `.git/hooks`, so `Tools/GitHooks` also holds `pre-push`, `post-checkout`, `post-commit`,
 `post-merge`, `prepare-commit-msg`, `commit-msg` (Gerrit's `Change-Id`), `pre-merge-commit`, `pre-rebase` and
 `post-rewrite`, which only pass on (`Tools/GitHooks/chain`): to the clone's own hook of that name (Git LFS's, the person's;
@@ -3823,6 +3824,8 @@ the clone's own `pre-commit` once its checks passed. It parses no YAML and repor
    submodule is not in its parent's commit, which records at most the gitlink, and that submodule's own hook checks it;
 7. the C++ style, when a C++ file is staged: `Tools/Lint/Style.py --staged --fix` lays out the staged lines, stages them
    and carries them into the working file, and refuses a new name that breaks the naming rules ([Code style](CodeStyle.md)).
+   It runs before check 5, whose hash of a builder's source it can change: run `FRT.bat style --fix` before
+   `check-builders --update`, or the GUID just recorded is one with another hash.
 
 A file name is always quoted in the commands a person is shown to paste (`GetRestoreCommand`, `GetAddCommand`), so a name
 with `&` in it stays one argument. A case-only rename of a tracked file is `git mv -f`, since git's own same-file test folds

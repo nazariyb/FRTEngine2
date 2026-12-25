@@ -2494,7 +2494,7 @@ TEST_F(AssetToolToolRecordsTest, ACookOfAnImporterUnavailableMemberFailsWithIMP0
 	EXPECT_EQ(Records.Tool.GetRuns(), 0u);
 }
 
-// validate lists IMP010 for the unavailable record, a warning: clean without --ci, not clean with it (the opt-in pre-commit
+// validate lists IMP010 for the unavailable record, a warning: clean without --ci, not clean with it (the pre-commit
 // hook fails on a staged file whose tool is missing); a mount rule lowering it (Validation: { IMP010: Info }) makes --ci pass.
 TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers)
 {

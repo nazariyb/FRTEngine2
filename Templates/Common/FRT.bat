@@ -1,10 +1,11 @@
 @echo off
 rem This project's command line: its engine's FRT.bat, run for this project.
-rem   FRT.bat setup       writes this project's IDE hints for .frt files (VS Code, JetBrains);
-rem                       --hooks turns on the engine's pre-commit hook for this project's clone
+rem   FRT.bat setup       writes this project's IDE hints for .frt files (VS Code, JetBrains) and turns on
+rem                       the engine's pre-commit hook for this project's clone (--hooks=off: off)
 rem   FRT.bat generate    (re)generates the solution
 rem   FRT.bat build       builds the game and the editor (--config=Debug|Development|Release[-Headless])
 rem   FRT.bat open        opens the solution
+rem   FRT.bat style       checks the C++ style of the lines a change touches (--fix lays them out)
 rem   FRT.bat package     builds the game in Release and writes it, with everything it runs with, to
 rem                       a directory that runs anywhere (--output=<dir>; default Local\Packaged)
 rem The engine is found the way the engine finds it (Core/Source/Project/Project.h in the engine):
