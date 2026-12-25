@@ -36,6 +36,11 @@ jobs:
           else
             base=origin/$DEFAULT_BRANCH
           fi
+          # Never since before the merge that brought these rules: the code of the 1,900 commits before it is not theirs.
+          rules=$(git log --first-parent -m --diff-filter=A --format=%H -1 -- Tools/Lint/Style.py)
+          if [ -n "$rules" ] && git merge-base --is-ancestor "$base" "$rules"; then
+            base=$rules
+          fi
           python -I Tools/Lint/Style.py --base="$base"
       - name: Test the style tool
         run: python -I Tools/Lint/StyleTest.py
