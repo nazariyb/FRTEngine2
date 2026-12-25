@@ -748,7 +748,14 @@ Rows:
   may construct the type (it holds no `TArray`), otherwise in the registry's main-thread step after the commit, sliced
   at about 1 ms per frame, which publishes a follow-up. Until then the record is `TagsPending` and its computed columns
   are absent, never stale; the flag is never persisted. `SValidateContext::Lookup` lets a validator look up a primary
-  asset, a row or a tag, read-only.
+  asset, a row or a tag, read-only; an id leads there where the registry resolves a reference by it, a consolidated GUID and
+  a line of the id ledger included (`REF006`), and a row's key where a reference by name does.
+  A record whose validators looked before a commit changed what one of its references leads to is flagged `StaleTags` and
+  analyzed again, also when both come in one commit, and when a scan evaluates the record again by its meta or rules in
+  between: a record that passed, when what the reference led to went, moved or is another row or sub-asset now; one with a
+  `DATA007`, when it came too. What a validator looks up that no reference of the record names is not followed. A start that
+  replays a journal flags what the process that wrote it had flagged; a record whose validators looked before the snapshot
+  beneath that journal is analyzed again when it has any reference.
 - **No module, or a type it does not register**: the schema-free scan (edges by `$asset`, generic rows, the old tags
   kept as `StaleTags`); the document is analyzed again when a module load registers the type. A type released by a
   reload keeps its records' tags as `StaleTags` until it returns.
@@ -826,7 +833,7 @@ Rows:
   entries when idle and `assets fix` appends them; guests, `--ci`, read-only and scripted runs never do. A ledger behind
   the live redirects is `META010`. The registry reads it at start and when it changes, so a retired id keeps resolving
   after its alias or pin is pruned, and a row id the ledger holds that no row has any more is `REF002` even with no
-  referrer. A live redirect (a meta's or a table's own) wins over the ledger's entries for the same retired id; without
+  referrer, on the table that answers for the id's GUID (a model's sub-asset that is gone is none). A live redirect (a meta's or a table's own) wins over the ledger's entries for the same retired id; without
   one, the last entry whose canonical asset, sub-asset or row is there counts ("last" by the file's sorted order, so by
   the canonical id, not by age), in dev and in a package alike. An entry whose row or sub-asset is gone decides nothing
   while its GUID as a whole is an alias of another asset: the one of the same id there answers. A reference by a retired id
