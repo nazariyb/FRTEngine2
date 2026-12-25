@@ -181,11 +181,16 @@ bool QueryIds (void* Context, FStringView Text, void* User, void (*OnId) (void* 
 	return true;
 }
 
-// The mount path of the asset or row ("<file>#<key>") that GetTag reads for the same id, a retired one too.
+// The mount path of the asset or row ("<file>#<key>") that GetTag reads for the same id, a retired one too; else of the one that has
+// the id now: QueryIds gives the rows of both of two files with one GUID, and a reference leads into the preferred one alone.
 bool GetMountPath (void* Context, SAssetId64 Asset, FString* OutPath)
 {
 	const CRegistryView& view = ViewOf(Context);
-	const std::optional<SRecordId> record = validation::FindLookedUp(view, Asset);
+	std::optional<SRecordId> record = validation::FindLookedUp(view, Asset);
+	if (!record.has_value())
+	{
+		record = view.Find(Asset);
+	}
 	SAssetData data;
 	if (!record.has_value() || !view.GetRecord(*record, data))
 	{
