@@ -7431,7 +7431,8 @@ private:
 	 * through the reverse reference index and their own edges, never a scan - are flagged StaleTags (their folder's next
 	 * scan analyzes them again, also after a restart: the flag is persisted) and listed in RevalidateFiles:
 	 * - a committed record whose reference resolved anew in this commit (what it names came, went or moved) or names a row or
-	 *   sub-asset of a record whose own came or went (RevalidateCandidates); a target this commit made is the next case's;
+	 *   sub-asset of a record whose own came or went (RevalidateCandidates); one that this delta brings is judged by the view
+	 *   its validators had, below: what came and went since then is nothing they missed;
 	 * - a record this delta brings (upserted, or given its step's computed tags) whose references resolve to a record
 	 *   this commit added, re-rowed or re-named (PresenceChanged), or to one the change ring lists after the delta's
 	 *   ValidatedAtRevision (a commit its validators did not see; a ring that dropped those revisions counts every target).
@@ -7444,8 +7445,8 @@ private:
 	 * - a record this delta brings, by its references as they are now (LeadsElsewhere): one that leads to something else than in
 	 *   the view its validators looked in, whatever came, went, moved or was renamed in between, flags it, passed or failed
 	 *   (passed: when it led to something there).
-	 *   Asked of a record whose references this commit wrote or resolved anew, or lost, and of every one when that view is not
-	 *   the one before this commit; any other's lead where they led.
+	 *   Asked of a record whose references this commit wrote or reached as in the cases above, and of every one when that view
+	 *   is not the one before this commit; any other's lead where they led.
 	 * A replay does the same: AdoptSnapshots gives each delta the view its validators had, as the replay makes it again. One
 	 * whose view was older than the snapshot (ValidatedBeforeAnEarlierCommit, no view) counts every target as changed: a full
 	 * write and a crash around one Analyze cost another one, never a stale DATA007 or a stale pass.
@@ -7455,21 +7456,25 @@ private:
 	void MarkStaleValidations ()
 	{
 		std::vector<uint32> stale;
+		const std::unordered_set<uint32> brought(ValidatedRecords.begin(), ValidatedRecords.end());
+		std::unordered_set<uint32> broughtReached;   // perhaps by a reference it has no more: its present ones are asked below
 		for (const uint32 row : RevalidateCandidates)
 		{
-			if (HasValidatorFailure(row))
+			if (brought.contains(row))
+			{
+				broughtReached.insert(row);
+			}
+			else if (HasValidatorFailure(row))
 			{
 				stale.push_back(row);
 			}
 		}
-		const std::unordered_set<uint32> brought(ValidatedRecords.begin(), ValidatedRecords.end());
-		std::unordered_set<uint32> broughtLost;
 		for (const uint64 lost : LostReferences)
 		{
 			const uint32 row = static_cast<uint32>(lost >> 32u);
 			if (brought.contains(row))
 			{
-				broughtLost.insert(row);   // perhaps by a reference it has no more: its present ones are asked below
+				broughtReached.insert(row);
 			}
 			else if (RunsValidators(row, static_cast<uint32>(lost & 0xFFFFFFFFu)))
 			{
@@ -7483,7 +7488,7 @@ private:
 		bool bRingDropped = false;
 		for (const uint32 row : brought)
 		{
-			if ((bOlderView || EdgesChanged.contains(row) || broughtLost.contains(row)) && LeadsElsewhere(row, before.get()))
+			if ((bOlderView || EdgesChanged.contains(row) || broughtReached.contains(row)) && LeadsElsewhere(row, before.get()))
 			{
 				stale.push_back(row);
 				continue;

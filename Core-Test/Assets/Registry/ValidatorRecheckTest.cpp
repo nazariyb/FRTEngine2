@@ -513,6 +513,33 @@ TEST(ValidatorRecheckTest, AWeaponThatFailedOnAKeyItsTableTakesInTheSameCommitIs
 	}
 }
 
+TEST(ValidatorRecheckTest, AWeaponThatFailedOnARowThatCameAndWentSinceItsViewIsNotValidatedAgain)
+{
+	// Its view had no table, and there is none now. A reference to the row from before then, dropped since, changes nothing.
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	for (const bool bNamedBefore : { true, false })
+	{
+		SCOPED_TRACE(bNamedBefore ? "another weapon named the row before" : "nobody named the row before");
+		CRegistryStore store;
+		SRegistryDelta first;
+		first.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
+		AddWeapon(first, "/Project/Other.frt", EdgeToRow(bNamedBefore ? "Tin" : "Gold"), true);
+		store.Commit(std::move(first));
+		SRegistryDelta second;
+		AddWeapon(second, "/Project/Other.frt", EdgeToRow("Gold"), true);
+		store.Commit(std::move(second));
+		const std::shared_ptr<const CRegistryView> view = store.Acquire();
+		store.Commit(MakeAmmo({ { "Tin" } }));
+		SRegistryDelta delta;
+		delta.FileRemoves.push_back(FString(AmmoPath));
+		AddWeapon(delta, "/Project/ByTin.frt", EdgeToRow("Tin"), true);
+		delta.ValidatedAtRevision = view->GetRevision();
+		delta.ValidatedIn = view;
+		EXPECT_EQ(CommitAndGetRevalidated(store, std::move(delta)), FPaths {});
+	}
+}
+
 TEST(ValidatorRecheckTest, AWeaponThatPassedOnARowThatWentBeforeOrWithItsOwnCommitIsValidatedAgain)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
