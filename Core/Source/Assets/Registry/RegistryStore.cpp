@@ -7351,8 +7351,8 @@ private:
 	}
 
 	// The view this delta's validators looked in; null when it is not known: a replayed delta whose view was older than the
-	// snapshot under the journal, or one that gives an older revision alone. A delta that names none brings what was so in the
-	// commit before this one.
+	// snapshot under the journal or had other mounts, or one that gives an older revision alone. A delta that names none brings
+	// what was so in the commit before this one.
 	[[nodiscard]] std::shared_ptr<const CRegistryView> GetValidatedView () const
 	{
 		if (ValidatedIn != nullptr)
@@ -7448,8 +7448,9 @@ private:
 	 *   Asked of a record whose references this commit wrote or reached as in the cases above, and of every one when that view
 	 *   is not the one before this commit; any other's lead where they led.
 	 * A replay does the same: AdoptSnapshots gives each delta the view its validators had, as the replay makes it again. One
-	 * whose view was older than the snapshot (ValidatedBeforeAnEarlierCommit, no view) counts every target as changed: a full
-	 * write and a crash around one Analyze cost another one, never a stale DATA007 or a stale pass.
+	 * whose view was older than the snapshot or had other mounts (ValidatedBeforeAnEarlierCommit, no view) counts every target as
+	 * changed: a full write and a crash around one Analyze, or a plugin that came or went, cost another one, never a stale DATA007
+	 * or a stale pass.
 	 * The flags settle: a record analyzed again sees its targets as they are, its own commit re-rows and re-names nothing it
 	 * references, and the ring holds no change of them after its new view.
 	 */

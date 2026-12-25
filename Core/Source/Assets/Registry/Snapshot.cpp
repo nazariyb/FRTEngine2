@@ -2462,14 +2462,32 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 				report.bJournalTornTail = journal.bTornTail;
 				report.JournalMessage = journal.Message;
 				std::vector<uint32> replayed { static_cast<uint32>(loaded.JournalDeltas.size()) };   // after that many of the file's commits
+				/**
+				 * Whether the process of the commits that follow took the same mounts from the snapshot as are taken here: first the
+				 * one that wrote it, then each that went on with its journal, by the mounts its start commits first. If it had others
+				 * (a plugin that was away, is away now or came since the snapshot), no view made here is one of its own, so whatever
+				 * it brought is given none, also what names none: that says what the record had in the commit before.
+				 */
+				bool bSameMounts = bAllKept;
 				for (uint32 commit = 0u; commit < journal.Deltas.size(); ++commit)
 				{
 					const SRegistryDelta& delta = journal.Deltas[commit];
+					if (!delta.Mounts.empty())
+					{
+						bSameMounts = delta.Mounts.size() == image.Mounts.size() && std::all_of(delta.Mounts.begin(), delta.Mounts.end(), [&] (const SMountUpsert& Then)
+						{
+							return std::any_of(image.Mounts.begin(), image.Mounts.end(), [&] (const SImageMount& Mount)
+							{
+								return Mount.Name == Then.Name && Mount.bCaseSensitive == Then.bCaseSensitive;
+							});
+						});
+					}
 					SRegistryDelta part = FilterDeltaByMount(delta, [&] (FStringView MountName)
 					{
 						return std::any_of(report.Mounts.begin(), report.Mounts.end(), [&] (const FString& Name) { return Name.View() == MountName; });
 					});
 					part.Mounts.clear();   // the image made them, with this process's ids
+					part.ValidatedAtRevision = bSameMounts ? part.ValidatedAtRevision : ValidatedBeforeAnEarlierCommit;
 					if (report.bRuleFilesDropped)
 					{
 						// The snapshot lost its rule outputs, so every record of its mounts is re-evaluated: a
@@ -2479,7 +2497,7 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 					}
 					if (!part.IsEmpty())
 					{
-						const uint32 seen = journal.ValidatedAfter[commit];
+						const uint32 seen = bSameMounts ? journal.ValidatedAfter[commit] : ViewBeforeJournal;
 						loaded.ValidatedAfter.push_back(seen != ViewBeforeJournal ? replayed[seen] : ViewBeforeJournal);
 						loaded.JournalDeltas.push_back(std::move(part));
 					}

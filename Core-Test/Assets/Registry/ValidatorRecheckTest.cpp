@@ -6,7 +6,9 @@
 // referrer's DATA007 the same way, and analyzes nothing else (a referrer without DATA007 stays as it is). A row removed
 // from the table reaches the weapon whose validator found it and passed: it is analyzed again and reports DATA007. So does
 // an id that leads to another row than before: an alias's, which a row of that very id takes over, or that moves to another
-// row. A sub-asset that goes or comes does the same for the weapons that name one of its file. The id ledger read at a start, which leads an id to the row it named in the last session too, has nobody analyze.
+// row. A sub-asset that goes or comes does the same for the weapons that name one of its file. The id ledger read at a start, which
+// leads an id to the row it named in the last session too, has nobody analyze. A weapon that was analyzed while the plugin of its
+// table was away is analyzed again by the start that has the table from the snapshot beneath the journal.
 // A record that a commit brings is judged by its references as they are now, passed or failed: one that leads elsewhere than in
 // the view its validators looked in has it analyzed again, and none that it named before counts. One that passed without what it
 // names is left alone when that comes.
@@ -300,6 +302,52 @@ TEST(ValidatorRecheckTest, ARowRemovedFromTheTableGivesTheWeaponWhoseValidatorFo
 	EXPECT_EQ(registry.GetCounters().Analyzed - analyzedBefore, 2u) << "the table and the rifle, nothing else";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(view, "/Project/Weapons/Rifle.frt"), ERecordFlags::StaleTags));
 	registry.ShutDown();
+}
+
+TEST(ValidatorRecheckTest, AWeaponEditedWhileItsTablesPluginWasAwayIsValidatedAgainWhenThePluginIsBackOverTheSameJournal)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Плагін повернувся");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WritePluginContent("Ammo", "Data/Ammo.frt", AmmoTable);
+	const auto writeWeapon = [&] (FStringView Name)
+	{
+		tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format("$type: DocTest.Weapon\nDisplayName: {}\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", Name,
+			MakeProvisionalGuid("/Plugin.Ammo/Data/Ammo.frt").ToString()).View());
+	};
+	writeWeapon("Rifle");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	// One process: how many files it analyzed, and the weapon's DATA007 when it ends. Only the first writes a snapshot.
+	const auto run = [&] (bool bSnapshot)
+	{
+		SAssetRegistryDesc desc = MakeDesc(tree, pool, 64u);
+		desc.bWriter = true;
+		desc.bSnapshotAtShutDown = bSnapshot;
+		desc.SnapshotBatchRecords = 1000000u;
+		desc.SnapshotIdleSeconds = 3600.0;
+		CAssetRegistry registry(std::move(desc));
+		registry.Start();
+		EXPECT_TRUE(registry.WaitForInitialScan(60.0) && Settle(pool, registry));
+		EXPECT_TRUE(FindRecord(registry.Live(), "/Project/Weapons/Rifle.frt").IsValid());
+		const std::pair<uint64, size_t> result(registry.GetCounters().Analyzed, CountProblems(registry.Live(), "/Project/Weapons/Rifle.frt", Data007));
+		registry.ShutDown();
+		return result;
+	};
+	EXPECT_EQ(run(true).second, 0u);
+	// A scanner that still has a file of the folder open holds the folder where it is.
+	const auto move = [] (const std::filesystem::path& From, const std::filesystem::path& To)
+	{
+		return test::WaitUntil([&] { std::error_code ec; std::filesystem::rename(From, To, ec); return !ec; }, std::chrono::seconds(20));
+	};
+	const std::filesystem::path away = tree.PluginDir("Ammo").parent_path().parent_path() / "Away";
+	ASSERT_TRUE(move(tree.PluginDir("Ammo"), away));
+	writeWeapon("Long rifle");
+	EXPECT_EQ(run(false), (std::pair<uint64, size_t>(1u, 1u))) << "the weapon was edited, and its table is not there";
+	ASSERT_TRUE(move(away, tree.PluginDir("Ammo")));
+	EXPECT_EQ(run(false), (std::pair<uint64, size_t>(1u, 0u))) << "no file changed, but the snapshot gives the table again";
+	EXPECT_EQ(run(false), (std::pair<uint64, size_t>(0u, 0u))) << "the last process had the mounts of this one";
 }
 
 TEST(ValidatorRecheckTest, AWeaponWhoseAmmoIdLeadsToAnotherRowThanBeforeIsValidatedAgainAndNoOther)

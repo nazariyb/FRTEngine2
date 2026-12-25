@@ -5,8 +5,8 @@
 // prepares - keeps exactly the commits the snapshot's view did not hold, and the prepared one hands the replaced journal's
 // handle back for its caller to close; a failed append breaks the journal until a full write, and loses no commit; a delta
 // larger than one frame is split and joined again; the commits of several processes in one journal are told apart, so a delta is
-// judged in the view its own process had, or in none; types are stored by name, and a name this build does not know
-// waits Schemaless; a snapshot that lost its rule outputs replays no rule hashes.
+// judged in the view its own process had, or in none, as is one of a process that had other mounts; types are stored by name, and
+// a name this build does not know waits Schemaless; a snapshot that lost its rule outputs replays no rule hashes.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -372,9 +372,9 @@ namespace
 constexpr FStringLiteral AmmoPath = "/Project/Data/Ammo.frt";
 
 // A table whose rows have these keys, each with the id of the key after it (the key itself: a row that was never renamed).
-SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringView>> Rows)
+SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringView>> Rows, FStringView Path = AmmoPath)
 {
-	SRecordUpsert table = MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
+	SRecordUpsert table = MakeRecord(Path, reflect::core_types::Get().DataTable, "Document");
 	for (const auto& [key, idOf] : Rows)
 	{
 		table.SubEntries.push_back(SSubEntryDecl { FString(key), MakeRowId(idOf), test::CScopedTestTypes::Find<test::documents::SAmmoRow>(),
@@ -382,17 +382,17 @@ SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringVie
 	}
 	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
 	SRegistryDelta delta;
-	delta.FileUpserts.push_back(MakeFile(AmmoPath));
+	delta.FileUpserts.push_back(MakeFile(Path));
 	delta.RecordUpserts.push_back(std::move(table));
 	return delta;
 }
 
-// A weapon at Path whose validators passed in View, with a reference to the row of that key.
-void AddWeapon (SRegistryDelta& Delta, FStringView Path, FStringView Key, const std::shared_ptr<const CRegistryView>& View)
+// A weapon at Path whose validators passed in View, with a reference to the row of that key in Table.
+void AddWeapon (SRegistryDelta& Delta, FStringView Path, FStringView Key, const std::shared_ptr<const CRegistryView>& View, FStringView Table = AmmoPath)
 {
 	SEdgeDecl edge;
-	edge.Target = SAssetId { MakeProvisionalGuid(AmmoPath), MakeRowId(Key) };
-	edge.TargetPath = FString(AmmoPath);
+	edge.Target = SAssetId { MakeProvisionalGuid(Table), MakeRowId(Key) };
+	edge.TargetPath = FString(Table);
 	edge.Flags = EDepFlags::Declared | EDepFlags::Row;
 	edge.FieldPath = "Ammo";
 	SRecordUpsert weapon = MakeRecord(Path, test::CScopedTestTypes::Find<test::documents::SWeaponData>(), "Document");
@@ -482,7 +482,9 @@ TEST_F(JournalTest, AReplayLooksForAViewAmongTheCommitsOfTheProcessThatHadIt)
 	{
 		ASSERT_TRUE(Load(Process).AnyLoaded());
 		ASSERT_TRUE(Of.Open(Journal, ProjectId, base, {}));
-		CommitJournaled(Process, Of, MakeMountsDelta());
+		SRegistryDelta mounts = MakeMountsDelta();
+		mounts.Mounts.push_back(MakeMount("Plugin.Trees", FirstPluginMountId, true));   // as in the snapshot
+		CommitJournaled(Process, Of, std::move(mounts));
 	};
 	{
 		CRegistryStore first;
@@ -549,6 +551,95 @@ TEST_F(JournalTest, AViewIsSoughtAmongTheCommitsOfItsOwnProcessAndNotNamedWhereT
 	}
 	journal.Close();
 	EXPECT_EQ(ReadJournal(Journal).ValidatedAfter, wanted);
+}
+
+/**
+ * A plugin that is away for a while (a branch without it), or is new since the snapshot. A process that took other mounts from the
+ * snapshot than are taken here went on with the journal, and no view that the replay makes is one its validators looked in. A record
+ * it brought is analyzed again when it has a reference, also when its last delta is an evaluation without validators. What a process
+ * with the same mounts brought is judged as ever, in the same journal too.
+ */
+TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr FStringLiteral treesAmmo = "/Plugin.Trees/Ammo.frt";
+	constexpr FStringLiteral rocksAmmo = "/Plugin.Rocks/Ammo.frt";
+	Store.Commit(MakeAmmo({ { "Money", "Money" } }, treesAmmo));
+	ASSERT_TRUE(WriteSnapshot(Store.Live(), {}, Snapshot, ProjectId, 0u));
+	const SSnapshotSource sources[] = { SSnapshotSource { Snapshot, ProjectId } };
+
+	const std::vector<SMountUpsert> bare = MakeMountsDelta().Mounts;
+	std::vector<SMountUpsert> trees = bare;
+	trees.push_back(MakeMount("Plugin.Trees", FirstPluginMountId, true));
+	std::vector<SMountUpsert> folded = bare;
+	folded.push_back(MakeMount("Plugin.Trees", FirstPluginMountId));
+	std::vector<SMountUpsert> rocks = trees;
+	rocks.push_back(MakeMount("Plugin.Rocks", FirstPluginMountId + 1u));
+	// A process with these mounts, which ends without a full write: a weapon's Analyze, and its evaluation again by the rules alone.
+	// bWriter: the one that wrote the snapshot, whose start is not in the journal.
+	const auto run = [&] (const std::vector<SMountUpsert>& Mounts, FStringView Path, FStringView Table, bool bFailed, bool bWriter = false)
+	{
+		CRegistryStore process;
+		ASSERT_TRUE(LoadSnapshots(process, sources, Mounts).AnyLoaded());
+		CRegistryJournal journal;
+		ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
+		if (!bWriter)
+		{
+			SRegistryDelta start;
+			start.Mounts = Mounts;
+			CommitJournaled(process, journal, std::move(start));
+		}
+		if (Table == rocksAmmo)
+		{
+			CommitJournaled(process, journal, MakeAmmo({ { "Money", "Money" } }, rocksAmmo));
+		}
+		SRegistryDelta weapon;
+		AddWeapon(weapon, Path, "Money", process.Acquire(), Table);
+		if (bFailed)
+		{
+			weapon.Problems.push_back(SProblemsSet { FString(Path), EProblemSource::Analyze, { MakeWarning(Path, "no such ammo", Data007) } });
+		}
+		SRegistryDelta again = weapon;
+		again.ValidatedAtRevision = 0u;
+		again.ValidatedIn = nullptr;
+		again.RecordUpserts[0].RuleLabels = { "Weapons" };
+		CommitJournaled(process, journal, std::move(weapon));
+		CommitJournaled(process, journal, std::move(again));
+		EXPECT_FALSE(IsStale(process, Path)) << "its validators saw what it has";
+	};
+
+	struct SCase
+	{
+		FStringView Name;
+		const std::vector<SMountUpsert>& Then;
+		const std::vector<SMountUpsert>& Now;
+		FStringView Table;
+		bool bFailed;
+		bool bAgain;   // wanted
+		bool bWriter = false;
+	};
+	const SCase cases[] = {
+		{ "failed while the plugin was away", bare, trees, treesAmmo, true, true },
+		{ "failed while the plugin's volume had another case rule, so that nothing of the snapshot's was taken", folded, trees, treesAmmo, true, true },
+		{ "passed before the plugin went", trees, bare, treesAmmo, false, true },
+		{ "passed in the process that wrote the snapshot, before the plugin went", trees, bare, treesAmmo, false, true, true },
+		{ "passed on a plugin the snapshot does not hold", rocks, rocks, rocksAmmo, false, true },
+		{ "passed, the plugin there then and now", trees, trees, treesAmmo, false, false },
+		{ "passed in the process that wrote the snapshot", trees, trees, treesAmmo, false, false, true },
+		{ "failed, the plugin away then and now", bare, bare, treesAmmo, true, false } };
+	for (const SCase& test : cases)
+	{
+		SCOPED_TRACE(test.Name.ToStdString());
+		ASSERT_TRUE(platform::RemoveFile(Journal));
+		run(test.Then, "/Project/First.frt", test.Table, test.bFailed, test.bWriter);
+		run(trees, "/Project/Second.frt", treesAmmo, false);
+		CRegistryStore next;
+		const SSnapshotFileReport report = LoadSnapshots(next, sources, test.Now).Files[0];
+		ASSERT_TRUE(report.bJournalUsed) << report.JournalMessage.CStr();
+		EXPECT_EQ(IsStale(next, "/Project/First.frt"), test.bAgain);
+		EXPECT_EQ(IsStale(next, "/Project/Second.frt"), &test.Now == &bare) << "of a process that had Plugin.Trees, as the snapshot has";
+	}
 }
 
 // The views a replay makes again hold the pages that later commits copied: each goes with the last delta that names it.
