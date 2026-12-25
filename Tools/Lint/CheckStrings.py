@@ -74,6 +74,33 @@ def strip_comments(text):
     return ''.join(out)
 
 
+LITERALS = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+
+
+def joined_calls(lines):
+    """(number, text) of each of the stripped Lines, a line inside a parenthesis, or one the line above breaks at an `=` or
+    a `/` for, joined to the line it goes on from and numbered as that one: clang-format breaks a long call right after
+    its '(' and a long declaration after its '=', so a pattern that spans a call and its argument would not see both on one
+    line. A directive or a brace in the first column starts afresh, whatever a raw string's text left open."""
+    result = []
+    depth = 0
+    previous = ''
+    for number, line in enumerate(lines, 1):
+        if line[:1] in ('#', '{', '}'):
+            depth = 0
+            bGoesOn = False
+        else:
+            bGoesOn = depth > 0 or previous.endswith(('=', '/')) or line.lstrip().startswith('/')
+        if bGoesOn and result:
+            result[-1][1].append(line.strip())
+        else:
+            result.append((number, [line]))
+        code = LITERALS.sub('', line)
+        depth = max(0, depth + code.count('(') - code.count(')'))
+        previous = line.rstrip()
+    return [(number, ' '.join(parts)) for number, parts in result]
+
+
 # Calls that open or name a file. Text reaches them as CStr(), GetData() or data() (a view's GetData()
 # is not even NUL-terminated); a std::wstring_view argument is UTF-16 by type and fine.
 PATH_CALLS = (r'(path|ifstream|ofstream|fstream|fopen|exists|is_directory|create_directories|remove|remove_all|rename'
@@ -128,7 +155,8 @@ GATES = [
     # Narrow text into a path or a file stream (decoded with the code page, not as UTF-8): Text.ToPath(). Stops at
     # a stream insertion, so a gtest message ending in CStr() is not one.
     ('narrow-path-call', PATH_CALLS + r'\s*\((?!\s*std::wstring_view\b)(?:(?!<<)[^;])*' + NARROW,
-     ['Core-Test/Containers/StringTest.cpp']),   # a concept checking that a narrow path does not compile
+     ['Core-Test/Containers/StringTest.cpp',         # a concept checking that a narrow path does not compile
+      'Core-Test/Graphics/ModelImportTest.cpp']),    # a buffer's bytes as WriteFileText's content, not as a name
     ('narrow-path-join', r'/\s*[\w.:>()\[\]-]*' + NARROW, []),
     ('narrow-path-decl', r'\bpath\s+\w+\s*[({=][^;]*' + NARROW, []),
     ('narrow-stream-decl', r'\bw?[io]?fstream\s+\w+\s*[({][^;]*' + NARROW, []),
@@ -136,6 +164,8 @@ GATES = [
     # void* string getters cast back at the call site: ui::Combo takes typed items.
     ('void-getter', r'static_cast<\s*(const\s+)?(std::string|FString)\s*\*>', ['UI/ImGuiString.cpp']),
 ]
+# The gates whose pattern spans a call and its argument: they read a call that runs over several lines as one (joined_calls).
+SPANNING = {'narrow-path-call', 'narrow-path-join', 'narrow-path-decl', 'narrow-stream-decl'}
 INFO = [('include-text', r'#\s*include\s*<(string|string_view|sstream)>')]
 
 
@@ -151,10 +181,11 @@ def main():
                 relative = os.path.relpath(os.path.join(base, file), ROOT).replace(os.sep, '/')
                 with open(os.path.join(ROOT, relative), 'r', encoding='utf-8', errors='replace') as source:
                     lines = strip_comments(source.read()).split('\n')
+                calls = joined_calls(lines)
                 for name, pattern, allowed in GATES:
                     if any(fragment in relative for fragment in allowed):
                         continue
-                    for number, line in enumerate(lines, 1):
+                    for number, line in calls if name in SPANNING else enumerate(lines, 1):
                         if re.search(pattern, line):
                             hits[name] += 1
                             print(f'{name:18} {relative}:{number}: {line.strip()[:160]}')
