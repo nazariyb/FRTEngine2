@@ -11,18 +11,30 @@ introduces are checked. Write new code in this style even beside legacy names su
 
 ## Layout
 
-clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, so its Format Document agrees:
+clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, so its Format Document agrees but for the two
+rules Style.py adds. It is the layout of the Rider profile the engine was begun with; where that says nothing, an option has
+the value the code followed most when this was written.
 
-- tabs for indentation, 4 columns wide; lines up to 120 columns;
+- tabs for indentation, 4 columns wide, blanks for what is aligned within a line; lines up to 120 columns, but a comment and
+  a string literal stay as their author wrote them;
 - braces on their own line (Allman) for namespaces, types, functions, control statements, `case` blocks, lambdas and
-  `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement;
-- a space between a declared function's name and its parentheses, and before a lambda's: `void Run (int X);`,
-  `[&] (int Y) { ... }`, but none in a call: `Run(3)`;
-- a base list and a constructor's initializer list, when they break, break before each comma;
+  `extern "C"`; empty bodies stay together (`{}`), and a short function inside its class or a short lambda may stand on one
+  line (`uint32 Count () const { return Dense.Count(); }`); braces always, even around one statement;
+- a space between a declared function's name and its parentheses, an operator's too, and before a lambda's:
+  `void Run (int X);`, `bool operator== (const Id& Rhs) const;`, `[&] (int Y) { ... }`, but none in a call: `Run(3)`;
+- a call or a declaration that does not fit on its line goes on below the parenthesis, one tab deeper: a call's arguments as
+  many to a line as fit, a function's parameters one to a line;
+- `&&`, `||`, `<<`, `?` and `:` lead the line they wrap to, one tab deeper; a lambda's body stands under the statement that
+  holds it;
+- a constructor's initializers stand below its head, one to a line, each behind its colon or comma; a base list that does
+  not fit breaks before each comma too;
 - namespaces are not indented, nested ones neither;
-- `T* Name`, `T& Name`: the `*` and `&` beside the type;
-- `<...>` includes before `"..."` ones (the hook does not sort includes until the mass reformat);
-- definitions apart by a blank line; at most two blank lines in a row; a newline at the end of the file.
+- `T* Name`, `T& Name`: the `*` and `&` beside the type; a return type stays on its function's line;
+- a space before a braced initializer and inside it (`Id { 1u, 2u }`); three blanks before a comment behind code, and such
+  comments on neighbouring lines aligned;
+- `<...>` includes before `"..."` ones, by hand: nothing sorts includes, as their order can matter (`<dxcapi.h>` needs
+  `<Windows.h>` before it);
+- at most two blank lines in a row; a newline at the end of the file.
 
 Style.py adds what clang-format cannot say:
 

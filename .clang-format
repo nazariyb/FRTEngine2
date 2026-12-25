@@ -2,21 +2,35 @@
 # (FRT.bat style, the pre-commit hook, CI), and the one Visual Studio 2022 ships. IDEs that format with clang-format
 # read it too. Two rules clang-format cannot express are Style.py's own: exactly two blank lines around a class
 # definition and a namespace, and `virtual` written beside `override`.
+#
+# The layout is that of the Rider profile the engine was begun with. Where that says nothing, an option has the value the
+# code followed most before the mass reformat (2026-12). No option may change what a file compiles to: nothing is
+# sorted, and no literal is split.
 Language: Cpp
 BasedOnStyle: LLVM
 Standard: Latest
-UseTab: Always
+# Tabs for a line's indentation, blanks for what is aligned within a line (comments behind code).
+UseTab: ForContinuationAndIndentation
 TabWidth: 4
 IndentWidth: 4
 ColumnLimit: 120
 AccessModifierOffset: -4
+# What does not fit on one line goes on below its parenthesis, one tab deeper.
 AlignAfterOpenBracket: AlwaysBreak
 AlignConsecutiveAssignments: false
 AlignConsecutiveDeclarations: false
-AlignOperands: Align
+AlignEscapedNewlines: DontAlign
+AlignOperands: DontAlign
 AlignTrailingComments: true
+# Parameters that do not fit on one line stand one to a line; arguments, as many to a line as fit.
+AllowAllParametersOfDeclarationOnNextLine: false
+# With what stands between a function's type and its name, or before both (StatementAttributeLikeMacros), said to be no type,
+# the type stays on the line of the name.
+AttributeMacros: [CALLBACK, STDMETHODCALLTYPE]
 AllowShortBlocksOnASingleLine: Empty
 AllowShortCaseLabelsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: Inline
+AlwaysBreakBeforeMultilineStrings: true
 BinPackParameters: false
 BraceWrapping:
   AfterCaseLabel: true
@@ -37,30 +51,38 @@ BraceWrapping:
   SplitEmptyRecord: false
   SplitEmptyNamespace: false
 BreakAfterReturnType: None
+BreakBeforeBinaryOperators: NonAssignment
 BreakBeforeBraces: Custom
 BreakConstructorInitializers: BeforeComma
 BreakInheritanceList: BeforeComma
+# A message stays one literal, so it can be searched for; a long one is its author's to split.
+BreakStringLiterals: false
 BreakTemplateDeclarations: Leave
 Cpp11BracedListStyle: false
 FixNamespaceComments: false
-IncludeCategories:
-  - Regex: '^<.*'
-    Priority: 1
-  - Regex: '^".*'
-    Priority: 2
-  - Regex: '.*'
-    Priority: 3
-IncludeIsMainRegex: '([-_](test|unittest))?$'
 IndentCaseLabels: true
 InsertBraces: true
 InsertNewlineAtEOF: true
+# A lambda's body stands under the statement that holds it, not under the lambda.
+LambdaBodyIndentation: OuterScope
+# The rows of a reflected type stand one tab deeper.
+MacroBlockBegin: '^FRT_REFLECT_STRUCT$'
+MacroBlockEnd: '^FRT_REFLECT_END$'
 MaxEmptyLinesToKeep: 2
 # None, not Rider's Inner: the code leaves nested namespaces unindented too (Inner would change ~10% more lines).
 NamespaceIndentation: None
-PackConstructorInitializers: NextLine
+PackConstructorInitializers: Never
+# A return type stays on its function's line.
+PenaltyReturnTypeOnItsOwnLine: 1000
 PointerAlignment: Left
 ReflowComments: false
-SeparateDefinitionBlocks: Always
+# Leave: Style.py's two blank lines around classes and namespaces would be made one, and one-line functions that stand
+# together would be pulled apart.
+SeparateDefinitionBlocks: Leave
+# The order of includes is the code's own: some headers need <Windows.h> before them (<dxcapi.h>, <TlHelp32.h>).
+SortIncludes: Never
+SortUsingDeclarations: Never
+SpaceBeforeCpp11BracedList: true
 SpaceBeforeParens: Custom
 SpaceBeforeParensOptions:
   AfterControlStatements: true
@@ -68,10 +90,16 @@ SpaceBeforeParensOptions:
   AfterFunctionDeclarationName: true
   AfterFunctionDefinitionName: true
   AfterIfMacros: true
-  AfterOverloadedOperator: false
+  AfterOverloadedOperator: true
   AfterPlacementOperator: true
-  AfterRequiresInClause: false
-  AfterRequiresInExpression: false
+  AfterRequiresInClause: true
+  AfterRequiresInExpression: true
   BeforeNonEmptyParentheses: false
 SpaceInEmptyParentheses: false
+SpacesBeforeTrailingComments: 3
+StatementAttributeLikeMacros: [FRT_CORE_API]
+# Macros written as statements without a semicolon: the next statement keeps a line of its own.
+StatementMacros:
+  - frt_assert
+  - PREPARE_ALLOCATOR
 ...
