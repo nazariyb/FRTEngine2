@@ -2,7 +2,8 @@
 
 How the engine's C++ is laid out and named, and how that is enforced. The layout is clang-format's (`.clang-format`) plus
 two rules of `Tools/Lint/Style.py`; the names follow the rules below, which `Style.py` checks with tree-sitter. Third-party
-code (`ThirdParty/`) and generated files (`*.generated.h`, `*.generated.inl`) are never touched.
+code (`ThirdParty/`), generated files (`*.generated.h`, `*.generated.inl`) and the templates frozen at an older game module
+ABI (`Core-Test/FrozenTemplates`, which are there to stay as they were) are never laid out nor checked.
 
 The code written before these rules has neither the layout nor the names everywhere: until one mass reformat and one
 rename pass (see [Enforcement](#enforcement)), only the lines a change touches are laid out, and only the names a change

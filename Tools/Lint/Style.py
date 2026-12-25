@@ -56,7 +56,9 @@ bLegacyNames = True
 
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 CPP_EXTENSIONS = ('.h', '.hpp', '.hh', '.hxx', '.cpp', '.cc', '.cxx', '.c', '.inl', '.ipp')
-EXCLUDED = re.compile(r'(^|/)ThirdParty/|\.generated\.(h|inl)$', re.IGNORECASE)
+# Never laid out nor checked: third-party code, generated files, and the templates frozen as they were at an older game
+# module ABI (Core-Test/FrozenTemplates), which are kept to show that code written then still builds.
+EXCLUDED = re.compile(r'(^|/)(ThirdParty|FrozenTemplates)/|\.generated\.(h|inl)$', re.IGNORECASE)
 EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 # Families (prefixes that carry a cross-feature role) and the kind each implies when no suffix is written.

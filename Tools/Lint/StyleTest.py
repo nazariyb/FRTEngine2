@@ -146,6 +146,15 @@ class Naming(unittest.TestCase):
         self.assertNotIn('decode', found)   # yaml-cpp's own
 
 
+class Scope(unittest.TestCase):
+    def test_excluded(self):
+        for path in ('Core/Source/A.h', 'Templates/Blank/Source/Blank.cpp', 'Core-Test/A.CPP'):
+            self.assertTrue(Style.is_cpp(path), path)
+        for path in ('ThirdParty/imgui/imgui.h', 'Core/ThirdParty/A.h', 'Core/Source/Unicode/Tables.generated.inl',
+                     'Core-Test/FrozenTemplates/v10/Blank/Source/Blank.cpp', 'Core/Content/Shaders/A.hlsl'):
+            self.assertFalse(Style.is_cpp(path), path)
+
+
 class Repository:
     """A throwaway repository with the engine's .clang-format and CRLF working files (core.autocrlf=true)."""
 
