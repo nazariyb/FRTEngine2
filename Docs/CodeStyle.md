@@ -1,7 +1,7 @@
 # Code style
 
 How the engine's C++ is laid out and named, and how that is enforced. The layout is clang-format's (`.clang-format`) plus
-two rules of `Tools/Lint/Style.py`; the names follow the rules below, which `Style.py` checks with tree-sitter. Third-party
+a few rules of `Tools/Lint/Style.py`; the names follow the rules below, which `Style.py` checks with tree-sitter. Third-party
 code (`ThirdParty/`), generated files (`*.generated.h`, `*.generated.inl`) and the templates frozen at an older game module
 ABI (`Core-Test/FrozenTemplates`, which are there to stay as they were) are never laid out nor checked.
 
@@ -11,7 +11,7 @@ introduces are checked. Write new code in this style even beside legacy names su
 
 ## Layout
 
-clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, so its Format Document agrees but for the two
+clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, so its Format Document agrees but for the
 rules Style.py adds. It is the layout of the Rider profile the engine was begun with; where that says nothing, an option has
 the value the code followed most when this was written.
 
@@ -41,7 +41,11 @@ Style.py adds what clang-format cannot say:
 - **exactly two blank lines** around a class, struct or union definition and around a namespace, its comment counted with
   it, except next to the brace that opens or closes the scope around it, an access specifier (`public:`) or an `#if`;
 - **`virtual` beside `override`**: an overriding member function, destructor included, says both
-  (`virtual void Run () override;`).
+  (`virtual void Run () override;`);
+- **the rows of a braced list stay** when its first element stands on a line below the `{`: a table says something by its
+  rows. With several elements on a line, columns made by hand or comments behind the rows, nothing within a row moves (one
+  wider than 120 columns is broken before an element); with one element to a line, each keeps its line and is laid out. The
+  `}` gets a line of its own. A list that begins beside its `{` has no rows: it is packed and wrapped as any other code.
 
 It also helps clang-format with one thing: a comment that goes on below the code it stands after stays aligned with its first
 line, and a comment on a line of its own stays with the code it is indented like (clang-format counts a tab as one column

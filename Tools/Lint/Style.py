@@ -6,7 +6,8 @@
 
 Four steps over each C++ file in scope:
   1. `virtual` written where a member function says `override` without it (Style.py's own: clang-format cannot);
-  2. clang-format 19.1.5 with the repository's .clang-format;
+  2. clang-format 19.1.5 with the repository's .clang-format, but the rows of a braced list that breaks right after its
+     `{` stay as they were written (Style.py's own: see Rows);
   3. exactly two blank lines around a class definition and a namespace (Style.py's own);
   4. the naming rules (NAME001-NAME011), read with tree-sitter: reported, never fixed, since a rename reaches
      every use and only a person can pick the meaning a name should carry.
@@ -69,6 +70,7 @@ bLegacyNames = True
 # doing so.
 MAX_PASSES = 6
 # .clang-format's TabWidth and IndentWidth, for the columns of comments (true_comment_columns).
+COLUMN_LIMIT = 120
 TAB_WIDTH = 4
 INDENT_WIDTH = 4
 
@@ -821,6 +823,120 @@ def miscounted(lines, closed):
             further = len(indent.expandtabs(TAB_WIDTH)) - len(below.expandtabs(TAB_WIDTH))
             if (further in (0, INDENT_WIDTH)) != (len(indent) - len(below) in (0, INDENT_WIDTH)):
                 yield index, below, further
+
+
+# A braced list that breaks right after its `{`, for a quick look before the tree is asked.
+BREAKS_AFTER_BRACE = re.compile(rb'\{[ \t]*(?://[^\n]*|/\*[^\n]*?\*/[ \t]*)?\n')
+MADE_COLUMN = re.compile(rb'[^\s/]  +[^\s/]')     # more than one blank within a row
+STAND_IN = 70     # characters: no two fit on one line
+ROW = re.compile(rb'(?m)^([ \t]*)FrtRow(\d+)x_*,|FrtRow(\d+)x_*,')
+LAST = re.compile(rb',\s*FrtLast(\d+)x_*,')
+
+
+def stand_in(kind, number):
+    return b'%s%dx' % (kind, number) + b'_' * (STAND_IN - len(kind) - len(str(number)) - 1) + b','
+
+
+def columns(line):
+    return len(line.expandtabs(TAB_WIDTH))
+
+
+class Rows:
+    """The rows of a text's braced lists, kept while clang-format lays the text out.
+
+    The rows of a list that breaks right after its `{` are its author's: they say what clang-format cannot know (the three
+    indices of a triangle, one case and what it must give). It packs such a list anew or, when a comma ends it, gives each
+    element a line of its own. So a list with several elements on a line, with columns made by hand or with comments behind
+    its rows is put away row by row: each is one name for clang-format, which places it and the closing brace. Then the
+    row stands there again with its own blanks in it, in two lines if it is wider than the limit. Any other list, of one
+    element to a line, gets a comma behind the last for that time, which makes clang-format keep it so. An element that
+    needs more than a line is clang-format's, with all of its list if that has several elements on a line; and so is a
+    list with a directive in it."""
+
+    def __init__(self, data, tree, changed):
+        self.kept = []      # (the whitespace the stand-in is written behind, the row's own, the row in pieces, its comment)
+        self.lines = data.split(b'\n')
+        closed = closed_lines(data)
+        lasts = []
+        stand_ins = []
+        for node in find(tree, 'initializer_list', 'enumerator_list'):
+            opening, closing = node.children[0], node.children[-1]
+            inside = node.children[1:-1]
+            items = [c for c in inside if c.type not in (',', 'comment')]
+            if (node.has_error or opening.type != '{' or closing.type != '}' or not items
+                    or items[0].start_point[0] == opening.start_point[0]
+                    or any(c.type.startswith(('preproc', '#')) for c in inside)):
+                continue
+            code = {}       # where the code of a row ends, by its line
+            for part in inside:
+                if part.type != 'comment':
+                    code[part.end_point[0]] = part.end_point[1]
+            indent = min((self.before(c) for c in items if not self.before(c).strip()), key=columns)
+            tall = {n for c in inside if c.start_point[0] != c.end_point[0]
+                    or c.type != 'comment' and columns(indent) + c.end_byte - c.start_byte >= COLUMN_LIMIT
+                    for n in range(c.start_point[0], c.end_point[0] + 1)}
+            tall.update(closed.intersection(range(opening.start_point[0], closing.start_point[0] + 1)))
+            rows = range(opening.start_point[0] + 1, closing.start_point[0] + 1)
+            if all(not self.before(c).strip() for c in items):
+                bComments = node.type == 'initializer_list' and any(
+                    c.type == 'comment' and self.before(c).strip() for c in inside)
+                bKeep = bComments or any(MADE_COLUMN.search(self.lines[n][:end].strip()) for n, end in code.items())
+                rows = [n for n in rows if n not in tall and (n in code or not tall)] if bKeep else []
+                bComma = any(c.type == ',' and c.start_byte > items[-1].start_byte for c in inside)
+                if not bComma and items[-1].start_point[0] not in rows:
+                    lasts.append(items[-1].end_point)
+            elif tall:
+                continue
+            for number in rows:
+                bLast = number == closing.start_point[0]
+                line = self.lines[number][:closing.start_point[1] if bLast else None]
+                row = line.strip()
+                if not row:
+                    continue
+                # A row no change touches stays as it is; the others can be broken before each of their elements.
+                blanks = line[:line.index(row)]
+                bTouched = touches(changed, number + 1, number + 1)
+                cuts = [c.start_point[1] - len(blanks) for c in items if c.start_point[0] == number][1:] if bTouched else []
+                gap = line[len(blanks) + len(row):] if bLast or not bTouched else b''
+                stand_ins.append((number, len(line), indent + stand_in(b'FrtRow', len(self.kept)) + gap))
+                self.kept.append((indent, blanks, [row[a:b] for a, b in zip([0, *cuts], [*cuts, len(row)])],
+                                  len(blanks) + len(row) - code.get(number, 0)))
+        # From the end of a line to its beginning: two lists can end on one, and a row can stand before them.
+        for count, (number, at) in enumerate(sorted(lasts, reverse=True)):
+            line = self.lines[number]
+            self.lines[number] = line[:at] + b', ' + stand_in(b'FrtLast', count) + line[at:]
+        for number, end, text in stand_ins:
+            self.lines[number] = text + self.lines[number][end:]
+        self.bLasts = bool(lasts)
+        self.text = b'\n'.join(self.lines)
+
+    def before(self, node):
+        return self.lines[node.start_point[0]][:node.start_point[1]]
+
+    def put_back(self, data):
+        def row(match):
+            if match.group(3) is not None:
+                return b''.join(self.kept[int(match.group(3))][2])
+            now = match.group(1)
+            indent, blanks, pieces, comment = self.kept[int(match.group(2))]
+            if now != indent:
+                further = max(0, columns(blanks) - columns(indent))
+                blanks = now + (blanks[len(indent):] if blanks.startswith(indent) else
+                                b'\t' * (further // TAB_WIDTH) + b' ' * (further % TAB_WIDTH))
+            rows = [blanks + pieces[0]]
+            for number, piece in enumerate(pieces[1:], 2):
+                code = rows[-1] + piece
+                if number == len(pieces) and comment > 0:
+                    code = code[:-comment]
+                if columns(code.rstrip()) <= COLUMN_LIMIT:
+                    rows[-1] += piece
+                else:
+                    rows[-1] = rows[-1].rstrip()
+                    rows.append(blanks + piece)
+            return b'\n'.join(rows)
+        if self.bLasts:
+            data = LAST.sub(b'', data)
+        return ROW.sub(row, data) if self.kept else data
 
 
 class ClangFormat:
@@ -1757,7 +1873,11 @@ class Worker:
         """Steps 1 to 3, once, on the whole text of each item or on the lines its old text does not have."""
         lines = self.changed_lines(items, texts)
         texts = self.own_step(add_virtual, texts, lines)
-        texts = self.clang_format.format([(item.path, *file) for item, *file in zip(items, texts, lines)])
+        away = [Rows(text, self.parser.parse(text), changed) if BREAKS_AFTER_BRACE.search(text) else None
+                for text, changed in zip(texts, lines)]
+        texts = self.clang_format.format([(item.path, text if rows is None else rows.text, changed)
+                                          for item, text, rows, changed in zip(items, texts, away, lines)])
+        texts = [text if rows is None else rows.put_back(text) for text, rows in zip(texts, away)]
         return self.own_step(two_blank_lines, texts, self.changed_lines(items, texts))
 
     def changed_lines(self, items, texts):

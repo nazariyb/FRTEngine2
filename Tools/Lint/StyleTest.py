@@ -305,6 +305,98 @@ class Layout(unittest.TestCase):
             ''')
         self.assertIn('struct SWeapon\n{\n\tFRT_WEAPON_MEMBERS(10)\n};\n', text)
 
+    def test_rows_of_a_braced_list(self):
+        # Several elements on a line, columns made by hand, comments behind the rows: they stay, one indent in.
+        self.assertEqual(laid_out('''
+            const uint32 Indices[] =
+            {
+                1u, 4u, 0u,    4u,9u,0u,
+
+                // the lower half
+                3u, 10u,7u,   10u,6u,7u,   
+            };
+            enum class ECategory : uint8
+            {
+              Unassigned = 0,                     // Cn (the default)
+              UppercaseLetter, LowercaseLetter,   // Lu Ll
+              Count
+            };
+            const SCase Cases[] = {
+            	{ "a",      1 },
+            	{ "longer", 2 } };
+            const SCase Told[] = {
+            	{ "a", 1 },
+            	{ "b", 2 },     // two
+            	{ "c", 3 },
+            };
+            '''), '''const uint32 Indices[] = {
+\t1u, 4u, 0u,    4u,9u,0u,
+
+\t// the lower half
+\t3u, 10u,7u,   10u,6u,7u,
+};
+enum class ECategory : uint8
+{
+\tUnassigned = 0,                     // Cn (the default)
+\tUppercaseLetter, LowercaseLetter,   // Lu Ll
+\tCount
+};
+const SCase Cases[] = {
+\t{ "a",      1 },
+\t{ "longer", 2 }
+};
+const SCase Told[] = {
+\t{ "a", 1 },
+\t{ "b", 2 },     // two
+\t{ "c", 3 },
+};
+''')
+        # One element to a line, with a comma behind the last or without: so it stays, and each is laid out.
+        self.assertEqual(laid_out('''
+            const SKey Key = {
+                .Name="a",
+                .Value = F( 3 )
+            };
+            const std::array<float3, 2> Rows = { {
+            	{ 1.f, 0.f },
+            	{ 0.f, 1.f }
+            } };
+            '''), '''const SKey Key = {
+\t.Name = "a",
+\t.Value = F(3)
+};
+const std::array<float3, 2> Rows = { {
+\t{ 1.f, 0.f },
+\t{ 0.f, 1.f }
+} };
+''')
+        # A list that begins beside its brace has no rows to keep.
+        self.assertEqual(laid_out('int A[] = { 1,\n\t2, 3 };\n'), 'int A[] = { 1, 2, 3 };\n')
+
+    def test_rows_wider_than_the_limit(self):
+        numbers = [f'{n}' * 9 for n in range(1, 10)] * 2
+        text = laid_out('int A[] = {\n\t' + ', '.join(numbers) + ',   // all\n\t1, 2,   // ' + 'x' * 120 + '\n};\n')
+        rows = text.split('\n')[1:-2]
+        self.assertEqual(rows, ['\t' + ', '.join(numbers[:10]) + ',', '\t' + ', '.join(numbers[10:]) + ',   // all',
+                                '\t1, 2,   // ' + 'x' * 120])
+        # An element that needs more than a line goes on below; the rows around it stay.
+        long = '"' + 'x' * 60 + '", "' + 'y' * 60 + '"'
+        self.assertEqual(laid_out(f'const S A[] = {{\n\t{{ "a", "b" }},   // one\n\t{{ {long} }},\n\t{{ "c", "d" }}\n}};\n'),
+                         'const S A[] = {\n\t{ "a", "b" },   // one\n\t{ ' + long.replace(', ', ',\n\t  ') + ' },\n'
+                         '\t{ "c", "d" }\n};\n')
+
+    def test_rows_no_change_touches(self):
+        # With changed lines as the rule, a list stays byte for byte, unless the statement around it moves.
+        old = 'void F ()\n{\n\tRun({\n\t\t  1,2,  3, \n\t\t4, 5 }, A);\n\tint B;\n}\n'
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            worker = Style.Worker(Style.ENGINE_ROOT, scratch)
+            for new, wanted in ((old.replace('int B;', 'int  C;'), old.replace('int B;', 'int C;')),
+                                (old.replace('5 }, A)', '5 },A,  C)'), 'void F ()\n{\n\tRun(\n\t\t{\n\t\t\t  1,2,  3,\n'
+                                 '\t\t\t4, 5\n\t\t},\n\t\tA, C);\n\tint B;\n}\n')):
+                (text,), (unsettled,) = worker.settle([Style.Item('Src/A.cpp', old.encode(), new.encode())])
+                self.assertIsNone(unsettled)
+                self.assertEqual(text.decode(), wanted)
+
     def test_does_not_settle(self):
         class Fighting(Style.Worker):
             def lay_out(self, items, texts):

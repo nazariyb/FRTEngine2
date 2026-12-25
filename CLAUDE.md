@@ -1,6 +1,6 @@
 # FRTEngine2
 
-C++ style: [Docs/CodeStyle.md](Docs/CodeStyle.md). Layout is clang-format 19.1.5 (`.clang-format`) plus two rules of
+C++ style: [Docs/CodeStyle.md](Docs/CodeStyle.md). Layout is clang-format 19.1.5 (`.clang-format`) plus a few rules of
 `Tools/Lint/Style.py`; type names follow `[Family_]Name[_Kind]` (`Health_D`, `Renderer_I`, `Comp_Health`), variables the
 `g`/`k`/`b`/`h` markers. Write new code that way even beside legacy names (`SFoo`, `CBar`, `EBaz`), which wait for one
 rename pass.
