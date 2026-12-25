@@ -98,8 +98,14 @@ SpaceBeforeParensOptions:
 SpaceInEmptyParentheses: false
 SpacesBeforeTrailingComments: 3
 StatementAttributeLikeMacros: [FRT_CORE_API]
-# Macros written as statements without a semicolon: the next statement keeps a line of its own.
+# Macros written as statements without a semicolon: what follows one stands on a line of its own.
 StatementMacros:
   - frt_assert
+  - FRT_BUILDER
+  - FRT_DECLARE_FLAG_ENUM
+  - FRT_DSTORAGE_ERROR_NAME
+  - FRT_FIELD
+  - FRT_TARGET
+  - FRT_TRANSIENT
   - PREPARE_ALLOCATOR
 ...

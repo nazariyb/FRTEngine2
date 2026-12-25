@@ -71,9 +71,9 @@ CLANG_FORMAT_VERSION = '19.1.5'
 bWholeFiles = False
 bLegacyNames = True
 
-# How often the layout steps run over a file until they change nothing: two or three do. What still moves then goes on
-# doing so.
-MAX_PASSES = 6
+# How often the layout steps run over a file, at the most, until they change nothing. Two or three do, but of macros that
+# stand on one line without a semicolon (`FRT_FIELD(A) FRT_FIELD(B)`) each pass gives only one more a line of its own.
+MAX_PASSES = 40
 # .clang-format's TabWidth and IndentWidth, for the columns of comments (true_comment_columns).
 COLUMN_LIMIT = 120
 TAB_WIDTH = 4
@@ -750,14 +750,18 @@ def cut_off(node):
 # ----------------------------------------------------------------------------------------------------------------------
 
 # What can hold a line end or a comment's or a string's beginning: comments, raw strings, strings, characters.
-TOKENS = re.compile(rb'//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z)'
-                    rb'|(?<![0-9A-Za-z_])(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.*?\)\1"'
-                    rb'|"(?:\\.|[^"\\\n])*"'
-                    rb"|(?<![0-9A-Za-z_])(?:u8|[uUL])?'(?:\\.|[^'\\\n])+'", re.DOTALL)
+COMMENT = rb'//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z)'
+LITERAL = (rb'(?<![0-9A-Za-z_])(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.*?\)\1"'
+           rb'|(?:(?<![0-9A-Za-z_])(?:u8|[uUL]))?"(?:\\.|[^"\\\n])*"'
+           rb"|(?<![0-9A-Za-z_])(?:u8|[uUL])?'(?:\\.|[^'\\\n])+'")
+TOKENS = re.compile(COMMENT + rb'|' + LITERAL, re.DOTALL)
 FORMAT_SWITCH = re.compile(rb'(?://|/\*)\s*clang-format (off|on)\b')
 
-
-PIECES = re.compile(TOKENS.pattern + rb'|\\\n|\n|[0-9A-Za-z_\x80-\xff]+|\S', re.DOTALL)
+NUMBER = rb"\.?[0-9](?:'[0-9A-Za-z_]|[eEpP][+-]|[0-9A-Za-z_.])*"
+# The signs a blank would part into others. Not `>>`: it may close two templates, with a blank in it or without.
+SIGN = rb'<=>|<<=?|->\*?|\.\.\.|\.\*|::|\+\+|--|&&|\|\||##|[-+*/%^&|=!<>]='
+PIECES = re.compile(COMMENT + rb'|(?:' + LITERAL + rb')[0-9A-Za-z_]*|\\\n|\n|' + NUMBER + rb'|[0-9A-Za-z_\x80-\xff]+|'
+                    + SIGN + rb'|\S', re.DOTALL)
 MAY_ADD = (b'virtual', b'{', b'}')      # what the layout steps write: add_virtual, and InsertBraces around one-line bodies
 
 
@@ -766,6 +770,7 @@ def pieces_of(data):
     them, and where each directive ends; and at which byte each of them begins."""
     pieces, starts = [], []
     bFirst, bDirective = True, False        # on its line; the line is a directive's
+    end = 0
     for match in PIECES.finditer(data):
         piece = match.group(0)
         if piece == b'\\\n':
@@ -778,10 +783,13 @@ def pieces_of(data):
         elif piece.startswith((b'//', b'/*')):
             piece = b''.join(piece.replace(b'\\\n', b'').split())
         else:
+            if bDirective and piece == b'(' and match.start() == end and pieces[-3:-1] == [b'#', b'define']:
+                piece = b'define('      # its parameters, which behind a blank would be its body
             bDirective = bDirective or bFirst and piece == b'#'
             bFirst = False
         pieces.append(piece)
         starts.append(match.start())
+        end = match.end()
     if bDirective:
         pieces.append(b'\n')       # the last line ends its directive too
         starts.append(len(data))
@@ -939,7 +947,12 @@ class Rows:
             for part in inside:
                 if part.type != 'comment':
                     code[part.end_point[0]] = part.end_point[1]
-            indent = min((self.before(c) for c in items if not self.before(c).strip()), key=columns)
+            # The list's own indentation: where its elements stand, or, with a comment before each of them, those.
+            indents = ([self.before(c) for c in items if not self.before(c).strip()]
+                       or [self.before(c) for c in inside if not self.before(c).strip()])
+            if not indents:
+                continue
+            indent = min(indents, key=columns)
             tall = {n for c in inside if c.start_point[0] != c.end_point[0]
                     or c.type != 'comment' and columns(indent) + c.end_byte - c.start_byte >= COLUMN_LIMIT
                     for n in range(c.start_point[0], c.end_point[0] + 1)}
@@ -988,8 +1001,7 @@ class Rows:
             now = match.group(1)
             indent, blanks, pieces, comment = self.kept[int(match.group(2))]
             if now != indent:
-                further = max(0, columns(blanks) - columns(indent))
-                blanks = now + (blanks[len(indent):] if blanks.startswith(indent) else spaces(further))
+                blanks = spaces(columns(now) + max(0, columns(blanks) - columns(indent)))
             rows = [blanks + pieces[0]]
             for number, piece in enumerate(pieces[1:], 2):
                 code = rows[-1] + piece
@@ -1043,7 +1055,8 @@ class ClangFormat:
         return results
 
     def format_whole(self, style, numbers, files, results, folder):
-        copies = {number: folder / f'{number}{Path(files[number][0]).suffix}' for number in numbers}
+        # Named .cpp whatever they are: what a header holds can make clang-format take it for Objective-C, and stop.
+        copies = {number: folder / f'{number}.cpp' for number in numbers}
         for number, copy in copies.items():
             copy.write_bytes(results[number])
         listing = folder / 'files.txt'
@@ -1063,8 +1076,8 @@ class ClangFormat:
         style = self.style_file(path)
         for index in range(len(chunks), 0, -200):
             part = chunks[max(0, index - 200):index]
-            result = self.run(style, f'--assume-filename={self.top / path}', *[f'--lines={a}:{b}' for a, b in part],
-                              data=data)
+            result = self.run(style, f'--assume-filename={(self.top / path).with_suffix(".cpp")}',
+                              *[f'--lines={a}:{b}' for a, b in part], data=data)
             if result.returncode != 0:
                 raise StyleError(f'clang-format failed on {path}: ' + result.stderr.decode(errors='replace').strip())
             data = result.stdout
@@ -1221,6 +1234,7 @@ def far_right(data, tree, changed):
     branches = []       # the brackets open at each #if around
     groups = []
     comments = {}       # the lines of comments, by the group they move with
+    waiting = []        # those since the last line of code
     for number, line in enumerate(code):
         if line.lstrip().startswith(b'#') and number not in closed:
             directive = line.lstrip(b' \t#')
@@ -1236,13 +1250,19 @@ def far_right(data, tree, changed):
         words = WORD.findall(line)
         top = stack[-1]
         if not words:
-            if lines[number].strip() and number not in closed and not (top.bNext and top.bBlock):
-                comments.setdefault(id(top.contents if top.bNext else top.rest), []).append(number)
+            if lines[number].strip() and number not in closed:
+                waiting.append(number)
             continue
+        if waiting:
+            bGoesOn = not top.bNext and words[0] not in b')]}'
+            comments.setdefault(id(top.rest if bGoesOn else top.contents), []).extend(waiting)
+            waiting = []
         if number not in closed:
             if words[0] in b')]}':
                 if not top.bBlock:
                     groups.append([top.line, number])
+            elif not top.bNext and words[0] in b',;':
+                groups.append([top.rest[0], number])        # behind a comment
             elif not top.bNext and words[0] != b'{':
                 top.rest.append(number)
             elif top.bNext and not top.bBlock:
@@ -1317,6 +1337,30 @@ def join(lines, number, parentheses, changed):
             and columns(lines[number - 1] + lines[number].lstrip()) <= COLUMN_LIMIT):
         lines[number - 1:number + 1] = [lines[number - 1] + lines[number].lstrip()]
         number -= 1
+
+
+def comments_whole(old, new):
+    """new, an old text laid out, with the further lines of each block comment as far from its first line as they were:
+    clang-format moves the first one only."""
+    blocks = [[match for match in TOKENS.finditer(text) if match.group(0).startswith(b'/*') and b'\n' in match.group(0)]
+              for text in (old, new)]
+    edits = []
+    if old != new and len(blocks[0]) == len(blocks[1]):
+        for was, now in zip(*blocks):
+            first, *others = was.group(0).split(b'\n')
+            further = columns(line_before(new, now.start())) - columns(line_before(old, was.start()))
+            if further:
+                others = [spaces(max(0, columns(indentation(line)) + further)) + line.lstrip(b' \t') if line.strip() else line
+                          for line in others]
+            text = b'\n'.join([first, *others])
+            if text != now.group(0) and b'\\\n' not in text:
+                edits.append((now.start(), now.end(), text))
+    return replaced(new, edits)
+
+
+def line_before(data, offset):
+    """What stands before the offset in its line."""
+    return data[data.rfind(b'\n', 0, offset) + 1:offset]
 
 
 ACCESS = re.compile(rb'^(public|protected|private)\s*:')
@@ -2174,26 +2218,34 @@ class Worker:
         return problems
 
     def settle(self, items):
-        """The layout steps over the items until they change nothing: the text of each, and None, or for one that still
-        changes after MAX_PASSES its own text and the lines that do."""
+        """The layout steps over the items until they change nothing: the text of each, and None, or for one that comes back
+        to a layout it had, or still changes after MAX_PASSES, its own text and the lines that do."""
         self.trees = {}
         texts = [item.new for item in items]
+        had = [{text} for text in texts]
         moving = list(range(len(items)))
-        for _ in range(MAX_PASSES):
+        fights = {}     # what the pass before the last made of each item that does not settle
+        for count in range(1, MAX_PASSES + 1):
             before = {number: texts[number] for number in moving}
+            self.trees = {text: self.trees[text] for text in before.values() if text in self.trees}
             for number, text in zip(moving, self.lay_out([items[n] for n in moving], [texts[n] for n in moving])):
                 texts[number] = text
             moving = [number for number in moving if texts[number] != before[number]]
+            fights.update((n, before[n]) for n in moving if texts[n] in had[n] or count == MAX_PASSES)
+            moving = [number for number in moving if number not in fights]
             if not moving:
                 break
+            for number in moving:
+                had[number].add(texts[number])
         unsettled = [None] * len(items)
-        for number, difference in zip(moving, compare([(before[n], texts[n]) for n in moving], self.scratch)):
+        for number, difference in zip(fights, compare([(fights[n], texts[n]) for n in fights], self.scratch)):
             unsettled[number] = difference.lines
             texts[number] = items[number].new
         return texts, unsettled
 
     def lay_out(self, items, texts):
         """Steps 1 to 3, once, on the whole text of each item or on the lines its old text does not have."""
+        given = texts
         lines = self.changed_lines(items, texts)
         texts = self.own_step(add_virtual, texts, lines)
         away = [Rows(text, self.tree(text), changed) if BREAKS_AFTER_BRACE.search(text) else None
@@ -2203,7 +2255,7 @@ class Worker:
         texts = [text if rows is None else rows.put_back(text) for text, rows in zip(texts, away)]
         for step in (wrapped_conditionals, wrapped_lists, wrapped_lambdas, far_right, lambdas_in_lists, two_blank_lines):
             texts = self.own_step(step, texts, self.changed_lines(items, texts))
-        return texts
+        return [comments_whole(old, new) for old, new in zip(given, texts)]
 
     def changed_lines(self, items, texts):
         """For each text the lines to lay out, None for all of them."""

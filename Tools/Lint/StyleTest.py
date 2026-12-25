@@ -587,6 +587,31 @@ const std::array<float3, 2> Rows = { {
 \t{ 0.f, 1.f }
 } };
 ''')
+        # A row further right than its list's first one stays so by whole tabs, wherever the list goes.
+        self.assertEqual(laid_out('''
+            void F()
+            {
+            	for (const int A : {
+            			1, 2,
+            				3, 4 })
+            	{
+            		G(A);
+            	}
+            }
+            '''), '''void F ()
+{
+\tfor (const int A : {
+\t\t1, 2,
+\t\t\t3, 4
+\t})
+\t{
+\t\tG(A);
+\t}
+}
+''')
+        # A comment may begin a row.
+        rows = 'const int A[] = {\n\t/* the first */ 1, 2,\n\t/* the second */ 3, 4\n};\n'
+        self.assertEqual(laid_out(rows.replace('\n\t', '\n  ')), rows)
         # A list that begins beside its brace has no rows to keep.
         self.assertEqual(laid_out('int A[] = { 1,\n\t2, 3 };\n'), 'int A[] = { 1, 2, 3 };\n')
 
@@ -638,6 +663,76 @@ const std::array<float3, 2> Rows = { {
                 self.assertIsNone(unsettled)
                 self.assertEqual(text.decode(), wanted)
 
+    def test_a_comment_moves_as_a_whole(self):
+        self.assertEqual(laid_out('''
+            struct SAny
+            {
+                    /** One line,
+                     *  and another. */
+                    int A;
+              /*
+                 a) one
+                    a detail
+              */
+                    int B;   /* also
+                                here */
+            };
+            void F()
+            {
+            	for (const FStringView path : {
+            			"/Project/a", "/Project/b",
+            			/* "/Project/c" is
+            			   none */
+            			"/Project/d", "/Project/e"
+            			/* and so on */
+            	})
+            	{
+            		Use(path);
+            	}
+            }
+            '''), '''struct SAny
+{
+\t/** One line,
+\t *  and another. */
+\tint A;
+\t/*
+\t   a) one
+\t\t  a detail
+\t*/
+\tint B; /* also
+\t\t\t  here */
+};
+
+
+void F ()
+{
+\tfor (const FStringView path : {
+\t\t"/Project/a", "/Project/b",
+\t\t/* "/Project/c" is
+\t\t   none */
+\t\t"/Project/d", "/Project/e"
+\t\t/* and so on */
+\t})
+\t{
+\t\tUse(path);
+\t}
+}
+''')
+
+    def test_macros_without_a_semicolon(self):
+        fields = ''.join(f'\tFRT_FIELD(Field{n}, meta::Name("Of {n}"))\n' for n in range(12))
+        text = f'FRT_REFLECT_STRUCT(A)\n{fields}FRT_REFLECT_END()\n'
+        self.assertEqual(laid_out(text.replace(')\n\tFRT_FIELD(Field1,', ') FRT_FIELD(Field1,')), text)
+        self.assertEqual(laid_out(text.replace(', meta::Name("Of 3")', ',\n\tmeta::Name( "Of 3" )')), text)
+
+    def test_settles_late(self):
+        # Of macros .clang-format does not name (StatementMacros) each pass gives one more a line of its own.
+        entries = ''.join(f'\tMAKE_THE_NAME_OF_THE_ERROR(E_THE_NUMBER_{n}_OF_ALL_THE_ERRORS)\n' for n in range(12))
+        text = f'void F ()\n{{\n{entries}}}\n'
+        joined = text.replace(')\n\tMAKE_THE_NAME_OF_THE_ERROR(E_THE_NUMBER_1_', ') MAKE_THE_NAME_OF_THE_ERROR(E_THE_NUMBER_1_')
+        self.assertNotEqual(joined, text)
+        self.assertEqual(laid_out(joined), text)
+
     def test_does_not_settle(self):
         class Fighting(Style.Worker):
             def lay_out(self, items, texts):
@@ -678,6 +773,28 @@ const std::array<float3, 2> Rows = { {
             with self.subTest(wrong=wrong):
                 self.assertEqual(same.count(part), 1)
                 self.assertEqual(Style.lost(old, same.replace(part, wrong)), line)
+
+    def test_a_blank_that_parts_or_joins(self):
+        old = (b'#define BOTH(A) (A)\n#define NONE (A)\nint F (int* A)\n{\n\treturn B - -1 + +C & &D | E->*F ? G::H : "%" PRIx64 L"x"sv;\n}\n'
+               b'std::vector<std::vector<int>> V;\n')
+        self.assertIsNone(Style.lost(old, old.replace(b'>>', b'> >').replace(b' - -1', b'\n\t\t- -1').replace(b'int* A', b'int *A')))
+        for part, wrong, line in ((b'BOTH(A)', b'BOTH (A)', 1), (b'NONE (A)', b'NONE(A)', 2), (b'- -1', b'--1', 5), (b'+ +C', b'++C', 5),
+                                  (b'& &D', b'&&D', 5), (b'->*', b'-> *', 5), (b'::H', b': :H', 5), (b'"%" P', b'"%"P', 5),
+                                  (b'L"x"', b'L "x"', 5), (b'"sv', b'" sv', 5)):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(old.count(part), 1)
+                self.assertEqual(Style.lost(old, old.replace(part, wrong)), line)
+
+    def test_a_number_is_one_piece(self):
+        # Its digit separators open no character literal, so a blank among the digits is seen.
+        old = b"const int64 A = 1'000'000ll + 0x1p-2 + .5e-3f + F ('a');\n"
+        self.assertIsNone(Style.lost(old, old.replace(b' + ', b' +\n\t')))
+        for wrong in (old.replace(b"1'000'", b"1' 000'"), old.replace(b'p-2', b'p - 2'), old.replace(b'.5', b'. 5')):
+            self.assertEqual(Style.lost(old, wrong), 1, wrong)
+
+    def test_a_header_is_cpp_whatever_it_holds(self):
+        # Half a subscript looks like a message of Objective-C to clang-format, which then refuses a header.
+        self.assertEqual(laid_out('int F()\n{\n\treturn Values[ns:\n}\n'), 'int F ()\n{\n\treturn Values[ns:\n}\n')
 
     def test_strings_of_several_lines_keep_their_blanks(self):
         source = 'const char* const Texts[] = { R"(first\n        second)", // why\n\t"third" };\n'

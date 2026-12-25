@@ -57,7 +57,9 @@ Style.py adds what clang-format cannot say:
 
 It also helps clang-format with one thing: a comment that goes on below the code it stands after stays aligned with its first
 line, and a comment on a line of its own stays with the code it is indented like (clang-format counts a tab as one column
-there, and moves such comments to and fro).
+there, and moves such comments to and fro). And a new macro that is written as a statement without a semicolon, as
+`FRT_FIELD(X)` is, goes into `StatementMacros` in `.clang-format`: else two of them on one line, and all that follows, are one
+statement to clang-format.
 
 These steps run over a file until they change nothing, since clang-format changes some of its own output: what one run leaves,
 the next finds right. Between `// clang-format off` and `// clang-format on` nothing is laid out.
