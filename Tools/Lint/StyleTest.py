@@ -650,6 +650,39 @@ const std::array<float3, 2> Rows = { {
         self.assertEqual(fights.unsettled, {2})
         self.assertIsNone(fights.text)      # it keeps the layout it had
 
+    def test_a_fault_changes_no_code(self):
+        class Faulty(Style.Worker):
+            def lay_out(self, items, texts):
+                return [super(Faulty, self).lay_out([item], [text.replace(b'Lost();', b'')])[0]
+                        for item, text in zip(items, texts)]
+
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            items = [Style.Item('Src/Fine.cpp', None, b'void F() {\n  Kept();\n}\n'),
+                     Style.Item('Src/Faulty.cpp', None, b'void F() {\n  Kept();\n  Lost();\n}\n')]
+            fine, faulty = Faulty(Style.ENGINE_ROOT, scratch).check(items, True, False)
+        self.assertEqual((fine.text, fine.lost), (b'void F ()\n{\n\tKept();\n}\n', None))
+        self.assertEqual((faulty.text, faulty.unsettled, faulty.lost), (None, None, 3))
+
+    def test_what_a_layout_may_change(self):
+        old = (b'#define TWICE(X) \\\n\t((X) + (X))\n#if FRT_X\nstruct A : B { void F () override; };\n#endif\n'
+               b'void G ()\n{\n\tif (a) Run("a  b", 1);   // why  so\n}\n')
+        same = (b'#define TWICE(X) ((X) + (X))\n#if FRT_X\nstruct A : B\n{\n\tvirtual void F () override;\n};\n#endif\n'
+                b'void G ()\n{\n\tif (a)\n\t{\n\t\tRun(\n\t\t\t"a  b", 1);   // why so\n\t}\n}\n')
+        self.assertIsNone(Style.lost(old, old))
+        self.assertIsNone(Style.lost(old, same))
+        for part, wrong, line in ((b'"a  b"', b'"a b"', 8), (b'// why so', b'// why', 8), (b'\n\t}\n}', b'\n}', 9),
+                                  (b'void G', b'voidG', 6), (b', 1);', b', 1)', 8), (b'"a  b", 1)', b'1, "a  b")', 8),
+                                  (b'(X))\n#if', b'(X)) #if', 2), (b'#endif\nvoid G ()', b'#endif void G ()', 5),
+                                  (b'#if FRT_X\n', b'#if FRT_X\n#if FRT_Y\n', 4), (b'(X) + (X)', b'(X) +\n(X)', 2),
+                                  (b'"a  b", 1);   // why so', b'"a  b",   // why so\n1);', 8), (b'Run(', b'Run(Run(', 8)):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(same.count(part), 1)
+                self.assertEqual(Style.lost(old, same.replace(part, wrong)), line)
+
+    def test_strings_of_several_lines_keep_their_blanks(self):
+        source = 'const char* const Texts[] = { R"(first\n        second)", // why\n\t"third" };\n'
+        self.assertIn('R"(first\n        second)"', laid_out(source))
+
 
 class Scope(unittest.TestCase):
     def test_excluded(self):

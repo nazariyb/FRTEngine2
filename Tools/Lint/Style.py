@@ -14,7 +14,8 @@ Four steps over each C++ file in scope:
   4. the naming rules (NAME001-NAME011), read with tree-sitter: reported, never fixed, since a rename reaches
      every use and only a person can pick the meaning a name should carry.
 Steps 1 to 3 run again until they change nothing (clang-format changes some of its own output), so a check after --fix
-finds nothing left. A file that does not settle in MAX_PASSES keeps its layout and is named (STYLE002).
+finds nothing left. A file that does not settle in MAX_PASSES keeps its layout and is named (STYLE002), and so does one
+whose layout would say anything else than the code did (STYLE003; see lost): no fault of a step gets into a file.
 
 Which files and lines:
   (default)      the working tree against HEAD: modified, added and untracked C++ files
@@ -33,7 +34,7 @@ With both made, every name of a file is checked.
 
 Without --fix, it reports what --fix would change and every naming problem, and exits 1 when there is any. With --fix,
 it applies the layout (with --staged: to the index, then to the working file, merged with unstaged edits) and exits 1
-only for naming problems and files that do not settle. Exit 2: the tools could not run. A declaration whose line says
+only for naming problems and files that keep their layout (STYLE002, STYLE003). Exit 2: the tools could not run. A declaration whose line says
 NOLINT(naming), or whose line above says NOLINTNEXTLINE(naming), is not checked (a name std or a third-party API fixes).
 
 Many files are shared out among processes (--jobs=<n>: at most n, 1 for none); what is said, and its order, is the same.
@@ -756,6 +757,57 @@ TOKENS = re.compile(rb'//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z)'
 FORMAT_SWITCH = re.compile(rb'(?://|/\*)\s*clang-format (off|on)\b')
 
 
+PIECES = re.compile(TOKENS.pattern + rb'|\\\n|\n|[0-9A-Za-z_\x80-\xff]+|\S', re.DOTALL)
+MAY_ADD = (b'virtual', b'{', b'}')      # what the layout steps write: add_virtual, and InsertBraces around one-line bodies
+
+
+def pieces_of(data):
+    """What a text says, without how it is laid out: its words, signs and literals, its comments without the blanks in
+    them, and where each directive ends; and at which byte each of them begins."""
+    pieces, starts = [], []
+    bFirst, bDirective = True, False        # on its line; the line is a directive's
+    for match in PIECES.finditer(data):
+        piece = match.group(0)
+        if piece == b'\\\n':
+            continue
+        if piece == b'\n':
+            bFirst = True
+            if not bDirective:
+                continue
+            bDirective = False
+        elif piece.startswith((b'//', b'/*')):
+            piece = b''.join(piece.replace(b'\\\n', b'').split())
+        else:
+            bDirective = bDirective or bFirst and piece == b'#'
+            bFirst = False
+        pieces.append(piece)
+        starts.append(match.start())
+    if bDirective:
+        pieces.append(b'\n')       # the last line ends its directive too
+        starts.append(len(data))
+    return pieces, starts
+
+
+def lost(old, new):
+    """The first line (1-based) of old that new no longer says, None when it says all of it. A layout step may move the
+    white space between the pieces and add those of MAY_ADD, nothing else: whatever goes wrong in one, or in
+    clang-format, no file is written that means something else."""
+    pieces, starts = pieces_of(old)
+    now, _ = pieces_of(new)
+    at = braces = 0
+    for piece in now:
+        if at < len(pieces) and piece == pieces[at]:
+            at += 1
+        elif piece in MAY_ADD:
+            braces += (piece == b'{') - (piece == b'}')
+        else:
+            break
+    else:
+        if at == len(pieces) and braces == 0:
+            return None
+    return old.count(b'\n', 0, starts[min(at, len(starts) - 1)] if starts else 0) + 1
+
+
 def closed_lines(data):
     """The 0-based lines that begin inside a string or a comment, or where clang-format is switched off: text that is
     not laid out."""
@@ -1068,7 +1120,7 @@ def wrapped_conditionals(data, tree, changed):
 
 def on_one_line(code):
     """Code that clang-format wrapped, unwrapped; None if a line of it has to end where it does."""
-    if re.search(rb'//|/\*|R"|[{;]\n|\n#', code):
+    if re.search(rb'//|/\*|R"|\\\n|[{;]\n|\n[ \t]*#', code):
         return None
     return re.sub(rb'\n[ \t]*', b' ', re.sub(rb'(?<=[(\[<])\n[ \t]*|\n[ \t]*(?=\.|->)', b'', code))
 
@@ -1092,7 +1144,10 @@ def wrapped_lists(data, tree, changed):
         done = node.end_byte    # those in it are the next pass's: they may fit then
         outer = indentation(lines[first])
         if any(c.type == 'comment' for c in node.children):
-            rows = data[opening.end_byte:closing.start_byte].strip().split(b'\n')
+            rows = data[opening.end_byte:closing.start_byte].strip()
+            if closed_lines(rows):
+                continue        # a string or a comment of several lines, whose blanks are its own
+            rows = rows.split(b'\n')
         else:
             starts = [c.start_byte for c in items]
             rows = [data[a:b].strip() for a, b in zip(starts, [*starts[1:], closing.start_byte])]
@@ -1258,7 +1313,7 @@ def lambdas_in_lists(data, tree, changed):
 def join(lines, number, parentheses, changed):
     """Moves a line up behind the parenthesis that ends the line above, one of those given, for as long as it fits."""
     while number > 0 and (number - 1, len(lines[number - 1]) - 1) in parentheses and (
-            touches(changed, number, number + 1)
+            touches(changed, number, number + 1) and not lines[number].lstrip().startswith(b'#')
             and columns(lines[number - 1] + lines[number].lstrip()) <= COLUMN_LIMIT):
         lines[number - 1:number + 1] = [lines[number - 1] + lines[number].lstrip()]
         number -= 1
@@ -2060,13 +2115,15 @@ FILE_BYTES = 10_000     # what a file costs beside its text
 
 class Outcome:
     """What a worker found out about an item: the text its layout should be (None: it is right as it is) and how that
-    differs, the lines that do not settle (None: they do), and the names that break a rule."""
+    differs, the lines that do not settle (None: they do), the first line the layout would lose something of (None: it
+    keeps all), and the names that break a rule."""
 
-    def __init__(self, text=None, difference=None, unsettled=None, problems=()):
+    def __init__(self, text=None, unsettled=None, lost=None):
         self.text = text
-        self.difference = difference
+        self.difference = None
         self.unsettled = unsettled
-        self.problems = list(problems)
+        self.lost = lost
+        self.problems = []
 
 
 class Worker:
@@ -2087,8 +2144,10 @@ class Worker:
     def check(self, items, bFix, bNaming):
         """The Outcome of each item. It writes nothing outside the scratch folder."""
         texts, unsettled = self.settle(items)
-        outcomes = [Outcome(text if text != item.new else None, None, lines)
-                    for item, text, lines in zip(items, texts, unsettled)]
+        missed = [lost(item.new, text) if text != item.new else None for item, text in zip(items, texts)]
+        texts = [text if line is None else item.new for item, text, line in zip(items, texts, missed)]
+        outcomes = [Outcome(text if text != item.new else None, lines, line)
+                    for item, text, lines, line in zip(items, texts, unsettled, missed)]
         # The names are read where the line numbers will be true: in the laid-out text once a fix writes it.
         finals = [text if bFix else item.new for item, text in zip(items, texts)]
         if bNaming:
@@ -2279,6 +2338,7 @@ def run(args):
     formatted = []
     unformatted = []
     unsettled = []
+    refused = []
     warnings = []
     naming = []
     staged = []
@@ -2287,6 +2347,8 @@ def run(args):
             naming += [(item.path, problem) for problem in outcome.problems]
             if outcome.unsettled is not None:
                 unsettled.append((item.path, outcome.unsettled))
+            elif outcome.lost is not None:
+                refused.append((item.path, outcome.lost))
             elif outcome.text is None:
                 continue
             elif not args.fix or item.write is None:
@@ -2311,10 +2373,10 @@ def run(args):
         # A type, macro or namespace that another file already declares was moved here: legacy too.
         known = declared_elsewhere(git, git.merge_base(args.base) if args.base else 'HEAD', [p for _, p in naming])
         naming = [(path, problem) for path, problem in naming if (problem.category, problem.name) not in known]
-    return report(args, formatted, unformatted, unsettled, warnings, naming)
+    return report(args, formatted, unformatted, unsettled, refused, warnings, naming)
 
 
-def report(args, formatted, unformatted, unsettled, warnings, naming):
+def report(args, formatted, unformatted, unsettled, refused, warnings, naming):
     if args.claude_hook:
         if formatted:
             context = 'Tools/Lint/Style.py laid out ' + '; '.join(
@@ -2337,13 +2399,16 @@ def report(args, formatted, unformatted, unsettled, warnings, naming):
     for path, lines in unsettled:
         print(f'STYLE002 {path}: lines {describe_lines(lines)} change on every run of the layout, so the file keeps '
               'the one it has: write them another way (a comment after code that goes on below it does this at times).')
+    for path, line in refused:
+        print(f'STYLE003 {path}:{line}: the layout would change what the code says from this line on, so the file keeps the '
+              'one it has: a fault of Tools/Lint/Style.py, to be mended there. Until then, write the line another way.')
     for path, problem in naming:
         hint = f' (e.g. {problem.hint})' if problem.hint else ''
         print(f'{problem.code} {path}:{problem.line}: {problem.what}: {problem.rule}{hint}')
     if naming:
         print(f'Style: {len(naming)} name(s) break the naming rules (Docs/CodeStyle.md, "Naming"). A name std or a '
               'third-party API fixes takes // NOLINT(naming) on its line, or // NOLINTNEXTLINE(naming) above it.')
-    return 1 if naming or unformatted or unsettled else 0
+    return 1 if naming or unformatted or unsettled or refused else 0
 
 
 class Arguments:

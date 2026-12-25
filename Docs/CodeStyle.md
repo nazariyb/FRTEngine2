@@ -167,6 +167,7 @@ A name std or a third-party API requires and the rules above do not foresee take
 | `STYLE000` | the check could not run (no Python 3.11 for the hook) |
 | `STYLE001` | lines not laid out (without `--fix`) |
 | `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
+| `STYLE003` | a layout that would change what the code says, a fault of Style.py: the file keeps the one it has |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
 | `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
 | `NAME003` | a function name |
