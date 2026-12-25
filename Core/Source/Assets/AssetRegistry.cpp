@@ -277,6 +277,7 @@ void MergeDelta (SRegistryDelta& To, SRegistryDelta&& From)
 	if (From.ValidatedAtRevision != 0u && (To.ValidatedAtRevision == 0u || From.ValidatedAtRevision < To.ValidatedAtRevision))
 	{
 		To.ValidatedAtRevision = From.ValidatedAtRevision;
+		To.ValidatedIn = std::move(From.ValidatedIn);
 	}
 }
 
@@ -2655,17 +2656,16 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		auto job = std::make_shared<std::pair<std::vector<SAnalyzeRequest>, SAnalyzeOutcome>>();
 		job->first = std::move(Requests);
 		std::shared_ptr<const CRegistryView> view = Store->Acquire();   // what the job's validators look things up in
-		const uint64 viewRevision = view->GetRevision();
 		Pool.Submit(jobs::EWorkPriority::Normal, CancelGroup,
 			[job, rules = Rules.get(), mounts = Mounts.get(), retries = Desc.SourceChangedRetries, changing = SourceChangedForTest,
-				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view = std::move(view)] ()
+				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view] ()
 			{
 				job->second = RunAnalyze(job->first, *rules, *mounts, retries, changing, hook, treeCache, view.get());
 			},
-			[this, PassId, job, viewRevision, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
+			[this, PassId, job, view, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
 			{
 				guard.Dismiss();
-				OnAnalyzed(PassId, std::move(job->second), epoch, viewRevision);
+				OnAnalyzed(PassId, std::move(job->second), epoch, std::move(view));
 			});
 	}
 
@@ -2679,8 +2679,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		CheckPassDone(PassId);
 	}
 
-	// ViewRevision: the revision of the view the job analyzed under (SRegistryDelta::ValidatedAtRevision).
-	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch, uint64 ViewRevision)
+	// View: the view the job analyzed under (SRegistryDelta::ValidatedIn).
+	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch, std::shared_ptr<const CRegistryView> View)
 	{
 		--AnalyzeTasksInFlight;
 		SPass& pass = Passes.at(PassId);
@@ -2708,7 +2708,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		if (!delta.IsEmpty())
 		{
-			delta.ValidatedAtRevision = ViewRevision;
+			delta.ValidatedAtRevision = View->GetRevision();
+			delta.ValidatedIn = std::move(View);
 			pass.bFilesChanged = pass.bFilesChanged || ChangesFiles(delta);
 			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Epoch, std::move(deferred) });
 			++pass.PendingDeltas;
@@ -3345,7 +3346,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		std::vector<STagDecl> Tags;                 // a data asset's computed tags
 		std::vector<std::vector<STagDecl>> RowTags; // each row's
 		std::vector<SDiagnostic> Diagnostics;
-		uint64 BeganAtRevision = 0u;               // Live()'s revision as the step began (SRegistryDelta::ValidatedAtRevision)
+		std::shared_ptr<const CRegistryView> BeganIn;   // the view as the step began (SRegistryDelta::ValidatedIn)
 	};
 
 	[[nodiscard]] bool HasDeferredWork () const noexcept
@@ -3483,7 +3484,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		SDeferredRun& run = DeferredCurrent.emplace();
 		run.Item = std::move(Item);
-		run.BeganAtRevision = Store->GetRevision();
+		run.BeganIn = Store->Acquire();
 		run.Input = std::move(*input);
 		if (run.Item.RowType != reflect::InvalidTypeId)
 		{
@@ -3537,9 +3538,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
 	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
-	 * view per slice, not per record. A bounded call leaves a table's follow-up to the next call, which starts with it, when
-	 * what is left of its budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at
-	 * once.
+	 * view per slice, not per record. A step resumed from an earlier call has a commit of its own when others came since it
+	 * began. A bounded call leaves a table's follow-up to the next call, which starts with it, when what is left of its
+	 * budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at once.
 	 */
 	void RunDeferredSlice (double BudgetMs)
 	{
@@ -3619,6 +3620,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				RetireDeferred(run.Item);
 			}
 			DeferredCurrent.reset();
+			if (Batch.ValidatedIn != nullptr && Batch.ValidatedIn->GetRevision() != Store->GetRevision())
+			{
+				// A step resumed from an earlier call, with commits since it began. A delta's records are judged against the one
+				// view it names (MarkStaleValidations), and the steps that follow begin with the present one.
+				CommitDelta(std::move(Batch));
+				Batch = SRegistryDelta {};
+			}
 			if (Spent())
 			{
 				return;
@@ -3642,10 +3650,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return false;
 		}
 		const CRegistryView& view = Store->Live();
-		if (Batch.ValidatedAtRevision == 0u || Run.BeganAtRevision < Batch.ValidatedAtRevision)
-		{
-			Batch.ValidatedAtRevision = Run.BeganAtRevision;   // its rows ran over slices, commits between them
-		}
+		Batch.ValidatedAtRevision = Run.BeganIn->GetRevision();   // the same for every step of the batch (RunDeferredSteps)
+		Batch.ValidatedIn = Run.BeganIn;
 		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
 		computed.FileMountPath = Run.Item.Path;
 		computed.Type = Run.Item.Type;
@@ -3778,6 +3784,15 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				}
 				dirty.insert(dirty.end(), item.Delta.FileRemoves.begin(), item.Delta.FileRemoves.end());
 				dirty.insert(dirty.end(), item.Delta.FolderRemoves.begin(), item.Delta.FolderRemoves.end());
+			}
+			if (item.Pass != 0u && item.Delta.ValidatedIn == nullptr)
+			{
+				// Records re-evaluated from the pass's view, not analyzed: a commit since that view may have flagged one, or
+				// brought its main-thread step's tags.
+				for (SRecordUpsert& upsert : item.Delta.RecordUpserts)
+				{
+					KeepLiveState(Store->Live(), upsert);
+				}
 			}
 			CommitDelta(std::move(item.Delta));
 			QueueDeferred(std::move(item.Deferred), item.Epoch);

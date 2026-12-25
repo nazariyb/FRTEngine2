@@ -104,8 +104,9 @@ FRT_CORE_API void RunValidators (reflect::TypeId Type, const void* Object, const
  * view on a worker, Live() on the owner thread), answered from the view's per-commit indices: FindPrimary is
  * CRegistryView::FindPrimary (Alias:Name under the portable fold; a NAME001 duplicate finds nothing); FindRow a table's
  * row by key (exact, else the pinned row whose pin is that key's derived id: its key before a rename) or by RowId (its
- * SubId, else the alias index: a pinned row's current key, a renamed CSV row, the id ledger); GetTag a tag of an asset or
- * of one of its rows found the same way.
+ * SubId, a sub-asset's too, else the alias index: a pinned row's current key, a renamed CSV row, the id ledger); GetTag a tag
+ * of an asset or of one of its rows found the same way. A retired id - a consolidated GUID, a line of the id ledger - leads
+ * where the registry resolves a reference by it (REF006); such a lookup, and one that finds nothing, reads the alias entries.
  */
 [[nodiscard]] FRT_CORE_API reflect::SValidateLookup MakeViewLookup (const CRegistryView& View) noexcept;
 }

@@ -96,6 +96,36 @@ struct SStoredFile
 // (a GUID that a broken meta changes while the record's import is blocked).
 [[nodiscard]] FRT_CORE_API SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Record);
 
+/**
+ * What the registry itself writes to a record between two analyses, taken from Live into an upsert made from an older view
+ * (MakeRecordUpsertFromView), which would otherwise put the record back to what it was in that view: the StaleTags a commit gave
+ * it since (a validator's result that no longer holds, DATA007 or a pass; a type table dropped), and the computed tags its
+ * main-thread step brought. A re-evaluation reads no file and validates nothing, so it settles neither. Called right before
+ * the upsert commits.
+ */
+inline void KeepLiveState (const CRegistryView& Live, SRecordUpsert& Upsert)
+{
+	const std::optional<SStoredFile> stored = FindStoredFile(Live, Upsert.FileMountPath);
+	if (!stored.has_value() || !stored->Record.IsValid() || stored->Type != Upsert.Type)
+	{
+		return;
+	}
+	constexpr ERecordFlags kept = ERecordFlags::StaleTags | ERecordFlags::TagsPending;
+	ERecordFlags flags = stored->Flags;
+	const bool bStepEnded = HasAnyFlags(Upsert.Flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::TagsPending);
+	if (bStepEnded || stored->bPendingType)
+	{
+		SRecordUpsert live = MakeRecordUpsertFromView(Live, stored->Record);
+		flags = live.Flags;   // without the store's own StaleTags of a type this process lacks
+		if (bStepEnded)
+		{
+			Upsert.Tags = std::move(live.Tags);
+			Upsert.SubEntries = std::move(live.SubEntries);
+		}
+	}
+	Upsert.Flags = (Upsert.Flags & ~kept) | (flags & kept);
+}
+
 // The former names a record's meta lists, as stored (CRegistryView::ForEachFormerName gives the claims made of them).
 [[nodiscard]] FRT_CORE_API std::vector<FString> GetStoredFormerNames (const CRegistryView& View, SRecordId Record);
 // The aliases (its sub-entries' renamed ones, then the meta's Aliases), former paths and former names a record has from its

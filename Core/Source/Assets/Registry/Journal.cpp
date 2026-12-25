@@ -1154,8 +1154,11 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 				return;
 			}
 			// The validators' view against the commit's own revision, in the journal's numbering, which the replaying
-			// store does not share: whether another commit came between is all a replay can use.
+			// store does not share: it can make the view again from the commits it replays, by their number.
 			const uint64 validated = delta->ValidatedAtRevision;
+			const auto seen = validated != 0u ? std::upper_bound(contents.Revisions.begin(), contents.Revisions.end(), validated) : contents.Revisions.end();
+			contents.ValidatedAfter.push_back(validated != 0u && validated < contents.JournalBase ? ViewBeforeJournal
+				: static_cast<uint32>(seen - contents.Revisions.begin()));
 			delta->ValidatedAtRevision = validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
 			contents.Deltas.push_back(std::move(*delta));
 		}

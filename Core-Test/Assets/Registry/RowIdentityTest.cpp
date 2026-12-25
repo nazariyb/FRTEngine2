@@ -438,6 +438,73 @@ TEST(RowIdentityTest, TheValidatorsLookupsAnswerFromTheViewsIndicesThroughPinsAn
 	EXPECT_FALSE(lookup.GetTag(lookup.Context, table, MakeRowId("Shotgun"), "Damage", &value));
 }
 
+// The references the registry resolves through a retired id (REF006) lead a validator's lookup to the same record and entry,
+// though all it has of an asset is the 64 bits of its id; and a sub-asset is found by its id, renamed or not, as by the id
+// its label has now.
+TEST(RowIdentityTest, TheValidatorsLookupsFollowRetiredIdsAndFindASubAssetByItsId)
+{
+	const SRowIdTypes types;
+	constexpr FStringView heroPath = "/Project/Data/Hero.gltf";
+	const SGuid consolidated = GuidOf("/Project/Data/OldAmmo.frt");   // a whole GUID the table's meta lists
+	const SGuid retired = GuidOf("/Project/Data/OlderAmmo.frt");      // one that only a line of the id ledger knows
+	const SGuid retiredHero = GuidOf("/Project/Data/OldHero.gltf");
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	SRecordUpsert table = MakeTable(AmmoPath, types.Ammo, { { "Pistol9" }, { "Rifle556", MakeRowId("Rifle") } });
+	table.Aliases.push_back(SAssetId { consolidated, 0u });
+	AddRecord(delta, std::move(table));
+	SRecordUpsert hero = query_test::MakeRecord(heroPath, reflect::core_types::Get().Model, "Model.Gltf");
+	hero.SubEntries = { SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Torso"), reflect::core_types::Get().Mesh, ERecordFlags::None, { query_test::Int("VertexCount", 7) } },
+		SSubEntryDecl { "mesh:Head", MakeSubId("mesh:Head"), reflect::core_types::Get().Mesh, ERecordFlags::None, { query_test::Int("VertexCount", 9) } } };
+	AppendRenamedSubAliases(hero.Guid, hero.SubEntries, hero.Aliases);
+	hero.Aliases.push_back(SAssetId { retiredHero, 0u });
+	AddRecord(delta, std::move(hero));
+	delta.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { retired, MakeRowId("Musket") }, SAssetId { GuidOf(AmmoPath), MakeRowId("Pistol9") } },
+		SIdLedgerAlias { SAssetId { GuidOf(AmmoPath), MakeRowId("Pistol") }, SAssetId { GuidOf(AmmoPath), MakeRowId("Pistol9") } } } });
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const reflect::SValidateLookup lookup = validation::MakeViewLookup(view);
+	const auto rowOf = [&] (const SGuid& Table, FStringView Key, uint64 RowId) -> uint64
+	{
+		uint64 row = 0u;
+		return lookup.FindRow(lookup.Context, MakeAssetId64(SAssetId { Table, 0u }), Key, RowId, &row) ? row : 0u;
+	};
+	const auto tagOf = [&] (const SAssetId& Asset, uint64 RowId, FStringView Key) -> int64
+	{
+		reflect::SComputedValue value;
+		return lookup.GetTag(lookup.Context, MakeAssetId64(Asset), RowId, Key, &value) ? static_cast<int64>(value.Bits) : -1;
+	};
+	const uint64 rifle = MakeRowId("Rifle");
+	const uint64 pistol = MakeRowId("Pistol9");
+
+	EXPECT_EQ(rowOf(consolidated, FStringView(), pistol), pistol);
+	EXPECT_EQ(rowOf(consolidated, FStringView(), rifle), rifle);
+	EXPECT_EQ(rowOf(consolidated, "Pistol9", 0u), pistol);
+	EXPECT_EQ(rowOf(consolidated, FStringView(), MakeRowId("Shotgun")), 0u);
+	EXPECT_EQ(rowOf(retired, FStringView(), MakeRowId("Musket")), pistol) << "by the ledger's line of that very id";
+	EXPECT_EQ(rowOf(retired, FStringView(), pistol), 0u) << "the ledger says nothing of the GUID's other rows";
+	EXPECT_EQ(rowOf(GuidOf("/Project/Data/Never.frt"), FStringView(), pistol), 0u);
+	EXPECT_EQ(rowOf(GuidOf(AmmoPath), FStringView(), MakeRowId("Pistol")), pistol) << "a line of the ledger for a row of the table itself";
+	EXPECT_EQ(rowOf(GuidOf(AmmoPath), "Pistol", 0u), 0u) << "the ledger keeps ids: a reference by the key alone dangles";
+	EXPECT_FALSE(view.FindPrimaryText("DataTable:Ammo#Pistol").has_value()) << "and so says the registry";
+	EXPECT_EQ(tagOf(SAssetId { consolidated, 0u }, pistol, "Damage"), 10);
+	EXPECT_EQ(tagOf(SAssetId { retired, 0u }, MakeRowId("Musket"), "Damage"), 10);
+
+	const SGuid heroGuid = GuidOf(heroPath);
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Head")), MakeSubId("mesh:Head"));
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Torso")), MakeSubId("mesh:Torso")) << "the renamed one, by its own id";
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Body")), MakeSubId("mesh:Torso")) << "and by the id of its label";
+	EXPECT_EQ(rowOf(heroGuid, FStringView(), MakeSubId("mesh:Tail")), 0u);
+	EXPECT_EQ(tagOf(SAssetId { heroGuid, MakeSubId("mesh:Head") }, 0u, "VertexCount"), 9);
+	EXPECT_EQ(tagOf(SAssetId { heroGuid, MakeSubId("mesh:Body") }, 0u, "VertexCount"), 7) << "a sub-asset's whole id, by its label's";
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Head") }, 0u, "VertexCount"), 9) << "under the consolidated GUID";
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Torso") }, 0u, "VertexCount"), 7);
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Body") }, 0u, "VertexCount"), -1) << "the label is newer than the GUID's end";
+	EXPECT_FALSE(view.Find(SAssetId { retiredHero, MakeSubId("mesh:Body") }).has_value()) << "and the registry finds nothing by it either";
+	EXPECT_EQ(tagOf(SAssetId { retiredHero, MakeSubId("mesh:Tail") }, 0u, "VertexCount"), -1);
+}
+
 
 // ---------------- REF002 ----------------
 
@@ -494,6 +561,103 @@ TEST(RowIdentityTest, AReferenceToARowItsTableLostIsRef002NamingTheKeyThatAppear
 	const std::vector<SDiagnostic> stale = ProblemsAt(store.Live(), "/Project/Ghost.frt", Ref002);
 	ASSERT_EQ(stale.size(), 1u);
 	EXPECT_FALSE(FindRowPinFix(store.Live(), stale[0]).has_value());
+}
+
+TEST(RowIdentityTest, ANameReferenceThatLeadsNowhereIsJudgedAgainAsTheRowsOfItsTableChange)
+{
+	// "DataTable:Ammo#Ghost" leads nowhere all along, and what is wrong with it changes: no table of that name is no REF002 of
+	// a row's, a table without the row is, and the pin that a key which appeared as Ghost went could take is offered while
+	// that key is there. A store that adopts the image has the same problems, but for what only this process saw go.
+	const SRowIdTypes types;
+	CRegistryStore store;
+	SRegistryDelta first = MakeMounts();
+	AddRecord(first, MakeAsset("/Project/ByName.frt", types.Rifle, { NameEdge("DataTable:Ammo#Ghost", types.Ammo) }));
+	store.Commit(std::move(first));
+	const auto commitTable = [&] (std::initializer_list<SRow> Rows)
+	{
+		SRegistryDelta delta;
+		AddRecord(delta, MakeTable(AmmoPath, types.Ammo, Rows));
+		store.Commit(std::move(delta));
+	};
+	const auto dangling = [&]
+	{
+		CRegistryStore adopted;
+		adopted.AdoptImage(store.Live().ExportImage({}), 1u);
+		const std::vector<SDiagnostic> problems = ProblemsAt(store.Live(), "/Project/ByName.frt", Ref002);
+		EXPECT_EQ(problems.size(), ProblemsAt(adopted.Live(), "/Project/ByName.frt", Ref002).size()) << Describe(problems).CStr();
+		return problems;
+	};
+	EXPECT_EQ(dangling().size(), 0u) << "no table";
+	commitTable({ { "Rifle" } });
+	EXPECT_EQ(dangling().size(), 1u) << "a table without the row";
+	commitTable({ { "Rifle" }, { "Ghost" } });
+	EXPECT_EQ(dangling().size(), 0u);
+	commitTable({ { "Rifle" }, { "Spectre" } });
+	std::vector<SDiagnostic> problems = dangling();
+	ASSERT_EQ(problems.size(), 1u);
+	EXPECT_TRUE(FindRowPinFix(store.Live(), problems[0]).has_value()) << problems[0].Message.CStr();
+	commitTable({ { "Rifle" } });
+	problems = dangling();
+	ASSERT_EQ(problems.size(), 1u);
+	EXPECT_FALSE(problems[0].Message.View().Contains("Spectre")) << problems[0].Message.CStr();
+	SRegistryDelta removal;
+	removal.FileRemoves = { FString(AmmoPath) };
+	store.Commit(std::move(removal));
+	EXPECT_EQ(dangling().size(), 0u) << "no table again";
+}
+
+TEST(RowIdentityTest, AReferenceByPathIntoACopyWithItsOriginalsGuidIsCheckedAgainstTheCopysOwnRows)
+{
+	// A copied table has its original's GUID until it is given its own, so the ids of their rows are the same ones. A path names
+	// the copy, and what it finds there is the copy's: its row, the type of its row, and no row once the copy lost it.
+	const SRowIdTypes types;
+	constexpr FStringLiteral copyPath = "/Project/Data/Copy.frt";   // Ammo.frt is the one that answers for the GUID
+	const auto makeCopy = [&] (const SGuid& Guid, reflect::TypeId RowType, std::initializer_list<SRow> Rows)
+	{
+		SRecordUpsert table = MakeTable(copyPath, RowType, Rows);
+		table.Guid = Guid;
+		table.Aliases.clear();
+		AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+		return table;
+	};
+	const SGuid shared = GuidOf(AmmoPath);
+	CRegistryStore store;
+	const auto commitCopy = [&] (SRecordUpsert&& Table)
+	{
+		SRegistryDelta delta;
+		AddRecord(delta, std::move(Table));
+		store.Commit(std::move(delta));
+	};
+	const auto problems = [&] { return FString::Format("{} of REF002, {} of REF003", ProblemsAt(store.Live(), "/Project/ByPath.frt", Ref002).size(), ProblemsAt(store.Live(), "/Project/ByPath.frt", Ref003).size()); };
+	SRegistryDelta first = MakeMounts();
+	AddRecord(first, MakeTable(AmmoPath, types.Ammo, { { "Gold", 0u, "Tin" } }));
+	AddRecord(first, makeCopy(shared, types.Ammo, { { "Gold" }, { "Tin" } }));
+	SEdgeDecl edge = registry_test::MakePathEdge("/Project/Data/Copy.frt#Tin");
+	edge.Flags = EDepFlags::Declared | EDepFlags::Row;
+	edge.FieldPath = "Ammo";
+	edge.ExpectedType = types.Ammo;
+	AddRecord(first, MakeAsset("/Project/ByPath.frt", types.Rifle, { edge }));
+	store.Commit(std::move(first));
+	EXPECT_EQ(problems(), "0 of REF002, 0 of REF003") << "the copy has the row";
+	commitCopy(makeCopy(shared, types.Perk, { { "Gold" }, { "Tin" } }));
+	EXPECT_EQ(problems(), "0 of REF002, 1 of REF003") << "of another type now";
+	commitCopy(makeCopy(shared, types.Ammo, { { "Gold" } }));
+	EXPECT_EQ(problems(), "1 of REF002, 0 of REF003") << "the original's row Gold has Tin's id, and is none of the copy's";
+	commitCopy(makeCopy(shared, types.Ammo, { { "Gold" }, { "Tin" } }));
+	commitCopy(makeCopy(GuidOf(copyPath), types.Ammo, { { "Gold" }, { "Tin" } }));
+	EXPECT_EQ(problems(), "0 of REF002, 0 of REF003") << "a GUID of its own";
+	commitCopy(makeCopy(shared, types.Ammo, { { "Gold" }, { "Tin" } }));
+	EXPECT_EQ(problems(), "0 of REF002, 0 of REF003") << "and the original's again";
+
+	// By the GUID it is the original that is asked: the id of its key Gold leads to its row, whatever row of the copy has that id.
+	SRegistryDelta byId;
+	AddRecord(byId, MakeAsset("/Project/ById.frt", types.Rifle, { IdEdge(AmmoPath, MakeRowId("Gold"), types.Ammo, "Ammo", EDepFlags::Row) }));
+	store.Commit(std::move(byId));
+	EXPECT_EQ(ResolvedPath(store.Live(), "/Project/ById.frt"), "/Project/Data/Ammo.frt#Gold");
+	const reflect::SValidateLookup lookup = validation::MakeViewLookup(store.Live());
+	uint64 row = 0u;
+	ASSERT_TRUE(lookup.FindRow(lookup.Context, MakeAssetId64(SAssetId { shared, 0u }), FStringView(), MakeRowId("Gold"), &row)) << "the validators' answer is the same";
+	EXPECT_EQ(row, MakeRowId("Tin"));
 }
 
 
@@ -997,6 +1161,95 @@ TEST(RowIdentityTest, TheNoticeOfARedirectNamesWhatTheReferenceGoesByAndNoPinOfT
 		const FString end = FString::Format("resolves to '/Project/Data/Ammo.frt#{}' through {}", c.Row, c.Cause);
 		EXPECT_TRUE(notice[0].Message.View().EndsWith(end)) << notice[0].Message.CStr();
 	}
+}
+
+TEST(RowIdentityTest, TheNoticeOfARedirectNamesThePinThatTakesARenamedRowsIdOverInPlaceAndTheReverse)
+{
+	// The row's id, key and type stay, and so does the alias of its key's id: how it keeps the id is all that changes.
+	const SRowIdTypes types;
+	CRegistryStore store;
+	const auto notice = [&] (SRow Row)
+	{
+		SRegistryDelta delta;
+		AddRecord(delta, MakeTable(AmmoPath, types.Ammo, { Row }));
+		store.Commit(std::move(delta));
+		const std::vector<SDiagnostic> notices = ProblemsAt(store.Live(), "/Project/ByKey.frt", Ref006);
+		return notices.size() == 1u ? notices[0].Message : FString("no notice");
+	};
+	SRegistryDelta first = MakeMounts();
+	AddRecord(first, MakeAsset("/Project/ByKey.frt", types.Rifle, { IdEdge(AmmoPath, MakeRowId("Rifle556"), types.Ammo, "Ammo", EDepFlags::Row) }));
+	store.Commit(std::move(first));
+	const SRow renamed { "Rifle556", 0u, "Rifle" };
+	const SRow pinned { "Rifle556", MakeRowId("Rifle") };
+	EXPECT_TRUE(notice(renamed).View().EndsWith("a renamed sub-asset or row (SubAssets.Renamed)"));
+	EXPECT_TRUE(notice(pinned).View().EndsWith("the row's $id pin (a renamed row keeps its old id)"));
+	EXPECT_TRUE(notice(renamed).View().EndsWith("a renamed sub-asset or row (SubAssets.Renamed)"));
+}
+
+TEST(RowIdentityTest, ALineAddedToTheLedgerChecksNoRecordThatGoesByAnotherLine)
+{
+	const SRowIdTypes types;
+	constexpr uint32 Count = 50u;
+	const auto line = [] (uint32 Index) { return SIdLedgerAlias { SAssetId { GuidOf(FString::Format("/Project/Gone/{}.frt", Index)), 0u }, SAssetId { GuidOf("/Project/A.frt"), 0u } }; };
+	CRegistryStore store;
+	SRegistryDelta first = MakeMounts();
+	SIdLedgerSet ledger { "Project", {} };
+	AddRecord(first, MakeAsset("/Project/A.frt", types.Sword));
+	for (uint32 i = 0u; i < Count; ++i)
+	{
+		ledger.Aliases.push_back(line(i));
+		SEdgeDecl edge;
+		edge.Target = ledger.Aliases.back().Retired;
+		edge.Flags = EDepFlags::Declared;
+		edge.FieldPath = "Gift";
+		edge.ExpectedType = types.Item;
+		AddRecord(first, MakeAsset(FString::Format("/Project/Shop_{}.frt", i), types.Shop, { edge }));
+	}
+	first.IdLedgers.push_back(ledger);
+	store.Commit(std::move(first));
+	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/Shop_7.frt", Ref006).size(), 1u);
+
+	SRegistryDelta added;
+	ledger.Aliases.push_back(line(Count));
+	added.IdLedgers.push_back(ledger);
+	store.Commit(std::move(added));
+	EXPECT_EQ(store.GetLastCommitStats().RecordsChecked, 0u);
+
+	SRegistryDelta taken;   // the line that Shop_7 goes by leads nowhere now
+	ledger.Aliases[7].Canonical.Guid = GuidOf("/Project/B.frt");
+	taken.IdLedgers.push_back(ledger);
+	store.Commit(std::move(taken));
+	EXPECT_EQ(store.GetLastCommitStats().RecordsChecked, 1u);
+	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/Shop_7.frt", Ref006).size(), 0u);
+}
+
+TEST(RowIdentityTest, ALostRowOfTheLedgersIsTheProblemOfTheTableThatAnswersForItsGuidAndALostSubAssetIsNone)
+{
+	const SRowIdTypes types;
+	constexpr FStringLiteral copyPath = "/Project/Data/Aaa.frt";   // before Ammo.frt: it takes the GUID over
+	constexpr FStringLiteral heroPath = "/Project/Hero.gltf";
+	CRegistryStore store;
+	SRegistryDelta first = MakeMounts();
+	first.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { SAssetId { GuidOf(AmmoPath), MakeRowId("Rifle556") }, SAssetId { GuidOf(AmmoPath), MakeRowId("Rifle") } },
+		SIdLedgerAlias { SAssetId { GuidOf(heroPath), MakeSubId("image:Pine") }, SAssetId { GuidOf(heroPath), MakeSubId("image:Oak") } } } });
+	AddRecord(first, MakeTable(AmmoPath, types.Ammo, { { "Tin" } }));
+	AddRecord(first, query_test::MakeRecord(heroPath, reflect::core_types::Get().Model, "Model.Gltf"));
+	store.Commit(std::move(first));
+	EXPECT_EQ(ProblemsAt(store.Live(), AmmoPath, Ref002).size(), 1u);
+	EXPECT_EQ(ProblemsAt(store.Live(), heroPath, Ref002).size(), 0u) << "a sub-asset is no row, and takes no pin";
+
+	SRegistryDelta copied;
+	SRecordUpsert copy = MakeTable(copyPath, types.Ammo, { { "Tin" } });
+	copy.Guid = GuidOf(AmmoPath);
+	AddRecord(copied, std::move(copy));
+	store.Commit(std::move(copied));
+	EXPECT_EQ(ProblemsAt(store.Live(), AmmoPath, Ref002).size(), 0u);
+	EXPECT_EQ(ProblemsAt(store.Live(), copyPath, Ref002).size(), 1u);
+
+	SRegistryDelta removal;
+	removal.FileRemoves = { FString(copyPath) };
+	store.Commit(std::move(removal));
+	EXPECT_EQ(ProblemsAt(store.Live(), AmmoPath, Ref002).size(), 1u);
 }
 
 TEST(RowIdentityTest, AnEntryThatLeadsNowhereLeavesNoIdOfAnAssetThatIsThereToTheAliasOfItsGuid)

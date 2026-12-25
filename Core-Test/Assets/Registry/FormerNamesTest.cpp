@@ -309,6 +309,30 @@ TEST(FormerNamesTest, ATextReferenceThroughAFormerNameResolvesAsARedirectAndFoll
 	EXPECT_EQ(PathOf(names.View(), names.View().FindPrimaryText("DataTable:Bullets#9mm")), "/Project/Data/Ammo.frt#9mm");
 }
 
+TEST(FormerNamesTest, TheNoticeOfAFormerNameFollowsTheNameThatItsAssetHasNow)
+{
+	// Its importer gives the asset another name at the same path, with the same former name in its meta.
+	FRT_TEST_MEMORY_POOL();
+	SNamesFixture names;
+	ASSERT_TRUE(names.Types.IsRegistered());
+	SRegistryDelta first;
+	SRecordUpsert shop = MakeNamed("/Project/Shop.frt", names.Types.Character);
+	shop.Edges = { MakeNameEdge("TestWeapon:Rifle", "Sidearm") };
+	Add(first, std::move(shop));
+	names.Store.Commit(std::move(first));
+	for (const FStringView name : { FStringView("Carbine"), FStringView("Musket"), FStringView("Carbine") })
+	{
+		SRegistryDelta delta;
+		SRecordUpsert weapon = MakeNamed("/Project/W/Long.frt", names.Types.Weapon, { "Rifle" });
+		weapon.PrimaryName = FString(name);
+		Add(delta, std::move(weapon));
+		names.Store.Commit(std::move(delta));
+		const std::vector<SDiagnostic> notices = GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006);
+		ASSERT_EQ(notices.size(), 1u);
+		EXPECT_TRUE(notices[0].Message.View().Contains(FString::Format("'TestWeapon:{}'", name))) << notices[0].Message.CStr();
+	}
+}
+
 // ---------------- Any order, any storage ----------------
 
 namespace

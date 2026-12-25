@@ -2461,8 +2461,10 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 				report.bJournalUsed = true;
 				report.bJournalTornTail = journal.bTornTail;
 				report.JournalMessage = journal.Message;
-				for (const SRegistryDelta& delta : journal.Deltas)
+				std::vector<uint32> replayed { static_cast<uint32>(loaded.JournalDeltas.size()) };   // after that many of the file's commits
+				for (uint32 commit = 0u; commit < journal.Deltas.size(); ++commit)
 				{
+					const SRegistryDelta& delta = journal.Deltas[commit];
 					SRegistryDelta part = FilterDeltaByMount(delta, [&] (FStringView MountName)
 					{
 						return std::any_of(report.Mounts.begin(), report.Mounts.end(), [&] (const FString& Name) { return Name.View() == MountName; });
@@ -2477,8 +2479,11 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 					}
 					if (!part.IsEmpty())
 					{
+						const uint32 seen = journal.ValidatedAfter[commit];
+						loaded.ValidatedAfter.push_back(seen != ViewBeforeJournal ? replayed[seen] : ViewBeforeJournal);
 						loaded.JournalDeltas.push_back(std::move(part));
 					}
+					replayed.push_back(static_cast<uint32>(loaded.JournalDeltas.size()));
 					++report.JournalCommits;
 				}
 			}
@@ -2504,8 +2509,36 @@ SSnapshotLoadResult AdoptSnapshots (CRegistryStore& Store, SLoadedSnapshots&& Lo
 		result.bAdoptedInBulk = !Store.GetLastCommitStats().bReplayedImage;
 	}
 	const uint64 start = platform::ReadTimestamp();
-	for (SRegistryDelta& delta : Loaded.JournalDeltas)
+	// A delta whose validators looked in a view of before an earlier commit is judged against that view here too
+	// (MarkStaleValidations): the store as it was after the commits that the view held, kept until the last delta that names it.
+	const uint32 count = static_cast<uint32>(Loaded.JournalDeltas.size());
+	const auto viewOf = [&] (uint32 Delta)
 	{
+		return Loaded.JournalDeltas[Delta].ValidatedAtRevision == ValidatedBeforeAnEarlierCommit ? Loaded.ValidatedAfter[Delta] : ViewBeforeJournal;
+	};
+	constexpr uint32 never = ~0u;
+	std::vector<uint32> lastNamed(count, never);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		if (const uint32 view = viewOf(i); view != ViewBeforeJournal)
+		{
+			lastNamed[view] = i;
+		}
+	}
+	std::vector<std::shared_ptr<const CRegistryView>> views(count);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		if (lastNamed[i] != never)
+		{
+			views[i] = Store.Acquire();
+		}
+		SRegistryDelta& delta = Loaded.JournalDeltas[i];
+		const uint32 view = viewOf(i);
+		if (view != ViewBeforeJournal)
+		{
+			delta.ValidatedIn = lastNamed[view] == i ? std::move(views[view]) : views[view];
+			delta.ValidatedAtRevision = delta.ValidatedIn->GetRevision();
+		}
 		Store.Commit(std::move(delta));
 	}
 	result.ReplayMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
