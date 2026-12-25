@@ -441,6 +441,11 @@ void RunValidators (TypeId Type, const void* Object, const reflect::SValidateLoo
 	}
 }
 
+std::optional<SRecordId> FindLookedUp (const CRegistryView& View, SAssetId64 Asset)
+{
+	return FindNamed(View, Asset, FStringView(), 0u);
+}
+
 reflect::SValidateLookup MakeViewLookup (const CRegistryView& View) noexcept
 {
 	reflect::SValidateLookup lookup;
