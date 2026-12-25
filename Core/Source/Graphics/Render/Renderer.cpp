@@ -1061,6 +1061,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	up.JitterY = View.FrameConstants.Jitter.y;
 	up.bResetHistory = bResetTracedHistory;
 	up.Exposure = View.PostProcess->GetLastExposure();
+	up.bIeeeStrict = true;
 	if (bReference)
 	{
 		// The accumulation is already anti-aliased and converged: resample only.

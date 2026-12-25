@@ -108,4 +108,15 @@ rhi::SShaderCompileDesc MakeShaderDesc (
 	desc.Defines.assign(Defines.begin(), Defines.end());
 	return desc;
 }
+
+rhi::SShaderCompileDesc MakeIeeeStrictShaderDesc (
+	FStringView RelativePath,
+	FStringView EntryPoint,
+	FStringView Profile,
+	std::initializer_list<rhi::SShaderDefine> Defines)
+{
+	rhi::SShaderCompileDesc desc = MakeShaderDesc(RelativePath, EntryPoint, Profile, Defines);
+	desc.ExtraArguments.push_back(FString(IeeeStrictArgument));
+	return desc;
+}
 }

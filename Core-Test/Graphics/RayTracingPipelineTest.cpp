@@ -193,7 +193,8 @@ bool EndsWith (const std::filesystem::path& Path, const std::filesystem::path& R
 }
 }
 
-// The plain library: lib_6_8 with FRT_SER=0 and no argument of its own, as before the port.
+// The plain library: lib_6_8 with FRT_SER=0, as before the port, and IEEE strictness (MakeIeeeStrictShaderDesc) its one
+// argument of its own.
 TEST(RayTracingPipeline, ThePathTracersLibraryIsCompiledAsBefore)
 {
 	const rhi::SRayTracingPipelineDesc desc = CPathTracer::MakeRayTracingDesc(false);
@@ -204,14 +205,16 @@ TEST(RayTracingPipeline, ThePathTracersLibraryIsCompiledAsBefore)
 	ASSERT_EQ(desc.Library.Defines.size(), 1u);
 	EXPECT_EQ(desc.Library.Defines[0].Name, "FRT_SER");
 	EXPECT_EQ(desc.Library.Defines[0].Value, "0");
-	EXPECT_TRUE(desc.Library.ExtraArguments.empty());
+	ASSERT_EQ(desc.Library.ExtraArguments.size(), 1u);
+	EXPECT_EQ(desc.Library.ExtraArguments[0], FString(IeeeStrictArgument));
 	EXPECT_EQ(desc.MaxPayloadBytes, 32u);
 	EXPECT_EQ(desc.MaxAttributeBytes, 8u);
 	EXPECT_EQ(desc.MaxRecursionDepth, 1u);
 }
 
-// The SER library: lib_6_9 with FRT_SER=1, its payload access qualifiers off (with them plain TraceRay returned the
-// caller's initial payload on RTX 40 and Agility 1.619) and their warning silenced, exactly those two arguments.
+// The SER library: lib_6_9 with FRT_SER=1, IEEE strictness, its payload access qualifiers off (with them plain TraceRay
+// returned the caller's initial payload on RTX 40 and Agility 1.619) and their warning silenced, exactly those three
+// arguments.
 TEST(RayTracingPipeline, TheSerLibraryIsCompiledAsBeforeWithoutPayloadQualifiers)
 {
 	const rhi::SRayTracingPipelineDesc desc = CPathTracer::MakeRayTracingDesc(true);
@@ -222,15 +225,16 @@ TEST(RayTracingPipeline, TheSerLibraryIsCompiledAsBeforeWithoutPayloadQualifiers
 	ASSERT_EQ(desc.Library.Defines.size(), 1u);
 	EXPECT_EQ(desc.Library.Defines[0].Name, "FRT_SER");
 	EXPECT_EQ(desc.Library.Defines[0].Value, "1");
-	ASSERT_EQ(desc.Library.ExtraArguments.size(), 2u);
-	EXPECT_EQ(desc.Library.ExtraArguments[0], "-disable-payload-qualifiers");
-	EXPECT_EQ(desc.Library.ExtraArguments[1], "-Wno-payload-access-qualifier");
+	ASSERT_EQ(desc.Library.ExtraArguments.size(), 3u);
+	EXPECT_EQ(desc.Library.ExtraArguments[0], FString(IeeeStrictArgument));
+	EXPECT_EQ(desc.Library.ExtraArguments[1], "-disable-payload-qualifiers");
+	EXPECT_EQ(desc.Library.ExtraArguments[2], "-Wno-payload-access-qualifier");
 	EXPECT_EQ(desc.MaxPayloadBytes, 32u);
 	EXPECT_EQ(desc.MaxAttributeBytes, 8u);
 	EXPECT_EQ(desc.MaxRecursionDepth, 1u);
 }
 
-// The remodulation pipeline: Remodulate.hlsl's main as cs_6_6, no define, no argument.
+// The remodulation pipeline: Remodulate.hlsl's main as cs_6_6, no define, IEEE strictness its one argument.
 TEST(RayTracingPipeline, TheRemodulationPipelineIsCompiledAsBefore)
 {
 	const rhi::SShaderCompileDesc desc = CPathTracer::MakeRemodulateDesc();
@@ -239,7 +243,8 @@ TEST(RayTracingPipeline, TheRemodulationPipelineIsCompiledAsBefore)
 	EXPECT_EQ(desc.EntryPoint, "main");
 	EXPECT_EQ(desc.Profile, "cs_6_6");
 	EXPECT_TRUE(desc.Defines.empty());
-	EXPECT_TRUE(desc.ExtraArguments.empty());
+	ASSERT_EQ(desc.ExtraArguments.size(), 1u);
+	EXPECT_EQ(desc.ExtraArguments[0], FString(IeeeStrictArgument));
 }
 
 #endif

@@ -163,6 +163,9 @@ struct CTemporalUpscaler::SImpl
 {
 	rhi::HPipeline Resolve = rhi::InvalidPipelineHandle;
 	rhi::HPipeline Sharpen = rhi::InvalidPipelineHandle;
+	// The same two programs compiled IEEE-strict, for the path-traced image (SUpscalerInputs::bIeeeStrict).
+	rhi::HPipeline ResolveIeeeStrict = rhi::InvalidPipelineHandle;
+	rhi::HPipeline SharpenIeeeStrict = rhi::InvalidPipelineHandle;
 	// Spatial resample, used only while the resolve has no PSO (initial compile error), so
 	// Output is still written as the IUpscaler contract requires.
 	rhi::HPipeline Fallback = rhi::InvalidPipelineHandle;
@@ -219,6 +222,16 @@ void CTemporalUpscaler::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary&
 	if (Impl->Sharpen == rhi::InvalidPipelineHandle)
 	{
 		Impl->Sharpen = Pipelines.CreateCompute("Upscaler_Sharpen", MakeShaderDesc("Upscaler/Sharpen.hlsl", "main", "cs_6_6"));
+	}
+	if (Impl->ResolveIeeeStrict == rhi::InvalidPipelineHandle)
+	{
+		Impl->ResolveIeeeStrict = Pipelines.CreateCompute("Upscaler_TemporalResolve(IeeeStrict)",
+			MakeIeeeStrictShaderDesc("Upscaler/TemporalResolve.hlsl", "main", "cs_6_6"));
+	}
+	if (Impl->SharpenIeeeStrict == rhi::InvalidPipelineHandle)
+	{
+		Impl->SharpenIeeeStrict = Pipelines.CreateCompute("Upscaler_Sharpen(IeeeStrict)",
+			MakeIeeeStrictShaderDesc("Upscaler/Sharpen.hlsl", "main", "cs_6_6"));
 	}
 	// Impl->Fallback is created lazily by Execute, only if the resolve has no PSO: it would
 	// otherwise be compiled for nothing in the common case.
@@ -300,8 +313,10 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	}
 	SImpl& impl = *Impl;
 	rhi::CDevice& device = *Context.Device;
+	const rhi::HPipeline resolvePipeline = Inputs.bIeeeStrict ? impl.ResolveIeeeStrict : impl.Resolve;
+	const rhi::HPipeline sharpenPipeline = Inputs.bIeeeStrict ? impl.SharpenIeeeStrict : impl.Sharpen;
 
-	if (!Context.Pipelines->IsReady(impl.Resolve))
+	if (!Context.Pipelines->IsReady(resolvePipeline))
 	{
 		// The resolve failed its initial compile (hot reload keeps retrying). Output still has
 		// to be written, or post would present an uninitialised / stale DisplayColor.
@@ -416,7 +431,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 
 	const bool bDebug = settings.DebugMode != gpu::UpscalerDebug_None && settings.DebugMode < gpu::UpscalerDebug_Count;
 	const bool bSharpen = !bDebug && std::isfinite(settings.Sharpness) && settings.Sharpness > 0.0f
-		&& Context.Pipelines->IsReady(impl.Sharpen);
+		&& Context.Pipelines->IsReady(sharpenPipeline);
 	const bool bUseDepthTest = settings.bDepthTest && bInputsConsistent && impl.PrevViewZ.IsValid();
 
 	rhi::SGpuTexture& historyIn = impl.History[impl.Latest];
@@ -506,7 +521,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		constants.MaxHistoryWeightGaussian = maxHistoryWeightGaussian;
 
 		Context.PushPassConstants(constants);
-		Context.Dispatch2D(impl.Resolve, displayWidth, displayHeight);
+		Context.Dispatch2D(resolvePipeline, displayWidth, displayHeight);
 	}
 
 	if (bSharpen)
@@ -526,7 +541,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		constants.Flags = settings.bSharpenDenoise ? gpu::UpscalerSharpenFlag_Denoise : 0u;
 
 		PushRootConstants(Context, constants);
-		Context.Dispatch2D(impl.Sharpen, displayWidth, displayHeight);
+		Context.Dispatch2D(sharpenPipeline, displayWidth, displayHeight);
 	}
 
 	// Keep this frame's depth for next frame's disocclusion test (render res R32F copy).
@@ -662,6 +677,11 @@ void CPassthroughUpscaler::Initialize (rhi::CDevice& Device, rhi::CPipelineLibra
 	{
 		Resample = Pipelines.CreateCompute("Upscaler_Resample", MakeShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
 	}
+	if (ResampleIeeeStrict == rhi::InvalidPipelineHandle)
+	{
+		ResampleIeeeStrict = Pipelines.CreateCompute("Upscaler_Resample(IeeeStrict)",
+			MakeIeeeStrictShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
+	}
 }
 
 void CPassthroughUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output)
@@ -675,7 +695,7 @@ void CPassthroughUpscaler::Execute (CRenderContext& Context, const SUpscalerInpu
 
 	Context.Barriers.Transition(*Inputs.Color, ShaderReadState);
 	Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
-	RecordResample(Context, Resample, *Inputs.Color, Output);
+	RecordResample(Context, Inputs.bIeeeStrict ? ResampleIeeeStrict : Resample, *Inputs.Color, Output);
 }
 
 

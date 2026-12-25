@@ -128,4 +128,27 @@ FRT_CORE_API rhi::SShaderCompileDesc MakeShaderDesc (
 	FStringView EntryPoint,
 	FStringView Profile,
 	std::initializer_list<rhi::SShaderDefine> Defines = {});
+
+// The extra argument that compiles a program with IEEE strictness (DXC -Gis): every operation precise, so the code
+// generator may neither contract a multiply and an add into an FMA nor reassociate.
+inline constexpr FStringLiteral IeeeStrictArgument = "-Gis";
+
+// MakeShaderDesc for the programs that make the path-traced image: the path tracer's libraries and its compute passes,
+// the radiance cache's, the denoiser's, and the twins of the upscaler's programs that it runs for that image
+// (SUpscalerInputs::bIeeeStrict). They are compiled with IeeeStrictArgument, which as an extra argument is part of the
+// shader-cache key and of CPipelineLibrary's same-program check.
+//
+// Why: the driver may compile a program again while the game runs. NVIDIA's (RTX 40, 2026) does it for the path
+// tracer's ray-tracing pipeline and for the compute passes of a path-traced frame once their dispatches have been slow
+// for some 15-20 frames - a cold start after a long shader compile, another GPU client, a heavy profile - and swaps in
+// code about twice as fast that rounds differently: primary hits move by tens of ulps on most pixels, and from the
+// frame of the swap on the image is another one, which the denoiser's and the TAA's histories carry on. Precise code
+// rounds the same in every compilation, so a swap changes the speed and no longer the image. The raster image keeps
+// its programs as they are (no swap was seen to move it), and so does the post-process after the upscaler, which a
+// path-traced capture's HDR image does not include.
+FRT_CORE_API rhi::SShaderCompileDesc MakeIeeeStrictShaderDesc (
+	FStringView RelativePath,
+	FStringView EntryPoint,
+	FStringView Profile,
+	std::initializer_list<rhi::SShaderDefine> Defines = {});
 }

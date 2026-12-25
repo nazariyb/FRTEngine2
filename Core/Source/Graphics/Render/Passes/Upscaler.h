@@ -28,6 +28,8 @@ struct SUpscalerInputs
 	float JitterY = 0.0f;
 	bool bResetHistory = false;
 	float Exposure = 1.0f;                      // for tonemapped-space history weighting
+	// The path-traced image: the upscaler runs the IEEE-strict twins of its programs (MakeIeeeStrictShaderDesc).
+	bool bIeeeStrict = false;
 };
 
 class FRT_CORE_API IUpscaler
@@ -97,6 +99,7 @@ public:
 
 private:
 	rhi::HPipeline Resample = rhi::InvalidPipelineHandle;
+	rhi::HPipeline ResampleIeeeStrict = rhi::InvalidPipelineHandle;   // SUpscalerInputs::bIeeeStrict
 };
 
 // Factory for the kinds above; returns nullptr for kinds without an implementation in this build.
