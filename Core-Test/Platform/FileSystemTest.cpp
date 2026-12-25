@@ -1621,7 +1621,7 @@ TEST_F(FileSystemTest, MoveToTrashRemovesTheFile)
 }
 
 
-// ---------------- MoveFileNoReplace ----------------
+// ---------------- MoveFileNoReplace, MoveFolderNoReplace ----------------
 
 TEST_F(FileSystemTest, MoveFileNoReplaceMovesAFileAndKeepsItsIdentity)
 {
@@ -1665,6 +1665,58 @@ TEST_F(FileSystemTest, MoveFileNoReplaceWaitsForAHolderToFlush)
 }
 
 // False would say that nothing moved, and a batch would then leave this file where it is while it undoes the others.
+// Windows moves no folder while a file in it is open, even by a reader that shares everything, as a scanner has each file just written.
+TEST_F(FileSystemTest, MoveFolderNoReplaceWaitsForAFileInItToBeLetGo)
+{
+	const std::filesystem::path from = File("Тека 文件夹");
+	const std::filesystem::path to = File("Перенесена 移动");
+	std::error_code ec;
+	std::filesystem::create_directories(from / "Inner", ec);
+	const std::filesystem::path inside = from / "Inner" / FStringView("Щойно записаний.txt").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(inside, AsBytes("вміст")));
+	const HANDLE holder = CreateFileW(inside.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+
+	std::atomic<bool> bReleased = false;
+	std::thread release([&]
+	{
+		std::this_thread::sleep_for(1200ms);   // longer than a file's move waits
+		bReleased = true;
+		CloseHandle(holder);
+	});
+	FString error;
+	const bool bMoved = platform::MoveFolderNoReplace(from, to, &error);
+	const bool bReleasedOnReturn = bReleased;
+	release.join();
+
+	EXPECT_TRUE(bMoved) << error.CStr();
+	EXPECT_TRUE(bReleasedOnReturn) << "the premise: an open file in a folder keeps it where it is";
+	EXPECT_FALSE(std::filesystem::exists(from));
+	EXPECT_EQ(platform::ReadFileText(to / "Inner" / FStringView("Щойно записаний.txt").ToPath()).value_or(FString()), "вміст");
+}
+
+TEST_F(FileSystemTest, MoveFolderNoReplaceNeverReplacesAndDoesNotWaitForWhatWillNotChange)
+{
+	const std::filesystem::path from = File("Нова тека");
+	const std::filesystem::path to = File("Зайнята тека");
+	std::error_code ec;
+	std::filesystem::create_directories(from, ec);
+	std::filesystem::create_directories(to, ec);   // empty, so nothing but its being there refuses the move
+	ASSERT_TRUE(platform::WriteFileBytes(from / "New.txt", AsBytes("new")));
+
+	const auto start = std::chrono::steady_clock::now();
+	FString error;
+	EXPECT_FALSE(platform::MoveFolderNoReplace(from, to, &error));
+	EXPECT_TRUE(error.Contains("Зайнята тека")) << error.CStr();
+	FString missing;
+	EXPECT_FALSE(platform::MoveFolderNoReplace(File("Немає теки"), File("Куди тека"), &missing));
+	EXPECT_TRUE(missing.Contains("Немає теки")) << missing.CStr();
+	EXPECT_LT(std::chrono::steady_clock::now() - start, 5s);
+	EXPECT_TRUE(std::filesystem::exists(from / "New.txt"));
+	EXPECT_TRUE(std::filesystem::is_empty(to));
+}
+
 TEST_F(FileSystemTest, MoveFileNoReplaceThatCannotFlushHasStillMovedAndSaysSo)
 {
 	const test::CLogCapture capture;

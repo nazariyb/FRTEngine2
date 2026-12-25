@@ -12,7 +12,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Containers/String.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 
 
 /**
@@ -42,7 +42,7 @@
  * after them; texture fields are double-quoted (escapes `\"`, `\\`, `\xHH`) mount paths of the files the runtime would open
  * (ResolveLegacyTexturePath against the material's file, then the template's mount table); colours four floats. Keyed by GUID,
  * so the renames of `migrate documents` keep it valid (`file` stays the spelling it was written with). Dev builds only, as
- * the recorder's reader it uses.
+ * the recordings' reader it uses.
  */
 #if FRT_WITH_DEV_TOOLS
 namespace frt::test::material_goldens
@@ -114,8 +114,8 @@ bool FindCommittedMaterials (const assets::CMountTable& Mounts, std::vector<SCom
 bool ToMountTextures (graphics::SMaterialFields& Material, const std::filesystem::path& MaterialFile, const assets::CMountTable& Mounts,
 	FString& Error);
 
-// Each GUID's distinct default hashes among Uses, for the rule that a material has at most one (decision 5: the façade's
-// GUID cache applies only the first default it is given).
+// Each GUID's distinct default hashes among Uses, for the rule that a material has at most one (decision 5: the runtime
+// that was recorded gave a material the first default it was asked for with).
 [[nodiscard]] std::map<assets::SGuid, std::vector<uint64>> CollectDefaultHashes (std::span<const graphics::SMaterialUse> Uses);
 }
 #endif

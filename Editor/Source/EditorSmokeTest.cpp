@@ -25,6 +25,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRefConst.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Editing/DataDocument.h"
 #include "Assets/Editing/DocumentSet.h"
@@ -70,7 +71,6 @@
 #include "Graphics/Model.h"
 #include "Graphics/SceneExtraction.h"
 #include "Graphics/Render/MaterialData.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"
@@ -377,6 +377,53 @@ FString CompareSnapshots (FStringView Expected, FStringView Actual)
 		}
 	}
 	return FString("identical");
+}
+
+/**
+ * What a Stop left of the slots, against the snapshot before the first Play: every slot and set of Before with the counts and
+ * state it had, and beside them only the AddedData data slots the game loaded while it played, which nothing holds any more (no
+ * ref, no pin: the soft cache keeps them until it needs the room). Text is "identical" where the game loaded nothing.
+ */
+struct SAfterStop
+{
+	bool bOk = false;
+	FString Text;
+};
+
+SAfterStop CompareAfterStop (FStringView Before, FStringView After, uint32 AddedData)
+{
+	std::vector<FStringView> before;
+	for (const FStringView line : Before.Lines())
+	{
+		before.push_back(line);
+	}
+	// Both are sorted the same way, so what is left of After once Before's lines are taken out is what the game added.
+	FString kept;
+	uint32 added = 0u;
+	size_t next = 0u;
+	for (const FStringView line : After.Lines())
+	{
+		if (next < before.size() && line == before[next])
+		{
+			++next;
+		}
+		else if (!line.StartsWith("set ") && line.EndsWith(" public 0 private 0 pins 0"))
+		{
+			++added;
+			continue;
+		}
+		kept += line;
+		kept += '\n';
+	}
+	if (kept != Before)
+	{
+		return { false, CompareSnapshots(Before, kept) };
+	}
+	if (added != AddedData)
+	{
+		return { false, FString::Format("{} slot(s) more that nothing holds, {} of them data", added, AddedData) };
+	}
+	return { true, added == 0u ? FString("identical") : FString::Format("identical, and {} slot(s) the game loaded, held by nothing", added) };
 }
 
 // A load set holds slots under that name now.
@@ -1092,11 +1139,26 @@ uint32 CountLiveSlots (CEngine& Engine)
 	return model.GetLiveCount();
 }
 
+// The live slots of data assets, input maps and actions among them, and tables: what a game loads for itself, and no copy of a
+// world ever makes.
+uint32 CountLiveDataSlots (CEngine& Engine)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	uint32 count = 0u;
+	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+	{
+		const std::optional<assets::EAssetTypeIndex> type = assets::CAssetTypeRegistry::Get().FindExact(model.DescribeRow(i).AssetType);
+		count += type.has_value() && (assets::IsDataAssetKind(*type) || *type == assets::EAssetTypeIndex::DataTable) ? 1u : 0u;
+	}
+	return count;
+}
+
 /**
  * What the play step keeps (M9a decision 45; piece V9): a world clone shares handles. The live slots at the edit world's first
- * idle (the texture checks' first idle) and just before the first Play, and the edit world's model handles there - its legacy
- * entities' (by index and name) and its ECS world's (the extraction's view, sorted) - and each model slot's public refs; the
- * play step compares the play world after its first rendered frame with them.
+ * idle (the texture checks' first idle) and just before the first Play, how many of the latter are data, and the edit world's
+ * model handles there - its legacy entities' (by index and name) and its ECS world's (the extraction's view, sorted) - and
+ * each model slot's public refs; the play step compares the play world after its first rendered frame with them.
  */
 struct SPlaySmoke
 {
@@ -1107,6 +1169,7 @@ struct SPlaySmoke
 	uint64 PlayFrame = 0u;
 	uint64 PlayUpdates = 0u;                   // the GPU scene's Update count then (the play world's first frame is the second after)
 	uint32 PlaySlots = 0u;
+	uint32 PlayDataSlots = 0u;                 // of them, the data assets and tables
 	std::vector<std::pair<FString, assets::HAsset>> Legacy;
 	std::vector<assets::HAsset> Ecs;
 	std::vector<std::pair<assets::HAsset, uint32>> PublicRefs;
@@ -4327,6 +4390,7 @@ void CEditorSmokeTest::ReadEditWorldForPlay (CEditor& Editor, CEngine& Engine)
 	play.PlayFrame = Engine.GetFrameIndex();
 	play.PlayUpdates = Engine.GetRenderer()->GetScene().GetUpdateCount();
 	play.PlaySlots = CountLiveSlots(Engine);
+	play.PlayDataSlots = CountLiveDataSlots(Engine);
 	CollectModelHandles(Editor.GetEditWorld(), play.Legacy, play.Ecs);
 	ui::CLoadedAssetsModel model;
 	model.Refresh(Engine.GetAssets().GetStreamableManager());
@@ -4353,7 +4417,8 @@ void CEditorSmokeTest::CheckPlaySharesHandles (CEditor& Editor, CEngine& Engine)
 	// M9a decision 45: the play world (CWorldScene::Clone) after its first rendered frame - its first extraction and GPU scene
 	// Update ran - against the edit world: every cloned Comp_RenderModel names the edit world's model slot (the portal quad too,
 	// which BuildPortalMeshes stored in its entity's component at BuildWorld and the clone copied), each model slot's public
-	// refs rose by exactly its copies, and the slots are those of the edit world's first idle (no load, no transient made).
+	// refs rose by exactly its copies, and the slots are those of the edit world's first idle (no load, no transient made) -
+	// but for the data the game's BeginPlay loaded for itself, which is counted apart.
 	SPlaySmoke& play = GetPlaySmoke();
 	const CPlaySession& session = Editor.GetPlaySession();
 	CWorldScene* const world = session.GetWorld();
@@ -4383,13 +4448,16 @@ void CEditorSmokeTest::CheckPlaySharesHandles (CEditor& Editor, CEngine& Engine)
 			firstRefs = FString::Format("; {}: public refs {} -> {}, its copies {}", model.DescribeSlot(slot).Name, before, now, copies);
 		}
 	}
-	const uint32 slots = CountLiveSlots(Engine);
+	const uint32 data = CountLiveDataSlots(Engine);
+	const uint32 gameData = data > play.PlayDataSlots ? data - play.PlayDataSlots : 0u;
+	const uint32 slots = CountLiveSlots(Engine) - gameData;
 	const bool bIdleBase = play.bIdleSeen && play.IdleFrame <= play.PlayFrame;
 	const uint32 base = bIdleBase ? play.IdleSlots : play.PlaySlots;
 	Check(bSameHandles && firstRefs.IsEmpty() && models > 0u && slots == base && slots == play.PlaySlots, FString::Format("play shares handles: models {}, "
-		"slots {}{}; the play world's {} entity model(s) and {} ECS model(s) {} the edit world's{}; {} slots {} (the edit world's {} {} slots, {} before Play)",
-		models, slots >= base ? "+" : "-", slots >= base ? slots - base : base - slots, legacy.size(), ecs.size(), bSameHandles ? "are" : "are not", firstRefs,
-		slots, slots == base ? "now" : "now, not", bIdleBase ? "first idle's" : "(not idle before Play)", base, play.PlaySlots));
+		"slots {}{}, game data +{}; the play world's {} entity model(s) and {} ECS model(s) {} the edit world's{}; {} slots {} but for that "
+		"data (the edit world's {} {} slots, {} before Play)",
+		models, slots >= base ? "+" : "-", slots >= base ? slots - base : base - slots, gameData, legacy.size(), ecs.size(), bSameHandles ? "are" : "are not",
+		firstRefs, slots, slots == base ? "now" : "now, not", bIdleBase ? "first idle's" : "(not idle before Play)", base, play.PlaySlots));
 }
 
 void CEditorSmokeTest::BeginMaterialInspectorEdit ()
@@ -5150,7 +5218,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(E.GetViewport(EViewportTarget::Scene).GetFrame().bVisible, "the Scene tab is selected again");
 			T.Capture(G, "08_windowed");
 			T.EditWorldHash = HashWorld(E.GetEditWorld());
-			// V22: every slot as the first Play finds it; each Stop must leave it so.
+			// V22: every slot as the first Play finds it; each Stop must leave it so (CompareAfterStop).
 			GetDataSmoke().BeforePlay = SnapshotSlots(G);
 			// M9a decision 45: the edit world's model handles and slots, which the clone must share.
 			T.ReadEditWorldForPlay(E, G);
@@ -5212,9 +5280,10 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(HashWorld(E.GetEditWorld()) == T.EditWorldHash, "Stop left the edit world exactly as Play found it");
 			{
 				const SDataSmoke& data = GetDataSmoke();
-				const FString slots = SnapshotSlots(G);
-				T.Check(slots == data.BeforePlay, FString::Format("{}: every slot's counts and state are as before the first Play ({})", "after the first Stop",
-					CompareSnapshots(data.BeforePlay, slots)));
+				const SAfterStop slots = CompareAfterStop(data.BeforePlay, SnapshotSlots(G),
+					CountLiveDataSlots(G) - GetPlaySmoke().PlayDataSlots);
+				T.Check(slots.bOk, FString::Format("{}: every slot's counts and state are as before the first Play ({})", "after the first Stop",
+					slots.Text));
 				T.Check(!HasSet(G, "Play"), FString::Format("{}: no session set holds an asset", "after the first Stop"));
 			}
 			T.Capture(G, "13_stopped");
@@ -5276,9 +5345,10 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(!E.GetPlaySession().IsPlaying() && HashWorld(E.GetEditWorld()) == T.EditWorldHash, "stopped, edit world unchanged");
 			{
 				const SDataSmoke& data = GetDataSmoke();
-				const FString slots = SnapshotSlots(G);
-				T.Check(slots == data.BeforePlay, FString::Format("{}: every slot's counts and state are as before the first Play ({})", "after the second Stop",
-					CompareSnapshots(data.BeforePlay, slots)));
+				const SAfterStop slots = CompareAfterStop(data.BeforePlay, SnapshotSlots(G),
+					CountLiveDataSlots(G) - GetPlaySmoke().PlayDataSlots);
+				T.Check(slots.bOk, FString::Format("{}: every slot's counts and state are as before the first Play ({})", "after the second Stop",
+					slots.Text));
 				T.Check(!HasSet(G, "Play"), FString::Format("{}: no session set holds an asset", "after the second Stop"));
 			}
 		} },

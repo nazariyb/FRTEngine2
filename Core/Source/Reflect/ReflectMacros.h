@@ -62,7 +62,9 @@
  *
  * Type attributes beyond §6.3.2's list: meta::DataAsset, meta::TableRow, meta::ImporterSettings and meta::Role(R) give
  * the type's role (Plain by default; meta::Primary implies DataAsset), and meta::Base<TBase>() names its single
- * non-virtual base (by TBase's stable name; registration resolves it).
+ * non-virtual base (by TBase's stable name; registration resolves it). meta::CookRowTags on a TableRow type ships its rows'
+ * CookTag fields in the cooked registry (design §10.6), so a packaged game can query them (CAssetManager::QueryRows); the
+ * rows of a type without it ship by id alone.
  */
 namespace frt::reflect::detail
 {
@@ -266,6 +268,8 @@ inline constexpr detail::TFlagAttr<EFieldFlags::RuntimeIndex> RuntimeIndex {};
 inline constexpr detail::TFlagAttr<EFieldFlags::NoCook> NoCook {};
 
 // ---- Type attributes ----
+// On a TableRow type: its CookTag columns ship in the cooked registry (nothing else about its tables changes).
+inline constexpr detail::TFlagAttr<EFieldFlags::CookRowTags> CookRowTags {};
 inline constexpr detail::SRoleAttr DataAsset { ETypeRole::DataAsset };
 inline constexpr detail::SRoleAttr TableRow { ETypeRole::TableRow };
 inline constexpr detail::SRoleAttr ImporterSettings { ETypeRole::ImporterSettings };
@@ -441,6 +445,12 @@ constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TFlagAttr<EFieldF
 	Attrs.Flags |= EFieldFlags::Flow;
 }
 
+template <typename TSelf>
+constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TFlagAttr<EFieldFlags::CookRowTags>) noexcept
+{
+	Attrs.Flags |= EFieldFlags::CookRowTags;   // registration refuses it on a type of another role
+}
+
 template <typename TSelf, typename TBase>
 constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TBaseAttr<TBase> Attr) noexcept
 {
@@ -557,6 +567,7 @@ constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::TFlagAttr<Flag>) 
 {
 	static_assert(Flag != EFieldFlags::TagAsName || std::is_same_v<TField, FString> || IsStringArray<TField>,
 		"meta::TagAsName: only on FString or TArray<FString> fields");
+	static_assert(Flag != EFieldFlags::CookRowTags, "meta::CookRowTags is a TableRow type's attribute (meta::CookTag marks a field)");
 	Spec.Flags |= Flag;
 }
 

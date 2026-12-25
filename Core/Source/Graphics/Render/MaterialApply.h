@@ -51,8 +51,8 @@ FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, TFu
  * Emissive, EmissiveIntensity, EmissiveTexturePath, MetallicRoughnessTexturePath, NormalTexturePath, NormalScale,
  * OcclusionTexturePath, OcclusionStrength, AlphaMode, AlphaCutoff, bDoubleSided, SpecularFactor, Ior, Transmission - and
  * the derived Flags, in that order; floats (colour channels included) by bit pattern, texture fields as given (the caller
- * passes the textures' mount paths where that matters: since M8 a decided field is empty and its texture is the bridge
- * entry's id, which the caller turns into its record's mount path). Not compared: Name, bAlphaBlend, the shader names,
+ * passes the textures' mount paths where that matters: since M8 a decided field is empty and its texture is the
+ * payload's id, which the caller turns into its record's mount path). Not compared: Name, bAlphaBlend, the shader names,
  * the raster fields. nullopt when A and B agree; else the first differing field, named as the record's member (SMaterial's
  * v9 name), with both values ("Roughness: A 0.5 (3f000000), B 1 (3f800000)"). G7's golden, the migrations (through
  * MaterialMigrationCompare.h since decision 61) and R7a's V1 checker use it.

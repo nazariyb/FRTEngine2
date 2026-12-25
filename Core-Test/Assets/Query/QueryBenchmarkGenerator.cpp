@@ -60,12 +60,13 @@ int64 ComputeBenchTagCount (const SBenchRowDeferred& Row)
 
 FRT_DECLARE_TYPE(frt::assets::query_bench::SBenchPadding, "Bench.Padding");
 
-FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRow, meta::TableRow)
-	FRT_FIELD(MeshCount)
-	FRT_FIELD(MaterialCount)
-	FRT_FIELD(ImageCount)
-	FRT_FIELD(VertexCount)
-	FRT_FIELD(TriangleCount)
+// Its keys ship, so the runtime executor answers the same row queries (Catalog/CatalogQueryBenchmarkTest.cpp).
+FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRow, meta::TableRow, meta::CookRowTags)
+	FRT_FIELD(MeshCount, meta::CookTag)
+	FRT_FIELD(MaterialCount, meta::CookTag)
+	FRT_FIELD(ImageCount, meta::CookTag)
+	FRT_FIELD(VertexCount, meta::CookTag)
+	FRT_FIELD(TriangleCount, meta::CookTag)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::assets::query_bench::SBenchRichRow, meta::TableRow)
 	FRT_FIELD(Kind)
@@ -526,7 +527,10 @@ private:
 		const FString path = ActionPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 64u + random.Below(512u), EFileClass::Asset));
 		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().InputAction, "Input.Legacy", random);
-		record.Tags = { STagDecl { "ValueType", STagValue::FromName(random.Below(2u) == 0u ? "Button" : "Axis") } };
+		STagValue kind;
+		kind.Type = ETagType::Enum;   // an input action's Kind: Button or Axis
+		kind.Bits = random.Below(2u);
+		record.Tags = { STagDecl { "Kind", kind } };
 		for (uint32 j = 1u; j <= 3u; ++j)
 		{
 			record.Edges.push_back(Edge(ActionPath((K + j * 37u) % Report.Actions), EDepFlags::Path, FString::Format("actions[{}]", j)));
@@ -599,7 +603,7 @@ private:
 		for (uint32 j = 0u; j < 4u; ++j)
 		{
 			const uint32 action = Report.Actions != 0u ? random.Below(Report.Actions) : 0u;
-			record.Tags.push_back(STagDecl { "Actions", STagValue::FromName(FString::Format("{}_{}", Word(action), action)) });
+			record.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName(FString::Format("{}_{}", Word(action), action)) });
 			record.Edges.push_back(Edge(ActionPath(action), EDepFlags::Path, FString::Format("actions[{}]", j)));
 		}
 		Add(std::move(record));

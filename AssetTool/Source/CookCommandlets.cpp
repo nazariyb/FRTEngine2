@@ -17,11 +17,9 @@
  * cook converts materials too, from M8 textures and their `variant:` sub-assets (a Win64-Headless cook excludes them,
  * and lists their images as converted so no package of it ships them), and from M9a models with their meshes and
  * materials, each its own cooked record.
- * CookedSources.txt lists the cooked model's file and its companions (the glTF's .bin buffers). The cook writes a raw
- * record for each imported file of a kind still copied raw (InputActionMap and InputAction until M10). It prints each
+ * CookedSources.txt lists the cooked model's file and its companions (the glTF's .bin buffers). The cook prints each
  * failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001), the build service's translated
- * count, the Assimp imports, the raw reference and record counts, and the time; the first target's figures count the
- * label resolution before it too. Before it plans, a run whose registry holds a record of a tool importer resolves its labels
+ * count, the Assimp imports and the time; the first target's figures count the label resolution before it too. Before it plans, a run whose registry holds a record of a tool importer resolves its labels
  * (M9c decision 30, CPendingLabels::ResolveNow, through the run's service for the first target): every such record is
  * analyzed again first - a header read and its inputs' stats, never the tool - so one adopted from the snapshot whose
  * linked library, texture or cache changed since its export waits for its labels too (the cross-piece review's labels-2),
@@ -198,12 +196,12 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 	if (Result.bSucceeded)
 	{
 		Context.Print(FString::Format("cooked {} asset(s) for {} into {} in {:.2f} s: {} chunk-file bytes, registry {} bytes, cook id {}; built {}, hit {} "
-			"(DDC {}, BuildState {}){}; translated {}, imports {}; {} raw reference(s), {} raw record(s), {} excluded; "
+			"(DDC {}, BuildState {}){}; translated {}, imports {}; {} excluded; "
 			"loose (the .frtpak container lands in M12){}",
 			Result.Report.Assets.size(), Target, ToDisplayText(FString::FromPath(Output)), Seconds, Result.ChunkFileBytes, Result.RegistryBytes,
 			Result.Report.CookId, builds.Builds, hits, builds.DdcHits, builds.StateHits + builds.WorkerStateHits, Result.Retried > 0u
 			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), builds.Translated, imports,
-			Result.Report.Raw.size(), Result.RawRecords, Result.Report.Excluded.size(),
+			Result.Report.Excluded.size(),
 			bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
 	else
@@ -225,8 +223,7 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 		.AddUInt("chunkFileBytes", Result.ChunkFileBytes).AddUInt("registryBytes", Result.RegistryBytes).AddString("cookId", Result.Report.CookId)
 		.AddUInt("built", builds.Builds).AddUInt("hit", hits).AddUInt("ddcHits", builds.DdcHits).AddUInt("stateHits", builds.StateHits + builds.WorkerStateHits)
 		.AddUInt("translated", builds.Translated).AddUInt("imports", imports)
-		.AddUInt("retried", Result.Retried).AddUInt("raw", Result.Report.Raw.size()).AddUInt("rawRecords", Result.RawRecords)
-		.AddUInt("excluded", Result.Report.Excluded.size())
+		.AddUInt("retried", Result.Retried).AddUInt("excluded", Result.Report.Excluded.size())
 		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0));
 	Context.PrintJson(AddToolCounters(summary));
 }
@@ -470,6 +467,15 @@ int32 RunCook (CCommandletContext& Context)
 			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
 		}
 	}
+	// The computed tags of types no worker may construct follow the scan, and the records the resolution above analyzed
+	// again: a package's queries read them, so the cook waits for them all, and refuses to cook a record that has none coming.
+	std::vector<FString> pending;
+	if (!run.Registry->WaitUntilSettled(-1.0, &pending))
+	{
+		return Context.Fail(ExitInternalError, pending.empty() ? FString("cook: the registry's records did not settle")
+			: FString::Format("cook: {} still waits for its computed tags ({} record(s) in all): its type went while it was read",
+				ToDisplayText(pending.front()), pending.size()));
+	}
 	bool bFailed = false;
 	bool bFirst = true;
 	for (const assets::ETarget target : *targets)
@@ -695,14 +701,6 @@ int32 RunWhy (CCommandletContext& Context)
 				chain = entry.Reason;
 			}
 		}
-		for (const assets::SCookReportRaw& entry : report->Raw)
-		{
-			if (entry.Path == data.MountPath && state == "not cooked")
-			{
-				state = "raw";
-				chain = FString::Format("copied raw by the packager: referenced by {}{}{}", entry.From, entry.Field.IsEmpty() ? "" : ".", entry.Field);
-			}
-		}
 		Context.Print(FString::Format("  cook {}: {}{}{}", target.Name, state, chain.IsEmpty() ? "" : ": ", chain));
 		Context.PrintJson(CJsonObject().AddString("kind", "cook").AddString("asset", data.MountPath).AddString("target", target.Name)
 			.AddString("state", state).AddString("chain", chain));
@@ -899,8 +897,8 @@ int32 RunSize (CCommandletContext& Context)
 			stored += asset.StoredBytes;
 			file += asset.FileBytes;
 		}
-		Context.Print(FString::Format("{}: {} asset(s), {} raw, {} stored, {} in chunk files; {} raw reference(s), {} excluded (cook id {})", report->Target,
-			report->Assets.size(), FormatBytes(raw), FormatBytes(stored), FormatBytes(file), report->Raw.size(), report->Excluded.size(), report->CookId));
+		Context.Print(FString::Format("{}: {} asset(s), {} raw, {} stored, {} in chunk files; {} excluded (cook id {})", report->Target,
+			report->Assets.size(), FormatBytes(raw), FormatBytes(stored), FormatBytes(file), report->Excluded.size(), report->CookId));
 		Context.PrintJson(CJsonObject().AddString("kind", "cook").AddString("target", report->Target).AddUInt("assets", report->Assets.size())
 			.AddUInt("rawBytes", raw).AddUInt("storedBytes", stored).AddUInt("fileBytes", file).AddString("cookId", report->CookId));
 		Context.Print("  by asset type:");
@@ -918,6 +916,16 @@ int32 RunSize (CCommandletContext& Context)
 				FormatBytes(total.RawBytes)));
 			Context.PrintJson(CJsonObject().AddString("kind", "chunk").AddString("target", report->Target).AddString("chunk", total.Name)
 				.AddUInt("assets", total.Assets).AddUInt("rawBytes", total.RawBytes).AddUInt("storedBytes", total.StoredBytes));
+		}
+		if (!report->RegistrySections.empty())
+		{
+			Context.Print("  the registry, which a package keeps in memory whole, by section:");
+		}
+		for (const assets::SCookReportRegistrySection& section : report->RegistrySections)
+		{
+			Context.Print(FString::Format("    {:<18} {:>6} entries {:>12}", section.Name, section.Entries, FormatBytes(section.Bytes)));
+			Context.PrintJson(CJsonObject().AddString("kind", "registrySection").AddString("target", report->Target).AddString("section", section.Name)
+				.AddUInt("entries", section.Entries).AddUInt("bytes", section.Bytes));
 		}
 		Context.Print(FString::Format("  the {} largest:", top));
 		for (const assets::SCookReportAsset* asset : assets::GetCookReportLargest(*report, top))

@@ -28,6 +28,15 @@ FRT_CORE_API bool MoveFileNoReplace (const std::filesystem::path& From, const st
 template <NarrowText T, NarrowText U>
 bool MoveFileNoReplace (const T&, const U&, FString* = nullptr) = delete;
 
+// MoveFileNoReplace for a folder with everything in it, such as a cook just finished. Windows moves no folder while a file
+// anywhere in it is open, whatever the holder shares, and a scanner opens each file just written in its turn: so this waits
+// up to about ten seconds for the folder to be let go. A target that exists and a source that does not fail at once. The
+// move is as durable as the file system's own log makes it, soon after.
+FRT_CORE_API bool MoveFolderNoReplace (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError = nullptr);
+
+template <NarrowText T, NarrowText U>
+bool MoveFolderNoReplace (const T&, const U&, FString* = nullptr) = delete;
+
 // A new file at Path holding Bytes, or nothing at all: WriteFileAtomic's temporary file, flushed, then moved in with
 // MoveFileNoReplace, so a file that appears at Path meanwhile is kept and the write fails (bOutExists set, Path untouched).
 // For the asset writer's creates (OpJournal.h's Prior Absent): a meta that a sync delivers between the check and the write

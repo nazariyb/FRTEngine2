@@ -113,6 +113,11 @@ struct SNode
 	TArray<SNode> Children;   // reaches itself
 };
 
+struct SCookedRow
+{
+	int32 Damage = 0;
+};
+
 struct SItemV1
 {
 	int32 Count = 1;
@@ -326,6 +331,7 @@ FRT_DECLARE_TYPE(regtest::SBrokenRef, "RegTest.BrokenRef");
 FRT_DECLARE_TYPE(regtest::SRowRefToAsset, "RegTest.RowRefToAsset");
 FRT_DECLARE_TYPE(regtest::SNode, "RegTest.Node");
 FRT_DECLARE_TYPE(regtest::SItemV1, "RegTest.Item");
+FRT_DECLARE_TYPE(regtest::SCookedRow, "RegTest.CookedRow");
 FRT_DECLARE_TYPE(regtest::SItemV2, "RegTest.Item");
 FRT_DECLARE_TYPE(regtest::SCounted, "RegTest.Counted");
 FRT_DECLARE_TYPE(regtest::SGappy, "RegTest.Gappy");
@@ -423,6 +429,10 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(regtest::SNode, meta::DataAsset)
 	FRT_FIELD(Name)
 	FRT_FIELD(Children)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SCookedRow, meta::TableRow, meta::CookRowTags)
+	FRT_FIELD(Damage, meta::CookTag)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SItemV1, meta::DataAsset)
@@ -665,16 +675,15 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 		{ "BlenderVersion", ETagType::Name, ETagFlags::None } });   // M9c decision 35: appended
 	ExpectKeys("frt.Mesh", { { "VertexCount", ETagType::Int64, ETagFlags::None },
 		{ "TriangleCount", ETagType::Int64, ETagFlags::None } });
-	ExpectKeys("frt.InputActionMap", { { "Actions", ETagType::Name, ETagFlags::MultiValue } });
-	ExpectKeys("frt.InputAction", { { "ValueType", ETagType::Name, ETagFlags::None } });
 	ExpectKeys("frt.Unknown", {});
 	ExpectKeys("frt.Raw", {});
 	ExpectKeys("frt.DataTable", {});
-	// frt.Material is no import-facts type since M7 (decision 2): graphics::SMaterialData, a data asset whose keys are its
-	// fields (Core-Test/Graphics/MaterialDataTest.cpp), in the same slot and still with no functions.
+	// frt.Material and the two input types are no import-facts types: data assets whose keys are their fields
+	// (Core-Test/Graphics/MaterialDataTest.cpp, Core-Test/Input/InputDocumentsTest.cpp), in the same slots and with no
+	// functions.
 
-	// Each is Core's, bound and finalized, with no functions and so no CodeStamp; core_types names them. All but
-	// frt.Material are Plain.
+	// Each is Core's, bound and finalized, with no functions and so no CodeStamp; core_types names them. The three document
+	// types are data assets, the others Plain.
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const SCoreTypeIds& ids = core_types::Get();
 	const TypeId expected[] = { ids.Unknown, ids.Raw, ids.Texture, ids.Model, ids.Mesh, ids.Material, ids.InputActionMap,
@@ -687,7 +696,8 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 		const STypeInfo& info = *registry.Get(expected[i]);
 		EXPECT_EQ(info.Name, names[i]);
 		EXPECT_TRUE(info.bCore && info.bBound && info.bFinalized && !info.bRefused) << names[i];
-		EXPECT_EQ(info.Role, expected[i] == ids.Material ? ETypeRole::DataAsset : ETypeRole::Plain) << names[i];
+		const bool bDocument = expected[i] == ids.Material || expected[i] == ids.InputActionMap || expected[i] == ids.InputAction;
+		EXPECT_EQ(info.Role, bDocument ? ETypeRole::DataAsset : ETypeRole::Plain) << names[i];
 		EXPECT_EQ(info.Module, "Core");
 		EXPECT_FALSE(info.Schema.CodeStamp.IsValid()) << names[i];
 		EXPECT_TRUE(info.Schema.SchemaHashDev.IsValid() && info.Schema.DefaultsHash.IsValid()) << names[i];
@@ -1096,6 +1106,25 @@ TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 		versioned.Version = 2u;
 		versioned.Upgrades = steps;
 		EXPECT_NE(registry->Register(versioned, module.Context), InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	}
+}
+
+TEST(TypeRegistryTest, CookRowTagsIsATableRowTypesAttributeAndRefusedOnAnyOther)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	STypeDesc row = *test::TypeDescOf<regtest::SCookedRow>();
+	EXPECT_EQ(row.Flags, EFieldFlags::CookRowTags);
+	const TypeId id = registry->Register(row, module.Context);
+	ASSERT_NE(id, InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_EQ(registry->Get(id)->Flags, EFieldFlags::CookRowTags) << "what the cook and the runtime query read";
+	for (const ETypeRole role : { ETypeRole::Plain, ETypeRole::DataAsset, ETypeRole::ImporterSettings, ETypeRole::Component })
+	{
+		STypeDesc other = *test::TypeDescOf<regtest::SCookedRow>();
+		other.Name = "RegTest.CookedOther";
+		other.Role = role;
+		EXPECT_EQ(registry->Register(other, module.Context), InvalidTypeId) << enum_::ToString(role);
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::CookRowTags on a")) << FString(registry->GetLastErrorText()).CStr();
 	}
 }
 

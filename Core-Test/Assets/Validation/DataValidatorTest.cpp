@@ -10,6 +10,7 @@
 //   (the text query in the view's order, primaries, rows, tags, mount paths), and turns every report into one DATA010:
 //   the subject the record's mount path, the field path and severity as reported (an unknown severity an error), the
 //   message led by the validator's name; a report on an id the view does not hold keeps an empty subject and names the id;
+//   a retired id leads to one record, whichever of the lookups or the report is given it;
 // - RunValidation (`validate`) lists those results with their File (a row's: its table's file, the subject keeping the
 //   row), under the folder's `Validation:` severity, keeps two results on one subject and field apart, takes them in a
 //   run limited to paths when a path lies in the record's root and not with an empty list or a scope without the
@@ -674,6 +675,64 @@ TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEver
 	EXPECT_EQ(results[3].Subject, AlphaPath) << "the first of the records sharing the name, in the query's order";
 	EXPECT_EQ(results[3].FieldPath, "DisplayName");
 	EXPECT_EQ(results[3].Message, FString::Format("Test.SharedNames: 'Sword' is shared by {}, {}", AlphaPath, GammaPath));
+}
+
+// A table whose meta lists the GUID of another that was consolidated into it. A tag keeps the 64 bits of the id its reference
+// declares, so a validator may hold a retired one: its path and a report on it lead to the row that the other lookups read. An id
+// that a row has now always has its path: a query lists the rows of both of two files with one GUID, and no reference leads to
+// what the second alone has.
+TEST(DataValidatorTest, ThePathAndTheReportOfARetiredIdLeadWhereTheOtherLookupsDo)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const SGuid consolidated = MakeProvisionalGuid("/Project/Data/OldAmmo.frt");
+	SRecordUpsert table = MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
+	table.SubEntries.push_back(SSubEntryDecl { "Rifle556", MakeRowId("Rifle556"), test::CScopedTestTypes::Find<SAmmoRow>(), ERecordFlags::None, { MakeIntTag("Damage", 12) } });
+	table.Aliases.push_back(SAssetId { consolidated, 0u });
+	constexpr FStringLiteral copyPath = "/Project/Data/Ammo2.frt";
+	SRecordUpsert copy = MakeRecord(copyPath, reflect::core_types::Get().DataTable, "Document");
+	copy.Guid = table.Guid;
+	copy.SubEntries.push_back(SSubEntryDecl { "Slug12", MakeRowId("Slug12"), test::CScopedTestTypes::Find<SAmmoRow>(), ERecordFlags::None, {} });
+	const SAssetId64 ofTheCopy = MakeAssetId64(SAssetId { table.Guid, MakeRowId("Slug12") });
+	SRegistryDelta delta = MakeMountsDelta();
+	delta.FileUpserts.push_back(MakeFile(AmmoPath));
+	delta.FileUpserts.push_back(MakeFile(copyPath));
+	delta.RecordUpserts.push_back(std::move(table));
+	delta.RecordUpserts.push_back(std::move(copy));
+	CRegistryStore store;
+	store.Commit(std::move(delta));
+
+	const SAssetId64 row = MakeAssetId64(SAssetId { consolidated, MakeRowId("Rifle556") });
+	const SAssetId64 whole = MakeAssetId64(SAssetId { consolidated, 0u });
+	const SAssetId64 gone = MakeAssetId64(SAssetId { consolidated, MakeRowId("Pistol9") });
+	const CTestValidator validator("Test.Retired", "DocTest.AmmoRow", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	{
+		reflect::SComputedValue damage;
+		EXPECT_TRUE(Lookup.GetTagValue(row, "Damage", damage));
+		EXPECT_EQ(static_cast<int64>(damage.Bits), 12);
+		FString path;
+		EXPECT_TRUE(Lookup.GetPath(row, path));
+		EXPECT_EQ(path, "/Project/Data/Ammo.frt#Rifle556");
+		EXPECT_TRUE(Lookup.GetPath(whole, path));
+		EXPECT_EQ(path, AmmoPath);
+		EXPECT_FALSE(Lookup.GetTagValue(gone, "Damage", damage));
+		EXPECT_FALSE(Lookup.GetPath(gone, path)) << "a row the table does not have";
+		EXPECT_TRUE(Lookup.GetPath(ofTheCopy, path));
+		EXPECT_EQ(path, "/Project/Data/Ammo2.frt#Slug12");
+		Context.Error(row, "too weak");
+		Context.Error(gone, "not there");
+		Context.Error(ofTheCopy, "too heavy");
+	});
+	const CScopedValidators scope { &validator };
+	ASSERT_TRUE(scope.bRegistered);
+	const std::vector<SDiagnostic> results = RunAll(store.Live());
+	EXPECT_EQ(validator.Runs, 1u);
+	ASSERT_EQ(results.size(), 3u);
+	EXPECT_EQ(results[0].Subject, "/Project/Data/Ammo.frt#Rifle556");
+	EXPECT_EQ(results[0].Message, "Test.Retired: too weak");
+	EXPECT_TRUE(results[1].Subject.IsEmpty()) << results[1].Subject.CStr();
+	EXPECT_EQ(results[2].Subject, "/Project/Data/Ammo2.frt#Slug12");
+	EXPECT_EQ(results[2].Message, "Test.Retired: too heavy");
 }
 
 TEST(DataValidatorTest, ValidateListsData010InScopeWithItsFileTheFoldersSeverityAndARunLimitedToPathsAsksTheRecordsRoot)

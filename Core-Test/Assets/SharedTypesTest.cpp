@@ -328,8 +328,10 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 		{ "TriangleCount", ETagType::Int64, ETagFlags::None },
 		{ "BlenderVersion", ETagType::Name, ETagFlags::None } }));   // M9c decision 35: appended, so no key's index moved
 	EXPECT_EQ(keys(core.Mesh), (FKeys { { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } }));
-	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions", ETagType::Name, ETagFlags::MultiValue } }));
-	EXPECT_EQ(keys(core.InputAction), (FKeys { { "ValueType", ETagType::Name, ETagFlags::None } }));
+	// The input types are data assets: their searchable fields are their keys (Input/InputActionData.h).
+	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions.Name", ETagType::Name, ETagFlags::MultiValue },
+		{ "Actions.Action", ETagType::AssetRef, ETagFlags::MultiValue } }));
+	EXPECT_EQ(keys(core.InputAction), (FKeys { { "Kind", ETagType::Enum, ETagFlags::None } }));
 	EXPECT_TRUE(keys(core.Unknown).empty());
 	EXPECT_TRUE(keys(core.Raw).empty());
 	EXPECT_TRUE(keys(core.DataTable).empty());
@@ -774,6 +776,9 @@ TEST(SharedTypesTest, DiagnosticCodesSpellTheSpecsCodes)
 	EXPECT_EQ(FormatDiagnosticCode(Ref004), "REF004");
 	EXPECT_EQ(FormatDiagnosticCode(Ref009), "REF009");
 	EXPECT_EQ(FormatDiagnosticCode(Name001), "NAME001");
+	EXPECT_EQ(FormatDiagnosticCode(Name003), "NAME003");
+	EXPECT_EQ(FormatDiagnosticCode(Rule003), "RULE003");
+	EXPECT_EQ(FormatDiagnosticCode(Cook004), "COOK004");
 	EXPECT_EQ(FormatDiagnosticCode(Meta010), "META010");
 }
 
@@ -961,7 +966,7 @@ TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepF
 	EXPECT_EQ(FindImporterTableRow("Test.Translated"), nullptr) << "a game importer has no Core row";
 	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Gltf")), "Translate:Model.Gltf");
 	EXPECT_EQ(FStringView(FindImporterTableRow("Model.Gltf")->TranslateBuilder), "Translate:Model.Gltf");
-	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("DataTable.Csv")).IsEmpty()) << "its Translate stays in process until M10";
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("DataTable.Csv")), "Translate:DataTable.Csv");
 
 #if FRT_WITH_DEV_TOOLS
 	static constexpr SImporterDesc game { "Test.Translated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };

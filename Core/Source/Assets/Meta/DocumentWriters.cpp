@@ -12,11 +12,11 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaVerbs.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Platform/FileSystem.h"
 #include "Reflect/DataTreeEdit.h"
 #include "Reflect/DataTreeYaml.h"
@@ -43,6 +43,7 @@ using unicode::ToDisplayText;
 constexpr uint64 MaxResaveOpBytes = 64ull * 1024u * 1024u;
 
 constexpr FStringLiteral AssetKey = "$asset";
+constexpr FStringLiteral PathKey = "path";
 
 [[nodiscard]] SDiagnostic MakeProblem (const CMountTable* Mounts, ESeverity Severity, uint32 Code, FStringView Subject, FString Message)
 {
@@ -457,6 +458,119 @@ bool RemapDocumentGuids (CDataTreeEdit& Tree, std::span<const std::pair<SGuid, S
 		}
 	}
 	return bChanged;
+}
+
+bool RefreshReferenceHints (CDataTreeEdit& Tree, const std::map<SGuid, FString>& NewPaths)
+{
+	if (NewPaths.empty() || Tree.IsEmpty())
+	{
+		return false;
+	}
+	bool bChanged = false;
+	std::vector<uint32> stack { Tree.GetRoot() };
+	while (!stack.empty())
+	{
+		const uint32 node = stack.back();
+		stack.pop_back();
+		const reflect::EDataNodeKind kind = Tree.GetKind(node);
+		if (kind != reflect::EDataNodeKind::Map && kind != reflect::EDataNodeKind::Sequence)
+		{
+			continue;
+		}
+		if (kind == reflect::EDataNodeKind::Map)
+		{
+			const uint32 asset = Tree.FindChild(node, AssetKey);
+			const uint32 hint = Tree.FindChild(node, PathKey);
+			if (asset != CDataTreeEdit::InvalidNode && hint != CDataTreeEdit::InvalidNode && Tree.GetKind(asset) == reflect::EDataNodeKind::Scalar
+				&& Tree.GetKind(hint) == reflect::EDataNodeKind::Scalar)
+			{
+				const std::optional<SGuid> guid = SGuid::Parse(Tree.GetText(asset));
+				const auto found = guid.has_value() ? NewPaths.find(*guid) : NewPaths.end();
+				if (found != NewPaths.end())
+				{
+					if (Tree.GetText(hint) != found->second.View())
+					{
+						(void)Tree.SetScalarText(hint, found->second, reflect::EScalarStyle::Plain);
+						bChanged = true;
+					}
+					continue;
+				}
+			}
+		}
+		for (uint32 i = 0u, count = Tree.GetCount(node); i < count; ++i)
+		{
+			stack.push_back(Tree.GetValue(node, i));
+		}
+	}
+	return bChanged;
+}
+
+std::vector<SAssetOpStep> PlanHintRefreshes (const CMountTable& Mounts, const CRegistryView& View, std::span<const MountId> OwnMounts,
+	std::span<const SRecordId> Renamed, const std::map<SGuid, FString>& NewPaths, FStringView What, std::vector<SDiagnostic>& OutProblems)
+{
+	std::vector<FString> referrers;
+	for (const SRecordId record : Renamed)
+	{
+		View.ForEachReferencer(record, EDepFlags {}, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		{
+			SAssetData data;
+			if (!Edge.bGuidTarget || !View.GetRecord(View.GetOwner(Edge.From), data) || !IsDocumentPath(data.MountPath))
+			{
+				return;
+			}
+			const SMount* mount = Mounts.Find(GetMountNameOf(data.MountPath));
+			if (mount != nullptr && std::find(OwnMounts.begin(), OwnMounts.end(), mount->Id) != OwnMounts.end()
+				&& std::find(referrers.begin(), referrers.end(), data.MountPath) == referrers.end())
+			{
+				referrers.push_back(std::move(data.MountPath));
+			}
+		});
+	}
+	std::sort(referrers.begin(), referrers.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+
+	std::vector<SAssetOpStep> steps;
+	for (const FString& referrer : referrers)
+	{
+		SDocumentRead document;
+		SDiagnostic problem;
+		if (!ReadDocumentForWrite(Mounts, referrer, document, &problem))
+		{
+			problem.Severity = ESeverity::Warning;
+			problem.Message += FString::Format(": its hints to the {} keep their old paths (the GUIDs still resolve)", What);
+			OutProblems.push_back(std::move(problem));
+			continue;
+		}
+		if (IsNewerDocument(document.Type, document.Tree.GetRoot()))
+		{
+			OutProblems.push_back(MakeProblem(&Mounts, ESeverity::Warning, Type005, referrer, FString::Format(
+				"{} was written by a newer build: its hints to the {} keep their old paths", ToDisplayText(referrer), What)));
+			continue;
+		}
+		CDataTreeEdit edit(document.Tree);
+		if (!RefreshReferenceHints(edit, NewPaths))
+		{
+			continue;
+		}
+		reflect::CDataTree tree;
+		SDiagnostic error;
+		FString text;
+		if (!edit.Finish(tree, &error) || !reflect::EmitDocument(tree, document.Route.Type, text, &error))
+		{
+			OutProblems.push_back(MakeProblem(&Mounts, ESeverity::Warning, 0u, referrer, FString::Format(
+				"{} cannot be rewritten ({}): its hints to the {} keep their old paths", ToDisplayText(referrer), error.Message, What)));
+			continue;
+		}
+		SAssetOpStep step = MakeRewrite(referrer, text, document.Hash);
+		if (!FitsOpJournalFrame(step))
+		{
+			// In the op it would make the writer refuse every Move too, on every run.
+			OutProblems.push_back(MakeProblem(&Mounts, ESeverity::Warning, 0u, referrer, DescribeTooLarge(referrer, step)
+				+ FString::Format(": its hints to the {} keep their old paths (the GUIDs still resolve)", What)));
+			continue;
+		}
+		steps.push_back(std::move(step));
+	}
+	return steps;
 }
 
 bool PlanDocumentGuidRemap (const CMountTable& Mounts, FStringView MountPath, std::span<const std::pair<SGuid, SGuid>> Map,

@@ -144,6 +144,10 @@ struct CAssetStage::SImpl
 	uint64 TransientRevision = 0u;       // the stage's own revisions, one per RunTransient: always newer
 	uint64 TransientRegistryRevision = ~0ull;
 
+	// Waits for what follows a complete scan and a module's load: the records' computed tags, which this thread gives them,
+	// and the records of types that changed. A query over the catalog and a primary asset's bundles read them.
+	void SettleRecords (assets::CAssetRegistry& ProjectRegistry) const;
+
 	// Every Published change of the manager's last publication, once each, with its kind (the catalog's).
 	void NotePublished ()
 	{
@@ -354,6 +358,25 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 		stats.LruReleases, static_cast<double>(stats.KeptBytes) / MiB, static_cast<double>(stats.UploadedBytes) / MiB, stats.WaitMsTotal,
 		stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted, static_cast<double>(stats.BlasBytes) / MiB,
 		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
+}
+
+// The synchronous loads of the whole run, once per stage while its manager is still there, in every configuration (so a packaged
+// run is checked by it too): those made outside a loading phase (each an error, LOAD002, under [Assets] SyncLoadPolicy=Fail),
+// then the loading phases that held a request, their times added up, each from its begin to the end of its wait, with their names
+// in the order they first ended. The requests of a phase inside another are the outer one's too, so its time is in the sum
+// twice, as that of a module reload's BuildWorld is: the milliseconds compare two runs of a kind, they are not the time a run
+// spent loading. FRT.bat verify reads the line after every run: the idle line's `sync loads` stops at the first idle frame,
+// this one counts what Tick, a module reload and the exit did too.
+void LogSyncLoadsLine (const CStreamableManager& Manager, const CStreamableManager::CEngineAccess& Engine)
+{
+	const assets::SLoadingPhaseTotals phases = Engine.GetLoadingPhaseTotals();
+	FString names;
+	for (const FString& name : phases.Names)
+	{
+		names.AppendFormat("{}{}", names.IsEmpty() ? "" : ", ", name);
+	}
+	log::Info(log::Assets, "sync loads: gameplay {}, phases {} in {:.1f} ms ({})", Manager.GetStats().SyncLoadsInGameplay, phases.Count,
+		phases.Seconds * 1000.0, names);
 }
 
 // M9a decision 23's honest CPU total for the exit line: every slot's CPU charge, whatever its pool, which from M9b is the
@@ -890,7 +913,7 @@ void CAssetStage::Pump (uint64 Frame)
 		uint32 unknown = 0u;
 		for (const auto& [id, kind] : s.Published)
 		{
-			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
+			data += assets::IsDataAssetKind(kind) || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
 			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
 			material += kind == assets::EAssetTypeIndex::Material ? 1u : 0u;
 			texture += kind == assets::EAssetTypeIndex::Texture ? 1u : 0u;
@@ -940,9 +963,9 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	LogTexturesLine(s);
 #endif
 	LogGeometryLine(s);
-	// Decision 6: the build service first (its running steps may run game builder code; it commits them and closes its
-	// logs), then the registry (the deferred computed tags, the commits, the exit snapshot while the game's types are bound),
-	// then the barrier. After both, neither writes a file.
+	// Decision 6: the build service first (its running steps may run game builder code; it commits the requested ones, drops
+	// what only a cancelled request needed, and closes its logs), then the registry (the deferred computed tags, the commits, the
+	// exit snapshot while the game's types are bound), then the barrier. After both, neither writes a file.
 #if FRT_WITH_DEV_TOOLS
 	if (s.BuildService != nullptr)
 	{
@@ -1063,6 +1086,7 @@ void CAssetStage::ShutDown ()
 			log::Info(log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", gamePayloads, leaked, chargedMiB);
 			s.bExitLinePrinted = true;
 		}
+		LogSyncLoadsLine(*s.Manager, engine);
 		// The data types' pool is the manager's; their placeholders go once no slot can show them.
 		assets::SetDataTypesPool(nullptr);
 		s.Assets.reset();
@@ -1229,6 +1253,12 @@ void CAssetStage::OnModuleLoaded (const CGameModule& Module)
 	// released types' slots Unbound and silent. A second, "loaded" resume would blame each one's type with a LOAD001.
 	if (Impl->bRunning && Module.IsLoaded())
 	{
+		// The records of the types that changed are gathered again on the workers. The requests the resume expands and the
+		// game's next BuildWorld read them.
+		if (assets::CAssetRegistry* const registry = GetAssetRegistry())
+		{
+			Impl->SettleRecords(*registry);
+		}
 		CStreamableManager::CEngineAccess(*Impl->Manager).OnModuleLoaded();
 	}
 }
@@ -1282,6 +1312,16 @@ SAssetStageFigures CAssetStage::GetFigures () const
 	return figures;
 }
 
+void CAssetStage::SImpl::SettleRecords (assets::CAssetRegistry& ProjectRegistry) const
+{
+	std::vector<FString> pending;
+	if (Manager->IsInitialScanComplete() && !ProjectRegistry.IsQuiesced() && !ProjectRegistry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		log::Error(log::Assets, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags",
+			pending.size(), pending.front());
+	}
+}
+
 double CAssetStage::WaitBeforeBuildWorld ()
 {
 	SImpl& s = *Impl;
@@ -1316,6 +1356,7 @@ double CAssetStage::WaitBeforeBuildWorld ()
 			log::Info(log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
 		}
 	}
+	s.SettleRecords(*registry);
 	const double waited = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	const assets::SInitialScanReport& report = registry->GetInitialScanReport();
 	log::Info(log::Assets, "initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})", report.Files,
@@ -1368,7 +1409,8 @@ void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUnique
 }
 
 assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
-	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports)
+	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports,
+	std::source_location Where)
 {
 	// The asset type by name in the manager's own registry (the process's in a stage; a test world's may hold the Core types at
 	// other indices), and the slot's reflected type the one of that name (frt.Mesh, frt.Model, frt.Material): what a typed
@@ -1382,7 +1424,7 @@ assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableMan
 	}
 	const reflect::TypeId type = assets::detail::FindRefTypeId(AssetType);
 	return CStreamableManager::CEngineAccess(Manager).RegisterTransient(Identity, *index, type, Chunks, Imports,
-		assets::ETransientPublish::Now);
+		assets::ETransientPublish::Now, assets::ELoadPriority::High, Where);
 }
 
 void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll)

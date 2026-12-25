@@ -176,6 +176,16 @@ TEST(IdLedgerTest, ALedgerRoundTripsCanonicallySortedByRetiredWithEachEntryOnce)
 	ASSERT_EQ(aliases.size(), 2u);
 	EXPECT_EQ(aliases[0].Retired, (SAssetId { MakeGuid(GuidC), current }));
 	EXPECT_EQ(aliases[0].Canonical, (SAssetId { MakeGuid(GuidC), pin }));
+
+	// The former names it takes: every name entry that names an alias and an asset; a name may hold ':' itself.
+	SIdLedgerEntry colon = former;
+	colon.RetiredName = FString("Weapon:Old:Rifle");
+	SIdLedgerEntry noAlias = former;
+	noAlias.RetiredName = FString("OldRifle");
+	parsed.Entries.push_back(colon);
+	parsed.Entries.push_back(noAlias);
+	EXPECT_EQ(GetLedgerNames(parsed), (std::vector<SIdLedgerName> { SIdLedgerName { "Weapon", "OldRifle", MakeGuid(GuidA) },
+		SIdLedgerName { "Weapon", "Old:Rifle", MakeGuid(GuidA) } }));
 }
 
 TEST(IdLedgerTest, TwoAppendsMergeToTheirUnionInEitherOrder)

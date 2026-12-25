@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Engine/GameTypes.h"
@@ -265,6 +266,7 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 	entry.Reload = Info.Reload;
 	entry.Index = static_cast<EAssetTypeIndex>(s.Count);
 	s.Entries[s.Count++] = entry;
+	InternPrimaryAlias(entry.PrimaryAlias);
 	return entry.Index;
 }
 
@@ -433,6 +435,7 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 	s.Entries[self] = entry;
 	s.Owners[self] = SStorage::SModuleOwner { true, false, Module.Image, Module.CodeStamp, storedModuleName };
 	s.Count = (std::max)(s.Count, self + 1u);   // after the entry is whole
+	InternPrimaryAlias(entry.PrimaryAlias);
 	return entry.Index;
 }
 
@@ -756,6 +759,29 @@ EAssetTypeIndex GetDefaultAssetType (reflect::TypeId Type) noexcept
 		return *named;
 	}
 	return info->Role == reflect::ETypeRole::DataAsset ? EAssetTypeIndex::DataAsset : EAssetTypeIndex::Unknown;
+}
+
+bool IsDataAssetKind (EAssetTypeIndex AssetType) noexcept
+{
+	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
+	return AssetType == EAssetTypeIndex::DataAsset || (registry.IsValid(AssetType) && IsDataAssetKind(registry.Get(AssetType)));
+}
+
+bool IsDataAssetKind (const SAssetTypeEntry& Entry) noexcept
+{
+	return Entry.Name == FStringView("frt.DataAsset")
+		|| (!Entry.DocumentType.IsEmpty() && (Entry.DocumentBuilder.IsEmpty() || Entry.DocumentBuilder == FStringView("DataAsset")));
+}
+
+bool IsSubAssetOnlyType (reflect::TypeId Type) noexcept
+{
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+	if (info == nullptr || !info->bCore)
+	{
+		return true;
+	}
+	const std::optional<EAssetTypeIndex> named = CAssetTypeRegistry::Get().FindExact(info->Name);
+	return !named || *named == EAssetTypeIndex::Mesh || GetReflectedTypeOf(*named) != Type;
 }
 
 FStringView GetShortTypeName (FStringView Name) noexcept

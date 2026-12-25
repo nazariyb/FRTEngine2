@@ -58,7 +58,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/GitVcsProvider.h"
 #include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
@@ -161,7 +161,7 @@ FString MetaWith (FStringView Guid, FStringView Settings)
 
 /**
  * A project whose Content holds textures and materials a test adds, and whose Schemas/Migrations.yml records the M7
- * steps (metas, material-refs, documents.material) unless a test writes another.
+ * steps (metas, material-refs, documents by its parts) unless a test writes another.
  */
 class CTextureProject
 {
@@ -169,7 +169,7 @@ public:
 	explicit CTextureProject (FStringView Name)
 		: Tree(Name)
 	{
-		WriteLedger({ "documents.material", "material-refs", "metas" });
+		WriteLedger({ "documents.input", "documents.material", "material-refs", "metas" });
 	}
 
 	[[nodiscard]] std::filesystem::path Root () const { return Tree.Tree.ProjectDir(); }
@@ -388,7 +388,7 @@ std::filesystem::path WriteRecording (const CTextureProject& Project, FStringVie
 	return file;
 }
 
-// The reference a document's field holds, as the registry and the bridge read it.
+// The reference a document's field holds, as the registry and the Material builder read it.
 SArchiveRef ReadField (FStringView Document, FStringView Field)
 {
 	reflect::CDataTree tree;
@@ -1035,8 +1035,8 @@ TEST(MigrateTextures, TheLedgerRecordsTheStepAndASecondRunChangesNothing)
 	EXPECT_EQ(first[0].Changed, 2u) << Describe(first[0]).CStr();
 	EXPECT_EQ(first[1].Changed, 0u) << Describe(first[1]).CStr();
 	FString ledger;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
-		FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.input"), FString("documents.material"), FString("material-refs"), FString("metas"),
+		FString("model-materials"), FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, ledger));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), ledger);
 
@@ -1132,8 +1132,8 @@ TEST(MigrateTextures, ADryRunOfAllPreviewsTheStepOverTheLedgerItsEarlierStepsWou
 	EXPECT_TRUE(applied[3].Result.bRecorded);
 	EXPECT_EQ(project.ReadMeta("Textures/Нормаль.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
 	FString ledger;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
-		FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.input"), FString("documents.material"), FString("material-refs"), FString("metas"),
+		FString("model-materials"), FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, ledger));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), ledger);
 }

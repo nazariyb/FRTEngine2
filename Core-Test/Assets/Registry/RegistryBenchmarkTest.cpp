@@ -114,7 +114,10 @@ SRegistryDelta MakeFixture ()
 		delta.FileUpserts.push_back(MakeFile(path, 200u));
 		SRecordUpsert action = MakeRecord(path, reflect::core_types::Get().InputAction, "Input.Legacy");
 		action.RuleLabels = MakeLabels("Input", i % 10u);
-		action.Tags = { STagDecl { "ValueType", STagValue::FromName(i % 2u == 0u ? "Button" : "Axis") } };
+		STagValue kind;
+		kind.Type = ETagType::Enum;
+		kind.Bits = i % 2u;   // Button or Axis
+		action.Tags = { STagDecl { "Kind", kind } };
 		for (uint32 k = 1u; k <= 6u; ++k)
 		{
 			action.Edges.push_back(MakePathEdge(ActionPath((i + k * 37u) % OtherCount), EDepFlags::Path));

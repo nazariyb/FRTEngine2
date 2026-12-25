@@ -69,7 +69,7 @@ void AddLegacyReference (const SAnalyzeInput& In, const SLegacyTextureRef& Refer
  * one that is no YAML, and one the conversion refuses (a malformed colour, a texture that is no string) keep their record
  * with an error (code 0): nothing reads a `.frtmat.yml` any more, so no failure is a mere warning (AnalyzeFile's rule).
  * Analyze only since piece C7d: it names no build (IAssetImporter's default, as Texture's until M8), so nothing loads a
- * `.frtmat.yml`. A project behind is MIG001 and its legacy materials render the caller's default with one LOAD001 each
+ * `.frtmat.yml`. A project behind is MIG001 and its legacy materials render the Failed placeholder with one LOAD001 each
  * until `FRT.bat assets migrate --all`; a stray in a migrated root is MIG002 (Meta/Validation.cpp). Its records, tags and
  * REF007 notices are what MIG002 and both migrations read.
  */

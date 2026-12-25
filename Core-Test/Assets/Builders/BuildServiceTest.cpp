@@ -24,10 +24,12 @@
 //   a failed rebuild keeps the previous locations in service, and so does a new service over that state; a failure is
 //   recorded with the inputs its builder read, so one caused by an absent upstream ends when that asset appears, and a
 //   step that failed only because its input failed is not recorded at all;
-// - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
+// - Quiesce lets a requested step on a worker finish and commits it to BuildState before it closes the logs, and drops a step
+//   that waits in the pool for a worker (an asset's, an unsaved edit's, a check's), which neither runs nor holds the exit, and
+//   with a waiting request the running step that nothing else needs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
 //   destruction waits for a step a worker still holds (its plan points at the service's journal); Quiesce closes the
-//   journal only once no worker holds a step, even one the scheduler stopped counting as running, so no B line is left
+//   journal only once no worker holds a step, even one its wait for the running steps gave up on, so no B line is left
 //   without its E line;
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
@@ -50,6 +52,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Builders/BusyWorkers.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Types/DataTypesTestTypes.h"
@@ -123,8 +126,8 @@ constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
 constexpr FStringLiteral DocumentExtensions[] = { ".tdoc" };
 constexpr FStringLiteral FlakyExtensions[] = { ".flaky" };
 
-// "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - as the DataTable
-// builder reads its row renames - and the file beside its source named "<source>.side", which no importer claims; then its
+// "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - a file with no
+// record of its own - and the file beside its source named "<source>.side", which no importer claims; then its
 // source. Header = "reader:" + the source + "|" + the meta's bytes + "|" + the side file's ("-" for one it cannot read).
 // Reading the files before the source puts them before the ReadSource hook, so a held step has read them.
 class CReaderTestBuilder final : public test::CTestBuilderBase
@@ -1307,9 +1310,9 @@ TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRan
 }
 
 // The same on the in-memory path (its source has CRLF, VCS001: no main-thread fast path), for a step that reads files that
-// have neither a record nor a companion row - its own meta, as the DataTable builder reads its row renames, and a file no
-// importer claims: another file saved during each of its steps plans it again, in memory again, so it stays Building while
-// the saves keep coming (§7.9's known limit); the first step no save overlaps makes it Ready over the same bytes.
+// have neither a record nor a companion row - its own meta and a file no importer claims: another file saved during each of
+// its steps plans it again, in memory again, so it stays Building while the saves keep coming (§7.9's known limit); the
+// first step no save overlaps makes it Ready over the same bytes.
 TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsIsPlannedAgainWhileAnotherFileIsSavedDuringItsStepsAndBecomesReadyOnceTheyStop)
 {
 	constexpr FStringView guid = "5a4b3c2d1e0f49a8b7c6d5e4f3a2b1c0";
@@ -2289,6 +2292,44 @@ TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestruc
 	EXPECT_EQ(reopened.GetStats().DeadBytes, 0u);
 }
 
+// Every worker is busy with something else when the exit begins: the steps of an asset, of an unsaved edit and of a check are
+// in the pool, and no worker has started one. Quiesce drops them and does not wait for the workers. Seen failing with every
+// step that was handed to the pool taken for a running one: Quiesce waited for the workers, and the asset and the edit built.
+TEST_F(BuildServiceTest, QuiesceDropsTheStepsThatWaitInThePoolForAWorker)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/B.counting", "beta");
+	WriteContent("Data/C.counting", "gamma");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	const SAssetId64 c = IdOf("/Project/Data/C.counting");
+	test::CBusyWorkers busy(*Pool);
+	ASSERT_TRUE(busy.WaitUntilBusy());
+	const SBuildServiceCounters before = service.GetCounters();
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Building);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 1\n", edit));
+	service.RunTransient(b, edit, 1u);
+	EXPECT_EQ(service.Ensure(c, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
+	service.Tick(EPumpScope::Frame);
+	ASSERT_EQ(Pool->GetStats().Queued, 3u) << "the premise: each step was handed to the pool, and waits there";
+
+	EXPECT_TRUE(busy.IsStillBusyAfter([&] { service.Quiesce(); })) << "Quiesce waited for a worker to take the steps";
+	busy.LetGo();
+	EXPECT_TRUE(service.IsIdle());
+	EXPECT_EQ(Pool->GetStats().Queued, 0u);
+	EXPECT_EQ(service.GetCounters().Builds, before.Builds);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, before.TransientBuilds);
+	EXPECT_TRUE(ReadEntries(ProjectDir()).empty());
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Failed) << "nothing of it was published";
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty());
+	Services.clear();
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.EnsureNow(a), EEnsureResult::Ready) << "the next start builds it: " << Failure(next, a).CStr();
+}
+
 TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)
 {
 	// The step's plan points at the service's journal and hook: the destructor returns only once the worker let go of it.
@@ -2310,10 +2351,9 @@ TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)
 TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 {
 	// X needs Y. When the exit begins, X waits for its input (not running), and Y's step is inside its builder (held 150 ms).
-	// Quiesce cancels X's request, and with it Y, the last step that needed it: the scheduler stops counting Y as running
-	// while Y's worker is still in the builder, so the wait for running steps ends at once - as it ends after 60 s for a
-	// builder that runs longer. The journal may close only once Y has returned, or Y's E line is lost and the next start
-	// refuses Y as crashed although nothing crashed.
+	// Quiesce cancels X's request, and with it Y, the last step that needed it, while Y's worker is still in the builder. Its
+	// wait for the running steps gives up on Y (10 ms here, 60 s for a host whose builder runs longer), and the journal may
+	// close only once Y has returned, or Y's E line is lost and the next start refuses Y as crashed although nothing crashed.
 	WriteContent("Data/X.upstream", "placeholder");
 	WriteContent("Data/Y.upstream", "plain\n");
 	StartRegistry();
@@ -2334,6 +2374,9 @@ TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 		return GHeldEntered.load(std::memory_order_acquire) >= 2u;
 	}, std::chrono::seconds(10))) << "X's first run asked for Y, and Y's step entered its builder";
 	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: Y is inside its builder";
+#if FRT_WITH_DEV_TOOLS
+	service.SetQuiesceWindowForTest(0.01);   // else the wait for the running steps covers Y, and the wait after it shows nothing
+#endif
 	service.Quiesce();
 	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), GHeldEntered.load(std::memory_order_acquire))
 		<< "Quiesce returned only once no builder was left inside its hook";
@@ -2345,6 +2388,27 @@ TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 }
 
 // ---------------- Determinism ----------------
+
+TEST_F(BuildServiceTest, NothingIsReadOfTheOutcomeOfACheckThatQuiesceCancelsWhileItsBuilderRuns)
+{
+	// Quiesce cancels a running check, and its request commits while the worker may still write the run's outcome: the count of
+	// its builds and its lines. So nothing of that outcome is read. (Seen failing with it read: the check's two builds counted.)
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	SServiceOptions inMemory;
+	inMemory.bState = false;
+	CBuildService& service = MakeService(inMemory);
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated, EBuildCheck::Determinism), EEnsureResult::Building);
+	ASSERT_TRUE(test::WaitUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 2u; }, std::chrono::seconds(10)));
+	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: the check is inside its second build";
+	service.Quiesce();
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().Builds, 0u);
+	EXPECT_TRUE(Failure(service, a).Contains("cancelled")) << Failure(service, a).CStr();
+}
 
 TEST_F(BuildServiceTest, TheNondeterministicBuilderFailsBothDeterminismChecksAndTheCountingBuilderPasses)
 {

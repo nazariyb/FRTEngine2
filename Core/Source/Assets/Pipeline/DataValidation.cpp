@@ -189,30 +189,70 @@ const CRegistryView& ViewOf (void* Context) noexcept
 	return *static_cast<const CRegistryView*>(Context);
 }
 
-// The record of one of a table's rows by key or RowId: a row's key (exact), then a pinned row whose pin is that key's
-// derived id (the key it had before a rename, §4.3); a RowId (its SubId), then the alias index (the current key's id of
-// a pinned row, a CSV row renamed through SubAssets.Renamed, an id ledger entry).
-std::optional<SRecordId> FindTableRowRecord (const CRegistryView& View, SRecordId Table, FStringView Key, uint64 RowId)
+/**
+ * The whole id behind Asset, the 64 bits a validator has of it: what a record or sub-entry has now, else one retired (a consolidated
+ * GUID and its sub-assets, a renamed sub-asset's new label, a line of the id ledger). No index goes from the 64 bits of a
+ * retired id to it, so the alias entries are read; only a lookup by an id that nothing has comes that far. RowId: the row of the
+ * asset that is asked for, since the ledger may have a line for that row alone.
+ */
+SAssetId FindWholeId (const SRegistryTables& Tables, SAssetId64 Asset, uint64 RowId)
 {
-	if (!Key.IsEmpty())
+	if (const uint32 value = FindRecordValueById64(Tables, Asset.Value); value != InvalidRow)
 	{
-		if (const std::optional<SRecordId> row = View.FindRow(Table, Key))
+		const uint32 entry = value & ~SubEntryBit;
+		return value == entry ? SAssetId { Tables.Assets.Guid[value], 0u } : SAssetId { Tables.Assets.Guid[Tables.SubEntries.Owner[entry]], Tables.SubEntries.SubId[entry] };
+	}
+	for (uint32 i = 0u; i < Tables.AliasEntries.Size(); ++i)
+	{
+		const SAliasEntry& alias = Tables.AliasEntries[i];
+		if (alias.Record == InvalidRow || Tables.Assets.File[alias.Record] == InvalidRow)
 		{
-			return row;
+			continue;
 		}
-		RowId = MakeRowId(Key);
+		if (MakeAssetId64(alias.Id) == Asset)
+		{
+			return alias.Id;
+		}
+		if (RowId != 0u && alias.Id.SubId == RowId && MakeAssetId64(SAssetId { alias.Id.Guid, 0u }) == Asset)
+		{
+			return SAssetId { alias.Id.Guid, 0u };
+		}
+		for (uint32 sub = 0u; RowId == 0u && alias.Id.SubId == 0u && sub < Tables.Assets.NumSubs[alias.Record]; ++sub)
+		{
+			const SAssetId id { alias.Id.Guid, Tables.SubEntries.SubId[Tables.Assets.FirstSub[alias.Record] + sub] };
+			if (MakeAssetId64(id) == Asset)
+			{
+				return id;
+			}
+		}
 	}
-	if (const std::optional<SRecordId> row = View.FindRow(Table, RowId))
-	{
-		return row;
-	}
-	SAssetData owner;
-	if (!View.GetRecord(Table, owner))
+	return {};
+}
+
+/**
+ * The record a validator names: the asset Asset, or one of its rows or sub-assets. Leads where a reference by the same id does
+ * (FindReferencedValue; REF002 and REF006 say of it what the registry's edges say). By RowId: the entry's own SubId, else the
+ * alias index (the current key's id of a pinned row, a CSV row renamed through SubAssets.Renamed, an id ledger entry). By Key: a
+ * row's key (exact), else the row whose id is derived from it (the key a pinned row had before a rename, §4.3), as a reference
+ * by name leads.
+ */
+std::optional<SRecordId> FindNamed (const CRegistryView& View, SAssetId64 Asset, FStringView Key, uint64 RowId)
+{
+	const SRegistryTables& tables = GetTables(View);
+	const uint64 rowId = Key.IsEmpty() ? RowId : 0u;
+	const SAssetId id = Asset.IsValid() ? FindWholeId(tables, Asset, rowId) : SAssetId {};
+	if (!id.Guid.IsValid() || (id.SubId != 0u && (!Key.IsEmpty() || rowId != 0u)))
 	{
 		return std::nullopt;
 	}
-	const std::optional<SRecordId> aliased = View.Find(SAssetId { owner.Id.Guid, RowId });
-	return aliased.has_value() && aliased->IsSubEntry() && View.GetOwner(*aliased) == Table ? aliased : std::nullopt;
+	uint32 value = FindReferencedValue(tables, rowId != 0u ? SAssetId { id.Guid, rowId } : id);
+	if (value != InvalidRow && !Key.IsEmpty())
+	{
+		bool bRedirected = false;
+		const uint32 row = FindTableRowRedirected(tables, value, Key, bRedirected);
+		value = row != InvalidRow ? SubEntryBit | row : InvalidRow;
+	}
+	return value != InvalidRow ? std::optional<SRecordId>(SRecordId { value, static_cast<uint32>(View.GetRevision()) }) : std::nullopt;
 }
 
 // The primary directory (CRegistryView::FindPrimary, the per-commit Alias:Name index).
@@ -231,17 +271,12 @@ bool FindPrimary (void* Context, FStringView Alias, FStringView Name, SAssetId64
 	return true;
 }
 
-// A table's row by key (Key not empty) or by RowId: FindTableRowRecord.
+// A table's row by key (Key not empty) or by RowId: FindNamed.
 bool FindRow (void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId)
 {
 	const CRegistryView& view = ViewOf(Context);
-	const std::optional<SRecordId> table = view.Find(Table);
-	if (!table.has_value() || table->IsSubEntry())
-	{
-		return false;
-	}
-	const std::optional<SRecordId> row = FindTableRowRecord(view, *table, Key, RowId);
-	if (!row.has_value())
+	const std::optional<SRecordId> row = FindNamed(view, Table, Key, RowId);
+	if (!row.has_value() || !row->IsSubEntry() || (Key.IsEmpty() && RowId == 0u))
 	{
 		return false;
 	}
@@ -255,21 +290,9 @@ bool FindRow (void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, ui
 bool GetTag (void* Context, SAssetId64 Asset, uint64 RowId, FStringView Key, reflect::SComputedValue* OutValue)
 {
 	const CRegistryView& view = ViewOf(Context);
-	std::optional<SRecordId> record = view.Find(Asset);
-	if (!record.has_value())
-	{
-		return false;
-	}
-	if (RowId != 0u)
-	{
-		record = record->IsSubEntry() ? std::nullopt : FindTableRowRecord(view, *record, FStringView(), RowId);
-		if (!record.has_value())
-		{
-			return false;
-		}
-	}
+	const std::optional<SRecordId> record = FindNamed(view, Asset, FStringView(), RowId);
 	STagValue value;
-	if (!view.GetTag(*record, Key, value))
+	if (!record.has_value() || !view.GetTag(*record, Key, value))
 	{
 		return false;
 	}
@@ -416,6 +439,11 @@ void RunValidators (TypeId Type, const void* Object, const reflect::SValidateLoo
 	{
 		CValidatorWalk(Lookup, In, Out).Struct(Type, Object, FieldPrefix, 0u);
 	}
+}
+
+std::optional<SRecordId> FindLookedUp (const CRegistryView& View, SAssetId64 Asset)
+{
+	return FindNamed(View, Asset, FStringView(), 0u);
 }
 
 reflect::SValidateLookup MakeViewLookup (const CRegistryView& View) noexcept

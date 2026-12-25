@@ -21,6 +21,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Input/InputActionData.h"
 #include "Reflect/TypeRegistry.h"
 
 
@@ -50,6 +51,14 @@ inline SRecordUpsert MakeRecord (FStringView Path, reflect::TypeId Type, FString
 inline STagDecl Int (FStringView Key, int64 Value) { return STagDecl { FString(Key), STagValue::FromInt64(Value) }; }
 inline STagDecl Bool (FStringView Key, bool bValue) { return STagDecl { FString(Key), STagValue::FromBool(bValue) }; }
 inline STagDecl Name (FStringView Key, FStringView Value) { return STagDecl { FString(Key), STagValue::FromName(Value) }; }
+// An input action's Kind tag, as the importers write an enum: its value.
+inline STagDecl Kind (input::EInputActionKind Value)
+{
+	STagDecl tag { "Kind", {} };
+	tag.Value.Type = ETagType::Enum;
+	tag.Value.Bits = static_cast<uint64>(Value);
+	return tag;
+}
 
 inline SEdgeDecl PathEdge (FStringView Target, EDepFlags Flags, uint64 FromSub = 0u)
 {
@@ -135,15 +144,15 @@ inline std::vector<SRegistryDelta> MakeFixtureDeltas ()
 	SRegistryDelta input;
 	input.FileUpserts.push_back(MakeFile("/Project/Input/IA_Jump.frtinputaction", 40u));
 	SRecordUpsert jump = MakeRecord("/Project/Input/IA_Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
-	jump.Tags = { Name("ValueType", "Button") };
+	jump.Tags = { Kind(input::EInputActionKind::Button) };
 	input.RecordUpserts.push_back(std::move(jump));
 	input.FileUpserts.push_back(MakeFile("/Project/Input/IA_Move.frtinputaction", 41u));
 	SRecordUpsert move = MakeRecord("/Project/Input/IA_Move.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
-	move.Tags = { Name("ValueType", "Axis") };
+	move.Tags = { Kind(input::EInputActionKind::Axis) };
 	input.RecordUpserts.push_back(std::move(move));
 	input.FileUpserts.push_back(MakeFile("/Project/Input/IMC_Default.frtinputmap", 90u));
 	SRecordUpsert map = MakeRecord("/Project/Input/IMC_Default.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-	map.Tags = { Name("Actions", "Jump"), Name("Actions", "Move") };
+	map.Tags = { Name("Actions.Name", "Jump"), Name("Actions.Name", "Move") };
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "IMC_Default";
 	map.Chunk = 3u;

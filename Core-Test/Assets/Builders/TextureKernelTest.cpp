@@ -10,6 +10,9 @@
 //   its last mip's first texel; MaxSize and Mips: None cut the chain after the mean, which stays the full chain's;
 // - DecodeTextureImage counts every call (GetImagesDecodedCount), and decodes from memory exactly what stb's file API,
 //   the runtime's decoder before M8, decodes from the file (four committed images, PNG and JPEG, read in place);
+// - a PNG reaches stb only with its chunks inside the file: one that claims more bytes than are left is refused before
+//   anything is allocated for it (the debug CRT's allocation hook counts), a critical chunk stb does not know is refused by
+//   its name, and every PNG that decodes does so still, whatever follows its IEND and whatever a chunk's CRC says;
 // - the kernel is pure: eight workers at once make the bytes one makes.
 // The whole-Demo proof that the kernel reproduces the old runtime is TextureKernelGoldenTest.
 #include <gtest/gtest.h>
@@ -28,11 +31,16 @@
 
 #include "TestCommon.h"
 
+#include "Assets/DccFixtures.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Platform/Platform.h"
+
+#if FRT_BUILD_DEBUG
+#include <crtdbg.h>
+#endif
 
 // stb_image compiled into this file alone, as the reference of the from-memory case: with its file API, which the engine's
 // copy (in the texture kernel) compiles out, and the kernel's other options. STB_IMAGE_STATIC keeps every function
@@ -439,6 +447,156 @@ TEST(TextureKernelTest, DecodingFromMemoryEqualsStbsFileApiOnFourCommittedImages
 		EXPECT_EQ(fromMemory.Height, fromFile->Height) << relative.CStr();
 		EXPECT_TRUE(fromMemory.Texels == fromFile->Texels) << relative.CStr() << ": the decoded texels differ";
 		EXPECT_FALSE(fromMemory.Texels.empty()) << relative.CStr();
+	}
+}
+
+namespace
+{
+// A PNG chunk's header alone: a length and a name of the test's choosing, whatever follows.
+void AppendPngChunkHeader (std::vector<uint8>& Out, uint32 Length, FStringView Name)
+{
+	for (int shift = 24; shift >= 0; shift -= 8)
+	{
+		Out.push_back(static_cast<uint8>(Length >> shift));
+	}
+	for (uint32 i = 0u; i < Name.Len(); ++i)
+	{
+		Out.push_back(static_cast<uint8>(Name[i]));
+	}
+}
+
+// Png with a whole chunk (its CRC zero, which is wrong) put in at At.
+std::vector<uint8> WithPngChunk (std::vector<uint8> Png, size_t At, FStringView Name, uint32 DataBytes)
+{
+	std::vector<uint8> chunk;
+	AppendPngChunkHeader(chunk, DataBytes, Name);
+	chunk.insert(chunk.end(), DataBytes + 4u, uint8 { 0u });
+	Png.insert(Png.begin() + static_cast<ptrdiff_t>(At), chunk.begin(), chunk.end());
+	return Png;
+}
+
+constexpr size_t AfterIhdr = 8u + 8u + 13u + 4u;   // the signature and the IHDR chunk
+
+std::vector<uint8> MakeSmallPng ()
+{
+	return test::MakePng(5u, 3u, test::MakeNoiseRgba(5u, 3u, 7u));
+}
+
+#if FRT_BUILD_DEBUG
+// The bytes this thread asks the debug CRT for while armed: what stb's malloc would show up in.
+struct SAllocationCount
+{
+	std::atomic<bool> bArmed { false };
+	std::thread::id Thread;
+	uint64 Bytes = 0u;
+	_CRT_ALLOC_HOOK Previous = nullptr;
+};
+
+SAllocationCount GAllocationCount;
+
+int __cdecl CountAllocationsHook (int AllocType, void* UserData, size_t Size, int BlockType, long Request, const unsigned char* File, int Line)
+{
+	SAllocationCount& count = GAllocationCount;
+	if (AllocType != _HOOK_FREE && count.bArmed.load() && std::this_thread::get_id() == count.Thread)
+	{
+		count.Bytes += Size;
+	}
+	return count.Previous != nullptr ? count.Previous(AllocType, UserData, Size, BlockType, Request, File, Line) : TRUE;
+}
+#endif
+}
+
+TEST(TextureKernelTest, APngChunkThatClaimsMoreThanTheFileHoldsIsRefusedBeforeAnythingIsAllocatedForIt)
+{
+	// 100 bytes: the signature, an IHDR, and an IDAT that claims 1 GiB, the most stb takes for one.
+	std::vector<uint8> png = MakeSmallPng();
+	png.resize(AfterIhdr);
+	AppendPngChunkHeader(png, 1u << 30u, "IDAT");
+	png.resize(100u, 0x5Au);
+	STextureImage image;
+	FString error;
+#if FRT_BUILD_DEBUG
+	SAllocationCount& count = GAllocationCount;
+	count.Thread = std::this_thread::get_id();
+	count.Bytes = 0u;
+	count.Previous = _CrtSetAllocHook(&CountAllocationsHook);
+	count.bArmed.store(true);
+#endif
+	const bool bDecoded = DecodeTextureImage(png, image, error);
+#if FRT_BUILD_DEBUG
+	count.bArmed.store(false);
+	_CrtSetAllocHook(count.Previous);
+	EXPECT_LT(count.Bytes, uint64 { 1u << 20u }) << "what the chunk claims is never allocated";
+#endif
+	EXPECT_FALSE(bDecoded);
+	EXPECT_EQ(error, FString("PNG chunk `IDAT` at byte 33 says 1073741824 bytes, 59 are left"));
+	EXPECT_TRUE(image.Texels.empty());
+
+	// Any chunk before IEND: an ancillary one, which stb would step past the end for, and the IHDR itself. One byte more than
+	// is left is too many.
+	png = MakeSmallPng();
+	png.resize(AfterIhdr);
+	AppendPngChunkHeader(png, 0xFFFFFFFFu, "tEXt");
+	EXPECT_FALSE(DecodeTextureImage(png, image, error));
+	EXPECT_EQ(error, FString("PNG chunk `tEXt` at byte 33 says 4294967295 bytes, 0 are left"));
+	png = MakeSmallPng();
+	png.resize(AfterIhdr - 5u);
+	EXPECT_FALSE(DecodeTextureImage(png, image, error));
+	EXPECT_EQ(error, FString("PNG chunk `IHDR` at byte 8 says 13 bytes, 12 are left"));
+
+	// Cut between two chunks, and inside a chunk's header: there is no IEND to come.
+	png = MakeSmallPng();
+	png.resize(AfterIhdr);
+	EXPECT_FALSE(DecodeTextureImage(png, image, error));
+	EXPECT_EQ(error, FString("the PNG ends after 33 bytes, before its IEND chunk"));
+	png.resize(AfterIhdr + 7u, 0u);
+	EXPECT_FALSE(DecodeTextureImage(png, image, error));
+	EXPECT_EQ(error, FString("the PNG ends after 40 bytes, before its IEND chunk"));
+}
+
+TEST(TextureKernelTest, AnUnknownCriticalPngChunkIsRefusedByItsName)
+{
+	STextureImage image;
+	FString error;
+	EXPECT_FALSE(DecodeTextureImage(WithPngChunk(MakeSmallPng(), AfterIhdr, "QuIZ", 6u), image, error));
+	EXPECT_EQ(error, FString("PNG chunk `QuIZ` at byte 33 is critical and unknown, so the image cannot be decoded"));
+	// A name of no letters: a damaged file, whose message shows the bytes.
+	EXPECT_FALSE(DecodeTextureImage(WithPngChunk(MakeSmallPng(), AfterIhdr, FStringView("\x01Q\0\xFF", 4u), 0u), image, error));
+	EXPECT_EQ(error, FString("PNG chunk `\\x01Q\\x00\\xff` at byte 33 is critical and unknown, so the image cannot be decoded"));
+	EXPECT_TRUE(image.Texels.empty());
+}
+
+TEST(TextureKernelTest, EveryPngThatStbDecodesStillDecodes)
+{
+	const std::vector<uint8> png = MakeSmallPng();
+	STextureImage plain;
+	FString error;
+	ASSERT_TRUE(DecodeTextureImage(png, plain, error)) << error.CStr();
+	ASSERT_EQ(plain.Texels, test::MakeNoiseRgba(5u, 3u, 7u));
+
+	struct SCase
+	{
+		const char* Name;
+		std::vector<uint8> Bytes;
+	};
+	std::vector<SCase> cases;
+	cases.push_back({ "garbage after IEND", png });
+	cases.back().Bytes.insert(cases.back().Bytes.end(), { 0xFFu, 0xFFu, 0xFFu, 0xFFu, 'Q', 'u', 'I', 'Z', 1u, 2u, 3u });
+	cases.push_back({ "an ancillary chunk with a bad CRC", WithPngChunk(png, AfterIhdr, "tEXt", 9u) });
+	cases.push_back({ "an unknown ancillary chunk", WithPngChunk(png, AfterIhdr, "quIZ", 1u) });
+	cases.push_back({ "a bad CRC of the image data", png });
+	cases.back().Bytes[png.size() - 12u - 1u] ^= 0xFFu;   // IDAT's CRC ends where the 12-byte IEND chunk starts
+	cases.push_back({ "no CRC after IEND", png });
+	cases.back().Bytes.resize(png.size() - 4u);
+	cases.push_back({ "an IEND that claims data", png });
+	cases.back().Bytes[png.size() - 12u] = 0x7Fu;
+	for (const SCase& decodes : cases)
+	{
+		STextureImage image;
+		ASSERT_TRUE(DecodeTextureImage(decodes.Bytes, image, error)) << decodes.Name << ": " << error.CStr();
+		EXPECT_EQ(image.Width, plain.Width) << decodes.Name;
+		EXPECT_EQ(image.Height, plain.Height) << decodes.Name;
+		EXPECT_TRUE(image.Texels == plain.Texels) << decodes.Name << ": the decoded texels differ";
 	}
 }
 

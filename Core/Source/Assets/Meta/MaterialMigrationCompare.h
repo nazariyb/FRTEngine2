@@ -19,7 +19,7 @@
  * The material migrations' compare (AssetManager-Design §14.1, §14.3, §14.8; M7 decision 36; M9a decision 61): how a
  * migration holds the old read of a material against the new one, field by field, over every default its callers pass -
  * the defaults (SMaterial{}'s record and the recordings'), the read of a material document or of a built material's data
- * as the Material builder and the bridge read it, the texture fields as the mount paths of the files they open, and the
+ * as the Material builder and the material asset type read it, the texture fields as the mount paths of the files they open, and the
  * per-default compare through DiffMaterialFields. Lifted from `material-refs`' and `documents`' CMaterialMigration (M7's
  * MigrateMaterials.cpp) unchanged, so that `model-materials` (M9a's T9) compares through the same code: no migration
  * holds a second compare. Everything here works on the migrations' record, SMaterialFields (MaterialFields.h), never on
@@ -70,7 +70,7 @@ public:
 	explicit CMaterialMigrationCompare (const SMigrateContext& InContext);
 
 	/**
-	 * The read the Material builder and the bridge make of a document tree, over Default, as the façade would hand it out:
+	 * The read the Material builder and the asset type make of a document tree, over Default (SMaterial{} at run time):
 	 * ReadEffective onto SMaterialData and the present mask of Root's keys (Subject MountPath), then ReadMaterialData.
 	 * False with Error (the walk's first error: its field, line and message) when the tree does not read as frt.Material.
 	 */
@@ -78,7 +78,7 @@ public:
 		const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out, SDiagnostic& Error) const;
 
 	/**
-	 * A material's data and present mask over Default, as the bridge applies them (the migrations' ApplyMaterialData: a
+	 * A material's data and present mask over Default, by the asset type's rule (the migrations' ApplyMaterialData: a
 	 * decided texture field empty since M8 decision 11, the base colour flag set when its id has a record in the live
 	 * view), every default string as a mount path (CompareTextures, against File's folder), then each decided texture field
 	 * as the mount path of the file its record names (DecidedTextureMountPath): what M7's decision 36 compares, the

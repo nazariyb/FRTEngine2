@@ -10,21 +10,22 @@
 
 /**
  * The Document importer (design §5.5, §6.2, §7.11; M5 piece H5): Analyze of a `.frt` document - a data asset, a data
- * table or (M7) a material - by its reflected type.
+ * table, a material, an input map or action - by its reflected type.
  *
  * 1. Read the file whole, hashing it in the same pass (ReadWholeFileHashed).
  * 2. Route it by its header (Reflect/DocumentHeader.h, decision 3), before any YAML parse: `$type` names the document's
  *    reflected type (or one of its FormerTypeNames); an asset type that names it as DocumentType is the record's asset
- *    type (frt.DataTable for tables, frt.Material for materials), else a registered type of role DataAsset is a data asset
- *    (frt.DataAsset); anything else is TYPE001 (RouteDocument). A document whose type the Types filter excludes is registered with no parse at
- *    all (the registry flags it TypeExcluded). A header the scanner cannot read whole (`$type` not first, a BOM, quotes)
- *    routes from the full parse instead; `$type` not first is TYPE004 (the gatherer's).
+ *    type (frt.DataTable for tables, frt.Material for materials, frt.InputActionMap and frt.InputAction), else a
+ *    registered type of role DataAsset is a data asset (frt.DataAsset); anything else is TYPE001 (RouteDocument). A
+ *    document whose type the Types filter excludes is registered with no parse at all (the registry flags it
+ *    TypeExcluded). A header the scanner cannot read whole (`$type` not first, a BOM, quotes) routes from the full parse
+ *    instead; `$type` not first is TYPE004 (the gatherer's).
  * 3. The tree: the binary tree cache (SAnalyzeContext::TreeCache, keyed by the content hash), else ParseYaml and a Put.
  * 4. The type's upgraders on a working copy when the tree needs them (NeedsUpgraders; a version above the type's is
  *    TYPE005 and runs none), then GatherFromTree (Pipeline/Gather.h): tags, edges, rows, layer-1 validation, computed
  *    tags and layer 2 on a worker-constructible type. A type that is not keeps the tree for the registry's main-thread
  *    step (SAnalyzeResult::DeferredTree). A material's root `base:` is gathering's one Build | Declared edge (M7
- *    decision 14); Analyze declares nothing else (decision 13).
+ *    decision 14); Analyze declares nothing else (decision 13). An input map's binding texts are parsed here (DATA007).
  * 5. A document of an unregistered type, or a table of an unregistered row type, gets the schema-free scan (§5.5 step 4:
  *    `$asset` edges flagged Schemaless, generic rows) and the record flags Schemaless | StaleTags, so the next scan of its
  *    folder (one follows a module load that registers types) analyzes it again.
@@ -34,8 +35,8 @@
  * FormerName or an upgrader was read. Safe on workers; reads nothing but the file, the type registry and the context.
  *
  * Its builds (M7 decision 21: Core's importers name their own): the routed asset type's DocumentBuilder - DataAsset for a
- * data asset (an empty DocumentBuilder means DataAsset too), DataTable for a table, Material for a material; none for a
- * document no asset type took (TYPE001).
+ * data asset, an input map or an input action (an empty DocumentBuilder means DataAsset too), DataTable for a table,
+ * Material for a material; none for a document no asset type took (TYPE001).
  */
 namespace frt::assets
 {
@@ -60,7 +61,7 @@ struct SDocumentTimings
  * AssetType the record's asset type. Otherwise Problem is TYPE001's message about ProblemField ("$type" or "$rowType"):
  * a missing or unknown name (bUnknownName: a module that registers it later may route it), a registered type of a role
  * other than DataAsset that no asset type names as DocumentType (a row type, a nested struct, a component, importer
- * settings; the input types "arrive in M10"), a `$rowType` that is missing, unknown or no TableRow.
+ * settings), a `$rowType` that is missing, unknown or no TableRow.
  * Type and AssetType are still set when `$type` routed and only `$rowType` failed (the record is a table whose rows are
  * gathered schema-free). bThroughRedirect: a name was a FormerTypeName.
  */

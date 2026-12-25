@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <source_location>
 #include <span>
 #include <vector>
 
@@ -129,8 +130,8 @@ struct SAssetStageFigures
 
 /**
  * The asset stage (AssetManager-Design §8.1 steps 6-7; M6 decisions 6, 35, 38, 39, 50, 52; piece K6): the one owner of the
- * asset runtime. CEngine holds one; its DDC, file watcher and mount table stay CEngine's (the shader cache and input actions
- * use them too) and are lent to the stage.
+ * asset runtime. CEngine holds one; its DDC, file watcher and mount table stay CEngine's (the shader cache and
+ * the shader programs use them too) and are lent to the stage.
  *
  * StartUp, in decision 39's order, after the game module and FinalizeRegistrations:
  *   dev (Development-Headless included, decision 35):
@@ -187,7 +188,10 @@ struct SAssetStageFigures
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
- * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the data
+ * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), in every
+ * configuration `[assets] sync loads: gameplay <k>, phases <n> in <ms> ms (<names>)` (the whole run's synchronous loads
+ * outside a loading phase, where the idle line's `sync loads` ends at the first idle frame; then the loading phases that
+ * held a request, their time and their names, from CEngineAccess::GetLoadingPhaseTotals), the data
  * types' pool and table placeholders released, then the asset manager, the
  * streamable manager, the build service (after M7 decision 31's exit lines in dev: `[assets] ddc verify: <n> checked, <m>
  * differed (BUILD002)` when [Ddc] Verify is above 0, and always `[assets] builds: <b> run, <d> ddc hits, <s> state hits
@@ -246,7 +250,7 @@ public:
 	[[nodiscard]] assets::CAssetManager& GetAssets () const;
 	[[nodiscard]] assets::CLoadSet& GetModuleAssets () const;
 	// The engine-owned Global set (§10.5; not game-visible): what the engine holds for its life - the fonts and the
-	// defaults (M9a decision 35: the material façade's materials left it with the bridge). ShutDown and the exit barrier
+	// defaults. ShutDown and the exit barrier
 	// clear it before their leak reports. Asserted: between a successful StartUp and ShutDown.
 	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
@@ -256,9 +260,11 @@ public:
 #endif
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
-	// After every CGameModule::Load of Module: when it loaded, the manager's resume and the dirty-documents hook (decision
-	// 25); when it did not, nothing - the release listener already resumed with no module loaded, so the slots of the
-	// released types stay Unbound without a LOAD001 blaming their types, and no transient build runs over released types.
+	// After every CGameModule::Load of Module: when it loaded, the wait for the records of the types that changed, which the
+	// registry gathers again (the game's next BuildWorld may ask for them, as the first one may for those of the initial
+	// scan), then the manager's resume and the dirty-documents hook (decision 25); when it did not, nothing - the release
+	// listener already resumed with no module loaded, so the slots of the released types stay Unbound without a LOAD001
+	// blaming their types, and no transient build runs over released types.
 	void OnModuleLoaded (const CGameModule& Module);
 	// [Automation] DeterministicStreaming (§8.10).
 	void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
@@ -269,25 +275,27 @@ public:
 
 	/**
 	 * The engine's door to CStreamableManager::CEngineAccess::RegisterTransient (M9a decision 34) for engine code outside the
-	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials, the material
-	 * façade's missing-material transient: a slot of the asset type named AssetType in Manager's type registry (its index
-	 * there; its reflected type the one of the same name) over Chunks (the Header first, handed over: never written after the
-	 * call) with Imports, published Now (Ready or Failed on return) - the slot of an identical registration still held when
-	 * there is one (M9b decision 19). The same registration, not a second one. An empty handle when the registry has no such
-	 * type. Main thread; never inside Finalize, Unload, a pool tick or a registry callback.
+	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials: a slot of the asset
+	 * type named AssetType in Manager's type registry (its index there; its reflected type the one of the same name) over
+	 * Chunks (the Header first, handed over: never written after the call) with Imports, published Now (Ready or Failed on
+	 * return) - the slot of an identical registration still held when there is one (M9b decision 19). The same registration,
+	 * not a second one. Where names the handle's request. An empty handle when the registry has no such type. Main thread;
+	 * never inside Finalize, Unload, a pool tick or a registry callback.
 	 */
 	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
-		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {});
+		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {},
+		std::source_location Where = std::source_location::current());
 
 	// ---- The hosts' services (decisions 25, 27, 52; the stable log lines of piece K6) ----
 	/**
 	 * What a host calls before its first BuildWorld (decision 52; §5.4: game code never sees "unknown"): the manager's
 	 * PumpUntil(IsInitialScanComplete), the one wait, which drives the registry's commits, with the progress lines
 	 * CAssetRegistry::WaitBeforeBuildWorld printed while it lasts (`[assets] waiting for the initial scan of <n> mount(s)`,
-	 * then about once a second `[assets] initial scan: <listed> files listed, <analyzed> analyzed so far`), then
+	 * then about once a second `[assets] initial scan: <listed> files listed, <analyzed> analyzed so far`), then for every
+	 * record's computed tags (CAssetRegistry::WaitUntilSettled: queries of the game read them), then
 	 * `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms (analyzed <a>, hashed
 	 * <h>)`. A quiesced registry's scan never completes: no wait then. Without a project registry (cooked mode, no project,
-	 * [Assets] Registry=0) it logs nothing and returns 0. Returns the milliseconds waited.
+	 * [Assets] Registry=0) it logs nothing and returns 0. Returns the milliseconds of both waits.
 	 */
 	double WaitBeforeBuildWorld ();
 	/**

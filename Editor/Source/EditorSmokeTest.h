@@ -69,13 +69,13 @@ class CEditor;
  * read-only process, draws its rows, filters by code, and its "Go to" lists an entry's asset in the
  * Assets panel.
  *
- * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): at the end of the first
+ * And the GPU scene's material table against the material payloads (asset-manager M7 decision 24): at the end of the first
  * rendered Update that followed the world's build, each module reload and the material reload, before any Pump can write
- * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material whose GPU entry that Update
- * drew has its entry's Version and table row (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
+ * a material again (CGpuScene::RequestMaterialEntriesCheck), every material whose GPU entry that Update
+ * drew has its slot's ContentVersion and its payload's table row there (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
  * counted apart as undrawn, not compared), reported the frame after: "[smoke] ok material entries: <n> checked after
- * <what>, <u> undrawn", n the entries compared, a count FRT.bat verify records per template, and u the live bridge
- * materials left out as not drawn (M8 decision 39).
+ * <what>, <u> undrawn", n the entries compared, a count FRT.bat verify records per template, and u the live
+ * entries left out as not drawn (M8 decision 39).
  *
  * And the inspector over materials (asset-manager M7 decision 26; piece V7): in a project with Blank's Floor material (by
  * its meta's GUID) the inspector opens it - read-only in place, editable on a scratch copy - and draws every field of
@@ -117,8 +117,9 @@ class CEditor;
  * 44's line closed): "[smoke] ok module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes <t>,
  * frames <f>". At the first Play: the play world after its first rendered frame against the edit world - every cloned
  * component's model handle the edit world's, each model's public refs up by its copies, no slot more than at the edit world's
- * first idle ("[smoke] ok play shares handles: models <n>, slots +0"). In a project with Demo's Duck_mat1.frt the inspector's
- * line above a material document with a base: ("[smoke] ok inspector: Duck_mat1.frt shows 'values not set here come from
+ * first idle but the data the game's BeginPlay loaded for itself, counted apart ("[smoke] ok play shares handles: models <n>,
+ * slots +0, game data +<d>"); after each Stop those slots, if any, are held by nothing. In a project with Demo's Duck_mat1.frt
+ * the inspector's line above a material document with a base: ("[smoke] ok inspector: Duck_mat1.frt shows 'values not set here come from
  * /Project/Models/Duck/Duck.gltf#material:#default; ...' above its fields"). With [Editor] SmokeTestEdits on a scratch copy of
  * Demo, after the other file edits and before the texture edits: Duck's buffer rewritten with one vertex moved, polled until its
  * mesh's ContentVersion moved and the pool published the replacement ("[smoke] ok model reloaded: Duck version <a> -> <b>, after

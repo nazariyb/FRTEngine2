@@ -398,6 +398,16 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 		AppendLittleEndian(Out, alias.SubId, 8u);
 	}
 	AppendTexts(Out, Record.FormerPaths);
+	AppendTexts(Out, Record.FormerNames);
+	// The row type by its name alone (no hash: nothing was gathered under it but the rows, which carry their own type).
+	AppendText(Out, Record.RowType != reflect::InvalidTypeId ? GetTypeName(Record.RowType) : Record.PendingRowType.View());
+	AppendVarint(Out, Record.Bundles.size());
+	for (const SBundleDecl& bundle : Record.Bundles)
+	{
+		AppendText(Out, bundle.Bundle);
+		AppendText(Out, bundle.FieldPath);
+		AppendVarint(Out, bundle.Edge);
+	}
 }
 
 // A record's types by ApplyDecodedType; an asset-type name this process lacks is frt.Unknown. A record whose type, or one
@@ -473,7 +483,34 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 			return false;
 		}
 	}
-	return ReadTexts(Reader, Out.FormerPaths);
+	FString rowType;
+	uint32 bundleCount = 0u;
+	if (!ReadTexts(Reader, Out.FormerPaths) || !ReadTexts(Reader, Out.FormerNames) || !Reader.ReadText(rowType) || !ReadCount(Reader, 3u, bundleCount))
+	{
+		return false;
+	}
+	if (!rowType.IsEmpty())
+	{
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(rowType); IsBoundRecordType(found.Type))
+		{
+			Out.RowType = found.Type;
+			Out.Flags |= found.bThroughRedirect ? ERecordFlags::LoadedThroughRedirect : ERecordFlags::None;
+		}
+		else
+		{
+			Out.PendingRowType = std::move(rowType);
+		}
+	}
+	Out.Bundles.resize(bundleCount);
+	for (SBundleDecl& bundle : Out.Bundles)
+	{
+		if (!Reader.ReadText(bundle.Bundle) || !Reader.ReadText(bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge) || bundle.Edge >= Out.Edges.size()
+			|| !IsBundleEdge(Out.Edges[bundle.Edge].Flags))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 /**
@@ -1102,6 +1139,18 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 	bool bDecodeFailed = false;
 	size_t decodedEnd = JournalHeaderBytes;
 	TDecodedTypeCache typeCache;
+	/**
+	 * Revisions are each process's own, and a journal that the next process goes on with holds the commits of several. Within one
+	 * they rise, so where they do not, another's commits begin (run); a view from before those is what that process had loaded,
+	 * all the commits before them. They may also rise into another's: a process begins at the base plus what it replayed, below
+	 * the last one's end when that one made commits without a frame or with nothing to replay (the mounts of its start), but
+	 * above it when another file's snapshot is newer or a type table was refreshed first. There the search over both is right:
+	 * the first commit of every start is its mounts', journaled, and no validator gets a view from before it
+	 * (CAssetRegistry::OnLoaded), so each view of the later process is newer than every commit of the earlier. A view older than
+	 * the last mounts in the run (start) fits no process, and is not named.
+	 */
+	size_t run = 0u;
+	size_t start = 0u;
 	const size_t validEnd = ForEachCommit(*bytes, JournalHeaderBytes, bDecode, [&] (SCommitSpan&& Commit)
 	{
 		if (bDecodeFailed)
@@ -1117,8 +1166,14 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 				return;
 			}
 			// The validators' view against the commit's own revision, in the journal's numbering, which the replaying
-			// store does not share: whether another commit came between is all a replay can use.
+			// store does not share: it can make the view again from the commits it replays, by their number.
 			const uint64 validated = delta->ValidatedAtRevision;
+			const auto first = contents.Revisions.begin();
+			const size_t index = contents.Revisions.size();
+			run = index != 0u && Commit.Revision <= contents.Revisions.back() ? index : run;
+			start = !delta->Mounts.empty() ? index : start;
+			const size_t seen = validated != 0u ? static_cast<size_t>(std::upper_bound(first + static_cast<ptrdiff_t>(run), contents.Revisions.end(), validated) - first) : index;
+			contents.ValidatedAfter.push_back(validated != 0u && (validated < contents.JournalBase || seen < start) ? ViewBeforeJournal : static_cast<uint32>(seen));
 			delta->ValidatedAtRevision = validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
 			contents.Deltas.push_back(std::move(*delta));
 		}

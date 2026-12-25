@@ -148,15 +148,14 @@ testGameProject("Core-TestGameStale", "Stale")
 -- the IDE never opens the frozen project (gameProject passes no -Project= for an OutputDir build).
 --
 -- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
--- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) listed none
--- (GameInstance::RegisterTypes is optional), and version 9 (M6) listed none: SGameContext gained
--- Assets, WorldAssets and ModuleAssets, which code naming fields never notices. Version 10 (asset
--- manager M9a) is the first bump whose frozen copy needs them: v9's templates (Blank's BlankData
--- included) with FromMesh's and LoadFromFile's NewShared wrappers and LoadFromFile's texture override
--- dropped, each marked "// MIGRATION v10:". A milestone that bumps the version replaces the copy with
--- its predecessor's templates.
+-- lists, each marked "// MIGRATION v<N>:" in the source. Of version 11's (asset manager M10) the Demo
+-- has the input map's load, its evaluator, the fly camera's reading, which is game code since, and the
+-- call that takes its models and materials after the preload; Blank needs none. A game that held models
+-- and materials by path makes the whole of those two edits (Core-Test/Engine/MigrationNoteV11Test.cpp
+-- compiles and runs them: version 10's templates had neither). A milestone that bumps the version
+-- replaces the copy with its predecessor's templates.
 for _, name in ipairs({ "Blank", "Demo" }) do
-	local dir = rootpath("Core-Test/FrozenTemplates/v9/" .. name)
+	local dir = rootpath("Core-Test/FrozenTemplates/v10/" .. name)
 	gameProject({
 		File = path.join(dir, name .. ".frtproject"),
 		Dir = dir,

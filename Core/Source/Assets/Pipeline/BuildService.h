@@ -37,8 +37,9 @@ class CWorkerPool;
  * holds Builder, Version and BuildSystem (Core builders through their BuilderVersions.inl row and the source guard; a
  * module's builder its own version and, as a Discriminators field, its module's CodeStamp for the running configuration,
  * decision 55), the declared facet's part of the target only (§7.13), the builder's WriteKeySettings, the source's
- * content hash and size, the sub-asset label, and for documents (data assets and tables) the cook SchemaHash,
- * DefaultsHash and LayoutHash of the record's type (and a table's row type).
+ * content hash and size, the sub-asset label, and for documents (data assets and tables) the record's id64 - an import of
+ * the asset itself is cooked as one - and the cook SchemaHash, DefaultsHash and LayoutHash of the record's type (and a
+ * table's row type), with the former names and RuntimeIndex fields a build reads it by and those hashes leave out.
  *
  * Ensure, on the main thread:
  *   1. a BuildState entry whose StaticKey still matches - recomputed from the registry's file hash, or from the entry's
@@ -53,9 +54,12 @@ class CWorkerPool;
  * A GetUpstream that answers NotReady makes the builder return NeedInputs; the scheduler builds the upstream's step (key
  * "A:<id64>") and restarts, MaxBuildStepRestarts times at most, then reports a cycle. An upstream whose stored output a
  * step cannot read (its record gone or damaged behind a current BuildState entry, M8 decision 2) gets decision 36's
- * rebuild, as a failed read does, and the request whose step failed on it runs once more - still with its own repair when
- * that step was decision 36's rebuild (it built nothing). So does a determinism check (its upstreams are read as a stored
- * step's are: a check from an empty DDC over a kept BuildState repairs what it reads and runs again).
+ * rebuild, as a failed read does, and every request that failed because of it - its own step's read, or that of a step its
+ * step needs, at any depth and whenever it was made - runs once more, three times in a row at most, still with its own repair
+ * when its step was decision 36's rebuild (it built nothing). So does a determinism check (its upstreams are read as a stored
+ * step's are: a check from an empty DDC over a kept BuildState repairs what it reads and runs again). A step that fails for
+ * its own reason runs once. A rebuild whose request ends Failed because of a step it needs is still to be made: the asset's
+ * next plan makes it.
  *
  * Translate steps (M9a decision 12; §7.1, §7.2, §7.6). A record whose importer's Core row (or, in tests, the seam
  * SetTranslateRowForTest) names a TranslateBuilder has one more step: the importer's Translate, scheduler key
@@ -71,6 +75,11 @@ class CWorkerPool;
  * well only where the Remap replaces the record's own use of a material it imports, AssetImporter.cpp's
  * ApplySubAssetOverrides: a Remap of the mesh or of a material Assimp does not import is found all the same) and records a
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
+ * GetSubAssetRenames answers from the record's meta as Analyze reads it (one that cannot be read just now: as the registry
+ * read it) and records a "MetaSection" input: the entries of `SubAssets.Renamed` alone, so no other edit of the meta
+ * rebuilds the step. A Translate step of a text source with CRLF line
+ * endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the steps it feeds build in
+ * memory from them, so such a file still loads.
  *
  * External tools (M9c decisions 16-18, 22-24, 29; §7.12). A Translate step whose importer names an external tool
  * (GetExternalTool: Model.Blender's Blender) runs it through IBuildContext::RunTool, on its worker: the request goes to
@@ -163,11 +172,13 @@ class CWorkerPool;
  * BUILD002 fails the checks of every step that needs it. A difference is BUILD002: logged as an error line naming the step,
  * counted, and for a check the step's result.
  *
- * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
- * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too, and aborts an external tool's
- * request still in flight, which commits nothing: M9c decision 18), waits until no worker holds a
- * step any more, so every journaled step has its E line, then compacts and closes BuildState.log and BuildJournal.log;
- * after it nothing is appended.
+ * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels the
+ * requests whose step no worker has started, whether it is queued, waits for inputs or waits in the pool, lets the requested
+ * steps on workers finish and commits them (for up to 60 s, then it cancels them too, and aborts an external tool's request
+ * still in flight, which commits nothing: M9c decision 18), waits until no worker holds a step any more, so every journaled
+ * step has its E line, then compacts and closes BuildState.log and BuildJournal.log; after it nothing is appended. A step on a
+ * worker that only a cancelled request needs is cancelled with it: its result is dropped, and it runs again at the next start
+ * (a tool's step, which goes on to its end, commits).
  *
  * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
  * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener
@@ -269,8 +280,8 @@ public:
 	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check = EBuildCheck::None);
 	void Escalate (SAssetId64 Id, EBuildPriority Priority);
 	// The scheduler's PumpUntil (it pumps the pool's completions and ticks) until Done() holds (true), TimeoutSeconds runs
-	// out (negative: none) or no request is open any more (false). The tools' wait; a host's waits are the streamable
-	// manager's PumpUntil.
+	// out (negative: none), or no request is open any more and no cancelled run still drains (false). The tools' wait; a
+	// host's waits are the streamable manager's PumpUntil.
 	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
 	// Ensure, then PumpUntil the answer is no longer Building: Ready or Failed.
 	[[nodiscard]] EEnsureResult EnsureNow (SAssetId64 Id, EBuildPriority Priority = EBuildPriority::Escalated,

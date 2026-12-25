@@ -25,12 +25,12 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/DocumentWriters.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/TypedQuery.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -442,11 +442,11 @@ TEST(QueryLookupTest, ARowWhoseKeyIsNotItsIdIsFoundByKeyAfterARelabelACompaction
 
 TEST(QueryLookupTest, TheDemosInputMapIsFoundAsInputMapIAM_EditorThroughItsRealImporter)
 {
-	// The Demo template's own file (read in place) through the Input.Legacy importer the registry service runs: its
-	// asset type gives the alias InputMap, the importer the PrimaryName.
+	// The Demo template's own file (read in place) through the Document importer the registry service runs: its reflected
+	// type gives the alias InputMap and makes it primary, its stem the PrimaryName.
 	const CMountTable mounts = frt::test::importers::ResolveDemoMounts();
 	SRegistryDelta delta = MakeMounts();
-	for (const FStringView path : { FStringView("/Project/Input/IAM_Editor.frtinputmap"), FStringView("/Project/Input/IA_MoveUp.frtinputaction") })
+	for (const FStringView path : { FStringView("/Project/Input/IAM_Editor.frt"), FStringView("/Project/Input/IA_MoveUp.frt") })
 	{
 		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
 		SAnalyzeResult result = frt::test::importers::AnalyzeAt(mounts, path);
@@ -456,10 +456,10 @@ TEST(QueryLookupTest, TheDemosInputMapIsFoundAsInputMapIAM_EditorThroughItsRealI
 	CRegistryStore store;
 	store.Commit(std::move(delta));
 	const CRegistryView& view = store.Live();
-	EXPECT_EQ(PathOf(view, view.FindPrimary("InputMap", "IAM_Editor")), "/Project/Input/IAM_Editor.frtinputmap");
-	EXPECT_EQ(PathOf(view, view.FindPrimaryText("inputmap:iam_editor")), "/Project/Input/IAM_Editor.frtinputmap");
+	EXPECT_EQ(PathOf(view, view.FindPrimary("InputMap", "IAM_Editor")), "/Project/Input/IAM_Editor.frt");
+	EXPECT_EQ(PathOf(view, view.FindPrimaryText("inputmap:iam_editor")), "/Project/Input/IAM_Editor.frt");
 	EXPECT_FALSE(view.FindPrimary("InputMap", "IA_MoveUp").has_value()) << "an action is not primary";
-	EXPECT_EQ(Query(view, "is:primary"), List({ "/Project/Input/IAM_Editor.frtinputmap" }));
+	EXPECT_EQ(Query(view, "is:primary"), List({ "/Project/Input/IAM_Editor.frt" }));
 }
 
 TEST(QueryLookupTest, APrimaryNameTheProducerGaveWinsOverTheStem)
@@ -913,7 +913,8 @@ TEST(QueryLookupTest, AnEnumNameComparesWithinEachTypesOwnEnumWhenTwoTypesShareT
 	EXPECT_EQ(Query(view, "rows Kind=1"), List({ "/Project/Data/Ammo.frt#Pistol9mm", "/Project/Data/Perks.frt#Cloak" })) << "numbers compare in both";
 	const SDiagnostic error = QueryError(view, "rows Kind=Plasma");
 	EXPECT_EQ(error.Column, 6u);
-	EXPECT_TRUE(error.Message.View().Contains("Kinetic, Fire, Shock")) << error.Message.CStr();
+	EXPECT_TRUE(error.Message.View().Contains("frt.InputAction.Kind is an enum of frt.InputActionKind (Button, Axis)"))
+		<< "Core's type comes first: " << error.Message.CStr();
 }
 
 TEST(QueryLookupTest, TypeTermsResolveReflectedTypesWithTheirDerivedTypesThenAssetTypesAndShortNamesAcrossBoth)
@@ -957,7 +958,7 @@ TEST(QueryLookupTest, TypeTermsResolveReflectedTypesWithTheirDerivedTypesThenAss
 	EXPECT_EQ(QueryError(view, "$Type=Gadget").Column, 1u);
 }
 
-// One resolver for a type name a person types (Pipeline/TypeNames' ResolveTypeName): the query's `type:` and `resave
+// One resolver for a type name a person types (Registry/TypeNames' ResolveTypeName): the query's `type:` and `resave
 // --type` (ResolveDocumentTypeName) name the same type for the same text - the dotted name in any case (the tools review
 // found `type:game.weapon` answering where `resave --type=game.weapon` failed), a former name in any case, a unique short
 // name in any case - and refuse the same texts, an ambiguous short name with the same candidates. Each keeps its scope:
@@ -1087,6 +1088,79 @@ TEST(QueryLookupTest, AReleasedStubNeverHidesTheLiveTypeRenamedFromItsName)
 	ASSERT_NE(bound, nullptr);
 	EXPECT_EQ(bound->Id, blade);
 	EXPECT_EQ(Query(view, "type=LookupStub.Blade"), blades);
+}
+
+// A type term takes the types derived from its own, but not a released module's: such a stub is still in the type registry
+// with its base, and a view without records of it has nothing to look in. The message of an unknown key lists the scope.
+TEST(QueryLookupTest, ATypeTermLeavesOutADerivedTypeOfAReleasedModule)
+{
+	const test::CScopedTestTypes items { { test::TypeDescOf<lookuptest::SItem>() }, "Core-Test.Items" };
+	ASSERT_TRUE(items.IsRegistered());
+	std::optional<test::CScopedTestTypes> swords;
+	swords.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<lookuptest::SSword>() }, "Core-Test.Swords");
+	ASSERT_TRUE(swords->IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	const CRegistryView& view = store.Live();
+	const FString loaded = QueryError(view, "type:Lookup.Item Nope=1").Message;
+	EXPECT_TRUE(loaded.Contains("Lookup.Item")) << loaded.CStr();
+	EXPECT_TRUE(loaded.Contains("Lookup.Sword")) << loaded.CStr();
+
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<lookuptest::SSword>();
+	swords.reset();
+	const reflect::STypeInfo* stub = reflect::CTypeRegistry::Get().Get(sword);
+	ASSERT_NE(stub, nullptr);
+	ASSERT_FALSE(stub->bBound);
+	ASSERT_EQ(stub->Base, test::CScopedTestTypes::Find<lookuptest::SItem>()) << "the stub still derives from it";
+	EXPECT_EQ(QueryError(view, "type:Lookup.Item Nope=1").Message, "no type in scope (Lookup.Item) has a tag 'Nope'");
+}
+
+// A released module's type whose records the view still has stays in the answers: its short name finds it, a type term over
+// its base takes it, and beside a loaded type with the same short name it makes that name ambiguous (without the stub the
+// loaded type alone would answer, and the released one's records would be missing with no word about it).
+TEST(QueryLookupTest, AReleasedTypeWithRecordsKeepsItsShortNameAndItsPlaceUnderItsBase)
+{
+	const test::CScopedTestTypes loaded { { test::TypeDescOf<SItem>(), test::TypeDescOf<lookuptest::SGadgetB>() }, "Core-Test.Loaded" };
+	ASSERT_TRUE(loaded.IsRegistered());
+	std::optional<test::CScopedTestTypes> released;
+	released.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SSword>(), test::TypeDescOf<lookuptest::SGadgetA>() },
+		"Core-Test.Released");
+	ASSERT_TRUE(released->IsRegistered());
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<SSword>();
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<lookuptest::SGadgetA>();
+
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	const std::pair<FStringView, reflect::TypeId> records[] = { { "/Project/Data/Swords/Katana.frt", sword }, { "/Project/Data/Lamp.frt", gadget } };
+	for (const auto& [path, type] : records)
+	{
+		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
+		delta.RecordUpserts.push_back(query_test::MakeRecord(path, type, "Document"));
+		delta.RecordUpserts.back().Tags = { query_test::Int(type == sword ? "Price" : "Charges", 1) };
+	}
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const auto check = [&] (const char* When)
+	{
+		SCOPED_TRACE(When);
+		const std::vector<FString> swords = List({ "/Project/Data/Swords/Katana.frt" });
+		EXPECT_EQ(Query(view, "t:sword"), swords);
+		EXPECT_EQ(Query(view, "type=Sword"), swords);
+		EXPECT_EQ(Query(view, "type:Lookup.Item"), swords);
+		const FString several = QueryError(view, "type:gadget").Message;
+		EXPECT_TRUE(several.Contains("LookupA.Gadget, LookupB.Gadget")) << several.CStr();
+	};
+	check("while its module is loaded");
+
+	released.reset();
+	for (const reflect::TypeId type : { sword, gadget })
+	{
+		const reflect::STypeInfo* stub = reflect::CTypeRegistry::Get().Get(type);
+		ASSERT_NE(stub, nullptr);
+		ASSERT_FALSE(stub->bBound);
+	}
+	check("after its module's release");
 }
 
 TEST(QueryLookupTest, RowsTablesAndTheThreeReferenceFormsOfRefAndDep)

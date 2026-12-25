@@ -1,7 +1,8 @@
 // The game module's loader and its release barrier (Engine/GameModule.h, Platform/Module.h, Platform/ModuleRelease.h;
 // design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for an older ABI is refused
-// with the message naming its README migration note and asking for the rebuild (M9a decision 1), and v9 game code with
-// the note's edits, rebuilt against today's headers (the frozen Blank template), loads; modules
+// with the message naming its README migration note and asking for the rebuild (M9a decision 1), and version 10's game
+// code with the note's edits, rebuilt against today's headers, loads (the frozen Blank template) and plays the same world
+// (the frozen Demo); modules
 // load, export and unload from any directory; a module's build stamp is its own and the same for every copy of one
 // build; and nothing of a module runs once it is unloaded - every job running or queued in its code is drained or
 // dropped, every pending callable it made is destroyed while its code is still mapped, a build of its step and a decode
@@ -9,7 +10,7 @@
 // barrier runs every phase in order around the drain and the unload, the CPU profiler collects the scopes the unload
 // itself recorded, and an engine's shutdown unloads its module through the same barrier.
 //
-// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v9 Blank template, all
+// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v10 templates, all
 // DLLs in Debug and Development only (a test that needs one fails when it is missing there, and skips in Release, where
 // games are linked in); Core-TestModule (Core-Test/TestModule/TestModule.h), a DLL in every configuration.
 #include <gtest/gtest.h>
@@ -61,13 +62,16 @@
 #if FRT_BUILD_DEVELOPMENT && !defined(FRT_HEADLESS)
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MeshType.h"
 #include "ECS/CoreComponents.h"
 #include "ECS/World.h"
 #include "Entity.h"
 #include "GameInstance.h"
 #include "Graphics/Model.h"
-#include "Input/InputActionLibrary.h"
+#include "Input/InputSystem.h"
+#include "Input/PlatformInput.h"
+#include "Math/Comp_LocalTransform.h"
 #include "Project/Project.h"
 #include "WorldScene.h"
 #endif
@@ -477,6 +481,21 @@ TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
 	registry.ShutDown();
 }
 
+// Why a module of another ABI is refused, in every configuration: Release checks the game linked into its executable, which
+// Core-Test has not, so the text is asked for itself. Seen failing with the version branch taken out: the first case.
+TEST(GameModule, ARefusedModuleNamesTheReadmeNoteWhenItIsOlderAndOnlyTheRebuildOtherwise)
+{
+	EXPECT_EQ(CGameModule::DescribeAbiMismatch("the linked game module", FRT_GAME_MODULE_ABI - 0x10000u),
+		FString::Printf("the linked game module was built for game API version %u, this engine is %u: apply README.md's 'ABI version %u' edits, "
+			"then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION));
+	// The other headless layout, a newer engine's module, and one that gives no version.
+	for (const uint32 built : { FRT_GAME_MODULE_ABI ^ 0x100u, FRT_GAME_MODULE_ABI + 0x10000u, 0x1u })
+	{
+		EXPECT_EQ(CGameModule::DescribeAbiMismatch("'Game.dll'", built),
+			FString::Printf("'Game.dll' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it", built, FRT_GAME_MODULE_ABI));
+	}
+}
+
 #if FRT_MONOLITHIC
 
 // Release links Core-Test without a game: FrtCreateGame, FrtGameModuleAbi, FrtGameModuleName and FrtRegisterGameTypes
@@ -513,6 +532,10 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 		"'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION)))
 		<< module.GetLoadError().CStr();
 	EXPECT_TRUE(module.GetLoadError().EndsWith("rebuild it")) << module.GetLoadError().CStr();
+	const std::optional<FString> readme = platform::ReadFileText(paths::GetEngineDir() / "README.md");
+	ASSERT_TRUE(readme.has_value());
+	EXPECT_TRUE(readme->Contains(FString::Printf("**ABI version %u**", FRT_GAME_API_VERSION))) << "README.md has no note of that name";
+	EXPECT_TRUE(readme->Contains(FString::Printf("**Migration from %u", FRT_GAME_API_VERSION - 1u))) << "README.md's note lists no edits";
 	EXPECT_FALSE(module.IsMissing()) << "the build is there: it does not load";
 	EXPECT_EQ(module.GetName(), StaleModuleName) << "the name is kept, so the next build is loaded the same way";
 	EXPECT_TRUE(module.GetLoadedPath().empty());
@@ -524,7 +547,7 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
 }
 
-// M9a decision 1 for a module the loader refuses before its version can be asked (a v9 DLL importing what v10 removed: the
+// M9a decision 1 for a module the loader refuses before its version can be asked (a DLL importing what a version removed: the
 // OS loader fails on its imports): the refusal still names the README note. A file that is no DLL stands in for it here (the
 // loader refuses it the same way, before any export is read). Seen failing before the hint: "error 193: ..." alone.
 TEST(GameModule, AModuleTheLoaderRefusesNamesTheReadmeNoteOfThisGameApiVersion)
@@ -550,9 +573,9 @@ TEST(GameModule, AModuleTheLoaderRefusesNamesTheReadmeNoteOfThisGameApiVersion)
 		<< module.GetLoadError().CStr();
 }
 
-// v9 game code (Core-Test/FrozenTemplates/v9/Blank, with the v10 note's edits), rebuilt against today's headers by
-// gameProject, is a v10 module: it registers its two reflected types (BlankData.h's) and touches none of the registrar's
-// asset members.
+// Version 10's game code (Core-Test/FrozenTemplates/v10/Blank, which the v11 note edits nowhere), rebuilt against today's
+// headers by gameProject, is a v11 module: it registers its two reflected types (BlankData.h's) and touches none of the
+// registrar's asset members.
 TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersItsTwoTypes)
 {
 	ASSERT_TRUE(IsBuilt(GetModuleFile(GetFrozenBlankBinariesDir(), "FrozenTemplate-Blank")));
@@ -566,7 +589,7 @@ TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersItsTwoT
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
 	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
 	EXPECT_EQ(registrations.AssetTypes.Offered + registrations.Importers.Offered + registrations.Builders.Offered
-		+ registrations.Validators.Offered, 0u) << "v9's Blank offers no asset member of the registrar";
+		+ registrations.Validators.Offered, 0u) << "Blank offers no asset member of the registrar";
 	EXPECT_NE(module.GetCodeStamp(), platform::SCodeStamp {});
 	const std::filesystem::path loaded = module.GetLoadedPath();
 	EXPECT_TRUE(platform::IsModuleLoaded(loaded));
@@ -1184,32 +1207,49 @@ TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotL
 #endif
 
 
-// ---------------- v9 game code builds today's world (M9a decision 1; piece R9b) ----------------
+// ---------------- Version 10's game code plays today's world (M9a decision 1; M10 decision 41) ----------------
 //
-// FrozenTemplate-Demo is the Demo's game code as it was at module ABI 9 (Core-Test/FrozenTemplates/v9/Demo) with the v10
-// note's edits (its `// MIGRATION v10:` lines: LoadFromFile and FromMesh return the handle), rebuilt against today's
-// headers. Built over the Demo template in place - a dev stage, read-only, CPU-only (no GPU pool installed), a DDC of its own
-// - as the Launcher builds a world (a new world and its load set, BuildWorld inside a loading phase), it gives every entity
-// the model and the materials the live Demo's (Templates/Demo, its FRT_ASSET constants) gives: the same model id - the
-// glTF's record, Ready, or the transient id the same generator call derives - and the same material ids in order, with no
-// synchronous load and no MIG002 or LOAD00x line; Skull, Duck and Sponza each a Ready model in both worlds (a null model
-// on both sides would compare equal). So v9 code with the two edits builds today's world. Development only: the live Demo
-// module is built there (and Debug's Translate of Sponza is slow). Its DDC goes on every exit, a failed assertion's included.
+// FrozenTemplate-Demo is the Demo's game code as it was at module ABI 10 (Core-Test/FrozenTemplates/v10/Demo) with the v11
+// note's edits (its `// MIGRATION v11:` lines: the input map's load, its evaluator, the fly camera's reading, the call that
+// takes its models and materials), rebuilt against today's headers. Built over the Demo template in place - a dev stage, read-only, CPU-only (no GPU pool installed),
+// a DDC of its own - and played as the Launcher builds and plays a world (a new world and its load set, BuildWorld and
+// BeginPlay each inside a loading phase, then a Tick a frame), it gives what the live Demo (Templates/Demo) gives:
+// - every entity in the same place, bit for bit, with the same model id - the glTF's record, Ready, or the transient id the
+//   same generator call derives - and the same material ids in order; Skull, Duck and Sponza each a Ready model in both
+//   worlds (a null model on both sides would compare equal);
+// - the same camera after each of 60 frames of one script of device events, bit for bit; and the camera obeys the script:
+//   it stands still until the right mouse button is held, moves with W, then with A and Space too, and stands still in a
+//   frame without a device and after the button goes up;
+// - with no synchronous load and no MIG002 or LOAD00x line.
+// Development only: the live Demo module is built there (and Debug's Translate of Sponza is slow). Its DDC goes on every
+// exit, a failed assertion's included.
 #if FRT_BUILD_DEVELOPMENT && !defined(FRT_HEADLESS)
 namespace
 {
-// One entity of a built world as asset ids: its name, its model's id (0: none) and whether it is Ready, and its model's
-// materials' ids in order.
+// Each byte of Value in hex: equal texts are equal bits.
+template <typename T>
+void AppendBits (FString& Out, const T& Value)
+{
+	for (const std::byte part : std::as_bytes(std::span<const T, 1u>(&Value, 1u)))
+	{
+		Out.AppendFormat("{:02x}", static_cast<uint32>(part));
+	}
+	Out += " ";
+}
+
+// One entity of a built world: its name, where it stands (the bits of its transform and of what else BuildWorld sets), its
+// model's id (0: none) and whether it is Ready, and its model's materials' ids in order.
 struct SEntityAssets
 {
 	FString Name;
+	FString Place;
 	uint64 Model = 0u;
 	bool bReady = false;
 	std::vector<uint64> Materials;
 
 	[[nodiscard]] FString Describe () const
 	{
-		FString text = FString::Format("{}: model {:016x}{}, materials", Name, Model, bReady ? "" : " (not Ready)");
+		FString text = FString::Format("{}: at {}model {:016x}{}, materials", Name, Place, Model, bReady ? "" : " (not Ready)");
 		for (const uint64 material : Materials)
 		{
 			text.AppendFormat(" {:016x}", material);
@@ -1239,8 +1279,8 @@ SEntityAssets AssetsOf (FStringView Name, const assets::TAssetPtr<graphics::SRen
 	return out;
 }
 
-// The Demo template as this process's project while it lives (paths::SetProject, as a host sets it before StartUp: v9's
-// Demo names its files under paths::GetProjectContentDir()), the project before it put back after.
+// The Demo template as this process's project while it lives (paths::SetProject, as a host sets it before StartUp), the
+// project before it put back after.
 class CScopedDemoProject
 {
 public:
@@ -1264,25 +1304,75 @@ public:
 	FString Error;
 };
 
+constexpr uint32 PlayedFrames = 60u;
+constexpr input::WindowId PlayWindow = 42u;
+// The script's frames: what changes before the frame's update.
+constexpr uint32 LookFrame = 4u;       // the right mouse button goes down: the mouse turns the camera
+constexpr uint32 ForwardFrame = 10u;   // W too
+constexpr uint32 LeftUpFrame = 20u;    // A and Space too
+constexpr uint32 NoDeviceFrame = 30u;  // this frame reaches the game without a device, every key still held
+constexpr uint32 ReleaseFrame = 45u;   // the right mouse button goes up, the keys still held
+
+void SendKey (input::KeyCode Key, bool bDown)
+{
+	input::SKeyboardEventData data;
+	data.Header.Window = PlayWindow;
+	data.Key = Key;
+	data.Action = bDown ? input::EInputAction::Pressed : input::EInputAction::Released;
+	input::CPlatformInputQueue::Enqueue(data);
+}
+
+void SendRightMouseButton (bool bDown)
+{
+	input::SMouseButtonEventData data;
+	data.Header.Window = PlayWindow;
+	data.Button = input::EMouseButton::Right;
+	data.Action = bDown ? input::EInputAction::Pressed : input::EInputAction::Released;
+	input::CPlatformInputQueue::Enqueue(data);
+}
+
+void SendScript (uint32 Frame)
+{
+	switch (Frame)
+	{
+		case LookFrame: SendRightMouseButton(true); break;
+		case ForwardFrame: SendKey(input::KeyCode::W, true); break;
+		case LeftUpFrame:
+			SendKey(input::KeyCode::A, true);
+			SendKey(input::KeyCode::Space, true);
+			break;
+		case ReleaseFrame: SendRightMouseButton(false); break;
+		default: break;
+	}
+}
+
+// What a module's game made of the template: the entities BuildWorld placed, and the camera before the first Tick (entry 0)
+// and after each.
+struct SPlayedWorld
+{
+	std::vector<SEntityAssets> Entities;
+	std::vector<FString> Looks;    // the camera's rotation, in bits
+	std::vector<FString> Places;   // its translation and speed, in bits
+};
+
 /**
- * Module ModuleName (from Directory) loaded beside Stage, its world built as the Launcher builds one, and the world's
- * entities as asset ids (the CEntity list in spawn order, then the named ECS entities with a model), the module unloaded
- * again; Error says why when it did not load or build.
+ * Module GameModuleName (from Directory) loaded beside Stage, its world built and played as the Launcher does it: the
+ * entities (the CEntity list in spawn order, then the named ECS entities with a model) after BuildWorld, and the camera
+ * through PlayedFrames of SendScript's input; the module unloaded again. Error says why when it did not load or build.
  */
-std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStage& Stage, FStringView GameModuleName,
+SPlayedWorld PlayModuleWorld (test::material_stage::CMaterialStage& Stage, FStringView GameModuleName,
 	const std::filesystem::path& Directory, FString& Error)
 {
-	std::vector<SEntityAssets> entities;
+	SPlayedWorld out;
 	CGameModule module(&Stage.Pool);
 	module.SetQuiet(true);
 	if (!module.Load(GameModuleName, Directory))
 	{
 		Error = FString::Format("{} did not load: {}", GameModuleName, module.GetLoadError());
-		return entities;
+		return out;
 	}
 	Stage.Stage->OnModuleLoaded(module);
 	{
-		input::CInputActionLibrary inputs;
 		assets::CLoadSet worldAssets("World");
 		CWorldScene world;
 		std::unique_ptr<GameInstance> game = world.Initialize() ? module.CreateGame() : nullptr;
@@ -1292,35 +1382,78 @@ std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStag
 		}
 		else
 		{
-			assets::SLoadingPhaseScope phase = Stage.Manager().BeginLoadingPhase("BuildWorld");
-			game->BuildWorld(SGameContext { world, Stage.Assets(), worldAssets, Stage.Stage->GetModuleAssets(), Stage.Library, inputs,
-				Stage.Config });
-			if (!phase.End(600.0))
+			const SGameContext context { world, Stage.Assets(), worldAssets, Stage.Stage->GetModuleAssets(), Stage.Config };
+			const auto inPhase = [&] (FStringView Phase, const auto& Call)
 			{
-				Error = FString::Format("{}'s BuildWorld phase did not end within 600 s", GameModuleName);
-			}
+				assets::SLoadingPhaseScope phase = Stage.Manager().BeginLoadingPhase(Phase);
+				Call();
+				if (!phase.End(600.0))
+				{
+					Error = FString::Format("{}'s {} phase did not end within 600 s", GameModuleName, Phase);
+				}
+			};
+			inPhase("BuildWorld", [&] { game->BuildWorld(context); });
 			for (const memory::TRefShared<CEntity>& entity : world.GetEntities())
 			{
-				if (entity->RenderModel)
+				SEntityAssets& placed = out.Entities.emplace_back(entity->RenderModel ? AssetsOf(entity->Name, entity->RenderModel->Model)
+					: AssetsOf(entity->Name, {}));
+				AppendBits(placed.Place, entity->Transform.GetTranslation());
+				AppendBits(placed.Place, entity->Transform.GetRotation());
+				AppendBits(placed.Place, entity->Transform.GetScale());
+				AppendBits(placed.Place, entity->RotationSpeed);
+				AppendBits(placed.Place, entity->bRayTraced);
+				if (entity->Portal)
 				{
-					entities.push_back(AssetsOf(entity->Name, entity->RenderModel->Model));
+					AppendBits(placed.Place, entity->Portal->Normal);
+					AppendBits(placed.Place, entity->Portal->Edge1);
+					AppendBits(placed.Place, entity->Portal->Edge2);
 				}
 			}
-			for (auto [id, name, model] : world.GetEcsWorld().View<const Comp_Name, const graphics::Comp_RenderModel>())
+			for (auto [id, name, model, transform] : world.GetEcsWorld().View<const Comp_Name, const graphics::Comp_RenderModel, const Comp_LocalTransform>())
 			{
-				entities.push_back(AssetsOf(FStringView(name.Get()), model.Model));
+				SEntityAssets& placed = out.Entities.emplace_back(AssetsOf(FStringView(name.Get()), model.Model));
+				AppendBits(placed.Place, transform.GetTranslation());
+				AppendBits(placed.Place, transform.GetRotation());
+				AppendBits(placed.Place, transform.GetScale());
 			}
+
+			const auto noteCamera = [&]
+			{
+				AppendBits(out.Looks.emplace_back(), world.Camera.Transform.GetRotation());
+				FString& place = out.Places.emplace_back();
+				AppendBits(place, world.Camera.Transform.GetTranslation());
+				AppendBits(place, world.Camera.MovementSpeed);
+			};
+			inPhase("BeginPlay", [&] { game->BeginPlay(context); });
+			noteCamera();
+			input::CInputSystem device;
+			device.Clear();   // what another test queued
+			device.SetDefaultWindow(PlayWindow);
+			for (uint32 frame = 0u; frame < PlayedFrames; ++frame)
+			{
+				SendScript(frame);
+				device.Update(1.0f / 60.0f);
+				SGameFrame gameFrame;
+				gameFrame.RealDeltaSeconds = 1.0f / 60.0f;
+				gameFrame.GameDeltaSeconds = 1.0f / 60.0f;
+				gameFrame.Input.Device = frame == NoDeviceFrame ? nullptr : &device;
+				gameFrame.Input.LookDelta = Vector2f(1.5f + 0.25f * static_cast<float>(frame), -0.75f);
+				gameFrame.Input.ViewAspect = 16.0f / 9.0f;
+				game->Tick(context, gameFrame);
+				noteCamera();
+			}
+			device.Clear();
+			game->EndPlay(context);
 			game.reset();
 		}
 	}
-	Stage.MaterialTestAccess().ReleaseRequests();
 	module.Unload();
-	return entities;
+	return out;
 }
 }
 
 
-TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
+TEST(GameModule, FrozenV10DemoPlaysTheSameWorld)
 {
 	FRT_TEST_MEMORY_POOL();
 	const auto start = std::chrono::steady_clock::now();
@@ -1342,8 +1475,8 @@ TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
 	});
 	const CScopedDemoProject project;
 	ASSERT_TRUE(project.bSet) << "the Demo's project descriptor did not load: " << project.Error.CStr();
-	std::vector<SEntityAssets> v9;
-	std::vector<SEntityAssets> today;
+	SPlayedWorld v10;
+	SPlayedWorld today;
 	uint64 syncLoads = 0u;
 	uint32 problems = 0u;
 	FString problemLines;
@@ -1357,7 +1490,7 @@ TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
 		FString error;
 		{
 			test::CLogCapture capture;
-			v9 = BuildModuleWorld(stage, "FrozenTemplate-Demo", frozen, error);
+			v10 = PlayModuleWorld(stage, "FrozenTemplate-Demo", frozen, error);
 			for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 			{
 				if (entry.Line.Contains("MIG002") || entry.Line.Contains("LOAD00"))
@@ -1369,21 +1502,20 @@ TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
 		}
 		ASSERT_TRUE(error.IsEmpty()) << error.CStr();
 		syncLoads = stage.Manager().GetStats().SyncLoadsInGameplay - syncBefore;
-		today = BuildModuleWorld(stage, "Demo", live, error);
+		today = PlayModuleWorld(stage, "Demo", live, error);
 		ASSERT_TRUE(error.IsEmpty()) << error.CStr();
 		stage.Stop();
 	}
 
-	EXPECT_EQ(syncLoads, 0u) << "v9's façades load with BuildWorld's phase: no synchronous load";
+	EXPECT_EQ(syncLoads, 0u) << "what version 10's code asks for loads with its phases: no synchronous load";
 	EXPECT_EQ(problems, 0u) << problemLines.CStr();
-	ASSERT_FALSE(today.empty());
-	ASSERT_EQ(v9.size(), today.size()) << "the same entities with a model component";
+	ASSERT_FALSE(today.Entities.empty());
+	ASSERT_EQ(v10.Entities.size(), today.Entities.size()) << "the same entities";
 	uint32 glTFs = 0u;
-	for (const SEntityAssets& entity : today)
+	for (size_t i = 0u; i < today.Entities.size(); ++i)
 	{
-		const auto match = std::find_if(v9.begin(), v9.end(), [&] (const SEntityAssets& Other) { return Other.Name == entity.Name; });
-		ASSERT_NE(match, v9.end()) << "v9's world has no " << entity.Name.CStr();
-		EXPECT_EQ(match->Describe(), entity.Describe()) << "v9's entity differs from today's";
+		const SEntityAssets& entity = today.Entities[i];
+		EXPECT_EQ(v10.Entities[i].Describe(), entity.Describe()) << "version 10's entity differs from today's";
 		// A portal's entity holds no model until a host's BuildPortalMeshes builds the quad at BuildWorld (M9b decision 23);
 		// this test builds the world through the module alone (M9a decision 45).
 		EXPECT_TRUE(entity.bReady || entity.Model == 0u) << entity.Describe().CStr();
@@ -1391,13 +1523,47 @@ TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
 		{
 			// Equal descriptions would also hold for a null model on both sides: each glTF is a Ready model in both worlds.
 			EXPECT_TRUE(entity.Model != 0u && entity.bReady) << "today's " << entity.Describe().CStr();
-			EXPECT_TRUE(match->Model != 0u && match->bReady) << "v9's " << match->Describe().CStr();
+			EXPECT_TRUE(v10.Entities[i].Model != 0u && v10.Entities[i].bReady) << "version 10's " << v10.Entities[i].Describe().CStr();
 			++glTFs;
 		}
 	}
+
+	// The cameras: entry i + 1 is the one after frame i.
+	ASSERT_EQ(today.Places.size(), PlayedFrames + 1u);
+	EXPECT_EQ(v10.Looks, today.Looks) << "version 10's camera turned otherwise";
+	EXPECT_EQ(v10.Places, today.Places) << "version 10's camera moved otherwise";
+	std::vector<uint32> heldFrames;    // the right mouse button down, a device there
+	std::vector<uint32> movingFrames;  // of those, the ones with W down
+	for (uint32 frame = LookFrame; frame < ReleaseFrame; ++frame)
+	{
+		if (frame != NoDeviceFrame)
+		{
+			heldFrames.push_back(frame);
+			if (frame >= ForwardFrame)
+			{
+				movingFrames.push_back(frame);
+			}
+		}
+	}
+	const auto framesOfChange = [] (const std::vector<FString>& Camera)
+	{
+		std::vector<uint32> frames;
+		for (uint32 frame = 0u; frame + 1u < Camera.size(); ++frame)
+		{
+			if (Camera[frame + 1u] != Camera[frame])
+			{
+				frames.push_back(frame);
+			}
+		}
+		return frames;
+	};
+	EXPECT_EQ(framesOfChange(today.Looks), heldFrames) << "today's camera turns while the right mouse button is held";
+	EXPECT_EQ(framesOfChange(today.Places), movingFrames) << "today's camera moves with W, A and Space";
+	EXPECT_EQ(framesOfChange(v10.Looks), heldFrames) << "version 10's camera turns while the right mouse button is held";
+	EXPECT_EQ(framesOfChange(v10.Places), movingFrames) << "version 10's camera moves with W, A and Space";
 	EXPECT_EQ(glTFs, 3u) << "the three glTF models are among them";
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ frozen   ] v9's Demo world: %u entities with a model component, the same assets as today's; %.2f s\n",
-		static_cast<uint32>(today.size()), seconds);
+	std::printf("[ frozen   ] version 10's Demo world: %u entities with today's places and assets, the camera of %u frames the same; %.2f s\n",
+		static_cast<uint32>(today.Entities.size()), PlayedFrames, seconds);
 }
 #endif

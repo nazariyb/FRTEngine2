@@ -18,8 +18,8 @@
 // - The barrier (§6.7 as amended, decisions 23, 24; V10's Unbound row): ReleaseImage unloads the image's payloads with
 //   their type's code and points their slots - placeholders included - at the Unbound sentinel; the resume frees what
 //   nothing holds, loads again in place what its type is back for (Reloaded) - judged by its own types, its closure then
-//   taken from the module loaded now - and leaves the rest Unbound with one LOAD001 saying why (none for a transient whose
-//   type is back); no walk starts an Unbound slot whose type is gone, a reserved one included; the image's callbacks are
+//   taken from the module loaded now, a transient from what it was registered with - and leaves the rest Unbound with one
+//   LOAD001 saying why; no walk starts an Unbound slot whose type is gone, a reserved one included; the image's callbacks are
 //   destroyed, the ModuleAssets set cleared, loads in flight issued again; an empty-image barrier at a first module load is
 //   one barrier too (M5's N6); Debug asserts on a typed read of an Unbound slot and on a Global set holding a request from
 //   the image.
@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cstring>
 #include <source_location>
+#include <thread>
 #include <vector>
 
 #include "Assets/Runtime/FakeCatalog.h"
@@ -299,6 +300,60 @@ TEST(StreamableReload, ALoadingAssetThatChangesLoadsAgainAndAHeldFailedOneRetrie
 	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slotB) == EAssetState::Ready; }));
 	EXPECT_EQ(world.TextOf(slotB), "fixed");
 	EXPECT_EQ(failed.GetSlot(), slotB);
+}
+
+// HasFailures is about what a request holds: once every asset that failed has loaded in its slot after all, a completed request
+// has none. It is complete all the while and its callback does not run again. An asset that was loaded and fails on a reload goes
+// on with its payload, which is no failure of the request.
+TEST(StreamableReload, ACompletedRequestHasNoFailuresOnceAllItHoldsIsLoaded)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 ids[] = { TestId(1u), TestId(2u), TestId(3u) };
+	world.AddAsset(ids[0], test::STestAssetTypes::BlobIndex, { "good" });
+	world.AddAsset(ids[1], test::STestAssetTypes::BlobIndex, { "fail-decode" });
+	world.AddAsset(ids[2], test::STestAssetTypes::BlobIndex, { "fail-decode" });
+	uint32 runs = 0u;
+	CStreamableHandle handle = world.Get().Request(ids);
+	handle.OnComplete([&] (CStreamableHandle&) { ++runs; });
+	ASSERT_TRUE(WaitForReads(world, 3u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	world.Pump();
+	EXPECT_TRUE(handle.HasFailures());
+	EXPECT_EQ(runs, 1u);
+
+	// The asset's data changes, and its slot has loaded it, or refused it, when this returns.
+	const auto change = [&] (SAssetId64 Id, FStringView Text)
+	{
+		const uint32 decodes = world.Types.Blob.Decodes;
+		world.SetChunks(Id, { FString(Text) });
+		world.Republish(Id);
+		world.Catalog.MarkChanged(Id);
+		world.Pump();
+		EXPECT_TRUE(WaitForReads(world, 1u));
+		EXPECT_TRUE(handle.IsComplete());
+		world.Fake.CompleteAll();
+		EXPECT_TRUE(WaitFor(world, [&] { return world.Types.Blob.Decodes > decodes; }));
+		for (uint32 frame = 0u; frame < 1000u && !world.Get().IsIdle(); ++frame)
+		{
+			world.Pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		EXPECT_TRUE(world.Get().IsIdle());
+		world.Pump();
+		EXPECT_TRUE(handle.IsComplete());
+	};
+	change(ids[1], "fixed");
+	EXPECT_EQ(world.TextOf(handle.GetSlot(1u)), "fixed");
+	EXPECT_TRUE(handle.HasFailures()) << "the third still failed";
+	change(ids[2], "fixed too");
+	EXPECT_EQ(world.TextOf(handle.GetSlot(2u)), "fixed too");
+	EXPECT_FALSE(handle.HasFailures());
+	change(ids[0], "fail-decode");
+	EXPECT_EQ(world.TextOf(handle.GetSlot(0u)), "good");
+	EXPECT_FALSE(handle.HasFailures());
+	EXPECT_EQ(runs, 1u);
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
 
 // A slot's type columns are fixed: an asset that becomes another type while its slot reads is never decoded by the type the
@@ -869,6 +924,8 @@ TEST(StreamableBarrier, ReleaseImageUnbindsTheImagesSlotsAndTheResumeLoadsTheHel
 	world.Pump();
 	EXPECT_NE(FindChange(world.Get().GetChanges(), heldSlot, EAssetChange::Reloaded), nullptr);
 	EXPECT_NE(FindChange(world.Get().GetChanges(), loadingSlot, EAssetChange::Published), nullptr);
+	EXPECT_TRUE(inFlight.IsComplete());
+	EXPECT_FALSE(inFlight.HasFailures()) << "what it holds is loaded now";
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
 	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
@@ -1055,11 +1112,10 @@ TEST(StreamableBarrier, AHeldSlotWhoseTypeLostANestedStructInTheReloadLoadsAgain
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound) << "the next barrier finds it by the type it has now";
 }
 
-// A held transient build of a game type (decision 25: an inspector's unsaved edit) after a hot reload that brings its type
-// back stays Unbound with no LOAD001 - it is in no catalog and its chunks went when it published, and the dirty-documents
-// hook builds a new one - and goes once released; a held slot whose asset the reload removed says why it stays Unbound,
-// once, and not that its type is gone.
-TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackStaysUnboundSilentlyAndGoesWhenReleased)
+// A held transient of a game type after a hot reload that brings its type back loads again from what it was registered with,
+// though it is in no catalog: Reloaded, with the same content; and goes once released. A held slot whose asset the reload
+// removed stays Unbound and says why, once, and not that its type is gone.
+TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackLoadsAgainWhileARemovedAssetStaysUnbound)
 {
 	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
 	ASSERT_TRUE(types.IsRegistered());
@@ -1084,11 +1140,16 @@ TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackStaysUnboundSilentlyAndGoes
 	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
 	ASSERT_TRUE(again.IsRegistered());
 	world.Engine().OnModuleLoaded();
-	EXPECT_EQ(world.StateOf(transientSlot), EAssetState::Unbound) << "nothing to load it from";
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(transientSlot) == EAssetState::Ready; }));
+	EXPECT_EQ(world.TextOf(transientSlot), "transient");
 	EXPECT_EQ(world.StateOf(removedSlot), EAssetState::Unbound);
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "the removed asset's, not the transient's";
 	EXPECT_EQ(CountLines(capture, "its type is gone"), 0u);
 	EXPECT_EQ(CountLines(capture, "its asset is gone or now another type"), 1u);
+	world.Pump();
+	const SStreamableChange* const reloaded = FindChange(world.Get().GetChanges(), transientSlot, EAssetChange::Reloaded);
+	ASSERT_NE(reloaded, nullptr);
+	EXPECT_EQ(reloaded->ContentVersion, 2u);
 	world.Engine().OnModuleLoaded();
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "said once";
 

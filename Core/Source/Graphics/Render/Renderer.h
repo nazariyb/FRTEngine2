@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "GraphicsCoreTypes.h"
-#include "MaterialLibrary.h"
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RenderSettings.h"
 #include "Graphics/Render/RenderView.h"
@@ -172,7 +171,6 @@ public:
 	// Ray counters are one buffer per frame: only this view writes them (null: every view).
 	void SetCountersView (const CRenderView* View) { CountersView = View; }
 
-	CMaterialLibrary& GetMaterialLibrary ();
 	CGpuScene& GetScene () { return *Scene; }
 	EUpscalerKind GetUpscalerKind () const { return Profile.Upscaler; }
 	// Writes Profile.Upscaler if that kind is available; views switch on their next render.
@@ -244,7 +242,6 @@ private:
 	rhi::CShaderCompiler ShaderCompiler;
 	rhi::CShaderCache ShaderCache;
 	rhi::CPipelineLibrary Pipelines;
-	CMaterialLibrary MaterialLibrary;
 	profiler::CGpuProfiler GpuProfiler;
 	profiler::CRayCounters RayCounters;
 

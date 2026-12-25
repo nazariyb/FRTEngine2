@@ -13,15 +13,21 @@
 namespace frt::assets
 {
 enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
+struct SCatalogView;             // Assets/Catalog/CatalogView.h
+struct SPrimaryAssetId;          // Assets/PrimaryAssetId.h
 }
 
 
 /**
  * The loader's read interface to the asset database (AssetManager-Design §5.1, §8.1, §8.5 step 1; M6 decisions 4, 22,
- * 50, 52): ids, types, hard edges, paths and primary names, with no I/O. Two implementations: CRegistryCatalog over the
- * dev registry's views (Assets/Catalog/RegistryCatalog.h, G6) and CCookedRegistry over a mounted cook
- * (Assets/Catalog/CookedRegistry.h, I6). CStreamableManager and CAssetManager read only this: text resolves only through
- * ResolvePath, ResolvePrimary and ResolveRow, so it resolves the same in dev and in a package.
+ * 50, 52): ids, types, hard edges, paths, primary names, bundles and the cooked tags, with no I/O. Two implementations:
+ * CRegistryCatalog over the dev registry's views (Assets/Catalog/RegistryCatalog.h, G6) and CCookedRegistry over a mounted
+ * cook (Assets/Catalog/CookedRegistry.h, I6). CStreamableManager and CAssetManager read only this: text resolves only
+ * through ResolvePath, ResolvePrimary and ResolveRow, so it resolves the same in dev and in a package.
+ *
+ * Shipped. ForEachBundleMember, ForEachPrimary and GetView answer for what a package holds, in dev too: a record the cook
+ * leaves out (an EditorOnly or excluded asset) is in none of them, though its id, its path and its name resolve in dev.
+ * ForEachOmittedBundleMember names the members left out that way, so that a request can say what it does not load.
  *
  * Ids. Every id a catalog returns is canonical: aliases (consolidated GUIDs, renamed sub-asset labels, row pins, §4.6,
  * §7.3) resolve through ResolveAlias, and ForEachHardDependency yields canonical targets, so a payload's references and
@@ -39,8 +45,9 @@ enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
  *
  * Module ABI v9 (decision 2, Engine/GameModule.h): game code reaches the const queries through CAssetManager::GetCatalog
  * and CStreamableManager::GetCatalog, so ICatalog, which Core implements and the game calls, grows only by appending
- * virtuals (as IBuildContext does; declaration order is vtable order; M9a appends FindAssetId), and SCatalogEntry and the
- * queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The non-const members are the manager's alone.
+ * virtuals (as IBuildContext does; declaration order is vtable order; since version 9 it gained FindAssetId and the six
+ * after it), and SCatalogEntry and the queries' signatures are pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The
+ * non-const members are the manager's alone.
  *
  * Threads: the main thread (the manager's owner). A cooked catalog's reads are lock-free and safe anywhere; callers do
  * not rely on that.
@@ -78,10 +85,11 @@ public:
 	// A mount path, with an optional "#label" for a sub-entry, under the portable fold, FormerPaths followed (the cook
 	// writes them into PATHS, decision 4); never a file-system search.
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePath (FStringView MountPath) const = 0;
-	// Alias:Name, the alias case-insensitive (§10.2; FormerNames from M10).
+	// Alias:Name, both under the portable fold (§10.2): the asset with that name, else the one that had it (its meta's
+	// FormerNames) when no other asset did.
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const = 0;
-	// The row RowKey of the table Table (its key, or a pinned alias): what `DataTable:Name#Row` resolves to. Until M10
-	// a cooked catalog answers a key the table lacks with its derived id (a reference that resolves to nothing).
+	// The row RowKey of the table Table: what `DataTable:Name#Row` resolves to. The row with that key, else the one whose id
+	// the key gives (a renamed row that keeps its old key's id); nothing for a key no row has or had, in a package as in dev.
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const = 0;
 
 	// "Blank.SceneData:BlankScene", a mount path, or what the catalog has (cooked Release without NAMES: the id in hex);
@@ -116,13 +124,36 @@ public:
 	 * module built before it never calls it.
 	 */
 	[[nodiscard]] virtual std::optional<SAssetId> FindAssetId (SAssetId64 Id) const = 0;
-};
 
-// The query engine's column view (§10.6), for CAssetManager::Query and QueryRows in M10. Declared so M10 adds members
-// without moving anything; empty in M6.
-class ICatalogView
-{
-public:
-	virtual ~ICatalogView () = default;
+	/**
+	 * Visits the direct members of Id's bundle, by id; a row member is its table. Bundle names compare under the portable
+	 * fold. False, nothing visited: Id is not a primary asset, or has no such bundle. A member that is itself primary is
+	 * visited like any other: following its own bundle is the caller's part (§10.3).
+	 */
+	virtual bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const = 0;
+	// Visits the shipped primary assets of an alias, by folded name, then id. An unknown alias has none.
+	virtual void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const = 0;
+	// Id's alias and current name (never a former one). False, Out untouched: Id is not a primary asset.
+	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const = 0;
+	// What runtime queries read (§10.6); valid until the next Tick or, behind a dev catalog, an earlier commit of the registry or
+	// registration of a type: read it at once and ask again, never keep it. Never null.
+	[[nodiscard]] virtual const SCatalogView* GetView () const = 0;
+	/**
+	 * Visits the direct members of Id's bundle that ForEachBundleMember leaves out, by id: those the cook does not ship, and
+	 * those that name no record here (Find answers nullopt). A request's expansion logs one line for each (§10.3), and needs
+	 * them named: after ForEachBundleMember alone, a bundle without members, which is no news, looks like one whose members
+	 * were all left out. Default: none (a cooked catalog: its cook said so).
+	 */
+	virtual void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+	{
+		(void)Id;
+		(void)Bundle;
+		(void)Visit;
+	}
+	/**
+	 * Whether the package keeps its mount paths (Cook.PathLookup), so that ResolvePath can answer there: a runtime query that
+	 * names an asset by its path is an error where it cannot, in dev too (§10.6). Default: it does.
+	 */
+	[[nodiscard]] virtual bool HasPathLookup () const { return true; }
 };
 }

@@ -93,7 +93,7 @@ enum class ETypeRole : uint8 { Plain, DataAsset, TableRow, ImporterSettings, Com
 
 /**
  * Per-field attributes (meta::...). On STypeDesc::Flags, the type-level ones (Flow: the struct is written in flow style
- * wherever it appears). AnalyzeRelevant and TagAsName are the M5 additions to §6.3.1's list.
+ * wherever it appears; CookRowTags, which only a type has). AnalyzeRelevant and TagAsName are the M5 additions to §6.3.1's list.
  */
 enum class EFieldFlags : uint32
 {
@@ -113,6 +113,7 @@ enum class EFieldFlags : uint32
 	NoCook          = 1u << 12, // reference not followed by the cook (UE "Untracked")
 	AnalyzeRelevant = 1u << 13, // importer settings: the value enters the AnalyzeHash (a change re-analyzes the file)
 	TagAsName       = 1u << 14, // an FString field (or TArray<FString>, MultiValue) gathers as ETagType::Name, interned
+	CookRowTags     = 1u << 15, // on a TableRow type: its CookTag columns ship in the cooked registry, for runtime row queries
 };
 
 [[nodiscard]] constexpr EFieldFlags operator| (EFieldFlags A, EFieldFlags B) noexcept
@@ -602,7 +603,8 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::reflect::EFieldFlags, DisplayOrder),
 	FRT_ENUM_ENTRY(frt::reflect::EFieldFlags, NoCook),
 	FRT_ENUM_ENTRY(frt::reflect::EFieldFlags, AnalyzeRelevant),
-	FRT_ENUM_ENTRY(frt::reflect::EFieldFlags, TagAsName));
+	FRT_ENUM_ENTRY(frt::reflect::EFieldFlags, TagAsName),
+	FRT_ENUM_ENTRY(frt::reflect::EFieldFlags, CookRowTags));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::reflect::EUiHint,

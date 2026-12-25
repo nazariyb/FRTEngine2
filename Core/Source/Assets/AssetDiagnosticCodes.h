@@ -53,7 +53,8 @@
  *	DATA004  an enum value that names no enumerator (error)
  *	DATA005  a reference to a type its field's `AllowedTypes` does not list (error)
  *	DATA006  a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) (error)
- *	DATA007  a `meta::Validate` function failed (the validator's severity; error by default)
+ *	DATA007  a `meta::Validate` function failed (the validator's severity; error by default), or an input binding cannot be
+ *	         read (error) or has an option its kind ignores (warning)
  *	DATA008  a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling (warning; error for a
  *	         ragged row)
  *	DATA009  a value its field cannot hold: text in a number or bool field, a number past the field's width, a malformed
@@ -94,6 +95,13 @@
  *	IMP012   a DCC source uses an input outside every mount (a .blend that links C:\Users\<name>\Desktop\wood.png); the
  *	         fix-its, as text: pack it into the .blend (File > External Data > Pack Resources), or move the file into a
  *	         mount (error; Build)
+ * Primary assets and runtime queries (design §10):
+ *	NAME003  a primary asset's former name that resolves to nothing: two assets claim it, or a live asset has it as its
+ *	         name (warning); in `validate` also one that no reference in data uses (info)
+ *	RULE003  a primary asset outside the Directories that PrimaryAssetTypes lists for its type (warning; `validate`)
+ *	COOK004  a runtime query names something a package does not have: a field without meta::CookTag, rows of a type
+ *	         without meta::CookRowTags, an editor scope such as $Folder; the query does not compile, in dev as in a
+ *	         package (error, where it is compiled)
  */
 namespace frt::assets
 {
@@ -152,6 +160,9 @@ inline constexpr uint32 Build001 = DiagnosticCode("BUILD001");
 inline constexpr uint32 Imp010 = DiagnosticCode("IMP010");
 inline constexpr uint32 Imp011 = DiagnosticCode("IMP011");
 inline constexpr uint32 Imp012 = DiagnosticCode("IMP012");
+inline constexpr uint32 Name003 = DiagnosticCode("NAME003");
+inline constexpr uint32 Rule003 = DiagnosticCode("RULE003");
+inline constexpr uint32 Cook004 = DiagnosticCode("COOK004");
 
 /**
  * REF002's pin fix-it as text (design §4.3, decision 15): SDiagnostic carries no fix-it payload (Diagnostics.h, edit

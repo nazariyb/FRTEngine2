@@ -16,6 +16,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/BuildProvider.h"
@@ -67,6 +68,27 @@
  * them when it fails and releases them while it is Cached. Zero-count slots are handled in the full Pump's step 1: Ready
  * goes Cached, a load nobody wants any more is aborted and its slot freed, Failed stays (silent until its asset changes).
  *
+ * Bundle requests (§10.3, §10.4): a request for primary assets and named bundles of theirs, or for what a query answers,
+ * has an SRequestExpansion; a plain request has none and pays one null test for it. Its entries are not known when it is
+ * made: they come from the catalog, where a plain request's ids are resolved (ResolveEntries), and only once the initial
+ * scan is complete and no module barrier runs, for a bundle read half-way through a scan would be short without a word.
+ * Until then the expansion counts as one unresolved entry, so the request is not complete and every wait on it goes on. The
+ * order is: expand (the catalog only), ask admission for the whole of it, then walk the closures and load. The entries'
+ * places give the loads their keys, so members load and publish in the expansion's order: the primary assets as they were
+ * asked for, then breadth first, the members of a bundle by id.
+ *
+ * What a request asks for can change while it lives: CAssetManager::ChangeBundles changes its bundle names, and the
+ * catalog's change feed names a primary asset whose bundles it read (the full Pump's step 2). Both go through
+ * RetargetRequest: the expansion is made again and compared with what the request holds. What both have keeps its slot, its
+ * ref and its payload; what is new loads under a new place in the issue order; what is not wanted any more leaves - at once
+ * when it had not settled, else once everything new has (SRequestExpansion::Leaving), so a swap never shows neither. When
+ * admission holds the new part, what leaves goes at once: it may be what keeps the pool over its budget.
+ *
+ * A primary asset, asked for or found in a bundle, whose slot was made for its id when no asset or one of another type had it
+ * cannot load while anybody holds that slot (IsHeldAsAnotherAsset): the expansion lists it, and leaves its bundles out. An
+ * admitted request holds the slot itself, so that stands until the asset changes; for one that waits for admission the slot
+ * may be let go meanwhile, so it is expanded again then (SRequestExpansion::Refused).
+ *
  * Admission (decision 20; M8 decision 49): a Background or Normal request made while the pool of any of its entries (the
  * catalog's asset type -> IAssetType::GetPool(), else CpuData) is over budget is held - its entries unresolved, no closure
  * walked, no pin taken - unless it starts no load (every entry Ready, or loading for a request admitted before); an id with
@@ -112,7 +134,8 @@
  * ReleaseImage unloads every payload of an image type with the old code and points every such slot (its payload or its
  * placeholder) at the Unbound sentinel; the resume after the module load re-loads the held Unbound slots whose types are
  * bound again (their closures taken from the module loaded now), frees the unheld ones, leaves the rest Unbound (LOAD001
- * once, with the reason; none for a transient whose type is back) and re-issues what was remembered. No walk starts an
+ * once, with the reason) and re-issues what was remembered. A transient loads again from the registration it keeps, after
+ * its imports (Transients.h), when its type's schema is still the one its chunk was written for. No walk starts an
  * Unbound slot unless its types are bound again and its record is unchanged.
  */
 namespace frt::assets
@@ -185,10 +208,84 @@ enum class EFailCause : uint8
 struct SRequestEntry
 {
 	SAssetId64 Id;            // as requested; for a path entry, once resolved
-	FString Path;             // a path-only constant's mount path; empty for an id entry
+	FString Path;             // a path-only constant's mount path, or a primary name nothing answers to; empty for an id entry
 	HAsset Slot;              // invalid while unresolved (a held request's reserved slot before admission)
-	bool bResolved = false;
+	bool bResolved = false;   // with no slot: a place that failed (an id that is not primary, a full slot table)
 	bool bRefHeld = false;    // the request holds one public ref on Slot
+};
+
+// A primary asset a bundle request asks for: by id, or by name until the catalog resolved it (a later rename of the asset
+// does not move the request to another one). Neither: a null id, whose entry fails.
+struct SRequestRoot
+{
+	SAssetId64 Id;
+	SPrimaryAssetId Name;
+};
+
+// What LoadByQuery's request asks when it resolves: the ids in the query's order; false when the query does not compile (who
+// answers says why).
+using FRequestQuery = TUniqueFunction<bool (std::vector<SAssetId64>& Out)>;
+
+// One thing a bundle request expands: primary assets and bundles of theirs, or a query.
+struct SRequestPart
+{
+	std::vector<SRequestRoot> Roots;
+	std::vector<FString> Bundles;             // as they were given, each once under the portable fold
+	std::shared_ptr<FRequestQuery> Query;     // LoadByQuery's; no roots and no bundles then
+	uint32 Position = 0u;                     // a combined request's: how many entries of its own come before this part's
+};
+
+// Through what an entry came into a bundle request.
+struct SEntryOrigin
+{
+	static constexpr uint32 None = ~0u;
+	static constexpr uint32 Dropped = ~1u;
+
+	uint32 Part = None;      // None: a combined request's own entry, copied from a request that was resolved
+	uint32 Root = None;      // the primary asset (its place in the part's Roots) it was first reached through; its own for one
+	uint32 Bundle = None;    // the bundle (its place in the part's Bundles); None: a primary asset itself, a query's answer;
+	                         // Dropped: one the request asks for no more, until it is expanded again (a change in a barrier)
+	bool bAdded = false;     // new when the request came to ask for it, and not settled when it last changed: what the leaving
+	                         // entries wait for
+};
+
+/**
+ * What a bundle request has beside its entries (see the header comment). Parts is one, except in a combined request, which
+ * takes the parts of its sources that were not expanded yet.
+ */
+struct SRequestExpansion
+{
+	std::vector<SRequestPart> Parts;
+	std::vector<SEntryOrigin> Origins;        // one per entry of the request, in the same order
+	std::vector<SRequestEntry> Leaving;       // settled entries of an earlier target, held until every added one settled
+	std::vector<uint64> Visited;              // sorted: the assets whose bundles the expansion read, or would have
+	std::vector<HAsset> Refused;              // the slots whose primary assets' bundles it did not read (SImpl::IsHeldAsAnotherAsset)
+	std::unordered_set<FString> Said;         // what the request logged about its names and members, each once
+	uint64 ExpandedAt = 0u;                   // SImpl::CatalogChanges when it was expanded
+	bool bPending = true;                     // not expanded since it was made, or since its names changed in a barrier
+	bool bFixed = false;                      // a query's or a combined request: it neither changes its bundles nor follows the catalog
+	bool bWithoutModule = false;              // expanded while the module was gone (SImpl::bModuleGone): a fixed one is expanded once
+	                                          // more when a module is back
+	bool bQueryFailed = false;                // a query of it does not compile: a failure of the request
+	bool bSourceFailed = false;               // the same of a query that a combined request's source had asked already
+};
+
+// What a bundle request's expansion asks for, in order (SImpl::ExpandRequest).
+struct SRequestTarget
+{
+	struct SEntry
+	{
+		SAssetId64 Id;
+		FString Path;
+		SEntryOrigin Origin;
+		uint32 Keep = SEntryOrigin::None;     // the request's entry at this index stays as it is
+		bool bFailed = false;                 // a place that fails without a slot
+	};
+
+	std::vector<SEntry> Entries;
+	std::vector<uint64> Visited;
+	std::vector<HAsset> Refused;
+	bool bQueryFailed = false;
 };
 
 // One request (CStreamableHandle names it by index and generation). Generation and Flags are read on any thread (a
@@ -219,6 +316,7 @@ struct SRequest
 	bool bAdmitted = false;                  // admission control let it walk its closure (decision 20)
 	bool bAdmissionHeld = false;             // held back: a pool of its entries is over budget and it is Background or Normal
 	bool bOverrunLogged = false;             // admitted over budget at High or Critical, said once
+	std::unique_ptr<SRequestExpansion> Expansion;   // a bundle request's; null for a plain one
 
 	[[nodiscard]] bool IsComplete () const noexcept { return (Flags.load(std::memory_order_acquire) & FlagComplete) != 0u; }
 };
@@ -279,7 +377,7 @@ struct SSlotLoad
 	// publish or failure: what a later registration of its identity is compared with, byte for byte, before it shares
 	// the slot. For a mesh the stream blocks are the payload's own (adopted), so it keeps only its Header block more.
 	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks, as registered: a load that starts again (the
-	                                         // pool's epoch moved, a refused submit) decodes them again
+	                                         // pool's epoch moved, a refused submit, a module reload) decodes them again
 	std::vector<STransientImport> TransientImports;      // its imports as registered, the live ones (its Deps, by slot), in
 	                                         // order: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
 	std::vector<HAsset> TransientHolders;    // the transients registered importing it, appended at each one's registration:
@@ -378,6 +476,7 @@ struct SLoadingPhase
 {
 	uint32 Id = 0u;
 	FString Name;
+	double Begin = 0.0;                                // platform-clock seconds
 	std::vector<std::pair<uint32, uint32>> Requests;   // (index, generation) of the requests issued inside it
 };
 
@@ -411,6 +510,13 @@ private:
 	std::vector<std::unique_ptr<SSlotLoad[]>> Chunks;
 };
 
+// A slot in this state has a load on its way (Queued to Finalizing).
+[[nodiscard]] inline bool IsLoadingState (EAssetState State) noexcept
+{
+	return State == EAssetState::Queued || State == EAssetState::Building || State == EAssetState::Reading || State == EAssetState::Decoding
+		|| State == EAssetState::WaitingDeps || State == EAssetState::Finalizing;
+}
+
 struct CStreamableManager::SImpl
 {
 	explicit SImpl (const SStreamableDesc& InDesc);
@@ -441,8 +547,19 @@ struct CStreamableManager::SImpl
 	std::vector<uint32> FreeRequests;
 	uint32 OpenRequests = 0u;
 	std::vector<SLoadingPhase> Phases;
+	SLoadingPhaseTotals PhaseTotals;                  // the phases that ended and held a request
 	uint32 NextPhaseId = 1u;
 	bool bInCallbacks = false;
+	uint32 OpenExpansions = 0u;                       // open requests with an SRequestExpansion
+	uint64 CatalogChanges = 0u;                       // the ids the catalog's change feed named and the modules replaced so far
+	std::vector<uint64> ChangedRecords;               // those it named since bundle requests last followed them (kept only while there are any)
+	uint64 FollowedEpoch = 0u;                        // FirstBoundEpoch when they last did: another one is a barrier since
+	// FirstBoundEpoch as of the last pump, wait round or CEngineAccess::OnModuleLoaded; while it is another one, no bundle
+	// request is expanded. After a module's load the records of its types may still be what the build before made of them: the
+	// catalog gathers those of a changed type again, and the asset stage waits for them before it calls OnModuleLoaded. The
+	// resume that the load itself brings (Unbound.cpp) comes earlier, and a query's and a combined request read the catalog
+	// once and would keep what they found.
+	uint64 ExpandableEpoch = 0u;
 
 	[[nodiscard]] SRequest* GetRequest (uint32 Index) const noexcept;
 	[[nodiscard]] SRequest* FindRequest (uint32 Index, uint32 Generation) const noexcept;
@@ -450,14 +567,69 @@ struct CStreamableManager::SImpl
 	// A handle's (index, generation).
 	[[nodiscard]] static std::pair<uint32, uint32> KeyOf (const CStreamableHandle& Handle) noexcept;
 	CStreamableHandle MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority, FStringView File, uint32 Line,
-		uint32 SetTag = 0u);
+		uint32 SetTag = 0u, std::unique_ptr<SRequestExpansion> Expansion = nullptr);
+	// The end of a handle's request, by what the handle held: the handle is empty by then, since it may go with a callback of the
+	// request. Nothing for an empty or stale one, or without a manager.
+	static void EndRequest (uint32 Index, uint32 Generation, bool bCancel);
 	void ReleaseRequest (SRequest& Request, uint32 Index, bool bCancel);
 	void ResolveEntries (SRequest& Request);
+
+	// ---- Bundle requests ----
+	// Whether the catalog can say now what a bundle request holds: not during its initial scan or a module's replacement.
+	[[nodiscard]] bool CanExpandRequests () const;
+	// The replaced module's records are in (ExpandableEpoch): requests may be expanded again, those admission holds anew, for
+	// they were expanded from the records before. True when a barrier ran since the last call.
+	bool AllowExpansion ();
+	// The same, and the requests that waited for it are expanded at once.
+	void ExpandWaitingRequests ();
+	// A request for Part: its primary assets as entries to begin with, the rest once it is expanded. bFixed: a query's.
+	CStreamableHandle MakeBundleRequest (SRequestPart Part, bool bFixed, ELoadPriority Priority, FStringView File, uint32 Line, uint32 SetTag = 0u);
+	// Names without the empty ones and those equal to an earlier one under the portable fold.
+	[[nodiscard]] static std::vector<FString> CopyBundleNames (std::span<const FStringView> Names);
+	// What Part's primary assets and bundles, or its query, ask for now, appended to Out; the catalog only. With a Request, it
+	// is that request's part PartIndex: an entry of it that was decided before stays, and what is wrong is logged once per
+	// request. Without one, nothing is logged (CLoadSet::Transition's look ahead).
+	void ExpandPart (SRequestPart& Part, uint32 PartIndex, SRequest* Request, SRequestTarget& Out);
+	void ExpandRequest (SRequest& Request, SRequestTarget& Out);
+	// Before Request's entries are resolved: false while its expansion has to wait (the scan, a barrier), with Unresolved set.
+	[[nodiscard]] bool PrepareExpansion (SRequest& Request);
+	/**
+	 * Expands Request again and makes it hold that instead of what it holds (see the header comment). NewPlace: the request's
+	 * index, when it takes a new place in the issue order (a change of a request that was resolved); None keeps the one it has
+	 * (a request that still waits to be resolved). True when anything changed; then ResolveEntries loads what is new.
+	 */
+	bool RetargetRequest (SRequest& Request, uint32 NewPlace);
+	// A new Sequence and IssueFrame for the request at Index, which every open loading phase waits for from now on. A wait for it
+	// that runs now follows: a deterministic one finalizes only up to the newest place it knows.
+	void TakeNewPlace (SRequest& Request, uint32 Index);
+	// CAssetManager::ChangeBundles. Null, or why the request cannot change.
+	[[nodiscard]] const char* ChangeRequestBundles (const CStreamableHandle& Handle, std::span<const FStringView> Add, std::span<const FStringView> Remove);
+	// Step 2: the bundle requests whose primary assets' records changed, and every one after a module barrier, are retargeted;
+	// returns how many changed. A fixed one only when it was expanded while the module was gone and one is back.
+	uint32 FollowCatalogChanges ();
+	// The catalog's change feed named Id, in a full Pump or in a wait.
+	void NoteCatalogChange (SAssetId64 Id);
+	// Every entry added last has loaded or failed.
+	[[nodiscard]] bool AreAdditionsSettled (const SRequest& Request) const;
+	void ReleaseLeaving (SRequest& Request);
+	// Request's ref on Entry's slot, which Request lists no more: dropped, and its set's tag unless the set still holds the slot.
+	void ReleaseEntryRef (SRequest& Request, const SRequestEntry& Entry);
+	// "bundle UI of Weapon:Rifle", "the primary asset Weapon:Rifle", "the query's answer"; empty for an entry with no origin.
+	[[nodiscard]] FString DescribeOrigin (const SRequest& Request, size_t Entry) const;
+	// A primary asset as messages name it: "Weapon:Rifle", or the name or the id it was asked for by.
+	[[nodiscard]] FString DescribeRoot (const SRequestRoot& Root) const;
+	// "MyGame.cpp:142", or the whole path where debug names are stripped.
+	[[nodiscard]] static FString DescribeRequester (const SRequest& Request);
+	// Slot answers a request that waits for it: Ready, Cached, Failed, or Unbound with no resume to come.
+	[[nodiscard]] bool HasSettled (HAsset Slot) const;
+	// The same for an entry: its slot does, or it is a place that failed without one.
+	[[nodiscard]] bool HasSettled (const SRequestEntry& Entry) const;
+
 	// Decision 20: true when Request may walk its closure now (admitted, or admitted here); false while it is held.
 	bool AdmitRequest (SRequest& Request);
-	// Every entry of Request already names a slot that is Ready or loading for a request admitted before, so admitting it
-	// starts no load and adds nothing to the CpuData pool (a Cached entry is not one: reviving it keeps it from the
-	// eviction that would admit the request, and may load a dependency it lost).
+	// Every entry of Request that waits for admission already names a slot that is Ready or loading for a request admitted
+	// before, so admitting it starts no load and adds nothing to the CpuData pool (a Cached entry is not one: reviving it keeps
+	// it from the eviction that would admit the request, and may load a dependency it lost).
 	[[nodiscard]] bool StartsNoLoad (const SRequest& Request) const;
 	// An unresolved entry's canonical id through the catalog (its path, or its id's alias); invalid when the catalog does not
 	// hold it (yet).
@@ -467,10 +639,15 @@ struct CStreamableManager::SImpl
 	// The requests not resolved yet (not known yet, held by admission, queued by a barrier's gate), in issue order.
 	uint32 ResolvePendingRequests ();
 	[[nodiscard]] uint32 CountHeldRequests () const;
+	// Completes the requests whose entries have all settled and returns how many. A complete one that has failures loses them once
+	// everything it holds is loaded; nothing else about it changes.
 	uint32 UpdateRequests ();
+	// Nothing Request asked for is missing: each entry's slot is Ready or Cached, and its query, if it has one, answered.
+	[[nodiscard]] bool HoldsOnlyLoaded (const SRequest& Request) const;
 	void DropPins (SRequest& Request);
 	void SetRequestPriority (SRequest& Request, ELoadPriority Priority);
-	// Escalates the requests to High (decision 20), then one PumpUntil until each is complete.
+	// Escalates the requests to High (decision 20), then one PumpUntil until each is complete. The engine's own wait: it is not
+	// counted as a synchronous load (the public waits count theirs first, AccountSyncLoad).
 	bool WaitForRequests (std::span<const std::pair<uint32, uint32>> Requests, double TimeoutSeconds);
 	void GetRequestBytes (const SRequest& Request, uint64& OutDone, uint64& OutTotal) const;
 	// Step 9; returns how many callbacks ran.
@@ -489,15 +666,16 @@ struct CStreamableManager::SImpl
 	std::vector<SDeferredChange> WaitChanges;
 	std::vector<IResidencyPool*> Pools;
 	TUniqueFunction<void ()> DirtyDocumentsHook;
-	std::unordered_set<FString> SyncLoadLocations;   // "file:line" logged once
-	// The Failed slot of each path-only constant unknown after the scan (it has no id to map it by): asked again, the same
-	// slot, silent; forgotten (and freed once unheld) when the path resolves.
+	std::unordered_set<FString> SyncLoadLocations;   // "file:line" (a load set's wait: with the set's name) logged once
+	// The Failed slot of each path-only constant, and of each primary name, unknown after the scan (it has no id to map it by):
+	// asked again, the same slot, silent; forgotten (and freed once unheld) when the path or the name resolves.
 	std::unordered_map<FString, HAsset> UnknownPaths;
 	// The one transient identity index (M9b decision 19): RegisterTransient's, by derived Id64, never iterated; transients
 	// stay out of the slot table's id map. FreeSlotNow erases the entry that names the slot it frees; UnloadAll, whose frees
 	// bypass it, clears the index.
 	std::unordered_map<uint64 /*Id64*/, HAsset> TransientByIdentity;
 	uint32 NoWaitDepth = 0u;                          // inside Finalize, Unload, a pool tick or a registry tick
+	uint32 WaitDepth = 0u;                            // inside PumpUntil, whatever its scope
 	uint32 FullPumpDepth = 0u;
 	bool bFrameWait = false;                          // inside PumpUntilInFrames: every load is due (deterministic mode)
 	double FrameWaitDeadline = -1.0;                  // its deadline, which the deterministic wait inside its rounds keeps
@@ -536,6 +714,8 @@ struct CStreamableManager::SImpl
 	std::vector<HAsset> UnboundSlots;                 // Unbound slots the next resume decides
 	std::unique_ptr<CStreamableReleaseListener> ReleaseListener;
 	bool bListening = false;
+	bool bModuleGone = false;                         // the last barrier was resumed without a module: the new build did not load, or
+	                                                  // the engine exits. A query then knows none of the module's types
 	bool bGated = false;                              // from a barrier's Gate to its resume: nothing new is issued
 	bool bBarrierRunning = false;                     // from Gate to AfterUnload
 	// The pool's epoch when the last barrier ended (0: none yet): a decode output stamped at or after it was built since the
@@ -563,8 +743,9 @@ struct CStreamableManager::SImpl
 	// A slot leaving Unbound: its closure as its types have it in the module loaded now (a reload may drop a nested type).
 	void RefreshCodeTypeClosure (HAsset Slot, const SSlotLoad& Load);
 	// The Failed slot of an id the catalog does not hold once its scan is complete (the one already made, or a new one
-	// whose failure is published in issue order), pinned for Request.
-	HAsset CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started);
+	// whose failure is published in issue order, at Key; one that still loads moves to Key when that is earlier), pinned for
+	// Request.
+	HAsset CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, SIssueOrder Key, std::vector<HAsset>& Started);
 	// The path resolves now: its unknown slot is forgotten, and freed when nothing holds it (else at its zero refs).
 	void ForgetUnknownPath (const FString& Path);
 	void StartLoad (HAsset Slot, ELoadPriority Priority);
@@ -598,6 +779,10 @@ struct CStreamableManager::SImpl
 	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
 	// type - so a load may read it into the slot (its type columns are fixed).
 	[[nodiscard]] bool MatchesCatalog (HAsset Slot, const SSlotLoad& Load) const;
+	// Slot has no payload and gets none while somebody holds it: it was made for its id when no asset, or one of another type, had
+	// it, and is made again only once nobody does (WalkClosure). Not said of a slot that serves an older payload, or that waits for
+	// its module.
+	[[nodiscard]] bool IsHeldAsAnotherAsset (HAsset Slot) const;
 	void RaiseSlotPriority (HAsset Slot, ELoadPriority Priority);
 
 	// Queued and Building loads one step on (Ensure, then one I/O group each, batched per priority): Only's slots, or every
@@ -676,7 +861,11 @@ struct CStreamableManager::SImpl
 	void LogCannotProgress (EPumpScope Scope) const;
 	void DeterministicWait ();
 	[[nodiscard]] bool IsIdle () const;
+	// A load somebody waits for: counted, and logged once per place, unless a loading phase is open (§8.11). Called once per
+	// load, by the public call that waits: LoadNow with its caller's place, a request's or a load set's wait with the place of
+	// the unfinished request.
 	void AccountSyncLoad (const std::source_location& Where);
+	void AccountSyncLoad (const FString& Place);
 
 	// ---- Residency: the pools' charges, eviction and admission (CpuDataPool.cpp; M8 decision 49) ----
 	// The pool a load's type is charged to: the one its type names, else the CpuData pool.
@@ -709,8 +898,9 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] bool IsAnyPoolOverBudget () const noexcept;
 	// The pool an entry's asset loads into: the catalog's asset type's IAssetType::GetPool(), else the CpuData pool.
 	[[nodiscard]] IResidencyPool* PoolOfEntry (const SRequestEntry& Entry) const;
-	// The first pool over budget among Request's pools, or null: what admission holds a request for. A request's pools are its
-	// entries' types' pools and CpuData, which charges every slot (M9b decision 11): CpuData over budget holds any request.
+	// The first pool over budget among Request's pools, or null: what admission holds a request for. A request's pools are the
+	// pools of the types of its entries that wait for admission, and CpuData, which charges every slot (M9b decision 11): CpuData
+	// over budget holds any request that has such an entry.
 	[[nodiscard]] IResidencyPool* FindOverBudgetPool (const SRequest& Request) const;
 	// The live slot a load's payload is for (SFinalizeContext and SUnloadContext::Owner, M8 decision 19): a shadow's
 	// ShadowOf, else Slot itself.
@@ -734,7 +924,8 @@ struct CStreamableManager::SImpl
 	 */
 	[[nodiscard]] bool IsUnchangedReload (HAsset Shadow, const SSlotLoad& Load) const;
 	void ApplySwaps ();
-	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again).
+	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again). In deterministic streaming
+	// it takes a place no later than what waits for it: an owner that loads, or an incomplete request that holds it.
 	void RestartInPlace (HAsset Slot, ELoadPriority Priority);
 	// A load's reads and decode cancelled, its partial payload unloaded and its output discarded; it stays listed.
 	void StopInFlight (HAsset Slot, SSlotLoad& Load);
@@ -780,5 +971,7 @@ namespace detail
 [[nodiscard]] FString GetLoadSetName (uint32 Tag);
 // Every request a load set holds (LoadSet.cpp): the barrier's check of the Global set.
 void ForEachLoadSetRequest (const CLoadSet& Set, TFunctionRef<void (const CStreamableHandle&)> Visit);
+// The live load set whose tag is Tag holds Slot, by a ref of its own or through one of its requests (LoadSet.cpp).
+[[nodiscard]] bool DoesLoadSetHold (uint32 Tag, HAsset Slot);
 }
 }

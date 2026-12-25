@@ -16,17 +16,22 @@
 // request, or by a restart walk in a later entry - is keyed before that owner too, and the load ends; the keys a restart
 // gives are the same whatever had finalized when it came, and a hard dependency the catalog cannot describe is keyed in
 // its own walk's entry (the review of the cross-piece fix XF1: ordering 2 and 3, Codex 1 and 2).
+// The same holds when the owners that wait are transients - a mesh over the failed asset and a model over the mesh - whether a
+// new request, a second transient over the asset or a module reload loads it again.
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 
 #include "Assets/BenchmarkBudget.h"
 #include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
+#include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -408,7 +413,7 @@ namespace
 {
 // A blocking load of 2, a parent that hard-references 1 and 3 (blobs) and 4 (a model imported for the first time, its build
 // held); inside the wait the model's re-analysis gives it 5. bFirstDone: 1 has finalized when that lands (3 still builds);
-// else 1 builds too. Each one's issue order at its Finalize.
+// else 1 builds too. What builds is held until the re-analysis is made. Each one's issue order at its Finalize.
 std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
 {
 	std::map<uint32, assets::SIssueOrder> keys;
@@ -428,9 +433,9 @@ std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
 	}
 	if (!bFirstDone)
 	{
-		world.Provider.SetBuilding(TestId(1u), 40u);
+		world.Provider.SetBuilding(TestId(1u), test::CFakeBuildProvider::Held);
 	}
-	world.Provider.SetBuilding(TestId(3u), 40u);
+	world.Provider.SetBuilding(TestId(3u), test::CFakeBuildProvider::Held);
 	world.Provider.SetBuilding(TestId(4u), test::CFakeBuildProvider::Held);
 	world.Engine().SetDeterministic(true, 0u);
 	const auto record = [&keys] (const assets::SFinalizeContext& Context)
@@ -460,6 +465,11 @@ std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
 		world.SetChunks(TestId(4u), { FString::Format("model, exported hard {}", test::TestGuid(5u).ToString()) });
 		world.Catalog.MarkChanged(TestId(4u));
 		world.Provider.Finish(TestId(4u));
+		world.Provider.Finish(TestId(3u));   // their loads go on after the change landed: this round takes the changes first
+		if (!bFirstDone)
+		{
+			world.Provider.Finish(TestId(1u));
+		}
 	};
 	const HAsset parent = test::LoadNowWithin(world.Get(), TestId(2u), 10.0);
 	EXPECT_TRUE(bExported) << "the re-analysis never landed";
@@ -681,12 +691,176 @@ TEST(DeterministicStreaming, AFailedDependencyARestartWalkInALaterEntryLoadsAgai
 }
 
 
+// ---- The same with owners that are transients ----
+
+namespace
+{
+enum class ETransientOwnerRetry : uint8
+{
+	Requested,            // a new request for the failed import, while the transients over it load
+	SecondTransient,      // a second transient over it, then
+	ReloadWhileLoading,   // a module reload, then: every payload is of the module's type
+	ReloadUnderAnOwner,   // the same, but the model is of an engine type: it keeps waiting through the reload
+	Reload,               // every payload of the module's type, once the transients are Ready, past the failed import
+};
+
+const char* NameOf (ETransientOwnerRetry Retry)
+{
+	switch (Retry)
+	{
+	case ETransientOwnerRetry::Requested: return "a new request";
+	case ETransientOwnerRetry::SecondTransient: return "a second transient";
+	case ETransientOwnerRetry::ReloadWhileLoading: return "a module reload while they load";
+	case ETransientOwnerRetry::ReloadUnderAnOwner: return "a module reload under an engine type's transient that waits";
+	default: return "a module reload";
+	}
+}
+
+// 1 is an asset with a file whose build fails, "mesh" a transient over it and "model" one over the mesh, both in the Pump form.
+// With LatencyFrames 2 they finalize two frames after their registration; one frame after it 1 would build, and Retry makes it
+// load again, under a sequence after theirs. The model must end Ready over the mesh and the mesh over 1 settled, 1 finalized
+// before the mesh and the mesh before the model. Bounded by 60 frames.
+struct STransientOwnerRun
+{
+	bool bCompleted = false;
+	std::vector<FString> Finalized;
+	std::vector<FString> Problems;
+};
+
+STransientOwnerRun RunRetryUnderTransientOwners (ETransientOwnerRetry Retry)
+{
+	STransientOwnerRun result;
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
+	SStreamableWorldDesc desc;
+	desc.bProvider = true;
+	desc.Name = "RetryUnderTransients";
+	CStreamableTestWorld world(desc);
+	const SAssetId64 dependency = TestId(1u);
+	world.AddAsset(dependency, test::STestAssetTypes::BlobIndex, { "a dependency" }, assets::EChunkCodec::None, type);
+	world.Provider.SetFailed(dependency, "the test builder refuses it");
+	world.Engine().SetDeterministic(true, 2u);
+	CStreamableHandle failed = world.Get().Request(std::span<const SAssetId64>(&dependency, 1u), assets::ELoadPriority::High);
+	for (uint32 frame = 0u; frame < 20u && !failed.IsComplete(); ++frame)
+	{
+		world.Pump();
+	}
+	const HAsset slot = failed.GetSlot();
+	if (!failed.IsComplete() || world.StateOf(slot) != assets::EAssetState::Failed)
+	{
+		result.Problems.push_back("the dependency's build did not fail first");
+		return result;
+	}
+
+	const auto registerOver = [&] (FStringView Head, uint64 Params, const assets::SAssetId& Authored, HAsset Import, reflect::TypeId Type)
+	{
+		const FString text = FString::Format("{} hard {}", Head, Authored.Guid.ToString());
+		assets::SAssetHeapBlock bytes = world.Heap.Allocate(text.Len(), 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test, 0u, 0u });
+		std::memcpy(bytes.GetData(), text.GetData(), text.Len());
+		const assets::STransientImport import { Authored, Import };
+		return world.Engine().RegisterTransient(assets::SDerivedIdentity { "Test.Transient", Params }, test::STestAssetTypes::ModelIndex, Type,
+			std::span<const assets::SAssetHeapBlock>(&bytes, 1u), std::span<const assets::STransientImport>(&import, 1u),
+			assets::ETransientPublish::Pump);
+	};
+	const assets::SAssetId authored { test::TestGuid(1u), 0u };
+	CStreamableHandle mesh = registerOver("mesh", 1u, authored, slot, type);
+	CStreamableHandle model = registerOver("model", 2u, world.Table.GetAssetId(mesh.GetSlot()), mesh.GetSlot(),
+		Retry == ETransientOwnerRetry::ReloadUnderAnOwner ? reflect::InvalidTypeId : type);
+	const HAsset meshSlot = mesh.GetSlot();
+	const HAsset modelSlot = model.GetSlot();
+	CStreamableHandle again;
+	const auto record = [&] (const assets::SFinalizeContext& Context)
+	{
+		const SAssetId64 id = Context.Id;
+		result.Finalized.push_back(id == dependency ? "dependency" : id == mesh.GetId() ? "mesh" : id == model.GetId() ? "model" : "second");
+	};
+	if (Retry == ETransientOwnerRetry::Reload)
+	{
+		for (uint32 frame = 0u; frame < 20u && !(mesh.IsComplete() && model.IsComplete()); ++frame)
+		{
+			world.Pump();
+		}
+	}
+	else
+	{
+		world.Pump();
+	}
+	if (model.IsComplete() != (Retry == ETransientOwnerRetry::Reload) || world.StateOf(slot) != assets::EAssetState::Failed)
+	{
+		result.Problems.push_back("the transients did not load over the failed dependency as this case needs");
+	}
+	world.Types.Model.FinalizeHook = record;
+	world.Types.Blob.FinalizeHook = record;
+	world.Provider.SetReady(dependency);   // it builds now
+	std::optional<test::CScopedTestTypes> rebuilt;
+	switch (Retry)
+	{
+	case ETransientOwnerRetry::Requested:
+		again = world.Get().Request(std::span<const SAssetId64>(&dependency, 1u), assets::ELoadPriority::High);
+		break;
+	case ETransientOwnerRetry::SecondTransient:
+		again = registerOver("second", 3u, authored, slot, type);
+		break;
+	default:
+		types.Release();
+		rebuilt.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<test::STestBlob>() });
+		world.Engine().OnModuleLoaded();
+		break;
+	}
+	const auto isReady = [&] (HAsset Slot) { return world.StateOf(Slot) == assets::EAssetState::Ready; };
+	const auto isDone = [&] { return isReady(slot) && isReady(meshSlot) && isReady(modelSlot) && (!again.IsValid() || again.IsComplete()); };
+	for (uint32 frame = 0u; frame < 60u && !isDone(); ++frame)
+	{
+		world.Pump();
+	}
+	result.bCompleted = isDone();
+	if (result.bCompleted)
+	{
+		const auto depsOf = [] (HAsset Slot) { return static_cast<const test::STestModel*>(assets::detail::GetPayload(Slot))->Deps; };
+		if (depsOf(meshSlot) != std::vector<HAsset> { slot } || depsOf(modelSlot) != std::vector<HAsset> { meshSlot })
+		{
+			result.Problems.push_back("a transient finalized without its import");
+		}
+	}
+	failed = {};
+	mesh = {};
+	model = {};
+	again = {};
+	world.Types.Model.FinalizeHook = nullptr;
+	world.Types.Blob.FinalizeHook = nullptr;
+	world.ShutDown();   // before the types go
+	return result;
+}
+}
+
+TEST(DeterministicStreaming, AFailedImportLoadingAgainUnderTransientOwnersFinalizesBeforeThem)
+{
+	for (const ETransientOwnerRetry retry : { ETransientOwnerRetry::Requested, ETransientOwnerRetry::SecondTransient,
+		ETransientOwnerRetry::ReloadWhileLoading, ETransientOwnerRetry::ReloadUnderAnOwner, ETransientOwnerRetry::Reload })
+	{
+		SCOPED_TRACE(NameOf(retry));
+		const STransientOwnerRun run = RunRetryUnderTransientOwners(retry);
+		EXPECT_TRUE(run.Problems.empty()) << (run.Problems.empty() ? "" : run.Problems.front().CStr());
+		EXPECT_TRUE(run.bCompleted) << "a load over the import did not end in deterministic streaming";
+		if (run.bCompleted)
+		{
+			std::vector<FString> expected { "dependency", "mesh", "model" };
+			if (retry == ETransientOwnerRetry::SecondTransient)
+			{
+				expected.push_back("second");
+			}
+			EXPECT_EQ(run.Finalized, expected);
+		}
+	}
+}
+
+
 // ---- A hard dependency the catalog cannot describe (XF1's review, ordering 3) ----
 
 // Ordering 3: a hard dependency the catalog cannot describe (an unknown id: LOAD001 in dev) is keyed in its own walk's
 // entry, where post-order leaves it, not at the request's very first key: its failure publishes in issue order, after the
 // loads of the entries before its own. One request: 2, a parent of 1 and 3 (blobs), then 4, a parent of the unknown 9; 3
-// builds long. Seen failing at XF1's 55fdb9c2 (keyed the request's first key, as 1's): 9 failed while 3 still built.
+// builds until 1 has finalized. Seen failing at XF1's 55fdb9c2 (keyed the request's first key, as 1's): 9 failed while 3 still built.
 TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrder)
 {
 	SStreamableWorldDesc desc;
@@ -701,7 +875,7 @@ TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrde
 	world.Catalog.AddHardDependency(TestId(2u), TestId(3u));
 	world.AddAsset(TestId(4u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {}", test::TestGuid(9u).ToString()) });
 	world.Catalog.AddHardDependency(TestId(4u), TestId(9u));   // 9 is in no record: unknown
-	world.Provider.SetBuilding(TestId(3u), 40u);
+	world.Provider.SetBuilding(TestId(3u), test::CFakeBuildProvider::Held);
 	world.Engine().SetDeterministic(true, 0u);
 	bool bSeen = false;
 	bool bFailedEarly = false;
@@ -717,6 +891,7 @@ TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrde
 		}
 		bSeen = true;
 		bFailedEarly = world.Table.GetState(unknown) == assets::EAssetState::Failed;
+		world.Provider.Finish(TestId(3u));
 	};
 	const std::array<SAssetId64, 2u> ids { TestId(2u), TestId(4u) };
 	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(ids), assets::ELoadPriority::High);

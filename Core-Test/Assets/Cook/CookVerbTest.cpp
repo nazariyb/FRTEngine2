@@ -14,12 +14,12 @@
 // `dump asset` prints the material's present mask by the decided leaves' key paths and its payload as a document
 // (ReadCookedTree, the texture by its GUID), and the texture's container, header (format, size, colour space, mean colour,
 // tight and footprint bytes) and mip table (chunk, offset) through ReadCookedContainer and ReadCookedTexturePayload;
-// `cook --json` counts no raw reference and no raw record (M7 counted the texture's), `dump cooked-registry` lists the
-// texture as a cooked record with its chunks (text and --json), `dump chunk` of the material's chunk file prints the same
-// mask and document and of the texture's the same header and mips; `cook --verify` checks every chunk of its first cook
-// against its DDC value's raw hash (M8 decision 2), the textures' Header and Tail among them (the asset and chunk counts
-// exact), and `size --ddc` counts the values the project's BuildState points at per asset type (decision 30). For
-// Win64-Headless (a *-Headless Core-Test) the texture has no build and is excluded.
+// `dump cooked-registry` lists the texture as a cooked record with its chunks (text and --json), `dump chunk` of the
+// material's chunk file prints the same mask and document and of the texture's the same header and mips; `cook
+// --verify` checks every chunk of its first cook against its DDC value's raw hash (M8 decision 2), the textures' Header
+// and Tail among them (the asset and chunk counts exact), and `size --ddc` counts the values the project's BuildState
+// points at per asset type (decision 30). For Win64-Headless (a *-Headless Core-Test) the texture has no build and is
+// excluded.
 // Ten AssetTool launches over a three-asset project, the verify's two cooks building the engine's fonts into empty DDCs:
 // 1.2 s in Development, 3.3 s in Debug (the Debug AssetTool), over the ~2 s rule in Debug for that reason alone (M7's
 // four launches took 1.4 s there).
@@ -171,6 +171,8 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	EXPECT_EQ(size.ExitCode, 0) << size.Output.CStr() << size.Errors.CStr();
 	EXPECT_TRUE(size.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"assets\":5", targetName))) << "the project's file and the engine's four fonts"
 		<< size.Output.CStr();
+	EXPECT_TRUE(size.Output.Contains(FString::Format("{{\"kind\":\"registrySection\",\"target\":\"{}\",\"section\":\"RECORDS\",\"entries\":5,\"bytes\":", targetName)))
+		<< size.Output.CStr();
 
 	const std::vector<FString> chunks = [&] ()
 	{
@@ -192,7 +194,7 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 
 	const test::SProcessResult dumpRegistry = run({ "dump", "cooked-registry", FString::FromPath(cooked / "Content" / CookedRegistryFileName.ToPath()) });
 	EXPECT_EQ(dumpRegistry.ExitCode, 0) << dumpRegistry.Output.CStr() << dumpRegistry.Errors.CStr();
-	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 2, target {}", targetName))) << dumpRegistry.Output.CStr();
+	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 3, target {}", targetName))) << dumpRegistry.Output.CStr();
 	EXPECT_TRUE(dumpRegistry.Output.Contains("this executable mounts it")) << dumpRegistry.Output.CStr();
 #endif
 }
@@ -286,10 +288,9 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 		EXPECT_TRUE(texture.Errors.Contains("has no build")) << texture.Errors.CStr();
 	}
 
-	// cook: the material and, with a renderer, the texture cooked; no raw reference or raw record (M7 counted the texture's).
+	// cook: the material and, with a renderer, the texture cooked.
 	const test::SProcessResult cook = run({ "cook", "--json" });
 	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains("\"raw\":0,\"rawRecords\":0,")) << cook.Output.CStr();
 	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("\"excluded\":0,") : FStringView("\"excluded\":2,"))) << cook.Output.CStr();
 	const std::filesystem::path content = GetCookedDir(project, target) / "Content";
 
@@ -297,16 +298,15 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	const FString registryFile = FString::FromPath(content / CookedRegistryFileName.ToPath());
 	const test::SProcessResult dumpText = run({ "dump", "cooked-registry", registryFile });
 	EXPECT_EQ(dumpText.ExitCode, 0) << dumpText.Output.CStr() << dumpText.Errors.CStr();
-	EXPECT_TRUE(dumpText.Output.Contains(" (0 raw), ")) << dumpText.Output.CStr();
+	EXPECT_TRUE(dumpText.Output.Contains("  frt.Material: 1 assets\n      columns $Name:Name")) << dumpText.Output.CStr();
 	EXPECT_EQ(dumpText.Output.Contains(FString::Format("{:016x} {{{}}} frt.Texture frt.Texture chunk 0 flags 0 name {}\n", textureId.Value,
 		SGuid::Parse(textureGuid).value_or(SGuid {}).ToString(), texturePath).View()), bRhi) << dumpText.Output.CStr();
 	EXPECT_TRUE(dumpText.Output.Contains(FString::Format("{:016x} {{{}}} frt.Material frt.Material chunk 0 flags 0 name {}\n", materialId.Value,
 		SGuid::Parse(materialGuid).value_or(SGuid {}).ToString(), materialPath).View())) << dumpText.Output.CStr();
 	const test::SProcessResult dumpJson = run({ "dump", "cooked-registry", registryFile, "--json" });
 	EXPECT_EQ(dumpJson.ExitCode, 0) << dumpJson.Output.CStr() << dumpJson.Errors.CStr();
-	EXPECT_EQ(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":2,\"raw\":false}}", texturePath).View()), bRhi) << dumpJson.Output.CStr();
-	EXPECT_FALSE(dumpJson.Output.Contains("\"raw\":true")) << dumpJson.Output.CStr();
-	EXPECT_TRUE(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":1,\"raw\":false}}", materialPath).View())) << dumpJson.Output.CStr();
+	EXPECT_EQ(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":2}}", texturePath).View()), bRhi) << dumpJson.Output.CStr();
+	EXPECT_TRUE(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":1}}", materialPath).View())) << dumpJson.Output.CStr();
 
 	// dump chunk of the material's chunk file: the same mask and document, read against the cooked registry beside it; of
 	// the texture's, the same header and mip table as dump asset printed, each chunk matching its hash.

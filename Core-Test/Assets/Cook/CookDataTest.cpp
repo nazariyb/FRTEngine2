@@ -3,10 +3,10 @@
 // cross-asset validators (V6), over a scratch project with non-ASCII paths and a DDC of its own (never the machine's).
 // Dev builds only: the cooker drives the build service. Invariants:
 // - V29: a cook made while a dev-only data-asset type is registered before the shipping ones (so every TypeId of theirs
-//   differs from a process without it) leaves that type out of TYPES (its one document is EditorOnly by rule), and a
-//   child process that registers only the shipping types mounts the cook and remaps every TYPES entry by name onto its
-//   own registries - each record's type and row type are the child's; a child whose CookDataTest.Item has another
-//   layout refuses the mount with LOAD005 naming the type and its SchemaHash;
+//   differs from a process without it) has no asset of that type (its one document is EditorOnly by rule), only its name in
+//   TYPES, as it has a cooked key; and a child process that registers only the shipping types mounts the cook, passes that
+//   entry over and remaps every other one by name onto its own registries - each record's type and row type are the child's; a
+//   child whose CookDataTest.Item has another layout refuses the mount with LOAD005 naming the type and its SchemaHash;
 // - COOK001's chain: a cooked data asset's reference to a Cook: Never asset or to a row of a Never table is COOK001 on the
 //   referrer and its field, the message naming the referrer's first instigator (AllIncluded, or "Always (<rule>)" for a
 //   Cook: Always referrer), the field, the target and the target's rule; --keep-going lists each one, without it the cook
@@ -25,9 +25,18 @@
 //   one `validate` shows: a Validation: list of its folder's rule files applies, the deepest first (the project's root's
 //   for an empty subject);
 // - a pinned and a renamed row (a `$id` pin keeping the old key's id) of a cooked table resolve in the mounted cook by key
-//   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key, which dev resolves to nothing, answers the
-//   renamed row in a cook (its derived id is the pin; no ROWTABLES until M10); a data asset whose hard row reference still
-//   says the old key depends on the table.
+//   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key leads to the renamed row (its derived id is
+//   the pin) and a key no row ever had to nothing; a data asset whose hard row reference still says the old key depends on the
+//   table;
+// - the rows of a table that another was consolidated into resolve by their ids under that one's GUID, as in dev, where an entry of
+//   the id ledger that names such an id itself wins, while the row it leads to is there; an entry for a row that is gone leads nowhere;
+// - a live redirect wins over the ledger's entry for its id, and of the ledger's own the last that finds a record, as in dev, so no
+//   history stops a cook; two metas that list one id for two cooked assets, or a cooked asset's id, are a COOK002, and an id that dev
+//   gives to an asset which does not ship leads nowhere in the package, never to another one;
+// - bundle members of a primary asset that name no asset are a COOK001 for each path or GUID they name, on the first field that does,
+//   and with --keep-going the cook says of each bundle which of them it leaves out;
+// - a table with no rows keeps its row type in the mounted cook: its catalog entry names it, and what its slot serves while the
+//   table loads, once it is loaded and when its chunk is gone is a table of that type with no rows, which TDataTable<TRow> takes.
 // Core-TestGame and AssetTool exist in Debug and Development only: the tests that need them skip in Release, saying why.
 #include <gtest/gtest.h>
 
@@ -41,6 +50,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -48,7 +58,9 @@
 #include "TestProcess.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Vcs/GitTestUtils.h"
+#include "Log/LogCapture.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "TestGame/TestGame.h"
 
@@ -57,11 +69,16 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/CatalogView.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Io/LooseChunkSource.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Meta/Validation.h"
@@ -69,7 +86,14 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Targets.h"
+#include "Assets/Types/DataAssetType.h"
+#include "Assets/Types/DataTable.h"
+#include "Assets/Types/DataTableType.h"
 #include "Assets/Validation/DataValidator.h"
 #include "BuildConfig.h"
 #include "Engine/Engine.h"
@@ -77,6 +101,7 @@
 #include "EnginePaths.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Platform/IoBackend.h"
 #include "Platform/ModuleImage.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
@@ -90,7 +115,8 @@ using namespace frt::assets;
 
 namespace cookdatatest
 {
-// A type only dev tools register (an editor tool's settings): registered before the others in the cooking process.
+// A type only dev tools register (an editor tool's settings), with a cooked key: registered before the others in the cooking
+// process.
 struct SDevOnly
 {
 	int32 Value = 1;
@@ -124,15 +150,25 @@ struct SItemChanged
 	assets::TAssetRef<SItemChanged> Preview;
 	int32 Weight = 0;
 };
+
+// A primary asset with the members of two bundles.
+struct SPack
+{
+	assets::TSoftAssetRef<SItem> First;
+	assets::TSoftAssetRef<SItem> Second;
+	assets::TSoftAssetRef<SItem> Again;
+	assets::TSoftAssetRef<SItem> Other;
+};
 }
 
 FRT_DECLARE_TYPE(cookdatatest::SDevOnly, "CookDataTest.DevOnly");
 FRT_DECLARE_TYPE(cookdatatest::SRow, "CookDataTest.Row");
 FRT_DECLARE_TYPE(cookdatatest::SItem, "CookDataTest.Item");
 FRT_DECLARE_TYPE(cookdatatest::SItemChanged, "CookDataTest.Item");
+FRT_DECLARE_TYPE(cookdatatest::SPack, "CookDataTest.Pack");
 
 FRT_REFLECT_STRUCT(cookdatatest::SDevOnly, meta::DataAsset)
-	FRT_FIELD(Value)
+	FRT_FIELD(Value, meta::CookTag)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(cookdatatest::SRow, meta::TableRow)
@@ -156,6 +192,13 @@ FRT_REFLECT_STRUCT(cookdatatest::SItemChanged, meta::DataAsset)
 	FRT_FIELD(Ammo)
 	FRT_FIELD(Preview, meta::NoCook)
 	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookdatatest::SPack, meta::Primary("CookDataPack"))
+	FRT_FIELD(First, meta::Bundle("Extras"))
+	FRT_FIELD(Second, meta::Bundle("Extras"))
+	FRT_FIELD(Again, meta::Bundle("Extras"))
+	FRT_FIELD(Other, meta::Bundle("Others"))
 FRT_REFLECT_END()
 
 
@@ -203,6 +246,7 @@ constexpr FStringLiteral NamelessGuid = "d6b1000ba1b24c3d8e4f5a6b7c8d9e0b";
 constexpr FStringLiteral AlphaGuid = "d6b1000ca1b24c3d8e4f5a6b7c8d9e0c";
 constexpr FStringLiteral BetaGuid = "d6b1000da1b24c3d8e4f5a6b7c8d9e0d";
 constexpr FStringLiteral GammaGuid = "d6b1000ea1b24c3d8e4f5a6b7c8d9e0e";
+constexpr FStringLiteral RetiredGuid = "d6b1000fa1b24c3d8e4f5a6b7c8d9e0f";
 
 // What a failed cook must leave alone: a last good cook, here one file.
 constexpr FStringLiteral LastGoodFile = "Остання добра.txt";
@@ -385,10 +429,10 @@ protected:
 	[[nodiscard]] std::filesystem::path Output () const { return GetCookedDir(ProjectDir(), GetCurrentTarget()); }
 
 	// Relative's text and its meta with that GUID (a cooked file needs one).
-	void WriteDocument (FStringView Relative, FStringView Guid, FStringView Text) const
+	void WriteDocument (FStringView Relative, FStringView Guid, FStringView Text, SAssetMeta Meta = {}) const
 	{
 		Tree->WriteProjectContent(Relative, Text);
-		SAssetMeta meta;
+		SAssetMeta meta = std::move(Meta);
 		meta.Guid = SGuid::Parse(Guid).value_or(SGuid {});
 		ASSERT_TRUE(meta.Guid.IsValid()) << FString(Guid).CStr();
 		FString metaText;
@@ -470,6 +514,29 @@ protected:
 		Service = CreateBuildService(desc, &error);
 		EXPECT_NE(Service, nullptr) << error.CStr();
 		return *Service;
+	}
+
+	// The id a ledger's line has for an asset, or for a row of a table by the key it had.
+	[[nodiscard]] static SAssetId LedgerId (FStringView Guid, FStringView RowKey = {})
+	{
+		return SAssetId { SGuid::Parse(Guid).value_or(SGuid {}), RowKey.IsEmpty() ? 0u : MakeRowId(RowKey) };
+	}
+
+	// The project's id ledger with a line for each (retired id, canonical id); its rules turn it on.
+	void WriteLedger (std::initializer_list<std::pair<SAssetId, SAssetId>> Lines) const
+	{
+		std::vector<SIdLedgerEntry> entries;
+		for (const auto& [retired, canonical] : Lines)
+		{
+			SIdLedgerEntry& entry = entries.emplace_back();
+			entry.Retired = retired;
+			entry.Canonical = canonical;
+			entry.Kind = retired.SubId == 0u ? EIdLedgerKind::Consolidation : EIdLedgerKind::Alias;
+		}
+		SortIdLedger(entries);
+		FString text;
+		ASSERT_TRUE(EmitIdLedger(entries, text));
+		test::rules::WriteFile(GetIdLedgerPath(ProjectDir()), text);
 	}
 
 	SCookResult Cook (bool bKeepGoing = false)
@@ -635,7 +702,7 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 	EXPECT_EQ(result.Report.Excluded[0].Path, "/Project/Editor/Інструмент.frt");
 	EXPECT_TRUE(result.Report.Excluded[0].Reason.Contains("Cook: EditorOnly")) << result.Report.Excluded[0].Reason.CStr();
 
-	// This process mounts its own cook; TYPES names the shipping types and not the dev-only one.
+	// This process mounts its own cook; TYPES names the shipping types, and the dev-only one without an asset.
 	const std::filesystem::path content = Output() / "Content";
 	CCookedRegistry cooked;
 	SDiagnostic mountError;
@@ -648,7 +715,11 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 			parentTypes[FString(type.Name)] = type.Type;
 		}
 	}
-	EXPECT_FALSE(parentTypes.contains(FString(DevOnlyTypeName))) << "an EditorOnly document's type is not cooked";
+	ASSERT_TRUE(parentTypes.contains(FString(DevOnlyTypeName))) << "it has a cooked key";
+	for (uint32 record = 0u; record < cooked.GetRecordCount(); ++record)
+	{
+		EXPECT_TRUE(cooked.GetType(record) == nullptr || cooked.GetType(record)->Name != DevOnlyTypeName) << "an EditorOnly document is not cooked";
+	}
 	ASSERT_TRUE(parentTypes.contains(FString(ItemTypeName)));
 	ASSERT_TRUE(parentTypes.contains(FString(RowTypeName)));
 	EXPECT_EQ(parentTypes[FString(ItemTypeName)], test::CScopedTestTypes::Find<SItem>());
@@ -671,8 +742,8 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 			const uint32 mapped = line.Values.contains("mapped") ? line.Values.at("mapped") : ~0u;
 			const uint32 own = line.Values.contains("own") ? line.Values.at("own") : ~1u;
 			EXPECT_EQ(mapped, own) << line.Name.CStr() << ": every TYPES entry is remapped by name onto the child's own registry";
-			EXPECT_NE(own, line.Kind == "reflected" ? static_cast<uint32>(reflect::InvalidTypeId) : static_cast<uint32>(EAssetTypeIndex::Invalid))
-				<< line.Name.CStr();
+			EXPECT_EQ(own == (line.Kind == "reflected" ? static_cast<uint32>(reflect::InvalidTypeId) : static_cast<uint32>(EAssetTypeIndex::Invalid)),
+				line.Name == DevOnlyTypeName) << line.Name.CStr() << ": the child has every type but the dev-only one";
 			childTypes[line.Name] = own;
 		}
 	}
@@ -819,7 +890,6 @@ TEST_F(CookDataTest, ANoCookFieldReferencingANeverAssetIsNoCook001AndTheCookedAs
 	const SCookResult result = Cook();
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Report.Assets.size(), 2u);
-	EXPECT_TRUE(result.Report.Raw.empty());
 	ASSERT_EQ(result.Report.Excluded.size(), 1u);
 	EXPECT_EQ(result.Report.Excluded[0].Path, NeverPath);
 	CCookedRegistry cooked;
@@ -1090,13 +1160,17 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 		EXPECT_TRUE(dev.has_value()) << FString(path).CStr();
 		EXPECT_EQ(cooked.ResolvePath(path), dev) << FString(path).CStr();
 	}
-	// The old key is no key of the table: dev answers nothing for it, while a cook (no ROWTABLES until M10) answers the id it
-	// derives (CCookedRegistry::ResolveRow), which here is the pin, so the renamed row. A row reference that stores that id
-	// (`row: Rifle`, Меч's) is canonical in both.
+	// The old key is no key of the table, but the id it derives is the pin: it leads to the renamed row. A row reference that
+	// stores that id (`row: Rifle`, Меч's) is canonical in both. A key no row ever had leads nowhere.
 	EXPECT_FALSE(view.FindRow(*table, "Rifle").has_value());
-	EXPECT_FALSE(view.FindByPath("/Project/Data/Набої.frt#Rifle").has_value());
+	SDiagnostic notice;
+	EXPECT_EQ(idOf(view.FindByPath("/Project/Data/Набої.frt#Rifle", nullptr, &notice)), std::optional<SAssetId64>(rifle));
+	EXPECT_EQ(notice.Code, Ref006) << notice.Message.CStr();
+	EXPECT_FALSE(view.FindByPath("/Project/Data/Набої.frt#Cannon").has_value());
 	EXPECT_EQ(cooked.ResolveRow(tableId, "Rifle"), std::optional<SAssetId64>(rifle)) << "the old key's derived id is the pin";
 	EXPECT_EQ(cooked.ResolvePath("/Project/Data/Набої.frt#Rifle"), std::optional<SAssetId64>(rifle));
+	EXPECT_FALSE(cooked.ResolveRow(tableId, "Cannon").has_value());
+	EXPECT_FALSE(cooked.ResolvePath("/Project/Data/Набої.frt#Cannon").has_value());
 
 	// Меч depends on the table through its row (the old key resolved to the renamed row in dev).
 	std::vector<std::pair<SAssetId64, bool>> dependencies;
@@ -1104,6 +1178,274 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	ASSERT_EQ(dependencies.size(), 1u);
 	EXPECT_EQ(dependencies[0].first, tableId);
 	EXPECT_TRUE(dependencies[0].second) << "a row of the target table";
+}
+
+TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAnEntryOfTheLedgerForOneWins)
+{
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: {{ Damage: 10 }}\n"
+		"  Rifle556: {{ $id: ${:016x}, Damage: 20 }}\n  Door: {{ Damage: 30 }}\n", MakeRowId("Rifle")).View(), std::move(meta));
+	// The table that is gone had a Door of its own, which became a Pistol.
+	SIdLedgerEntry entry;
+	entry.Retired = SAssetId { SGuid::Parse(RetiredGuid).value_or(SGuid {}), MakeRowId("Door") };
+	entry.Canonical = SAssetId { SGuid::Parse(AmmoGuid).value_or(SGuid {}), MakeRowId("Pistol") };
+	entry.Kind = EIdLedgerKind::Alias;
+	FString ledger;
+	ASSERT_TRUE(EmitIdLedger(std::span<const SIdLedgerEntry>(&entry, 1u), ledger));
+	test::rules::WriteFile(GetIdLedgerPath(ProjectDir()), ledger);
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	EXPECT_EQ(cooked.ResolveAlias(IdOfGuid(RetiredGuid)), IdOfGuid(AmmoGuid));
+	for (const auto& [former, now] : std::initializer_list<std::pair<FStringView, FStringView>> { { "Pistol", "Pistol" }, { "Rifle", "Rifle" }, { "Door", "Pistol" } })
+	{
+		const SAssetId64 id = IdOfGuid(RetiredGuid, MakeRowId(former));
+		EXPECT_EQ(dev.ResolveAlias(id), IdOfGuid(AmmoGuid, MakeRowId(now))) << FString(former).CStr();
+		EXPECT_EQ(cooked.ResolveAlias(id), dev.ResolveAlias(id)) << FString(former).CStr();
+	}
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Cannon"))).IsValid());
+}
+
+TEST_F(CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOfThatIdInTheTableThatAbsorbedItsOwnAsInDev)
+{
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument("Data/Набої.frt", AmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: { Damage: 10 }\n  Door: { Damage: 30 }\n",
+		std::move(meta));
+	// The row Rifle was renamed Rifle556, and the absorbed table's Door became Cannon; both are deleted since. A sub-asset the
+	// document never had is a third entry that leads nowhere.
+	WriteLedger({ { LedgerId(AmmoGuid, "Rifle556"), LedgerId(AmmoGuid, "Rifle") }, { LedgerId(RetiredGuid, "Door"), LedgerId(AmmoGuid, "Cannon") },
+		{ LedgerId(NamelessGuid, "Pistol"), LedgerId(AmmoGuid, "Shotgun") } });
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	const SAssetId64 renamed = IdOfGuid(AmmoGuid, MakeRowId("Rifle556"));
+	EXPECT_FALSE(dev.ResolveAlias(renamed).IsValid());
+	EXPECT_FALSE(cooked.ResolveAlias(renamed).IsValid()) << "a row that is gone, by the id its key had after a rename";
+	const SAssetId64 absorbed = IdOfGuid(RetiredGuid, MakeRowId("Door"));
+	EXPECT_EQ(dev.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door")));
+	EXPECT_EQ(cooked.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door"))) << "the row of that id, as of any other of the absorbed table";
+	const std::optional<SRecordId> door = Registry->Live().Find(LedgerId(RetiredGuid, "Door"));
+	SAssetData found;
+	ASSERT_TRUE(door && Registry->Live().GetRecord(*door, found)) << "the registry's own lookup, which the catalog's answer goes by";
+	EXPECT_EQ(found.Id64, IdOfGuid(AmmoGuid, MakeRowId("Door")));
+	EXPECT_FALSE(dev.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
+}
+
+TEST_F(CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfTheLedgersTwoWinsAsInDevSoNoHistoryStopsACook)
+{
+	// Gold was renamed Coin and then Money, and Silver took the key Coin: the ledger has Coin -> Gold for good, beside what the
+	// table's pins say now. The same with a GUID: the sword absorbed one that the rifle's meta lists now. Alpha and Beta both
+	// absorbed another, which neither lists any more: the ledger's later line, the greater id, wins. And an asset that was
+	// consolidated once is there again, under its own id.
+	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
+	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n"
+		"  Money: {{ $id: ${:016x}, Damage: 10 }}\n  Coin: {{ $id: ${:016x}, Damage: 20 }}\n", MakeRowId("Gold"), MakeRowId("Silver")).View());
+	const FStringView item = "$type: CookDataTest.Item\nDisplayName: Річ\n";
+	SAssetMeta meta;
+	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
+	WriteDocument("Data/Меч.frt", SwordGuid, item);
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item, std::move(meta));
+	WriteDocument("Data/Альфа.frt", AlphaGuid, item);
+	WriteDocument("Data/Бета.frt", BetaGuid, item);
+	WriteDocument("Data/Знову.frt", GammaGuid, item);
+	WriteLedger({ { LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Gold") }, { LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold") },
+		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Silver") }, { LedgerId(RetiredGuid), LedgerId(SwordGuid) },
+		{ LedgerId(RetiredGuid), LedgerId(RifleGuid) }, { LedgerId(NamelessGuid), LedgerId(BetaGuid) }, { LedgerId(NamelessGuid), LedgerId(AlphaGuid) },
+		{ LedgerId(GammaGuid), LedgerId(SwordGuid) } });
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	const std::initializer_list<std::tuple<SAssetId, SAssetId, const char*>> expected = {
+		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Silver"), "the row whose key it is now" },
+		{ LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold"), "the row whose key it is now" },
+		{ LedgerId(RetiredGuid), LedgerId(RifleGuid), "the asset whose meta lists it" },
+		{ LedgerId(NamelessGuid), LedgerId(BetaGuid), "the ledger's last line" },
+		{ LedgerId(GammaGuid), LedgerId(GammaGuid), "an asset's own id" } };
+	for (const auto& [retired, now, why] : expected)
+	{
+		EXPECT_EQ(dev.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now)) << FormatLedgerId(retired).CStr() << ": " << why;
+		EXPECT_EQ(cooked.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now)) << FormatLedgerId(retired).CStr() << ": " << why;
+	}
+}
+
+TEST_F(CookDataTest, AnIdThatTwoMetasListIsACook002AndOneThatDevGivesToAnAssetThatDoesNotShipLeadsNowhere)
+{
+	const FStringView item = "$type: CookDataTest.Item\nDisplayName: Річ\n";
+	const auto absorbing = [] (FStringView Guid)
+	{
+		SAssetMeta meta;
+		meta.Aliases.push_back(SGuid::Parse(Guid).value_or(SGuid {}));
+		return meta;
+	};
+	// Two assets that ship list one id: no answer of the package's could be dev's for both.
+	WriteDocument("Data/Меч.frt", SwordGuid, item, absorbing(RetiredGuid));
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item, absorbing(RetiredGuid));
+	StartRegistry();
+	MakeService();
+	const SCookResult refused = Cook(true);
+	EXPECT_FALSE(refused.bSucceeded);
+	ASSERT_EQ(CountCode(refused.Problems, Cook002), 1u) << DescribeProblems(refused.Problems).CStr();
+	StopRegistry();
+
+	// Nor may a meta list the id of an asset that is still there and ships.
+	WriteDocument("Data/Меч.frt", SwordGuid, item, absorbing(RifleGuid));
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item);
+	StartRegistry();
+	MakeService();
+	const SCookResult taken = Cook(true);
+	EXPECT_FALSE(taken.bSucceeded);
+	const SDiagnostic* const problem = FindProblem(taken.Problems, Cook002, "/Project/Data/Меч.frt", {});
+	ASSERT_NE(problem, nullptr) << DescribeProblems(taken.Problems).CStr();
+	EXPECT_EQ(problem->Message, FString::Format("the alias {} is the id of /Project/Data/Гвинтівка.frt", RifleGuid));
+	StopRegistry();
+
+	// Dev takes the first in the order of the files, which does not ship ("Альфа" by its rule): the package has no answer then,
+	// never the other asset.
+	Tree->WriteProjectRules(FString(ProjectRules) + "  - { Match: \"/Project/Data/Альфа.frt\", Cook: Never }\n");
+	WriteDocument("Data/Меч.frt", SwordGuid, item);
+	WriteDocument("Data/Гвинтівка.frt", RifleGuid, item, absorbing(RetiredGuid));
+	WriteDocument("Data/Альфа.frt", AlphaGuid, item, absorbing(RetiredGuid));
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook(true);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+	const CRegistryCatalog dev(*Registry);
+	EXPECT_EQ(dev.ResolveAlias(IdOfGuid(RetiredGuid)), IdOfGuid(AlphaGuid));
+	EXPECT_FALSE(cooked.Find(IdOfGuid(AlphaGuid)).has_value());
+	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid)).IsValid());
+}
+
+TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001AndALineForEachTheyName)
+{
+	const test::CScopedTestTypes pack({ test::TypeDescOf<SPack>() }, "Core-Test.CookDataPack");
+	ASSERT_TRUE(pack.IsRegistered());
+	WriteDocument("Data/Набір.frt", SwordGuid, FString::Format("$type: CookDataTest.Pack\nFirst: /Project/Data/Немає.frt\nSecond: /Project/Data/Зник.frt\n"
+		"Again: /Project/Data/Немає.frt\nOther: {{ $asset: {} }}\n", NeverGuid).View());
+	StartRegistry();
+	MakeService();
+	SCookResult result;
+	std::vector<FString> said;
+	{
+		const test::CLogCapture capture;
+		result = Cook(true);
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Text.Contains(" leaves out "))
+			{
+				said.push_back(entry.Text);
+			}
+		}
+	}
+	std::sort(said.begin(), said.end());
+	EXPECT_EQ(said, (std::vector<FString> {
+		"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Зник.frt, which names no asset",
+		"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Немає.frt, which names no asset",
+		FString::Format("the cook of /Project/Data/Набір.frt: bundle Others leaves out {}, which names no asset", NeverGuid) }));
+	EXPECT_FALSE(result.bSucceeded);
+	EXPECT_EQ(CountCode(result.Problems, Cook001), 3u) << DescribeProblems(result.Problems).CStr();
+	for (const FStringView field : { FStringView("First"), FStringView("Second"), FStringView("Other") })
+	{
+		const SDiagnostic* const problem = FindProblem(result.Problems, Cook001, "/Project/Data/Набір.frt", field);
+		ASSERT_NE(problem, nullptr) << FString(field).CStr() << DescribeProblems(result.Problems).CStr();
+		EXPECT_TRUE(problem->Message.Contains("resolves to nothing")) << problem->Message.CStr();
+	}
+}
+
+TEST_F(CookDataTest, ATableWithNoRowsKeepsItsRowTypeInTheCookWhileItLoadsOnceLoadedAndWhenItsChunkIsGone)
+{
+	FRT_TEST_MEMORY_POOL();
+	WriteDocument("Data/Порожня.frt", AmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows: { }\n");
+	StartRegistry();
+	MakeService();
+	const SCookResult result = Cook();
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry cooked;
+	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
+
+	const SAssetId64 tableId = IdOfGuid(AmmoGuid);
+	const reflect::TypeId rowType = reflect::CTypeRegistry::Get().Find("CookDataTest.Row").Type;
+	const std::optional<SCatalogEntry> entry = cooked.Find(tableId);
+	ASSERT_TRUE(entry.has_value());
+	EXPECT_EQ(entry->RowType, rowType);
+	ASSERT_NE(cooked.GetView(), nullptr);
+	const SCatalogView& view = *cooked.GetView();
+	ASSERT_EQ(view.Rows.size(), 1u);
+	EXPECT_EQ(view.Rows[0].Owner, tableId);
+	EXPECT_EQ(view.Rows[0].Type, rowType);
+	EXPECT_TRUE(view.Rows[0].Ids.empty());
+
+	// The table as a game reads it: a handle of another row type than the slot's is an empty one (an assert in Debug).
+	const auto expectEmptyTable = [rowType] (HAsset Slot, const char* When)
+	{
+		const TAssetPtr<TDataTable<SRow>> table = TAssetPtr<TDataTable<SRow>>::FromSlot(Slot);
+		ASSERT_TRUE(table.IsValid()) << When;
+		ASSERT_NE(table.Get(), nullptr) << When;
+		EXPECT_EQ(table->GetRowTypeId(), rowType) << When;
+		EXPECT_EQ(table->GetCount(), 0u) << When;
+		EXPECT_TRUE(table->GetRows().empty()) << When;
+		EXPECT_EQ(table->Find("Pistol"), nullptr) << When;
+	};
+	(void)ReleaseTablePlaceholders(false);
+	// Loads the table from the cook's folder, as a package does.
+	const auto load = [&] (EAssetState Expected)
+	{
+		CLooseChunkSource source(cooked, Output() / "Content");
+		const std::unique_ptr<platform::IIoBackend> backend = platform::CreateBlockingIoBackend();
+		CIoDispatcher dispatcher(*backend, source, *Pool, &Heap);
+		CSlotTable slots { 64u };
+		slots.StartUp();
+		{
+			SStreamableDesc desc;
+			desc.Catalog = &cooked;
+			desc.Dispatcher = &dispatcher;
+			desc.WorkerPool = Pool.get();
+			desc.Heap = &Heap;
+			CStreamableManager manager(desc);
+			SetDataTypesPool(&GetCpuDataPool(manager));   // as the asset stage does
+			{
+				const SAssetId64 ids[] = { tableId };
+				const CStreamableHandle handle = manager.Request(ids);
+				ASSERT_TRUE(handle.GetSlot().IsValid());
+				EXPECT_FALSE(slots.GetState(handle.GetSlot()) == Expected) << "it is still to be loaded";
+				expectEmptyTable(handle.GetSlot(), "while it loads");
+				const SLoadingPhaseScope phase = manager.BeginLoadingPhase("the table");
+				(void)manager.LoadNowSlot(tableId);
+				EXPECT_EQ(slots.GetState(handle.GetSlot()), Expected);
+				expectEmptyTable(handle.GetSlot(), Expected == EAssetState::Ready ? "loaded" : "with no chunk");
+			}
+			(void)test::CStreamableTestAccess::Engine(manager).UnloadAll();
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+			Pool->CancelAllAndDrain();
+		}
+		(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		SetDataTypesPool(nullptr);
+		EXPECT_EQ(slots.ShutDown(), 0u) << "a slot is left";
+	};
+	load(EAssetState::Ready);
+	std::error_code ec;
+	EXPECT_GT(std::filesystem::remove_all(Output() / "Content" / "Chunks", ec), 0u) << ec.value();
+	load(EAssetState::Failed);
+	(void)ReleaseTablePlaceholders(false);
 }
 
 

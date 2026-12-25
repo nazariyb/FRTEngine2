@@ -70,16 +70,25 @@ struct SStoredFile
 	return Stored.Record.IsValid() && IsMetaGivenGuid(Stored.MetaState, Stored.Guid, MountPath);
 }
 
+/**
+ * What a primary asset is called (§10.2): the name its producer stored (a table's), else its file's stem. The one answer for
+ * the registry, the catalogs and the cook; a former name is never one (CRegistryView::ForEachFormerName lists those, and
+ * ResolvePrimaryName says which of them resolve). Empty for a record without a primary alias and for a sub-entry. A view
+ * into the view's pools.
+ */
+[[nodiscard]] FRT_CORE_API FStringView GetPrimaryName (const CRegistryView& View, SRecordId Record) noexcept;
+
 // Whether the record's stored rule outputs - cook rule, chunk, rule labels, authored labels (the meta's) and the
 // TypeExcluded flag - differ from Settings and Flags.
 [[nodiscard]] FRT_CORE_API bool RuleOutputsDiffer (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings,
 	ERecordFlags Flags);
 
 /**
- * The record again as an upsert - its type, importer, status, AnalyzeStamp, primary name, tags, sub-entries, edges
- * (as declared: by id or by path, with their field paths), companions, aliases and former paths as the view holds
- * them - with the rule outputs of Settings (cook rule, chunk, rule labels, authored labels) and Flags as its flags.
- * Committing it changes nothing else; the caller sets another Guid when the meta's changed (then SetMetaRedirects).
+ * The record again as an upsert - its type, a table's row type, importer, status, AnalyzeStamp, primary name, tags,
+ * sub-entries, edges (as declared: by id or by path, with their field paths), bundle members, companions, aliases, former
+ * paths and former names as the view holds them - with the rule outputs of Settings (cook rule, chunk, rule labels,
+ * authored labels) and Flags as its flags. Committing it changes nothing else; the caller sets another Guid when the
+ * meta's changed (then SetMetaRedirects).
  */
 [[nodiscard]] FRT_CORE_API SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings,
 	ERecordFlags Flags);
@@ -87,8 +96,42 @@ struct SStoredFile
 // (a GUID that a broken meta changes while the record's import is blocked).
 [[nodiscard]] FRT_CORE_API SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Record);
 
-// The aliases (its sub-entries' renamed ones, then the meta's Aliases) and former paths a record has from its meta (M4).
+/**
+ * What the registry itself writes to a record between two analyses, taken from Live into an upsert made from an older view
+ * (MakeRecordUpsertFromView), which would otherwise put the record back to what it was in that view: the StaleTags a commit gave
+ * it since (a validator's result that no longer holds, DATA007 or a pass; a type table dropped), and the computed tags its
+ * main-thread step brought. A re-evaluation reads no file and validates nothing, so it settles neither. Called right before
+ * the upsert commits.
+ */
+inline void KeepLiveState (const CRegistryView& Live, SRecordUpsert& Upsert)
+{
+	const std::optional<SStoredFile> stored = FindStoredFile(Live, Upsert.FileMountPath);
+	if (!stored.has_value() || !stored->Record.IsValid() || stored->Type != Upsert.Type)
+	{
+		return;
+	}
+	constexpr ERecordFlags kept = ERecordFlags::StaleTags | ERecordFlags::TagsPending;
+	ERecordFlags flags = stored->Flags;
+	const bool bStepEnded = HasAnyFlags(Upsert.Flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::TagsPending);
+	if (bStepEnded || stored->bPendingType)
+	{
+		SRecordUpsert live = MakeRecordUpsertFromView(Live, stored->Record);
+		flags = live.Flags;   // without the store's own StaleTags of a type this process lacks
+		if (bStepEnded)
+		{
+			Upsert.Tags = std::move(live.Tags);
+			Upsert.SubEntries = std::move(live.SubEntries);
+		}
+	}
+	Upsert.Flags = (Upsert.Flags & ~kept) | (flags & kept);
+}
+
+// The former names a record's meta lists, as stored (CRegistryView::ForEachFormerName gives the claims made of them).
+[[nodiscard]] FRT_CORE_API std::vector<FString> GetStoredFormerNames (const CRegistryView& View, SRecordId Record);
+// The aliases (its sub-entries' renamed ones, then the meta's Aliases), former paths and former names a record has from its
+// meta (M4).
 FRT_CORE_API void SetMetaRedirects (SRecordUpsert& Upsert, const SAssetMeta& Meta);
-// Whether the record's stored consolidated aliases or former paths differ from Meta's (a re-evaluation's test).
+// Whether the record's stored consolidated aliases, former paths or former names differ from Meta's (a re-evaluation's
+// test).
 [[nodiscard]] FRT_CORE_API bool MetaRedirectsDiffer (const CRegistryView& View, SRecordId Record, const SAssetMeta& Meta);
 }

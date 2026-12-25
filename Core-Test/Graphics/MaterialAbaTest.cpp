@@ -88,9 +88,7 @@ enum class EKey : uint8
 		return ::testing::AssertionFailure() << "the scratch project was not written";
 	}
 	world.Config.SetOverride("Assets", "SoftCacheMinFrames", "0");
-	CMaterialStage::SOptions options;
-	options.bAttach = false;
-	if (const FString error = world.Start(options); !error.IsEmpty())
+	if (const FString error = world.Start(); !error.IsEmpty())
 	{
 		return ::testing::AssertionFailure() << error.CStr();
 	}

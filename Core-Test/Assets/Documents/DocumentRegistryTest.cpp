@@ -6,7 +6,8 @@
 // a waiting step and runs it once under the new epoch; a re-gather after a TagSchemaHash change parses nothing (the
 // tree cache); a released type's documents keep their tags (StaleTags) until it returns; the folder's Validation
 // overrides reach the main-thread step's problems; that step skips the rows Analyze refused, gives each row its own
-// computed tags in either row order and publishes a small table with its last row; TagsPending is journaled StaleTags.
+// computed tags in either row order and publishes a small table in the call of its last row, or in the next one when the
+// slice had no time left for it; TagsPending is journaled StaleTags.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -30,6 +31,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/ModuleRelease.h"
+#include "Platform/Timestamp.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -530,7 +532,9 @@ TEST(DocumentRegistryTest, TheMainThreadStepSkipsTheRowsAnalyzeRefused)
 
 // The main-thread step gives each row its own computed tags whether the record lists its rows in its tree's order or not
 // (the step matches them in order, and by key where they disagree), and a small table's follow-up is published in the
-// frame that ran its last row, not one frame later (only a table of hundreds of rows gets a slice of its own for it).
+// frame that ran its last row (only a table of hundreds of rows gets a slice of its own for it), or in the next one when that
+// frame's slice was over. A preempted thread uses its slice up on any machine, so which of the two it was is no failure by
+// itself: only a Pump that took less than the slice and left the follow-up for the next one is.
 TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrderAndASmallTableSettlesWithItsLastRow)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -545,10 +549,14 @@ TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrd
 	SProbe& probe = GetProbe();
 	probe.SpinMicroseconds.store(0u);
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
-	CAssetRegistry registry(MakeDesc(tree, pool));
+	SAssetRegistryDesc desc = MakeDesc(tree, pool);
+	desc.FrameBudgetMs = 1000.0f;   // the step's slice is its 1 ms whole, whatever the frame's commits took
+	CAssetRegistry registry(std::move(desc));
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
 	ASSERT_TRUE(Settle(pool, registry));
+	// The slice without what the step wants left for the follow-up of 12 rows (0.05 ms): a Pump that took less had the time.
+	constexpr double SliceWithTimeLeftMs = 0.9;
 
 	for (const bool bReversed : { false, true })
 	{
@@ -585,12 +593,16 @@ TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrd
 
 		const uint32 before = probe.GearComputes.load();
 		bool bRanEveryRow = false;
-		bool bPublishedWithLastRow = false;
+		double lastRowMs = 0.0;             // what the Pump that ran the last row took
+		uint32 pumpsToThePublication = 0u;  // after it: 0 when it published the follow-up itself
+		bool bPublished = false;
 		FString firstLabel;
 		ASSERT_TRUE(test::WaitUntil([&]
 		{
 			pool.PumpCompletions();
+			const uint64 start = platform::ReadTimestamp();
 			registry.Pump();
+			const double milliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
 			const SRecordId gear = FindRecord(registry.Live(), GearPath);
 			if (firstLabel.IsEmpty())
 			{
@@ -603,16 +615,24 @@ TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrd
 					}
 				});
 			}
-			if (!bRanEveryRow && probe.GearComputes.load() - before == RowCount)
+			if (bRanEveryRow && !bPublished)
+			{
+				++pumpsToThePublication;
+			}
+			else if (!bRanEveryRow && probe.GearComputes.load() - before == RowCount)
 			{
 				bRanEveryRow = true;
-				bPublishedWithLastRow = !HasAnyFlags(GetFlags(registry.Live(), gear), ERecordFlags::TagsPending);
+				lastRowMs = milliseconds;
 			}
+			bPublished = bRanEveryRow && !HasAnyFlags(GetFlags(registry.Live(), gear), ERecordFlags::TagsPending);
 			return registry.IsIdle();
 		}, std::chrono::seconds(60)));
 		EXPECT_EQ(firstLabel, bReversed ? "Gear011" : "Gear000") << "the view lists the rows in the record's order";
 		EXPECT_TRUE(bRanEveryRow) << bReversed;
-		EXPECT_TRUE(bPublishedWithLastRow) << "a 12-row table's follow-up in the frame of its last row, reversed " << bReversed;
+		EXPECT_TRUE(bPublished) << bReversed;
+		EXPECT_LE(pumpsToThePublication, 1u) << "the frame after a used-up slice starts with the follow-up, reversed " << bReversed;
+		EXPECT_TRUE(pumpsToThePublication == 0u || lastRowMs >= SliceWithTimeLeftMs)
+			<< "the Pump of the last row took " << lastRowMs << " ms and left a 12-row table's follow-up for the next one, reversed " << bReversed;
 		const CRegistryView& view = registry.Live();
 		EXPECT_FALSE(HasAnyFlags(GetFlags(view, FindRecord(view, GearPath)), ERecordFlags::TagsPending));
 		for (uint32 i = 0u; i < RowCount; ++i)

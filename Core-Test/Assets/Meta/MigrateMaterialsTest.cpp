@@ -52,7 +52,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/GitVcsProvider.h"
 #include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
@@ -874,8 +874,8 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 	EXPECT_EQ(first[3].Changed, 0u) << Describe(first[3]).CStr();
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 	FString after;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
-		FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.input"), FString("documents.material"), FString("material-refs"), FString("metas"),
+		FString("model-materials"), FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, after));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), after);
 

@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <system_error>
 #include <vector>
 
@@ -15,9 +17,11 @@
 
 #include "Assets/AssetId.h"
 #include "Assets/Catalog/Catalog.h"
+#include "Assets/Catalog/CatalogView.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/BuildProvider.h"
 #include "Assets/Runtime/SlotApi.h"
@@ -36,10 +40,12 @@
  * The streamable manager's test world (M6 brief, G6; the only fake catalog):
  *
  * - CFakeCatalog: an ICatalog over records the test adds (id, asset type, reflected type, path, row type, hard edges),
- *   aliases, rows, primary names, a settable initial-scan state, ids it reports changed, a hook run in every Tick (a
- *   registry committing during a wait) and a settable next deadline. A record added by its SAssetId hands that id out
- *   (FindAssetId, so the manager's slot carries it, M9a's S0 amendment O20); one added by its id64 alone has none to hand
- *   out, and FindAssetId answers nullopt for it, as M6's catalogs did for every record.
+ *   aliases, rows, primary names and former ones, bundles, a settable initial-scan state, ids it reports changed, a hook
+ *   run in every Tick (a registry committing during a wait), a settable next deadline and the view the test built
+ *   (SetView). A record added by its SAssetId hands that id out (FindAssetId, so the manager's slot carries it, M9a's S0
+ *   amendment O20); one added by its id64 alone has none to hand out, and FindAssetId answers nullopt for it, as M6's
+ *   catalogs did for every record. Every primary asset and bundle member counts as shipped, but the members a test gives
+ *   SetOmittedBundleMembers.
  * - CFakeBuildProvider: an IBuildProvider whose answer per id the test scripts - Ready (the default for an id it was never
  *   told about), Building for a number of ticks (or until Finish), Failed - with the calls it received recorded; a build
  *   that finishes, a rebuild after ReportReadFailure and a Retry run the test's OnBuilt first (to publish the chunks).
@@ -109,7 +115,60 @@ public:
 	void Remove (SAssetId64 Id) { Records.erase(Id.Value); }
 	void AddAlias (SAssetId64 Alias, SAssetId64 Canonical) { Aliases[Alias.Value] = Canonical.Value; }
 	void AddRow (SAssetId64 Table, FStringView Key, SAssetId64 Row) { Rows[{ Table.Value, FString(Key) }] = Row.Value; }
-	void AddPrimary (FStringView Alias, FStringView Name, SAssetId64 Id) { Primaries[{ FString(Alias), FString(Name) }] = Id.Value; }
+	// Id is the primary asset Alias:Name (its current name). The alias is interned, as its type's registration would.
+	void AddPrimary (FStringView Alias, FStringView Name, SAssetId64 Id)
+	{
+		const uint32 alias = assets::InternPrimaryAlias(Alias);
+		RemovePrimary(Id);
+		Primaries[{ alias, FString(Name).FoldCase() }] = Id.Value;
+		PrimaryIds[Id.Value] = assets::SPrimaryAssetId { alias, FString(Name) };
+	}
+	// Id is no primary asset any more; its former names and bundles stay.
+	void RemovePrimary (SAssetId64 Id)
+	{
+		std::erase_if(Primaries, [Id] (const auto& Entry) { return Entry.second == Id.Value; });
+		PrimaryIds.erase(Id.Value);
+	}
+	// Alias:Name resolves to Id while no live name is equal to it; it is no name of Id's to list.
+	void AddFormerPrimary (FStringView Alias, FStringView Name, SAssetId64 Id)
+	{
+		FormerPrimaries[{ assets::InternPrimaryAlias(Alias), FString(Name).FoldCase() }] = Id.Value;
+	}
+	// Owner's bundle Bundle holds exactly Members (a repeated call replaces it). Owner is primary: AddPrimary.
+	void SetBundle (SAssetId64 Owner, FStringView Bundle, std::span<const SAssetId64> Members)
+	{
+		std::set<uint64>& members = Bundles[{ Owner.Value, FString(Bundle).FoldCase() }];
+		members.clear();
+		for (const SAssetId64 member : Members)
+		{
+			members.insert(member.Value);
+		}
+	}
+	void SetBundle (SAssetId64 Owner, FStringView Bundle, std::initializer_list<SAssetId64> Members)
+	{
+		SetBundle(Owner, Bundle, std::span<const SAssetId64>(Members.begin(), Members.size()));
+	}
+	// The members of Owner's bundle Bundle that the cook leaves out: exactly Members, which only ForEachOmittedBundleMember
+	// visits. The bundle is there then, with no other member until SetBundle gives it some.
+	void SetOmittedBundleMembers (SAssetId64 Owner, FStringView Bundle, std::initializer_list<SAssetId64> Members)
+	{
+		const std::pair<uint64, FString> key { Owner.Value, FString(Bundle).FoldCase() };
+		(void)Bundles[key];
+		std::set<uint64>& omitted = OmittedMembers[key];
+		omitted.clear();
+		for (const SAssetId64 member : Members)
+		{
+			omitted.insert(member.Value);
+		}
+	}
+	void RemoveBundle (SAssetId64 Owner, FStringView Bundle)
+	{
+		const std::pair<uint64, FString> key { Owner.Value, FString(Bundle).FoldCase() };
+		Bundles.erase(key);
+		OmittedMembers.erase(key);
+	}
+	// What GetView answers; the test keeps what the view's spans point into.
+	void SetView (const assets::SCatalogView& InView) { View = InView; }
 	void SetInitialScanComplete (bool bComplete) { bScanComplete = bComplete; }
 	void MarkChanged (SAssetId64 Id) { Changed.push_back(Id); }
 
@@ -166,8 +225,20 @@ public:
 
 	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override
 	{
-		const auto it = Primaries.find({ FString(Alias), FString(Name) });
-		return it != Primaries.end() ? std::optional<SAssetId64>(SAssetId64 { it->second }) : std::nullopt;
+		const std::optional<uint32> alias = assets::FindPrimaryAlias(Alias);
+		if (!alias.has_value())
+		{
+			return std::nullopt;
+		}
+		const std::pair<uint32, FString> key { *alias, FString(Name).FoldCase() };
+		for (const auto* names : { &Primaries, &FormerPrimaries })
+		{
+			if (const auto it = names->find(key); it != names->end())
+			{
+				return SAssetId64 { it->second };
+			}
+		}
+		return std::nullopt;
 	}
 
 	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override
@@ -211,13 +282,76 @@ public:
 		return it != Records.end() ? it->second.AssetId : std::nullopt;
 	}
 
+	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
+	{
+		const auto it = Bundles.find({ Id.Value, FString(Bundle).FoldCase() });
+		if (it == Bundles.end() || !PrimaryIds.contains(Id.Value))
+		{
+			return false;
+		}
+		for (const uint64 member : it->second)
+		{
+			Visit(SAssetId64 { member });
+		}
+		return true;
+	}
+
+	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override
+	{
+		const std::optional<uint32> alias = assets::FindPrimaryAlias(Alias);
+		for (const auto& [name, id] : Primaries)
+		{
+			if (alias == name.first)
+			{
+				Visit(PrimaryIds.at(id).Name, SAssetId64 { id });
+			}
+		}
+	}
+
+	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, assets::SPrimaryAssetId& Out) const override
+	{
+		const auto it = PrimaryIds.find(Id.Value);
+		if (it == PrimaryIds.end())
+		{
+			return false;
+		}
+		Out = it->second;
+		return true;
+	}
+
+	[[nodiscard]] const assets::SCatalogView* GetView () const override { return &View; }
+
+	void SetPathLookup (bool bPaths) noexcept { bPathLookup = bPaths; }
+	[[nodiscard]] bool HasPathLookup () const override { return bPathLookup; }
+
+	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override
+	{
+		const auto it = OmittedMembers.find({ Id.Value, FString(Bundle).FoldCase() });
+		if (it == OmittedMembers.end() || !PrimaryIds.contains(Id.Value))
+		{
+			return;
+		}
+		for (const uint64 member : it->second)
+		{
+			Visit(SAssetId64 { member });
+		}
+	}
+
 private:
 	std::map<uint64, SRecord> Records;
 	std::map<uint64, uint64> Aliases;
 	std::map<std::pair<uint64, FString>, uint64> Rows;
-	std::map<std::pair<FString, FString>, uint64> Primaries;
+	// (alias, folded name) -> id: the current names, and the former ones; by id, the name as it is shown.
+	std::map<std::pair<uint32, FString>, uint64> Primaries;
+	std::map<std::pair<uint32, FString>, uint64> FormerPrimaries;
+	std::map<uint64, assets::SPrimaryAssetId> PrimaryIds;
+	// (owner, folded bundle name) -> its members, by id: the shipped ones, and those left out.
+	std::map<std::pair<uint64, FString>, std::set<uint64>> Bundles;
+	std::map<std::pair<uint64, FString>, std::set<uint64>> OmittedMembers;
+	assets::SCatalogView View;
 	std::vector<SAssetId64> Changed;
 	bool bScanComplete = true;
+	bool bPathLookup = true;
 };
 
 class CFakeBuildProvider final : public assets::IBuildProvider

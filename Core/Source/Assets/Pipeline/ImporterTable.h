@@ -114,8 +114,7 @@ struct SImporterDesc
  * A Core importer row's columns beyond SImporterDesc, whose layout is module ABI (v9) and stays as it is (M9a decision 12):
  * Importer is the row's name; TranslateBuilder names the Assets/BuilderVersions.inl row whose version keys the importer's
  * cached Translate step (DDC bucket Intermediate, read by builders through IBuildContext::GetIntermediate), or is empty for
- * an importer whose builders read no intermediate. Only Core rows have one (not module ABI): `Model.Gltf` from M9a;
- * DataTable.Csv keeps its in-process Translate call until M10's DataTable bump moves it onto the step. ExternalTool (M9c
+ * an importer whose builders read no intermediate. Only Core rows have one (not module ABI). ExternalTool (M9c
  * decision 51) names the external tool of the code list (Assets/Tools/ExternalTools.h) the importer's Translate runs through
  * IBuildContext::RunTool ("Blender" for Model.Blender), or is empty; readers ask GetExternalTool, never the column.
  */
@@ -292,7 +291,7 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
  * Texture -> Texture for the asset and for each variant:<Space> sub-asset (M8 decisions 22, 26); Model.Gltf none until
  * M9a's piece K9b, then Model for the asset, Mesh for its mesh:#flat and Material for each material: entry Assimp imports
  * (M9a decisions 9, 10, 17; none for image:, a glTF-native mesh: or a material Assimp does not import); Input.Legacy none
- * until M10. Appends to Out. Any thread.
+ * (Analyze only: its files are read to migrate them). Appends to Out. Any thread.
  */
 FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

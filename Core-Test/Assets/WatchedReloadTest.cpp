@@ -1,14 +1,12 @@
-// What reloads files in dev builds. Input action maps reload through the file watcher service
-// (Assets/FileWatcherService.h) instead of polling every file's time: a map is read again inside the pump
-// that reports its file, and dropping the watcher ends every subscription. The rule the watcher's users
-// share, IsFileAffected and CAffectedFiles: a file is affected by a change of its path or of a directory
-// above it, not by a removal, nor by its .meta beside it.
+// What reloads files in dev builds. The rule the file watcher's users share (Assets/FileWatcherService.h), IsFileAffected
+// and CAffectedFiles: a file is affected by a change of its path or of a directory above it, not by a removal, nor by its
+// .meta beside it. An input map's or an action's document reloads through the asset pipeline, as the materials below: a
+// playing game's evaluator reads the saved map, and then the saved action, with the key held all along.
 // Materials reload through the asset pipeline (AssetManager-Design §9.1, §9.2; M7 decisions 4, 13, 23; piece
 // R7a), the watcher feeding the registry, never the material library: a material document rewritten in a
 // project and the watcher flushed reloads once - a payload swap into the same slot (ContentVersion + 1, the new
 // value; M9a decision 33); a malformed rewrite keeps the values and logs LOAD001 once; a key deleted from the
-// file falls back to SMaterial{}'s value (M9a decision 5: the caller's default is no longer applied); rewriting a
-// base reloads a loaded material whose `base:` names it, once, with the new inherited value, and an unrelated
+// file falls back to SMaterial{}'s value; rewriting a base reloads a loaded material whose `base:` names it, once, with the new inherited value, and an unrelated
 // loaded material does not reload.
 // Textures reload the same way (M8 decision 19): an image rewritten in a project, claimed as the GPU scene claims it, and
 // the watcher flushed reloads its slot once (one Reloaded change, ContentVersion + 1) and the GpuTextures pool (on the
@@ -22,7 +20,7 @@
 // of the model's loaded closure; a glTF material factor edited in the JSON reloads the remapped document whose base: is
 // that material (a payload swap) and replaces no mesh, and a document edit is a payload swap too; a mesh replacement whose
 // write failed is retried by a save of the same buffer, and the next equal save is cut off.
-// Everything runs in directories with non-ASCII names, on the real Windows watcher; the material and texture cases need
+// Everything runs in directories with non-ASCII names, on the real Windows watcher; the document and texture cases need
 // the dev pipeline (the registry and the build service), so Release skips them; the texture cases need the pool, which
 // Headless does not compile.
 #include <gtest/gtest.h>
@@ -50,86 +48,17 @@
 #include "EnginePaths.h"
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/LogCapture.h"
-#include "Graphics/Render/MaterialLibrary.h"
-#include "Input/InputActionLibrary.h"
+#include "Graphics/Render/Material.h"
+#include "Input/InputActionData.h"
+#include "Input/InputMapEvaluator.h"
+#include "Input/InputSystem.h"
+#include "Input/PlatformInput.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 
 using namespace frt;
 using namespace std::chrono_literals;
-
-
-namespace
-{
-constexpr FStringLiteral MapText =
-	"version: 1\n"
-	"action: IA_Стрибок\n"
-	"type: Button\n"
-	"bind: Key Space\n";
-
-constexpr FStringLiteral MapTextWithTwoActions =
-	"version: 1\n"
-	"action: IA_Стрибок\n"
-	"type: Button\n"
-	"bind: Key Space\n"
-	"\n"
-	"action: IA_Присід\n"
-	"type: Button\n"
-	"bind: Key C\n";
-
-class WatchedReloadTest : public ::testing::Test
-{
-protected:
-	void SetUp () override
-	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Перезавантаження 重载 {}", platform::GetCurrentProcessId()).ToPath()
-			/ "WatchedReload";
-		std::error_code ec;
-		std::filesystem::remove_all(Dir, ec);
-		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
-	}
-
-	void TearDown () override
-	{
-		std::error_code ec;
-		std::filesystem::remove_all(Dir, ec);
-		std::filesystem::remove(Dir.parent_path(), ec);
-	}
-
-	// Writes Text to Path and moves its write time a few seconds on, so the change is seen whatever
-	// the file system clock's granularity.
-	static void Rewrite (const std::filesystem::path& Path, FStringView Text, int Seconds = 5)
-	{
-		std::error_code ec;
-		const std::filesystem::file_time_type before = std::filesystem::last_write_time(Path, ec);
-		ASSERT_TRUE(platform::WriteFileBytes(Path, Text.AsBytes())) << FString::FromPath(Path).CStr();
-		std::filesystem::last_write_time(Path, before + std::chrono::seconds(Seconds), ec);
-		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-	}
-
-	// Pumps Service every few milliseconds until Done() or Timeout.
-	static bool PumpUntil (assets::CFileWatcherService& Service, const std::function<bool ()>& Done, std::chrono::milliseconds Timeout = 5s)
-	{
-		const auto deadline = std::chrono::steady_clock::now() + Timeout;
-		for (;;)
-		{
-			Service.Pump();
-			if (Done())
-			{
-				return true;
-			}
-			if (std::chrono::steady_clock::now() >= deadline)
-			{
-				return false;
-			}
-			std::this_thread::sleep_for(5ms);
-		}
-	}
-
-	std::filesystem::path Dir;
-};
-}
 
 
 TEST(FileChangeRule, AFileIsAffectedByAChangeOfItsPathOrOfADirectoryAboveItButNotByARemoval)
@@ -146,7 +75,7 @@ TEST(FileChangeRule, AFileIsAffectedByAChangeOfItsPathOrOfADirectoryAboveItButNo
 	other.Path = root / FStringView("Матеріали/Камінь.frtmat.yml").ToPath();
 	EXPECT_FALSE(assets::IsFileAffected(other, file));
 
-	// Its meta (M4) is another file: the runtime loads by path and never reads one (design §3.2).
+	// Its meta (M4) is another file: a change of it is no change of the document (design §3.2).
 	assets::SFileChange meta = modified;
 	meta.Path = root / FStringView("Матеріали/Цегла.frtmat.yml.meta").ToPath();
 	EXPECT_FALSE(assets::IsFileAffected(meta, file));
@@ -215,33 +144,6 @@ TEST(FileChangeRule, AnIndexOfChangesAnswersAsTheRuleDoes)
 	EXPECT_TRUE(assets::CAffectedFiles(std::span(changes).subspan(2u, 1u)).IsEmpty());
 }
 
-TEST_F(WatchedReloadTest, AnActionMapIsReadAgainInsideThePumpThatReportsItsFile)
-{
-	FRT_TEST_MEMORY_POOL();
-	const std::filesystem::path path = Dir / FStringView("IAM_Гра.frtinputmap").ToPath();
-	ASSERT_TRUE(platform::WriteFileText(path, MapText));
-
-	assets::CFileWatcherService service;
-	input::CInputActionLibrary library;
-	library.SetFileWatcher(&service);
-	input::SInputActionMapAsset* map = library.LoadOrCreateActionMap(path);
-	ASSERT_NE(map, nullptr);
-	EXPECT_NE(map->ActionMap.FindAction("IA_Стрибок"), nullptr);
-	EXPECT_EQ(map->ActionMap.FindAction("IA_Присід"), nullptr);
-	EXPECT_EQ(service.GetStats().Subscriptions, 1u);
-
-	// Read right in the callback: a frame's BeginFrame pumps the watcher before it evaluates the maps.
-	Rewrite(path, MapTextWithTwoActions);
-	ASSERT_TRUE(service.Flush(Dir));
-	EXPECT_NE(map->ActionMap.FindAction("IA_Присід"), nullptr) << "the saved binding is there";
-
-	library.SetFileWatcher(nullptr);
-	EXPECT_EQ(service.GetStats().Subscriptions, 0u);
-	Rewrite(path, MapText, 10);
-	EXPECT_FALSE(service.Flush(Dir)) << "nothing watches the directory any more";
-	EXPECT_NE(map->ActionMap.FindAction("IA_Присід"), nullptr) << "and nothing is read";
-}
-
 
 #if FRT_WITH_DEV_TOOLS
 namespace
@@ -254,16 +156,8 @@ using test::material_stage::WriteAsset;
 constexpr FStringLiteral GuidBrick = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f101";
 constexpr FStringLiteral GuidStone = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f102";
 constexpr FStringLiteral GuidBase = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f103";
-
-// What the reload tests load their materials over: values every document overrides, and one no document decides - which
-// since M9a decision 5 holds SMaterial{}'s value, the default only reported (MIG002).
-graphics::SMaterial MakeDefault ()
-{
-	graphics::SMaterial material;
-	material.Roughness = 0.9f;
-	material.Metallic = 0.3f;
-	return material;
-}
+constexpr FStringLiteral GuidInputMap = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f104";
+constexpr FStringLiteral GuidInputAction = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f105";
 
 // Text written to Path, its write time moved a few seconds on (whatever the file system clock's granularity), then the
 // watcher flushed for its directory and the registry for its commit: the change is in the registry's next delta.
@@ -304,7 +198,7 @@ FString LinesWith (const test::CLogCapture& Capture, FStringView Text)
 	return lines;
 }
 
-// The stage with the watcher, Brick and Stone loaded through the façade in a loading phase, as BuildWorld loads them.
+// The stage with the watcher, Brick and Stone loaded in a loading phase, as BuildWorld loads them.
 struct SReloadWorld
 {
 	explicit SReloadWorld (FStringView Name)
@@ -327,8 +221,8 @@ struct SReloadWorld
 			return ::testing::AssertionFailure() << error.CStr();
 		}
 		assets::SLoadingPhaseScope phase = World.Manager().BeginLoadingPhase("BuildWorld");
-		Brick = World.Library.LoadOrCreateMaterial(BrickFile, MakeDefault());
-		Stone = World.Library.LoadOrCreateMaterial(StoneFile, MakeDefault());
+		Brick = World.Request<graphics::SMaterial>("Матеріали/Цегла.frt");
+		Stone = World.Request<graphics::SMaterial>("Матеріали/Камінь.frt");
 		if (!phase.End(30.0) || !World.WaitIdle())
 		{
 			return ::testing::AssertionFailure() << "the materials did not load";
@@ -366,7 +260,7 @@ struct SReloadWorld
 }
 
 
-TEST_F(WatchedReloadTest, ARewrittenMaterialDocumentReloadsOnceIntoTheSameSlot)
+TEST(WatchedReloadTest, ARewrittenMaterialDocumentReloadsOnceIntoTheSameSlot)
 {
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 документ");
@@ -387,7 +281,7 @@ TEST_F(WatchedReloadTest, ARewrittenMaterialDocumentReloadsOnceIntoTheSameSlot)
 	EXPECT_EQ(world.Stone.GetContentVersion(), stoneVersion) << "another material does not reload";
 }
 
-TEST_F(WatchedReloadTest, AMalformedRewriteKeepsTheValuesAndLogsLoad001Once)
+TEST(WatchedReloadTest, AMalformedRewriteKeepsTheValuesAndLogsLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 зламаний");
@@ -404,7 +298,7 @@ TEST_F(WatchedReloadTest, AMalformedRewriteKeepsTheValuesAndLogsLoad001Once)
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f) << "the last good values stay";
 }
 
-TEST_F(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheMaterialDefault)
+TEST(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheMaterialDefault)
 {
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 ключ");
@@ -417,11 +311,11 @@ TEST_F(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheMaterialDefault)
 	ASSERT_TRUE(world.WaitForReapply(world.Brick, version));
 	EXPECT_EQ(world.Brick.GetContentVersion(), version + 1u);
 	EXPECT_FLOAT_EQ(world.Brick->Metallic, graphics::SMaterial {}.Metallic)
-		<< "the deleted key: SMaterial{}'s value (not the caller's default, decision 5), not its last file value";
+		<< "the deleted key: SMaterial{}'s value, not its last file value";
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f);
 }
 
-TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrelatedMaterial)
+TEST(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrelatedMaterial)
 {
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 база");
@@ -443,6 +337,78 @@ TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrel
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.7f) << "the new inherited value";
 	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
 	EXPECT_EQ(world.Stone.GetContentVersion(), stoneVersion) << "an unrelated loaded material does not reload";
+}
+
+// A game that plays and reads its map each frame, a key held all along: the map's document saved from a text editor, then
+// an action's, each decides the held key's value a few frames later. Nothing but the frames waits for the watcher here, and
+// both are told as the settled changes they are: within the watcher's longest settle window and the seconds a busy machine
+// may take to build and load a small document, and held back by nothing (a burst, a rescan).
+TEST(WatchedReloadTest, ASavedInputMapAndThenASavedActionDecideAHeldKeyWhileTheGamePlays)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Перезавантаження 重载 ввід");
+	const std::filesystem::path mapFile = world.Content(FStringView("Ввід/IAM_Гра.frt"));
+	const std::filesystem::path actionFile = world.Content(FStringView("Ввід/IA_Вперед.frt"));
+	const auto actionText = [] (FStringView Kind) { return FString::Format("$type: frt.InputAction\n$version: 2\nKind: {}\n", Kind); };
+	const auto mapText = [] (FStringView Scale)
+	{
+		return FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  IA_Вперед:\n    Action: {{ $asset: {} }}\n    Bindings:\n"
+			"      - Key W scale={}\n", FStringView(GuidInputAction), Scale);
+	};
+	ASSERT_TRUE(WriteAsset(mapFile, mapText("0.5").View(), GuidInputMap));
+	ASSERT_TRUE(WriteAsset(actionFile, actionText("Axis").View(), GuidInputAction));
+	CMaterialStage::SOptions options;
+	options.bWatcher = true;
+	const FString error = world.Start(options);
+	ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+	{
+		constexpr input::WindowId Window = 7u;
+		input::CInputMapEvaluator game;
+		{
+			const assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BeginPlay");
+			game.SetMap(world.Manager().LoadNow(assets::TSoftAssetRef<input::SInputActionMapData> { IdOf(GuidInputMap) }));
+		}
+		ASSERT_TRUE(game.GetMap().IsReady());
+
+		input::CInputSystem device;
+		device.Clear();
+		device.SetDefaultWindow(Window);
+		input::SKeyboardEventData event;
+		event.Header.Window = Window;
+		event.Key = input::KeyCode::W;
+		event.Action = input::EInputAction::Pressed;
+		input::CPlatformInputQueue::Enqueue(event);
+		uint32 presses = 0u;
+		uint32 releases = 0u;
+		float value = 0.0f;
+		const auto frameReads = [&] (float Value)
+		{
+			world.Watcher->Pump();   // the engine's frame begins with it
+			device.Update(1.0f / 60.0f);
+			game.Evaluate(&device);
+			const input::SInputActionState* const state = game.FindActionState("IA_Вперед");
+			value = state != nullptr ? state->Value : -1.0f;
+			presses += state != nullptr && state->bPressed ? 1u : 0u;
+			releases += state != nullptr && state->bReleased ? 1u : 0u;
+			return value == Value;
+		};
+		ASSERT_TRUE(frameReads(0.5f)) << value;
+
+		const double seconds = world.Watcher->GetSettings().MaxLatencyMs / 1000.0 + 3.0;
+		const assets::SFileWatcherStats before = world.Watcher->GetStats();
+		ASSERT_TRUE(platform::WriteFileText(mapFile, mapText("0.25")));
+		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(0.25f); }, seconds)) << "the saved map's scale; the last value was " << value;
+		// No KindOverride: the action's own kind counts. A button is down or not, whatever its binding's scale.
+		ASSERT_TRUE(platform::WriteFileText(actionFile, actionText("Button")));
+		EXPECT_TRUE(world.FramesUntil([&] { return frameReads(1.0f); }, seconds)) << "the saved action's kind; the last value was " << value;
+		const assets::SFileWatcherStats after = world.Watcher->GetStats();
+		EXPECT_EQ(after.Bursts, before.Bursts) << "a save is no version control operation";
+		EXPECT_EQ(after.Rescans, before.Rescans) << "each file's own change is what reloads it";
+		EXPECT_EQ(presses, 1u) << "the first frame's";
+		EXPECT_EQ(releases, 0u) << "held through both reloads";
+		device.Clear();
+	}
+	world.Stop();
 }
 #endif
 
@@ -595,7 +561,7 @@ struct STextureReloadWorld
 // M8 decision 19 through the watcher: the rewritten image's slot reloads once (one Reloaded change, ContentVersion + 1, the
 // same slot), the pool queues the new texture as the owner's replacement and keeps answering the old SRV until it publishes,
 // then answers the new one and releases the old resource; its payload has the new mean colour.
-TEST_F(WatchedReloadTest, ARewrittenImageReloadsItsTextureOnceAndThePoolReplacesItAfterThePublication)
+TEST(WatchedReloadTest, ARewrittenImageReloadsItsTextureOnceAndThePoolReplacesItAfterThePublication)
 {
 	FRT_TEST_MEMORY_POOL();
 	STextureReloadWorld world("Перезавантаження 重载 текстура");
@@ -629,7 +595,7 @@ TEST_F(WatchedReloadTest, ARewrittenImageReloadsItsTextureOnceAndThePoolReplaces
 
 // A malformed rewrite (bytes no decoder reads) fails the rebuild: LOAD001 once, and the published texture stays - its SRV
 // and its slot's content version unchanged, nothing replaced.
-TEST_F(WatchedReloadTest, AMalformedImageRewriteKeepsThePublishedTextureAndLogsLoad001Once)
+TEST(WatchedReloadTest, AMalformedImageRewriteKeepsThePublishedTextureAndLogsLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	STextureReloadWorld world("Перезавантаження 重载 зламана текстура");
@@ -877,7 +843,7 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& File)
 // entry refreshes from the new published version (GpuScene.cpp's MeshContentVersion check, decision 31), not from a model
 // reload: the model and its materials rebuild to the bytes they hold and do not reload (amendment G4). The model stays drawn
 // throughout.
-TEST_F(WatchedReloadTest, ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTheModelsEntryRefreshes)
+TEST(WatchedReloadTest, ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTheModelsEntryRefreshes)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 модель");
@@ -921,7 +887,7 @@ TEST_F(WatchedReloadTest, ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTh
 // (amendment G3): each of the Duck's loaded closure - the model, its mesh and its two materials - logs LOAD001 once, its
 // reload failed, a line of its own each (none twice, none missing); and the published mesh stays - its slot's
 // ContentVersion, nothing replaced, the model still drawn.
-TEST_F(WatchedReloadTest, AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLogsLoad001Once)
+TEST(WatchedReloadTest, AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLogsLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 зламана модель");
@@ -958,7 +924,7 @@ TEST_F(WatchedReloadTest, AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLog
 // and the remapped document whose base: is that imported material reloads - a payload swap, ContentVersion + 1, the new
 // factor through its base, its own override kept, HasMaterialVersionChanged - while no mesh is replaced (its bytes did not
 // change: early cutoff). An edit of the document itself is a payload swap too.
-TEST_F(WatchedReloadTest, AGltfMaterialFactorEditReloadsTheRemappedDocumentReplacesNoMeshAndADocumentEditIsAPayloadSwap)
+TEST(WatchedReloadTest, AGltfMaterialFactorEditReloadsTheRemappedDocumentReplacesNoMeshAndADocumentEditIsAPayloadSwap)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 матеріал моделі");
@@ -1011,7 +977,7 @@ TEST_F(WatchedReloadTest, AGltfMaterialFactorEditReloadsTheRemappedDocumentRepla
 // again, the writes landing now, makes the payload the slot holds; it is still no unchanged reload, since the pool's copy is
 // not that payload: the mesh reloads and its replacement publishes. The next save of the same bytes is cut off - no reload,
 // nothing replaced. Translate runs once (the later saves key the first one's intermediate), and the model reloads at no step.
-TEST_F(WatchedReloadTest, ASaveOfTheSameBufferRetriesAMeshReplacementWhoseWriteFailedAndTheNextEqualSaveIsCutOff)
+TEST(WatchedReloadTest, ASaveOfTheSameBufferRetriesAMeshReplacementWhoseWriteFailedAndTheNextEqualSaveIsCutOff)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 повтор моделі");

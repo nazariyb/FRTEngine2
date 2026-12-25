@@ -30,6 +30,7 @@
 #include "Reflect/ScopedTestTypes.h"
 #include "TestCommon.h"
 
+#include "Assets/Registry/TypeNames.h"
 #include "BuildConfig.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
@@ -43,7 +44,6 @@
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
-#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"

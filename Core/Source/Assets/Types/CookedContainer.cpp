@@ -2,17 +2,16 @@
 
 #include <cstring>
 
+#include "Assets/Types/CookedLayout.h"
 #include "Reflect/TypeRegistry.h"
 
 
-// The cooked container of reflected payloads (CookedContainer.h). A builder source (the DataAsset and DataTable rows of
-// Assets/BuilderVersions.inl): pure functions of their arguments.
+// The cooked container of reflected payloads (CookedContainer.h). A builder source (Assets/BuilderVersions.inl): pure
+// functions of their arguments.
 namespace frt::assets
 {
 namespace
 {
-constexpr uint8 CookedMagicBytes[4] = { 'F', 'R', 'T', 'C' };
-
 bool Fail (FString* OutError, FString Message)
 {
 	if (OutError != nullptr)
@@ -69,32 +68,14 @@ uint64 GetCookedHashPrefix (const hash::SContentHash& Hash) noexcept
 void WriteCookedDataChunk (const SCookedDataHeader& Header, std::span<const SCookedImport> Imports, std::span<const uint8> Payload,
 	std::vector<uint8>& Out)
 {
-	const size_t start = Out.size();
-	const uint64 importsEnd = CookedDataHeaderBytes + static_cast<uint64>(Imports.size()) * CookedImportBytes;
-	const uint64 payloadOffset = (importsEnd + CookedPayloadAlignment - 1u) / CookedPayloadAlignment * CookedPayloadAlignment;
-	Out.reserve(start + static_cast<size_t>(payloadOffset) + Payload.size());
-	Out.insert(Out.end(), std::begin(CookedMagicBytes), std::end(CookedMagicBytes));
-	AppendCookedLe(Out, CookedDataContainerVersion, 2u);
-	AppendCookedLe(Out, Header.TypeVersion, 2u);
-	AppendCookedLe(Out, 0u, 1u);   // ByteOrder: little endian
-	AppendCookedLe(Out, 0u, 3u);   // Reserved
-	AppendCookedLe(Out, Imports.size(), 4u);
-	AppendCookedLe(Out, Header.TypeId, 8u);
-	AppendCookedLe(Out, Header.SchemaHash, 8u);
-	AppendCookedLe(Out, Header.LayoutHash, 8u);
-	AppendCookedLe(Out, 0u, 4u);   // BulkCount: the payload is inline
-	AppendCookedLe(Out, payloadOffset, 4u);
-	AppendCookedLe(Out, Payload.size(), 4u);
-	for (const SCookedImport& import : Imports)
-	{
-		Out.insert(Out.end(), std::begin(import.Guid.Bytes), std::end(import.Guid.Bytes));
-		AppendCookedLe(Out, import.SubId, 8u);
-	}
-	while (Out.size() - start < payloadOffset)
-	{
-		Out.push_back(0u);
-	}
-	Out.insert(Out.end(), Payload.begin(), Payload.end());
+	SCookedContainerDesc desc;
+	desc.TypeVersion = Header.TypeVersion;
+	desc.TypeId = Header.TypeId;
+	desc.SchemaHash = Header.SchemaHash;
+	desc.LayoutHash = Header.LayoutHash;
+	desc.Imports = Imports;
+	desc.Payload = Payload;
+	WriteCookedContainer(desc, Out);
 }
 
 SCookedImport SCookedDataView::GetImport (uint32 Index) const noexcept
@@ -113,48 +94,31 @@ SCookedImport SCookedDataView::GetImport (uint32 Index) const noexcept
 bool ReadCookedDataChunk (std::span<const uint8> Chunk, SCookedDataView& Out, FString* OutError)
 {
 	Out = SCookedDataView {};
-	if (Chunk.size() < CookedDataHeaderBytes)
+	SCookedHeaderFields header;
+	FString error;
+	if (!ReadCookedHeader(Chunk, header, error))
 	{
-		return Fail(OutError, FString::Format("the header chunk has {} bytes, fewer than the {} of a cooked header", Chunk.size(),
-			CookedDataHeaderBytes));
+		return Fail(OutError, std::move(error));
 	}
-	if (std::memcmp(Chunk.data(), CookedMagicBytes, sizeof(CookedMagicBytes)) != 0)
-	{
-		return Fail(OutError, FString("the header chunk does not start with 'FRTC'"));
-	}
-	const uint64 container = ReadCookedLe(Chunk, 4u, 2u);
-	if (container != CookedDataContainerVersion)
-	{
-		return Fail(OutError, FString::Format("cooked container version {}, this build reads {}", container, CookedDataContainerVersion));
-	}
-	if (ReadCookedLe(Chunk, 8u, 1u) != 0u)
-	{
-		return Fail(OutError, FString("the payload is not little endian"));
-	}
-	if (ReadCookedLe(Chunk, 9u, 3u) != 0u)
-	{
-		return Fail(OutError, FString("the header's reserved bytes are not zero"));
-	}
-	if (ReadCookedLe(Chunk, 40u, 4u) != 0u)
+	// Before the tables: another type's Header (a texture's) is refused for its bulk, not for what its bulk pushes aside.
+	if (header.BulkCount != 0u)
 	{
 		return Fail(OutError, FString("a reflected payload has bulk chunks"));
 	}
-	Out.Header.TypeVersion = static_cast<uint16>(ReadCookedLe(Chunk, 6u, 2u));
-	Out.ImportCount = static_cast<uint32>(ReadCookedLe(Chunk, 12u, 4u));
-	Out.Header.TypeId = ReadCookedLe(Chunk, 16u, 8u);
-	Out.Header.SchemaHash = ReadCookedLe(Chunk, 24u, 8u);
-	Out.Header.LayoutHash = ReadCookedLe(Chunk, 32u, 8u);
-	Out.PayloadOffset = static_cast<uint32>(ReadCookedLe(Chunk, 44u, 4u));
-	const uint64 payloadSize = ReadCookedLe(Chunk, 48u, 4u);
-	const uint64 importBytes = static_cast<uint64>(Out.ImportCount) * CookedImportBytes;
-	if (!IsInside(CookedDataHeaderBytes, importBytes, Chunk.size()) || Out.PayloadOffset < CookedDataHeaderBytes + importBytes
-		|| Out.PayloadOffset % CookedPayloadAlignment != 0u || !IsInside(Out.PayloadOffset, payloadSize, Chunk.size()))
+	SCookedContainerView container;
+	if (header.PayloadOffset % CookedPayloadAlignment != 0u || !ReadCookedContainer(Chunk, container, error))
 	{
 		return Fail(OutError, FString::Format("the import table ({} entries) or the payload ({} bytes at {}) lies outside the {}-byte chunk",
-			Out.ImportCount, payloadSize, Out.PayloadOffset, Chunk.size()));
+			header.ImportCount, header.PayloadSize, header.PayloadOffset, Chunk.size()));
 	}
-	Out.Imports = Chunk.subspan(CookedDataHeaderBytes, static_cast<size_t>(importBytes));
-	Out.Payload = Chunk.subspan(Out.PayloadOffset, static_cast<size_t>(payloadSize));
+	Out.Header.TypeVersion = container.TypeVersion;
+	Out.Header.TypeId = container.TypeId;
+	Out.Header.SchemaHash = container.SchemaHash;
+	Out.Header.LayoutHash = container.LayoutHash;
+	Out.ImportCount = container.ImportCount;
+	Out.Imports = container.Imports;
+	Out.PayloadOffset = container.PayloadOffset;
+	Out.Payload = container.Payload;
 	return true;
 }
 

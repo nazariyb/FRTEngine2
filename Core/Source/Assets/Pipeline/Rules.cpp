@@ -11,7 +11,9 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
-#include "Assets/Pipeline/TypeNames.h"
+#include "Assets/Registry/QueryEngine.h"
+#include "Assets/Registry/QueryValues.h"
+#include "Assets/Registry/TypeNames.h"
 #include "Containers/PathGlob.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
@@ -307,6 +309,22 @@ struct SValidationDef
 	ESeverity Severity = ESeverity::Error;
 	uint32 Line = 0u;
 };
+
+// One `PrimaryAssetTypes` entry: the cook rule of a type's records, and where they are expected to be.
+struct SPrimaryTypeDef
+{
+	STypeRef Type;
+	std::vector<SGlobEntry> Directories;    // empty: everywhere
+	std::optional<ECookRule> Cook;
+	uint32 Line = 0u;
+};
+
+// One type of `Cook.CookedTags`: its keys' canonical names, $Labels among them.
+struct SCookedTagsDef
+{
+	STypeRef Type;
+	std::vector<FString> Keys;
+};
 }
 
 
@@ -323,7 +341,11 @@ struct CRuleFile::SData
 	std::vector<SPresetDef> Presets;
 	std::vector<SRuleDef> Rules;
 	std::vector<SValidationDef> Validation;
-	SSafetySwitches Safety;   // the file's `Safety:` over the defaults (a mount file's; a folder file has none)
+	// A mount file's; a folder file has none.
+	std::vector<SPrimaryTypeDef> PrimaryTypes;
+	std::vector<SCookedTagsDef> CookedTags;
+	std::optional<bool> PathLookup;
+	SSafetySwitches Safety;   // the file's `Safety:` over the defaults
 };
 
 
@@ -1750,6 +1772,7 @@ private:
 		{
 			if (const std::optional<bool> value = ReadBool(pathLookup, "Cook.PathLookup"))
 			{
+				Data->PathLookup = *value;
 				AddEntry("Cook.PathLookup", FString(*value ? "true" : "false"), pathLookup.GetLine());
 			}
 		}
@@ -1820,8 +1843,13 @@ private:
 		}
 	}
 
-	// `Cook.CookedTags: { <type>: [ <tag>, ... ] }` for types this mount does not own (§10.6): the engine owns the
-	// frt. types, so the engine's own file listing one is RULE001; a known type's tags must exist.
+	/**
+	 * `Cook.CookedTags: { <type>: [ <tag>, ... ] }` (§10.6): the tags the cooked registry ships besides those that code marks
+	 * with meta::CookTag. A tag has one place that ships it, so a file lists tags of the types whose code its mount does not
+	 * own: the engine's (frt.), and the engine's own file none. The test goes by the type's name, so it holds in a process
+	 * without the game's module. $Labels is no field, no code can mark it: any file may list it for any type. A known type's
+	 * tags must exist, under their current names.
+	 */
 	void ParseCookedTags (HNode Node)
 	{
 		if (!Node.IsMap())
@@ -1838,12 +1866,6 @@ private:
 			{
 				type.Type = *id;
 				type.Name = FString(GetTypeName(*id));
-				if (bEngineFile)
-				{
-					ErrorAtKey(child, FString::Format("Cook.CookedTags names {}, one of /Engine's own types: own types choose their cooked "
-						"tags in code", type.Name));
-					continue;
-				}
 			}
 			else if (child.Key.StartsWith<ESearchCase::IgnoreCase>("frt."))
 			{
@@ -1859,34 +1881,66 @@ private:
 			{
 				continue;
 			}
+			const FStringView labels = GetSystemColumnName(ESystemColumn::Labels);
+			const bool bEngineType = type.Name.StartsWith("frt.");
 			FString text;
 			AppendTypeName(text, type);
 			text += ": [ ";
+			std::vector<FString> keys;
 			bool bOk = true;
 			for (uint32 i = 0u; i < items.size(); ++i)
 			{
 				FString tag(items[i].first);
-				if (type.Type.has_value())
+				if (tag.Equals<ESearchCase::IgnoreCase>(labels))
+				{
+					tag = FString(labels);
+				}
+				else if (!bEngineType)
+				{
+					ErrorAt(items[i].second, FString::Format("Cook.CookedTags takes tags of the engine's types only: mark `{}.{}` with `meta::CookTag`",
+						type.Name, tag));
+					bOk = false;
+					continue;
+				}
+				else if (bEngineFile)
+				{
+					ErrorAt(items[i].second, FString::Format("Cook.CookedTags names {}, one of /Engine's own types: own types choose their cooked "
+						"tags in code", type.Name));
+					bOk = false;
+					continue;
+				}
+				else
 				{
 					const std::optional<uint32> key = FindTagKey(*type.Type, items[i].first);
 					if (!key.has_value())
 					{
-						ErrorAt(items[i].second, FString::Format("{} has no tag '{}'", type.Name, items[i].first));
+						const FString renamed = query_values::FindRenamedKeyOf(*type.Type, items[i].first);
+						ErrorAt(items[i].second, renamed.IsEmpty() ? FString::Format("{} has no tag '{}'", type.Name, items[i].first)
+							: FString::Format("{} has no tag '{}': `{}` is its name now", type.Name, items[i].first, renamed));
 						bOk = false;
 						continue;
 					}
-					tag = FString(GetTagKeys(*type.Type)[*key].Name);
+					const reflect::STagKeyInfo& info = GetTagKeys(*type.Type)[*key];
+					if (HasAnyFlags(info.Flags, ETagFlags::EditorOnly))
+					{
+						ErrorAt(items[i].second, FString::Format("{}.{} is EditorOnly: a package does not have it", type.Name, info.Name));
+						bOk = false;
+						continue;
+					}
+					tag = FString(info.Name);
 				}
 				if (i > 0u)
 				{
 					text += ", ";
 				}
 				text += tag;
+				keys.push_back(std::move(tag));
 			}
 			text += " ]";
 			if (bOk)
 			{
 				AddEntry("Cook.CookedTags", std::move(text), child.KeyLine);
+				Data->CookedTags.push_back({ std::move(type), std::move(keys) });
 			}
 		}
 	}
@@ -1946,6 +2000,7 @@ private:
 			}
 			text += " }";
 			AddEntry("PrimaryAssetTypes", std::move(text), item.Value.GetLine());
+			Data->PrimaryTypes.push_back({ *type, std::move(directories), cook, item.Value.GetLine() });
 		}
 	}
 
@@ -2425,7 +2480,8 @@ namespace
  */
 // 2: Importers.Exclude no longer makes a file quiet. 3 (M9c decision 31): a rule's or a preset's settings apply to a table
 // derived from theirs (IsSettingsSchemaOf), and For: may name a base of the Importer:'s table.
-constexpr uint32 RulesEngineVersion = 3u;
+// 4: a PrimaryAssetTypes entry's Cook: is the cook rule of the type's records that no rule gives one.
+constexpr uint32 RulesEngineVersion = 4u;
 
 uint64 ComputeSemanticsHash (std::span<const SImporterDesc> Importers, FStringView Target)
 {
@@ -3352,6 +3408,24 @@ struct SResolveTrace
 	std::vector<std::pair<const SPresetBinding*, const SRuleDef*>> PresetsUsed;
 };
 
+// The first PrimaryAssetTypes entry of File, link Link of the chain, that sets the cook rule of a file of that type here.
+const SPrimaryTypeDef* FindPrimaryTypeCook (const CRuleFile& File, uint32 Link, reflect::TypeId Type, CFileMatcher& Matcher) noexcept
+{
+	if (Type == reflect::InvalidTypeId)
+	{
+		return nullptr;
+	}
+	for (const SPrimaryTypeDef& entry : File.GetData().PrimaryTypes)
+	{
+		if (entry.Cook.has_value() && MatchesTypeRef(entry.Type, Type)
+			&& (entry.Directories.empty() || Matcher.FindMatch(entry.Directories, Link) != nullptr))
+		{
+			return &entry;
+		}
+	}
+	return nullptr;
+}
+
 /**
  * The fields pass (§3.5.2 "Rules are ordered and field-wise"). Classification has the importer; this fills cook,
  * chunk, labels and settings, each from the first matching rule that sets it, then the importer's defaults. A rule
@@ -3547,6 +3621,18 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 					break;
 				}
 			}
+		}
+	}
+
+	// A cook rule that no folder and no file rule gave: the type's own, from the mount's file, then the engine's. A Final
+	// rule ends what is weaker than itself, and this is.
+	for (uint32 link = 0u; link < links && !bCookSet && !bStopAll; ++link)
+	{
+		if (const SPrimaryTypeDef* entry = FindPrimaryTypeCook(*Scope.Chain[link], link, Facts.Type, Matcher))
+		{
+			Out.CookRule = *entry->Cook;
+			bCookSet = true;
+			cookSource = MakeSource(*Scope.Chain[link], entry->Line, -1);
 		}
 	}
 
@@ -3760,6 +3846,124 @@ bool CRulesEngine::IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type
 		}
 	}
 	return true;
+}
+
+namespace
+{
+// Whether a rule of the file may give a file another cook rule for a target than for none.
+bool HasTargetCookRules (const CRuleFile::SData& Data) noexcept
+{
+	return std::any_of(Data.Rules.begin(), Data.Rules.end(), [] (const SRuleDef& Rule)
+	{
+		return std::any_of(Rule.Targets.begin(), Rule.Targets.end(), [] (const STargetBlock& Block) { return Block.Cook.has_value(); });
+	});
+}
+
+// Whether the cook rule of a file with a record of Type follows from the type: a rule or a PrimaryAssetTypes entry of that type
+// gives one, or a Final rule of it keeps out what is weaker. Type nullopt: of any type.
+bool HasTypeCookRules (const CRuleFile::SData& Data, std::optional<reflect::TypeId> Type)
+{
+	const auto isOf = [Type] (const STypeRef& Ref) { return !Type.has_value() || MatchesTypeRef(Ref, *Type); };
+	return std::any_of(Data.Rules.begin(), Data.Rules.end(), [&] (const SRuleDef& Rule)
+		{
+			return Rule.Type.has_value() && (Rule.Cook.has_value() || Rule.bFinal) && isOf(*Rule.Type);
+		})
+		|| std::any_of(Data.PrimaryTypes.begin(), Data.PrimaryTypes.end(), [&] (const SPrimaryTypeDef& Entry) { return Entry.Cook.has_value() && isOf(Entry.Type); });
+}
+}
+
+bool CRulesEngine::IsCookRuleSameForEveryTarget () const
+{
+	EnsureLoaded();
+	std::scoped_lock lock(Mutex);
+	const auto decides = [] (const SFileState& State)
+	{
+		return State.LastGood != nullptr && (HasTargetCookRules(State.LastGood->GetData()) || HasTypeCookRules(State.LastGood->GetData(), std::nullopt));
+	};
+	return std::none_of(MountFiles.begin(), MountFiles.end(), decides)
+		&& std::none_of(FolderFiles.begin(), FolderFiles.end(), [&] (const auto& Entry) { return decides(Entry.second); });
+}
+
+bool CRulesEngine::IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflect::TypeId Type) const
+{
+	const std::vector<std::shared_ptr<const CRuleFile>>& chain = AsScope(Scope).Chain;
+	return std::none_of(chain.begin(), chain.end(), [Type] (const std::shared_ptr<const CRuleFile>& File)
+	{
+		return HasTargetCookRules(File->GetData()) || HasTypeCookRules(File->GetData(), Type);
+	});
+}
+
+std::optional<SPrimaryDirectories> CRulesEngine::FindMissedPrimaryDirectories (const SScanScope& Scope, FStringView FileMountPath,
+	reflect::TypeId Type) const
+{
+	const SScope& scope = AsScope(Scope);
+	CFileMatcher matcher(scope, GetFileRelative(scope, FileMountPath));
+	std::optional<SPrimaryDirectories> missed;
+	for (uint32 link = 0u; link < static_cast<uint32>(scope.Chain.size()); ++link)
+	{
+		const CRuleFile& file = *scope.Chain[link];
+		for (const SPrimaryTypeDef& entry : file.GetData().PrimaryTypes)
+		{
+			if (entry.Directories.empty() || !MatchesTypeRef(entry.Type, Type))
+			{
+				continue;
+			}
+			if (matcher.FindMatch(entry.Directories, link) != nullptr)
+			{
+				return std::nullopt;
+			}
+			// Several entries of the type are one list; the first names where to look.
+			if (!missed)
+			{
+				missed = SPrimaryDirectories { FString(), FormatProvenance(file.GetOrigin(), entry.Line) };
+			}
+			for (const SGlobEntry& directory : entry.Directories)
+			{
+				missed->Directories += missed->Directories.IsEmpty() ? "" : ", ";
+				AppendQuoted(missed->Directories, directory.Text);
+			}
+		}
+	}
+	return missed;
+}
+
+std::vector<SCookedTagsList> CRulesEngine::GetCookedTags () const
+{
+	EnsureLoaded();
+	std::vector<SCookedTagsList> lists;
+	std::scoped_lock lock(Mutex);
+	for (const SFileState& state : MountFiles)
+	{
+		if (state.LastGood == nullptr)
+		{
+			continue;
+		}
+		for (const SCookedTagsDef& entry : state.LastGood->GetData().CookedTags)
+		{
+			const std::optional<reflect::TypeId> type = entry.Type.Type.has_value() ? entry.Type.Type : FindRuleType(entry.Type.Name);
+			lists.push_back({ type.value_or(reflect::InvalidTypeId), entry.Type.Name, entry.Keys });
+		}
+	}
+	return lists;
+}
+
+bool CRulesEngine::IsPathLookupCooked () const
+{
+	EnsureLoaded();
+	std::scoped_lock lock(Mutex);
+	// The game's file decides for its package; the engine's gives the default.
+	std::optional<bool> value;
+	const std::span<const SMount> mounts = Mounts.GetMounts();
+	for (size_t i = 0u; i < mounts.size() && i < MountFiles.size(); ++i)
+	{
+		const std::shared_ptr<const CRuleFile>& file = MountFiles[i].LastGood;
+		if (file != nullptr && file->GetData().PathLookup.has_value()
+			&& (mounts[i].Kind == EMountKind::Project || (mounts[i].Kind == EMountKind::Engine && !value.has_value())))
+		{
+			value = file->GetData().PathLookup;
+		}
+	}
+	return value.value_or(true);
 }
 
 void CRulesEngine::ApplyValidation (const SScanScope& Scope, SDiagnostic& Diagnostic) const

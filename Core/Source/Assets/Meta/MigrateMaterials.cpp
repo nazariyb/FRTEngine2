@@ -16,7 +16,7 @@
  *    at the new path (documents), a rewrite past the op journal's step limit (FitsOpJournalFrame: the writer would refuse
  *    the root's whole op; a referrer's hint refresh that large is left out with a warning instead) - and the two reads it
  *    compares over SMaterial{}'s record and every default the `--material-uses` recordings record for its GUID, through
- *    ApplyMaterialData (the bridge's rule, decision 4) and DiffMaterialFields (decision 36's fields; texture fields as the
+ *    ApplyMaterialData (the asset type's rule, decision 4) and DiffMaterialFields (decision 36's fields; texture fields as the
  *    mount paths of the files they open);
  * 3. any difference aborts the root with nothing written (SMigrateResult::Error); a read that fails leaves nothing to compare
  *    and refuses that file alone (frt.Material's typed read refuses a value the conversion keeps as written, such as a
@@ -32,9 +32,9 @@
  * dispatcher's (MetaVerbs.h, RunMigrations): a step is complete when nothing is refused and nothing went wrong, and a root
  * with no legacy material is complete with nothing changed.
  *
- * The two reads of material-refs: LegacyMaterialReader's (today's runtime read, the file's texture strings resolved against
+ * The two reads of material-refs: LegacyMaterialReader's (the legacy runtime's read, the file's texture strings resolved against
  * its directory) and ConvertLegacyMaterialTree's v4 tree (the registry's path index as resolver) read as the Material
- * builder and the bridge read a document - ReadEffective onto SMaterialData, the present mask of its keys - with the
+ * builder and the asset type read a document - ReadEffective onto SMaterialData, the present mask of its keys - with the
  * decided textures as the files their records name. documents compares the Material.Legacy read of the old bytes (the same
  * conversion) with the Document read of the new ones (the canonical `.frt` parsed and read the same way).
  */
@@ -49,7 +49,6 @@
 #include <utility>
 #include <vector>
 
-#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -67,7 +66,7 @@
 #include "Assets/TextAssetIO.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -95,8 +94,6 @@ constexpr FStringLiteral LegacyMaterialExtension = ".frtmat.yml";
 constexpr FStringLiteral DocumentExtension = ".frt";
 constexpr FStringLiteral MaterialRefsStep = "material-refs";
 constexpr FStringLiteral DocumentsStep = "documents";
-constexpr FStringLiteral AssetKey = "$asset";
-constexpr FStringLiteral PathKey = "path";
 constexpr FStringLiteral BaseKey = "base";
 // The version material-refs leaves (decision 16): the legacy header `version: 4` over the canonical body.
 constexpr int32 HeaderVersion = 4;
@@ -294,12 +291,6 @@ public:
 		return std::find(Context.OwnMounts.begin(), Context.OwnMounts.end(), Mount) != Context.OwnMounts.end();
 	}
 
-	[[nodiscard]] bool IsInOwnMounts (FStringView MountPath) const noexcept
-	{
-		const SMount* mount = Context.Mounts->Find(GetMountNameOf(MountPath));
-		return mount != nullptr && IsOwnMount(mount->Id);
-	}
-
 	// The registry's path index as the conversion's resolver: the GUID of the record a texture's mount path names (its
 	// former paths included, as the builder's ResolvePath resolves them), once its meta is paired.
 	[[nodiscard]] std::optional<SGuid> ResolveTexture (FStringView MountPath) const
@@ -394,8 +385,8 @@ public:
 		return true;
 	}
 
-	// The read the Material builder and the bridge make of a v4 tree of Material, over Default, as the façade would hand it
-	// out (CMaterialMigrationCompare::ReadDocument, against Material's file).
+	// The read the Material builder and the asset type make of a v4 tree of Material, over Default
+	// (CMaterialMigrationCompare::ReadDocument, against Material's file).
 	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterialFields& Default, SMaterialFields& Live, SDiagnostic& Error) const
 	{
 		return Comparer.ReadDocument(Root, Material.MountPath, Material.File, Default, Live, Error);
@@ -586,55 +577,6 @@ public:
 	std::vector<SReport> Reports;   // Report's and ReportJson's, until PrintReports
 };
 
-/**
- * Every `$asset` reference in Tree whose GUID is a renamed material and that carries a `path` hint gets the material's new
- * mount path there (a reference without a hint keeps none: a hint is optional). True when anything changed.
- */
-bool RefreshMaterialHints (CDataTreeEdit& Tree, const std::map<SGuid, FString>& Renamed)
-{
-	if (Renamed.empty() || Tree.IsEmpty())
-	{
-		return false;
-	}
-	bool bChanged = false;
-	std::vector<uint32> stack { Tree.GetRoot() };
-	while (!stack.empty())
-	{
-		const uint32 node = stack.back();
-		stack.pop_back();
-		const reflect::EDataNodeKind kind = Tree.GetKind(node);
-		if (kind != reflect::EDataNodeKind::Map && kind != reflect::EDataNodeKind::Sequence)
-		{
-			continue;
-		}
-		if (kind == reflect::EDataNodeKind::Map)
-		{
-			const uint32 asset = Tree.FindChild(node, AssetKey);
-			const uint32 hint = Tree.FindChild(node, PathKey);
-			if (asset != 0u && hint != 0u && Tree.GetKind(asset) == reflect::EDataNodeKind::Scalar
-				&& Tree.GetKind(hint) == reflect::EDataNodeKind::Scalar)
-			{
-				const std::optional<SGuid> guid = SGuid::Parse(Tree.GetText(asset));
-				const auto found = guid.has_value() ? Renamed.find(*guid) : Renamed.end();
-				if (found != Renamed.end())
-				{
-					if (Tree.GetText(hint) != found->second.View())
-					{
-						(void)Tree.SetScalarText(hint, found->second, reflect::EScalarStyle::Plain);
-						bChanged = true;
-					}
-					continue;
-				}
-			}
-		}
-		for (uint32 i = 0u, count = Tree.GetCount(node); i < count; ++i)
-		{
-			stack.push_back(Tree.GetValue(node, i));
-		}
-	}
-	return bChanged;
-}
-
 // Tree as canonical `.frt` bytes of frt.Material.
 bool EmitMaterial (const CDataTree& Tree, FString& Out, FString& Error)
 {
@@ -734,7 +676,7 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 			for (const FString& field : material.Read.CompletedColours)
 			{
 				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, material.MountPath, FString::Format(
-					"{}: {} lacks a component, which today comes from the caller's default: complete it by hand, or give the "
+					"{}: {} lacks a component, which came from its caller's default: complete it by hand, or give the "
 					"recordings of its uses (--material-uses)", ToDisplayText(material.MountPath), field));
 				problem.FieldPath = field;
 				migration.Out.Problems.push_back(std::move(problem));
@@ -915,7 +857,7 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 	for (SLegacyMaterial* material : planned)
 	{
 		CDataTreeEdit edit(material->Read.Tree);
-		(void)RefreshMaterialHints(edit, renamed);
+		(void)RefreshReferenceHints(edit, renamed);
 		CDataTree tree;
 		SDiagnostic editError;
 		FString error;
@@ -967,77 +909,22 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 	}
 
 	// The documents of the root that reference a renamed material: their hints refreshed (the step's own pass, decision 18).
-	struct SHintRewrite
+	std::vector<SRecordId> records;
+	for (const SLegacyMaterial* material : planned)
 	{
-		FString MountPath;
-		SAssetOpStep Step;
-	};
-	std::vector<SHintRewrite> hints;
+		if (material->Record.IsValid())
+		{
+			records.push_back(material->Record);
+		}
+	}
+	std::vector<SAssetOpStep> hints = PlanHintRefreshes(*Context.Mounts, view, Context.OwnMounts, records, renamed, "renamed materials",
+		migration.Out.Problems);
+	for (const SAssetOpStep& hint : hints)
 	{
-		std::vector<FString> referrers;
-		for (const SLegacyMaterial* material : planned)
-		{
-			if (!material->Record.IsValid())
-			{
-				continue;
-			}
-			view.ForEachReferencer(material->Record, EDepFlags {}, EDepFlags::Path, [&] (const SDependencyView& Edge)
-			{
-				SAssetData data;
-				if (!Edge.bGuidTarget || !view.GetRecord(view.GetOwner(Edge.From), data) || !IsDocumentPath(data.MountPath) || !migration.IsInOwnMounts(data.MountPath)
-					|| std::find(referrers.begin(), referrers.end(), data.MountPath) != referrers.end())
-				{
-					return;
-				}
-				referrers.push_back(data.MountPath);
-			});
-		}
-		std::sort(referrers.begin(), referrers.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
-		for (const FString& referrer : referrers)
-		{
-			SDocumentRead document;
-			SDiagnostic problem;
-			if (!ReadDocumentForWrite(*Context.Mounts, referrer, document, &problem))
-			{
-				problem.Severity = ESeverity::Warning;
-				problem.Message += ": its hints to the renamed materials keep their old paths (the GUIDs still resolve)";
-				migration.Out.Problems.push_back(std::move(problem));
-				continue;
-			}
-			if (IsNewerDocument(document.Type, document.Tree.GetRoot()))
-			{
-				migration.Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, Type005, referrer, FString::Format(
-					"{} was written by a newer build: its hints to the renamed materials keep their old paths", ToDisplayText(referrer))));
-				continue;
-			}
-			CDataTreeEdit edit(document.Tree);
-			if (!RefreshMaterialHints(edit, renamed))
-			{
-				continue;
-			}
-			CDataTree tree;
-			SDiagnostic error;
-			FString text;
-			if (!edit.Finish(tree, &error) || !reflect::EmitDocument(tree, document.Route.Type, text, &error))
-			{
-				migration.Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, referrer, FString::Format(
-					"{} cannot be rewritten ({}): its hints to the renamed materials keep their old paths", ToDisplayText(referrer), error.Message)));
-				continue;
-			}
-			SAssetOpStep step = MakeWrite(referrer, text, document.Hash);
-			if (!FitsOpJournalFrame(step))
-			{
-				// In the op it would make the writer refuse every material's Move too, on every run (DocumentWriters.h).
-				migration.Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, referrer, DescribeTooLarge(referrer, step)
-					+ ": its hints to the renamed materials keep their old paths (the GUIDs still resolve)"));
-				continue;
-			}
-			hints.push_back({ referrer, std::move(step) });
-			migration.Report(FString::Format("  {}  {} (references to renamed materials name their new paths)", Context.bDryRun ? "would refresh" : "refreshed",
-				ToDisplayText(referrer)));
-			migration.ReportJson(json::CJsonObject().AddString("kind", "hints").AddString("step", "documents.material").AddString("path", referrer)
-				.AddBool("dryRun", Context.bDryRun));
-		}
+		migration.Report(FString::Format("  {}  {} (references to renamed materials name their new paths)", Context.bDryRun ? "would refresh" : "refreshed",
+			ToDisplayText(hint.Path)));
+		migration.ReportJson(json::CJsonObject().AddString("kind", "hints").AddString("step", "documents.material").AddString("path", hint.Path)
+			.AddBool("dryRun", Context.bDryRun));
 	}
 
 	if (!planned.empty() && !Context.bDryRun)
@@ -1079,10 +966,10 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		{
 			op.Steps.push_back(MakeWrite(material->NewPath, material->NewText, material->Hash));
 		}
-		for (SHintRewrite& hint : hints)
+		for (SAssetOpStep& hint : hints)
 		{
-			op.Steps.push_back(std::move(hint.Step));
-			touched.push_back(hint.MountPath);
+			touched.push_back(hint.Path);
+			op.Steps.push_back(std::move(hint));
 		}
 		if (!migration.RunOp(std::move(op), paths, touched))
 		{

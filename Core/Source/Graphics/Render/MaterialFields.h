@@ -10,9 +10,9 @@
 /**
  * The migrations' material record (AssetManager-Design §14.1, §14.8; M9a decision 61): a material's fields as the
  * material-use recordings, the legacy material read, the migrations' apply and their compare hold them. Every migration,
- * the recorder's format and DiffMaterialFields work on SMaterialFields, never on the payload SMaterial, so their code
- * outlives SMaterial's v9 layout: the v10 bump (R9b) changes ToMaterialFields, the one conversion from a payload, and no
- * migration file.
+ * the recordings' reader (MaterialUseReader.h) and DiffMaterialFields work on SMaterialFields, never on the payload
+ * SMaterial, so their code outlives SMaterial's layouts: a new one changes ToMaterialFields, the one conversion from a
+ * payload, and no migration file.
  *
  * Core-internal, not module ABI: no game-facing header includes this file. Compiled into every configuration (the material
  * asset type finalizes its payload through the record's apply, MaterialApply.h, in Release too).
@@ -61,7 +61,7 @@ enum class ELegacyCompareFunc : uint8
  */
 struct FRT_CORE_API SMaterialFields
 {
-	// The name: excluded from every compare and from the recorded default (the legacy read and the bridge name a material).
+	// The name: excluded from every compare and from the recorded default (the legacy read and the payload name a material).
 	FString Name;
 
 	// Base colour (linear factor; the texture is sRGB-encoded).
@@ -117,10 +117,10 @@ struct FRT_CORE_API SMaterialFields
  * record its id names, through Catalog's GetDebugName (a sub-asset as "<path>#<label>"; a cooked catalog without names
  * answers the id in hex); a null id is an empty string, and so is every id without a catalog. What this keeps and what it
  * cannot (S0's decision 42): a default with no texture (SMaterial{}'s, and every standalone default the frozen MaterialUses
- * goldens hold) formats to v9's text and hash (MaterialUseRecorderTest and MaterialFieldsTest pin SMaterial{}'s); a texture
+ * goldens hold) formats to v9's text and hash (MaterialUseReaderTest and MaterialFieldsTest pin SMaterial{}'s); a texture
  * id's mount path is not the string a v9 caller passed (relative to the material's folder, as a model's texture override
- * was: `DuckCM.png`), so a default with a texture records another text and hash than v9 did. No template records one
- * (models no longer call the façade, decision 40), and a v9 recording of one stays the migration input it was. Such a
+ * was: `DuckCM.png`), so a default with a texture formats to another text and hash than v9 recorded. No recording is made on
+ * this engine, and a v9 recording of such a default stays the migration input it was. Such a
  * record holds resolved mount paths: it never goes through CMaterialMigrationCompare::CompareTextures (S0's request 9).
  */
 [[nodiscard]] FRT_CORE_API SMaterialFields ToMaterialFields (const SMaterial& Material, const assets::ICatalog* Catalog);

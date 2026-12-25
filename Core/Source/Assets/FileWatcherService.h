@@ -29,8 +29,8 @@ class CWorkerPool;
 
 /**
  * The one file watcher of dev builds (design §5.4 "The watcher", §9.1, §15 I14): every system that
- * reacts to files changing on disk - materials, input actions, shader includes, the editor's INI files,
- * later the asset registry - subscribes here instead of polling timestamps. Portable code over
+ * reacts to files changing on disk - the asset registry (whose deltas reload every kind of asset), shader
+ * programs, the editor's input files - subscribes here instead of polling timestamps. Portable code over
  * platform::IFileWatcher (Platform/FileWatcher.h), which only reads the OS's reports; everything that
  * turns those reports into "these files changed" is here, the same on every platform.
  *

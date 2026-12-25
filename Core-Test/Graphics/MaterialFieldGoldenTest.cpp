@@ -4,20 +4,19 @@
 //   decision 61): the whole default copied, the file's keys over it (a v2 or v3 file by the YAML reader, a v1 file by the
 //   key:value reader), the name from the stem while none, the derived state; a file no reader takes is the named, derived
 //   default and false; it writes nothing, not even a v1 file's
-//   upgrade (from M7's R7a the material library no longer reads files: the façade loads through the asset pipeline, and
-//   MaterialLibraryTest checks that it writes nothing either);
+//   upgrade (the runtime reads no legacy file at all: MaterialLoadTest);
 // - the field golden's reader and writer agree: a file reads back and writes again byte for byte, and a malformed one is
 //   refused naming its line; the rule "one default hash per material" sees a material with two;
 // - MaterialFieldGoldenTest: every committed material of both templates and every recorded use of the MaterialUses
 //   goldens has its block, every recorded use names a committed material by the path it asked for (or a former one),
-//   every material GUID has at most one distinct default hash among its recorded uses (the façade's GUID cache applies
-//   only the first: decision 5), and every block whose material is still a v1-v3 `.frtmat.yml` is byte-equal to what
+//   every material GUID has at most one distinct default hash among its recorded uses (M7 decision 5: the
+//   runtime that was recorded gave a material the first default it was asked for with), and every block whose material is still a v1-v3 `.frtmat.yml` is byte-equal to what
 //   today's runtime path reads now (ReadLegacyMaterialFile over MakeRecordedDefault of the use, or SMaterial{} for a
 //   material no use records), and while every block is so derived the golden holds no other block (none of a use the
 //   recordings lost); with FRT_UPDATE_GOLDENS=1 it writes the golden from that path instead.
 // Legacy reading uses committed bytes in a temp directory with a non-ASCII name, except the golden, which is re-derived
 // from the templates in place (read-only) while their materials are legacy and is a frozen record once they are migrated.
-// The golden and its reader need the recorder's reader, and the legacy read is one too since D7: dev tools, so in Release
+// The golden and its reader need the recordings' reader, and the legacy read is one too since D7: dev tools, so in Release
 // one case of each suite says so and skips.
 #include <gtest/gtest.h>
 
@@ -36,7 +35,7 @@
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/Render/MaterialUseReader.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -393,10 +392,10 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 		allMaterials.insert(allMaterials.end(), materials.begin(), materials.end());
 	}
 
-	// Decision 5: the façade's GUID cache applies the first default a material is given, so its uses must agree.
+	// M7 decision 5: the runtime that was recorded gave a material the first default it was asked for with, so its uses must agree.
 	const std::vector<FString> offenders = MaterialsWithSeveralDefaults(allUses);
-	EXPECT_TRUE(offenders.empty()) << "STOP (M7, piece G7): materials whose recorded uses pass different defaults, which the façade's "
-		"GUID cache would merge (decision 5); the orchestrator decides before R7 starts: " << offenders.front().CStr();
+	EXPECT_TRUE(offenders.empty()) << "STOP (M7, piece G7): materials whose recorded uses pass different defaults, which the recorded "
+		"runtime would merge (decision 5); the orchestrator decides before R7 starts: " << offenders.front().CStr();
 
 	std::sort(expected.begin(), expected.end(), [] (const SExpected& A, const SExpected& B) { return A.Block.IsBefore(B.Block); });
 	const uint32 derived = static_cast<uint32>(std::count_if(expected.begin(), expected.end(), [] (const SExpected& E) { return E.bDerived; }));

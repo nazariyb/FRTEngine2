@@ -34,10 +34,9 @@
  * (enum values by their entries' names, M5), folders to pre-order intervals (all folders equal under the portable
  * fold), labels, table names (table:Ammo is DataTable:Ammo first), ref:/dep: targets (a mount path with an optional
  * "#label", a primary id "Weapon:Rifle", a row "DataTable:Ammo#Rifle556", else a unique $Name) and the order key.
- * Anything it cannot resolve fails
- * the compile with one positioned diagnostic: Severity Error, Line 1 and the Column the parser recorded for the
- * term (0 for a term built in code). Terms that are valid but match nothing until their milestone (is:redirected,
- * is:unsaved, is:pending-meta) compile and leave a note in SCompiledQuery::Notes.
+ * Anything it cannot resolve fails the compile with one positioned diagnostic: Severity Error, Line 1 and the Column the
+ * parser recorded for the term (0 for a term built in code). A term that is valid but matches nothing until its milestone
+ * (is:unsaved) compiles and leaves a note in SCompiledQuery::Notes.
  *
  * Semantics beyond SAssetQuery's own (AssetQuery.h):
  *  - Records. Assets: main asset records - plus the imported sub-assets of a sub-asset-only type that a Types term

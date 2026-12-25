@@ -25,8 +25,6 @@
 #include "Engine/Automation.h"
 #include "Engine/GameModule.h"
 #include "Graphics/GraphicsComponents.h"
-#include "Graphics/Render/MaterialLibrary.h"
-#include "Graphics/Render/MaterialLibraryAttach.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Memory/Memory.h"
@@ -213,9 +211,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 
 	// 4c. The file watcher, in dev builds, headless too: the systems that reload files subscribe to it
-	//     (Assets/FileWatcherService.h) - the input actions here, the renderer's shader programs below,
-	//     the asset registry (whose deltas reload assets, materials included, through the pipeline), the
-	//     editor's input files. It watches nothing until they do - no thread, no handle - and nothing at
+	//     (Assets/FileWatcherService.h) - the asset registry (whose deltas reload assets, materials and
+	//     input maps included, through the pipeline), the renderer's shader programs below, the editor's
+	//     input files. It watches nothing until they do - no thread, no handle - and nothing at
 	//     all with [Assets] Watch=0 (scripted runs).
 #if FRT_WITH_DEV_TOOLS
 	FileWatcher = std::make_unique<assets::CFileWatcherService>(assets::SFileWatcherSettings::FromConfig(Config));
@@ -248,13 +246,11 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 			(void)assets::ApplySafetyOfRuleFile(governing->RulesFile);
 		}
 	}
-	InputActions.SetFileWatcher(FileWatcher.get());
 #else
 	// 4c (Release). The package's mounts (M7 decision 7, design §8.1 step 6): /Engine at the package's Engine/Content and
 	// /Project at its Content, no rule file read and no plugin looked for (CMountTable::ForPackage), installed for
-	// paths::ToMountPath and FromMountPath as in dev, so the material façade resolves a game's absolute path, and the cooked
-	// raw-file resolver a texture's raw record, through one mapping in every host. A Release host is a package's game: it
-	// always has a project.
+	// paths::ToMountPath and FromMountPath as in dev, so a path means one asset in every host. A Release host is a package's
+	// game: it always has a project.
 	MountTable = std::make_shared<const assets::CMountTable>(assets::CMountTable::ForPackage(paths::GetEngineContentDir(),
 		paths::GetProjectContentDir()));
 	paths::SetMountTable(MountTable);
@@ -383,43 +379,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	{
 		Graphics->Window->Maximize();
 	}
-#else
-	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
 #endif
-
-	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: the asset manager, so materials and
-	//     the model façade load as assets (M9a decision 5); and the material-use recording (decision 9: [Assets]
-	//     RecordMaterialUses=<file>, dev builds; the file is written when ShutDownAssetStage detaches the library, or when it
-	//     goes first). ShutDownAssetStage detaches it before the stage goes.
-	{
-		graphics::SMaterialLibraryAttach attach;
-		attach.Assets = &AssetStage->GetAssets();
-		const FString recordFile = Config.Get("Assets", "RecordMaterialUses", "");
-#if FRT_WITH_DEV_TOOLS
-		if (!recordFile.IsEmpty())
-		{
-			const std::optional<std::filesystem::path> file = recordFile.TryToPath();
-			std::error_code ec;
-			attach.RecordFile = file ? std::filesystem::absolute(*file, ec) : std::filesystem::path();
-			if (attach.RecordFile.empty())
-			{
-				log::Warning(log::Assets, "[Assets] RecordMaterialUses \"{}\" is no path: no material use is recorded",
-					FString::FromUtf8Lossy(recordFile));
-			}
-			else
-			{
-				log::Info(log::Assets, "material uses: recording into {} ([Assets] RecordMaterialUses)",
-					FString::FromPath(attach.RecordFile, EPathStyle::Generic));
-			}
-		}
-#else
-		if (!recordFile.IsEmpty())
-		{
-			log::Info(log::Assets, "[Assets] RecordMaterialUses is ignored: Release builds record no material uses");
-		}
-#endif
-		graphics::CMaterialLibrary::CEngineAccess(GetMaterials()).Attach(attach);
-	}
 
 	// 8. UI, its fonts the engine's font assets read through the asset manager (ReadRaw, in a loading phase: design §14.6,
 	//    M6 decisions 39 and 52).
@@ -482,19 +442,6 @@ void CEngine::UnloadGameModuleForExit ()
 		Graphics->Renderer->ReleaseAssetClaims();
 	}
 #endif
-	// M9a decision 5: the façades' own requests and transients go before any leak report too (what the world still holds
-	// is the host's to drop).
-#if !defined(FRT_HEADLESS)
-	if (Graphics && Graphics->Renderer)
-	{
-		graphics::CMaterialLibrary::CEngineAccess(Graphics->Renderer->GetMaterialLibrary()).ReleaseRequests();
-	}
-#else
-	if (HeadlessMaterials)
-	{
-		graphics::CMaterialLibrary::CEngineAccess(*HeadlessMaterials).ReleaseRequests();
-	}
-#endif
 	// Decision 6: the build service and the registry quiesce (the exit snapshot keeps the game's type tables, their types
 	// still bound), then the game module unloads through its barrier, which destroys every game payload with the old code.
 	// No stage component goes; the stage keeps pumping engine-only work. The host has destroyed what holds the module's code.
@@ -518,18 +465,11 @@ void CEngine::ShutDownAssetStage ()
 		return;
 	}
 #if !defined(FRT_HEADLESS)
-	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first, and so does its
-	// material library (M7 decision 48: the detach writes the material-use recording; ShutDown has destroyed both by the
-	// time it gets here, the library writing its recording as it went).
+	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first; ShutDown has
+	// destroyed it by the time it gets here.
 	if (Graphics && Graphics->Renderer)
 	{
 		Graphics->Renderer->AttachAssets(nullptr);
-		graphics::CMaterialLibrary::CEngineAccess(Graphics->Renderer->GetMaterialLibrary()).Attach({});
-	}
-#else
-	if (HeadlessMaterials)
-	{
-		graphics::CMaterialLibrary::CEngineAccess(*HeadlessMaterials).Attach({});
 	}
 #endif
 	AssetStage->ShutDown();
@@ -577,14 +517,12 @@ void CEngine::ShutDown ()
 		Graphics.reset();
 	}
 #endif
-	HeadlessMaterials.reset();
 	// The asset stage last of the asset system (decision 50): the leak report, the drains, every slot unloaded, its parts in
 	// reverse, the registry and the owner locks.
 	ShutDownAssetStage();
 	AssetStage.reset();
-	// After the renderer, whose libraries subscribe to it, and the stage, whose registry does; the input actions (a member,
-	// destroyed later) end theirs first. Ends every subscription left.
-	InputActions.SetFileWatcher(nullptr);
+	// After the renderer, whose shader programs subscribe to it, and the stage, whose registry does. Ends every
+	// subscription left.
 	FileWatcher.reset();
 #if FRT_WITH_DEV_TOOLS
 	paths::SetShaderRootOverride({});
@@ -635,17 +573,15 @@ float CEngine::BeginFrame ()
 
 	Input.Update(deltaSeconds);
 #if FRT_WITH_DEV_TOOLS
-	// Files that changed on disk and have settled: their subscribers reload them now - input actions
-	// and maps right here, before this frame's input is evaluated; shader programs are marked and read
-	// again before the scene is drawn, and the asset registry receives the changes from which assets,
-	// materials included, reload through the pipeline - before the host's simulation and extraction
-	// see the frame.
+	// Files that changed on disk and have settled: shader programs are marked and read again before
+	// the scene is drawn, and the asset registry receives the changes from which assets - input maps
+	// and materials included - reload through the pipeline, before the host's simulation and
+	// extraction see the frame.
 	if (FileWatcher)
 	{
 		FileWatcher->Pump();
 	}
 #endif
-	InputActions.EvaluateActionMaps(Input);
 
 	{
 		// What the workers finished since the last frame, before the host's simulation and extraction
@@ -724,15 +660,6 @@ CImGuiLayer* CEngine::GetUi ()
 	return Graphics ? Graphics->Ui.get() : nullptr;
 #else
 	return nullptr;
-#endif
-}
-
-graphics::CMaterialLibrary& CEngine::GetMaterials ()
-{
-#if !defined(FRT_HEADLESS)
-	return Graphics->Renderer->GetMaterialLibrary();
-#else
-	return *HeadlessMaterials;
 #endif
 }
 

@@ -44,8 +44,8 @@ struct STypeInfo;
  */
 namespace frt::assets
 {
-// The runtime loader of an asset type (§8.5; Runtime/AssetType.h): frt.Raw's, frt.DataAsset's and frt.DataTable's from
-// M6 (Assets/Types/), null for every other asset type until its milestone.
+// The runtime loader of an asset type (§8.5; Runtime/AssetType.h): Core's are in Assets/Types/; null for a type nothing
+// loads at run time.
 class IAssetType;
 // The registrar member SGameTypeRegistrar::AssetTypes (Engine/GameTypes.h): MakeModuleAssetTypeRegistrar's result.
 struct SAssetTypeRegistrar;
@@ -66,6 +66,7 @@ struct SAssetTypeInfo
 	EReloadPolicy Reload = EReloadPolicy::SwapPayload;
 	FStringView DocumentType;                     // reflected type whose .frt documents are assets of this type; empty: none
 	FStringView DocumentBuilder;                  // builder the Document importer requests for them; empty = "DataAsset"
+	                                              // (IsDataAssetKind)
 };
 
 // An asset type as the registry keeps it: every name a copy in registry storage, valid for the registry's lifetime.
@@ -239,6 +240,22 @@ SAssetTypeRegistrar MakeModuleAssetTypeRegistrar (const reflect::SRegisterContex
  * type of role DataAsset, else frt.Unknown.
  */
 [[nodiscard]] FRT_CORE_API EAssetTypeIndex GetDefaultAssetType (reflect::TypeId Type) noexcept;
+/**
+ * Whether assets of this type are documents that the DataAsset builder builds, and so are loaded, keyed, cooked and named
+ * as data assets are: frt.DataAsset, and every asset type that names a DocumentType and leaves DocumentBuilder empty (or
+ * names "DataAsset"). frt.DataTable and frt.Material have builders of their own; a type without a DocumentType has no
+ * documents. False for an index the registry did not assign. The index is the process-wide registry's; who holds a
+ * registry of its own (a streamable manager may be given one) asks by the entry.
+ */
+[[nodiscard]] FRT_CORE_API bool IsDataAssetKind (EAssetTypeIndex AssetType) noexcept;
+[[nodiscard]] FRT_CORE_API bool IsDataAssetKind (const SAssetTypeEntry& Entry) noexcept;
+/**
+ * Whether records of this reflected type exist only inside other files, as imported sub-assets: frt.Mesh, and every type
+ * that no asset type of Core's has as its own (a module's types among them). A query of assets that names such a type
+ * brings its sub-assets in; one that names a file's type (frt.Texture, frt.Material) does not. A package asks this too, so
+ * it reads the type alone: Core-Test holds the answer against the importer table's main types.
+ */
+[[nodiscard]] FRT_CORE_API bool IsSubAssetOnlyType (reflect::TypeId Type) noexcept;
 // The segment after the last dot ("frt.Texture" -> "Texture"; "Texture" -> itself).
 [[nodiscard]] FRT_CORE_API FStringView GetShortTypeName (FStringView Name) noexcept;
 }

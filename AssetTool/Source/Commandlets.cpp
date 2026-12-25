@@ -20,9 +20,9 @@ int32 RunNewGuid (CCommandletContext& Context);
 int32 RunLock (CCommandletContext& Context);
 
 constexpr FStringLiteral DdcOptions[] = { "max-gb", "ddc" };
-constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit" };
+constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit", "cooked", "cooked-registry" };
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
-constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target" };
+constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target", "cooked" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run", "material-uses" };
 // No --references (M7 decision 17): `migrate material-refs` converts legacy references, so it is an unknown option.
@@ -58,9 +58,11 @@ constexpr SCommandlet Commandlets[] =
 		"prints what it found and did", true },
 	{ "status", &RunStatus, "status: the registry's problems by code and source, each mount's VCS provider and files waiting for a meta, "
 		"unclaimed files by folder and extension, the scan state and the derived-data cache's size", false },
-	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows]: the registry records a query matches, in the search "
+	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows] [--cooked[=<target>]|--cooked-registry=<file>]: the registry records a query matches, in the search "
 		"syntax (type:Texture Width>=1024 dir:/Project/Textures label:Hero -label:Debug ref:X is:broken-ref order:Width desc ...); --rows "
-		"matches data-table rows instead (rows type:AmmoRow, table:Ammo), its default columns $Name, $Path and the rows' fields; a term "
+		"matches data-table rows instead (rows type:AmmoRow, table:Ammo), its default columns $Name, $Path and the rows' fields; --cooked "
+		"answers as a package of the target would at run time, over what ships alone (COOK004: a key or a scope no package has), "
+		"--cooked-registry as the package with that AssetRegistry.bin; a term "
 		"may start with one dash, and every argument after -- is text", false, QueryOptions, true },
 	{ "refs", &RunRefs, "refs <asset>: the edges an asset declares (a mount path, #label for a sub-asset, or a unique name), with flags "
 		"and field paths", false },
@@ -75,7 +77,9 @@ constexpr SCommandlet Commandlets[] =
 		"its payload as a document, for a texture its format, size, colour space, mean colour and mip table (each mip's chunks, offset and "
 		"bands), for a mesh its counts, layouts, bounds, section table and streams (each chunk's raw size and BLAKE3-160), for a model "
 		"its imports in order (the mesh, then the materials); dump chunk <file>: a loose cook's chunk file, each chunk checked against "
-		"the cooked registry beside it; dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
+		"the cooked registry beside it; dump cooked-registry <file>: a cooked registry's deterministic dump; dump bundles <asset>: a primary "
+		"asset's bundles, their members and what a request for each loads; dump types [--cooked[=<target>]]: the types of the records with "
+		"their keys, or what ships of them", false, DumpOptions },
 	// The meta verbs (M4; MetaCommandlets.cpp), each with a lifecycle of its own over the run's mounts (/Project and its plugins,
 	// or /Engine with --engine). They take the writer lock unless read-only; only validate runs as a read-only guest. In a
 	// root behind the engine's migrations (MIG001, while the gate is on) migrate alone writes: every other run that writes,
@@ -95,7 +99,8 @@ constexpr SCommandlet Commandlets[] =
 		"Safety.AutoRepairMetas); a file that has a meta is an error, and then nothing is written", true, {}, false, false },
 	{ "migrate", &RunMigrate, "migrate <step>|--all [--dry-run]: content migrations (design §14.8), "
 		"the steps metas, material-refs, documents, texture-colorspaces and model-materials, each recorded in Schemas/Migrations.yml once "
-		"complete (documents by its parts: documents.material); a step this engine cannot run yet names the milestone that brings it; "
+		"complete (documents by its parts: documents.material and documents.input); a step this engine cannot run yet names the milestone that "
+		"brings it; "
 		"metas: a meta for every included file without one, with reproducible GUIDs; --all runs every pending step in order; "
 		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over and texture-colorspaces takes "
 		"default-string uses from; --dry-run writes nothing, "
@@ -123,16 +128,16 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
-	// Cook v0 (M6, materials from M7, textures from M8, models and meshes from M9a; CookCommandlets.cpp). It builds through
-	// the same service as build, so it takes the writer lock to append BuildState; a read-only or guest run keeps it in memory.
-	// Its output, Local/Cooked/<Target>/, is the cook's own.
+	// Cook v0 (M6, materials from M7, textures from M8, models and meshes from M9a, input maps and actions from M10;
+	// CookCommandlets.cpp). It builds through the same service as build, so it takes the writer lock to append BuildState; a
+	// read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
 	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
-		"tables, materials, textures (with their variant: sub-assets; none for a target without a renderer), models (with their mesh:#flat "
-		"and material: sub-assets; a target without a renderer cooks meshes without their RT stream) and raw files for each target (a "
+		"tables, input maps and actions, materials, textures (with their variant: sub-assets; none for a target without a renderer), "
+		"models (with their mesh:#flat and material: sub-assets; a target without a renderer cooks meshes without their RT stream) and raw files for each target (a "
 		"target, or a platform: Win64 is every target of it; default this build's own) into Local/Cooked/<Target>/ (loose: Content/Chunks, "
 		"Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into place only when the whole cook succeeds; "
-		"prints built, hit, translated and Assimp import counts; input maps and actions still ship raw, each one a cooked asset imports "
-		"with a raw record in AssetRegistry.bin; CookedSources.txt lists a cooked model's companions (its .bin buffers) too; "
+		"prints built, hit, translated and Assimp import counts and how many assets are left out; CookedSources.txt, the files a package "
+		"does not copy, lists a cooked model's companions (its .bin buffers) and an input file of version 1 (migrate documents) too; "
 		"--development-content cooks DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, failed build "
 		"steps as BUILD001) instead of the first, --verify cooks twice from empty DDCs, compares the bytes and checks every chunk of the "
 		"first against its DDC value's raw hash",

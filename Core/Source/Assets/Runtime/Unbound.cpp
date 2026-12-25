@@ -1,11 +1,13 @@
 #include "Assets/Runtime/LoadPipeline.h"
 
 #include <algorithm>
+#include <iterator>
 #include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/Transients.h"
 #include "BuildConfig.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
@@ -39,7 +41,8 @@
 // The resume (decision 24) runs when the module release listener hears a module load, at CEngineAccess::OnModuleLoaded, or
 // - after a barrier no load follows (an exit) - at the next full Pump or wait round. It takes every load record's Type again
 // first, so a released asset type that a module registered again loads through the new module's object, and one no module
-// registered again keeps its slots Unbound (its type is not bound: AreTypesBound).
+// registered again keeps its slots Unbound (its type is not bound: AreTypesBound). Then the slots that are held load again:
+// an asset with a file from the catalog, a transient from the registration it keeps (Transients.h), its imports first.
 namespace frt::assets
 {
 void CStreamableReleaseListener::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
@@ -149,15 +152,26 @@ void CStreamableManager::SImpl::OnBarrierDiscard ()
 void CStreamableManager::SImpl::OnBarrierCallbacks (const platform::SModuleImage& Image)
 {
 	// §6.7 step 4: a callback whose invoker, manager or target lies in the image cannot even be destroyed once it is
-	// unloaded (TUniqueFunction).
-	for (uint32 index = 0u; index < RequestHighWater; ++index)
+	// unloaded (TUniqueFunction). They leave their requests first and die after the walk, since what one owns goes with it: a
+	// handle, whose request ends then with all its callbacks, or an object that registers another callback of the image, for which
+	// the walk is made again.
+	for (bool bFound = true; bFound;)
 	{
-		SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
+		std::vector<TUniqueFunction<void (CStreamableHandle&)>> dying;
+		for (uint32 index = 0u; index < RequestHighWater; ++index)
 		{
-			continue;
+			SRequest* request = GetRequest(index);
+			if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
+			{
+				continue;
+			}
+			auto& callbacks = request->Callbacks;
+			const auto first = std::stable_partition(callbacks.begin(), callbacks.end(),
+				[&] (const TUniqueFunction<void (CStreamableHandle&)>& Callback) { return !Callback.RefersToImage(Image); });
+			dying.insert(dying.end(), std::make_move_iterator(first), std::make_move_iterator(callbacks.end()));
+			callbacks.erase(first, callbacks.end());
 		}
-		std::erase_if(request->Callbacks, [&] (const TUniqueFunction<void (CStreamableHandle&)>& Callback) { return Callback.RefersToImage(Image); });
+		bFound = !dying.empty();
 	}
 	if (Desc.ModuleSet != nullptr)
 	{
@@ -310,15 +324,52 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 	{
 		return;
 	}
+	bModuleGone = !bModuleLoaded;
 	// The module loaded now registered its asset types (M9a decision 8): a released index it registered again loads
 	// through its new object; one it did not stays the Unbound sentinel type's, and its slots stay Unbound below.
 	RebindReleasedTypes();
 
-	// Unbound slots: nothing holds it - freed; its types are bound again and its record unchanged - it loads again in place
-	// (a DDC hit when its schema record is unchanged, a rebuild when it changed: the build key holds the type's hashes),
-	// publishing Reloaded; otherwise it stays Unbound, with one LOAD001 once a module was loaded without its type.
 	std::vector<HAsset> unbound;
 	unbound.swap(UnboundSlots);
+	const auto isHeld = [this] (HAsset Slot)
+	{
+		return Table.GetCount(Slot, ESlotCount::Public) != 0u || Table.GetCount(Slot, ESlotCount::Private) != 0u
+			|| Table.GetCount(Slot, ESlotCount::InFlight) != 0u;
+	};
+
+	// The held transients that can come back hold their dependencies again, before anything is freed below: ReleaseImage
+	// dropped those refs, and an asset only such a transient held would go although the transient still needs it. Holders
+	// first - a transient registers after its imports, so in reverse issue order - for a transient held only by another
+	// one is held once that one is. Before a module was loaded nobody can say which types come back, so each held one
+	// keeps its dependencies until then; one that cannot come back after a load lets them go.
+	std::vector<HAsset> transients;
+	for (const HAsset slot : unbound)
+	{
+		if (const SSlotLoad* load = LoadOf(slot); load != nullptr && load->bTransient && Table.GetState(slot) == EAssetState::Unbound)
+		{
+			transients.push_back(slot);
+		}
+	}
+	std::sort(transients.begin(), transients.end(), [this] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
+	for (size_t i = transients.size(); i > 0u; --i)
+	{
+		const HAsset slot = transients[i - 1u];
+		SSlotLoad& load = Loads[slot.Index];
+		if (isHeld(slot) && (!bModuleLoaded || CanRebind(slot, load)))
+		{
+			TakeDepRefs(load);
+		}
+		else
+		{
+			DropDepRefs(load);
+		}
+	}
+
+	// Unbound slots: nothing holds it - freed; its types are bound again and its record unchanged - it loads again in place
+	// (a DDC hit when its schema record is unchanged, a rebuild when it changed: the build key holds the type's hashes),
+	// publishing Reloaded; otherwise it stays Unbound, with one LOAD001 once a module was loaded without its type. The
+	// transients that come back wait until this loop is through (transients keeps those only): what they import loads first.
+	transients.clear();
 	for (const HAsset slot : unbound)
 	{
 		SSlotLoad* load = LoadOf(slot);
@@ -326,9 +377,7 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 		{
 			continue;
 		}
-		const bool bHeld = Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
-			|| Table.GetCount(slot, ESlotCount::InFlight) != 0u;
-		if (!bHeld)
+		if (!isHeld(slot))
 		{
 			FreeSlotNow(slot);
 			continue;
@@ -336,20 +385,23 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 		if (!CanRebind(slot, *load))
 		{
 			// Why it stays Unbound, said once, and only once a module was loaded: its type is gone, it has no loader, or its
-			// asset is gone or now another type. A transient whose type is back says nothing: it is in no catalog (CanRebind's
-			// MatchesCatalog fails) and no id lookup finds it, so it never loads again, although it keeps its registration
-			// (M9b decision 19) - the dirty-documents hook (decision 25) builds a new one, and this one goes when it is
-			// released.
-			const bool bTypesBound = AreTypesBound(slot);
-			if (bModuleLoaded && !load->bUnboundReported && (!bTypesBound || !load->bTransient))
+			// asset is gone or now another type; a transient's registration no longer fits its type, or an import of it is gone.
+			if (bModuleLoaded && !load->bUnboundReported)
 			{
 				load->bUnboundReported = true;
-				const char* const why = !bTypesBound ? "its type is gone after the module load"
+				const char* const why = !AreTypesBound(slot) ? "its type is gone after the module load"
 					: load->Type == nullptr ? "it has no runtime loader"
+					: load->bTransient ? WhyTransientCannotRestart(*this, slot, *load)
 					: "its asset is gone or now another type after the module load";
-				log::Error(log::Assets, "{} {}: {}, so it stays Unbound", FormatDiagnosticCode(Load001), InstigatorChain(slot), why);
+				log::Error(log::Assets, "{} {}: {}, so it stays Unbound", FormatDiagnosticCode(Load001),
+					load->bTransient ? DescribeTransient(*this, slot) : InstigatorChain(slot), why);
 			}
 			UnboundSlots.push_back(slot);
+			continue;
+		}
+		if (load->bTransient)
+		{
+			transients.push_back(slot);
 			continue;
 		}
 		if (load->bReserved)
@@ -370,6 +422,19 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 			}
 			UnboundSlots.push_back(slot);
 		}
+	}
+
+	// The transients that come back, in issue order: a transient's imports that are transients were registered before it.
+	std::sort(transients.begin(), transients.end(), [this] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
+	std::vector<HAsset> started;
+	for (const HAsset slot : transients)
+	{
+		RestartTransient(*this, slot, Loads[slot.Index].Priority, true, started);
+		started.push_back(slot);
+	}
+	if (!started.empty())
+	{
+		(void)AdvanceLoads(started);
 	}
 
 	// The reloads the barrier dropped, and the loads and requests it held back.
@@ -442,7 +507,9 @@ bool CStreamableManager::SImpl::AreTypesBound (HAsset Slot) const
 
 bool CStreamableManager::SImpl::CanRebind (HAsset Slot, const SSlotLoad& Load) const
 {
-	return Load.Type != nullptr && !bGated && AreTypesBound(Slot) && MatchesCatalog(Slot, Load);
+	// An asset with a file reads what the catalog has for it now; a transient only what it was registered with.
+	return Load.Type != nullptr && !bGated && AreTypesBound(Slot)
+		&& (Load.bTransient ? WhyTransientCannotRestart(*this, Slot, Load) == nullptr : MatchesCatalog(Slot, Load));
 }
 
 

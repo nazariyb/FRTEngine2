@@ -1,6 +1,7 @@
 #include "Model.h"
 
 #include <cstring>
+#include <source_location>
 #include <span>
 #include <utility>
 #include <vector>
@@ -20,11 +21,10 @@
 #include "Engine/AssetStage.h"
 #include "Hash/StableHash.h"
 #include "Log/Log.h"
-#include "Render/MaterialLibrary.h"
 
 
 // The model and mesh payloads' construction at run time (Model.h, Mesh.h; AssetManager-Design §8.14, §14.3; M9a decisions 3, 5,
-// 34): MakeMesh, the transients of FromMesh and the model façade. A model file is never imported at run time any more: its
+// 34): MakeMesh and the transients of FromMesh. A model file is never imported at run time any more: its
 // Translate step and the Mesh and Model builders made the cooked mesh and model the asset types load (decision 18).
 namespace frt::graphics
 {
@@ -119,12 +119,6 @@ SMesh MakeMesh (std::span<const SVertex> Vertices, std::span<const uint32> Indic
 }
 
 
-assets::TAssetPtr<SRenderModel> SRenderModel::LoadFromFile (const std::filesystem::path& File, CMaterialLibrary& Library)
-{
-	// Decision 5: the façade's one rule, through the library's attached asset manager (null when detached).
-	return assets::TAssetPtr<SRenderModel>::FromSlot(CMaterialLibrary::CEngineAccess(Library).LoadAsset(File, assets::EAssetTypeIndex::Model));
-}
-
 assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material)
 {
 	assets::CStreamableManager* const manager = assets::detail::GetCurrentStreamableManager();
@@ -195,7 +189,7 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	const uint64 vertexHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(vertices.data()), vertices.size_bytes()));
 	const uint64 meshHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(indices.data()), indices.size_bytes()), vertexHash);
 	assets::CStreamableHandle meshHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh", meshHash },
-		assets::MeshTypeName, chunks);
+		assets::MeshTypeName, chunks, {}, std::source_location::current());
 	const assets::HAsset meshSlot = meshHandle.GetSlot(0u);
 	if (!meshSlot.IsValid())
 	{
@@ -210,7 +204,7 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	{
 		const assets::SAssetHeapBlock materialChunk = assets::MakeTransientMaterialChunk(SMaterial {});
 		materialHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "Material.Default", hash::Xxh3_64(FStringView()) },
-			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u));
+			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u), {}, std::source_location::current());
 		materialSlot = materialHandle.GetSlot(0u);
 	}
 
@@ -237,7 +231,7 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	const uint64 modelHash = hash::Xxh3_64(FString::Format("{:016x}{:016x}", table->GetId64(meshSlot).Value,
 		materialSlot.IsValid() ? table->GetId64(materialSlot).Value : 0u).View());
 	assets::CStreamableHandle modelHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh.Model", modelHash },
-		assets::ModelTypeName, std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports);
+		assets::ModelTypeName, std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports, std::source_location::current());
 	// The model's slot holds its mesh and material now: the handles of both may go.
 	return modelHandle.Get<SRenderModel>(0u);
 }

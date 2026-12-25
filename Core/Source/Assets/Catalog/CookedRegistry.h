@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -29,15 +30,15 @@
  * (Assets/Cook/CookedRegistryWriter.h); a Release host mounts it at start-up (§8.1 step 6) and reads it through ICatalog;
  * CLooseChunkSource (Assets/Io/LooseChunkSource.h) resolves chunks through its CHUNKS section. Compiled into Release.
  *
- * File format, version 2 (M7 decision 11: version 1 had no raw records; M8's cooked sub-asset records, a texture's
- * variants, need no change: M8 decision 29). Little endian. A fixed header, a section table, then the sections, each at
- * a 16-byte aligned offset with zero padding between them. Every integer is written byte by byte, so the bytes are the
- * same on any host.
+ * File format, version 3. Little endian, and read in place, so a host that mounts one is little endian too. A fixed
+ * header, a section table, then the sections, each at a 16-byte aligned offset with zero padding between them. Every
+ * integer is written byte by byte.
  *
- *   offset  0  "FRTCREG1"                         8  u32 FormatVersion (2)       12 u32 SectionCount (15)
+ *   offset  0  "FRTCREG1"                         8  u32 FormatVersion (3)       12 u32 SectionCount (15)
  *          16  the target's name, 32 bytes, zero padded ("Win64-D3D12")
  *          48  CookId: the BLAKE3-160 of the CHUNKS section's bytes (20 bytes)
- *          68  u32 Flags (bit 0: debug names in NAMES)   72 u32 RecordCount   76 u32 TypeCount   80 u32 ChunkCount
+ *          68  u32 Flags (bit 0: debug names in NAMES, bit 1: path lookup, Cook.PathLookup)
+ *          72  u32 RecordCount   76 u32 TypeCount   80 u32 ChunkCount
  *          84  u32 0                                     88 u64 HeaderHash: XXH3_64 of the header and the section table
  *                                                           with these 8 bytes zero
  *          96  section table, one 32-byte entry per section in ECookedSection order:
@@ -46,39 +47,55 @@
  *   Ids        Count N: u64 SAssetId64[N], strictly ascending. A record's index is its slot index (lock-free reads).
  *   Records    Count N, columns each padded to 16 bytes: Guid 16 B[N]; SubId u64[N]; FirstChunk u32[N] (its first CHUNKS
  *              entry, ~0 with no chunk); DebugName u32[N] (a NAMES offset, ~0 none); AssetType u16[N] (a TYPES index);
- *              Type u16[N], RowType u16[N] (TYPES indices, 0xFFFF none); Flags u16[N] (1 Override, 2 Primary, 4 Raw);
- *              Chunk u16[N]; ChunkCount u16[N]. A raw record (Flags 4) is an asset of a kind the packager still copies
- *              raw (InputActionMap and InputAction until M10; Texture until M8, Model and Mesh until M9a) that a cooked
- *              asset's Header imports: no chunk (FirstChunk ~0, ChunkCount 0), its asset and reflected types, its mount path
- *              in NAMES whatever Flags bit 0 says ("file#label" for a sub-asset), and its own PATHS entry - the only
- *              path a package keeps of a file it ships raw (FindRawMountPath).
+ *              Type u16[N], RowType u16[N] (TYPES indices, 0xFFFF none; a table's row type, rows or none); Flags u16[N]
+ *              (1 Override, 2 Primary); Chunk u16[N]; ChunkCount u16[N].
  *   Removes    Count 0 in M6: u64 tombstones of lower paks' ids (a Base cook removes nothing).
  *   HardDeps   Count M: u32 Offsets[N + 1] (padded to 16), u64 Targets[M] (canonical ids, padded), u8 Flags[M] (1: a row
  *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once; from
  *              M9a a model's include its own mesh and materials (its record's Hard edges inside its file, the G1 amendment).
- *   Closure    Count 0 until M10 (no format change then).
- *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
- *              when Safety.IdLedger is on, a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record
- *              (a texture's variants)), then the row-key aliases of each table (the id a row's key derives -> the row's
- *              id, for a pinned or renamed row; AppendRowKeyAliases), each where no live alias has that id already.
+ *   Closure    Count 0: nothing fills it.
+ *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: what dev's lookup finds for each id that was
+ *              retired, where that ships - by a live alias or, when Safety.IdLedger is on and none has the id, by the id
+ *              ledger - a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record (a texture's variants) and
+ *              each row s of its table; then the row-key aliases of each table (the id a row's key derives -> the row's id, for
+ *              a pinned or renamed row; AppendRowKeyAliases), each where the id is not there already.
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
- *              it); a raw record's own mount path; a cooked sub-asset's "file#label" for each of its file's paths (from
- *              M8, a texture's variant: M8 decision 29). A "path#label" resolves through its own entry (a cooked
- *              sub-asset's, or a raw record's of a sub-asset) or through its file's path and ResolveRow (a row key).
+ *              it); a cooked sub-asset's "file#label" for each of its file's paths (a texture's variant), unless the file has
+ *              a twin: another sub-asset, shipped or not, whose label is equal under the fold, or one that does not ship and
+ *              had such a label before a rename. ResolvePath splits a "path#label" as dev does and takes a row key to
+ *              ResolveRow, and a sub-asset's label first to the record of the id it gives, {the file's GUID,
+ *              MakeSubId(label)}, then to the text's own entry. So all resolves as in dev, except the label of a sub-asset
+ *              with a twin where dev finds it by the label's text and not by its id: a renamed one's label now, and another
+ *              spelling of any. Those resolve to nothing. Count 0 without Flags bit 1.
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
- *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev (decision 4).
- *   Bundles    Count 0 until M10.
+ *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev. A name the asset had before has
+ *              an entry too: NameHash is the former name's, Name the name it has now, so a listing passes it over.
+ *   Bundles    Count B: { u64 Id; u64 NameHash; u32 Name (STRINGS); u32 First; u32 Count; u32 0 } ascending by (Id,
+ *              NameHash = HashCookedText(name)), then u64 Members[] that First/Count index: the direct members of a primary
+ *              asset's bundle that ship, ascending, in entry order. Count 0: the bundle is there and none of it ships.
  *   Types      Count T: 96-byte entries { u64 NameHash (XXH3_64 of the stable name); u32 Name (STRINGS); u8 Kind
  *              (ECookedTypeKind); u8 0; u16 Flags (1: LayoutHash checked); u32 TypeVersion; u32 FormerFirst; u32
  *              FormerCount; u32 0; SchemaHash 20 B; DefaultsHash 20 B; LayoutHash 20 B; 4 zero bytes }, ascending by
- *              (Kind, name bytes), then u32 FormerNames[] (STRINGS offsets) that FormerFirst/FormerCount index.
- *   TypeTables Count 0 until M10.
- *   RowTables  Count 0 until M10.
- *   Names      Count = names: a pool of { u32 Length; Length UTF-8 bytes }; the records' debug names (Flags bit 0), and
- *              every raw record's mount path (always).
- *   Strings    Count = strings: the same pool form; type names, former names, primary aliases and names.
+ *              (Kind, name bytes), then u32 FormerNames[] (STRINGS offsets) that FormerFirst/FormerCount index: each type's
+ *              after the last one's, and no other. A type is here for a record that names it or for its table below.
+ *   TypeTables Count: a table per reflected type that has a record or a cooked key, by type name: what GetView gives a
+ *              query of its Types (CatalogView.h). { u32 Type (TYPES); u32 Rows; u32 Columns; u32 0; u64 ColumnsAt; u64 IdsAt;
+ *              u64 SubAssetsAt }, then the columns of all tables in that order { u32 Name (STRINGS); u8 TagType (ETagType);
+ *              u8 Flags (1: multi-value); u16 0; u64 CellsAt; u64 PresentAt; u64 RangesAt; u64 PoolAt; u32 PoolCount; u32 0 },
+ *              then the arrays, table by table: Ids u64[Rows] ascending; SubAssets, a bit a row, in u64 words; and for each
+ *              column Cells u64[Rows]; Present, a bit a row; for a multi-value one Ranges u32[Rows + 1] and Pool
+ *              u64[PoolCount] (else RangesAt, PoolAt and PoolCount are 0). Offsets are from the section's start and multiples
+ *              of 8. The Rows of a type are exactly the records of it.
+ *   RowTables  Count: a table per table record, by its id: the view's Rows. { u64 TableId; u32 Type (its row type: TYPES,
+ *              0xFFFF none); u32 Rows; u32 Columns; u32 KeyIds; u64 ColumnsAt; u64 IdsAt; u64 KeyIdsAt }, then columns and
+ *              arrays as above, with KeyIds { u64 KeyHash; u64 RowId }[KeyIds] ascending in SubAssets' place. Columns is 0
+ *              for a row type without meta::CookRowTags: its rows' ids alone.
+ *   Names      Count = names: a pool of { u32 Length; Length UTF-8 bytes }: the records' debug names (Flags bit 0).
+ *   Strings    Count = strings: the same pool form. The view's pool first, at offset 0 and as it was built, so the offsets
+ *              in a text's cell are the section's; then type names, former names, column names, primary aliases and names,
+ *              bundle names.
  *   Chunks     Count C: 56-byte entries { u32 AssetIdLow; u32 AssetIdHigh; u16 Index; u8 Kind (EIoChunkKind); u8 Codec
  *              (EChunkCodec); u32 StoredSize; u64 Offset (in its asset's chunk file); u32 RawSize; u32 0; RawHash 20 B
  *              (BLAKE3-160 of the raw bytes); u32 0 }, ascending by (asset id, index); an asset's chunks are contiguous
@@ -87,12 +104,17 @@
  * Mount checks (any failure refuses the whole file with LOAD005, Subject = the file): the size, magic, version (a file of
  * an older format, written by an older cook, names `FRT.bat package`: a package is always remade with its executable) and
  * section count; HeaderHash; every section's bounds, alignment and XXH3; Target against the executable's; CookId against
- * CHUNKS; the sections' internal consistency (counts, order, offsets, indices; a raw record has no chunk and has its mount
- * path in NAMES); then the TYPES remap (§5.10 "Type remap at
+ * CHUNKS; the sections' internal consistency (counts, order, offsets, indices); then the TYPES remap (§5.10 "Type remap at
  * mount"): each entry's name - or one of its former names - is looked up in this process (an asset type in
  * CAssetTypeRegistry by FindExact, a reflected type in CTypeRegistry by Find, which follows the runtime's own
  * FormerTypeNames), and TypeVersion, the cook SchemaHash and DefaultsHash must equal the runtime's (LayoutHash too where
- * the entry says so: rows loaded in place, none in M6). A Base cook's mismatch can only be a packaging bug, so the mount
+ * the entry says so: rows loaded in place, none in M6). A reflected type that this process does not have is passed over where
+ * no record names it: a dev tool's type with cooked keys, of which nothing ships; the view has no table of it. Then each
+ * table's keys against its type's fields and computed tags in this process, whose schema hashes do not cover them: every
+ * column is a key of the type with the same tag type, cooked by meta::CookTag or, an engine type's, by a rule file; every key
+ * with meta::CookTag has its column, and every type with one its table (a row type, where it has meta::CookRowTags); a row
+ * table has columns exactly where its row type has meta::CookRowTags. Without that check a query would find nothing, or not
+ * compile, where the same query works in dev. A Base cook's mismatch can only be a packaging bug, so the mount
  * refuses to start naming the type; higher paks (M12) reject only their entries of it.
  *
  * Threads: Mount on one thread; afterwards every member is a read of immutable arrays, safe on any thread at once
@@ -130,7 +152,7 @@ enum class ECookedTypeKind : uint8
 namespace cooked_registry
 {
 inline constexpr char Magic[8] = { 'F', 'R', 'T', 'C', 'R', 'E', 'G', '1' };
-inline constexpr uint32 FormatVersion = 2u;
+inline constexpr uint32 FormatVersion = 3u;
 inline constexpr uint32 SectionCount = static_cast<uint32>(ECookedSection::Count);
 inline constexpr uint32 HeaderFixedBytes = 96u;
 inline constexpr uint32 HeaderHashOffset = 88u;
@@ -142,18 +164,25 @@ inline constexpr uint32 TypeEntryBytes = 96u;
 inline constexpr uint32 PathEntryBytes = 16u;
 inline constexpr uint32 PrimaryEntryBytes = 32u;
 inline constexpr uint32 ChunkEntryBytes = 56u;
+inline constexpr uint32 BundleEntryBytes = 32u;
+inline constexpr uint32 TypeTableEntryBytes = 40u;
+inline constexpr uint32 RowTableEntryBytes = 48u;
+inline constexpr uint32 TableColumnBytes = 48u;
+inline constexpr uint32 TableArrayAlignment = 8u;
 
 inline constexpr uint32 HeaderFlagDebugNames = 1u;
+inline constexpr uint32 HeaderFlagPathLookup = 2u;
 inline constexpr uint16 TypeFlagLayoutChecked = 1u;
 inline constexpr uint16 RecordFlagOverride = 1u;
 inline constexpr uint16 RecordFlagPrimary = 2u;
-// M7 decision 11 (from format 2): a raw record - an asset of a raw-copied kind a cooked asset imports, with no chunk
-// (FirstChunk ~0), its mount path always in NAMES and its own PATHS entry.
-inline constexpr uint16 RecordFlagRaw = 4u;
 inline constexpr uint8 HardDepFlagRow = 1u;
+inline constexpr uint8 ColumnFlagMultiValue = 1u;
 inline constexpr uint16 NoTypeIndex = 0xFFFFu;
 inline constexpr uint32 NoString = ~0u;
 inline constexpr uint32 NoChunk = ~0u;
+
+// GetView's tables are the file's own bytes, and the writer copies the view's into it.
+static_assert(std::endian::native == std::endian::little);
 
 // "IDS", "RECORDS", ...: the section's name in messages and dumps.
 [[nodiscard]] FRT_CORE_API FStringView GetSectionName (ECookedSection Section) noexcept;
@@ -230,6 +259,8 @@ public:
 	bool Mount (const std::filesystem::path& ContentDir, ETarget Target, SDiagnostic* OutError = nullptr);
 	// The same over bytes already read (tests, `assets dump cooked-registry`). Subject names them in the diagnostic.
 	bool MountBytes (std::vector<uint8> Bytes, const SCookedMountOptions& Options, FStringView Subject, SDiagnostic* OutError = nullptr);
+	// The same over memory that stays the caller's, at a multiple of 16, for as long as it is mounted.
+	bool MountMemory (std::span<const uint8> Bytes, const SCookedMountOptions& Options, FStringView Subject, SDiagnostic* OutError = nullptr);
 
 	[[nodiscard]] bool IsMounted () const noexcept;
 
@@ -241,24 +272,18 @@ public:
 	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override;
 	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
 	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;
-	// The id RowKey derives (MakeSubId("row:" + key)) through ALIASES, where the cook maps the key of every row whose id is
-	// not that (a `$id` pin, a renamed row) to the row's id, so a key resolves as dev's FindTableRow resolves it. nullopt
-	// when Table is no table record here, or the key is empty or holds ':'. M6 holds no ROWTABLES (M10), so a key the
-	// table lacks still answers the id it derives, where dev answers nullopt: the miss shows when the loaded table is asked
-	// for the row (TRowRef::Get is null). Dev parity holds for every key the table has.
+	// As dev resolves it (FindCatalogRowId over the table's ROWTABLES entry): the row that has the key, else the row pinned to
+	// the id the key gives. nullopt when Table is no table record here or has no such row.
 	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
 	// The record's debug name (NAMES), or "<16 hex digits>" without one.
 	void GetDebugName (SAssetId64 Id, FString& Out) const override;
-	/**
-	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES - a
-	 * sub-asset's is "file#label" - or nullopt when Id is no record's id (an alias is not followed: ResolveAlias first) or
-	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which grows only by appending (game
-	 * ABI: M9a appended FindAssetId, the G2 amendment) and names no raw record. Since M8 (decision 11) no runtime code reads
-	 * it: it stays for `dump cooked-registry` and the input kinds still raw until M10 (M9a cooks models and meshes; it goes
-	 * with the last raw kind in M12).
-	 * Any thread.
-	 */
-	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;
+	// The members that ship, by id; ForEachOmittedBundleMember names none, as a package knows nothing of what it left out.
+	bool ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
+	void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const override;
+	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
+	// Points into the mounted file, until the next mount. Without the types' remap its tables have no type, so no query runs.
+	[[nodiscard]] const SCatalogView* GetView () const override;
+	[[nodiscard]] bool HasPathLookup () const override;
 	[[nodiscard]] bool IsInitialScanComplete () const override { return true; }
 
 	// ---- What the file holds (tools, CLooseChunkSource, tests) ----
@@ -292,7 +317,7 @@ public:
 	[[nodiscard]] uint32 GetPathCount () const noexcept;
 	[[nodiscard]] std::pair<uint64, SAssetId64> GetPath (uint32 Index) const noexcept;
 	[[nodiscard]] uint32 GetPrimaryCount () const noexcept;
-	// Alias, Name, Id.
+	// Alias, Name, Id. A former name's entry gives the name the asset has now.
 	[[nodiscard]] std::tuple<FStringView, FStringView, SAssetId64> GetPrimary (uint32 Index) const noexcept;
 	[[nodiscard]] uint32 GetHardDependencyCount () const noexcept;
 	// Each section's offset, size and count as the table states them.
@@ -309,8 +334,9 @@ public:
 
 	/**
 	 * The deterministic text dump of `assets dump cooked-registry` (decision 48): the header, every section's count and
-	 * hash, the types, then each record with its chunks and hard dependencies (a raw record with its mount path), aliases,
-	 * paths and primary names, every list in file order. Equal files give equal dumps.
+	 * hash, the types, then each record with its chunks and hard dependencies, aliases, paths, primary names (a former one by
+	 * its hash), bundles with their members, and the type and row tables with every row's values, every list in file order.
+	 * Equal files give equal dumps.
 	 */
 	void DumpText (FString& Out) const;
 

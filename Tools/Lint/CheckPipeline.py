@@ -162,8 +162,8 @@ ALLOWED = [
      None),
     (SHADER_CACHE, 'platform-file', r'\bplatform::Stat\(\s*\*path\s*\)',
      'IsInputCurrent: whether a recorded "Absent" input is still absent, to match manifest sets', None),
-    # The DataTable builder cooks a CSV through DataTable.Csv's Translate (TranslateCsvTable), which shares its file with
-    # the importer's Analyze. Analyze's LocateSetting reads the file's .meta, on a settings error only, to put the problem
+    # The Translate:DataTable.Csv row lists DataTable.Csv's importer, whose Translate shares its file with the importer's
+    # Analyze. Analyze's LocateSetting reads the file's .meta, on a settings error only, to put the problem
     # at the meta's line: diagnostics placement for the registry, never reached from Translate, whose settings are the
     # step's resolved ones and whose problems name the setting's field path.
     (CSV_IMPORTER, 'std-filesystem', r'\bstd::filesystem::path\s+metaPath\s*=\s*In\.Path\b',

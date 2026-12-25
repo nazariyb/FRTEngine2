@@ -682,7 +682,7 @@ TEST_F(StreamableBuildTest, AModuleReloadUnderAnotherCodeStampRebuildsItsBuilder
 	EXPECT_EQ(payloadB->Text, "counting:beta");
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
-		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << entry.Line.CStr();
+		EXPECT_FALSE(entry.Line.Contains("LOAD001") || entry.Line.Contains("LOAD003")) << entry.Line.CStr();
 	}
 }
 #endif

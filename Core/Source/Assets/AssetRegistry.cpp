@@ -277,6 +277,7 @@ void MergeDelta (SRegistryDelta& To, SRegistryDelta&& From)
 	if (From.ValidatedAtRevision != 0u && (To.ValidatedAtRevision == 0u || From.ValidatedAtRevision < To.ValidatedAtRevision))
 	{
 		To.ValidatedAtRevision = From.ValidatedAtRevision;
+		To.ValidatedIn = std::move(From.ValidatedIn);
 	}
 }
 
@@ -459,7 +460,7 @@ void AppendLostIdentity (std::optional<STombstone>&& Tombstone, SRegistryDelta& 
 
 // A record of a file whose meta is gone keeps what its meta gave it (§4.6: a lost meta never changes identity), until
 // the lifecycle restores the meta: with no last good copy to take its values from (ReadLastGoodMeta), at least the
-// stored consolidated aliases and former paths.
+// stored consolidated aliases, former paths and former names.
 void KeepStoredRedirects (const CRegistryView& View, SRecordId Record, SRecordUpsert& Upsert)
 {
 	View.ForEachAlias(Record, [&] (const SAssetId& Alias)
@@ -470,6 +471,7 @@ void KeepStoredRedirects (const CRegistryView& View, SRecordId Record, SRecordUp
 		}
 	});
 	View.ForEachFormerPath(Record, [&] (FStringView FormerPath) { Upsert.FormerPaths.push_back(FString(FormerPath)); });
+	Upsert.FormerNames = GetStoredFormerNames(View, Record);
 }
 
 /**
@@ -542,6 +544,7 @@ struct SAnalyzeRequest
 	std::optional<SMetaCopy> MetaCopy;                  // METAS: the Ok meta read from the file, when the view's copy differs
 	std::vector<SAssetId> KeptAliases;                  // a lost meta's: the stored consolidated aliases (KeepStoredRedirects)
 	std::vector<FString> KeptFormerPaths;
+	std::vector<FString> KeptFormerNames;
 };
 
 /**
@@ -727,6 +730,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		{
 			record.Aliases.insert(record.Aliases.end(), request.KeptAliases.begin(), request.KeptAliases.end());
 			record.FormerPaths = std::move(request.KeptFormerPaths);
+			record.FormerNames = std::move(request.KeptFormerNames);
 		}
 		AppendLostIdentity(std::move(request.LostIdentity), file.Delta);
 		if (request.MetaCopy.has_value())
@@ -1260,6 +1264,7 @@ SConversion ConvertBatch (SConvertInput& In)
 					KeepStoredRedirects(view, stored->Record, kept);
 					request.KeptAliases = std::move(kept.Aliases);
 					request.KeptFormerPaths = std::move(kept.FormerPaths);
+					request.KeptFormerNames = std::move(kept.FormerNames);
 				}
 				request.Meta = std::move(read);
 				request.MetaColumns = metaColumns;
@@ -1947,9 +1952,21 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		Initial.LoadMs = Milliseconds;
 		for (const SSnapshotFileReport& report : SnapshotReports)
 		{
+			// One line for what a file could not give (a section of an older version, a damaged one, a type whose fields
+			// changed) and one for its journal: they are why this start gathers records again. Silent when all was used.
+			const FString name = FString::FromPath(report.Path.filename());
 			if (report.State == ESnapshotFileState::Rejected || report.State == ESnapshotFileState::Unreadable)
 			{
-				log::Info(LogCategory, "{} not used: {}", FString::FromPath(report.Path.filename()), report.Message);
+				log::Info(LogCategory, "{} not used: {}", name, report.Message);
+			}
+			else if (report.State == ESnapshotFileState::Loaded && !report.Message.IsEmpty())
+			{
+				log::Info(LogCategory, "{} is loaded in part, {}; what is missing is gathered again", name, report.Message);
+			}
+			if (!report.JournalMessage.IsEmpty())
+			{
+				log::Info(LogCategory, "{}: its journal is {}, {}; what is missing is gathered again", name, report.bJournalUsed ? "used in part" : "not used",
+					report.JournalMessage);
 			}
 		}
 		CountLoadReGathers(SnapshotReports);
@@ -2159,12 +2176,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	}
 
 	/**
-	 * The id ledgers into the store's alias index (SRegistryDelta::IdLedgers): each owner root's file, read where a mount of
-	 * the root has Safety.IdLedger on, an empty set where none has (never on, or switched off). At the start (once the
-	 * snapshots are loaded), whenever the watcher reports the file and whenever the rules change. A file that does not
-	 * parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner). Only the roots whose
-	 * set differs from the one last sent go in the delta, and no delta at all when none does: a registry with no ledger
-	 * commits nothing for it.
+	 * The id ledgers into the store's alias index and former names (SRegistryDelta::IdLedgers): each owner root's file,
+	 * read where a mount of the root has Safety.IdLedger on, an empty set where none has (never on, or switched off). At
+	 * the start (once the snapshots are loaded), whenever the watcher reports the file and whenever the rules change. A
+	 * file that does not parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner).
+	 * Only the roots whose set differs from the one last sent go in the delta, and no delta at all when none does: a
+	 * registry with no ledger commits nothing for it.
 	 */
 	void ReloadIdLedgers ()
 	{
@@ -2181,6 +2198,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				if (ReadIdLedger(root.Path, ledger, &error))
 				{
 					set.Aliases = GetLedgerAliases(ledger);
+					set.Names = GetLedgerNames(ledger);
 				}
 				else
 				{
@@ -2189,11 +2207,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				}
 			}
 			const auto last = LastLedgerSets.find(set.Root);
-			if (last == LastLedgerSets.end() ? set.Aliases.empty() : last->second == set.Aliases)
+			if (last == LastLedgerSets.end() ? set.Aliases.empty() && set.Names.empty()
+				: last->second.Aliases == set.Aliases && last->second.Names == set.Names)
 			{
 				continue;
 			}
-			LastLedgerSets[set.Root] = set.Aliases;
+			LastLedgerSets[set.Root] = set;
 			delta.IdLedgers.push_back(std::move(set));
 		}
 		if (!delta.IdLedgers.empty())
@@ -2637,17 +2656,16 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		auto job = std::make_shared<std::pair<std::vector<SAnalyzeRequest>, SAnalyzeOutcome>>();
 		job->first = std::move(Requests);
 		std::shared_ptr<const CRegistryView> view = Store->Acquire();   // what the job's validators look things up in
-		const uint64 viewRevision = view->GetRevision();
 		Pool.Submit(jobs::EWorkPriority::Normal, CancelGroup,
 			[job, rules = Rules.get(), mounts = Mounts.get(), retries = Desc.SourceChangedRetries, changing = SourceChangedForTest,
-				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view = std::move(view)] ()
+				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view] ()
 			{
 				job->second = RunAnalyze(job->first, *rules, *mounts, retries, changing, hook, treeCache, view.get());
 			},
-			[this, PassId, job, viewRevision, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
+			[this, PassId, job, view, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
 			{
 				guard.Dismiss();
-				OnAnalyzed(PassId, std::move(job->second), epoch, viewRevision);
+				OnAnalyzed(PassId, std::move(job->second), epoch, std::move(view));
 			});
 	}
 
@@ -2661,8 +2679,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		CheckPassDone(PassId);
 	}
 
-	// ViewRevision: the revision of the view the job analyzed under (SRegistryDelta::ValidatedAtRevision).
-	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch, uint64 ViewRevision)
+	// View: the view the job analyzed under (SRegistryDelta::ValidatedIn).
+	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch, std::shared_ptr<const CRegistryView> View)
 	{
 		--AnalyzeTasksInFlight;
 		SPass& pass = Passes.at(PassId);
@@ -2690,7 +2708,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		if (!delta.IsEmpty())
 		{
-			delta.ValidatedAtRevision = ViewRevision;
+			delta.ValidatedAtRevision = View->GetRevision();
+			delta.ValidatedIn = std::move(View);
 			pass.bFilesChanged = pass.bFilesChanged || ChangesFiles(delta);
 			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Epoch, std::move(deferred) });
 			++pass.PendingDeltas;
@@ -3304,6 +3323,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * is over; a step whose type a release left a stub is parked the same way until the next module load.
 	 */
 	static constexpr double DeferredSliceMs = 1.0;
+	// A slice of WaitUntilSettled, where no frame waits: each slice ends with one commit and one published view.
+	static constexpr double SettleSliceMs = 50.0;
 	// What a frame keeps for its own end after the step's slice (the slice's checks fall between rows; the snapshot check
 	// and Broadcast follow it), so that commit and slice together stay inside FrameBudgetMs, also when the machine is
 	// busy: a 5k-row table's first frame (its TagsPending commit, the step's start and rows) ends about here.
@@ -3325,7 +3346,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		std::vector<STagDecl> Tags;                 // a data asset's computed tags
 		std::vector<std::vector<STagDecl>> RowTags; // each row's
 		std::vector<SDiagnostic> Diagnostics;
-		uint64 BeganAtRevision = 0u;               // Live()'s revision as the step began (SRegistryDelta::ValidatedAtRevision)
+		std::shared_ptr<const CRegistryView> BeganIn;   // the view as the step began (SRegistryDelta::ValidatedIn)
 	};
 
 	[[nodiscard]] bool HasDeferredWork () const noexcept
@@ -3463,7 +3484,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		SDeferredRun& run = DeferredCurrent.emplace();
 		run.Item = std::move(Item);
-		run.BeganAtRevision = Store->GetRevision();
+		run.BeganIn = Store->Acquire();
 		run.Input = std::move(*input);
 		if (run.Item.RowType != reflect::InvalidTypeId)
 		{
@@ -3517,9 +3538,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
 	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
-	 * view per slice, not per record. A bounded call leaves a table's follow-up to the next call, which starts with it, when
-	 * what is left of its budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at
-	 * once.
+	 * view per slice, not per record. A step resumed from an earlier call has a commit of its own when others came since it
+	 * began. A bounded call leaves a table's follow-up to the next call, which starts with it, when what is left of its
+	 * budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at once.
 	 */
 	void RunDeferredSlice (double BudgetMs)
 	{
@@ -3599,6 +3620,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				RetireDeferred(run.Item);
 			}
 			DeferredCurrent.reset();
+			if (Batch.ValidatedIn != nullptr && Batch.ValidatedIn->GetRevision() != Store->GetRevision())
+			{
+				// A step resumed from an earlier call, with commits since it began. A delta's records are judged against the one
+				// view it names (MarkStaleValidations), and the steps that follow begin with the present one.
+				CommitDelta(std::move(Batch));
+				Batch = SRegistryDelta {};
+			}
 			if (Spent())
 			{
 				return;
@@ -3622,10 +3650,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return false;
 		}
 		const CRegistryView& view = Store->Live();
-		if (Batch.ValidatedAtRevision == 0u || Run.BeganAtRevision < Batch.ValidatedAtRevision)
-		{
-			Batch.ValidatedAtRevision = Run.BeganAtRevision;   // its rows ran over slices, commits between them
-		}
+		Batch.ValidatedAtRevision = Run.BeganIn->GetRevision();   // the same for every step of the batch (RunDeferredSteps)
+		Batch.ValidatedIn = Run.BeganIn;
 		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
 		computed.FileMountPath = Run.Item.Path;
 		computed.Type = Run.Item.Type;
@@ -3759,6 +3785,15 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				dirty.insert(dirty.end(), item.Delta.FileRemoves.begin(), item.Delta.FileRemoves.end());
 				dirty.insert(dirty.end(), item.Delta.FolderRemoves.begin(), item.Delta.FolderRemoves.end());
 			}
+			if (item.Pass != 0u && item.Delta.ValidatedIn == nullptr)
+			{
+				// Records re-evaluated from the pass's view, not analyzed: a commit since that view may have flagged one, or
+				// brought its main-thread step's tags.
+				for (SRecordUpsert& upsert : item.Delta.RecordUpserts)
+				{
+					KeepLiveState(Store->Live(), upsert);
+				}
+			}
 			CommitDelta(std::move(item.Delta));
 			QueueDeferred(std::move(item.Deferred), item.Epoch);
 			RequestCompanionFolderScans(item.Pass);
@@ -3837,6 +3872,27 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		return std::all_of(MountQueues.begin(), MountQueues.end(), [] (const SMountQueue& Queue) { return Queue.Requests.empty(); });
 	}
 
+	// The records whose computed tags are not in (TagsPending), counted once per revision of the store. None while a worker
+	// loads the snapshots: the store is that worker's then.
+	[[nodiscard]] uint32 CountPendingRecords () const noexcept
+	{
+		if (bLoading)
+		{
+			return 0u;
+		}
+		const SRegistryTables& tables = GetTables(Store->Live());
+		if (PendingCountRevision != tables.Revision)
+		{
+			PendingCountRevision = tables.Revision;
+			PendingCount = 0u;
+			for (uint32 row = 0u; row < tables.Assets.File.Size(); ++row)
+			{
+				PendingCount += tables.Assets.File[row] != InvalidRow && HasAnyFlags(tables.Assets.Flags[row], ERecordFlags::TagsPending) ? 1u : 0u;
+			}
+		}
+		return PendingCount;
+	}
+
 	void Pump (bool bUnbounded)
 	{
 		if (bQuiesced)
@@ -3865,7 +3921,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			const double remaining = Desc.FrameBudgetMs - DeferredFrameMarginMs - MillisecondsSince(frameStart);
 			if (bUnbounded)
 			{
-				RunDeferredSlice(DeferredSliceMs);
+				RunDeferredSlice(bSettling ? SettleSliceMs : DeferredSliceMs);
 			}
 			else if (remaining > 0.0 || !bCommitted)
 			{
@@ -3974,7 +4030,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Rules.cache, written on a worker like the snapshot (a flushed atomic write costs a frame on the owner thread): the
 	 * worker takes the listing itself (CRulesEngine is thread-safe), so a write asked for while one runs is coalesced into
-	 * one more write of the newest listing once it ends. Waits (Flush, ShutDown) count it as work in flight.
+	 * one more write of the newest listing once it ends. ShutDown waits for it. IsIdle and Flush do not: whoever needs the file
+	 * on disk waits for the pool too.
 	 */
 	void WriteRulesCache ()
 	{
@@ -4225,7 +4282,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::vector<SWatchEvent> WatchEvents;
 	bool bMountRulesChanged = false;
 	bool bIdLedgerChanged = false;   // the watcher saw an owner root's Schemas/Ids.lock.yml change
-	TStringMap<std::vector<SIdLedgerAlias>> LastLedgerSets;   // ReloadIdLedgers: the set last sent per root (none: empty)
+	TStringMap<SIdLedgerSet> LastLedgerSets;   // ReloadIdLedgers: the set last sent per root (none: empty)
 	FString SourceChangedForTest;    // CAssetRegistry::SetSourceChangedForTest
 	FStringSet AnalyzeRequests;      // CAssetRegistry::RequestAnalyze, until a conversion covers them
 	void (*AnalyzeHookForTest) (FStringView MountPath) = nullptr;   // CAssetRegistry::SetAnalyzeHookForTest
@@ -4282,6 +4339,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::unique_ptr<CTreeCache> TreeCache;
 	std::deque<SDeferredGather> DeferredGathers;
 	std::vector<SDeferredGather> DeferredDroppedInRelease;
+	bool bSettling = false;   // inside WaitUntilSettled
+	mutable uint64 PendingCountRevision = ~0ull;   // CountPendingRecords: the revision PendingCount was counted at
+	mutable uint32 PendingCount = 0u;
 	std::optional<SDeferredRun> DeferredCurrent;
 	TStringMap<uint64> DeferredLatest;   // each waiting path's newest SDeferredGather::Generation
 	uint64 DeferredSerial = 0u;
@@ -4360,6 +4420,72 @@ bool CAssetRegistry::WaitForInitialScan (double TimeoutSeconds)
 	return Impl->WaitUntil([this] { return Impl->State == EScanState::Ready; }, TimeoutSeconds);
 }
 
+bool CAssetRegistry::AreRecordsSettled () const noexcept
+{
+	return Impl->State == EScanState::Ready && Impl->IsIdle() && Impl->CountPendingRecords() == 0u;
+}
+
+std::vector<FString> CAssetRegistry::GetPendingRecords () const
+{
+	std::vector<FString> paths;
+	if (Impl->bLoading)
+	{
+		return paths;   // the store is the loading worker's: nothing of it is read here
+	}
+	const CRegistryView& view = Impl->Store->Live();
+	const SRegistryTables& tables = GetTables(view);
+	for (uint32 row = 0u; row < tables.Assets.File.Size(); ++row)
+	{
+		if (tables.Assets.File[row] != InvalidRow && HasAnyFlags(tables.Assets.Flags[row], ERecordFlags::TagsPending))
+		{
+			SAssetData data;
+			if (view.GetRecord(SRecordId { row, static_cast<uint32>(view.GetRevision()) }, data))
+			{
+				paths.push_back(std::move(data.MountPath));
+			}
+		}
+	}
+	std::sort(paths.begin(), paths.end());
+	return paths;
+}
+
+bool CAssetRegistry::WaitUntilSettled (double TimeoutSeconds, std::vector<FString>* OutPending)
+{
+	SImpl& impl = *Impl;
+	if (OutPending != nullptr)
+	{
+		OutPending->clear();
+	}
+	const uint64 start = platform::ReadTimestamp();
+	bool bSettled = WaitForInitialScan(TimeoutSeconds);
+	if (bSettled && impl.State == EScanState::Ready && !impl.bCommitsPaused && !impl.IsIdle())
+	{
+		// Not for the main-thread steps alone: a record flagged StaleTags while its step waited gets its tags from the scan
+		// that follows, whose own steps come after it.
+		const uint64 settling = platform::ReadTimestamp();
+		const uint64 before = impl.Counters.DeferredGathers;
+		impl.bSettling = true;
+		bSettled = impl.WaitUntil([&] { return impl.IsIdle(); },
+			TimeoutSeconds >= 0.0 ? std::max(0.0, TimeoutSeconds - MillisecondsSince(start) / 1000.0) : -1.0);
+		impl.bSettling = false;
+		if (const uint64 completed = impl.Counters.DeferredGathers - before; completed != 0u)
+		{
+			log::Info(LogCategory, "waited {:.1f} ms for the computed tags of {} record(s)", MillisecondsSince(settling), completed);
+		}
+		else
+		{
+			log::Info(LogCategory, "waited {:.1f} ms for the scans still owed after the initial one", MillisecondsSince(settling));
+		}
+	}
+	std::vector<FString> pending = GetPendingRecords();
+	bSettled = bSettled && pending.empty();
+	if (OutPending != nullptr)
+	{
+		*OutPending = std::move(pending);
+	}
+	return bSettled;
+}
+
 double CAssetRegistry::WaitBeforeBuildWorld ()
 {
 	SImpl& impl = *Impl;
@@ -4382,6 +4508,11 @@ double CAssetRegistry::WaitBeforeBuildWorld ()
 			}
 			return false;
 		}, -1.0);
+	}
+	if (std::vector<FString> pending; impl.State == EScanState::Ready && !WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		log::Error(LogCategory, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags", pending.size(),
+			pending.front());
 	}
 	const double waited = MillisecondsSince(start);
 	const SInitialScanReport& report = impl.Initial;

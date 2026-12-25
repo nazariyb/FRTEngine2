@@ -11,11 +11,13 @@
 #include <random>
 #include <thread>
 
+#include "Assets/Catalog/CatalogTestTypes.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "QueryTestFixture.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
+#include "TestCommon.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -197,16 +199,17 @@ TEST_F(QueryEngineTest, ASubAssetIsAdmittedByTheAlternativeThatNamesItsType)
 
 TEST_F(QueryEngineTest, NameTagsCompareUnderThePortableFold)
 {
-	EXPECT_EQ(Query(View(), "ValueType=button"), List({ "/Project/Input/IA_Jump.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "ValueType:AX"), List({ "/Project/Input/IA_Move.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "ValueType in (Axis, Button)").size(), 2u);
+	// An enum's entries by name: whole ones, since an enum key is no text.
+	EXPECT_EQ(Query(View(), "Kind=button"), List({ "/Project/Input/IA_Jump.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "Kind:AXIS"), List({ "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "Kind in (Axis, Button)").size(), 2u);
 	// MultiValue: any value matches; Ne means no value equals.
-	EXPECT_EQ(Query(View(), "Actions:Mo"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
-	EXPECT_EQ(Query(View(), "Actions=jump"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
-	EXPECT_TRUE(Query(View(), "Actions!=Jump").empty());
-	EXPECT_EQ(Query(View(), "Actions!=Fire"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
+	EXPECT_EQ(Query(View(), "Actions.Name:Mo"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
+	EXPECT_EQ(Query(View(), "Actions.Name=jump"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
+	EXPECT_TRUE(Query(View(), "Actions.Name!=Jump").empty());
+	EXPECT_EQ(Query(View(), "Actions.Name!=Fire"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
 	SAssetQuery contains;
-	contains.Where("Actions", ECompare::Contains, STagValue::FromName("OV"));
+	contains.Where("Actions.Name", ECompare::Contains, STagValue::FromName("OV"));
 	EXPECT_EQ(Query(View(), contains), List({ "/Project/Input/IMC_Default.frtinputmap" }));
 }
 
@@ -281,7 +284,7 @@ TEST_F(QueryEngineTest, GraphTermsFollowResolvedEdges)
 		"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
 	EXPECT_EQ(Query(View(), "dep:~SM_Rock"), List({ "/Project/Materials/M_Rock.frtmat.yml", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "dep:IMC_Default"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "dep:IMC_Default ValueType=Axis"), List({ "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "dep:IMC_Default Kind=Axis"), List({ "/Project/Input/IA_Move.frtinputaction" }));
 	// Masks: every bit must be on the edge.
 	SAssetQuery hard;
 	hard.References("/Project/Textures/T_Rock.png", false, EDepFlags::Hard);
@@ -295,6 +298,62 @@ TEST_F(QueryEngineTest, GraphTermsFollowResolvedEdges)
 	EXPECT_EQ(Query(View(), byId), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 }
 
+TEST_F(QueryEngineTest, ANameAnAssetHadBeforeStillFindsItInAQuery)
+{
+	const reflect::TypeId table = reflect::core_types::Get().DataTable;
+	const reflect::TypeId unknown = reflect::core_types::Get().Unknown;
+	SRegistryDelta delta;
+	const auto add = [&delta] (FStringView Path, reflect::TypeId Type) -> SRecordUpsert&
+	{
+		delta.FileUpserts.push_back(MakeFile(Path, 10u));
+		return delta.RecordUpserts.emplace_back(MakeRecord(Path, Type, "Document"));
+	};
+	SRecordUpsert& loot = add("/Project/Data/Loot.frt", table);
+	loot.FormerNames = { "Drops", "Spoils", "Coins" };
+	// Renamed from Coin, whose id it keeps.
+	loot.SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("Coin"), unknown, ERecordFlags::None, {} });
+	loot.SubEntries.push_back(SSubEntryDecl { "Gem", MakeRowId("Gem"), unknown, ERecordFlags::None, {} });
+	add("/Project/Data/Coins.frt", table).SubEntries.push_back(SSubEntryDecl { "Penny", MakeRowId("Penny"), unknown, ERecordFlags::None, {} });
+	add("/Project/Data/Chest.frt", table).FormerNames = { "Spoils" };
+	add("/Project/Data/ByTable.txt", reflect::core_types::Get().Raw).Edges = { PathEdge("/Project/Data/Loot.frt", EDepFlags::Hard) };
+	SEdgeDecl row;
+	row.Target = SAssetId { MakeProvisionalGuid("/Project/Data/Loot.frt"), MakeRowId("Coin") };
+	row.Flags = EDepFlags::Hard | EDepFlags::Row;
+	add("/Project/Data/ByRow.txt", reflect::core_types::Get().Raw).Edges = { row };
+	Store.Commit(std::move(delta));
+
+	const std::vector<FString> users = List({ "/Project/Data/ByRow.txt", "/Project/Data/ByTable.txt" });
+	EXPECT_EQ(Query(View(), "ref:DataTable:Loot"), users);
+	EXPECT_EQ(Query(View(), "ref:DataTable:drops"), users) << "a name its meta lists";
+	EXPECT_EQ(Query(View(), "table:Drops"), List({ "/Project/Data/Loot.frt#Gem", "/Project/Data/Loot.frt#Gold" }));
+	EXPECT_EQ(Query(View(), "ref:DataTable:Drops#Gold"), List({ "/Project/Data/ByRow.txt" }));
+	EXPECT_EQ(Query(View(), "ref:DataTable:Drops#Coin"), List({ "/Project/Data/ByRow.txt" })) << "the key the row had";
+	EXPECT_EQ(Query(View(), "table:Coins"), List({ "/Project/Data/Coins.frt#Penny" })) << "the asset called that now comes first";
+	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Spoils").Message.IsEmpty()) << "two assets had it: neither is found (NAME003)";
+	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Drops#Silver").Message.IsEmpty());
+}
+
+TEST_F(QueryEngineTest, PrimaryNameIsWhatThePrimaryDirectoryCallsTheAsset)
+{
+	SRegistryDelta delta;
+	for (const FStringView path : { FStringView("/Project/Data/Loot.frt"), FStringView("/Project/Data/Drops.frt") })
+	{
+		delta.FileUpserts.push_back(MakeFile(path, 10u));
+		delta.RecordUpserts.push_back(MakeRecord(path, reflect::core_types::Get().DataTable, "Document"));
+	}
+	delta.RecordUpserts.back().PrimaryName = "Spoils";
+	delta.RecordUpserts.front().SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("Gold"), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
+	Store.Commit(std::move(delta));
+	EXPECT_EQ(Query(View(), "$PrimaryName=loot"), List({ "/Project/Data/Loot.frt" })) << "no name of its own: its file's stem";
+	EXPECT_EQ(Query(View(), "$PrimaryName=Spoils"), List({ "/Project/Data/Drops.frt" }));
+	EXPECT_TRUE(Query(View(), "$PrimaryName=Drops").empty());
+	EXPECT_TRUE(Query(View(), "$PrimaryName=T_Rock").empty()) << "a texture is no primary asset";
+	SAssetQuery all;
+	(void)all.Scope(ERecordScope::All).Where("$PrimaryName", ECompare::Exists).OrderBy("$PrimaryName");
+	EXPECT_EQ(Query(View(), all), List({ "/Project/Input/IMC_Default.frtinputmap", "/Project/Data/Loot.frt", "/Project/Data/Drops.frt" }))
+		<< "in the names' order, and no row among them";
+}
+
 TEST_F(QueryEngineTest, NamedTargetsMustBeUnique)
 {
 	const SDiagnostic ambiguous = QueryError(View(), "type:Material ref:Readme");
@@ -305,6 +364,37 @@ TEST_F(QueryEngineTest, NamedTargetsMustBeUnique)
 	EXPECT_EQ(Query(View(), "ref:t_rock"), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 	// A row key names its row.
 	EXPECT_TRUE(Query(View(), "ref:Rifle556").empty());
+}
+
+// A reference key's literal that names no record, or several, is an error at its term in the words of ref:, whether the view
+// has a record of the key's type or none.
+TEST_F(QueryEngineTest, AReferenceLiteralThatNamesNoOneRecordIsAnErrorAtItsTerm)
+{
+	FRT_TEST_MEMORY_POOL();
+	const frt::test::catalog::CCatalogTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	for (const bool bRecord : { false, true })
+	{
+		SCOPED_TRACE(bRecord ? "one relic" : "no relic");
+		if (bRecord)
+		{
+			SRegistryDelta delta;
+			delta.FileUpserts.push_back(MakeFile("/Project/Data/Crown.frt", 60u));
+			delta.RecordUpserts.push_back(MakeRecord("/Project/Data/Crown.frt", types.Relic, "Document"));
+			Store.Commit(std::move(delta));
+		}
+		const auto error = [this] (FStringView Text)
+		{
+			const SDiagnostic found = QueryError(View(), Text);
+			return FString::Format("{}: {}", found.Column, found.Message);
+		};
+		EXPECT_EQ(error("type:Relic Holder=/Project/Nope.frt"), "12: CatalogTest.Relic.Holder:/Project/Nope.frt names no record");
+		EXPECT_EQ(error("Holder=Nope"), "1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
+		EXPECT_EQ(error("Holder in (T_Rock, Nope)"), "1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
+		EXPECT_EQ(error("type:Relic Holder=Readme"), "12: CatalogTest.Relic.Holder:Readme names 2 records (/Project/Misc/A/Readme.txt, "
+			"/Project/Misc/B/Readme.txt): give a mount path");
+		EXPECT_TRUE(Query(View(), "type:Relic Holder=T_Rock").empty()) << "one record: it compiles";
+	}
 }
 
 TEST(QueryEngineCaseTest, ATargetThatMatchesTwoFilesUnderTheFoldIsPath001)
@@ -446,7 +536,7 @@ TEST_F(QueryEngineTest, AnyOfGroupsOrTheirAlternatives)
 {
 	EXPECT_EQ(Query(View(), "type:Texture (Width>=4096 or HasAlpha=true)"), List({ "/Project/Textures/Hero/T_Hero.png",
 		"/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "ValueType=Axis or MeshCount>=2"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Models/SM_Rock.gltf" }));
+	EXPECT_EQ(Query(View(), "Kind=Axis or MeshCount>=2"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Models/SM_Rock.gltf" }));
 	EXPECT_EQ(Query(View(), "(dir:/Project/Input or dir:/Project/Models) (is:primary or gltf)"), List({ "/Project/Input/IMC_Default.frtinputmap",
 		"/Project/Models/SM_Rock.gltf" }));
 	// A sub-asset type named inside an alternative brings its sub-assets in.
@@ -471,8 +561,9 @@ TEST_F(QueryEngineTest, OrderLimitAndOffsetShapeADeterministicResult)
 	const std::vector<FString> descending = Query(View(), "dir:/Project/Textures dir:/Project/Input order:Width desc");
 	EXPECT_EQ(descending[0], "/Project/Textures/Hero/T_Hero.png");
 	EXPECT_EQ(descending[5], "/Project/Input/IA_Jump.frtinputaction");
-	// Text order, system columns.
-	EXPECT_EQ(Query(View(), "type:InputAction order:ValueType"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Input/IA_Jump.frtinputaction" }));
+	// An enum's order is its values' (Button before Axis), text order, system columns.
+	EXPECT_EQ(Query(View(), "type:InputAction order:Kind"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(Query(View(), "type:InputAction order:Kind desc"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Input/IA_Jump.frtinputaction" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Size limit:2"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Name limit:1"), List({ "/Project/Textures/Hero/T_Hero.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Name desc limit:1"), List({ "/Project/Textures/T_Sand.png" }));
@@ -833,23 +924,32 @@ TEST_F(QueryEngineTest, TheCompiledPlanDescribesTypedTerms)
 	SCompiledQuery compiled;
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("type:Texture Width>=4096 order:Width desc limit:5"), compiled));
 	EXPECT_EQ(DescribeCompiledQuery(compiled), "records:Assets types:frt.Texture where:frt.Texture.Width Ge 4096 order:Width desc limit:5");
-	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5 Name:x"), compiled) == false);
+	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5 Nope:x"), compiled) == false);
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5"), compiled));
 	EXPECT_EQ(DescribeCompiledQuery(compiled), "records:Assets where:frt.Model.VertexCount,frt.Mesh.VertexCount Gt real:2.5");
-	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("ValueType:Bu dir=/Project/Input"), compiled));
-	EXPECT_TRUE(DescribeCompiledQuery(compiled).View().Contains("where:frt.InputAction.ValueType Prefix \"bu\"")) << DescribeCompiledQuery(compiled).CStr();
+	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("Actions.Name:Ju dir=/Project/Input"), compiled));
+	EXPECT_TRUE(DescribeCompiledQuery(compiled).View().Contains("where:frt.InputActionMap.Actions.Name Prefix \"ju\"")) << DescribeCompiledQuery(compiled).CStr();
 	EXPECT_EQ(DescribeCompiledQuery(SCompiledQuery {}), "");
 }
 
 TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 {
-	// Tokens drawn from the fixture's names, keys and values plus junk, joined at random.
+	// Tokens drawn from the fixture's names, keys and values plus junk, joined at random. A relic's Holder is a reference key: its
+	// literals are resolved only where the view has a relic.
+	FRT_TEST_MEMORY_POOL();
+	const frt::test::catalog::CCatalogTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile("/Project/Data/Crown.frt", 60u));
+	delta.RecordUpserts.push_back(MakeRecord("/Project/Data/Crown.frt", types.Relic, "Document"));
+	Store.Commit(std::move(delta));
 	const FStringView tokens[] = { "type:Texture", "type:Mesh", "t:Raw", "type:Bogus", "Width>=1024", "Width<'1'", "Width:abc", "HasAlpha=true",
-		"VertexCount>10", "Actions:J", "ValueType=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
+		"VertexCount>10", "Actions.Name:J", "Kind=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
 		"rock", "\"textures/t\"", "ref:T_Rock", "ref:~/Project/Textures/T_Rock.png", "dep:~SM_Rock", "dep:Readme", "ref:/Project/Models/SM_Rock.gltf#mesh:Rock",
 		"is:unused", "is:broken-ref", "is:redirected", "is:problem", "$Size>100", "$Type=Model", "$Name:t", "$Referencers>0", "$Bogus=1",
 		"rows", "table:DT_Ammo", "order:Width", "order:$Size desc", "limit:3", "or", "(", ")", "Width in (1, 2)", "$Labels in (Hero, Environment)",
-		"Bogus=1", "$CookRule=Never", "$ImportStatus in (Analyzed, NotAnalyzed)", "Name:x", "'", "~", "$PrimaryName:imc" };
+		"Bogus=1", "$CookRule=Never", "$ImportStatus in (Analyzed, NotAnalyzed)", "Name:x", "'", "~", "$PrimaryName:imc",
+		"type:Relic", "Holder=T_Rock", "Holder=/Project/Nope.frt", "Holder=Nope", "Holder=Readme" };
 	std::mt19937 random(20261026u);
 	std::uniform_int_distribution<size_t> pick(0u, std::size(tokens) - 1u);
 	std::uniform_int_distribution<uint32> length(1u, 6u);

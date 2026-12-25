@@ -22,10 +22,13 @@
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/LegacyInputReader.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/TextAssetIO.h"
 #include "Assets/Validation/DataValidator.h"
+#include "Assets/Validation/InputActionKinds.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
@@ -45,6 +48,8 @@ constexpr FStringLiteral HashedTextExtensions[] = { ".yml", ".frt", ".csv", ".in
 // MIG002 (M7 decision 20): a root whose Schemas/Migrations.yml records this part has no legacy material left.
 constexpr FStringLiteral DocumentsMaterialStep = "documents.material";
 constexpr FStringLiteral LegacyMaterialExtension = ".frtmat.yml";
+// MIG002's input pattern: a root whose Schemas/Migrations.yml records this part has no version 1 input file left.
+constexpr FStringLiteral DocumentsInputStep = "documents.input";
 // The legacy header's `version:` over a canonical body, which `migrate material-refs` leaves and `migrate documents` takes
 // (decision 16); `documents` refuses every other version.
 constexpr int32 LegacyMaterialHeaderVersion = 4;
@@ -166,6 +171,8 @@ public:
 					CheckText(file.MountPath, file.MountPath);
 				}
 				CheckLegacyMaterial(file);
+				CheckLegacyInput(file);
+				CheckPrimaryDirectory(file);
 				if (!Options.bQuick || Options.Paths.has_value())
 				{
 					CheckTextureSpaces(file);
@@ -182,7 +189,9 @@ public:
 		const std::vector<const SMount*> roots = GetRoots();
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
+		CheckFormerNames();
 		CheckDataValidators();
+		CheckInputActionKinds();
 		ApplyValidation();
 
 		// The registry's first: a V-only rule's finding of what the lifecycle already reported (VCS001 of a meta, VCS003 of a
@@ -533,6 +542,34 @@ private:
 		});
 	}
 
+	// ---- RULE003: primary directories ----
+
+	TStringMap<std::shared_ptr<const SScanScope>> PrimaryScopes;   // by folder
+
+	// A primary asset outside every directory that PrimaryAssetTypes gives its type.
+	void CheckPrimaryDirectory (const SFileData& File)
+	{
+		SAssetData asset;
+		if (Options.Rules == nullptr || !File.Record.IsValid() || !View.GetRecord(File.Record, asset) || GetPrimaryAlias(asset.AssetType, asset.Type).IsEmpty())
+		{
+			return;
+		}
+		const FString folder(GetMountPathParent(File.MountPath));
+		auto found = PrimaryScopes.find(folder);
+		if (found == PrimaryScopes.end())
+		{
+			std::vector<SDiagnostic> ignored;
+			found = PrimaryScopes.emplace(folder, Options.Rules->OpenFolderScope(folder, ignored)).first;
+		}
+		const std::optional<SPrimaryDirectories> missed = found->second != nullptr
+			? Options.Rules->FindMissedPrimaryDirectories(*found->second, File.MountPath, asset.Type) : std::nullopt;
+		if (missed)
+		{
+			Add(ESeverity::Warning, Rule003, File.MountPath, FString::Format("a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
+				"add its folder to Directories", GetTypeName(asset.Type), missed->Directories, missed->Source));
+		}
+	}
+
 	// ---- VCS003: one StatusOf per provider over every pair in scope ----
 
 	void AddPair (const SFileData& Source, std::vector<SPair>& Pairs) const
@@ -670,8 +707,9 @@ private:
 
 	// ---- MIG002: a legacy material left in a root that migrated its documents (M7 decision 20) ----
 
-	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, texture-colorspaces, model-materials);
-	// each root's file is read once per run, and one that cannot be read records nothing (its MIG001 says why).
+	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, documents.input,
+	// texture-colorspaces, model-materials); each root's file is read once per run, and one that cannot be read records
+	// nothing (its MIG001 says why).
 	[[nodiscard]] bool RecordsStep (const SMount& Mount, FStringView Step)
 	{
 		auto known = std::find_if(RootLedgers.begin(), RootLedgers.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
@@ -721,6 +759,79 @@ private:
 			: FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate material-refs{}, then "
 				"FRT.bat assets migrate documents{}, to make it a .frt (documents refuses one with a .frt beside it)",
 				ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine, engine));
+	}
+
+	// ---- The input files: MIG002's pattern for version 1 ones, and the documents' kind overrides ----
+
+	// A .frtinputmap or .frtinputaction asset (Input.Legacy's) in a root that migrated its input files. Beside the document it
+	// became - a branch made before the migration brings the old file back - the part would refuse it, so the message says to
+	// delete it: nothing reads it, and an old map has its document's primary name besides (NAME001, an error of both).
+	void CheckLegacyInput (const SFileData& File)
+	{
+		const bool bMap = importers::IsLegacyInputMapPath(File.MountPath);
+		if (File.Class != EFileClass::Asset || (!bMap && !importers::IsLegacyInputActionPath(File.MountPath)))
+		{
+			return;
+		}
+		const SMount* mount = MountOf(File.MountPath);
+		if (mount == nullptr || !RecordsStep(*mount, DocumentsInputStep))
+		{
+			return;
+		}
+		const FStringView extension = bMap ? importers::LegacyInputMapExtension : importers::LegacyInputActionExtension;
+		const FString document = FString::Format("{}.frt", File.MountPath.LeftChop(extension.Len()));
+		SAssetData beside;
+		// A former path may resolve to a document elsewhere, so verify that its file is the one beside this one.
+		if (const std::optional<SRecordId> record = View.FindByPath(document); record.has_value() && View.GetRecord(*record, beside)
+			&& beside.MountPath.View().Equals<ESearchCase::IgnoreCase>(document)
+			&& beside.AssetType == (bMap ? EAssetTypeIndex::InputActionMap : EAssetTypeIndex::InputAction))
+		{
+			Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: {} beside it took its "
+				"place, so nothing reads it: carry over what a branch changed in it, if anything, and delete it with its .meta",
+				ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep, ToDisplayText(beside.MountPath)));
+			return;
+		}
+		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy input file, and {} records {}: run FRT.bat assets migrate "
+			"documents{} to make it a .frt (it refuses one with a .frt beside it)", ToDisplayText(File.MountPath), MigrationsFile, DocumentsInputStep,
+			mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView()));
+	}
+
+	/**
+	 * Input.ActionKinds (Validation/InputActionKinds.h) over every input map document of the scope. Its results are about a
+	 * map and an action of it, so a run limited to paths takes them as the cross-asset validators' (IsCrossAssetInScope): a
+	 * commit of the action alone sees the override it made superfluous. Reads the documents: not with bQuick, except for a
+	 * run limited to paths.
+	 */
+	void CheckInputActionKinds ()
+	{
+		if ((Options.bQuick && !Options.Paths.has_value()) || (Options.Paths.has_value() && Options.Paths->empty()))
+		{
+			return;
+		}
+		View.ForEachRecord([&] (SRecordId Record)
+		{
+			SAssetData map;
+			if (!View.GetRecord(Record, map) || map.AssetType != EAssetTypeIndex::InputActionMap || !IsDocumentPath(map.MountPath)
+				|| !IsCrossAssetInScope(map.MountPath))
+			{
+				return;
+			}
+			const std::optional<std::filesystem::path> path = Mounts.FromMountPath(map.MountPath);
+			std::optional<FString> text = path.has_value() ? ReadStable(*path) : std::nullopt;
+			text = text.has_value() ? platform::DecodeTextFile(std::move(*text)) : std::nullopt;
+			reflect::CDataTree tree;
+			if (!text.has_value() || !reflect::ParseYaml(*text, tree))
+			{
+				return;   // the importer's problem
+			}
+			ValidateInputActionKinds(View, Record, tree, [&] (const SDiagnostic& Result)
+			{
+				SDiagnostic& problem = Add(Result.Severity, Result.Code, Result.Subject, Result.Message, Result.FieldPath);
+				problem.File = GetSourceFileOf(Result.Subject);
+				problem.Line = Result.Line;
+				problem.Column = Result.Column;
+			});
+		});
 	}
 
 	// ---- MIG002's colour-space pattern (M8 decision 28) ----
@@ -1028,6 +1139,47 @@ private:
 				problem.Column = gap->Column;
 			}
 		}
+	}
+
+	// ---- NAME003 as information: the former names nothing uses (§10.2) ----
+
+	/**
+	 * A former name of a meta that works - no live asset hides it, no other claims it: the registry reports those - and that
+	 * no reference of the data goes through: the meta may drop it once no code and no save names the asset by it. Not in a
+	 * quick run: it asks for nothing.
+	 */
+	void CheckFormerNames ()
+	{
+		if (Options.bQuick || GetTables(View).FormerPrimaries.Live == 0u)
+		{
+			return;
+		}
+		View.ForEachRecord([&] (SRecordId Record)
+		{
+			SAssetData data;
+			View.ForEachFormerName(Record, [&] (FStringView Former, EFormerNameSource Source, bool bResolves)
+			{
+				if (Source != EFormerNameSource::Meta || !bResolves || (data.MountPath.IsEmpty() && !View.GetRecord(Record, data)) || !IsInScope(data.MountPath))
+				{
+					return;
+				}
+				const FStringView alias = GetPrimaryAlias(data.AssetType, data.Type);
+				bool bUsed = false;
+				View.ForEachReferencer(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+				{
+					FStringView edgeAlias;
+					FStringView name;
+					FStringView row;
+					bUsed = bUsed || (Edge.bNameTarget && SplitPrimaryText(Edge.TargetPath, edgeAlias, name, row) && EqualPortable(edgeAlias, alias)
+						&& EqualPortable(name, Former));
+				});
+				if (!bUsed)
+				{
+					Add(ESeverity::Info, Name003, data.MountPath, FString::Format("no reference in the data uses the former name '{}:{}': FormerNames may drop "
+						"it once no code and no save uses it either", alias, Former), FString::Format("FormerNames[{}]", Former));
+				}
+			});
+		});
 	}
 
 	// ---- DATA010: the cross-asset validators (§6.8 layer 3, M6 decision 30) ----

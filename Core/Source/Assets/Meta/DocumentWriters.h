@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <optional>
 #include <span>
 #include <utility>
@@ -20,9 +21,9 @@
 
 /**
  * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15; M7 decisions 16-18; M8 decision 27; M9a decision 39).
- * There are exactly seven, and each makes the document's tree (a CDataTreeEdit of what it read, or the legacy material conversion's) and writes it
- * through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the mount's CAssetWriter (CheckOut, WriteFileAtomic,
- * the op journal), with the bytes it read as the step's precondition:
+ * There are exactly eight, and each makes the document's tree (a CDataTreeEdit of what it read, or a legacy file's
+ * conversion) and writes it through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the mount's CAssetWriter
+ * (CheckOut, WriteFileAtomic, the op journal), with the bytes it read as the step's precondition:
  *
  *   resave --type=<T>|--redirected   ResaveDocuments: the type's upgraders and FormerNames applied (RunUpgraders), the
  *     [--drop-unknown=T.Field]       unknown keys asked for removed, the document emitted canonically; written only when
@@ -38,6 +39,9 @@
  *   migrate documents (materials)    MigrateDocumentsMaterial: each such file's tree emitted as the `.frt` its Move makes,
  *                                    in the op of the Moves, and the `path` hints of the `$asset` references to a renamed
  *                                    material refreshed in the root's `.frt` documents (decision 18's own pass)
+ *   migrate documents (input)        MigrateDocumentsInput (Meta/MigrateInput.h): each version 1 input file as the
+ *                                    frt.InputAction or frt.InputActionMap document its Move makes, one for each action a map
+ *                                    names that has no file, and the hints of the references to them, all in one op
  *   migrate texture-colorspaces      MigrateTextureColorSpaces (Meta/MigrateTextures.h; M8 decision 27): a material
  *                                    document's texture field whose reference does not claim the asset built in its slot's
  *                                    space gets `sub: "variant:<Space>"` (or loses its `sub` for the main asset), in the
@@ -48,21 +52,21 @@
  *                                    nor its base has one), every authored key kept, in the root's op of the model metas
  *                                    whose SubAssets.Remap names it, once each recorded call site compares equal
  *
- * None of them runs an upgrader except resave (a dedupe, a pin or a material, texture or model migration is no format upgrade),
- * none rewrites a document written by a newer build (TYPE005: a `$version` or `$rowVersion` above the registered type's;
- * each skips it with that code, and texture-colorspaces aborts its root, whose metas and fields go together), and each
- * leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps, the hint of a reference to a
- * material `migrate documents` renames (other hints, `row` and `id` are `fix-hints`', M11), the `sub` of a texture field
- * texture-colorspaces settles, the `base:` and `albedo.texture` model-materials adds, and the emitter's own key order
- * inside a reference map. A CSV table is never written here: its cells
- * hold paths and names, never `$asset` GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a
- * renamed CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
+ * None of them runs an upgrader except resave (a dedupe, a pin or a material, input, texture or model migration is no
+ * format upgrade), none rewrites a document written by a newer build (TYPE005: a `$version` or `$rowVersion` above the
+ * registered type's; each skips it with that code, and texture-colorspaces aborts its root, whose metas and fields go
+ * together), and each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps, the hint of
+ * a reference to an asset `migrate documents` renames (other hints, `row` and `id` are `fix-hints`', M11), the `sub` of a
+ * texture field texture-colorspaces settles, the `base:` and `albedo.texture` model-materials adds, and the emitter's own
+ * key order inside a reference map. A CSV table is never written here: its cells hold paths and names, never `$asset`
+ * GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a renamed CSV row keeps its id through the
+ * meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
  *
  * A rewrite whose journal frame would pass the op journal's limit (FitsOpJournalFrame, 16 MiB a step) is never planned: the
  * writer would refuse its whole op, so resave reports it alone, the dedupe leaves that document as it is (its meta still
  * takes the new GUID), the pin refuses with that reason, both material migrations and model-materials refuse that
- * material, `migrate documents` leaves such a referrer's hints as they are (a warning; the GUIDs still resolve), and
- * `migrate texture-colorspaces` aborts the root before any write.
+ * material, `migrate documents` leaves such a referrer's hints as they are (a warning; the GUIDs still resolve), and the
+ * input migration and `migrate texture-colorspaces` abort the root before any write.
  *
  * Threads. The planners (PlanDocumentGuidRemap, PlanRowPin(s), PlanResaveDocuments, ReadDocumentForWrite) read files and
  * the type registry only: run them on a worker or in a tool, with a view acquired for them when they take one, between
@@ -84,14 +88,14 @@ struct SLifecycleAction;
 
 /**
  * The bound, finalized reflected type a document's `$type` (or a table's `$rowType`) names: its name or one of its
- * FormerTypeNames (FindBoundType, Pipeline/TypeNames.h, the importers' lookup). InvalidTypeId for an unknown name, a
+ * FormerTypeNames (FindBoundType, Registry/TypeNames.h, the importers' lookup). InvalidTypeId for an unknown name, a
  * released stub or a refused type. Which documents a writer rewrites is the importer's routing (SDocumentRead::Route).
  */
 [[nodiscard]] FRT_CORE_API reflect::TypeId FindBoundDocumentType (FStringView Name) noexcept;
 
 /**
  * A type name as `resave --type` and `--drop-unknown` take it: decision 28's rule over the bound struct types
- * (ResolveTypeName, Pipeline/TypeNames.h, as a rule file's type): the dotted name or a FormerTypeName under the portable
+ * (ResolveTypeName, Registry/TypeNames.h, as a rule file's type): the dotted name or a FormerTypeName under the portable
  * fold, else the short name (the segment after the last dot) when exactly one has it. InvalidTypeId, with OutError saying
  * why (the candidates of an ambiguous short name), else.
  */
@@ -131,6 +135,21 @@ struct SDocumentRead
  * changes. True when anything did.
  */
 FRT_CORE_API bool RemapDocumentGuids (reflect::CDataTreeEdit& Tree, std::span<const std::pair<SGuid, SGuid>> Map);
+
+/**
+ * The `path` hint of every `$asset` reference map, at any depth, whose GUID is in NewPaths becomes the asset's new mount path
+ * there; a reference without a hint keeps none (a hint is optional). True when anything changed.
+ */
+bool RefreshReferenceHints (reflect::CDataTreeEdit& Tree, const std::map<SGuid, FString>& NewPaths);
+
+/**
+ * The hint rewrites `migrate documents` makes in the op that renames assets (M7 decision 18): one step per `.frt` document of
+ * OwnMounts that references one of Renamed (records of View) by GUID and whose hints RefreshReferenceHints changes, in path
+ * order. A document that cannot be read or written again, is a newer build's (TYPE005) or would pass the journal's limit keeps
+ * its hints, with a warning in OutProblems (the GUIDs still resolve). What names the assets in it: "renamed materials".
+ */
+[[nodiscard]] std::vector<SAssetOpStep> PlanHintRefreshes (const CMountTable& Mounts, const CRegistryView& View, std::span<const MountId> OwnMounts,
+	std::span<const SRecordId> Renamed, const std::map<SGuid, FString>& NewPaths, FStringView What, std::vector<SDiagnostic>& OutProblems);
 
 /**
  * The dedupe rewrite of the `.frt` document at MountPath (a duplicate loser's source, RepairPlanning.cpp): Map applied

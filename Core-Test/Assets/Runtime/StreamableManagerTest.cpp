@@ -25,6 +25,9 @@
 //   backend completing on its own thread wakes a wait at once; a wait
 //   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
 //   GetChanges and its own callback runs a frame later.
+// - A request that ends drops its callbacks last, when its record is whole again and free, so what a callback owns may go with
+//   it: the request's own handle, or an object that makes or ends other requests as it goes. The same at a module barrier (every
+//   callback of the image is destroyed, one registered meanwhile too) and when the manager goes (no request stays open).
 // - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts (in a child process: were the assert
 //   gone, the parent's 10 s wait and kill would fail the test instead of hanging the suite); a phase's end waits for its
 //   requests; a sync load outside a phase is counted and logged once (LOAD002 an error under SyncLoadPolicy=Fail);
@@ -60,7 +63,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -86,6 +91,7 @@
 #include "BuildConfig.h"
 #include "Memory/MemoryPool.h"
 #include "Platform/BlockingIoBackend.h"
+#include "Platform/ModuleRelease.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 
@@ -1396,6 +1402,183 @@ TEST(StreamableCallbacks, ANestedWaitRunsNoCallbackPublishesNothingAndFreesNothi
 	EXPECT_EQ(world.StateOf(slotA), EAssetState::Cached);
 }
 
+namespace
+{
+CStreamableHandle RequestBlob (CStreamableTestWorld& World, uint32 Number)
+{
+	const SAssetId64 id = TestId(Number);
+	if (!World.Catalog.Contains(id))
+	{
+		World.AddAsset(id, test::STestAssetTypes::BlobIndex, { FString::Format("blob {}", Number) });
+	}
+	return World.Get().Request(std::span<const SAssetId64>(&id, 1u));
+}
+
+// A request whose callback owns the handle, as an object does that holds its handle and is kept by its callback.
+std::weak_ptr<CStreamableHandle> RequestOwnedByItsCallback (CStreamableTestWorld& World, uint32 Number)
+{
+	const auto owner = std::make_shared<CStreamableHandle>(RequestBlob(World, Number));
+	owner->OnComplete([owner] (CStreamableHandle&) {});
+	return owner;
+}
+
+// What a callback holds that does something as it goes.
+std::shared_ptr<void> AtEnd (std::function<void ()> Run)
+{
+	return std::shared_ptr<void>(nullptr, [run = std::move(Run)] (void*) { run(); });
+}
+
+// Open requests are open, no more and no fewer, and each of the next ones has a record of its own.
+void ExpectRequestsWhole (CStreamableTestWorld& World, uint32 Open)
+{
+	EXPECT_EQ(World.Get().GetStats().Requests, Open);
+	std::vector<CStreamableHandle> next;
+	for (uint32 number = 91u; number <= 94u; ++number)
+	{
+		next.push_back(RequestBlob(World, number));
+	}
+	for (uint32 number = 91u; number <= 94u; ++number)
+	{
+		EXPECT_EQ(next[number - 91u].GetId(), TestId(number)) << "another request has its record";
+	}
+	EXPECT_EQ(World.Get().GetStats().Requests, Open + 4u);
+}
+
+// A callback whose code is, for the test, in the image of a game module: ImageOf's. What it holds goes with it.
+TUniqueFunction<void (CStreamableHandle&)> MakeModuleCallback (std::shared_ptr<void> Held, uint32& Runs)
+{
+	return [held = std::move(Held), &Runs] (CStreamableHandle&) { ++Runs; };
+}
+
+platform::SModuleImage ImageOf (const TUniqueFunction<void (CStreamableHandle&)>& Callback)
+{
+	const uint8* const invoker = static_cast<const uint8*>(Callback.GetInvoker());
+	return platform::SModuleImage { invoker, invoker + 1 };
+}
+
+void RunBarrier (CStreamableTestWorld& World, const platform::SModuleImage& Image)
+{
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&World] { World.Pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(Image, steps);
+	World.Pool.BumpEpoch();
+}
+}
+
+// The callback of a request owns the request's handle, so ending the request destroys the very handle it is ended through. The
+// request ends once: its record is free once, and nothing is written into the handle that is gone.
+TEST(StreamableCallbacks, ACallbackThatOwnsItsRequestsHandleGoesWithTheRequest)
+{
+	enum class EEnd { Release, Cancel, NewRequest };
+	for (const EEnd end : { EEnd::Release, EEnd::Cancel, EEnd::NewRequest })
+	{
+		SCOPED_TRACE(static_cast<int>(end));
+		CStreamableTestWorld world;
+		CStreamableHandle other = RequestBlob(world, 3u);
+		const std::weak_ptr<CStreamableHandle> owned = RequestOwnedByItsCallback(world, 1u);
+		CStreamableHandle* const handle = owned.lock().get();
+		ASSERT_NE(handle, nullptr);
+		switch (end)
+		{
+			case EEnd::Release:
+				handle->Release();
+				break;
+			case EEnd::Cancel:
+				handle->Cancel();
+				break;
+			case EEnd::NewRequest:
+				*handle = RequestBlob(world, 2u);   // the first request ends, and with the handle the new one
+				break;
+		}
+		EXPECT_TRUE(owned.expired());
+		ExpectRequestsWhole(world, 1u);
+		for (const uint32 number : { 1u, 2u })
+		{
+			const HAsset slot = world.Table.Find(TestId(number));
+			EXPECT_TRUE(!world.Table.IsLive(slot) || world.CountOf(slot, ESlotCount::Public) == 0u) << number;
+		}
+		EXPECT_TRUE(other.WaitUntilComplete(10.0));
+		EXPECT_FALSE(other.HasFailures());
+	}
+}
+
+// A barrier destroys the image's callbacks while the module is still there. The first one here owns its request: the request ends
+// with it, and with the request the engine's callback behind it. Nothing else changes.
+TEST(StreamableCallbacks, ABarrierEndsARequestThatACallbackOfTheImageOwns)
+{
+	CStreamableTestWorld world;
+	uint32 moduleRuns = 0u;
+	uint32 otherRuns = 0u;
+	auto owner = std::make_shared<CStreamableHandle>(RequestBlob(world, 1u));
+	const std::weak_ptr<CStreamableHandle> owned = owner;
+	const auto engineObject = std::make_shared<uint32>(0u);
+	TUniqueFunction<void (CStreamableHandle&)> callback = MakeModuleCallback(owner, moduleRuns);
+	const platform::SModuleImage image = ImageOf(callback);
+	owner->OnComplete(std::move(callback));
+	owner->OnComplete([engineObject] (CStreamableHandle&) { ++*engineObject; });
+	owner.reset();
+	CStreamableHandle other = RequestBlob(world, 2u);
+	other.OnComplete([&] (CStreamableHandle&) { ++otherRuns; });
+
+	RunBarrier(world, image);
+	EXPECT_TRUE(owned.expired());
+	EXPECT_EQ(engineObject.use_count(), 1) << "the engine's callback went with its request";
+	EXPECT_EQ(world.Get().GetStats().Requests, 1u);
+	world.Engine().OnModuleLoaded();
+	ExpectRequestsWhole(world, 1u);
+	ASSERT_TRUE(other.WaitUntilComplete(10.0));
+	world.Pump();
+	EXPECT_EQ(moduleRuns, 0u);
+	EXPECT_EQ(*engineObject, 0u);
+	EXPECT_EQ(otherRuns, 1u);
+}
+
+// A callback of the image that dies may register another one, here on a request the barrier has looked at already: that one goes
+// too, since its code goes with the module.
+TEST(StreamableCallbacks, ABarrierDropsWhatADyingCallbackOfTheImageRegisters)
+{
+	CStreamableTestWorld world;
+	uint32 moduleRuns = 0u;
+	uint32 otherRuns = 0u;
+	CStreamableHandle first = RequestBlob(world, 1u);
+	CStreamableHandle second = RequestBlob(world, 2u);
+	const auto kept = std::make_shared<uint32>(0u);
+	first.OnComplete([&] (CStreamableHandle&) { ++otherRuns; });
+	TUniqueFunction<void (CStreamableHandle&)> callback = MakeModuleCallback(AtEnd([&] { first.OnComplete(MakeModuleCallback(kept, moduleRuns)); }), moduleRuns);
+	const platform::SModuleImage image = ImageOf(callback);
+	second.OnComplete(std::move(callback));
+
+	RunBarrier(world, image);
+	EXPECT_EQ(kept.use_count(), 1) << "a callback of the image is left";
+	world.Engine().OnModuleLoaded();
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	ASSERT_TRUE(second.WaitUntilComplete(10.0));
+	world.Pump();
+	EXPECT_EQ(moduleRuns, 0u);
+	EXPECT_EQ(otherRuns, 1u);
+}
+
+// The manager goes with requests open: it ends each of them, one whose callback owns its handle too, and one that a dying callback
+// makes, whichever record it gets. No slot keeps a ref.
+TEST(StreamableCallbacks, NoRequestOutlivesTheManager)
+{
+	CStreamableTestWorld world;
+	const std::weak_ptr<CStreamableHandle> owned = RequestOwnedByItsCallback(world, 1u);
+	CStreamableManager& manager = world.Get();   // the world lets go of it before it ends
+	const SAssetId64 last = TestId(3u);
+	world.AddAsset(last, test::STestAssetTypes::BlobIndex, { "asked for at the end" });
+	CStreamableHandle made;
+	CStreamableHandle handle = RequestBlob(world, 2u);
+	handle.OnComplete([end = AtEnd([&] { made = manager.Request(std::span<const SAssetId64>(&last, 1u)); })] (CStreamableHandle&) {});
+	test::CLogCapture capture;
+	world.ShutDown();
+	EXPECT_TRUE(owned.expired());
+	EXPECT_TRUE(made.IsValid()) << "the callback of the second request was not dropped";
+	EXPECT_EQ(CountLines(capture, "the streamable manager goes with 2 request(s) still open"), 1u);
+	EXPECT_EQ(world.LeakedSlots, 0u) << "a request made while the manager ended the others keeps its refs";
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
+}
+
 #if FRT_ASSERTIONS_ENABLED
 namespace
 {
@@ -2076,9 +2259,10 @@ TEST(StreamableHandles, ATransientStartedAgainByANewEpochDecodesItsChunksAgain)
 	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
 	EXPECT_FALSE(transient.HasFailures());
 	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
-	EXPECT_EQ(world.Types.Blob.Decodes, 2u) << "the first decode was of the old epoch: decoded again";
+	// Counted at the gate: the first decode's worker may not have run on yet, and nothing waits for a decode that was dropped.
+	EXPECT_EQ(world.Types.Blob.DecodeGate.GetEntered(), 2u) << "the first decode was of the old epoch: decoded again";
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), 0u) << "no I/O";
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	EXPECT_EQ(CountLines(capture, "LOAD001") + CountLines(capture, "LOAD003"), 0u);
 	world.Handles.push_back(std::move(transient));
 }
 
