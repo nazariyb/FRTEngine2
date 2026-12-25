@@ -373,9 +373,9 @@ local function build(project, configuration, engineTarget, bToStderr)
 	end
 end
 
--- The options on this command line, for the engine it hands the command to - as given, not as
--- this checkout's remembered options filled them in. Paths are made absolute: the other engine
--- runs in its own directory.
+-- The options and the plain arguments (FRT.bat style's files) on this command line, for the engine it
+-- hands the command to - as given, not as this checkout's remembered options filled them in. Paths are
+-- made absolute: the other engine runs in its own directory.
 local pathOptions = { output = true }
 
 local function forwardedArguments()
@@ -388,6 +388,9 @@ local function forwardedArguments()
 			end
 			table.insert(arguments, '"' .. argument .. '"')
 		end
+	end
+	for _, file in ipairs(_ARGS or {}) do
+		table.insert(arguments, quoted(absolutePath(file)))
 	end
 	return table.concat(arguments, " ")
 end
@@ -2009,6 +2012,13 @@ local function setupHooks(value, bByDefault)
 	local current = outputOf(gitConfig .. "--local --get core.hooksPath")
 	if current == "" then
 		current = nil
+	end
+	-- One folder of hooks for all of a person's clones (git config --global): FRT's, set in this clone, would silence it,
+	-- so a plain setup leaves it on, as it does a clone's own setting.
+	local everywhere = not current and outputOf(gitConfig .. "--get core.hooksPath") or ""
+	if bByDefault and everywhere ~= "" and not isFrtHooksPath(everywhere) then
+		return refuse("core.hooksPath is " .. everywhere .. " for all your clones, and FRT's hooks would silence that " ..
+			"folder's here (FRT.bat setup --hooks turns them on all the same)")
 	end
 	if value == "off" then
 		if not runCommand(gitConfig .. "--local frt.hooks off") then
