@@ -143,9 +143,12 @@ inline constexpr FStringLiteral IeeeStrictArgument = "-Gis";
 // for some 15-20 frames - a cold start after a long shader compile, another GPU client, a heavy profile - and swaps in
 // code about twice as fast that rounds differently: primary hits move by tens of ulps on most pixels, and from the
 // frame of the swap on the image is another one, which the denoiser's and the TAA's histories carry on. Precise code
-// rounds the same in every compilation, so a swap changes the speed and no longer the image. The raster image keeps
-// its programs as they are (no swap was seen to move it), and so does the post-process after the upscaler, which a
-// path-traced capture's HDR image does not include.
+// rounds the same in every compilation, so a swap changes the speed and no longer the image.
+//
+// The raster image keeps its plain programs, so a swap can still move it: beside another program that loads the GPU,
+// Demo's raster capture was another image in 16 of 21 runs (2026-12-25, rel-RMSE up to 1.2e-4), and one image in 9 of 9
+// with IEEE strictness on every program. So raster captures are recorded and compared on a quiet GPU only. The
+// post-process after the upscaler keeps its programs too; a path-traced capture's HDR image does not include it.
 FRT_CORE_API rhi::SShaderCompileDesc MakeIeeeStrictShaderDesc (
 	FStringView RelativePath,
 	FStringView EntryPoint,
