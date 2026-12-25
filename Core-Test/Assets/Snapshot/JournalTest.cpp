@@ -4,8 +4,9 @@
 // a journal that continues another snapshot is ignored; after a full write, Restart - or the restart a worker
 // prepares - keeps exactly the commits the snapshot's view did not hold, and the prepared one hands the replaced journal's
 // handle back for its caller to close; a failed append breaks the journal until a full write, and loses no commit; a delta
-// larger than one frame is split and joined again; types are stored by name, and a name this build does not know
-// waits Schemaless; a snapshot that lost its rule outputs replays no rule hashes.
+// larger than one frame is split and joined again; the commits of several processes in one journal are told apart, so a delta is
+// judged in the view its own process had, or in none, as is one of a process that had other mounts; types are stored by name, and
+// a name this build does not know waits Schemaless; a snapshot that lost its rule outputs replays no rule hashes.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -371,9 +372,9 @@ namespace
 constexpr FStringLiteral AmmoPath = "/Project/Data/Ammo.frt";
 
 // A table whose rows have these keys, each with the id of the key after it (the key itself: a row that was never renamed).
-SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringView>> Rows)
+SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringView>> Rows, FStringView Path = AmmoPath)
 {
-	SRecordUpsert table = MakeRecord(AmmoPath, reflect::core_types::Get().DataTable, "Document");
+	SRecordUpsert table = MakeRecord(Path, reflect::core_types::Get().DataTable, "Document");
 	for (const auto& [key, idOf] : Rows)
 	{
 		table.SubEntries.push_back(SSubEntryDecl { FString(key), MakeRowId(idOf), test::CScopedTestTypes::Find<test::documents::SAmmoRow>(),
@@ -381,17 +382,17 @@ SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringVie
 	}
 	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
 	SRegistryDelta delta;
-	delta.FileUpserts.push_back(MakeFile(AmmoPath));
+	delta.FileUpserts.push_back(MakeFile(Path));
 	delta.RecordUpserts.push_back(std::move(table));
 	return delta;
 }
 
-// A weapon at Path whose validators passed in View, with a reference to the row of that key.
-void AddWeapon (SRegistryDelta& Delta, FStringView Path, FStringView Key, const std::shared_ptr<const CRegistryView>& View)
+// A weapon at Path whose validators passed in View, with a reference to the row of that key in Table.
+void AddWeapon (SRegistryDelta& Delta, FStringView Path, FStringView Key, const std::shared_ptr<const CRegistryView>& View, FStringView Table = AmmoPath)
 {
 	SEdgeDecl edge;
-	edge.Target = SAssetId { MakeProvisionalGuid(AmmoPath), MakeRowId(Key) };
-	edge.TargetPath = FString(AmmoPath);
+	edge.Target = SAssetId { MakeProvisionalGuid(Table), MakeRowId(Key) };
+	edge.TargetPath = FString(Table);
 	edge.Flags = EDepFlags::Declared | EDepFlags::Row;
 	edge.FieldPath = "Ammo";
 	SRecordUpsert weapon = MakeRecord(Path, test::CScopedTestTypes::Find<test::documents::SWeaponData>(), "Document");
@@ -464,6 +465,208 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordWhoseViewIsOlderThanTheSnapshot
 	CRegistryStore loaded;
 	ASSERT_TRUE(Load(loaded).Files[0].bJournalUsed);
 	EXPECT_TRUE(IsStale(loaded, "/Project/ByMoney.frt"));
+}
+
+/**
+ * Three processes and one journal. The first commits once without a frame (a compaction, as a delta of another snapshot's
+ * mounts does), and its mounts are not replayed: the second starts from a lower revision than the first reached. A weapon is
+ * analyzed there while its table still stands, and commits after the table has gone; the process ends before the weapon's next
+ * Analyze. The third finds the view the weapon was analyzed in among the second's commits, not among the first's of those numbers.
+ */
+TEST_F(JournalTest, AReplayLooksForAViewAmongTheCommitsOfTheProcessThatHadIt)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const uint64 base = Store.GetRevision();
+	const auto start = [&] (CRegistryStore& Process, CRegistryJournal& Of)   // as CAssetRegistry does
+	{
+		ASSERT_TRUE(Load(Process).AnyLoaded());
+		ASSERT_TRUE(Of.Open(Journal, ProjectId, base, {}));
+		SRegistryDelta mounts = MakeMountsDelta();
+		mounts.Mounts.push_back(MakeMount("Plugin.Trees", FirstPluginMountId, true));   // as in the snapshot
+		CommitJournaled(Process, Of, std::move(mounts));
+	};
+	{
+		CRegistryStore first;
+		CRegistryJournal journal;
+		start(first, journal);
+		CommitJournaled(first, journal, MakeEdit(1u));
+		first.CompactTables();
+		CommitJournaled(first, journal, MakeEdit(2u));
+		CommitJournaled(first, journal, MakeAmmo({ { "Money", "Money" } }));
+		ASSERT_EQ(first.GetRevision(), base + 5u);
+	}
+	CRegistryStore second;
+	{
+		CRegistryJournal journal;
+		start(second, journal);
+		ASSERT_EQ(second.GetRevision(), base + 4u) << "three commits replayed, and the mounts";
+		const std::shared_ptr<const CRegistryView> view = second.Acquire();
+		SRegistryDelta removal;
+		removal.FileRemoves.push_back(FString(AmmoPath));
+		CommitJournaled(second, journal, std::move(removal));
+		SRegistryDelta weapon;
+		AddWeapon(weapon, "/Project/ByMoney.frt", "Money", view);
+		CommitJournaled(second, journal, std::move(weapon));
+	}
+	EXPECT_TRUE(IsStale(second, "/Project/ByMoney.frt")) << "it passed on a row that went before its commit";
+
+	const SJournalContents contents = ReadJournal(Journal);
+	EXPECT_EQ(contents.Revisions, (std::vector<uint64> { base + 1u, base + 2u, base + 4u, base + 5u, base + 4u, base + 5u, base + 6u }));
+	EXPECT_EQ(contents.ValidatedAfter, (std::vector<uint32> { 0u, 1u, 2u, 3u, 4u, 5u, 5u }));
+	CRegistryStore third;
+	ASSERT_TRUE(Load(third).Files[0].bJournalUsed);
+	EXPECT_TRUE(IsStale(third, "/Project/ByMoney.frt"));
+	ExpectSameContent(second.Live(), third.Live());
+}
+
+// Where one process's commits end and the next one's begin: where the revisions do not rise, and at the mounts each start commits
+// first. A view from before a run is what its process loaded, all the commits before the run; but where the revisions rise into
+// the mounts, a view older than them might be of the same process, and none is named.
+TEST_F(JournalTest, AViewIsSoughtAmongTheCommitsOfItsOwnProcessAndNotNamedWhereThoseCannotBeTold)
+{
+	struct SCommit
+	{
+		uint64 Revision;
+		uint64 ValidatedAt;
+		bool bStart;
+		uint32 After;   // wanted
+	};
+	const SCommit commits[] = {
+		{ 101u, 0u, true, 0u }, { 102u, 0u, false, 1u }, { 104u, 0u, false, 2u }, { 105u, 102u, false, 2u }, { 106u, 100u, false, 0u },
+		{ 104u, 0u, true, 5u }, { 105u, 0u, false, 6u }, { 107u, 104u, false, 6u }, { 108u, 103u, false, 5u }, { 109u, 105u, false, 7u },
+		{ 200u, 0u, true, 10u }, { 201u, 0u, false, 11u }, { 203u, 200u, false, 11u }, { 204u, 150u, false, 10u },
+		{ 205u, 105u, false, ViewBeforeJournal }, { 206u, 99u, false, ViewBeforeJournal },
+		{ 150u, 0u, false, 16u }, { 152u, 150u, false, 17u }, { 153u, 149u, false, 16u },
+		{ 153u, 0u, true, 19u }, { 155u, 153u, false, 20u }, { 156u, 152u, false, 19u } };
+	CRegistryJournal journal;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, 100u, {}));
+	std::vector<uint32> wanted;
+	for (const SCommit& commit : commits)
+	{
+		SRegistryDelta delta = commit.bStart ? MakeMountsDelta() : MakeEdit(static_cast<uint32>(wanted.size()));
+		delta.ValidatedAtRevision = commit.ValidatedAt;
+		ASSERT_TRUE(journal.Append(delta, commit.Revision));
+		wanted.push_back(commit.After);
+	}
+	journal.Close();
+	EXPECT_EQ(ReadJournal(Journal).ValidatedAfter, wanted);
+}
+
+/**
+ * A plugin that is away for a while (a branch without it), or is new since the snapshot. A process that took other mounts from the
+ * snapshot than are taken here went on with the journal, and no view that the replay makes is one its validators looked in. A record
+ * it brought is analyzed again when it has a reference, also when its last delta is an evaluation without validators. What a process
+ * with the same mounts brought is judged as ever, in the same journal too.
+ */
+TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr FStringLiteral treesAmmo = "/Plugin.Trees/Ammo.frt";
+	constexpr FStringLiteral rocksAmmo = "/Plugin.Rocks/Ammo.frt";
+	Store.Commit(MakeAmmo({ { "Money", "Money" } }, treesAmmo));
+	ASSERT_TRUE(WriteSnapshot(Store.Live(), {}, Snapshot, ProjectId, 0u));
+	const SSnapshotSource sources[] = { SSnapshotSource { Snapshot, ProjectId } };
+
+	const std::vector<SMountUpsert> bare = MakeMountsDelta().Mounts;
+	std::vector<SMountUpsert> trees = bare;
+	trees.push_back(MakeMount("Plugin.Trees", FirstPluginMountId, true));
+	std::vector<SMountUpsert> folded = bare;
+	folded.push_back(MakeMount("Plugin.Trees", FirstPluginMountId));
+	std::vector<SMountUpsert> rocks = trees;
+	rocks.push_back(MakeMount("Plugin.Rocks", FirstPluginMountId + 1u));
+	// A process with these mounts, which ends without a full write: a weapon's Analyze, and its evaluation again by the rules alone.
+	// bWriter: the one that wrote the snapshot, whose start is not in the journal.
+	const auto run = [&] (const std::vector<SMountUpsert>& Mounts, FStringView Path, FStringView Table, bool bFailed, bool bWriter = false)
+	{
+		CRegistryStore process;
+		ASSERT_TRUE(LoadSnapshots(process, sources, Mounts).AnyLoaded());
+		CRegistryJournal journal;
+		ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
+		if (!bWriter)
+		{
+			SRegistryDelta start;
+			start.Mounts = Mounts;
+			CommitJournaled(process, journal, std::move(start));
+		}
+		if (Table == rocksAmmo)
+		{
+			CommitJournaled(process, journal, MakeAmmo({ { "Money", "Money" } }, rocksAmmo));
+		}
+		SRegistryDelta weapon;
+		AddWeapon(weapon, Path, "Money", process.Acquire(), Table);
+		if (bFailed)
+		{
+			weapon.Problems.push_back(SProblemsSet { FString(Path), EProblemSource::Analyze, { MakeWarning(Path, "no such ammo", Data007) } });
+		}
+		SRegistryDelta again = weapon;
+		again.ValidatedAtRevision = 0u;
+		again.ValidatedIn = nullptr;
+		again.RecordUpserts[0].RuleLabels = { "Weapons" };
+		CommitJournaled(process, journal, std::move(weapon));
+		CommitJournaled(process, journal, std::move(again));
+		EXPECT_FALSE(IsStale(process, Path)) << "its validators saw what it has";
+	};
+
+	struct SCase
+	{
+		FStringView Name;
+		const std::vector<SMountUpsert>& Then;
+		const std::vector<SMountUpsert>& Now;
+		FStringView Table;
+		bool bFailed;
+		bool bAgain;   // wanted
+		bool bWriter = false;
+	};
+	const SCase cases[] = {
+		{ "failed while the plugin was away", bare, trees, treesAmmo, true, true },
+		{ "failed while the plugin's volume had another case rule, so that nothing of the snapshot's was taken", folded, trees, treesAmmo, true, true },
+		{ "passed before the plugin went", trees, bare, treesAmmo, false, true },
+		{ "passed in the process that wrote the snapshot, before the plugin went", trees, bare, treesAmmo, false, true, true },
+		{ "passed on a plugin the snapshot does not hold", rocks, rocks, rocksAmmo, false, true },
+		{ "passed, the plugin there then and now", trees, trees, treesAmmo, false, false },
+		{ "passed in the process that wrote the snapshot", trees, trees, treesAmmo, false, false, true },
+		{ "failed, the plugin away then and now", bare, bare, treesAmmo, true, false } };
+	for (const SCase& test : cases)
+	{
+		SCOPED_TRACE(test.Name.ToStdString());
+		ASSERT_TRUE(platform::RemoveFile(Journal));
+		run(test.Then, "/Project/First.frt", test.Table, test.bFailed, test.bWriter);
+		run(trees, "/Project/Second.frt", treesAmmo, false);
+		CRegistryStore next;
+		const SSnapshotFileReport report = LoadSnapshots(next, sources, test.Now).Files[0];
+		ASSERT_TRUE(report.bJournalUsed) << report.JournalMessage.CStr();
+		EXPECT_EQ(IsStale(next, "/Project/First.frt"), test.bAgain);
+		EXPECT_EQ(IsStale(next, "/Project/Second.frt"), &test.Now == &bare) << "of a process that had Plugin.Trees, as the snapshot has";
+	}
+}
+
+// The views a replay makes again hold the pages that later commits copied: each goes with the last delta that names it.
+TEST_F(JournalTest, AReplayedDeltaIsGoneWithItsViewOnceItIsCommitted)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryJournal journal;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
+	const std::shared_ptr<const CRegistryView> view = Store.Acquire();
+	CommitJournaled(Store, journal, MakeAmmo({ { "Money", "Money" } }));
+	SRegistryDelta weapon;
+	AddWeapon(weapon, "/Project/ByMoney.frt", "Money", view);
+	CommitJournaled(Store, journal, std::move(weapon));
+	journal.Close();
+
+	const SSnapshotSource sources[] = { SSnapshotSource { Snapshot, ProjectId } };
+	SLoadedSnapshots loaded = ReadSnapshots(sources);
+	ASSERT_EQ(loaded.JournalDeltas.size(), 2u);
+	ASSERT_EQ(loaded.JournalDeltas[1].ValidatedAtRevision, ValidatedBeforeAnEarlierCommit);
+	CRegistryStore next;
+	AdoptSnapshots(next, std::move(loaded));
+	ExpectSameContent(Store.Live(), next.Live());
+	for (const SRegistryDelta& delta : loaded.JournalDeltas)
+	{
+		EXPECT_TRUE(delta.IsEmpty() && delta.ValidatedIn == nullptr);
+	}
 }
 
 TEST_F(JournalTest, AJournalKeepsOnlyItsSnapshotsMounts)

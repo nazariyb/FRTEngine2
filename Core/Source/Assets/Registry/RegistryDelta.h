@@ -311,8 +311,8 @@ struct SIdLedgerSet
 
 // SRegistryDelta::ValidatedAtRevision of a delta read back from a journal whose validators looked things up before some
 // earlier commit of the process that journaled it. A replay gives such a delta its view (ValidatedIn, AdoptSnapshots), but for
-// one older than the snapshot under the journal: the store then counts every target of the records the delta brings as
-// changed since, those of records that passed too.
+// one older than the snapshot under the journal, or of a process that had other mounts: the store then counts every target of the
+// records the delta brings as changed since, those of records that passed too.
 inline constexpr uint64 ValidatedBeforeAnEarlierCommit = ~uint64(0);
 
 class CRegistryView;

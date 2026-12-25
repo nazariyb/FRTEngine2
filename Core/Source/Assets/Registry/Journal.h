@@ -116,8 +116,9 @@ struct SJournalContents
 	uint64 JournalBase = 0u;
 	std::vector<SRegistryDelta> Deltas;   // whole commits, in file order
 	std::vector<uint64> Revisions;        // per delta: the revision its process committed it at
-	// Per delta: how many of the Deltas are in the view its validators looked in (SRegistryDelta::ValidatedAtRevision), those
-	// before it when it names none. ViewBeforeJournal: that view is older than JournalBase.
+	// Per delta: how many of the Deltas are in the view its validators looked in (SRegistryDelta::ValidatedAtRevision, sought among
+	// the commits of the delta's own process), those before it when it names none. ViewBeforeJournal: that view is older than
+	// JournalBase, or it cannot be told which commits it follows.
 	std::vector<uint32> ValidatedAfter;
 	uint64 ValidBytes = 0u;           // the header and the whole commits
 	uint64 FileBytes = 0u;

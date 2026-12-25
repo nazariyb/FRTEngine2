@@ -1139,6 +1139,18 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 	bool bDecodeFailed = false;
 	size_t decodedEnd = JournalHeaderBytes;
 	TDecodedTypeCache typeCache;
+	/**
+	 * Revisions are each process's own, and a journal that the next process goes on with holds the commits of several. Within one
+	 * they rise, so where they do not, another's commits begin (run); a view from before those is what that process had loaded,
+	 * all the commits before them. They may also rise into another's: a process begins at the base plus what it replayed, below
+	 * the last one's end when that one made commits without a frame or with nothing to replay (the mounts of its start), but
+	 * above it when another file's snapshot is newer or a type table was refreshed first. There the search over both is right:
+	 * the first commit of every start is its mounts', journaled, and no validator gets a view from before it
+	 * (CAssetRegistry::OnLoaded), so each view of the later process is newer than every commit of the earlier. A view older than
+	 * the last mounts in the run (start) fits no process, and is not named.
+	 */
+	size_t run = 0u;
+	size_t start = 0u;
 	const size_t validEnd = ForEachCommit(*bytes, JournalHeaderBytes, bDecode, [&] (SCommitSpan&& Commit)
 	{
 		if (bDecodeFailed)
@@ -1156,9 +1168,12 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 			// The validators' view against the commit's own revision, in the journal's numbering, which the replaying
 			// store does not share: it can make the view again from the commits it replays, by their number.
 			const uint64 validated = delta->ValidatedAtRevision;
-			const auto seen = validated != 0u ? std::upper_bound(contents.Revisions.begin(), contents.Revisions.end(), validated) : contents.Revisions.end();
-			contents.ValidatedAfter.push_back(validated != 0u && validated < contents.JournalBase ? ViewBeforeJournal
-				: static_cast<uint32>(seen - contents.Revisions.begin()));
+			const auto first = contents.Revisions.begin();
+			const size_t index = contents.Revisions.size();
+			run = index != 0u && Commit.Revision <= contents.Revisions.back() ? index : run;
+			start = !delta->Mounts.empty() ? index : start;
+			const size_t seen = validated != 0u ? static_cast<size_t>(std::upper_bound(first + static_cast<ptrdiff_t>(run), contents.Revisions.end(), validated) - first) : index;
+			contents.ValidatedAfter.push_back(validated != 0u && (validated < contents.JournalBase || seen < start) ? ViewBeforeJournal : static_cast<uint32>(seen));
 			delta->ValidatedAtRevision = validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
 			contents.Deltas.push_back(std::move(*delta));
 		}

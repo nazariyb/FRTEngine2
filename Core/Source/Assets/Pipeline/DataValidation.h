@@ -109,5 +109,7 @@ FRT_CORE_API void RunValidators (reflect::TypeId Type, const void* Object, const
  * where the registry resolves a reference by it (REF006); such a lookup, and one that finds nothing, reads the alias entries.
  */
 [[nodiscard]] FRT_CORE_API reflect::SValidateLookup MakeViewLookup (const CRegistryView& View) noexcept;
+// The record, row or sub-asset that GetTag of those lookups reads for Asset (RowId 0).
+[[nodiscard]] std::optional<SRecordId> FindLookedUp (const CRegistryView& View, SAssetId64 Asset);
 }
 }

@@ -242,7 +242,9 @@ struct SLoadedSnapshots
 {
 	SRegistryImage Image;
 	std::vector<SRegistryDelta> JournalDeltas;
-	std::vector<uint32> ValidatedAfter;   // per delta: how many of them make the view of its validators (SJournalContents)
+	// Per delta: how many of them make the view of its validators (SJournalContents); ViewBeforeJournal also for each delta of a
+	// process that had other mounts than are replayed here.
+	std::vector<uint32> ValidatedAfter;
 	uint64 Revision = 0u;
 	std::vector<SSnapshotFileReport> Files;
 	double ReadMs = 0.0;         // file reads (on a pool, where files are read at once: the longest one)
