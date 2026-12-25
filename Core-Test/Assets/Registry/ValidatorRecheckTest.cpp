@@ -820,8 +820,9 @@ TEST(ValidatorRecheckTest, AStepThatEndsWithAnotherOfAnOlderViewIsJudgedInItsOwn
 	const uint64 committed = registry.GetCounters().Committed;
 	ASSERT_TRUE(registry.WaitUntilSettled(60.0));   // in slices long enough for every step
 	EXPECT_EQ(probe.WeaponComputes.load() - weaponBefore, WeaponCount);
-	EXPECT_LT(registry.GetCounters().Committed - committed, WeaponCount + 5u)
-		<< "each weapon as Analyze left it, the first step's result, the other steps' together; room for a slice that a busy machine cut short";
+	const uint64 commits = registry.GetCounters().Committed - committed;
+	EXPECT_GE(commits, WeaponCount + 2u) << "each weapon as Analyze left it, the first step's result, the other steps' together";
+	EXPECT_LT(commits, WeaponCount + 5u) << "room for a slice that a busy machine cut short";
 	for (const FString& path : weapons)
 	{
 		EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), path), ERecordFlags::TagsPending));
