@@ -7,7 +7,8 @@
 // - analyzing the flagged records again, until none is flagged, ends after a few rounds with every stored verdict what the
 //   present view gives;
 // - a validator's own lookups (validation::MakeViewLookup) find what the test says a reference leads to;
-// - after a crash the last full write and the journal give a store that says the same and flags the same records.
+// - after a crash the last full write and the journal give a store that says the same and flags the same records, also when the
+//   processes since that write were several, each with commits that no journal holds.
 // The world: tables with pinned and renamed rows, some with references of their own; models with sub-assets, some renamed;
 // weapons that reference by id, path, label, name, row, former path, former name, alias and retired id, or by what is not there.
 // The deltas: one to four records in random order, new, edited in place, rewritten, moved, removed (with their file or
@@ -65,6 +66,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/Snapshot.h"
+#include "Platform/FileSystem.h"
 #include "Platform/Process.h"
 
 using namespace frt;
@@ -141,9 +143,11 @@ struct SStep
 	bool bEndSteps = true;        // the main-thread steps that wait end after this delta, each judged in the view it began with
 	bool bSettle = true;          // the flagged records are analyzed again before the next step
 	bool bCompact = false;
+	bool bReloadLedgers = false;  // the id ledgers are committed alone before, as they are: no journal holds that commit
 	bool bSnapshot = false;       // a full write: the journal starts again at this state
 	bool bRestart = false;
 	bool bCrash = false;          // a restart from the last full write and the journal of the commits since
+	bool bContinue = false;       // the process after the crash goes on with that journal, without a full write
 	bool bCompareFresh = false;
 };
 
@@ -664,6 +668,15 @@ struct SFailure
 	std::string Text;
 };
 
+// A commit as its process journaled it.
+struct SJournaled
+{
+	uint64 Revision = 0u;
+	SRegistryDelta Delta;
+	uint32 Seen = 0u;       // how many of the journal's commits its validators' view held (SJournalContents::ValidatedAfter)
+	bool bStart = false;    // another process's first one
+};
+
 class CRun
 {
 public:
@@ -754,11 +767,17 @@ private:
 		}
 		if (InStep.bCrash && !bLedgers)
 		{
-			Crash();
+			Crash(InStep.bContinue);
 		}
 		else if (InStep.bRestart || InStep.bCrash)
 		{
 			Restart();
+		}
+		if (InStep.bReloadLedgers)
+		{
+			SRegistryDelta reload;
+			reload.IdLedgers = Ledgers;
+			Commit(std::move(reload));
 		}
 		// A record's Analyze never commits after one that began later (CAssetRegistry drops its result), and a scan that commits
 		// it as its view has it began after its last commit (a mount has one at a time).
@@ -883,10 +902,14 @@ private:
 
 	void Commit (SRegistryDelta&& Delta, bool bReplaced = false)
 	{
-		if (!Delta.IsEmpty())
+		std::vector<SIdLedgerSet> ledgers = std::exchange(Delta.IdLedgers, {});
+		if (!Delta.IsEmpty())   // as CAssetRegistry: a delta of id ledgers alone is not journaled
 		{
-			Journal.emplace_back(Store->GetRevision() + 1u, Delta);
+			const uint32 before = static_cast<uint32>(Journal.size());
+			const auto held = Delta.ValidatedIn != nullptr ? Held.find(Delta.ValidatedIn->GetRevision()) : Held.end();
+			Journal.push_back(SJournaled { Store->GetRevision() + 1u, Delta, Delta.ValidatedIn == nullptr ? before : held != Held.end() ? held->second : ViewBeforeJournal });
 		}
+		Delta.IdLedgers = std::move(ledgers);
 		Store->Commit(std::move(Delta));
 		const CRegistryView& live = Store->Live();
 		for (const FString& path : Store->GetLastCommitStats().RevalidateFiles)
@@ -953,7 +976,7 @@ private:
 		}
 		FlaggedAt = std::move(flagged);
 		CheckPins(live);
-		History.push_back(Store->Acquire());
+		AddView();
 		for (auto& [path, began] : Waiting)
 		{
 			began = began != nullptr ? began : History.back();   // a step begins once its record is in
@@ -962,6 +985,13 @@ private:
 		{
 			History.erase(History.begin());
 		}
+	}
+
+	// The view of the last commit, and how much of the journal it holds.
+	void AddView ()
+	{
+		History.push_back(Store->Acquire());
+		Held[History.back()->GetRevision()] = static_cast<uint32>(Journal.size());
 	}
 
 	// A pin that a REF002 offers is one its table can take.
@@ -1040,60 +1070,58 @@ private:
 		Image = Store->Live().ExportImage({});
 		ImageRevision = Store->GetRevision();
 		Journal.clear();
+		Held.clear();
+		Held[ImageRevision] = 0u;
 		bLedgers = HasLedgers();
 	}
 
 	/**
-	 * The process ends without a full write: the next one loads the last and its journal (a real file: what a commit's
-	 * validators saw is told by revisions that only it has), and flags the records this one had flagged, no more and no less;
-	 * those a main-thread step was to end are stored flagged. A delta whose view is older than the full write cannot be judged,
-	 * so its records may be flagged beside those.
+	 * The process ends without a full write: the next one loads the last and its journal (real files: what a commit's
+	 * validators saw is told by revisions that only the journal has), and flags the records this one had flagged, no more and no
+	 * less; those a main-thread step was to end are stored flagged. A delta whose view is older than the full write cannot be
+	 * judged, so its records may be flagged beside those. The journal says of every other which of its commits that view held,
+	 * whichever process it was.
 	 */
-	void Crash ()
+	void Crash (bool bContinue)
 	{
-		const std::filesystem::path path = std::filesystem::temp_directory_path() / FString::Format("FRT random edits {}.journal", platform::GetCurrentProcessId()).ToPath();
+		const std::filesystem::path path = std::filesystem::temp_directory_path() / FString::Format("FRT random edits {}.snapshot", platform::GetCurrentProcessId()).ToPath();
+		const SGuid project = GuidOf(EKind::Table, 0u);
 		std::error_code ec;
-		std::filesystem::remove(path, ec);
+		std::filesystem::remove(GetJournalPath(path), ec);
+		FString error;
+		bool bWritten = platform::WriteFileBytes(path, EncodeSnapshot(Image, project, ImageRevision, 0u), true, &error);
+		std::set<FString> unknown;
 		{
 			CRegistryJournal journal;
-			FString error;
-			if (!journal.Open(path, GuidOf(EKind::Table, 0u), ImageRevision, {}, &error))
+			for (const SJournaled& commit : Journal)
 			{
-				Fail("journal", std::string(error.CStr()) + "\n");
-				return;
-			}
-			for (const auto& [revision, delta] : Journal)
-			{
-				journal.Append(delta, revision);
-			}
-		}
-		SJournalContents contents = ReadJournal(path);
-		std::filesystem::remove(path, ec);
-		if (contents.Deltas.size() != Journal.size())
-		{
-			Fail("journal", "it holds " + std::to_string(contents.Deltas.size()) + " commits of " + std::to_string(Journal.size()) + "\n");
-			return;
-		}
-		std::set<FString> unknown;
-		for (size_t i = 0u; i < contents.Deltas.size(); ++i)
-		{
-			for (const SRecordUpsert& upsert : contents.Deltas[i].RecordUpserts)
-			{
-				if (contents.ValidatedAfter[i] == ViewBeforeJournal)
+				bWritten = bWritten && ((journal.IsOpen() && !commit.bStart) || journal.Open(GetJournalPath(path), project, ImageRevision, {}, &error))
+					&& journal.Append(commit.Delta, commit.Revision, &error);
+				if (commit.Seen == ViewBeforeJournal)
 				{
-					unknown.insert(upsert.FileMountPath);
-				}
-			}
-			for (const SComputedTagsSet& computed : contents.Deltas[i].ComputedTags)
-			{
-				if (contents.ValidatedAfter[i] == ViewBeforeJournal)
-				{
-					unknown.insert(computed.FileMountPath);
+					for (const SRecordUpsert& upsert : commit.Delta.RecordUpserts)
+					{
+						unknown.insert(upsert.FileMountPath);
+					}
+					for (const SComputedTagsSet& computed : commit.Delta.ComputedTags)
+					{
+						unknown.insert(computed.FileMountPath);
+					}
 				}
 			}
 		}
 		auto loaded = std::make_unique<CRegistryStore>();
-		AdoptSnapshots(*loaded, SLoadedSnapshots { std::move(Image), std::move(contents.Deltas), std::move(contents.ValidatedAfter), ImageRevision, {}, 0.0, 0.0 });
+		const SSnapshotSource sources[] = { SSnapshotSource { path, project } };
+		const SSnapshotFileReport report = LoadSnapshots(*loaded, sources).Files[0];
+		const std::vector<uint32> seen = ReadJournal(GetJournalPath(path)).ValidatedAfter;
+		std::filesystem::remove(path, ec);
+		std::filesystem::remove(GetJournalPath(path), ec);
+		if (!bWritten || report.State != ESnapshotFileState::Loaded || report.JournalCommits != Journal.size())
+		{
+			Fail("journal", std::string(error.CStr()) + report.Message.CStr() + report.JournalMessage.CStr() + "; " + std::to_string(report.JournalCommits) + " commits of "
+				+ std::to_string(Journal.size()) + " are read\n");
+			return;
+		}
 		for (const auto& [file, record] : World)
 		{
 			SAssetData live;
@@ -1116,24 +1144,42 @@ private:
 		{
 			Fail("crash differs", "the next process says something else after a crash\n" + DifferenceOf(before, after, "after"));
 		}
-		Begin(std::move(loaded));
+		for (size_t i = 0u; i < seen.size(); ++i)
+		{
+			if (seen[i] != Journal[i].Seen)
+			{
+				Fail("crash view", "commit " + std::to_string(i) + " of the journal, at revision " + std::to_string(Journal[i].Revision) + ", was validated after "
+					+ std::to_string(Journal[i].Seen) + " of its commits, and the journal says " + std::to_string(seen[i]) + "\n");
+			}
+		}
+		Begin(std::move(loaded), bContinue);
 	}
 
 	void Restart ()
 	{
-		Begin(Adopt());
+		Begin(Adopt(), false);
 	}
 
-	// The next process, over what the last one left.
-	void Begin (std::unique_ptr<CRegistryStore>&& Next)
+	// The next process, over what the last one left. bContinue: with its journal, else after a full write.
+	void Begin (std::unique_ptr<CRegistryStore>&& Next, bool bContinue)
 	{
 		Store = std::move(Next);
-		WriteSnapshot();
+		if (bContinue)
+		{
+			// The first commit of every start (CAssetRegistry::OnLoaded): it is journaled, and a replay leaves it out.
+			Journal.push_back(SJournaled { Store->GetRevision() + 1u, MakeMountsDelta(), static_cast<uint32>(Journal.size()), true });
+			Store->Commit(MakeMountsDelta());
+		}
+		else
+		{
+			WriteSnapshot();
+		}
 		WrittenAt.clear();
 		AnalyzedIn.clear();
 		Waiting.clear();
 		History.clear();
-		History.push_back(Store->Acquire());
+		Held.clear();   // the next process numbers its commits anew
+		AddView();
 		for (auto& [path, view] : JudgedIn)
 		{
 			view = History.back();
@@ -1183,10 +1229,11 @@ private:
 	std::map<FString, std::shared_ptr<const CRegistryView>> Waiting;         // the TagsPending records, and the view their steps began in
 	std::set<FString> BareFiles;                                             // files whose records went without them
 	std::map<FString, uint64> FlaggedAt;                                     // the StaleTags records, and since which revision
-	std::vector<SIdLedgerSet> Ledgers;
+	std::vector<SIdLedgerSet> Ledgers { SIdLedgerSet { "Project", {}, {} }, SIdLedgerSet { "Engine", {}, {} } };
 	SRegistryImage Image;                                                    // the last full write, the commits since, and whether
 	uint64 ImageRevision = 0u;                                               // a ledger said anything meanwhile
-	std::vector<std::pair<uint64, SRegistryDelta>> Journal;
+	std::vector<SJournaled> Journal;
+	std::map<uint64, uint32> Held;                                           // how many of the Journal's each view of this process holds, by revision
 	bool bLedgers = false;
 	std::optional<SFailure> Failure;
 	size_t Step = 0u;
@@ -1639,12 +1686,19 @@ private:
 		step.bCompact = OneIn(25u);
 		step.bSnapshot = OneIn(10u);
 		step.bRestart = OneIn(25u);
-		step.bCrash = OneIn(12u);
+		step.bCrash = OneIn(CrashOneIn);
+		step.bContinue = !OneIn(4u);
+		step.bReloadLedgers = OneIn(3u);
+		if (step.bCrash)
+		{
+			CrashOneIn = step.bContinue ? 4u : 12u;   // soon again, before a full write ends the journal of several processes
+		}
 		return step;
 	}
 
 	std::mt19937 Random;
 	const bool bWithLedgers;
+	uint32 CrashOneIn = 12u;
 	FWorld World;
 };
 
@@ -1698,10 +1752,12 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bReanalyze, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return !std::exchange(All[s].bSettle, true); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCompact, false); });
+			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bReloadLedgers, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return !std::exchange(All[s].bEndSteps, true); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bSnapshot, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bRestart, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCrash, false); });
+			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bContinue, false); });
 			bAny |= attempt([s] (std::vector<SStep>& All) { return std::exchange(All[s].bCompareFresh, false); });
 			for (size_t l = 0u; Steps[s].Ledgers && l < Steps[s].Ledgers->size(); ++l)
 			{
@@ -1780,7 +1836,8 @@ std::string TextOf (const std::vector<SStep>& Steps)
 		text += "  step " + std::to_string(i) + (step.ViewAge != 0u ? " validated " + std::to_string(step.ViewAge) + " commits ago" : "")
 			+ (step.bMetaOnly ? ", the metas alone" : "") + (step.bReanalyze ? " with the flagged records" : "") + (step.bEndSteps ? "" : ", main-thread steps still wait")
 			+ (step.bSettle ? "" : ", not settled") + (step.bCompact ? ", after a compaction" : "") + (step.bSnapshot ? ", after a full write" : "")
-			+ (step.bCrash ? ", after a crash" : step.bRestart ? ", after a restart" : "") + (step.bCompareFresh ? ", compared with a new store" : "") + "\n";
+			+ (step.bCrash ? ", after a crash" : step.bRestart ? ", after a restart" : "") + (step.bCrash && step.bContinue ? " whose journal goes on" : "")
+			+ (step.bReloadLedgers ? ", after the ledgers alone" : "") + (step.bCompareFresh ? ", compared with a new store" : "") + "\n";
 		for (const SEdit& edit : step.Edits)
 		{
 			text += std::string("    ") + edit.Path.CStr();

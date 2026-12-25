@@ -4,7 +4,8 @@
 // a journal that continues another snapshot is ignored; after a full write, Restart - or the restart a worker
 // prepares - keeps exactly the commits the snapshot's view did not hold, and the prepared one hands the replaced journal's
 // handle back for its caller to close; a failed append breaks the journal until a full write, and loses no commit; a delta
-// larger than one frame is split and joined again; types are stored by name, and a name this build does not know
+// larger than one frame is split and joined again; the commits of several processes in one journal are told apart, so a delta is
+// judged in the view its own process had, or in none; types are stored by name, and a name this build does not know
 // waits Schemaless; a snapshot that lost its rule outputs replays no rule hashes.
 #include <gtest/gtest.h>
 
@@ -464,6 +465,117 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordWhoseViewIsOlderThanTheSnapshot
 	CRegistryStore loaded;
 	ASSERT_TRUE(Load(loaded).Files[0].bJournalUsed);
 	EXPECT_TRUE(IsStale(loaded, "/Project/ByMoney.frt"));
+}
+
+/**
+ * Three processes and one journal. The first commits once without a frame (a compaction, as a delta of another snapshot's
+ * mounts does), and its mounts are not replayed: the second starts from a lower revision than the first reached. A weapon is
+ * analyzed there while its table still stands, and commits after the table has gone; the process ends before the weapon's next
+ * Analyze. The third finds the view the weapon was analyzed in among the second's commits, not among the first's of those numbers.
+ */
+TEST_F(JournalTest, AReplayLooksForAViewAmongTheCommitsOfTheProcessThatHadIt)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const uint64 base = Store.GetRevision();
+	const auto start = [&] (CRegistryStore& Process, CRegistryJournal& Of)   // as CAssetRegistry does
+	{
+		ASSERT_TRUE(Load(Process).AnyLoaded());
+		ASSERT_TRUE(Of.Open(Journal, ProjectId, base, {}));
+		CommitJournaled(Process, Of, MakeMountsDelta());
+	};
+	{
+		CRegistryStore first;
+		CRegistryJournal journal;
+		start(first, journal);
+		CommitJournaled(first, journal, MakeEdit(1u));
+		first.CompactTables();
+		CommitJournaled(first, journal, MakeEdit(2u));
+		CommitJournaled(first, journal, MakeAmmo({ { "Money", "Money" } }));
+		ASSERT_EQ(first.GetRevision(), base + 5u);
+	}
+	CRegistryStore second;
+	{
+		CRegistryJournal journal;
+		start(second, journal);
+		ASSERT_EQ(second.GetRevision(), base + 4u) << "three commits replayed, and the mounts";
+		const std::shared_ptr<const CRegistryView> view = second.Acquire();
+		SRegistryDelta removal;
+		removal.FileRemoves.push_back(FString(AmmoPath));
+		CommitJournaled(second, journal, std::move(removal));
+		SRegistryDelta weapon;
+		AddWeapon(weapon, "/Project/ByMoney.frt", "Money", view);
+		CommitJournaled(second, journal, std::move(weapon));
+	}
+	EXPECT_TRUE(IsStale(second, "/Project/ByMoney.frt")) << "it passed on a row that went before its commit";
+
+	const SJournalContents contents = ReadJournal(Journal);
+	EXPECT_EQ(contents.Revisions, (std::vector<uint64> { base + 1u, base + 2u, base + 4u, base + 5u, base + 4u, base + 5u, base + 6u }));
+	EXPECT_EQ(contents.ValidatedAfter, (std::vector<uint32> { 0u, 1u, 2u, 3u, 4u, 5u, 5u }));
+	CRegistryStore third;
+	ASSERT_TRUE(Load(third).Files[0].bJournalUsed);
+	EXPECT_TRUE(IsStale(third, "/Project/ByMoney.frt"));
+	ExpectSameContent(second.Live(), third.Live());
+}
+
+// Where one process's commits end and the next one's begin: where the revisions do not rise, and at the mounts each start commits
+// first. A view from before a run is what its process loaded, all the commits before the run; but where the revisions rise into
+// the mounts, a view older than them might be of the same process, and none is named.
+TEST_F(JournalTest, AViewIsSoughtAmongTheCommitsOfItsOwnProcessAndNotNamedWhereThoseCannotBeTold)
+{
+	struct SCommit
+	{
+		uint64 Revision;
+		uint64 ValidatedAt;
+		bool bStart;
+		uint32 After;   // wanted
+	};
+	const SCommit commits[] = {
+		{ 101u, 0u, true, 0u }, { 102u, 0u, false, 1u }, { 104u, 0u, false, 2u }, { 105u, 102u, false, 2u }, { 106u, 100u, false, 0u },
+		{ 104u, 0u, true, 5u }, { 105u, 0u, false, 6u }, { 107u, 104u, false, 6u }, { 108u, 103u, false, 5u }, { 109u, 105u, false, 7u },
+		{ 200u, 0u, true, 10u }, { 201u, 0u, false, 11u }, { 203u, 200u, false, 11u }, { 204u, 150u, false, 10u },
+		{ 205u, 105u, false, ViewBeforeJournal }, { 206u, 99u, false, ViewBeforeJournal },
+		{ 150u, 0u, false, 16u }, { 152u, 150u, false, 17u }, { 153u, 149u, false, 16u },
+		{ 153u, 0u, true, 19u }, { 155u, 153u, false, 20u }, { 156u, 152u, false, 19u } };
+	CRegistryJournal journal;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, 100u, {}));
+	std::vector<uint32> wanted;
+	for (const SCommit& commit : commits)
+	{
+		SRegistryDelta delta = commit.bStart ? MakeMountsDelta() : MakeEdit(static_cast<uint32>(wanted.size()));
+		delta.ValidatedAtRevision = commit.ValidatedAt;
+		ASSERT_TRUE(journal.Append(delta, commit.Revision));
+		wanted.push_back(commit.After);
+	}
+	journal.Close();
+	EXPECT_EQ(ReadJournal(Journal).ValidatedAfter, wanted);
+}
+
+// The views a replay makes again hold the pages that later commits copied: each goes with the last delta that names it.
+TEST_F(JournalTest, AReplayedDeltaIsGoneWithItsViewOnceItIsCommitted)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryJournal journal;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
+	const std::shared_ptr<const CRegistryView> view = Store.Acquire();
+	CommitJournaled(Store, journal, MakeAmmo({ { "Money", "Money" } }));
+	SRegistryDelta weapon;
+	AddWeapon(weapon, "/Project/ByMoney.frt", "Money", view);
+	CommitJournaled(Store, journal, std::move(weapon));
+	journal.Close();
+
+	const SSnapshotSource sources[] = { SSnapshotSource { Snapshot, ProjectId } };
+	SLoadedSnapshots loaded = ReadSnapshots(sources);
+	ASSERT_EQ(loaded.JournalDeltas.size(), 2u);
+	ASSERT_EQ(loaded.JournalDeltas[1].ValidatedAtRevision, ValidatedBeforeAnEarlierCommit);
+	CRegistryStore next;
+	AdoptSnapshots(next, std::move(loaded));
+	ExpectSameContent(Store.Live(), next.Live());
+	for (const SRegistryDelta& delta : loaded.JournalDeltas)
+	{
+		EXPECT_TRUE(delta.IsEmpty() && delta.ValidatedIn == nullptr);
+	}
 }
 
 TEST_F(JournalTest, AJournalKeepsOnlyItsSnapshotsMounts)

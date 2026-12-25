@@ -2540,6 +2540,7 @@ SSnapshotLoadResult AdoptSnapshots (CRegistryStore& Store, SLoadedSnapshots&& Lo
 			delta.ValidatedAtRevision = delta.ValidatedIn->GetRevision();
 		}
 		Store.Commit(std::move(delta));
+		delta = SRegistryDelta {};   // a commit copies what it keeps
 	}
 	result.ReplayMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	result.Files = std::move(Loaded.Files);
