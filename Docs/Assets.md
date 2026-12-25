@@ -755,7 +755,8 @@ Rows:
   between: a record that passed, when what the reference led to went, moved or is another row or sub-asset now; one with a
   `DATA007`, when it came too. What a validator looks up that no reference of the record names is not followed. A start that
   replays a journal flags what the process that wrote it had flagged; a record whose validators looked before the snapshot
-  beneath that journal is analyzed again when it has any reference.
+  beneath that journal, or that a process with other mounts wrote (a plugin was away then, or is now), is analyzed again when
+  it has any reference.
 - **No module, or a type it does not register**: the schema-free scan (edges by `$asset`, generic rows, the old tags
   kept as `StaleTags`); the document is analyzed again when a module load registers the type. A type released by a
   reload keeps its records' tags as `StaleTags` until it returns.
