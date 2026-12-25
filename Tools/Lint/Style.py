@@ -8,7 +8,9 @@ Four steps over each C++ file in scope:
   1. `virtual` written where a member function says `override` without it (Style.py's own: clang-format cannot);
   2. clang-format 19.1.5 with the repository's .clang-format, but the rows of a braced list that breaks right after its
      `{` stay as they were written (Style.py's own: see Rows);
-  3. exactly two blank lines around a class definition and a namespace (Style.py's own);
+  3. what clang-format wraps as no one here would (Style.py's own): conditional expressions, braced lists and lambdas of
+     more than one line, and lines that go on far to the right; and exactly two blank lines around a class definition and
+     a namespace;
   4. the naming rules (NAME001-NAME011), read with tree-sitter: reported, never fixed, since a rename reaches
      every use and only a person can pick the meaning a name should carry.
 Steps 1 to 3 run again until they change nothing (clang-format changes some of its own output), so a check after --fix
@@ -36,9 +38,10 @@ NOLINT(naming), or whose line above says NOLINTNEXTLINE(naming), is not checked 
 
 Many files are shared out among processes (--jobs=<n>: at most n, 1 for none); what is said, and its order, is the same.
 
-Python 3.11 or newer (the pinned tree-sitter needs it) runs it, with the tools of a virtual environment of their own, made on first use (or by --install,
-which FRT.bat setup runs) under %LOCALAPPDATA%\\FRTEngine\\StyleTools (~/.cache/FRTEngine/StyleTools elsewhere;
-FRT_STYLE_TOOLS_DIR overrides it): clang-format, tree-sitter and tree-sitter-cpp, pinned below.
+Python 3.11 or newer (the pinned tree-sitter needs it) runs it, with the tools of a virtual environment of their own, made
+on first use (or by --install, which FRT.bat setup runs) under %LOCALAPPDATA%\\FRTEngine\\StyleTools
+(~/.cache/FRTEngine/StyleTools elsewhere; FRT_STYLE_TOOLS_DIR overrides it): clang-format, tree-sitter and
+tree-sitter-cpp, pinned below.
 
 --claude-hook: Claude Code's PostToolUse hook (.claude/settings.json). It reads the hook's JSON on standard input and
 lays out the changed lines of the C++ file an Edit or a Write touched, never the whole file: the code may be half
@@ -46,6 +49,7 @@ written (a brace open until the next edit), and all below it would move. Names, 
 commit.
 """
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -774,6 +778,13 @@ def closed_lines(data):
     return found
 
 
+def spliced_lines(data):
+    """The 0-based lines a backslash joins with another: a macro's. clang-format lays them out, but where it breaks one a
+    backslash has to stand, so Style.py's own steps leave them alone."""
+    lines = data.split(b'\n') if b'\\\n' in data else ()
+    return {number + n for number, line in enumerate(lines) if line.endswith(b'\\') for n in (0, 1)}
+
+
 def true_comment_columns(data, changed):
     """data with the whitespace before some comments spelled another way, their columns the same.
 
@@ -837,6 +848,10 @@ def stand_in(kind, number):
     return b'%s%dx' % (kind, number) + b'_' * (STAND_IN - len(kind) - len(str(number)) - 1) + b','
 
 
+def spaces(width):
+    return b'\t' * (width // TAB_WIDTH) + b' ' * (width % TAB_WIDTH)
+
+
 def columns(line):
     return len(line.expandtabs(TAB_WIDTH))
 
@@ -857,6 +872,7 @@ class Rows:
         self.kept = []      # (the whitespace the stand-in is written behind, the row's own, the row in pieces, its comment)
         self.lines = data.split(b'\n')
         closed = closed_lines(data)
+        spliced = spliced_lines(data)
         lasts = []
         stand_ins = []
         for node in find(tree, 'initializer_list', 'enumerator_list'):
@@ -864,7 +880,7 @@ class Rows:
             inside = node.children[1:-1]
             items = [c for c in inside if c.type not in (',', 'comment')]
             if (node.has_error or opening.type != '{' or closing.type != '}' or not items
-                    or items[0].start_point[0] == opening.start_point[0]
+                    or items[0].start_point[0] == opening.start_point[0] or opening.start_point[0] in spliced
                     or any(c.type.startswith(('preproc', '#')) for c in inside)):
                 continue
             code = {}       # where the code of a row ends, by its line
@@ -921,8 +937,7 @@ class Rows:
             indent, blanks, pieces, comment = self.kept[int(match.group(2))]
             if now != indent:
                 further = max(0, columns(blanks) - columns(indent))
-                blanks = now + (blanks[len(indent):] if blanks.startswith(indent) else
-                                b'\t' * (further // TAB_WIDTH) + b' ' * (further % TAB_WIDTH))
+                blanks = now + (blanks[len(indent):] if blanks.startswith(indent) else spaces(further))
             rows = [blanks + pieces[0]]
             for number, piece in enumerate(pieces[1:], 2):
                 code = rows[-1] + piece
@@ -1005,8 +1020,249 @@ class ClangFormat:
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# 3. Two blank lines around a class definition and a namespace
+# 3. What clang-format wraps as no one here would; two blank lines around a class definition and a namespace
 # ----------------------------------------------------------------------------------------------------------------------
+
+ONE_TO_A_LINE = ('initializer_pair', 'initializer_list', 'compound_literal_expression')    # elements of a braced list
+
+
+def indentation(line):
+    return line[:len(line) - len(line.lstrip(b' \t'))]
+
+
+def replaced(data, edits):
+    """The text with (start, end, new text) put in; none of them may overlap."""
+    for start, end, new in sorted(edits, reverse=True):
+        data = data[:start] + new + data[end:]
+    return data
+
+
+def wrapped_conditionals(data, tree, changed):
+    """In a conditional expression of more than one line `?` and `:` both lead theirs, one tab in; in a chain of them
+    (`a ? b : c ? d : e`) each `:` does. clang-format aligns the `:` with a `?` far to the right."""
+    lines = data.split(b'\n')
+    edits = []
+    done = 0
+    for node in sorted(find(tree, 'conditional_expression'), key=lambda n: (n.start_byte, -n.end_byte)):
+        first, last = node.start_point[0], node.end_point[0]
+        if node.start_byte < done or first == last or node.has_error or not touches(changed, first + 1, last + 1):
+            continue
+        done = node.end_byte
+        chain = [node]
+        while chain[-1].children[-1].type == 'conditional_expression':
+            chain.append(chain[-1].children[-1])
+        indent = indentation(lines[first]) + b'\t'
+        for operator in (c for link in chain for c in link.children if c.type in ('?', ':')):
+            before = data[:operator.start_byte].rstrip()
+            bStays = operator.type == '?' and len(chain) > 1 and b'\n' not in data[len(before):operator.start_byte]
+            edits.append((len(before), operator.start_byte, b' ' if bStays else b'\n' + indent))
+            value = operator.next_sibling
+            if value.start_point[0] != value.end_point[0] and value.type != 'conditional_expression' and not bStays:
+                # It had less room behind the condition.
+                after = data[value.end_byte:data.index(b'\n', value.end_byte)] if operator.type == ':' else b''
+                one = on_one_line(data[value.start_byte:value.end_byte])
+                if one is not None and columns(indent + b'? ' + one + after) <= COLUMN_LIMIT:
+                    edits.append((value.start_byte, value.end_byte, one))
+    return replaced(data, edits)
+
+
+def on_one_line(code):
+    """Code that clang-format wrapped, unwrapped; None if a line of it has to end where it does."""
+    if re.search(rb'//|/\*|R"|[{;]\n|\n#', code):
+        return None
+    return re.sub(rb'\n[ \t]*', b' ', re.sub(rb'(?<=[(\[<])\n[ \t]*|\n[ \t]*(?=\.|->)', b'', code))
+
+
+def wrapped_lists(data, tree, changed):
+    """A braced list that does not fit behind its `{` begins below it: elements with a name and those that are lists stand
+    one to a line, others as many to a line as fit. clang-format goes on under the first element, far to the right. From
+    then on the list has rows, which stay (class Rows). The two braces of `{ {` stay together when what is in them begins
+    below."""
+    lines = data.split(b'\n')
+    edits = []
+    done = 0
+    for node in sorted(find(tree, 'initializer_list'), key=lambda n: n.start_byte):
+        opening, closing = node.children[0], node.children[-1]
+        items = [c for c in node.children[1:-1] if c.type not in (',', 'comment')]
+        first, last = node.start_point[0], node.end_point[0]
+        if (node.start_byte < done or first == last or not items or items[0].start_point[0] != first or node.has_error
+                or any(c.type.startswith(('preproc', '#')) for c in node.children)
+                or len(items) == 1 and lines[first].endswith(b'{') or not touches(changed, first + 1, last + 1)):
+            continue
+        done = node.end_byte    # those in it are the next pass's: they may fit then
+        outer = indentation(lines[first])
+        if any(c.type == 'comment' for c in node.children):
+            rows = data[opening.end_byte:closing.start_byte].strip().split(b'\n')
+        else:
+            starts = [c.start_byte for c in items]
+            rows = [data[a:b].strip() for a, b in zip(starts, [*starts[1:], closing.start_byte])]
+            if not any(b'\n' in row for row in rows) and not any(c.type in ONE_TO_A_LINE for c in items):
+                pieces, rows = rows, rows[:1]
+                for piece in pieces[1:]:
+                    if columns(outer + b'\t' + rows[-1] + b' ' + piece) <= COLUMN_LIMIT:
+                        rows[-1] += b' ' + piece
+                    else:
+                        rows.append(piece)
+        edits.append((opening.end_byte, closing.start_byte,
+                      b''.join(b'\n' + outer + b'\t' + row.strip() for row in rows) + b'\n' + outer))
+    return replaced(data, edits)
+
+
+def wrapped_lambdas(data, tree, changed):
+    """Where clang-format breaks a line no one would: a lambda's body alone on the line below its head
+    (`{ return x; }`) gets three lines, and what stands before such a body (the call, its other arguments, the lambda's
+    head) one line where it fits, as does the beginning of a condition: clang-format breaks after the parenthesis of
+    whatever goes on below."""
+    lines = data.split(b'\n')
+    for node in sorted(find(tree, 'lambda_expression', 'condition_clause'), key=lambda n: n.start_byte, reverse=True):
+        if node.type == 'condition_clause':
+            join(lines, node.start_point[0] + 1, {node.start_point}, changed)
+            continue
+        body = node.child_by_field_name('body')
+        (number, opening), (last, end) = body.start_point, body.end_point
+        if body.has_error or lines[number][:opening].strip():
+            continue
+        if number == last and touches(changed, number + 1, number + 1) and any(
+                c.type not in ('{', '}', 'comment') for c in body.children):
+            line, indent = lines[number], lines[number][:opening]
+            lines[number:number + 1] = [indent + b'{', indent + b'\t' + line[opening + 1:end - 1].strip(),
+                                        indent + line[end - 1:]]
+        if len(body.children) > 2:
+            calls = set()
+            outer = node.parent
+            while outer is not None and outer.type not in ('compound_statement', 'field_declaration_list'):
+                if outer.type == 'argument_list':
+                    calls.add(outer.start_point)
+                outer = outer.parent
+            join(lines, number - 1, calls, changed)
+    return b'\n'.join(lines)
+
+
+WORD = re.compile(rb'[()\[\]{},;]|[^\s()\[\]{},;]+')
+
+
+class Bracket:
+    """An open bracket, and what the lines in it go on with."""
+
+    def __init__(self, line, bBlock):
+        self.line = line
+        self.bBlock = bBlock        # the braces of a body, a class or a namespace: statements stand in it
+        self.bNext = True           # the next word begins an element (a statement, an argument, an operand of a list)
+        self.contents = [line]      # the line the lines in it are measured from, then those that begin an element
+        self.rest = [line]          # the line the element at hand begins on, then those that go on with it
+
+
+def far_right(data, tree, changed):
+    """No line stands further right than one tab from the line it goes on with: what is in a bracket from the line of the
+    bracket, the rest of an argument or a statement from its first line. clang-format counts from the column where a call,
+    an operand or a brace stands within a line. Lines only move to the left, and those that belong together do so
+    together: what stands deeper among them still does. A lambda's body is no part of what is around it."""
+    lines = data.split(b'\n')
+    closed = closed_lines(data)
+    spliced = spliced_lines(data)
+    code = TOKENS.sub(lambda m: blank(m.group(0)) if m.group(0).startswith((b'//', b'/*')) else
+                      re.sub(rb'[^\n]', b'x', m.group(0)), data).split(b'\n')
+    stack = [Bracket(-1, True)]
+    branches = []       # the brackets open at each #if around
+    groups = []
+    comments = {}       # the lines of comments, by the group they move with
+    for number, line in enumerate(code):
+        if line.lstrip().startswith(b'#') and number not in closed:
+            directive = line.lstrip(b' \t#')
+            if directive.startswith(b'if'):
+                branches.append([copy.copy(bracket) for bracket in stack])
+            elif directive.startswith(b'el') and branches:
+                stack = [copy.copy(bracket) for bracket in branches[-1]]
+            elif directive.startswith(b'endif') and branches:
+                branches.pop()
+            continue
+        if number in spliced:
+            continue
+        words = WORD.findall(line)
+        top = stack[-1]
+        if not words:
+            if lines[number].strip() and number not in closed and not (top.bNext and top.bBlock):
+                comments.setdefault(id(top.contents if top.bNext else top.rest), []).append(number)
+            continue
+        if number not in closed:
+            if words[0] in b')]}':
+                if not top.bBlock:
+                    groups.append([top.line, number])
+            elif not top.bNext and words[0] != b'{':
+                top.rest.append(number)
+            elif top.bNext and not top.bBlock:
+                top.contents.append(number)
+        for count, word in enumerate(words):
+            top = stack[-1]
+            if word in b')]}':
+                if len(stack) > 1:
+                    bBody = stack.pop().bBlock
+                    stack[-1].bNext = bBody and stack[-1].bBlock
+                continue
+            bBody = word == b'{' and count == 0 and (top.bBlock or not top.bNext)
+            if top.bNext and word not in b',;':
+                top.bNext = False
+                top.rest = [number]
+                groups.append(top.rest)
+            if word in b'([{':
+                stack.append(Bracket(number, bBody))
+                groups.append(stack[-1].contents)
+            elif word == b';' or word == b',' and not top.bBlock:
+                top.bNext = True
+        if words[-1].endswith(b':') and stack[-1].bBlock:
+            stack[-1].bNext = True      # a label
+    now = {}
+    was = [columns(indentation(line)) for line in lines]
+    for group in sorted((g for g in groups if len(g) > 1), key=lambda g: g[1]):
+        start, *others = group
+        bCloses = code[others[0]].lstrip()[:1] in (b')', b']', b'}')
+        wanted = now.get(start, was[start]) + (0 if bCloses else TAB_WIDTH)
+        shift = wanted - min(was[number] for number in others)
+        if shift < 0:
+            for number in others + comments.get(id(group), []):
+                now[number] = max(0, was[number] + shift)
+    for number, width in now.items():
+        if touches(changed, number + 1, number + 1):
+            lines[number] = spaces(width) + lines[number].lstrip(b' \t')
+    return b'\n'.join(lines)
+
+
+def lambdas_in_lists(data, tree, changed):
+    """The body of a lambda in a braced list stands under the element that holds it. clang-format puts it under the
+    statement, for a table far to the left, and counts its columns from there: a line in it can be that much too wide."""
+    lines = data.split(b'\n')
+    moves = {}
+    for node in find(tree, 'lambda_expression'):
+        body = node.child_by_field_name('body')
+        (first, opening), last = body.start_point, body.end_point[0]
+        if body.has_error or lines[first][:opening].strip() or not touches(changed, first + 1, last + 1):
+            continue
+        part, holder = node, node.parent
+        while holder is not None and holder.type != 'compound_statement':
+            above = lines[part.start_point[0]]
+            if holder.type == 'initializer_list' and not above[:part.start_point[1]].strip():
+                for number in range(first, last + 1):
+                    moves[number] = (moves.get(number, 0) + columns(indentation(above)) - columns(lines[first][:opening]))
+                break
+            part, holder = holder, holder.parent
+    for text in find(tree, 'raw_string_literal'):
+        for number in range(text.start_point[0] + 1, text.end_point[0] + 1):
+            moves.pop(number, None)
+    for number, further in moves.items():
+        line = lines[number].lstrip()
+        if further and line and not line.startswith(b'#'):
+            lines[number] = spaces(columns(indentation(lines[number])) + further) + line
+    return b'\n'.join(lines)
+
+
+def join(lines, number, parentheses, changed):
+    """Moves a line up behind the parenthesis that ends the line above, one of those given, for as long as it fits."""
+    while number > 0 and (number - 1, len(lines[number - 1]) - 1) in parentheses and (
+            touches(changed, number, number + 1)
+            and columns(lines[number - 1] + lines[number].lstrip()) <= COLUMN_LIMIT):
+        lines[number - 1:number + 1] = [lines[number - 1] + lines[number].lstrip()]
+        number -= 1
+
 
 ACCESS = re.compile(rb'^(public|protected|private)\s*:')
 OPENING = re.compile(rb'^\{\s*(//|/\*|$)|\{$')
@@ -1820,6 +2076,13 @@ class Worker:
         self.scratch = tempfile.mkdtemp(dir=scratch)
         self.clang_format = ClangFormat(Path(top), self.scratch)
         self.parser = Parser()
+        self.trees = {}     # of the texts in hand: most of the own steps change nothing in most of them
+        self.compared = None, None
+
+    def tree(self, text):
+        if text not in self.trees:
+            self.trees[text] = self.parser.parse(text)
+        return self.trees[text]
 
     def check(self, items, bFix, bNaming):
         """The Outcome of each item. It writes nothing outside the scratch folder."""
@@ -1854,6 +2117,7 @@ class Worker:
     def settle(self, items):
         """The layout steps over the items until they change nothing: the text of each, and None, or for one that still
         changes after MAX_PASSES its own text and the lines that do."""
+        self.trees = {}
         texts = [item.new for item in items]
         moving = list(range(len(items)))
         for _ in range(MAX_PASSES):
@@ -1873,29 +2137,34 @@ class Worker:
         """Steps 1 to 3, once, on the whole text of each item or on the lines its old text does not have."""
         lines = self.changed_lines(items, texts)
         texts = self.own_step(add_virtual, texts, lines)
-        away = [Rows(text, self.parser.parse(text), changed) if BREAKS_AFTER_BRACE.search(text) else None
+        away = [Rows(text, self.tree(text), changed) if BREAKS_AFTER_BRACE.search(text) else None
                 for text, changed in zip(texts, lines)]
         texts = self.clang_format.format([(item.path, text if rows is None else rows.text, changed)
                                           for item, text, rows, changed in zip(items, texts, away, lines)])
         texts = [text if rows is None else rows.put_back(text) for text, rows in zip(texts, away)]
-        return self.own_step(two_blank_lines, texts, self.changed_lines(items, texts))
+        for step in (wrapped_conditionals, wrapped_lists, wrapped_lambdas, far_right, lambdas_in_lists, two_blank_lines):
+            texts = self.own_step(step, texts, self.changed_lines(items, texts))
+        return texts
 
     def changed_lines(self, items, texts):
         """For each text the lines to lay out, None for all of them."""
-        partial = [n for n, item in enumerate(items) if not item.bWhole]
-        found = dict(zip(partial, compare([(items[n].old, texts[n]) for n in partial], self.scratch)))
-        return [found[n].lines if n in found else None for n in range(len(items))]
+        pairs = [(item.old, text) for item, text in zip(items, texts) if not item.bWhole]
+        if pairs != self.compared[0]:
+            self.compared = pairs, compare(pairs, self.scratch)
+        found = iter(self.compared[1])
+        return [None if item.bWhole else next(found).lines for item in items]
 
     def own_step(self, step, texts, lines):
-        """One of Style.py's own steps over the texts. It keeps off what clang-format is switched off for, as
-        clang-format does."""
+        """One of Style.py's own steps over the texts. It keeps off macros of several lines and what clang-format is switched
+        off for."""
         results = []
         for text, changed in zip(texts, lines):
-            if b'clang-format off' in text:
+            kept = spliced_lines(text) | (closed_lines(text) if b'clang-format off' in text else set())
+            if kept:
                 changed = set(range(1, line_count(text) + 1) if changed is None else changed)
-                changed -= {line + 1 for line in closed_lines(text)}
+                changed -= {line + 1 for line in kept}
             bNothing = changed is not None and not changed
-            results.append(text if bNothing else step(text, self.parser.parse(text), changed))
+            results.append(text if bNothing else step(text, self.tree(text), changed))
         return results
 
 

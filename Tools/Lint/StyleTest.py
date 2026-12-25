@@ -290,7 +290,7 @@ class Layout(unittest.TestCase):
         # The same comments in a raw string, where nothing may move.
         source = 'const char* kShader = R"(\n{\n\tfloat A; // one\n\t\t\t // two\n};\n)";\n'
         self.assertEqual(laid_out(source, 'Src/A.cpp'), source)
-        # And where clang-format is switched off, nothing of the other two rules either.
+        # And where clang-format is switched off, nothing of Style.py's own rules either.
         source = ('int A;\n// clang-format off\nint  B; // one\n\t\t // two\nstruct C { int  X; };\n'
                   'struct D : C { void Run() override; };\nint  E;\n// clang-format on\nint F;\n')
         self.assertEqual(laid_out(source, 'Src/A.cpp'), source)
@@ -304,6 +304,223 @@ class Layout(unittest.TestCase):
             D3D12_STATIC_SAMPLER_DESC MakeStaticSampler(UINT Register, D3D12_FILTER Filter, D3D12_TEXTURE_ADDRESS_MODE Address, UINT Anisotropy = 1u);
             ''')
         self.assertIn('struct SWeapon\n{\n\tFRT_WEAPON_MEMBERS(10)\n};\n', text)
+
+    def test_lambda_in_several_lines(self):
+        head = 'std::any_of(Batches.begin(), Batches.end(), [] (const std::unique_ptr<SBatch>& Batch)'
+        body = 'return !Batch->bProcessed && Batch->ReportedCount == Batch->Statuses.size();'
+        text = laid_out(f'''
+            void F()
+            {{
+            	const auto twice = [] (int X)
+            	{{
+            		return 2 * X;
+            	}};
+            	const bool bAny = {head} {{ {body} }});
+            	Run(Batches.size(), [&]
+            	{{
+            		return {head}
+            		{{
+            			{body}
+            		}});
+            	}}, Last);
+            	RunAllOfThem(FirstArgument, SecondArgument, ThirdArgument, TheLastArgument, [&FirstCapture, &SecondCapture] (int X, int Y)
+            	{{
+            		Use(X, Y);
+            		Use(Y, X);
+            	}});
+            }}
+            ''')
+        self.assertIn('\tconst auto twice = [] (int X) { return 2 * X; };\n', text)
+        self.assertIn(f'\tconst bool bAny = {head}\n\t{{\n\t\t{body}\n\t}});\n', text)
+        self.assertIn(f'\tRun(Batches.size(), [&]\n\t{{\n\t\treturn {head}\n\t\t{{\n\t\t\t{body}\n\t\t}});\n\t}}, Last);\n',
+                      text)
+        # Its head does not fit on the line of the call.
+        self.assertIn('\tRunAllOfThem(\n\t\tFirstArgument, SecondArgument, ThirdArgument, TheLastArgument, [&FirstCapture, &SecondCapture] '
+                      '(int X, int Y)\n\t{\n\t\tUse(X, Y);\n\t\tUse(Y, X);\n\t});\n', text)
+
+    def test_lambda_in_a_braced_list(self):
+        self.assertEqual(laid_out('''
+            static const SCase Cases[] = {
+            	{ "moved", [] (SWorld& W) { W.Add(1); W.Add([&] { return 2; }); Text = R"(
+            as
+            	it is)"; } },
+            	{ "short", [] (SWorld& W) { W.Add(1); } }
+            };
+            '''), '''static const SCase Cases[] = {
+\t{
+\t\t"moved",
+\t\t[] (SWorld& W)
+\t\t{
+\t\t\tW.Add(1);
+\t\t\tW.Add([&] { return 2; });
+\t\t\tText = R"(
+as
+\tit is)";
+\t\t}
+\t},
+\t{ "short", [] (SWorld& W) { W.Add(1); } }
+};
+''')
+
+    def test_condition(self):
+        condition = 'Node->State == EBuildStepState::Running && Node->Run != nullptr && Priority < Node->Run->WorkPriority'
+        text = laid_out(f'void F() {{ if (bFirst) {{ Use(1); }} else if ({condition} && Order == 0) {{ Use(2); }} }}')
+        self.assertIn(f'\telse if ({condition}\n\t\t&& Order == 0)\n\t{{\n', text)
+
+    def test_conditional_expression(self):
+        self.assertEqual(laid_out('''
+            void F()
+            {
+            	const int Short = bFirst ? 1 : 2;
+            	const FString Name = Number.has_value() && std::isfinite(*Number) ? FString::FromNumber(*Number, 10) : FString("it is no number, not at all");
+            	Copy.Kind = Index == 0u ? EIoChunkKind::Header : Asset.Data.AssetType == EAssetTypeIndex::Raw ? EIoChunkKind::Raw : EIoChunkKind::Bulk;
+            	Out.Error = bEmitted ? FString::Format("{}: its document reads back with {}; nothing in {} was written", ToText(File.NewPath), Difference, Path) : FString::Format("{} cannot be written: {}", ToText(File.NewPath), Problem);
+            	const SVector Size = bLarge ? SVector { .First = SomeLongExpression(1, 2, 3), .Second = AnotherLongExpression(1, 2, 3), .Third = OneMoreExpression(1) } : SVector {};
+            }
+            '''), '''void F ()
+{
+\tconst int Short = bFirst ? 1 : 2;
+\tconst FString Name = Number.has_value() && std::isfinite(*Number)
+\t\t? FString::FromNumber(*Number, 10)
+\t\t: FString("it is no number, not at all");
+\tCopy.Kind = Index == 0u ? EIoChunkKind::Header
+\t\t: Asset.Data.AssetType == EAssetTypeIndex::Raw ? EIoChunkKind::Raw
+\t\t: EIoChunkKind::Bulk;
+\tOut.Error = bEmitted
+\t\t? FString::Format(
+\t\t\t"{}: its document reads back with {}; nothing in {} was written", ToText(File.NewPath), Difference, Path)
+\t\t: FString::Format("{} cannot be written: {}", ToText(File.NewPath), Problem);
+\tconst SVector Size = bLarge
+\t\t? SVector {
+\t\t\t.First = SomeLongExpression(1, 2, 3),
+\t\t\t.Second = AnotherLongExpression(1, 2, 3),
+\t\t\t.Third = OneMoreExpression(1)
+\t\t}
+\t\t: SVector {};
+}
+''')
+
+    def test_braced_list_that_does_not_fit(self):
+        self.assertEqual(laid_out('''
+            void F()
+            {
+            	const int Short[] = { 1, 2, 3 };
+            	ExpectNames(std::array<FStringView, 7u> { "CreateMeta", "RestoreMeta", "MoveMeta", "FixMetaCase", "ReGuid", "KeepAliasB", "PinRow",
+            		"AndOneMore" });
+            	Desc.Version = SGuid { { 0x2e, 0x7c, 0x45, 0x91, 0x0a, 0xb3, 0x4d, 0x68, 0x86, 0x1f, 0xd2, 0x5e, 0x73, 0x09, 0xc4, 0xa1, 0x00 } };
+            	Record.SubEntries.push_back(SSubEntryDecl { .Name = "mesh:Body", .Type = CoreTypes::Get().Mesh, .Tags = { MakeTag("MeshCount", 1), MakeTag("Vertices", 3) } });
+            	const SHeader Headers[2] = { SHeader { 1u, 0x0123456789ABCDEFull, 0xFEDCBA9876543210ull }, SHeader { 2u, 0x0123456789ABCDEFull, 0xFEDCBA9876543210ull } };
+            	const int Told[] = { SomeLongExpression(1, 2, 3), SomeLongExpression(4, 5, 6),   // the first two
+            		AnotherLongExpression(7, 8, 9) };
+            }
+            '''), '''void F ()
+{
+\tconst int Short[] = { 1, 2, 3 };
+\tExpectNames(std::array<FStringView, 7u> {
+\t\t"CreateMeta", "RestoreMeta", "MoveMeta", "FixMetaCase", "ReGuid", "KeepAliasB", "PinRow", "AndOneMore"
+\t});
+\tDesc.Version = SGuid {
+\t\t{ 0x2e, 0x7c, 0x45, 0x91, 0x0a, 0xb3, 0x4d, 0x68, 0x86, 0x1f, 0xd2, 0x5e, 0x73, 0x09, 0xc4, 0xa1, 0x00 }
+\t};
+\tRecord.SubEntries.push_back(SSubEntryDecl {
+\t\t.Name = "mesh:Body",
+\t\t.Type = CoreTypes::Get().Mesh,
+\t\t.Tags = { MakeTag("MeshCount", 1), MakeTag("Vertices", 3) }
+\t});
+\tconst SHeader Headers[2] = {
+\t\tSHeader { 1u, 0x0123456789ABCDEFull, 0xFEDCBA9876543210ull },
+\t\tSHeader { 2u, 0x0123456789ABCDEFull, 0xFEDCBA9876543210ull }
+\t};
+\tconst int Told[] = {
+\t\tSomeLongExpression(1, 2, 3), SomeLongExpression(4, 5, 6),   // the first two
+\t\tAnotherLongExpression(7, 8, 9)
+\t};
+}
+''')
+
+    def test_no_line_stands_far_to_the_right(self):
+        self.assertEqual(laid_out('''
+            void F()
+            {
+            	for (const FStringView File : { FStringView(DuckModel), FStringView("Models/Duck/Duck0.bin"), FStringView("Models/Duck/DuckCM.png"), FStringView("Models/Duck.meta") })
+            	{
+            		Context.PrintJson(CJsonObject().AddString("kind", "redirects").AddString("mount", Mount).AddString("path", File).AddString("to", Target));
+            	}
+            	EXPECT_FALSE(Tree.GetRoot().FindChild("$version").IsValid()) << "the root's `$version: 1` is dropped:\\n" << Emitted.CStr();
+            	const auto Deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::max(Seconds, 0.0)));
+            	const bool bKnown = Reference.Bundle.IsEmpty() || std::any_of(Entry.Names.begin(), Entry.Names.end(), [&] (const FString& Name) { return Equal(Name, Reference.Bundle); });
+            	return Fail(FString::Format("the build state of {} cannot be opened: {}, and that is that", FString::FromPath(Desc.StateRoot), Error).View());
+            }
+            '''), '''void F ()
+{
+\tfor (const FStringView File : {
+\t\tFStringView(DuckModel), FStringView("Models/Duck/Duck0.bin"), FStringView("Models/Duck/DuckCM.png"),
+\t\tFStringView("Models/Duck.meta")
+\t})
+\t{
+\t\tContext.PrintJson(CJsonObject()
+\t\t\t.AddString("kind", "redirects")
+\t\t\t.AddString("mount", Mount)
+\t\t\t.AddString("path", File)
+\t\t\t.AddString("to", Target));
+\t}
+\tEXPECT_FALSE(Tree.GetRoot().FindChild("$version").IsValid()) << "the root's `$version: 1` is dropped:\\n"
+\t\t<< Emitted.CStr();
+\tconst auto Deadline = std::chrono::steady_clock::now()
+\t\t+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+\t\t\tstd::chrono::duration<double>(std::max(Seconds, 0.0)));
+\tconst bool bKnown = Reference.Bundle.IsEmpty()
+\t\t|| std::any_of(Entry.Names.begin(), Entry.Names.end(),
+\t\t\t[&] (const FString& Name) { return Equal(Name, Reference.Bundle); });
+\treturn Fail(
+\t\tFString::Format(
+\t\t\t"the build state of {} cannot be opened: {}, and that is that", FString::FromPath(Desc.StateRoot), Error)
+\t\t\t.View());
+}
+''')
+        # Each branch of an #if goes on from what was open before it: what follows is not taken for the rest of a call.
+        source = ('''void F ()
+{
+#if FRT_X
+\tFoo(a,
+#else
+\tBar(b,
+#endif
+\t\tc);
+\tif (a)
+\t{
+\t\tif (b)
+\t\t{
+\t\t\tUse(1);
+\t\t}
+\t}
+}
+''')
+        self.assertEqual(laid_out(source), source)
+
+    def test_macros_keep_their_backslashes(self):
+        text = laid_out('''
+            constexpr SBuilder Builders[] =
+            {
+            #define FRT_BUILDER(Name, Version, Hash, Globs) SBuilder{ FStringLiteral(Name), GuidFromTable(FStringLiteral(Version)),\\
+            	CheckedHash(FStringLiteral(Hash)), bRelease ? FStringLiteral(Hash) : CurrentHash(FStringLiteral(Name), FStringLiteral(Hash)),\\
+            	FStringLiteral(Globs) },
+            #include "Builders.inl"
+            #undef FRT_BUILDER
+            };
+            #define FRT_LIST(X) const int X[] = { \\
+            	1, 2, \\
+            	3 };
+            ''')
+        macro = text[text.index('#define FRT_BUILDER'):text.index('#include')].splitlines()
+        self.assertTrue(all(line.endswith('\\') for line in macro[:-1]), text)
+        self.assertEqual(''.join(''.join(macro).replace('\\', '').split()),
+                         '#defineFRT_BUILDER(Name,Version,Hash,Globs)SBuilder{FStringLiteral(Name),GuidFromTable('
+                         'FStringLiteral(Version)),CheckedHash(FStringLiteral(Hash)),bRelease?FStringLiteral(Hash):'
+                         'CurrentHash(FStringLiteral(Name),FStringLiteral(Hash)),FStringLiteral(Globs)},')
+        macro = text[text.index('#define FRT_LIST'):].splitlines()
+        self.assertTrue(all(line.endswith('\\') for line in macro[:-1]), text)
+        self.assertEqual(''.join(''.join(macro).replace('\\', '').split()), '#defineFRT_LIST(X)constintX[]={1,2,3};')
 
     def test_rows_of_a_braced_list(self):
         # Several elements on a line, columns made by hand, comments behind the rows: they stay, one indent in.
@@ -380,10 +597,34 @@ const std::array<float3, 2> Rows = { {
         self.assertEqual(rows, ['\t' + ', '.join(numbers[:10]) + ',', '\t' + ', '.join(numbers[10:]) + ',   // all',
                                 '\t1, 2,   // ' + 'x' * 120])
         # An element that needs more than a line goes on below; the rows around it stay.
-        long = '"' + 'x' * 60 + '", "' + 'y' * 60 + '"'
-        self.assertEqual(laid_out(f'const S A[] = {{\n\t{{ "a", "b" }},   // one\n\t{{ {long} }},\n\t{{ "c", "d" }}\n}};\n'),
-                         'const S A[] = {\n\t{ "a", "b" },   // one\n\t{ ' + long.replace(', ', ',\n\t  ') + ' },\n'
-                         '\t{ "c", "d" }\n};\n')
+        x, y = '"' + 'x' * 60 + '"', '"' + 'y' * 60 + '"'
+        self.assertEqual(laid_out(f'const S A[] = {{\n\t{{ "a", "b" }},   // one\n\t{{ {x}, {y} }},\n\t{{ "c", "d" }}\n}};\n'),
+                         f'const S A[] = {{\n\t{{ "a", "b" }},   // one\n\t{{\n\t\t{x},\n\t\t{y}\n\t}},\n\t{{ "c", "d" }}\n}};\n')
+
+    def test_a_change_within_a_wrapped_statement(self):
+        # What was laid out stays so, whichever of its lines changes.
+        old = laid_out('''
+            void F()
+            {
+            	const bool bAny = std::any_of(A.begin(), A.end(), [] (const std::unique_ptr<SBatch>& Batch) { return !Batch->bProcessed && Batch->ReportedCount == 0u; });
+            	const FString Name = Number.has_value() && std::isfinite(*Number) ? FString::FromNumber(*Number, 10) : FString("it is no number, not at all");
+            	Record.SubEntries.push_back(SSubEntryDecl { .Name = "mesh:Body", .Type = CoreTypes::Get().Mesh, .Tags = { MakeTag("MeshCount", 1), MakeTag("Vertices", 3) } });
+            	const SCase Cases[] = { { "one", [] (SWorld& W) { W.Add(1); W.Add(2); } }, { "two", [] (SWorld& W) { W.Add(3); W.Add(4); } } };
+            }
+            ''')
+        self.assertIn('\n\t\t{\n\t\t\t"one",\n\t\t\t[] (SWorld& W)\n\t\t\t{\n\t\t\t\tW.Add(1);\n', old)
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            worker = Style.Worker(Style.ENGINE_ROOT, scratch)
+            changes = [('bAny', 'bSome'), ('bProcessed', 'bReported'), ('A.end(),', 'A.end( ),'), ('isfinite', 'isnormal'),
+                       ('it is no number, not at all', 'there is no number, not at all'), ('mesh:Body', 'mesh:Arm'), ('CoreTypes::Get().Mesh', 'MeshType'),
+                       ('W.Add(1);', 'W.Add( 5 );'), ('W.Add(4);', 'W.Add(5);'), ('"two"', '"three"')]
+            wanted = [old.replace(a, b) for a, b in changes]
+            texts, unsettled = worker.settle([Style.Item(f'Src/{n}.cpp', old.encode(), new.encode())
+                                              for n, new in enumerate(wanted)])
+            for (a, b), new, text, lines in zip(changes, wanted, texts, unsettled):
+                with self.subTest(change=b):
+                    self.assertIsNone(lines)
+                    self.assertEqual(text.decode(), new.replace('( )', '()').replace('( 5 )', '(5)'))
 
     def test_rows_no_change_touches(self):
         # With changed lines as the rule, a list stays byte for byte, unless the statement around it moves.

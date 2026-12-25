@@ -1,8 +1,7 @@
 # The engine's C++ layout (Docs/CodeStyle.md), for clang-format 19.1.5: the version Tools/Lint/Style.py pins and runs
 # (FRT.bat style, the pre-commit hook, CI), and the one Visual Studio 2022 ships. IDEs that format with clang-format
-# read it too. What clang-format cannot express is Style.py's own: exactly two blank lines around a class definition and a
-# namespace, `virtual` written beside `override`, and the rows of a braced list that begins below its `{` as they were
-# written.
+# read it too. What clang-format cannot express is Style.py's own (Docs/CodeStyle.md lists it): blank lines around a class
+# definition, `virtual` beside `override`, and how lambdas, braced lists and `?:` stand that need more than one line.
 #
 # The layout is that of the Rider profile the engine was begun with. Where that says nothing, an option has the value the
 # code followed most before the mass reformat (2026-12). No option may change what a file compiles to: nothing is

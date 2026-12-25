@@ -42,10 +42,18 @@ Style.py adds what clang-format cannot say:
   it, except next to the brace that opens or closes the scope around it, an access specifier (`public:`) or an `#if`;
 - **`virtual` beside `override`**: an overriding member function, destructor included, says both
   (`virtual void Run () override;`);
-- **the rows of a braced list stay** when its first element stands on a line below the `{`: a table says something by its
-  rows. With several elements on a line, columns made by hand or comments behind the rows, nothing within a row moves (one
-  wider than 120 columns is broken before an element); with one element to a line, each keeps its line and is laid out. The
-  `}` gets a line of its own. A list that begins beside its `{` has no rows: it is packed and wrapped as any other code.
+- **a lambda in several lines** has its braces on lines of their own; the call, its other arguments and the lambda's head stay
+  together on one line where they fit. In a braced list its body stands under the element that holds it; clang-format counts
+  the body's columns from the statement, so there a line can be a little wider than 120;
+- **a conditional expression in several lines** has `?` and `:` both at the beginning of a line; a chain of them
+  (`a ? b : c ? d : e`) only each `:`;
+- **a braced list that does not fit on one line** begins below its `{`, one tab deeper, and its `}` has a line of its own.
+  Lists in it and elements with a name (`.X = 1`) stand one to a line, others as many to a line as fit;
+- **no line stands further right than one tab from the line it goes on with**: what is in a bracket is measured from the line
+  of the bracket, the rest of a statement or an argument from its first line, never from a column in the middle of a line;
+- **the rows of a braced list stay** when it was written so: a table says something by its rows. With several elements on a
+  line, columns made by hand or comments behind the rows, nothing within a row moves (one wider than 120 columns is broken
+  before an element); with one element to a line, each keeps its line and is laid out.
 
 It also helps clang-format with one thing: a comment that goes on below the code it stands after stays aligned with its first
 line, and a comment on a line of its own stays with the code it is indented like (clang-format counts a tab as one column
