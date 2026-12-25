@@ -30,7 +30,7 @@
 #      continue"). A name on a staged line that breaks the naming rules refuses the commit: only a person can rename.
 #      It runs before 5, which hashes the working files: a builder's source laid out here is BUILD003 in this commit, not
 #      after it (FRT.bat style --fix before check-builders --update avoids the second new GUID).
-#      Python 3.9 or newer runs it (the py launcher, python3 or python); the tools themselves install on first use.
+#      Python 3.11 or newer runs it (the py launcher, python3 or python); the tools themselves install on first use.
 # Then, once they passed, the clone's own .git/hooks/pre-commit, which core.hooksPath would silence
 # (chain; the other hooks here only pass on).
 
@@ -233,7 +233,7 @@ stylePython ()
 {
 	local candidate
 	for candidate in "py -3" python3 python; do
-		if $candidate -c 'import sys; sys.exit(sys.version_info < (3, 9))' > /dev/null 2>&1; then
+		if $candidate -c 'import sys; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
 			echo "$candidate"
 			return 0
 		fi
@@ -246,7 +246,7 @@ if awk 'BEGIN { RS = "\0" } !bHaveStatus { status = $0; bHaveStatus = 1; next }
 	if python=$(stylePython); then
 		$python -I "$hookDir/../Lint/Style.py" --staged --fix || failed=1
 	else
-		echo "  STYLE000 not checked: Tools/Lint/Style.py needs Python 3.9 or newer (the py launcher, python3 or python)."
+		echo "  STYLE000 not checked: Tools/Lint/Style.py needs Python 3.11 or newer (the py launcher, python3 or python)."
 		failed=1
 	fi
 fi

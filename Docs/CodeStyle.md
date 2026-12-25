@@ -140,7 +140,7 @@ A name std or a third-party API requires and the rules above do not foresee take
 
 | Code | What |
 |---|---|
-| `STYLE000` | the check could not run (no Python 3.9 for the hook) |
+| `STYLE000` | the check could not run (no Python 3.11 for the hook) |
 | `STYLE001` | lines not laid out (without `--fix`) |
 | `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
@@ -164,7 +164,9 @@ Four layers, each catching what the one before let through:
    on ClangFormat support in its C++ code style settings, and drop its own naming rules (`C`/`S` prefixes), which these
    replace.
 2. **Claude Code's hook** (`.claude/settings.json`): after each edit, `Style.py --claude-hook` lays out the changed lines of
-   the C++ file the agent touched and tells it which lines moved.
+   the C++ file the agent touched and tells it which lines moved. Only in a checkout of the engine that has `Style.py` and in
+   the engine's projects: a session edits older worktrees and other repositories too, whose style is another. It installs
+   nothing, so before `FRT.bat setup` or a first commit brought the tools it does nothing.
 3. **The pre-commit hook** (`Tools/GitHooks/pre-commit`, check 7), on in every clone `FRT.bat setup` ran in: it lays out the
    staged lines, stages the result and writes it into the working file too, merged with any unstaged edits there, and
    the commit goes on ("fix and continue"). A new name that breaks a rule refuses the commit, with the rule and a
@@ -190,8 +192,8 @@ of them (half the processors by default).
 The tools are pinned (`clang-format==19.1.5`, `tree-sitter`, `tree-sitter-cpp`; `PINS` in Style.py): the same clang-format
 everywhere is the only way two machines agree on a layout. They live in a virtual environment per user,
 `%LOCALAPPDATA%\FRTEngine\StyleTools` (`~/.cache/FRTEngine/StyleTools` elsewhere; `FRT_STYLE_TOOLS_DIR` overrides it),
-which `FRT.bat setup` makes, and which Style.py makes on first use otherwise: the one download the engine needs. Python 3.9
-or newer runs it.
+which `FRT.bat setup` makes, and which Style.py makes on first use otherwise: the one download the engine needs. Python 3.11
+or newer runs it, as the pinned tree-sitter needs it.
 
 **The legacy period.** Two switches at the top of Style.py hold the rules back for the code written before them:
 `bWholeFiles = False` lays out only the lines a change touches, so a commit never reformats code it did not change, and

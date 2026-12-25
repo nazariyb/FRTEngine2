@@ -35,7 +35,7 @@ NOLINT(naming), or whose line above says NOLINTNEXTLINE(naming), is not checked 
 
 Many files are shared out among processes (--jobs=<n>: at most n, 1 for none); what is said, and its order, is the same.
 
-Python 3.9 or newer runs it, with the tools of a virtual environment of their own, made on first use (or by --install,
+Python 3.11 or newer (the pinned tree-sitter needs it) runs it, with the tools of a virtual environment of their own, made on first use (or by --install,
 which FRT.bat setup runs) under %LOCALAPPDATA%\\FRTEngine\\StyleTools (~/.cache/FRTEngine/StyleTools elsewhere;
 FRT_STYLE_TOOLS_DIR overrides it): clang-format, tree-sitter and tree-sitter-cpp, pinned below.
 
@@ -188,39 +188,52 @@ def load_tools():
         return False
 
 
+def tools_stamp(venv):
+    return venv / 'frt-style.txt'
+
+
+def tools_ready():
+    venv = tools_dir()
+    stamp = tools_stamp(venv)
+    return tools_python(venv).is_file() and stamp.is_file() and stamp.read_text(encoding='utf-8') == '\n'.join(PINS)
+
+
+def lock_open_file(handle, bLock):
+    """Locks the open file for this process, or lets go of it; False when another process holds it. The system lets go of
+    it when the process ends, however it ends, so an install that was stopped (Claude Code ends a hook that takes too long,
+    a person closes the window) leaves nothing the next one would wait for."""
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            os.lseek(handle, 0, os.SEEK_SET)
+            msvcrt.locking(handle, msvcrt.LK_NBLCK if bLock else msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB if bLock else fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+
+
 def ensure_tools():
     """The tools' Python, installing the pinned tools first when they are not there. One process installs at a time;
     the others wait for it (two commits in two worktrees at once)."""
     venv = tools_dir()
-    stamp = venv / 'frt-style.txt'
-    wanted = '\n'.join(PINS)
-
-    def ready():
-        return tools_python(venv).is_file() and stamp.is_file() and stamp.read_text(encoding='utf-8') == wanted
-
-    if ready():
+    if tools_ready():
         return tools_python(venv)
     venv.parent.mkdir(parents=True, exist_ok=True)
     lock = venv.with_name(venv.name + '.lock')
     deadline = time.time() + 600
-    while True:
-        try:
-            handle = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError:
-            if ready():
-                return tools_python(venv)
-            try:
-                if time.time() - lock.stat().st_mtime > 600:
-                    lock.unlink()
-                    continue
-            except OSError:
-                continue
-            if time.time() > deadline:
-                raise StyleError(f'another process has been installing the style tools for ten minutes ({lock})')
-            time.sleep(1)
+    handle = os.open(str(lock), os.O_CREAT | os.O_RDWR)
+    bLocked = False
     try:
-        if ready():
+        while not bLocked:
+            bLocked = lock_open_file(handle, True)
+            if not bLocked and time.time() > deadline:
+                raise StyleError(f'another process has been installing the style tools for ten minutes ({lock})')
+            if not bLocked:
+                time.sleep(1)
+        if tools_ready():
             return tools_python(venv)
         print(f'Style: installing {", ".join(PINS)} into {venv} (once)...', file=sys.stderr)
         for command in ([sys.executable, '-m', 'venv', '--clear', str(venv)],
@@ -234,14 +247,13 @@ def ensure_tools():
         version = subprocess.run([str(clang_format_exe()), '--version'], stdout=subprocess.PIPE).stdout.decode()
         if f'version {CLANG_FORMAT_VERSION}' not in version:
             raise StyleError(f'clang-format is {version.strip()}, not {CLANG_FORMAT_VERSION} (Style.py pins it)')
-        stamp.write_text(wanted, encoding='utf-8')
+        tools_stamp(venv).write_text('\n'.join(PINS), encoding='utf-8')
         return tools_python(venv)
     finally:
+        # The file stays: were it removed, two processes could each lock a file of that name.
+        if bLocked:
+            lock_open_file(handle, False)
         os.close(handle)
-        try:
-            lock.unlink()
-        except OSError:
-            pass
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -1902,7 +1914,11 @@ def run(args):
         if staged:
             git.stage([(item.path, item.mode, from_lf(text, item.bCrlf)) for item, text in staged], scratch)
             warnings += filter(None, [write_worktree_after_index(git, item, text, scratch) for item, text in staged])
-    if naming and bLegacyNames and not args.all and git.bHead:
+    if bLegacyNames and not args.all and not git.bHead:
+        # A repository's first commit holds what FRT.bat new copied from a template, legacy names included, and nothing says
+        # which names in it a person chose: none is judged until the rename pass.
+        naming = []
+    if naming and bLegacyNames and not args.all:
         # A type, macro or namespace that another file already declares was moved here: legacy too.
         known = declared_elsewhere(git, git.merge_base(args.base) if args.base else 'HEAD', [p for _, p in naming])
         naming = [(path, problem) for path, problem in naming if (problem.category, problem.name) not in known]
@@ -1985,14 +2001,27 @@ class Arguments:
             raise StyleError('--base checks commits that are already made: it takes no --fix')
 
 
-def claude_hook_arguments(arguments):
+def follows_the_style(path):
+    """Whether the file is in a tree these rules are for: a checkout of the engine that has this tool (the .clang-format of
+    an older one lays code out by other rules), or a project of the engine. A session edits other files too: an older
+    worktree's, another repository's."""
+    bProject = False
+    for folder in Path(path).resolve().parents:
+        if (folder / 'Engine.frtengine').is_file():
+            return (folder / 'Tools/Lint/Style.py').is_file()
+        bProject = bProject or any(folder.glob('*.frtproject'))
+        if (folder / '.git').exists():
+            break
+    return bProject
+
+
+def claude_hook_arguments(arguments, event):
     """The file a Claude Code Edit/Write touched, from the hook's JSON, as the files to fix; None to do nothing."""
     try:
-        event = json.load(sys.stdin)
-    except ValueError:
+        path = (json.loads(event).get('tool_input') or {}).get('file_path')
+    except (ValueError, AttributeError):
         return None
-    path = (event.get('tool_input') or {}).get('file_path')
-    if not path or not is_cpp(path.replace('\\', '/')):
+    if not path or not is_cpp(path.replace('\\', '/')) or not follows_the_style(path):
         return None
     arguments.paths = [path]
     arguments.fix = True
@@ -2007,19 +2036,25 @@ def main(argv):
             stream.reconfigure(encoding='utf-8', errors='replace')
     try:
         arguments = Arguments(argv)
-        if os.environ.get('FRT_STYLE_IN_TOOLS') != '1':
+        if sys.version_info < (3, 11) and not arguments.claude_hook:
+            raise StyleError('this is Python ' + sys.version.split()[0] + ': the style tools need Python 3.11 or newer')
+        event = None
+        bInTools = os.environ.get('FRT_STYLE_IN_TOOLS') == '1'
+        if arguments.claude_hook:
+            # First of all: most edits are of other files, and an edit never waits for an install.
+            event = sys.stdin.buffer.read()
+            arguments = claude_hook_arguments(arguments, event)
+            if arguments is None or not (bInTools or tools_ready()):
+                return 0
+        if not bInTools:
             python = ensure_tools()
             if arguments.install:
                 print(f'Style: the style tools are ready ({", ".join(PINS)}) in {tools_dir()}.')
                 return 0
             if not load_tools():
                 environment = dict(os.environ, FRT_STYLE_IN_TOOLS='1')
-                return subprocess.run([str(python), '-I', str(Path(__file__).resolve()), *argv],
+                return subprocess.run([str(python), '-I', str(Path(__file__).resolve()), *argv], input=event,
                                       env=environment).returncode
-        if arguments.claude_hook:
-            arguments = claude_hook_arguments(arguments)
-            if arguments is None:
-                return 0
         return run(arguments)
     except StyleError as error:
         print(f'Style: {error}', file=sys.stderr)

@@ -503,7 +503,54 @@ class Flows(unittest.TestCase):
         code, output = self.repo.style('--staged')
         self.assertEqual((code, output), (0, ''))
 
+    def test_first_commit_names_are_a_templates(self):
+        # What FRT.bat new made: no commit yet, a template's legacy names. It is laid out, and no name refuses it.
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as folder:
+            fresh = Repository(folder)
+            fresh.write('Source/Game.h', BASE)
+            fresh.git('add', '-A')
+            code, output = fresh.style('--staged', '--fix')
+            self.assertEqual(code, 0, output)
+            self.assertIn('laid out and staged Source/Game.h', output)
+            self.assertNotIn('NAME', output)
+            fresh.git('commit', '-q', '-m', 'first')
+            fresh.write('Source/New.h', 'struct Fresh { int Value; };\n')
+            fresh.git('add', '-A')
+            code, output = fresh.style('--staged')
+            self.assertEqual(code, 1, output)
+            self.assertIn('NAME001 Source/New.h', output)
+
+    def test_claude_hook_leaves_other_trees_alone(self):
+        self.edit()
+        before = self.repo.read('Src/A.h')
+        event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / 'Src/A.h')}}).encode()
+        # Another project's repository, then an engine checkout older than the tool, whose .clang-format is another.
+        self.assertEqual(self.repo.style('--claude-hook', stdin=event), (0, ''))
+        self.repo.write('Engine.frtengine', '[Engine]\nName=Older\n')
+        self.repo.write('Src/Game.frtproject', '[Project]\nName=Game\n')
+        self.assertEqual(self.repo.style('--claude-hook', stdin=event), (0, ''))
+        self.assertEqual(self.repo.read('Src/A.h'), before)
+        # A project of the engine, in a repository of its own.
+        (self.repo.top / 'Engine.frtengine').unlink()
+        code, output = self.repo.style('--claude-hook', stdin=event)
+        self.assertEqual(code, 0, output)
+        self.assertIn('Src/A.h', output)
+
+    def test_claude_hook_installs_nothing(self):
+        self.repo.write('Game.frtproject', '[Project]\nName=Game\n')
+        self.edit()
+        event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / 'Src/A.h')}}).encode()
+        tools = self.repo.top / 'tools'
+        environment = dict(os.environ, FRT_STYLE_TOOLS_DIR=str(tools))
+        environment.pop('FRT_STYLE_IN_TOOLS', None)
+        result = subprocess.run([sys.executable, '-I', str(STYLE), '--claude-hook'], cwd=self.repo.top, capture_output=True,
+                                input=event, env=environment, timeout=60)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
+        self.assertFalse(tools.exists())
+
     def test_claude_hook(self):
+        self.repo.write('Engine.frtengine', '[Engine]\nName=Test\n')
+        self.repo.write('Tools/Lint/Style.py', '# the engine has the tool\n')
         self.edit()
         event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / 'Src/A.h')}})
         code, output = self.repo.style('--claude-hook', stdin=event.encode())
@@ -654,6 +701,7 @@ class WholeFiles(unittest.TestCase):
     def test_claude_hook_lays_out_the_changed_lines(self):
         # Half an edit: the brace it opens is closed by the next one. Laid out whole, all below would move in.
         self.edit('Src/B.h', ('\tUse(X);\r\n}\r\n\r\nvoid Middle', '\tif( X )\r\n\t{\r\n\tUse(X);\r\n}\r\n\r\nvoid Middle'))
+        self.repo.write('Game.frtproject', '[Project]\nName=Game\n')
         event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / 'Src/B.h')}})
         code, output = self.repo.style('--claude-hook', stdin=event.encode())
         self.assertEqual(code, 0, output)

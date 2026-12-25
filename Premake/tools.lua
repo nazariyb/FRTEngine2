@@ -293,6 +293,17 @@ local function python()
 	return nil
 end
 
+-- The Python that runs Tools/Lint/Style.py: 3.11 or newer, which its pinned tree-sitter needs.
+local function stylePython()
+	for _, candidate in ipairs({ "py -3", "python" }) do
+		local major, minor = (outputOf(candidate .. " --version") or ""):match("^Python (%d+)%.(%d+)")
+		if major == "3" and tonumber(minor) >= 11 then
+			return candidate
+		end
+	end
+	return nil
+end
+
 local function solutionFile(project)
 	return project and path.join(project.Dir, project.Name .. ".sln") or rootpath("FRTEngine2.sln")
 end
@@ -2077,10 +2088,11 @@ end
 -- here so that the first commit does not wait for them. Without Python or a network, it says so and setup goes on:
 -- the hook installs them on its first run.
 local function setupStyleTools()
-	local interpreter = python()
+	local interpreter = stylePython()
 	if not interpreter then
-		print("The style tools are not installed: Tools/Lint/Style.py needs Python 3.9 or newer (the py launcher or " ..
-			"python on PATH).")
+		print("The style tools are not installed: Tools/Lint/Style.py needs Python 3.11 or newer (the py launcher or " ..
+			"python on PATH). Until it is there, the pre-commit hook refuses every commit of a C++ file (FRT.bat setup " ..
+			"--hooks=off turns it off).")
 		return
 	end
 	if not runCommand(interpreter .. " -I " .. quoted(rootpath("Tools/Lint/Style.py")) .. " --install") then
@@ -2733,7 +2745,7 @@ newaction
 		if delegated then
 			return
 		end
-		local interpreter = python() or fail("style: needs Python 3.9 or newer (the py launcher or python on PATH)")
+		local interpreter = stylePython() or fail("style: needs Python 3.11 or newer (the py launcher or python on PATH)")
 		local command = interpreter .. " -I " .. quoted(rootpath("Tools/Lint/Style.py")) .. " " ..
 			quoted("--root=" .. (project and project.Dir or ROOT_DIR))
 		for _, switch in ipairs({ "fix", "staged", "all", "whole" }) do

@@ -106,7 +106,7 @@ Text is UTF-8 everywhere: the engine and every game build with `/utf-8`, and eve
 - **MSBuild / MSVC**_(if applicable)_**:** Toolset **v143** (ships with VS 2022) or later; the code uses **C++20** features.
 - **Windows SDK:** **10.0.19041.0** or later — the minimum version that defines `D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE` (Windows 10 SDK 2004, May 2020). This is enforced in the generated project files.
 - **GPU:** Any D3D12-capable adapter; DXR (raytracing) requires a GPU that supports DirectX Raytracing Tier 1.0 or higher (e.g. NVIDIA Turing / AMD RDNA2 and later)
-- **Python 3.9 or newer** for the tools: `FRT.bat verify` and the code style check ([Docs/CodeStyle.md](Docs/CodeStyle.md)), which installs its pinned clang-format and tree-sitter once, into a per-user virtual environment: the one download.
+- **Python 3.11 or newer** for the tools: `FRT.bat verify` and the code style check ([Docs/CodeStyle.md](Docs/CodeStyle.md)), which installs its pinned clang-format and tree-sitter once, into a per-user virtual environment: the one download.
 - **Nothing else.** Every dependency the engine builds with is vendored in `ThirdParty/`, and the libraries it links are built from source as part of the solution: no package manager, submodules, network or install step.
 
 ---
