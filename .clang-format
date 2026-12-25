@@ -1,7 +1,8 @@
 # The engine's C++ layout (Docs/CodeStyle.md), for clang-format 19.1.5: the version Tools/Lint/Style.py pins and runs
 # (FRT.bat style, the pre-commit hook, CI), and the one Visual Studio 2022 ships. IDEs that format with clang-format
-# read it too. What clang-format cannot express is Style.py's own (Docs/CodeStyle.md lists it): blank lines around a class
-# definition, `virtual` beside `override`, and how lambdas, braced lists and `?:` stand that need more than one line.
+# read it too. What clang-format cannot express, or lays out as no one here would, is Style.py's own (Docs/CodeStyle.md
+# lists it): blank lines around a class definition, `virtual` beside `override`, and how lambdas, braced lists, `?:` and
+# what goes on behind a bracket stand when a statement needs more than one line.
 #
 # The layout is that of the Rider profile the engine was begun with. Where that says nothing, an option has the value the
 # code followed most before the mass reformat (2026-12). No option may change what a file compiles to: nothing is
@@ -19,7 +20,6 @@ AccessModifierOffset: -4
 AlignAfterOpenBracket: AlwaysBreak
 AlignConsecutiveAssignments: false
 AlignConsecutiveDeclarations: false
-AlignEscapedNewlines: DontAlign
 AlignOperands: DontAlign
 AlignTrailingComments: true
 # Parameters that do not fit on one line stand one to a line; arguments, as many to a line as fit.
@@ -79,6 +79,9 @@ ReflowComments: false
 # Leave: Style.py's two blank lines around classes and namespaces would be made one, and one-line functions that stand
 # together would be pulled apart.
 SeparateDefinitionBlocks: Leave
+# A macro's body stays as its author wrote it: clang-format takes a braced value in one for a block of code, and Style.py's
+# own steps do not reach there.
+SkipMacroDefinitionBody: true
 # The order of includes is the code's own: some headers need <Windows.h> before them (<dxcapi.h>, <TlHelp32.h>).
 SortIncludes: Never
 SortUsingDeclarations: Never

@@ -6,16 +6,18 @@
 
 Four steps over each C++ file in scope:
   1. `virtual` written where a member function says `override` without it (Style.py's own: clang-format cannot);
-  2. clang-format 19.1.5 with the repository's .clang-format, but the rows of a braced list that breaks right after its
-     `{` stay as they were written (Style.py's own: see Rows);
-  3. what clang-format wraps as no one here would (Style.py's own): conditional expressions, braced lists and lambdas of
-     more than one line, and lines that go on far to the right; and exactly two blank lines around a class definition and
-     a namespace;
+  2. clang-format 19.1.5 with the repository's .clang-format. What it would spoil is put away meanwhile (Style.py's own):
+     the rows of a braced list that breaks right after its `{` (see Rows), string literals side by side (Literals) and
+     line comments, so that the code before one is laid out as if it were not there (Comments);
+  3. what clang-format wraps as no one here would (Style.py's own): the blanks before parentheses, parameters, conditional
+     expressions, braced lists and lambdas of more than one line, lines that go on far to the right, and lines broken
+     although what is on them fits; and exactly two blank lines around a class definition and a namespace;
   4. the naming rules (NAME001-NAME011), read with tree-sitter: reported, never fixed, since a rename reaches
      every use and only a person can pick the meaning a name should carry.
 Steps 1 to 3 run again until they change nothing (clang-format changes some of its own output), so a check after --fix
 finds nothing left. A file that does not settle in MAX_PASSES keeps its layout and is named (STYLE002), and so does one
-whose layout would say anything else than the code did (STYLE003; see lost): no fault of a step gets into a file.
+whose layout would say anything else than the code did (STYLE003; see lost): no fault of a step gets into a file. One that
+is no code yet (an unresolved merge conflict, no UTF-8 text) is not checked, and named too (STYLE004).
 
 Which files and lines:
   (default)      the working tree against HEAD: modified, added and untracked C++ files
@@ -24,7 +26,8 @@ Which files and lines:
   --base=<rev>   HEAD against its merge base with <rev> (CI); check only
   --all          every tracked C++ file, whole; its names too once the rename pass is made, or with --whole
   --whole        whole files instead of the changed lines, and every name in them
-  <file>...      only these files, within the scope; without --staged or --base, whole files are checked changed or not
+  <file>...      only these files, within the scope; without --staged or --base, whole files are checked changed or not. One
+                 that is not there or is no C++ file is an error, one that is never checked (EXCLUDED) only a remark
 
 Until the one mass reformat (bWholeFiles below), only the changed lines are laid out and checked, so a commit never
 reformats code it did not touch; from then on, whole files. Until the rename pass (bLegacyNames below), a declaration
@@ -34,8 +37,9 @@ With both made, every name of a file is checked.
 
 Without --fix, it reports what --fix would change and every naming problem, and exits 1 when there is any. With --fix,
 it applies the layout (with --staged: to the index, then to the working file, merged with unstaged edits) and exits 1
-only for naming problems and files that keep their layout (STYLE002, STYLE003). Exit 2: the tools could not run. A declaration whose line says
-NOLINT(naming), or whose line above says NOLINTNEXTLINE(naming), is not checked (a name std or a third-party API fixes).
+only for naming problems and files that keep their layout (STYLE002 to STYLE004, or a working file that could not be
+written). Exit 2: the tools could not run. A declaration with NOLINT(naming) beside it, on any of its lines, or
+NOLINTNEXTLINE(naming) above it is not checked (a name std or a third-party API fixes).
 
 Many files are shared out among processes (--jobs=<n>: at most n, 1 for none); what is said, and its order, is the same.
 
@@ -45,9 +49,9 @@ on first use (or by --install, which FRT.bat setup runs) under %LOCALAPPDATA%\\F
 tree-sitter-cpp, pinned below.
 
 --claude-hook: Claude Code's PostToolUse hook (.claude/settings.json). It reads the hook's JSON on standard input and
-lays out the changed lines of the C++ file an Edit or a Write touched, never the whole file: the code may be half
-written (a brace open until the next edit), and all below it would move. Names, and the rest of the file, wait for the
-commit.
+lays out the changed lines of the C++ file an Edit or a Write touched (a new file whole). While an edit has left the code
+half written (a brace open until the next one) it does nothing: all below would move. Names, and the rest of the file,
+wait for the commit.
 """
 import contextlib
 import copy
@@ -60,6 +64,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 # The tools, pinned: the same clang-format everywhere is the only way two machines agree on a layout. 19.1.5 is the
@@ -78,6 +83,7 @@ MAX_PASSES = 40
 COLUMN_LIMIT = 120
 TAB_WIDTH = 4
 INDENT_WIDTH = 4
+COMMENT_BLANKS = 3      # .clang-format's SpacesBeforeTrailingComments
 
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 CPP_EXTENSIONS = ('.h', '.hpp', '.hh', '.hxx', '.cpp', '.cc', '.cxx', '.c', '.inl', '.ipp')
@@ -378,16 +384,18 @@ def line_count(data):
     return data.count(b'\n') + (1 if data and not data.endswith(b'\n') else 0)
 
 
-HUNK = re.compile(rb'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+HUNK = re.compile(rb'^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 DIFF_OF = re.compile(rb'^diff --git .*/(\d+)"?$', re.MULTILINE)
 SHOWN_LINES = 40
 
 
 class Difference:
-    """What a text has that the one before it did not: its 1-based lines, and the diff to show for them."""
+    """What a text has that the one before it did not: its 1-based lines, and the diff to show for them; and where that is in
+    the one before: its lines that went, or beside which others came."""
 
-    def __init__(self, lines=(), shown=''):
+    def __init__(self, lines=(), before=(), shown=''):
         self.lines = set(lines)
+        self.before = set(before)
         self.shown = shown
 
 
@@ -418,24 +426,29 @@ def compare(pairs, scratch):
 
 def read_difference(diff):
     """The Difference one file's part of a unified diff tells."""
-    lines = set()
+    lines, gone, beside = set(), set(), set()
     shown = []
-    number = None
+    was = number = None
     for line in diff.split(b'\n'):
         hunk = HUNK.match(line)
         if hunk:
-            number = int(hunk.group(1))
+            was, number = map(int, hunk.groups())
         elif number is None or line[:1] not in (b'+', b'-'):
-            number = number + 1 if number is not None and line[:1] == b' ' else number
+            if number is not None and line[:1] == b' ':
+                was, number = was + 1, number + 1
             continue
         elif line[:1] == b'+':
             lines.add(number)
+            beside.add(max(was, 1))
             number += 1
+        else:
+            gone.add(was)
+            was += 1
         shown.append(line)
     head = ['    ' + line.decode('utf-8', errors='replace').replace('\t', '→   ') for line in shown[:SHOWN_LINES]]
     if len(shown) > SHOWN_LINES:
         head.append(f'    ... ({len(shown) - SHOWN_LINES} more lines)')
-    return Difference(lines, '\n'.join(head))
+    return Difference(lines, gone or beside, '\n'.join(head))
 
 
 def ranges(lines):
@@ -471,23 +484,31 @@ class Item:
         self.bNames = bNames
 
 
-def named_paths(git, paths):
-    """The files named on the command line, as paths from the repository's top; None when none is."""
+def named_paths(git, paths, bOnDisk):
+    """The files named on the command line, as paths from the repository's top; None when none is. bOnDisk: they are read
+    there, not from the index or a commit."""
     if not paths:
         return None
     wanted = set()
     for given in paths:
         full = Path(given) if Path(given).is_absolute() else Path.cwd() / given
         try:
-            wanted.add(full.resolve().relative_to(git.top.resolve()).as_posix())
+            path = full.resolve().relative_to(git.top.resolve()).as_posix()
         except ValueError:
             raise StyleError(f'{given} is not in this repository ({git.top})')
+        if bOnDisk and not full.is_file():
+            raise StyleError(f'{given} is ' + ('a folder: name the files in it' if full.is_dir() else 'not there'))
+        if not path.lower().endswith(CPP_EXTENSIONS):
+            raise StyleError(f'{given} is not a C++ file')
+        if EXCLUDED.search(path):
+            print(f'Style: {given} is not checked, as no third-party, generated or frozen file is', file=sys.stderr)
+        wanted.add(path)
     return wanted
 
 
 def collect(git, args):
-    wanted = named_paths(git, args.paths)
-    # An edit may leave the code half written (a brace open until the next one): only its lines are laid out then.
+    wanted = named_paths(git, args.paths, not (args.staged or args.base))
+    # An edit moves no line but its own: the session that made it knows the others by their numbers.
     bWhole = (bWholeFiles or args.whole) and not args.claude_hook
 
     def chosen(path):
@@ -598,8 +619,8 @@ def prepare(data):
         end = parenthesis.end()
         # What comes next, on its line and below it: an operator goes on with the call (EXPECT_EQ(A, B) << "why").
         after = NEXT.match(out, end).end()
-        if GOES_ON.match(out, after):
-            continue
+        if GOES_ON.match(out, after) or out[:start].rstrip().endswith(b','):
+            continue        # or it is an element of a list
         header = b'void ' + SYNTHETIC_FUNCTION + b'()'
         if out[after:after + 1] == b'{' and end - start >= len(header) and b'\n' not in out[start:end]:
             out[start:end] = header + b' ' * (end - start - len(header))
@@ -753,16 +774,16 @@ def cut_off(node):
 COMMENT = rb'//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z)'
 LITERAL = (rb'(?<![0-9A-Za-z_])(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.*?\)\1"'
            rb'|(?:(?<![0-9A-Za-z_])(?:u8|[uUL]))?"(?:\\.|[^"\\\n])*"'
-           rb"|(?<![0-9A-Za-z_])(?:u8|[uUL])?'(?:\\.|[^'\\\n])+'")
+           rb"|(?:(?<![0-9A-Za-z_])(?:u8|[uUL])?|(?<=\bcase)|(?<=\breturn))'(?:\\.|[^'\\\n])+'")
 TOKENS = re.compile(COMMENT + rb'|' + LITERAL, re.DOTALL)
 FORMAT_SWITCH = re.compile(rb'(?://|/\*)\s*clang-format (off|on)\b')
 
 NUMBER = rb"\.?[0-9](?:'[0-9A-Za-z_]|[eEpP][+-]|[0-9A-Za-z_.])*"
 # The signs a blank would part into others. Not `>>`: it may close two templates, with a blank in it or without.
 SIGN = rb'<=>|<<=?|->\*?|\.\.\.|\.\*|::|\+\+|--|&&|\|\||##|[-+*/%^&|=!<>]='
-PIECES = re.compile(COMMENT + rb'|(?:' + LITERAL + rb')[0-9A-Za-z_]*|\\\n|\n|' + NUMBER + rb'|[0-9A-Za-z_\x80-\xff]+|'
-                    + SIGN + rb'|\S', re.DOTALL)
-MAY_ADD = (b'virtual', b'{', b'}')      # what the layout steps write: add_virtual, and InsertBraces around one-line bodies
+# Numbers and words are read whole, so what stands behind one is not a part of it.
+PIECES = re.compile(COMMENT + rb'|(?:' + LITERAL.replace(rb'(?<![0-9A-Za-z_])', b'') + rb')[0-9A-Za-z_]*|\\\n|\n|' + NUMBER
+                    + rb'|[0-9A-Za-z_\x80-\xff]+|' + SIGN + rb'|\S', re.DOTALL)
 
 
 def pieces_of(data):
@@ -796,24 +817,112 @@ def pieces_of(data):
     return pieces, starts
 
 
-def lost(old, new):
+def lost(old, new, macros=()):
     """The first line (1-based) of old that new no longer says, None when it says all of it. A layout step may move the
-    white space between the pieces and add those of MAY_ADD, nothing else: whatever goes wrong in one, or in
-    clang-format, no file is written that means something else."""
+    white space between the pieces, and add `virtual` (add_virtual) and braces around a statement (clang-format's
+    InsertBraces), nothing else: whatever goes wrong in one, or in clang-format, no file is written that means something
+    else. macros: the names of those that are a statement without a semicolon."""
     pieces, starts = pieces_of(old)
     now, _ = pieces_of(new)
-    at = braces = 0
-    for piece in now:
+    seen = []       # how many of the pieces come before each of now
+    added = set()
+    at = 0
+    for number, piece in enumerate(now):
+        seen.append(at)
         if at < len(pieces) and piece == pieces[at]:
             at += 1
-        elif piece in MAY_ADD:
-            braces += (piece == b'{') - (piece == b'}')
+        elif piece == b'virtual' or piece in (b'{', b'}') and holds_a_statement(now, number, macros):
+            added.add(number)
         else:
             break
     else:
-        if at == len(pieces) and braces == 0:
+        wrong = unbalanced(now, added)
+        if at == len(pieces) and wrong is None:
             return None
+        at = at if at < len(pieces) else seen[wrong]
     return old.count(b'\n', 0, starts[min(at, len(starts) - 1)] if starts else 0) + 1
+
+
+BEGINS_A_STATEMENT = re.compile(rb'(?s)[0-9A-Za-z_\x80-\xff"\'].*|[(\[{*~!;#]|::|\+\+|--')
+
+
+def holds_a_statement(pieces, number, macros):
+    """Whether a brace that a step added stands behind the head of a statement and before the beginning of another, or
+    behind the end of one. In half-written code (a parenthesis too many in a condition) clang-format puts them anywhere,
+    and behind a macro it does not know as soon as that ends."""
+    bOpens = pieces[number] == b'{'
+    before, after = (next((n for n in numbers if not pieces[n].startswith((b'//', b'/*'))), None)
+                     for numbers in (range(number - 1, -1, -1), range(number + 1, len(pieces))))
+    if before is None or after is None and bOpens:
+        return False
+    if bOpens:
+        return (pieces[before] in (b')', b']', b'else', b'do') and BEGINS_A_STATEMENT.fullmatch(pieces[after]) is not None
+                and not is_macro_before_block(pieces, after, macros))
+    if pieces[before] != b')':
+        return pieces[before] in (b';', b'}')
+    depth = 0
+    for at in range(before, 0, -1):
+        depth += (pieces[at] == b')') - (pieces[at] == b'(')
+        if depth == 0:
+            return pieces[at - 1] in macros
+    return False
+
+
+def is_macro_before_block(pieces, number, macros):
+    """Whether a macro's call stands there with a `{` behind it: a loop and its body, or a statement and the block after it.
+    Only its author can tell."""
+    if (MACRO_NAME.fullmatch(pieces[number]) is None or pieces[number] in macros
+            or pieces[number + 1:number + 2] != [b'(']):
+        return False
+    depth = 0
+    for at in range(number + 1, len(pieces)):
+        depth += (pieces[at] == b'(') - (pieces[at] == b')')
+        if depth == 0:
+            break
+    behind = (pieces[n] for n in range(at + 1, len(pieces)))
+    return next((piece for piece in behind if not piece.startswith((b'//', b'/*'))), None) == b'{'
+
+
+def unbalanced(pieces, added):
+    """Where the added braces do not match: at an #else or #endif with more of them open than at its #if, or fewer (one
+    configuration of the code would not close what it opens), at the end of a macro or of the text. None when they do."""
+    count = 0
+    marks = []      # how many were open at each #if around
+    start = None        # and where the directive at hand began
+    for number, piece in enumerate(pieces):
+        if number in added:
+            count += (piece == b'{') - (piece == b'}')
+        elif start is not None:
+            if piece == b'\n':
+                if count != start:
+                    return number
+                start = None
+        elif piece == b'#':
+            start = count
+            directive = pieces[number + 1]
+            if directive.startswith(b'if'):
+                marks.append(count)
+            elif directive.startswith(b'el') or directive == b'endif':
+                if marks and count != marks[-1]:
+                    return number
+                if marks and directive == b'endif':
+                    marks.pop()
+    return None if count == 0 else len(pieces) - 1
+
+
+def same_lines(new, old, lines):
+    """The lines of old that say what these of new do, two texts that differ only in their layout."""
+    pieces, starts = pieces_of(old)
+    now, places = pieces_of(new)
+    found = set()
+    at = 0
+    for piece, place in zip(now, places):
+        if at == len(pieces):
+            break
+        if new.count(b'\n', 0, place) + 1 in lines:
+            found.add(old.count(b'\n', 0, starts[at]) + 1)
+        at += piece == pieces[at]
+    return found or {1}
 
 
 def closed_lines(data):
@@ -899,13 +1008,13 @@ def miscounted(lines, closed):
 # A braced list that breaks right after its `{`, for a quick look before the tree is asked.
 BREAKS_AFTER_BRACE = re.compile(rb'\{[ \t]*(?://[^\n]*|/\*[^\n]*?\*/[ \t]*)?\n')
 MADE_COLUMN = re.compile(rb'[^\s/]  +[^\s/]')     # more than one blank within a row
-STAND_IN = 70     # characters: no two fit on one line
-ROW = re.compile(rb'(?m)^([ \t]*)FrtRow(\d+)x_*,|FrtRow(\d+)x_*,')
-LAST = re.compile(rb',\s*FrtLast(\d+)x_*,')
-
-
-def stand_in(kind, number):
-    return b'%s%dx' % (kind, number) + b'_' * (STAND_IN - len(kind) - len(str(number)) - 1) + b','
+ROW = re.compile(rb'(?m)^([ \t]*)FrtRow(\d+)x,|FrtRow(\d+)x,')
+LINE_ENDS = b'//FrtLineEnds'      # a comment that keeps the end of its line, as any does, and goes again; it may hold blanks
+SEEN_COMMENT = re.compile(rb'//\s*(?:clang-format (?:off|on)\b|IWYU pragma:)')      # says something to clang-format
+EMPTY_SPLICED = re.compile(rb'//[ \t]*\\(?=\n)')
+# `.Name = {` of a list in several lines, for clang-format `.NameFrtIs {`: with the `=` it finds no layout for them.
+NAMED_LIST = re.compile(rb'(?<=[0-9A-Za-z_])[ \t]*=[ \t]*\{$')
+NAMED_LIST_AWAY = re.compile(rb'FrtIs[ \t]*\{')
 
 
 def spaces(width):
@@ -913,7 +1022,11 @@ def spaces(width):
 
 
 def columns(line):
-    return len(line.expandtabs(TAB_WIDTH))
+    """How wide a line, or the beginning of one, is on the screen."""
+    if line.isascii():
+        return len(line.expandtabs(TAB_WIDTH))
+    line = line.decode('utf-8', errors='replace').expandtabs(TAB_WIDTH)
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in 'FW' else 1 for c in line)
 
 
 class Rows:
@@ -923,25 +1036,30 @@ class Rows:
     indices of a triangle, one case and what it must give). It packs such a list anew or, when a comma ends it, gives each
     element a line of its own. So a list with several elements on a line, with columns made by hand or with comments behind
     its rows is put away row by row: each is one name for clang-format, which places it and the closing brace. Then the
-    row stands there again with its own blanks in it, in two lines if it is wider than the limit. Any other list, of one
-    element to a line, gets a comma behind the last for that time, which makes clang-format keep it so. An element that
-    needs more than a line is clang-format's, with all of its list if that has several elements on a line; and so is a
-    list with a directive in it."""
+    row stands there again with its own blanks in it, in two lines if it is wider than the limit. Of any other list, of one
+    element to a line, only the line ends are held. An element that needs more than a line is clang-format's, with all of
+    its list if that has several elements on a line. A list tree-sitter cannot read, one with a directive in it say, stays as
+    it is."""
 
     def __init__(self, data, tree, changed):
         self.kept = []      # (the whitespace the stand-in is written behind, the row's own, the row in pieces, its comment)
         self.lines = data.split(b'\n')
         closed = closed_lines(data)
         spliced = spliced_lines(data)
-        lasts = []
+        ends = set()        # (line, column) behind which a line's end is held, unless there is more on it
+        named = set()       # the lines that end in the `{` of a named element's list
         stand_ins = []
+        done = 0
         for node in find(tree, 'initializer_list', 'enumerator_list'):
             opening, closing = node.children[0], node.children[-1]
             inside = node.children[1:-1]
             items = [c for c in inside if c.type not in (',', 'comment')]
-            if (node.has_error or opening.type != '{' or closing.type != '}' or not items
-                    or items[0].start_point[0] == opening.start_point[0] or opening.start_point[0] in spliced
-                    or any(c.type.startswith(('preproc', '#')) for c in inside)):
+            if (node.start_byte < done or opening.type != '{' or closing.type != '}' or closing.is_missing or not items
+                    or items[0].start_point[0] == opening.start_point[0] or opening.start_point[0] in spliced):
+                continue
+            if node.has_error or any(c.type.startswith(('preproc', '#')) for c in inside):
+                done = node.end_byte
+                self.put_away_whole(opening, closing, closed, stand_ins, ends)
                 continue
             code = {}       # where the code of a row ends, by its line
             for part in inside:
@@ -963,11 +1081,14 @@ class Rows:
                     c.type == 'comment' and self.before(c).strip() for c in inside)
                 bKeep = bComments or any(MADE_COLUMN.search(self.lines[n][:end].strip()) for n, end in code.items())
                 rows = [n for n in rows if n not in tall and (n in code or not tall)] if bKeep else []
+                # Each line that ends with an element and its comma, or with the last one; a comma further down goes up.
                 bComma = any(c.type == ',' and c.start_byte > items[-1].start_byte for c in inside)
-                if not bComma and items[-1].start_point[0] not in rows:
-                    lasts.append(items[-1].end_point)
+                ends.update(c.end_point for c in inside if c.type == ',' or c == items[-1] and not bComma)
             elif tall:
                 continue
+            if node.parent.type == 'initializer_pair':
+                named.add(opening.start_point[0])
+            ends.update((n, len(self.lines[n])) for n in rows if n != closing.start_point[0])
             for number in rows:
                 bLast = number == closing.start_point[0]
                 line = self.lines[number][:closing.start_point[1] if bLast else None]
@@ -979,17 +1100,39 @@ class Rows:
                 bTouched = touches(changed, number + 1, number + 1)
                 cuts = [c.start_point[1] - len(blanks) for c in items if c.start_point[0] == number][1:] if bTouched else []
                 gap = line[len(blanks) + len(row):] if bLast or not bTouched else b''
-                stand_ins.append((number, len(line), indent + stand_in(b'FrtRow', len(self.kept)) + gap))
+                stand_ins.append((number, len(line), indent + b'FrtRow%dx,' % len(self.kept) + gap))
                 self.kept.append((indent, blanks, [row[a:b] for a, b in zip([0, *cuts], [*cuts, len(row)])],
                                   len(blanks) + len(row) - code.get(number, 0)))
-        # From the end of a line to its beginning: two lists can end on one, and a row can stand before them.
-        for count, (number, at) in enumerate(sorted(lasts, reverse=True)):
-            line = self.lines[number]
-            self.lines[number] = line[:at] + b', ' + stand_in(b'FrtLast', count) + line[at:]
+        ends = {n for n, at in ends if n not in spliced and re.fullmatch(rb'\s*(/\*.*\*/\s*)?', self.lines[n][at:])}
+        ends.update(n for n, _, _ in stand_ins if self.lines[n])
         for number, end, text in stand_ins:
-            self.lines[number] = text + self.lines[number][end:]
-        self.bLasts = bool(lasts)
+            rest = self.lines[number][end:]
+            self.lines[number] = text + rest
+            if rest.strip():
+                ends.discard(number)        # the closing brace
+        for number in ends:
+            line = self.lines[number].rstrip(b' \t')
+            bTouched = touches(changed, number + 1, number + 1)
+            self.lines[number] = line + b' ' + LINE_ENDS + (b'' if bTouched else self.lines[number][len(line):] + b'.')
+        for number in named:
+            self.lines[number] = NAMED_LIST.sub(b'FrtIs {', self.lines[number])
         self.text = b'\n'.join(self.lines)
+
+    def put_away_whole(self, opening, closing, closed, stand_ins, ends):
+        """All lines of a list, whatever is in them."""
+        first, last = opening.start_point[0] + 1, closing.start_point[0]
+        lines = {n: self.lines[n][:closing.start_point[1] if n == last else None] for n in range(first, last + 1)}
+        own = [indentation(line) for n, line in lines.items()
+               if line.strip() and n not in closed and not line.lstrip().startswith(b'#')]
+        if not own or any(line.endswith(b'\\') for line in lines.values()):
+            return
+        indent = min(own, key=columns)
+        for number, line in lines.items():
+            if line.strip():
+                bFixed = number in closed or line.lstrip().startswith(b'#')
+                blanks = b'' if bFixed else indentation(line)
+                stand_ins.append((number, len(line), indent + b'FrtRow%dx,' % len(self.kept)))
+                self.kept.append((None if bFixed else indent, blanks, [line if bFixed else line.lstrip(b' \t')], 0))
 
     def before(self, node):
         return self.lines[node.start_point[0]][:node.start_point[1]]
@@ -1000,7 +1143,7 @@ class Rows:
                 return b''.join(self.kept[int(match.group(3))][2])
             now = match.group(1)
             indent, blanks, pieces, comment = self.kept[int(match.group(2))]
-            if now != indent:
+            if now != indent and indent is not None:
                 blanks = spaces(columns(now) + max(0, columns(blanks) - columns(indent)))
             rows = [blanks + pieces[0]]
             for number, piece in enumerate(pieces[1:], 2):
@@ -1013,9 +1156,169 @@ class Rows:
                     rows[-1] = rows[-1].rstrip()
                     rows.append(blanks + piece)
             return b'\n'.join(rows)
-        if self.bLasts:
-            data = LAST.sub(b'', data)
+        data = NAMED_LIST_AWAY.sub(b' = {', data)
         return ROW.sub(row, data) if self.kept else data
+
+
+class Literals:
+    """The string literals that stand side by side on a line (`"\\x80" "b"`, a name and its value in hex), kept there while
+    clang-format lays the text out: it gives each a line of its own. It sees one literal in their place."""
+
+    PARTED = '⟦·⟧'.encode()       # as wide as what it stands for, `" "`
+    PLAIN = re.compile(rb'(u8|[uUL])?"')
+
+    def __init__(self, data, changed):
+        self.kept = []
+        self.text = data
+        if not re.search(rb'"[ \t]+(?:u8|[uUL])?"', data) or self.PARTED in data:
+            return
+        edits = []
+        before = None
+        for literal in TOKENS.finditer(data):
+            prefix = self.PLAIN.match(literal.group(0))
+            between = data[before.end():literal.start()] if before else b''
+            if before and prefix and between and not between.strip(b' \t'):
+                number = data.count(b'\n', 0, literal.start()) + 1
+                bTouched = touches(changed, number, number)
+                edits.append((before.end() - 1, literal.start() + prefix.end(), self.PARTED))
+                self.kept.append(b'"' + (b' ' if bTouched else between) + prefix.group(0))
+            before = literal if prefix else None
+        self.text = replaced(data, edits)
+
+    def put_back(self, data):
+        kept = iter(self.kept)
+        return re.sub(self.PARTED, lambda match: next(kept), data) if self.kept else data
+
+
+class Comments:
+    """The line comments of a text, kept while clang-format lays the text out: it sees each as two characters. It would
+    break the code before a comment that does not fit behind it, and end a column of comments at one."""
+
+    def __init__(self, data, changed):
+        self.kept = []
+        self.below = {}     # of comments below a directive's: whether each stands in that one's column, and its blanks
+        self.changed = changed
+        self.runs = []      # the comments clang-format gave one column, and whether some of LINE_ENDS were among them
+        self.order = []     # which of ours each line comment of the text is, None for one clang-format did not see so
+        self.untouched = []     # the line of each, None where a change touches it
+        self.text = data
+        if b'//' in data and not EMPTY_SPLICED.search(data):
+            self.text = TOKENS.sub(self.put_away, data)
+            places = list(comment_places(self.text, b'//'))
+            lines = data.split(b'\n')
+            self.untouched = [None if touches(changed, number + 1, number + 1) else lines[number] for number, _ in places]
+            self.text = self.apart(self.text, places)
+
+    def put_away(self, match):
+        comment = match.group(0)
+        if not comment.startswith(b'//') or b'\n' in comment or SEEN_COMMENT.match(comment):
+            return comment
+        self.kept.append(comment.rstrip())
+        return b'//' + comment[len(self.kept[-1]):]
+
+    def apart(self, data, places):
+        """clang-format takes a comment below a directive's own for a part of the directive, and joins the two with a
+        backslash, unless it stands further left than the directive."""
+        lines = data.split(b'\n')
+        above = None        # the column of the directive's comment
+        for index, (number, at) in enumerate(places):
+            code = lines[number][:at]
+            if code.lstrip().startswith(b'#'):
+                above = number, columns(code)
+            elif above is not None and number == above[0] + 1 and not code.strip():
+                self.below[index] = columns(code) == above[1], code
+                lines[number] = lines[number][at:]
+                above = number, above[1]
+            else:
+                above = None
+        return b'\n'.join(lines) if self.below else data
+
+    def put_back(self, data, rows):
+        """The comments at their places again, but those of LINE_ENDS."""
+        if not self.kept:
+            return data
+        lines = data.split(b'\n')
+        places = list(comment_places(data, b'//'))
+        if len(places) != len(self.kept):
+            raise StyleError('clang-format lost a comment')
+        for index, (bAligned, blanks) in self.below.items():
+            number, _ = places[index]
+            bTouched = touches(self.changed, number + 1, number + 1)
+            if bAligned and bTouched:
+                blanks = spaces(columns(lines[number - 1][:places[index - 1][1]]))
+            elif bTouched:
+                continue
+            lines[number] = blanks + b'//'
+            places[index] = number, len(blanks)
+        self.find_runs(lines, places)
+        for (number, at), comment in zip(places, self.kept):
+            if comment.startswith(LINE_ENDS):
+                lines[number] = lines[number][:at].rstrip() + comment[len(LINE_ENDS):-1]
+            else:
+                lines[number] = lines[number][:at] + comment
+        ours = iter(index for index, comment in enumerate(self.kept) if not comment.startswith(LINE_ENDS))
+        data = b'\n'.join(lines)
+        for match in re.finditer(TOKENS.pattern + rb'|FrtRow(\d+)x,', data, re.DOTALL):
+            if match.group(2):
+                self.order += [None for _ in comment_places(b''.join(rows.kept[int(match.group(2))][2]))]
+            elif match.group(0).startswith(b'//'):
+                bSeen = b'\n' in match.group(0) or SEEN_COMMENT.match(match.group(0))
+                self.order.append(None if bSeen else next(ours))
+        return data
+
+    def find_runs(self, lines, places):
+        following = column = None       # the line after the last one, or where a string of several lines in it ends
+        inside = closed_lines(b'\n'.join(lines))
+        for index, (number, at) in enumerate(places):
+            before = lines[number][:at]
+            if number != following or columns(before) != column:
+                self.runs.append([False, []])
+                column = columns(before)
+            if not self.kept[index].startswith(LINE_ENDS):
+                self.runs[-1][1].append(index)
+            elif before.endswith(b' ' * COMMENT_BLANKS):    # with less before it, no change touches the line
+                self.runs.append([True, []])
+                self.runs[-2][0] = True
+            following = number + 1
+            while following + 1 in inside:
+                following += 1
+
+    def in_columns(self, data):
+        """The comments that go together, in one column again after the steps that moved code."""
+        found = list(comment_places(data))
+        if len(found) != len(self.order):
+            return data
+        places = {index: place for index, place in zip(self.order, found) if index is not None}
+        lines = data.split(b'\n')
+        for bHeld, indices in self.runs:
+            run = [places[index] for index in indices]
+            now = {columns(lines[number][:at]) for number, at in run}
+            code = [lines[number][:at].rstrip() for number, at in run]
+            if len(run) == 0 or not bHeld and (len(now) == 1 or not any(code)):
+                continue
+            fixed = [columns(lines[number][:at]) for index, (number, at) in zip(indices, run)
+                     if lines[number] == self.untouched[index]]
+            column = max((columns(each) + COMMENT_BLANKS for each in code if each), default=None)
+            for (number, at), each in zip(run, code):
+                if column is None:      # it stood below what was held, and stands with the next element
+                    before = indentation(lines[number - 1])
+                else:
+                    width = max(fixed[0], columns(each) + 1) if fixed else column
+                    before = each + b' ' * (width - columns(each)) if each else spaces(width)
+                lines[number] = before + lines[number][at:]
+        return b'\n'.join(lines)
+
+
+def comment_places(data, comment=None):
+    """The (0-based line, offset in it) of each line comment, or of each that is this one and nothing more."""
+    number = start = 0
+    for match in TOKENS.finditer(data):
+        found = match.group(0)
+        if found.startswith(b'//') and (comment is None or found.strip() == comment):
+            at = match.start()
+            number += data.count(b'\n', start, at)
+            start = at
+            yield number, at - data.rfind(b'\n', 0, at) - 1
 
 
 class ClangFormat:
@@ -1024,6 +1327,15 @@ class ClangFormat:
         self.top = top
         self.scratch = scratch
         self.styles = {}
+        self.macros = {}
+
+    def statement_macros(self, path):
+        """The macros the style of a file says are statements without a semicolon."""
+        style = self.style_file(path)
+        if style not in self.macros:
+            listed = re.search(rb'(?m)^StatementMacros:.*(?:\n[ \t]*-.*)*', style.read_bytes())
+            self.macros[style] = set(re.findall(rb'\w+', listed.group(0))) if listed else set()
+        return self.macros[style]
 
     def style_file(self, path):
         """The .clang-format nearest to the file, up to the repository's top; the engine's where there is none."""
@@ -1088,9 +1400,6 @@ class ClangFormat:
 # 3. What clang-format wraps as no one here would; two blank lines around a class definition and a namespace
 # ----------------------------------------------------------------------------------------------------------------------
 
-ONE_TO_A_LINE = ('initializer_pair', 'initializer_list', 'compound_literal_expression')    # elements of a braced list
-
-
 def indentation(line):
     return line[:len(line) - len(line.lstrip(b' \t'))]
 
@@ -1102,33 +1411,142 @@ def replaced(data, edits):
     return data
 
 
+MACRO_NAME = re.compile(rb'[A-Z][A-Z0-9]*_[A-Z0-9_]*|[A-Z]{3,}[0-9]*')
+MACRO_FIRST = re.compile(rb'(?m)^[ \t]*(' + MACRO_NAME.pattern + rb')([ \t]+)\(')
+OPERATOR_CALL = re.compile(rb'operator[ \t]*(?:new|delete|\W+)(?:[ \t]*\[\])?$')
+
+
+def blanks_of_macros(data, tree, changed):
+    """No blank stands before the parentheses of a macro's call: clang-format takes one in a class for a declaration, and
+    so does the parser once there is one, with all that is around it."""
+    calls = [call for call in MACRO_FIRST.finditer(data) if call.group(1) not in class_names(tree)]
+    closed = closed_lines(data) if calls else ()
+    lines = [data.count(b'\n', 0, call.start(1)) for call in calls]
+    return replaced(data, [(*call.span(2), b'') for call, line in zip(calls, lines)
+                           if line not in closed and touches(changed, line + 1, line + 1)])
+
+
+def class_names(tree):
+    names = (node.child_by_field_name('name') for node in find(tree, 'class_specifier', 'struct_specifier'))
+    return {name.text for name in names if name is not None}
+
+
+def mended_blanks(data, tree, changed):
+    """A blank stands before the parentheses of a declared function and none before those of a call. clang-format takes a
+    declaration for a call when a macro stands before its name or little tells that it is one (constructors outside their
+    class, `operator->`), and `::operator new (Size)` for a declaration. And the `&&` of `{ bFirst && Second(), ... }` is
+    no reference."""
+    edits = []
+    classes = class_names(tree)
+
+    def place(parentheses, bBlank):
+        at = parentheses.start_byte
+        before = data[:at].rstrip(b' \t')
+        wanted = b' ' if bBlank else b''
+        if data[len(before):at] != wanted and not before.endswith(b'\n') and touches(changed, row(parentheses), row(parentheses)):
+            edits.append((len(before), at, wanted))
+
+    for node in find(tree, 'function_declarator'):
+        name, parameters = node.child_by_field_name('declarator'), node.child_by_field_name('parameters')
+        if (name is None or parameters is None or name.text == SYNTHETIC_FUNCTION or in_error(node)
+                or data[name.end_byte:parameters.start_byte].strip()        # a word it could not read
+                or name.type in ('parenthesized_declarator', 'pointer_declarator', 'reference_declarator',
+                                 'function_declarator')):
+            continue
+        if MACRO_NAME.fullmatch(name.text) and name.text not in classes:
+            place(parameters, False)
+        elif is_declared_function(node):
+            place(parameters, True)
+    for node in find(tree, 'call_expression'):
+        function = node.child_by_field_name('function')
+        if function is not None and OPERATOR_CALL.search(function.text):
+            place(node.child_by_field_name('arguments'), False)
+    for node in find(tree, 'binary_expression'):
+        sign = node.child_by_field_name('operator')
+        if (sign.text == b'&&' and node.parent.type in ('initializer_list', 'conditional_expression') and not in_error(node)
+                and not data[sign.start_byte - 1:sign.start_byte].isspace() and touches(changed, row(sign), row(sign))):
+            edits.append((sign.start_byte, sign.start_byte, b' '))
+    return replaced(data, edits)
+
+
+def is_declared_function(node):
+    """Whether a function_declarator is one: `CFoo foo(Bar);` in a body or a namespace reads like the declaration of a
+    function, and makes an object."""
+    scope = node.parent
+    while scope.type.endswith('_declarator'):
+        scope = scope.parent
+    if scope.type == 'function_definition' or scope.type == 'field_declaration':
+        return True
+    holder = scope.parent
+    while holder is not None and (holder.type.startswith('preproc_') or holder.type == 'template_declaration'):
+        holder = holder.parent
+    return scope.type == 'declaration' and holder is not None and holder.type == 'field_declaration_list'
+
+
+def in_order(nodes):
+    """Nodes in the order of the source, an outer one before those in it."""
+    return sorted(nodes, key=lambda node: (node.start_byte, -node.end_byte))
+
+
 def wrapped_conditionals(data, tree, changed):
     """In a conditional expression of more than one line `?` and `:` both lead theirs, one tab in; in a chain of them
-    (`a ? b : c ? d : e`) each `:` does. clang-format aligns the `:` with a `?` far to the right."""
+    (`a ? b : c ? d : e`) each `:` does, and a `?` that does not fit behind its condition stands one tab further in.
+    clang-format aligns the `:` with a `?` far to the right, and fills the lines of one inside another."""
     lines = data.split(b'\n')
     edits = []
-    done = 0
-    for node in sorted(find(tree, 'conditional_expression'), key=lambda n: (n.start_byte, -n.end_byte)):
+    breaks = []         # where lines will begin that do not now, and what they are indented by
+    unwrapped = []      # (start, end) of what goes on one line
+    for node in in_order(find(tree, 'conditional_expression')):
         first, last = node.start_point[0], node.end_point[0]
-        if node.start_byte < done or first == last or node.has_error or not touches(changed, first + 1, last + 1):
+        if (first == last or node.has_error or not touches(changed, first + 1, last + 1)
+                or any(start <= node.start_byte < end for start, end in unwrapped)):
             continue
-        done = node.end_byte
+        parent = node.parent
+        if parent.type == 'conditional_expression' and parent.children[-1] == node:
+            continue        # a link of a chain
         chain = [node]
         while chain[-1].children[-1].type == 'conditional_expression':
             chain.append(chain[-1].children[-1])
-        indent = indentation(lines[first]) + b'\t'
-        for operator in (c for link in chain for c in link.children if c.type in ('?', ':')):
-            before = data[:operator.start_byte].rstrip()
-            bStays = operator.type == '?' and len(chain) > 1 and b'\n' not in data[len(before):operator.start_byte]
-            edits.append((len(before), operator.start_byte, b' ' if bStays else b'\n' + indent))
-            value = operator.next_sibling
-            if value.start_point[0] != value.end_point[0] and value.type != 'conditional_expression' and not bStays:
-                # It had less room behind the condition.
-                after = data[value.end_byte:data.index(b'\n', value.end_byte)] if operator.type == ':' else b''
-                one = on_one_line(data[value.start_byte:value.end_byte])
-                if one is not None and columns(indent + b'? ' + one + after) <= COLUMN_LIMIT:
-                    edits.append((value.start_byte, value.end_byte, one))
+        line_starts = data.rfind(b'\n', 0, node.start_byte) + 1
+        begins, outer = max((b for b in breaks if line_starts < b[0] <= node.start_byte),
+                            default=(line_starts, indentation(lines[first])))
+        indent = outer + b'\t'
+        before = outer + data[begins:node.start_byte].lstrip()
+        for number, link in enumerate(chain):
+            condition, question, value, colon, _ = [c for c in link.children if c.type != 'comment']
+            whole = on_one_line(data[condition.start_byte:question.start_byte].rstrip() + b' ? '
+                                + data[question.end_byte:value.end_byte].strip())
+            if len(chain) > 1 and whole is not None and columns((indent + b': ' if number else before) + whole) <= COLUMN_LIMIT:
+                edits.append((condition.start_byte, value.end_byte, whole))
+                unwrapped.append((condition.start_byte, value.end_byte))
+                operators = [(colon, indent)]
+            else:
+                operators = [(question, indent + b'\t' if len(chain) > 1 else indent), (colon, indent)]
+            for operator, at in operators:
+                edits.append((len(data[:operator.start_byte].rstrip()), operator.start_byte, b'\n' + at))
+                breaks.append((operator.start_byte, at))
+                part = operator.next_sibling
+                if part.type == 'conditional_expression' or part.start_point[0] == part.end_point[0]:
+                    continue
+                # It may have had less room behind the condition.
+                after = data[part.end_byte:data.index(b'\n', part.end_byte)] if operator == colon else b''
+                one = on_one_line(data[part.start_byte:part.end_byte])
+                if one is not None and columns(at + b'? ' + one + after) <= COLUMN_LIMIT:
+                    edits.append((part.start_byte, part.end_byte, one))
+                    unwrapped.append((part.start_byte, part.end_byte))
     return replaced(data, edits)
+
+
+def outdented(line, width):
+    return spaces(columns(indentation(line)) - width) + line.lstrip(b' \t') if width else line
+
+
+def fits(line):
+    """Whether a line's code does; a comment behind it may not."""
+    if columns(line) <= COLUMN_LIMIT:
+        return True
+    comment = next((match for match in TOKENS.finditer(line) if match.group(0).startswith(b'//')), None)
+    return comment is not None and columns(line[:comment.start()].rstrip()) <= COLUMN_LIMIT
 
 
 def on_one_line(code):
@@ -1138,21 +1556,40 @@ def on_one_line(code):
     return re.sub(rb'\n[ \t]*', b' ', re.sub(rb'(?<=[(\[<])\n[ \t]*|\n[ \t]*(?=\.|->)', b'', code))
 
 
-def wrapped_lists(data, tree, changed):
-    """A braced list that does not fit behind its `{` begins below it: elements with a name and those that are lists stand
-    one to a line, others as many to a line as fit. clang-format goes on under the first element, far to the right. From
+def has_parts(node):
+    """Whether an element of a braced list has a name or is a list with something in it."""
+    if node.type == 'compound_literal_expression':
+        node = node.children[-1]
+    return node.type == 'initializer_pair' or node.type == 'initializer_list' and len(node.children) > 2
+
+
+def begins_below(node):
+    """Whether the first element of a braced list stands on a line below its `{`."""
+    first = next((c for c in node.children[1:-1] if c.type not in (',', 'comment')), None)
+    return first is not None and first.start_point[0] != node.start_point[0]
+
+
+def wrapped_lists(data, tree, changed, opened):
+    """A braced list that does not fit behind its `{` begins below it, and its `}` has a line of its own. One element
+    stands to a line if any of them has a name or is a list with something in it, else as many as fit. clang-format goes on
+    under the first element, far to the right, or fills the lines below the `{`: opened are the lists where it did. From
     then on the list has rows, which stay (class Rows). The two braces of `{ {` stay together when what is in them begins
     below."""
     lines = data.split(b'\n')
     edits = []
     done = 0
-    for node in sorted(find(tree, 'initializer_list'), key=lambda n: n.start_byte):
+    for number, node in enumerate(in_order(find(tree, 'initializer_list'))):
         opening, closing = node.children[0], node.children[-1]
         items = [c for c in node.children[1:-1] if c.type not in (',', 'comment')]
         first, last = node.start_point[0], node.end_point[0]
-        if (node.start_byte < done or first == last or not items or items[0].start_point[0] != first or node.has_error
-                or any(c.type.startswith(('preproc', '#')) for c in node.children)
-                or len(items) == 1 and lines[first].endswith(b'{') or not touches(changed, first + 1, last + 1)):
+        if (node.start_byte < done or first == last or not items or node.has_error or not touches(changed, first + 1, last + 1)
+                or any(c.type.startswith(('preproc', '#')) for c in node.children)):
+            continue
+        if begins_below(node) and not (number in opened and any(c.type == 'initializer_pair' for c in items)):
+            if lines[first].endswith(b'{') and line_before(data, closing.start_byte).strip():
+                edits.append((closing.prev_sibling.end_byte, closing.start_byte, b'\n' + indentation(lines[first])))
+            continue
+        if len(items) == 1 and lines[first].endswith(b'{'):
             continue
         done = node.end_byte    # those in it are the next pass's: they may fit then
         outer = indentation(lines[first])
@@ -1164,7 +1601,7 @@ def wrapped_lists(data, tree, changed):
         else:
             starts = [c.start_byte for c in items]
             rows = [data[a:b].strip() for a, b in zip(starts, [*starts[1:], closing.start_byte])]
-            if not any(b'\n' in row for row in rows) and not any(c.type in ONE_TO_A_LINE for c in items):
+            if not any(b'\n' in row for row in rows) and not any(has_parts(c) for c in items):
                 pieces, rows = rows, rows[:1]
                 for piece in pieces[1:]:
                     if columns(outer + b'\t' + rows[-1] + b' ' + piece) <= COLUMN_LIMIT:
@@ -1177,66 +1614,286 @@ def wrapped_lists(data, tree, changed):
 
 
 def wrapped_lambdas(data, tree, changed):
-    """Where clang-format breaks a line no one would: a lambda's body alone on the line below its head
-    (`{ return x; }`) gets three lines, and what stands before such a body (the call, its other arguments, the lambda's
-    head) one line where it fits, as does the beginning of a condition: clang-format breaks after the parenthesis of
-    whatever goes on below."""
+    """The braces of a lambda's body that does not fit behind its head, or whose head takes several lines, have lines of
+    their own. clang-format leaves the code beside them when it is one statement."""
     lines = data.split(b'\n')
-    for node in sorted(find(tree, 'lambda_expression', 'condition_clause'), key=lambda n: n.start_byte, reverse=True):
-        if node.type == 'condition_clause':
-            join(lines, node.start_point[0] + 1, {node.start_point}, changed)
-            continue
+    closed = closed_lines(data)
+    for node in sorted(find(tree, 'lambda_expression'), key=lambda n: n.start_byte, reverse=True):
         body = node.child_by_field_name('body')
-        (number, opening), (last, end) = body.start_point, body.end_point
-        if body.has_error or lines[number][:opening].strip():
+        (first, opening), (last, end) = body.start_point, body.end_point
+        inside = data[body.start_byte + 1:body.end_byte - 1].strip()
+        head = lines[first][:opening]
+        if (body.has_error or not inside or head.strip() and node.start_point[0] == first
+                or not lines[first][opening + 1:].strip() or inside.startswith((b'//', b'/*'))
+                or not touches(changed, first + 1, last + 1) or closed.intersection(range(first + 1, last + 1))):
             continue
-        if number == last and touches(changed, number + 1, number + 1) and any(
-                c.type not in ('{', '}', 'comment') for c in body.children):
-            line, indent = lines[number], lines[number][:opening]
-            lines[number:number + 1] = [indent + b'{', indent + b'\t' + line[opening + 1:end - 1].strip(),
-                                        indent + line[end - 1:]]
-        if len(body.children) > 2:
-            calls = set()
-            outer = node.parent
-            while outer is not None and outer.type not in ('compound_statement', 'field_declaration_list'):
-                if outer.type == 'argument_list':
-                    calls.add(outer.start_point)
-                outer = outer.parent
-            join(lines, number - 1, calls, changed)
+        indent, after = indentation(lines[node.start_point[0]]) if head.strip() else head, lines[last][end:]
+        one = on_one_line(inside) if len(body.named_children) == 1 else None
+        if one is not None and columns(indent + b'\t' + one) <= COLUMN_LIMIT:
+            inside = one
+        else:
+            inside = inside.replace(b'\n', b'\n\t')
+        above = [head.rstrip()] if head.strip() else []
+        lines[first:last + 1] = [*above, indent + b'{', *(indent + b'\t' + inside).split(b'\n'), indent + b'}' + after]
     return b'\n'.join(lines)
 
 
-WORD = re.compile(rb'[()\[\]{},;]|[^\s()\[\]{},;]+')
+class Joined:
+    """The lines of a text, some of which are to be one."""
+
+    def __init__(self, data, changed):
+        self.lines = data.split(b'\n')
+        self.changed = changed
+        self.fixed = closed_lines(data) | spliced_lines(data)
+        self.commented = {number for number, _ in comment_places(data)}
+        self.with_next = set()      # the lines that end no more
+
+    def join(self, first, last, further=0):
+        """Makes the lines first to last one, where it fits with what is one with them already; the first of them will stand
+        this many columns further out."""
+        while first - 1 in self.with_next:
+            first -= 1
+        while last in self.with_next:
+            last += 1
+        numbers = range(first, last + 1)
+        if (not touches(self.changed, first + 1, last + 1) or self.fixed.intersection(numbers)
+                or self.commented.intersection(numbers[:-1])
+                or any(not line or line.startswith((b'#', b'//', b'/*')) for line in map(bytes.strip, self.lines[first:last + 1]))
+                or any(line.endswith((b'{', b';', b'*/')) for line in self.lines[first:last])
+                or not fits(outdented(self.one(first, last), further))):
+            return False
+        self.with_next.update(numbers[:-1])
+        return True
+
+    def one(self, first, last):
+        code = b'\n'.join(self.lines[first:last + 1])
+        return re.sub(rb'\n[ \t]*', b' ', re.sub(rb'(?<=[(\[<])\n[ \t]*|\n[ \t]*(?=[.,;)\]]|->)', b'', code))
+
+    def text(self):
+        out = []
+        first = 0
+        for number in range(len(self.lines)):
+            if number not in self.with_next:
+                out.append(self.one(first, number) if first < number else self.lines[number])
+                first = number + 1
+        return b'\n'.join(out)
+
+
+# What holds statements, or parts of one that are laid out like them; and the statements with a head of their own.
+HOLDS_STATEMENTS = ('compound_statement', 'field_declaration_list', 'declaration_list', 'translation_unit', 'case_statement',
+                    'initializer_list', 'field_initializer_list')
+HAS_A_HEAD = ('if_statement', 'while_statement', 'for_statement', 'for_range_loop', 'switch_statement', 'do_statement')
+COMPARISONS = ('==', '!=', '<', '>', '<=', '>=', '<=>')
+LEAD_THEIR_LINE = ('&&', '||', '<<', '>>')
+BEGINS_WITH_STRING = re.compile(rb'[ \t]*(?:u8|[uUL])?"')
+CHAIN = ('field_expression', 'call_expression', 'subscript_expression')
+
+
+def joined_lines(data, tree, changed):
+    """What clang-format breaks although no one would. The call that takes a lambda in several lines, its other arguments and
+    the lambda's head stand on one line where they fit, and what follows goes on behind the lambda's `}`; clang-format
+    breaks after the parenthesis of whatever goes on below. A condition begins beside its parenthesis, and two bases of a
+    class stand beside its name, where they fit. A member or a comparison behind a call of several lines (`...).View()`,
+    `...) != 0`) stays behind its parenthesis. And what takes several lines anyway begins behind what comes before it: a
+    value behind its `=` or `return`, an operand behind its operator and that behind the one before, the one call of an
+    object behind its name, and a variable behind its type."""
+    out = Joined(data, changed)
+    lines = out.lines
+    for node in find(tree, 'base_class_clause'):
+        if node.start_point[0] != node.end_point[0]:
+            out.join(node.parent.start_point[0], node.end_point[0])
+    for node in find(tree, 'condition_clause'):
+        number = node.start_point[0]
+        if node.start_point[1] + 1 == len(lines[number]) and number < node.end_point[0]:
+            out.join(number, number + 1)
+    chains = {}
+    operands = {}
+    for node in find(tree, 'field_expression', 'binary_expression'):
+        operator = node.child_by_field_name('operator')
+        number, column = operator.start_point
+        if lines[number][:column].strip():
+            continue
+        if node.type == 'field_expression':
+            outer = node        # of all members and calls that begin with the same expression
+            while outer.parent is not None and outer.parent.type in CHAIN and outer.parent.start_byte == node.start_byte:
+                outer = outer.parent
+            chains.setdefault(outer.id, []).append((number, node))
+            continue
+        if operator.type in LEAD_THEIR_LINE:
+            continue
+        if operator.type in COMPARISONS:
+            behind_a_bracket(out, node.child_by_field_name('left'), number, number)
+        outer = node            # of all operands and operators that begin with the same one
+        while (outer.parent.type == 'binary_expression' and outer.parent.start_byte == node.start_byte
+               and outer.parent.child_by_field_name('operator').type not in LEAD_THEIR_LINE):
+            outer = outer.parent
+        operands.setdefault(outer.id, []).append((number, node))
+    for number, node in (links[0] for links in operands.values() if len(links) == 1):
+        if node.start_point[0] == number - 1 and node.end_point[0] > number:
+            out.join(number - 1, number)
+    for links in chains.values():
+        number, node = min(links, key=lambda link: link[0])
+        before, last = node.child_by_field_name('argument'), max(link[0] for link in links)
+        behind_a_bracket(out, before, number, last)
+        if len(links) == 1 and before.start_point[0] == number - 1 and node.parent.end_point[0] > number:
+            out.join(number - 1, number)
+    for node in find(tree, 'init_declarator', 'assignment_expression', 'initializer_pair', 'return_statement', 'declaration',
+                     'field_declaration'):
+        # What the line above ends with, and what begins below it.
+        if node.type.endswith('declaration'):
+            before, after = node.child_by_field_name('type'), node.child_by_field_name('declarator')
+            bAnyway = before is not None and before.start_point[0] != before.end_point[0]
+        else:
+            before = next((c for c in node.children if c.type.endswith('=') or c.type == 'return'), None)
+            after = node.children[-1] if node.children[-1].type != ';' else node.children[-2]
+            number = after.start_point[0]
+            bAnyway = number != after.end_point[0] and not (
+                BEGINS_WITH_STRING.match(lines[number]) and BEGINS_WITH_STRING.match(lines[number + 1]))
+        if bAnyway and before is not None and after is not None and after.start_point[0] == before.end_point[0] + 1:
+            out.join(before.end_point[0], after.start_point[0])
+    for node in find(tree, 'lambda_expression'):
+        body = node.child_by_field_name('body')
+        (number, opening), last = body.start_point, body.end_point[0]
+        if body.has_error or number == last or lines[number][:opening].strip():
+            continue
+        part, holder = node, node.parent
+        while holder is not None and holder.type not in HOLDS_STATEMENTS + HAS_A_HEAD:
+            part, holder = holder, holder.parent
+        head = number - 1
+        first = (holder if holder is not None and holder.type in HAS_A_HEAD else part).start_point[0]
+        for above in range(head, first, -1):
+            if lines[above].lstrip().startswith((b'{', b'}')):      # the end of another lambda, which this one follows
+                first = above + (not lines[above].lstrip().startswith((b'},', b'})')))
+                break
+        if first < head and not out.join(first, head):
+            head = max(first, node.start_point[0])      # its parameters stay where they are
+            while head > first and lines[head - 1].endswith((b'(', b',', b'=')) and out.join(head - 1, head):
+                head -= 1
+        while last < part.end_point[0] and lines[last].endswith((b',', b'(')) and out.join(last, last + 1):
+            last += 1
+    return out.text() if out.with_next else data
+
+
+def behind_a_bracket(out, node, first, last):
+    """Puts the lines first to last behind the end of the expression above them, if a bracket of several lines ends it. What
+    is in that bracket will stand one tab in, or two when more follows on the line below (see Bracket.bMore)."""
+    while node is not None and node.children and node.children[-1].type not in (')', ']', '}'):
+        node = node.children[-1]
+    if node is None or not node.children or node.end_point[0] != first - 1 or node.start_point[0] >= first - 1:
+        return
+    start = node.start_point[0]
+    around = node.parent
+    while around is not None and around.start_point[0] == start and (
+            around.children[-1].type not in (')', ']', '}') or around.end_point[0] == last):
+        around = around.parent
+    bMore = around is not None and around.start_point[0] == start and around.type not in HAS_A_HEAD + HOLDS_STATEMENTS
+    begins = columns(indentation(out.lines[start]))
+    inside = columns(indentation(out.lines[start + 1]))
+    bCloses = columns(indentation(out.lines[first - 1])) <= begins
+    out.join(first - 1, last, 0 if bCloses else max(0, inside - begins - (2 if bMore else 1) * TAB_WIDTH))
+
+
+QUALIFIER = re.compile(rb'\s*\n\s*(?=(?:const|volatile|noexcept|override|final)\b|=|&)')
+
+
+def wrapped_parameters(data, tree, changed):
+    """The parameters of a function or a lambda whose head does not fit on one line stand one to a line below its
+    parenthesis, with what follows them (`const override`) behind the last. clang-format leaves them where they are and puts
+    a `const` that does not fit on a line of its own, and fills the lines of a lambda's."""
+    lines = data.split(b'\n')
+    edits = []
+    for node in find(tree, 'function_declarator', 'lambda_expression'):
+        bLambda = node.type == 'lambda_expression'
+        parameters = (node.child_by_field_name('declarator') if bLambda else node)
+        parameters = parameters.child_by_field_name('parameters') if parameters is not None else None
+        if parameters is None or parameters.has_error or len(parameters.children) == 2:
+            continue
+        number, last = parameters.start_point[0], parameters.end_point[0]
+        after = QUALIFIER.match(data, parameters.end_byte)
+        if (bLambda == (number == last) or not bLambda and after is None or not touches(changed, number + 1, last + 2)
+                or any(c.type.startswith('preproc') or c.type == 'comment' and c.text.startswith(b'//')
+                       for c in parameters.children)):
+            continue
+        below = b'\n' + indentation(lines[number]) + b'\t'
+        ends = [c for c in parameters.children[1:] if c.type in (',', ')')]
+        items = [data[a.end_byte:b.start_byte].strip() for a, b in zip([parameters.children[0], *ends], ends)]
+        edits.append((parameters.start_byte + 1, parameters.end_byte - 1, below + (b',' + below).join(items)))
+        if after is not None:
+            edits.append((*after.span(), b' '))
+    return replaced(data, edits)
+
+
+# The words of a line, and the brackets, those of a template's arguments written as OPENS and CLOSES.
+OPENS, CLOSES = b'\x01', b'\x02'
+OPENING, CLOSING = (b'(', b'[', b'{', OPENS), (b')', b']', b'}', CLOSES)
+WORD = re.compile(rb'[()\[\]{},;\x01\x02]|[^\s()\[\]{},;\x01\x02]+')
+
+
+class Group:
+    """Lines that go on with another, the one they are measured from: what a bracket holds, or the rest of an element."""
+
+    def __init__(self, start, bracket):
+        self.start = start
+        self.bracket = bracket      # the one it is in
+        self.lines = []
 
 
 class Bracket:
     """An open bracket, and what the lines in it go on with."""
 
-    def __init__(self, line, bBlock):
+    def __init__(self, line, sign, kind=None, around=()):
         self.line = line
-        self.bBlock = bBlock        # the braces of a body, a class or a namespace: statements stand in it
+        self.closing = CLOSING[OPENING.index(sign)]
+        self.bBlock = sign == b'{' and kind is None         # of a body, a class or a namespace: statements stand in it
+        self.bRows = kind in ('initializer_list', 'enumerator_list')
         self.bNext = True           # the next word begins an element (a statement, an argument, an operand of a list)
-        self.contents = [line]      # the line the lines in it are measured from, then those that begin an element
-        self.rest = [line]          # the line the element at hand begins on, then those that go on with it
+        self.contents = Group(line, self)       # the lines that begin an element
+        self.rest = Group(line, self)           # those that go on with the element at hand
+        self.around = around            # the groups of the bracket around it that lines after this one join
+        self.closes = None
+
+    def bMore(self):
+        """Whether others follow its lines in the bracket around that begins on its line: it stands one more tab in then."""
+        return self.closes is not None and any(n > self.closes for group in self.around for n in group.lines)
+
+
+def closed_by(sign, stack):
+    """How many of the open brackets a closing one closes: the last of its kind and what half-written code left open in it."""
+    return next((count for count, bracket in enumerate(reversed(stack[1:]), 1) if bracket.closing == sign), 0)
 
 
 def far_right(data, tree, changed):
-    """No line stands further right than one tab from the line it goes on with: what is in a bracket from the line of the
-    bracket, the rest of an argument or a statement from its first line. clang-format counts from the column where a call,
-    an operand or a brace stands within a line. Lines only move to the left, and those that belong together do so
-    together: what stands deeper among them still does. A lambda's body is no part of what is around it."""
+    """What goes on below stands one tab from the line it goes on with: what is in a bracket from the line of the bracket,
+    the rest of an argument or a statement from its first line. clang-format counts from the column where a call, an operand
+    or a brace stands within a line. Where the rest has parts of its own (the calls behind a branch of a conditional
+    expression) they stand another tab in, and so does what is in a bracket when more follows it in the one around it that
+    begins on the same line. The rows of a table and what stands below its first line (further string literals) keep their
+    places to each other. A lambda's body is no part of what is around it."""
     lines = data.split(b'\n')
     closed = closed_lines(data)
     spliced = spliced_lines(data)
-    code = TOKENS.sub(lambda m: blank(m.group(0)) if m.group(0).startswith((b'//', b'/*')) else
-                      re.sub(rb'[^\n]', b'x', m.group(0)), data).split(b'\n')
-    stack = [Bracket(-1, True)]
+    lists = {tuple(node.start_point): node.type for node in find(tree, 'initializer_list', 'enumerator_list', 'requirement_seq')}
+    code = bytearray(TOKENS.sub(lambda m: blank(m.group(0)) if m.group(0).startswith((b'//', b'/*')) else
+                                re.sub(rb'[^\n]', b'x', m.group(0)), data))
+    for node in find(tree, 'template_argument_list', 'template_parameter_list'):
+        first, last = node.children[0], node.children[-1]
+        if node.start_point[0] != node.end_point[0] and not last.is_missing:
+            code[first.start_byte:first.end_byte] = OPENS
+            code[last.start_byte:last.end_byte] = CLOSES
+    code = bytes(code).split(b'\n')
+    stack = [Bracket(-1, b'{')]
     branches = []       # the brackets open at each #if around
+    ends = []           # of brackets: the line of one, and the line its end is on
     groups = []
-    comments = {}       # the lines of comments, by the group they move with
+    comments = []       # (the lines of comments, the line of code above, the one they stand before and the group of that)
     waiting = []        # those since the last line of code
+    strays = []         # those between the end of a block and a directive: clang-format puts them inside the block
+    above = None
     for number, line in enumerate(code):
         if line.lstrip().startswith(b'#') and number not in closed:
+            if waiting and above is not None and code[above].lstrip().startswith(b'}'):
+                strays.append((waiting, above))
+                waiting = []
             directive = line.lstrip(b' \t#')
             if directive.startswith(b'if'):
                 branches.append([copy.copy(bracket) for bracket in stack])
@@ -1247,64 +1904,116 @@ def far_right(data, tree, changed):
             continue
         if number in spliced:
             continue
-        words = WORD.findall(line)
+        words = [(match.group(0), match.start()) for match in WORD.finditer(line)]
         top = stack[-1]
         if not words:
             if lines[number].strip() and number not in closed:
                 waiting.append(number)
             continue
+        leads, column = words[0]
+        closes = closed_by(leads, stack)
         if waiting:
-            bGoesOn = not top.bNext and words[0] not in b')]}'
-            comments.setdefault(id(top.rest if bGoesOn else top.contents), []).extend(waiting)
+            comments.append((waiting, above, number, stack[-closes].contents if closes else None))
             waiting = []
+        above = number
         if number not in closed:
-            if words[0] in b')]}':
-                if not top.bBlock:
-                    groups.append([top.line, number])
-            elif not top.bNext and words[0] in b',;':
-                groups.append([top.rest[0], number])        # behind a comment
-            elif not top.bNext and words[0] != b'{':
-                top.rest.append(number)
+            if leads in CLOSING:
+                if closes and not stack[-closes].bBlock:
+                    ends.append((number, stack[-closes].line))
+            elif not top.bNext and (leads != b'{' or (number, column) in lists):
+                top.rest.lines.append(number)
             elif top.bNext and not top.bBlock:
-                top.contents.append(number)
-        for count, word in enumerate(words):
+                top.contents.lines.append(number)
+        for word, column in words:
             top = stack[-1]
-            if word in b')]}':
-                if len(stack) > 1:
-                    bBody = stack.pop().bBlock
-                    stack[-1].bNext = bBody and stack[-1].bBlock
+            if word in CLOSING:
+                closes = closed_by(word, stack)
+                if closes:
+                    top = stack[-closes]
+                    top.closes = number
+                    del stack[-closes:]
+                    stack[-1].bNext = top.bBlock and stack[-1].bBlock
                 continue
-            bBody = word == b'{' and count == 0 and (top.bBlock or not top.bNext)
             if top.bNext and word not in b',;':
                 top.bNext = False
-                top.rest = [number]
+                top.rest = Group(number, top)
                 groups.append(top.rest)
-            if word in b'([{':
-                stack.append(Bracket(number, bBody))
+            if word in OPENING:
+                around = () if top.bBlock else [g for g in (top.contents, top.rest) if g.start == number]
+                stack.append(Bracket(number, word, lists.get((number, column)), around))
                 groups.append(stack[-1].contents)
             elif word == b';' or word == b',' and not top.bBlock:
                 top.bNext = True
-        if words[-1].endswith(b':') and stack[-1].bBlock:
+        if words[-1][0].endswith(b':') and stack[-1].bBlock:
             stack[-1].bNext = True      # a label
     now = {}
     was = [columns(indentation(line)) for line in lines]
-    for group in sorted((g for g in groups if len(g) > 1), key=lambda g: g[1]):
-        start, *others = group
-        bCloses = code[others[0]].lstrip()[:1] in (b')', b']', b'}')
-        wanted = now.get(start, was[start]) + (0 if bCloses else TAB_WIDTH)
-        shift = wanted - min(was[number] for number in others)
-        if shift < 0:
-            for number in others + comments.get(id(group), []):
-                now[number] = max(0, was[number] + shift)
+    steps = [(number, start, None) for number, start in ends] + [(g.lines[0], g.start, g) for g in groups if g.lines]
+    for number, start, group in sorted(steps, key=lambda step: step[0]):
+        column = now.get(start, was[start])
+        if group is None:
+            now[number] = column
+            continue
+        bracket = group.bracket
+        further = 1
+        if not bracket.bBlock and not bracket.bRows and start == bracket.line and bracket.bMore():
+            width = column + 2 * TAB_WIDTH
+            further += all(columns(code[n].rstrip()) + width - was[n] <= COLUMN_LIMIT for n in group.lines)
+        if group is not bracket.contents and bracket.bBlock and min(was[n] for n in group.lines) < was[start]:
+            continue
+        if group is not bracket.contents:
+            now.update((n, column + (level + further - 1) * TAB_WIDTH if level else column)
+                       for n, level in levels(group.lines, was, was[start]))
+        elif bracket.bRows:
+            shift = column + TAB_WIDTH - min(was[n] for n in group.lines)
+            now.update((n, was[n] + shift) for n in group.lines)
+        else:
+            now.update((n, column + further * TAB_WIDTH) for n in group.lines)
+    for numbers, before, after, group in comments:
+        # Beside a comment behind code, or with what comes next: at the end of a bracket, with the last thing in it.
+        after = group.lines[-1] if group is not None and group.lines and group.lines[-1] < after else after
+        other = after
+        for number in numbers:
+            if comment_column(lines, code, number - 1) != was[number]:
+                other = after
+            elif number - 1 == before:
+                other = before
+            now[number] = max(0, was[number] + now.get(other, was[other]) - was[other])
+    now.update((n, was[above]) for numbers, above in strays for n in numbers if was[n] > was[above])
     for number, width in now.items():
         if touches(changed, number + 1, number + 1):
             lines[number] = spaces(width) + lines[number].lstrip(b' \t')
     return b'\n'.join(lines)
 
 
+def levels(numbers, was, start):
+    """(line, how many tabs in) for lines that go on with one that stood at start: those furthest left one tab in, or none
+    if they stood right below it, and the ones between two of them one more, and so on."""
+    left = min(was[n] for n in numbers)
+    level = 0 if left <= start else 1
+    part = []
+    for number in [*numbers, None]:
+        if number is not None and was[number] > left:
+            part.append(number)
+            continue
+        if part:
+            yield from ((n, level + deeper) for n, deeper in levels(part, was, left))
+            part = []
+        if number is not None:
+            yield number, level
+
+
+def comment_column(lines, code, number):
+    """The column of the comment behind a line's code, or on a line of its own."""
+    length = len(code[number].rstrip()) if number >= 0 else 0
+    comment = lines[number][length:].lstrip(b' \t') if number >= 0 else b''
+    return columns(lines[number][:len(lines[number]) - len(comment)]) if comment else None
+
+
 def lambdas_in_lists(data, tree, changed):
-    """The body of a lambda in a braced list stands under the element that holds it. clang-format puts it under the
-    statement, for a table far to the left, and counts its columns from there: a line in it can be that much too wide."""
+    """The body of a lambda in a braced list, or in what a constructor initializes a member with, stands under the element
+    that holds it. clang-format puts it under the statement, for a table far to the left, and counts its columns from there:
+    a line in it can be that much too wide."""
     lines = data.split(b'\n')
     moves = {}
     for node in find(tree, 'lambda_expression'):
@@ -1315,7 +2024,8 @@ def lambdas_in_lists(data, tree, changed):
         part, holder = node, node.parent
         while holder is not None and holder.type != 'compound_statement':
             above = lines[part.start_point[0]]
-            if holder.type == 'initializer_list' and not above[:part.start_point[1]].strip():
+            if (holder.type in ('initializer_list', 'field_initializer_list')
+                    and above[:part.start_point[1]].strip() in (b'', b':', b',')):
                 for number in range(first, last + 1):
                     moves[number] = (moves.get(number, 0) + columns(indentation(above)) - columns(lines[first][:opening]))
                 break
@@ -1330,26 +2040,23 @@ def lambdas_in_lists(data, tree, changed):
     return b'\n'.join(lines)
 
 
-def join(lines, number, parentheses, changed):
-    """Moves a line up behind the parenthesis that ends the line above, one of those given, for as long as it fits."""
-    while number > 0 and (number - 1, len(lines[number - 1]) - 1) in parentheses and (
-            touches(changed, number, number + 1) and not lines[number].lstrip().startswith(b'#')
-            and columns(lines[number - 1] + lines[number].lstrip()) <= COLUMN_LIMIT):
-        lines[number - 1:number + 1] = [lines[number - 1] + lines[number].lstrip()]
-        number -= 1
+LEFT_OPEN = re.compile(rb'(?s)..*?(?:^|\s)/\*')      # it goes on to the end of the next one; not a path (Fonts/*.ttf)
 
 
 def comments_whole(old, new):
     """new, an old text laid out, with the further lines of each block comment as far from its first line as they were:
-    clang-format moves the first one only."""
+    clang-format moves the first one only. Not of a comment that an edit left open: it holds all that is below."""
     blocks = [[match for match in TOKENS.finditer(text) if match.group(0).startswith(b'/*') and b'\n' in match.group(0)]
               for text in (old, new)]
     edits = []
     if old != new and len(blocks[0]) == len(blocks[1]):
         for was, now in zip(*blocks):
+            if not was.group(0).endswith(b'*/') or LEFT_OPEN.search(was.group(0)):
+                continue
             first, *others = was.group(0).split(b'\n')
-            further = columns(line_before(new, now.start())) - columns(line_before(old, was.start()))
-            if further:
+            before = [line_before(text, comment.start()) for text, comment in ((new, now), (old, was))]
+            further = columns(before[0]) - columns(before[1])
+            if before[0] != before[1]:
                 others = [spaces(max(0, columns(indentation(line)) + further)) + line.lstrip(b' \t') if line.strip() else line
                           for line in others]
             text = b'\n'.join([first, *others])
@@ -1364,7 +2071,7 @@ def line_before(data, offset):
 
 
 ACCESS = re.compile(rb'^(public|protected|private)\s*:')
-OPENING = re.compile(rb'^\{\s*(//|/\*|$)|\{$')
+SCOPE_START = re.compile(rb'^\{\s*(//|/\*|$)|\{$')
 
 
 def own_comments(lines, tree):
@@ -1434,8 +2141,8 @@ def two_blank_lines(data, tree, changed):
             previous -= 1
         if previous >= 0:
             before = lines[previous].strip()
-            bScopeStart = OPENING.search(before) or ACCESS.match(before) or before.startswith((b'#if', b'#else',
-                                                                                               b'#elif'))
+            bScopeStart = SCOPE_START.search(before) or ACCESS.match(before) or before.startswith(
+                (b'#if', b'#else', b'#elif', b'template'))      # a template's head too, in code that could not be read
             if not bScopeStart and (bNew or touches(changed, previous + 1, first + 1)):
                 gaps[first] = previous
         # After: to the next line that is not blank.
@@ -1686,7 +2393,8 @@ class Namer:
         elif kind == 'A':
             if not pure:
                 return 'an abstract class (_A) declares a pure virtual function (= 0); _T without one'
-            if not members['fields'] and all(m['bPure'] or m['bSpecial'] for m in members['functions']):
+            if (not members['fields'] and all(m['bPure'] or m['bSpecial'] for m in members['functions'])
+                    and all(base_kind == 'I' for _, base_kind in bases)):
                 return 'all its functions are pure virtual and it holds no data: an interface, _I'
         elif kind == 'T':
             if pure:
@@ -2095,11 +2803,20 @@ class Namer:
         declaration = Declaration('macro', spelled, name, f'macro {spelled}', code='NAME011')
         if not MACRO.match(spelled) and not FOREIGN_MACROS.match(spelled):
             declaration.rule = 'an engine macro is FRT_ + ALL_CAPS'
-            declaration.hint = 'FRT_' + re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', spelled).upper().lstrip('_')
+            bare = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', spelled).upper().lstrip('_')
+            declaration.hint = 'FRT_' + bare.removeprefix('FRT_')
         return [declaration]
 
     on_preproc_def = macro
     on_preproc_function_def = macro
+
+
+# What no name can be: a parameter `Default` would make a local `default`.
+KEYWORDS = set('and asm auto bool break case catch char class concept const continue default delete do double else enum '
+               'explicit export extern false final float for friend goto if import inline int long module mutable namespace '
+               'new not operator or override private protected public register requires return short signed sizeof static '
+               'struct switch template this throw true try typedef typename union unsigned using virtual void volatile '
+               'while xor'.split())
 
 
 class Problem:
@@ -2112,7 +2829,7 @@ class Problem:
         self.code = declaration.code
         self.what = declaration.what
         self.rule = declaration.rule
-        self.hint = declaration.hint
+        self.hint = declaration.hint if declaration.hint not in (*KEYWORDS, declaration.name) else None
 
 
 # How a type, a macro and a namespace are declared, to find one that already exists elsewhere in the sources.
@@ -2139,11 +2856,41 @@ def declared_elsewhere(git, rev, problems):
 
 
 def name_problems(parser, data):
-    """Every name in data that breaks a rule, but for those its line, or the one above, excuses."""
+    """Every name in data that breaks a rule, but for those a comment beside their declaration excuses."""
     lines = data.split(b'\n')
-    problems = [Problem(d) for d in Namer(data, parser.parse(data)).declarations() if d.rule is not None]
-    return [p for p in problems if SUPPRESS not in lines[p.line - 1]
-            and not (p.line > 1 and SUPPRESS_NEXT in lines[p.line - 2])]
+    problems = []
+    for declaration in Namer(data, parser.parse(data)).declarations():
+        if declaration.rule is not None:
+            places = declared_on(declaration.node) if SUPPRESS in data or SUPPRESS_NEXT in data else ()
+            if not any(SUPPRESS in lines[n] or n > 0 and SUPPRESS_NEXT in lines[n - 1] for n in places):
+                problems.append(Problem(declaration))
+    return problems
+
+
+BODIES = ('compound_statement', 'field_declaration_list', 'enumerator_list', 'declaration_list')
+
+
+def declared_on(node):
+    """The 0-based lines of the declaration a name stands in, but for what its body holds: the layout may part them, and
+    puts a comment behind the last."""
+    first = last = node.start_point[0]
+    if isinstance(node, Spot):
+        return [first]
+    outer = node
+    while outer.parent is not None and outer.parent.type not in (*BODIES, 'translation_unit') and not outer.parent.type.startswith(
+            'preproc_'):
+        outer = outer.parent
+    first, last, end = outer.start_point[0], outer.end_point[0], outer.end_point[0]
+    parts = [outer]
+    while parts:
+        part = parts.pop()
+        if part.type not in BODIES:
+            parts += part.children
+        elif part.end_byte <= node.start_byte:
+            first = max(first, part.end_point[0])
+        elif part.start_byte >= node.end_byte:
+            last = min(last, part.start_point[0])
+    return [*range(first, last + 1), end]
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -2160,14 +2907,27 @@ FILE_BYTES = 10_000     # what a file costs beside its text
 class Outcome:
     """What a worker found out about an item: the text its layout should be (None: it is right as it is) and how that
     differs, the lines that do not settle (None: they do), the first line the layout would lose something of (None: it
-    keeps all), and the names that break a rule."""
+    keeps all), the names that break a rule; or why it was not checked at all, and on which line."""
 
-    def __init__(self, text=None, unsettled=None, lost=None):
+    def __init__(self, text=None, unsettled=None, lost=None, unread=None):
         self.text = text
         self.difference = None
         self.unsettled = unsettled
         self.lost = lost
+        self.unread = unread
         self.problems = []
+
+
+CONFLICT = re.compile(rb'(?m)^(?:<<<<<<<|>>>>>>>)(?: |$)')
+
+
+def unreadable(data):
+    """(line, why) for a file that is no code yet, else None."""
+    if b'\0' in data:
+        return 1, 'it is not UTF-8 text'
+    closed = closed_lines(data) if CONFLICT.search(data) else ()
+    numbers = (data.count(b'\n', 0, mark.start()) for mark in CONFLICT.finditer(data))
+    return next(((n + 1, 'a merge conflict is not resolved there') for n in numbers if n not in closed), None)
 
 
 class Worker:
@@ -2187,8 +2947,14 @@ class Worker:
 
     def check(self, items, bFix, bNaming):
         """The Outcome of each item. It writes nothing outside the scratch folder."""
+        unread = [unreadable(item.new) for item in items]
+        checked = iter(self.check_code([item for item, why in zip(items, unread) if why is None], bFix, bNaming))
+        return [next(checked) if why is None else Outcome(unread=why) for why in unread]
+
+    def check_code(self, items, bFix, bNaming):
         texts, unsettled = self.settle(items)
-        missed = [lost(item.new, text) if text != item.new else None for item, text in zip(items, texts)]
+        missed = [lost(item.new, text, self.clang_format.statement_macros(item.path)) if text != item.new else None
+                  for item, text in zip(items, texts)]
         texts = [text if line is None else item.new for item, text, line in zip(items, texts, missed)]
         outcomes = [Outcome(text if text != item.new else None, lines, line)
                     for item, text, lines, line in zip(items, texts, unsettled, missed)]
@@ -2239,7 +3005,7 @@ class Worker:
                 had[number].add(texts[number])
         unsettled = [None] * len(items)
         for number, difference in zip(fights, compare([(fights[n], texts[n]) for n in fights], self.scratch)):
-            unsettled[number] = difference.lines
+            unsettled[number] = same_lines(fights[number], items[number].new, difference.before)
             texts[number] = items[number].new
         return texts, unsettled
 
@@ -2250,12 +3016,26 @@ class Worker:
         texts = self.own_step(add_virtual, texts, lines)
         away = [Rows(text, self.tree(text), changed) if BREAKS_AFTER_BRACE.search(text) else None
                 for text, changed in zip(texts, lines)]
-        texts = self.clang_format.format([(item.path, text if rows is None else rows.text, changed)
-                                          for item, text, rows, changed in zip(items, texts, away, lines)])
+        literals = [Literals(text if rows is None else rows.text, changed)
+                    for text, rows, changed in zip(texts, away, lines)]
+        comments = [Comments(kept.text, changed) for kept, changed in zip(literals, lines)]
+        texts = self.clang_format.format([(item.path, kept.text, changed)
+                                          for item, kept, changed in zip(items, comments, lines)])
+        texts = [kept.put_back(text, rows) for text, kept, rows in zip(texts, comments, away)]
+        texts = [kept.put_back(text) for text, kept in zip(texts, literals)]
         texts = [text if rows is None else rows.put_back(text) for text, rows in zip(texts, away)]
-        for step in (wrapped_conditionals, wrapped_lists, wrapped_lambdas, far_right, lambdas_in_lists, two_blank_lines):
-            texts = self.own_step(step, texts, self.changed_lines(items, texts))
-        return [comments_whole(old, new) for old, new in zip(given, texts)]
+        opened = [self.opened_lists(old, new) for old, new in zip(given, texts)]
+        for step in (blanks_of_macros, mended_blanks, wrapped_parameters, wrapped_conditionals, wrapped_lists, wrapped_lambdas,
+                     far_right, joined_lines, far_right, lambdas_in_lists, two_blank_lines):
+            more = (opened,) if step == wrapped_lists else ()
+            texts = self.own_step(step, texts, self.changed_lines(items, texts), *more)
+        return [comments_whole(old, kept.in_columns(new)) for old, new, kept in zip(given, texts, comments)]
+
+    def opened_lists(self, old, new):
+        """Which braced lists, by their order, began behind their `{` in the old text and do below it in the new one: its
+        rows are then clang-format's, not their author's."""
+        below = [[begins_below(node) for node in in_order(find(self.tree(text), 'initializer_list'))] for text in (old, new)]
+        return {n for n, (was, now) in enumerate(zip(*below)) if now and not was} if len(below[0]) == len(below[1]) else set()
 
     def changed_lines(self, items, texts):
         """For each text the lines to lay out, None for all of them."""
@@ -2265,17 +3045,17 @@ class Worker:
         found = iter(self.compared[1])
         return [None if item.bWhole else next(found).lines for item in items]
 
-    def own_step(self, step, texts, lines):
+    def own_step(self, step, texts, lines, *more):
         """One of Style.py's own steps over the texts. It keeps off macros of several lines and what clang-format is switched
         off for."""
         results = []
-        for text, changed in zip(texts, lines):
+        for text, changed, *others in zip(texts, lines, *more):
             kept = spliced_lines(text) | (closed_lines(text) if b'clang-format off' in text else set())
             if kept:
                 changed = set(range(1, line_count(text) + 1) if changed is None else changed)
                 changed -= {line + 1 for line in kept}
             bNothing = changed is not None and not changed
-            results.append(text if bNothing else step(text, self.tree(text), changed))
+            results.append(text if bNothing else step(text, self.tree(text), changed, *others))
         return results
 
 
@@ -2358,8 +3138,7 @@ def write_worktree_after_index(git, item, staged_after, scratch):
     if current == staged_after:
         return None
     if current == item.new:
-        file.write_bytes(from_lf(staged_after, bCrlf))
-        return None
+        return written(file, item.path, from_lf(staged_after, bCrlf))
     paths = [Path(scratch) / name for name in ('current', 'base', 'other')]
     for path, content in zip(paths, (current, item.new, staged_after)):
         path.write_bytes(content)
@@ -2368,7 +3147,15 @@ def write_worktree_after_index(git, item, staged_after, scratch):
     if result.returncode != 0:
         return (f'{item.path}: the laid-out lines are staged, but they do not merge into the unstaged edits of the '
                 'working file, which keeps its old layout there (FRT.bat style --fix after the commit)')
-    file.write_bytes(from_lf(result.stdout, bCrlf))
+    return written(file, item.path, from_lf(result.stdout, bCrlf))
+
+
+def written(file, path, data):
+    """Writes a working file. Returns a warning, or None."""
+    try:
+        file.write_bytes(data)
+    except OSError as error:
+        return f'{path}: the working file could not be written ({error.strerror}), so it keeps its old layout'
     return None
 
 
@@ -2378,26 +3165,31 @@ def write_worktree(git, item, text):
     file = git.top / item.path
     if to_lf(file.read_bytes())[0] != item.new:
         return f'{item.path}: it changed while it was laid out, so it stays as it is now (run this again)'
-    file.write_bytes(from_lf(text, item.bCrlf))
-    return None
+    return written(file, item.path, from_lf(text, item.bCrlf))
 
 
 def run(args):
     git = Git(args.root)
     items = collect(git, args)
+    if args.claude_hook:
+        items = [item for item in items if not half_written(item)]
     if not items:
         return 0
     formatted = []
     unformatted = []
     unsettled = []
     refused = []
+    unread = []
     warnings = []
     naming = []
     staged = []
+    bLeft = False       # a working file that had to stay as it was
     with scratch_folder() as scratch:
         for item, outcome in zip(items, outcomes(git, items, args, scratch)):
             naming += [(item.path, problem) for problem in outcome.problems]
-            if outcome.unsettled is not None:
+            if outcome.unread is not None:
+                unread.append((item.path, *outcome.unread))
+            elif outcome.unsettled is not None:
                 unsettled.append((item.path, outcome.unsettled))
             elif outcome.lost is not None:
                 refused.append((item.path, outcome.lost))
@@ -2412,6 +3204,7 @@ def run(args):
                 warning = write_worktree(git, item, outcome.text)
                 if warning:
                     warnings.append(warning)
+                    bLeft = True
                 else:
                     formatted.append((item.path, outcome.difference))
         if staged:
@@ -2421,31 +3214,48 @@ def run(args):
         # A repository's first commit holds what FRT.bat new copied from a template, legacy names included, and nothing says
         # which names in it a person chose: none is judged until the rename pass.
         naming = []
-    if naming and bLegacyNames and not args.all:
+    if naming and bLegacyNames and not (args.all or args.whole):
         # A type, macro or namespace that another file already declares was moved here: legacy too.
         known = declared_elsewhere(git, git.merge_base(args.base) if args.base else 'HEAD', [p for _, p in naming])
         naming = [(path, problem) for path, problem in naming if (problem.category, problem.name) not in known]
-    return report(args, formatted, unformatted, unsettled, refused, warnings, naming)
+    return max(report(args, formatted, unformatted, unsettled, refused, unread, warnings, naming),
+               bLeft and not args.claude_hook)
 
 
-def report(args, formatted, unformatted, unsettled, refused, warnings, naming):
+def half_written(item):
+    """Whether an edit left the code in a state where less of it can be read than before: the next one ends it."""
+    parser = Parser()
+    unread, before = (0 if text is None else sum(1 for _ in unread_parts(parser.parse(text).root_node))
+                      for text in (item.new, item.old))
+    return unread > before
+
+
+def unread_parts(node):
+    if node.type == 'ERROR' or node.is_missing:
+        yield node
+    elif node.has_error:
+        for child in node.children:
+            yield from unread_parts(child)
+
+
+def report(args, formatted, unformatted, unsettled, refused, unread, warnings, naming):
     if args.claude_hook:
         if formatted:
             context = 'Tools/Lint/Style.py laid out ' + '; '.join(
-                f'{path} (lines {describe_lines(difference.lines)})' for path, difference in formatted) + \
+                f'{path} (lines {describe_lines(difference.lines or difference.before)})' for path, difference in formatted) + \
                 ' after this edit (Docs/CodeStyle.md); read the file again before the next edit of those lines.'
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': context}}))
         return 0
     for path, difference in formatted:
         where = ' and staged' if args.staged else ''
-        print(f'Style: laid out{where} {path} (lines {describe_lines(difference.lines)})')
+        print(f'Style: laid out{where} {path} (lines {describe_lines(difference.lines or difference.before)})')
     for warning in warnings:
         print(f'Style: warning: {warning}')
     fix = 'FRT.bat style --fix' + ''.join(f' --{each}' for each in ('staged', 'all', 'whole') if getattr(args, each))
     # A file is named to fix it where it was named to check it, and in a commit already made, where nothing is changed.
     bNamed = bool(args.paths) or bool(args.base) and bWholeFiles
     for path, difference in unformatted:
-        print(f'STYLE001 {path}: lines {describe_lines(difference.lines)} are not laid out as Docs/CodeStyle.md says '
+        print(f'STYLE001 {path}: lines {describe_lines(difference.before)} are not laid out as Docs/CodeStyle.md says '
               f'({fix}{" " + path if bNamed else ""}):')
         print(difference.shown)
     for path, lines in unsettled:
@@ -2453,14 +3263,18 @@ def report(args, formatted, unformatted, unsettled, refused, warnings, naming):
               'the one it has: write them another way (a comment after code that goes on below it does this at times).')
     for path, line in refused:
         print(f'STYLE003 {path}:{line}: the layout would change what the code says from this line on, so the file keeps the '
-              'one it has: a fault of Tools/Lint/Style.py, to be mended there. Until then, write the line another way.')
+              'one it has. Look for a slip above or on it (a parenthesis too many, an `if` without braces around a macro and '
+              'what follows it); if there is none, Tools/Lint/Style.py is at fault: write the line another way until that is '
+              'mended.')
+    for path, line, why in unread:
+        print(f'STYLE004 {path}:{line}: {why}, so the file was not checked')
     for path, problem in naming:
         hint = f' (e.g. {problem.hint})' if problem.hint else ''
         print(f'{problem.code} {path}:{problem.line}: {problem.what}: {problem.rule}{hint}')
     if naming:
         print(f'Style: {len(naming)} name(s) break the naming rules (Docs/CodeStyle.md, "Naming"). A name std or a '
-              'third-party API fixes takes // NOLINT(naming) on its line, or // NOLINTNEXTLINE(naming) above it.')
-    return 1 if naming or unformatted or unsettled or refused else 0
+              'third-party API fixes takes // NOLINT(naming) beside its declaration, or // NOLINTNEXTLINE(naming) above it.')
+    return 1 if naming or unformatted or unsettled or refused or unread else 0
 
 
 class Arguments:

@@ -15,19 +15,23 @@ clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, 
 rules Style.py adds. It is the layout of the Rider profile the engine was begun with; where that says nothing, an option has
 the value the code followed most when this was written.
 
-- tabs for indentation, 4 columns wide, blanks for what is aligned within a line; lines up to 120 columns, but a comment and
-  a string literal stay as their author wrote them;
+- tabs for indentation, 4 columns wide, blanks for what is aligned within a line; lines up to 120 columns. A comment and a
+  string literal stay as their author wrote them: a comment behind code may pass column 120, and the code before it is laid
+  out as if it were not there;
 - braces on their own line (Allman) for namespaces, types, functions, control statements, `case` blocks, lambdas and
-  `extern "C"`; empty bodies stay together (`{}`), and a short function inside its class or a short lambda may stand on one
-  line (`uint32 Count () const { return Dense.Count(); }`); braces always, even around one statement;
+  `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement. A function of one statement
+  inside its class, a lambda of one and a `case` of one or two stand on one line where they fit
+  (`uint32 Count () const { return Dense.Count(); }`, `case 2: Run(); break;`);
 - a space between a declared function's name and its parentheses, an operator's too, and before a lambda's:
-  `void Run (int X);`, `bool operator== (const Id& Rhs) const;`, `[&] (int Y) { ... }`, but none in a call: `Run(3)`;
+  `void Run (int X);`, `bool operator== (const Id& Rhs) const;`, `[&] (int Y) { ... }`, but none in a call, a macro's
+  neither: `Run(3)`, `FRT_FIELD(X)`;
 - a call or a declaration that does not fit on its line goes on below the parenthesis, one tab deeper: a call's arguments as
-  many to a line as fit, a function's parameters one to a line;
-- `&&`, `||`, `<<`, `?` and `:` lead the line they wrap to, one tab deeper; a lambda's body stands under the statement that
-  holds it;
-- a constructor's initializers stand below its head, one to a line, each behind its colon or comma; a base list that does
-  not fit breaks before each comma too;
+  many to a line as fit, the parameters of a function or a lambda one to a line. A condition begins beside its parenthesis,
+  and so do the arguments of a name so short that a break wins no room (`Add(`);
+- an operator leads the line it wraps to, one tab deeper (`&&`, `<<`, `+`, `?`, `:`), but an `=` ends its line; a lambda's
+  body stands under the statement that holds it;
+- a constructor's initializers stand below its head, one to a line, each behind its colon or comma, and so do two bases or
+  more that do not fit beside the name of their class; a `requires` clause has a line of its own;
 - namespaces are not indented, nested ones neither;
 - `T* Name`, `T& Name`: the `*` and `&` beside the type; a return type stays on its function's line;
 - a space before a braced initializer and inside it (`Id { 1u, 2u }`); three blanks before a comment behind code, and such
@@ -36,33 +40,48 @@ the value the code followed most when this was written.
   `<Windows.h>` before it);
 - at most two blank lines in a row; a newline at the end of the file.
 
-Style.py adds what clang-format cannot say:
+Style.py adds what clang-format cannot say, or lays out as no one here would:
 
-- **exactly two blank lines** around a class, struct or union definition and around a namespace, its comment counted with
-  it, except next to the brace that opens or closes the scope around it, an access specifier (`public:`) or an `#if`;
+- **exactly two blank lines** around a namespace and around a class, struct or union definition in a namespace or a class, its
+  comment counted with it. None are needed where the scope around it begins or ends, behind an access specifier (`public:`),
+  and at either end of the `#if` block it stands in. A class local to a function keeps its lines as they are;
 - **`virtual` beside `override`**: an overriding member function, destructor included, says both
   (`virtual void Run () override;`);
 - **a lambda in several lines** has its braces on lines of their own; the call, its other arguments and the lambda's head stay
-  together on one line where they fit. In a braced list its body stands under the element that holds it; clang-format counts
-  the body's columns from the statement, so there a line can be a little wider than 120;
-- **a conditional expression in several lines** has `?` and `:` both at the beginning of a line; a chain of them
-  (`a ? b : c ? d : e`) only each `:`;
-- **a braced list that does not fit on one line** begins below its `{`, one tab deeper, and its `}` has a line of its own.
-  Lists in it and elements with a name (`.X = 1`) stand one to a line, others as many to a line as fit;
+  together on one line where they fit, and what follows goes on behind its `}`. In a braced list, and in what a constructor
+  initializes a member with, its body stands under the element that holds it; clang-format counts the body's columns from the
+  statement, so there a line can be a little wider than 120;
+- **a conditional expression in several lines** has `?` and `:` both at the beginning of a line. In a chain of them
+  (`a ? b : c ? d : e`) each `:` leads a line, and a `?` that does not fit behind its condition stands one tab further in;
+- **a braced list that does not fit on one line** begins below its `{`, one tab deeper, and its `}` has a line of its own. Its
+  elements stand one to a line if any of them has a name (`.X = 1`) or is a list with something in it, else as many to a
+  line as fit;
 - **no line stands further right than one tab from the line it goes on with**: what is in a bracket is measured from the line
-  of the bracket, the rest of a statement or an argument from its first line, never from a column in the middle of a line;
-- **the rows of a braced list stay** when it was written so: a table says something by its rows. With several elements on a
-  line, columns made by hand or comments behind the rows, nothing within a row moves (one wider than 120 columns is broken
-  before an element); with one element to a line, each keeps its line and is laid out.
+  of the bracket, the rest of a statement or an argument from its first line, never from a column in the middle of a line.
+  Only where two brackets open on one line and more of the outer one follows, what is in the inner one stands another tab in;
+- **what takes several lines anyway begins behind what comes before it**: a value behind its `=` or `return`, an operand behind
+  its operator, and `.View()` or `!= 0` behind the bracket that closes before it. String literals side by side stay so, and
+  those below one another begin at the same column;
+- **the rows of a braced list stay** when it breaks right after its `{`: a table says something by its rows. With several
+  elements on a line, columns made by hand or comments behind the rows, nothing within a row moves (one wider than 120
+  columns is broken before an element); with one element to a line, each keeps its line and is laid out. A list with a
+  directive (`#if`) in it keeps all its lines.
 
-It also helps clang-format with one thing: a comment that goes on below the code it stands after stays aligned with its first
-line, and a comment on a line of its own stays with the code it is indented like (clang-format counts a tab as one column
-there, and moves such comments to and fro). And a new macro that is written as a statement without a semicolon, as
-`FRT_FIELD(X)` is, goes into `StatementMacros` in `.clang-format`: else two of them on one line, and all that follows, are one
-statement to clang-format.
+Columns made by hand anywhere else (the `=` of neighbouring lines below one another, the arguments of one call below those of
+another) go. A table of that kind stands between `// clang-format off` and `// clang-format on`, where nothing is laid out.
+What a macro stands for keeps the layout its author gave it, too.
+
+Style.py also helps clang-format with comments: one that goes on below the code it stands after stays aligned with its first
+line, and one on a line of its own stays with the code it is indented like (clang-format counts a tab as one column there,
+and moves such comments to and fro).
+
+A new macro that is written as a statement without a semicolon, as `FRT_FIELD(X)` is, goes into `StatementMacros` in
+`.clang-format`. Else two of them on one line, and what follows, are one statement to clang-format; and behind an `if` without
+braces nothing says where such a statement ends, so the file is refused (`STYLE003`).
 
 These steps run over a file until they change nothing, since clang-format changes some of its own output: what one run leaves,
-the next finds right. Between `// clang-format off` and `// clang-format on` nothing is laid out.
+the next finds right. And they change nothing but the layout: `virtual` and the braces around a statement are all they may
+add, and a file whose words, signs and literals would not all be the same afterwards keeps the layout it has (`STYLE003`).
 
 ## Naming
 
@@ -78,7 +97,7 @@ and a role a type plays across features is a prefix. A type and a variable never
 | `_T` | a type with behavior or identity | no pure virtual function (that is `_A` or `_I`) |
 | `_D` | data with value semantics: a copy is an equal, independent value; getters, setters, small derived values and initializing constructors are fine | no virtual function, no user-written destructor, copies not deleted, no owning or sync member (`unique_ptr`, a mutex, `atomic`, a thread), bases only `_D` |
 | `_I` | an interface | only pure virtual functions (beside a destructor and defaulted or deleted special members), no data, bases only `_I` |
-| `_A` | an abstract class: code or state, and at least one pure virtual function | a pure virtual function; not all pure without data (that is `_I`) |
+| `_A` | an abstract class: code or state, its own or a base's, and at least one pure virtual function | a pure virtual function; not all pure without data, on no base but an `_I` (that is `_I`) |
 | `_H` | a non-owning reference to something owned elsewhere: a handle, a view, a span, a function reference, an iterator | — |
 | `_E` | an enum, flag enums too (their name says `Flags`) | every enum is `_E` |
 | `_C` | a concept | every concept is `_C` |
@@ -159,8 +178,9 @@ names starting with `_`; `FOREIGN_MACROS` in Style.py lists them).
 
 ### A name something else fixes
 
-A name std or a third-party API requires and the rules above do not foresee takes `// NOLINT(naming)` on its line, or
-`// NOLINTNEXTLINE(naming)` on the line above, with the reason.
+A name std or a third-party API requires and the rules above do not foresee takes `// NOLINT(naming)` beside its declaration,
+or `// NOLINTNEXTLINE(naming)` above it, with the reason. If the declaration takes several lines any of them will do, and
+the exemption holds for all its names (a function's parameters), but not for what its body declares.
 
 ### What Style.py reports
 
@@ -169,7 +189,8 @@ A name std or a third-party API requires and the rules above do not foresee take
 | `STYLE000` | the check could not run (no Python 3.11 for the hook) |
 | `STYLE001` | lines not laid out (without `--fix`) |
 | `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
-| `STYLE003` | a layout that would change what the code says, a fault of Style.py: the file keeps the one it has |
+| `STYLE003` | a layout that would change what the code says: the file keeps the one it has. Most often there is a slip on the line named or above it (a parenthesis too many), or an unknown macro behind an `if` without braces; if not, Style.py is at fault |
+| `STYLE004` | a file that is no code yet, and was not checked: an unresolved merge conflict, or no UTF-8 text |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
 | `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
 | `NAME003` | a function name |
@@ -191,14 +212,16 @@ Four layers, each catching what the one before let through:
    on ClangFormat support in its C++ code style settings, and drop its own naming rules (`C`/`S` prefixes), which these
    replace.
 2. **Claude Code's hook** (`.claude/settings.json`): after each edit, `Style.py --claude-hook` lays out the changed lines of
-   the C++ file the agent touched and tells it which lines moved. Only in a checkout of the engine that has `Style.py` and in
-   the engine's projects: a session edits older worktrees and other repositories too, whose style is another. It installs
-   nothing, so before `FRT.bat setup` or a first commit brought the tools it does nothing.
+   the C++ file the agent touched and tells it which lines moved. It waits while an edit has left the file half written (a
+   brace open until the next one), and then lays out what all of them changed. Only in a checkout of the engine that has
+   `Style.py` and in the engine's projects: a session edits older worktrees and other repositories too, whose style is
+   another. It installs nothing, so before `FRT.bat setup` or a first commit brought the tools it does nothing.
 3. **The pre-commit hook** (`Tools/GitHooks/pre-commit`, check 7), on in every clone `FRT.bat setup` ran in: it lays out the
    staged lines, stages the result and writes it into the working file too, merged with any unstaged edits there, and
    the commit goes on ("fix and continue"). A new name that breaks a rule refuses the commit, with the rule and a
-   suggestion: only a person can choose what a name should mean. `git commit --no-verify` skips it once;
-   `FRT.bat setup --hooks=off` turns it off for the clone and keeps it off until `FRT.bat setup --hooks`.
+   suggestion: only a person can choose what a name should mean. So does a file the tool cannot lay out (`STYLE002` to
+   `STYLE004`). `git commit --no-verify` skips it once; `FRT.bat setup --hooks=off` turns it off for the clone and keeps it
+   off until `FRT.bat setup --hooks`.
 4. **CI** (`.github/workflows/Style.yml`): the same check, check only, over the lines each push or pull request changed,
    then the tool's own tests (`Tools/Lint/StyleTest.py`).
 

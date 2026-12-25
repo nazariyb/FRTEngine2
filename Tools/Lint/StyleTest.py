@@ -9,6 +9,7 @@ Runs in Style.py's tools environment (it installs it on first use, as Style.py d
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,15 +43,29 @@ def variant(**settings):
 
 def laid_out(source, name='Src/A.h'):
     """source as one run lays out a whole file of that name; it must be right for the next run."""
+    return all_laid_out([source], name)[0]
+
+
+def all_laid_out(sources, name='Src/A.h'):
+    """The same of several files at once, which takes no longer than one."""
     with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
         worker = Style.Worker(Style.ENGINE_ROOT, scratch)
-        data = textwrap.dedent(source).lstrip('\n').encode()
+        texts = [textwrap.dedent(source).lstrip('\n').encode() for source in sources]
         for _ in range(2):
-            (text,), (unsettled,) = worker.settle([Style.Item(name, None, data)])
-            assert unsettled is None, unsettled
-            again, data = text != data, text
-        assert not again, text.decode()
-    return data.decode()
+            before = texts
+            texts, unsettled = worker.settle([Style.Item(f'Src/{n}/{Path(name).name}', None, text)
+                                              for n, text in enumerate(texts)])
+            assert not any(unsettled), unsettled
+        for first, again in zip(before, texts):
+            assert first == again, again.decode()
+    return [text.decode() for text in texts]
+
+
+def outcome(source, name='Src/A.cpp'):
+    """What a check of a whole file finds out."""
+    with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+        data = textwrap.dedent(source).lstrip('\n').encode()
+        return Style.Worker(Style.ENGINE_ROOT, scratch).check([Style.Item(name, None, data)], True, True)[0]
 
 
 def column(text, part):
@@ -183,8 +198,37 @@ class Naming(unittest.TestCase):
         self.assertNotIn('begin', found)    # std's range-for protocol
         self.assertNotIn('decode', found)   # yaml-cpp's own
 
+    def test_an_abstract_class_over_another(self):
+        # All it adds is pure virtual, but it is no interface: its base holds state.
+        found = names('''
+            class Pool_A { public: virtual void Drop () = 0; int Count; };
+            class Textures_A : public Pool_A { public: virtual void Bind () = 0; };
+            class Reader_I { public: virtual void Read () = 0; };
+            class More_A : public Reader_I { public: virtual void ReadMore () = 0; };
+            ''')
+        self.assertEqual((found['Textures_A'], found['More_A']), ('ok', 'NAME002'))
+
+    def test_a_name_suggested_can_be_used(self):
+        problems = Style.name_problems(Style.Parser(), textwrap.dedent('''
+            #define frt_assert(X) (X)
+            namespace _private { }
+            void Run ()
+            {
+            	int Case = 1;
+            	int Count = 2;
+            }
+            ''').encode())
+        self.assertEqual({problem.name: problem.hint for problem in problems},
+                         {'frt_assert': 'FRT_ASSERT', '_private': None, 'Case': None, 'Count': 'count'})
+
 
 class Layout(unittest.TestCase):
+    def check(self, *cases):
+        """Each (source, wanted): how the source is to be laid out."""
+        for (source, wanted), text in zip(cases, all_laid_out([source for source, _ in cases], 'Src/A.cpp')):
+            with self.subTest(source=source):
+                self.assertEqual(text, textwrap.dedent(wanted).lstrip('\n'))
+
     def test_reads_what_the_engine_writes(self):
         for source in ('class A : public B { HRESULT STDMETHODCALLTYPE Run (_In_opt_ void* X) override; };',
                        'struct A { FString (const char* Text FRT_LIFETIMEBOUND); const char* Get () const FRT_LIFETIMEBOUND; };',
@@ -362,6 +406,369 @@ as
 };
 ''')
 
+    def test_blanks(self):
+        self.check(('''
+            class CPool
+            {
+            public:
+            	CPool(int X);
+            	T* operator->() const;
+            	[[nodiscard]] float FRT_CORE_API GetTotalSeconds() const;
+            	HRESULT SOME_CALLING_CONVENTION Unknown(int X);
+            	FRT_DELETE_COPY_OPS(CPool);
+            };
+            struct SPadded { FRT_STRUCT_PADDING(1); };
+            struct SWeapon { FRT_WEAPON_MEMBERS(10) int Weight = 5; };
+            class TLSF { public: TLSF(); TLSF(int Size); };
+            void* F() { return ::operator new(Size); }
+            // Not of a type, a reference.
+            const bool Values[] = { bFirst && Second(Argument), !bFirst&&bSecond };
+            ''', '''
+            class CPool
+            {
+            public:
+            	CPool (int X);
+            	T* operator-> () const;
+            	[[nodiscard]] float FRT_CORE_API GetTotalSeconds () const;
+            	HRESULT SOME_CALLING_CONVENTION Unknown (int X);
+            	FRT_DELETE_COPY_OPS(CPool);
+            };
+
+
+            struct SPadded
+            {
+            	FRT_STRUCT_PADDING(1);
+            };
+
+
+            struct SWeapon
+            {
+            	FRT_WEAPON_MEMBERS(10) int Weight = 5;
+            };
+
+
+            class TLSF
+            {
+            public:
+            	TLSF ();
+            	TLSF (int Size);
+            };
+
+
+            void* F ()
+            {
+            	return ::operator new(Size);
+            }
+            // Not of a type, a reference.
+            const bool Values[] = { bFirst && Second(Argument), !bFirst && bSecond };
+            '''))
+
+    def test_a_comment_may_stand_out(self):
+        # What stands in front of it is laid out as if it were not there, and it goes on below in its own column.
+        long = 'the same bytes the heap counts for them, summed only when the panel asks for them, and that is not often'
+        self.check((f'''
+            struct SAny
+            {{
+            	uint64 ResidentBytes = 0u; // {long}
+            	bool bShort = false; // {long}
+            	                     // or never
+            	int Last;
+            }};
+            void F()
+            {{
+            	Desc.Pool.store(MakePool(First, Second)); // {long}
+            	return; // why
+            }}
+            #define FRT_MAX_LIGHTS 64 // keep in step with Lights.hlsl:
+                                      // its array is as long
+            ''', f'''
+            struct SAny
+            {{
+            	uint64 ResidentBytes = 0u;   // {long}
+            	bool bShort = false;         // {long}
+            								 // or never
+            	int Last;
+            }};
+
+
+            void F ()
+            {{
+            	Desc.Pool.store(MakePool(First, Second));   // {long}
+            	return;                                     // why
+            }}
+            #define FRT_MAX_LIGHTS 64 // keep in step with Lights.hlsl:
+            						  // its array is as long
+            '''))
+
+    def test_rows_stay_whatever_ends_the_list(self):
+        for ending in ('3', '3,', '3 // three', '3, // three', '3,\n\t// 4', '3\n\t// 4,\n\t// 5'):
+            with self.subTest(ending=ending):
+                text = laid_out(f'const int A[] = {{\n\t1,\n\t2,\n\t{ending}\n}};\n')
+                self.assertEqual([line.split('//')[0].strip() for line in text.splitlines()],
+                                 ['const int A[] = {', '1,', '2,', '3' + ',' * ('3,' in ending)] + [''] * ending.count('\n') + ['};'])
+        self.check(('''
+            // Five short ones: clang-format would make columns of them.
+            const SOption Options[] = {
+            	{ "Run", true },
+            	{ "json", false },
+            	{ "ci", false },
+            	{ "x", false },
+            	{ "y", false },
+            };
+            const ImU32 Colors[] = {
+            	IM_COL32(255, 0, 0, 255),
+            	IM_COL32(0, 255, 0, 255)
+            };
+            const SDesc Desc = {
+            	.Name = "a",
+            #if FRT_WITH_DEV_TOOLS
+            	.DebugName = "b",
+            #endif
+            	.Count = 1
+            };
+            const SVertex Vertex = {
+            	.Position = {
+            		1,
+            		2
+            	},
+            	.Uv={ 1, 2 }
+            };
+            enum class EKind
+            {
+            	First, // one
+            	LongName, // two
+            	Last // three
+            };
+            ''', '''
+            // Five short ones: clang-format would make columns of them.
+            const SOption Options[] = {
+            	{ "Run", true },
+            	{ "json", false },
+            	{ "ci", false },
+            	{ "x", false },
+            	{ "y", false },
+            };
+            const ImU32 Colors[] = {
+            	IM_COL32(255, 0, 0, 255),
+            	IM_COL32(0, 255, 0, 255)
+            };
+            const SDesc Desc = {
+            	.Name = "a",
+            #if FRT_WITH_DEV_TOOLS
+            	.DebugName = "b",
+            #endif
+            	.Count = 1
+            };
+            const SVertex Vertex = {
+            	.Position = {
+            		1,
+            		2
+            	},
+            	.Uv = { 1, 2 }
+            };
+            enum class EKind
+            {
+            	First,      // one
+            	LongName,   // two
+            	Last        // three
+            };
+            '''))
+
+    def test_a_width_is_counted_in_characters(self):
+        row = '\t"Перший рядок таблиці, довгий", "Другий рядок таблиці, довгий", "Третій", "Четвертий",\n'
+        self.assertGreater(len(row.encode()), 120)
+        text = f'const char* const Rows[] = {{\n{row}\t"a", "b", "c"\n}};\n'
+        self.assertEqual(laid_out(text), text)
+
+    def test_a_list_opened_for_its_length(self):
+        # Named elements stand one to a line, whichever they are; others fill the lines.
+        self.check(('''
+            const SInput input = { .Kind = FString("Content"), .Name = FString("Document"), .Hash = ContentHash, .Size = 0u, .Is = 1u };
+            const SCase c { "a size no texture has", png, MakeSettings("MaxSize", "-1"), {}, "Settings.MaxSize", "MaxSize '-1' is no size" };
+            void F()
+            {
+            	for (const FStringView path : { FStringView("/Project/Materials/A.cookrhi"), FStringView("/Project/Materials/B.cookrhi") }) { Use(path); }
+            }
+            ''', '''
+            const SInput input = {
+            	.Kind = FString("Content"),
+            	.Name = FString("Document"),
+            	.Hash = ContentHash,
+            	.Size = 0u,
+            	.Is = 1u
+            };
+            const SCase c {
+            	"a size no texture has", png, MakeSettings("MaxSize", "-1"), {}, "Settings.MaxSize", "MaxSize '-1' is no size"
+            };
+            void F ()
+            {
+            	for (const FStringView path :
+            		{ FStringView("/Project/Materials/A.cookrhi"), FStringView("/Project/Materials/B.cookrhi") })
+            	{
+            		Use(path);
+            	}
+            }
+            '''))
+
+    def test_lambdas_within_calls(self):
+        # The head stands behind whatever holds it, the rest of the calls behind the closing brace.
+        self.check(('''
+            void F()
+            {
+            	Service->PumpUntil([&] { return (translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible)) != EEnsureResult::Building; }, 30.0);
+            	scheduler.Request(MakeStep("A", [&] (CBuildStepContext& Context) { ++Count; return Row.bDead; }), EBuildPriority::Visible, nullptr);
+            	Rows.erase(std::remove_if(Rows.begin(), Rows.end(), [&] (const SRow& Row) { ++Count; return Row.bDead; }), Rows.end());
+            	std::sort(Rows.begin(), Rows.end(), [] (const SRow& A, const SRow& B)
+            	{
+            		return A.Rank != B.Rank ? A.Rank < B.Rank : A.Name != B.Name ? A.Name < B.Name : A.Path < B.Path;
+            	});
+            	Submit({ .Name = "scan", .Run = [this] () { Open(Path); bOpen = true; } });
+            }
+            CFoo::CFoo(CRegistry& InRegistry) : Registry(InRegistry), Callback([this] (const SEvent& Event) { Handle(Event); bDirty = true; }), Count(0u)
+            {
+            	Registry.Add(this);
+            }
+            ''', '''
+            void F ()
+            {
+            	Service->PumpUntil([&]
+            	{
+            		return (translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible)) != EEnsureResult::Building;
+            	}, 30.0);
+            	scheduler.Request(MakeStep("A", [&] (CBuildStepContext& Context)
+            	{
+            		++Count;
+            		return Row.bDead;
+            	}), EBuildPriority::Visible, nullptr);
+            	Rows.erase(std::remove_if(Rows.begin(), Rows.end(), [&] (const SRow& Row)
+            	{
+            		++Count;
+            		return Row.bDead;
+            	}), Rows.end());
+            	std::sort(Rows.begin(), Rows.end(), [] (const SRow& A, const SRow& B)
+            	{
+            		return A.Rank != B.Rank ? A.Rank < B.Rank : A.Name != B.Name ? A.Name < B.Name : A.Path < B.Path;
+            	});
+            	Submit({
+            		.Name = "scan",
+            		.Run = [this] ()
+            		{
+            			Open(Path);
+            			bOpen = true;
+            		}
+            	});
+            }
+            CFoo::CFoo (CRegistry& InRegistry)
+            	: Registry(InRegistry)
+            	, Callback([this] (const SEvent& Event)
+            	{
+            		Handle(Event);
+            		bDirty = true;
+            	})
+            	, Count(0u)
+            {
+            	Registry.Add(this);
+            }
+            '''))
+
+    def test_parameters_that_do_not_fit(self):
+        # One to a line, those of a lambda too; its body's braces then have lines of their own.
+        self.check(('''
+            void CRulesEngine::AppendMountRootDiagnostics(FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics, int32 Count) const { Run(); }
+            void F()
+            {
+            	const auto describe = [&Context, &Report] (const SAssetRecord& TheRecord, FStringView TheProblem, std::vector<SDiagnostic>& OutDiagnostics) { Run(); };
+            }
+            ''', '''
+            void CRulesEngine::AppendMountRootDiagnostics (
+            	FStringView FolderMountPath,
+            	std::vector<SDiagnostic>& OutDiagnostics,
+            	int32 Count) const
+            {
+            	Run();
+            }
+            void F ()
+            {
+            	const auto describe = [&Context, &Report] (
+            		const SAssetRecord& TheRecord,
+            		FStringView TheProblem,
+            		std::vector<SDiagnostic>& OutDiagnostics)
+            	{
+            		Run();
+            	};
+            }
+            '''))
+
+    def test_what_goes_on_behind_a_bracket(self):
+        # A member, a comparison and an operand stand behind what comes before them where they fit, and a value behind its
+        # `=` or `return`. Literals side by side stay side by side.
+        self.check(('''
+            bool F()
+            {
+            	const FString text = FString::Format("the first line of a text that says {} and goes on for quite a while until the second", Name, Other).View();
+            	const FString Message = FString::Format("  deleted {} corrupt manifest(s), and what goes on for a while, " "{} corrupt record(s)", A, B);
+            	Golden += "01074275696c646572" "084d6174657269616c";
+            	return DeviceIoControl(Handle.Get(), FSCTL_GET_COMPRESSION, nullptr, 0u, &Compression, sizeof(Compression), &Returned, nullptr) != 0;
+            }
+            class CWriteGate final : public platform::IIoBackend, private platform::IIoCompletionSink { int A; };
+            ''', '''
+            bool F ()
+            {
+            	const FString text = FString::Format(
+            		"the first line of a text that says {} and goes on for quite a while until the second", Name, Other).View();
+            	const FString Message = FString::Format(
+            		"  deleted {} corrupt manifest(s), and what goes on for a while, " "{} corrupt record(s)", A, B);
+            	Golden += "01074275696c646572" "084d6174657269616c";
+            	return DeviceIoControl(
+            		Handle.Get(), FSCTL_GET_COMPRESSION, nullptr, 0u, &Compression, sizeof(Compression), &Returned, nullptr) != 0;
+            }
+
+
+            class CWriteGate final : public platform::IIoBackend, private platform::IIoCompletionSink
+            {
+            	int A;
+            };
+            '''))
+
+    def test_conditional_expressions_in_others(self):
+        self.check(('''
+            void F()
+            {
+            	why = found != report.Problems.end() ? (found->Code != 0u ? FString::Format("{}: {}", FormatDiagnosticCode(found->Code), found->Message) : found->Message) : FString();
+            	const char* text = Row.Origin == SEntryOrigin::Kept ? "kept by the panel that shows it" : Row.Origin == SEntryOrigin::Dropped ? "dropped by the one that held it" : "neither of them";
+            	Json = bLarge ? CJsonObject().AddString("kind", "redirects").AddString("mount", Mount).AddString("path", File).AddString("to", Target) : CJsonObject();
+            	const auto Values = bLarge ? std::vector<int> {
+            		1,
+            		2
+            	} : std::vector<int> {};
+            }
+            ''', '''
+            void F ()
+            {
+            	why = found != report.Problems.end()
+            		? (found->Code != 0u
+            			? FString::Format("{}: {}", FormatDiagnosticCode(found->Code), found->Message)
+            			: found->Message)
+            		: FString();
+            	const char* text = Row.Origin == SEntryOrigin::Kept ? "kept by the panel that shows it"
+            		: Row.Origin == SEntryOrigin::Dropped ? "dropped by the one that held it"
+            		: "neither of them";
+            	Json = bLarge
+            		? CJsonObject()
+            			.AddString("kind", "redirects")
+            			.AddString("mount", Mount)
+            			.AddString("path", File)
+            			.AddString("to", Target)
+            		: CJsonObject();
+            	const auto Values = bLarge
+            		? std::vector<int> {
+            			1,
+            			2
+            		}
+            		: std::vector<int> {};
+            }
+            '''))
+
     def test_condition(self):
         condition = 'Node->State == EBuildStepState::Running && Node->Run != nullptr && Priority < Node->Run->WorkPriority'
         text = laid_out(f'void F() {{ if (bFirst) {{ Use(1); }} else if ({condition} && Order == 0) {{ Use(2); }} }}')
@@ -498,29 +905,20 @@ as
 ''')
         self.assertEqual(laid_out(source), source)
 
-    def test_macros_keep_their_backslashes(self):
-        text = laid_out('''
-            constexpr SBuilder Builders[] =
-            {
+    def test_macros_stay_as_they_are(self):
+        # What a macro stands for, that is: clang-format takes the braces of a value in one for a block of code.
+        macros = '''
             #define FRT_BUILDER(Name, Version, Hash, Globs) SBuilder{ FStringLiteral(Name), GuidFromTable(FStringLiteral(Version)),\\
             	CheckedHash(FStringLiteral(Hash)), bRelease ? FStringLiteral(Hash) : CurrentHash(FStringLiteral(Name), FStringLiteral(Hash)),\\
             	FStringLiteral(Globs) },
-            #include "Builders.inl"
-            #undef FRT_BUILDER
-            };
+            #define FRT_ENTRY(Name)\\
+            SEntry{ FStringLiteral(#Name),  &Name }
+            #define FRT_CHECK(X) if (!(X)) {} else { Stop( 1 ); }
             #define FRT_LIST(X) const int X[] = { \\
             	1, 2, \\
             	3 };
-            ''')
-        macro = text[text.index('#define FRT_BUILDER'):text.index('#include')].splitlines()
-        self.assertTrue(all(line.endswith('\\') for line in macro[:-1]), text)
-        self.assertEqual(''.join(''.join(macro).replace('\\', '').split()),
-                         '#defineFRT_BUILDER(Name,Version,Hash,Globs)SBuilder{FStringLiteral(Name),GuidFromTable('
-                         'FStringLiteral(Version)),CheckedHash(FStringLiteral(Hash)),bRelease?FStringLiteral(Hash):'
-                         'CurrentHash(FStringLiteral(Name),FStringLiteral(Hash)),FStringLiteral(Globs)},')
-        macro = text[text.index('#define FRT_LIST'):].splitlines()
-        self.assertTrue(all(line.endswith('\\') for line in macro[:-1]), text)
-        self.assertEqual(''.join(''.join(macro).replace('\\', '').split()), '#defineFRT_LIST(X)constintX[]={1,2,3};')
+            '''
+        self.check((macros + 'void  F();\n', macros + 'void F ();\n'))
 
     def test_rows_of_a_braced_list(self):
         # Several elements on a line, columns made by hand, comments behind the rows: they stay, one indent in.
@@ -719,6 +1117,13 @@ void F ()
 }
 ''')
 
+    def test_a_comment_left_open_moves_nothing(self):
+        # Half an edit: all below is a part of it until the next one closes it, the text of a string too.
+        source = ('void F ()\n{\n/*\n\tRun(1);\n\tconst char* text = R"(\n\tone\n)";\n}\n', 'void G ()\n{\n\tRun(2);   /* why */\n}\n')
+        for text in source[0], source[0] + source[1]:
+            found = outcome(text)
+            self.assertIn('"(\n\tone\n)"', (found.text or text.encode()).decode())
+
     def test_macros_without_a_semicolon(self):
         fields = ''.join(f'\tFRT_FIELD(Field{n}, meta::Name("Of {n}"))\n' for n in range(12))
         text = f'FRT_REFLECT_STRUCT(A)\n{fields}FRT_REFLECT_END()\n'
@@ -774,10 +1179,39 @@ void F ()
                 self.assertEqual(same.count(part), 1)
                 self.assertEqual(Style.lost(old, same.replace(part, wrong)), line)
 
+    def test_a_brace_only_around_a_statement(self):
+        # clang-format puts braces around the body of an `if` that has none. Of code it cannot read, half an edit or a
+        # macro it does not know, it gets the wrong part between them, and the text would mean something else.
+        for body, line in (
+                ('for (int A : B)\n\t\tif (A)\n\t\t\tRun(1);\n#if FRT_EDITOR\n\t\telse\n\t\t\tRun(2);\n#endif', 9),
+                ('if (A)\n\t\tRun(1,\n#if FRT_EDITOR\n\t\t\t2);\n#else\n\t\t\t3);\n#endif', 7),
+                ('if (A)\n\t\tFRT_SUPPRESS_WARNING(4996)\n\t\tRun(1);', 5),
+                ('if (A)\n\t\tFRT_SUPPRESS_WARNING(4996)   // or a loop\n\t{\n\t\tRun(1);\n\t}', 4),
+                ('if (A & EFlag::Shown) != EFlag::None)\n\t{\n\t\tRun(1);\n\t}', 3),
+                ('if (A && Has(B)))\n\t{\n\t\tRun(1);\n\t}', 3),
+                ('if (A) && (B)\n\t{\n\t\tRun(1);\n\t}', 3),
+                ('if A:\n\t\tRun(1);', 3)):
+            with self.subTest(body=body):
+                found = outcome(f'void F ()\n{{\n\t{body}\n\tRun(3);\n}}\n')
+                self.assertEqual((found.text, found.unsettled, found.lost), (None, None, line))
+        braced = '\t{\n\t\tRun(1);\n\t}\n'
+        self.check(*((f'void F ()\n{{\n{given}}}\n', f'void F ()\n{{\n{wanted}}}\n') for given, wanted in (
+            ('\tif (A) Run(1); else if (B) Run(1); else Run(1);\n',
+             f'\tif (A)\n{braced}\telse if (B)\n{braced}\telse\n{braced}'),
+            ('\tdo Run(1); while (A);\n\tif (B) [[likely]] Run(1);\n',
+             f'\tdo\n{braced}\twhile (A);\n\tif (B) [[likely]]\n{braced}'),
+            ('\tif (A)   // why\n\t\tRun(1);\n#pragma warning(pop)\n', f'\tif (A)   // why\n{braced}#pragma warning(pop)\n'),
+            ('\tif (A) frt_assert(B)\n\tRun(1);\n', '\tif (A)\n\t{\n\t\tfrt_assert(B)\n\t}\n\tRun(1);\n'),
+            ('\tif (A) FRT_RUN(B);\n\t{ Run(1); }\n', '\tif (A)\n\t{\n\t\tFRT_RUN(B);\n\t}\n' + braced),
+            ('#if FRT_X\n\tif (A) Run(1);\n#else\n\tif (B) Run(1);\n#endif\n',
+             f'#if FRT_X\n\tif (A)\n{braced}#else\n\tif (B)\n{braced}#endif\n'))))
+
     def test_a_blank_that_parts_or_joins(self):
         old = (b'#define BOTH(A) (A)\n#define NONE (A)\nint F (int* A)\n{\n\treturn B - -1 + +C & &D | E->*F ? G::H : "%" PRIx64 L"x"sv;\n}\n'
                b'std::vector<std::vector<int>> V;\n')
         self.assertIsNone(Style.lost(old, old.replace(b'>>', b'> >').replace(b' - -1', b'\n\t\t- -1').replace(b'int* A', b'int *A')))
+        self.assertEqual(Style.lost(b"case'a': return'x' + 1'000;", b"case 'a': return 'x' + 1' 000;"), 1)
+        self.assertIsNone(Style.lost(b"case'a': return'x' + 1'000;", b"case 'a':\n\treturn 'x' + 1'000;"))
         for part, wrong, line in ((b'BOTH(A)', b'BOTH (A)', 1), (b'NONE (A)', b'NONE(A)', 2), (b'- -1', b'--1', 5), (b'+ +C', b'++C', 5),
                                   (b'& &D', b'&&D', 5), (b'->*', b'-> *', 5), (b'::H', b': :H', 5), (b'"%" P', b'"%"P', 5),
                                   (b'L"x"', b'L "x"', 5), (b'"sv', b'" sv', 5)):
@@ -840,6 +1274,7 @@ class Repository:
     def style(self, *args, stdin=None):
         result = subprocess.run([sys.executable, '-I', str(self.tool), *args], cwd=self.top, capture_output=True,
                                 input=stdin, env=dict(os.environ, FRT_STYLE_IN_TOOLS='1'))
+        self.errors = result.stderr.decode('utf-8', errors='replace')
         return result.returncode, result.stdout.decode('utf-8', errors='replace')
 
     def commit_all(self, message='base'):
@@ -940,17 +1375,32 @@ class Flows(unittest.TestCase):
         self.assertNotIn('SLegacy', output)
 
     def test_suppressed(self):
+        # Wherever the layout puts the comment: it stays beside the declaration, whose head may take several lines.
         self.repo.write('Src/C.h', '''
             // NOLINTNEXTLINE(naming): the name a third-party template looks up
             struct hash_like
             {
             	int Value; // NOLINT(naming)
             };
+            struct short_one { int A; }; // NOLINT(naming)
+            // NOLINTNEXTLINE(naming)
+            template <typename T>
+            struct is_looked_up { static constexpr bool bValue = false; };
+            enum bare_kind { }; // NOLINT(naming)
+            void Free(int first_of_them, int second_of_them, int the_third_of_them, int the_fourth_of_them, int and_the_last_one); // NOLINT(naming)
             ''')
         self.repo.git('add', '-A')
-        code, output = self.repo.style('--staged', '--fix')     # how the comment is spaced is not the point
-        self.assertEqual(code, 0, output)
-        self.assertNotIn('NAME', output)
+        for _ in range(2):
+            code, output = self.repo.style('--staged', '--fix')
+            self.assertNotIn('NAME', output)
+            self.assertEqual(code, 0, output)
+        self.assertIn('\tint and_the_last_one);   // NOLINT(naming)\n', self.repo.staged('Src/C.h'))
+        # A member's own does not speak for its class.
+        self.repo.write('Src/D.h', 'struct Plain\n{\n\tint Value;   // NOLINT(naming)\n};\n')
+        self.repo.git('add', '-A')
+        code, output = self.repo.style('--staged', '--fix')
+        self.assertEqual(code, 1, output)
+        self.assertIn('NAME001 Src/D.h:1: struct Plain', output)
 
     def test_worktree_and_untracked(self):
         self.edit()
@@ -1181,16 +1631,86 @@ class WholeFiles(unittest.TestCase):
         self.assertIn('void First (int Y)\n', self.repo.staged('Src/A.h'))
         self.assertIn('void Middle(int  count)\n', self.repo.staged('Src/B.h'))
 
-    def test_claude_hook_lays_out_the_changed_lines(self):
-        # Half an edit: the brace it opens is closed by the next one. Laid out whole, all below would move in.
-        self.edit('Src/B.h', ('\tUse(X);\r\n}\r\n\r\nvoid Middle', '\tif( X )\r\n\t{\r\n\tUse(X);\r\n}\r\n\r\nvoid Middle'))
+    def hook(self, path):
         self.repo.write('Game.frtproject', '[Project]\nName=Game\n')
-        event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / 'Src/B.h')}})
+        event = json.dumps({'tool_name': 'Edit', 'tool_input': {'file_path': str(self.repo.top / path)}})
         code, output = self.repo.style('--claude-hook', stdin=event.encode())
         self.assertEqual(code, 0, output)
-        text = self.repo.read('Src/B.h').decode()
-        self.assertIn('\tif (X)\r\n\t{\r\n', text)
-        self.assertIn('\r\nvoid Middle(int  count)\r\n{\r\n\tBegin();\r\n\tUse(count);\r\n}\r\n', text)
+        return self.repo.read(path).decode().replace('\r\n', '\n')
+
+    def test_claude_hook_waits_for_the_other_half_of_an_edit(self):
+        # The brace it opens is closed by the next one: laid out now, all below would move in, and some of it stay there.
+        self.edit('Src/B.h', ('\tUse(X);\r\n}\r\n\r\nvoid Middle', '\tif( X )\r\n\t{\r\n\tUse(X);\r\n}\r\n\r\nvoid Middle'))
+        self.assertIn('\tif( X )\n\t{\n\tUse(X);\n}\n', self.hook('Src/B.h'))
+        self.edit('Src/B.h', ('\t{\r\n\tUse(X);\r\n}', '\t{\r\n\tUse(X);\r\n\t}\r\n}'))
+        text = self.hook('Src/B.h')
+        self.assertIn('\tif (X)\n\t{\n\t\tUse(X);\n\t}\n}\n', text)
+        self.assertIn('\nvoid Middle(int  count)\n', text)       # and nothing the edits left alone
+        # A new file is laid out whole, once it can be read.
+        self.repo.write('Src/New.h', 'template <typename T>\nstruct SNew { int  A;\n')
+        self.assertEqual(self.hook('Src/New.h'), 'template <typename T>\nstruct SNew { int  A;\n')
+        self.repo.write('Src/New.h', 'template <typename T>\nstruct SNew { int  A; };\n')
+        self.assertEqual(self.hook('Src/New.h'), 'template <typename T>\nstruct SNew\n{\n\tint A;\n};\n')
+
+    def test_the_lines_named_are_the_files(self):
+        self.edit('Src/A.h', ('\tBegin();\r\n\tUse(X);\r\n}\r\n\r\nvoid Middle',
+                              '\tBegin(); Use(X);\r\n\r\n\r\n\r\n}\r\n\r\nvoid Middle'),
+                  ('void Last (int X)', 'void Last(int  X)'))
+        code, output = self.repo.style('Src/A.h')
+        self.assertEqual(code, 1, output)
+        self.assertIn('STYLE001 Src/A.h: lines 5-8, 17 are not', output)
+        # Blank lines too many are lines of the file, though none takes their place.
+        self.repo.write('Src/B.h', 'int A;\n\n\n\n\nint B;\n')
+        self.assertIn('STYLE001 Src/B.h: lines 4-5 are not', self.repo.style('Src/B.h')[1])
+        self.assertIn('laid out Src/B.h (lines 4-5)', self.repo.style('--fix', 'Src/B.h')[1])
+
+    def test_a_file_that_is_no_code_yet(self):
+        # It is named, and the others are checked.
+        self.repo.write('Src/New.h', 'int  A;\n<<<<<<< HEAD\nint B;\n=======\nint C;\n>>>>>>> topic\n')
+        self.repo.write('Src/Text.h', 'const char* const kText = R"(\n<<<<<<< HEAD\n)";\n')
+        (self.repo.top / 'Src/resource.h').write_bytes('int  A;\r\n'.encode('utf-16'))
+        self.edit('Src/A.h', ('void Last (int X)', 'void Last(int  X)'))
+        self.repo.git('add', '-A')
+        code, output = self.repo.style('--staged', '--fix')
+        self.assertEqual(code, 1, output)
+        self.assertIn('STYLE004 Src/New.h:2: a merge conflict is not resolved there', output)
+        self.assertIn('STYLE004 Src/resource.h:1: it is not UTF-8 text', output)
+        self.assertIn('laid out and staged Src/A.h', output)
+        self.assertNotIn('Src/Text.h', output)
+        self.assertEqual(self.hook('Src/New.h'), 'int  A;\n<<<<<<< HEAD\nint B;\n=======\nint C;\n>>>>>>> topic\n')
+
+    def test_a_working_file_that_cannot_be_written(self):
+        file = self.repo.top / 'Src/A.h'
+        self.edit('Src/A.h', ('void Last (int X)', 'void Last(int  X)'))
+        self.repo.write('Src/New.h', 'void  Free ();\n')
+        before = file.read_bytes()
+        os.chmod(file, stat.S_IREAD)
+        try:
+            code, output = self.repo.style('--fix')
+            self.assertEqual(code, 1, output)
+            self.assertIn('Style: warning: Src/A.h: the working file could not be written', output)
+            self.assertEqual(self.repo.read('Src/New.h'), b'void Free ();\r\n')
+            self.repo.git('add', '-A')
+            code, output = self.repo.style('--staged', '--fix')
+            self.assertEqual(code, 0, output)       # what is committed is laid out
+            self.assertIn('Style: warning: Src/A.h: the working file could not be written', output)
+            self.assertIn('void Last (int X)', self.repo.staged('Src/A.h'))
+            self.assertEqual(file.read_bytes(), before)
+        finally:
+            os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
+
+    def test_files_that_cannot_be_checked(self):
+        self.repo.write('README.md', 'text\n')
+        for path, why in (('Src/Typo.h', 'is not there'), ('Src', 'is a folder'), ('README.md', 'is not a C++ file')):
+            with self.subTest(path=path):
+                self.assertEqual(self.repo.style(path), (2, ''))
+                self.assertIn(f'{path} {why}', self.repo.errors)
+                self.assertEqual(self.repo.style('--fix', '--whole', path)[0], 2)
+
+    def test_whole_lists_every_name(self):
+        code, output = self.repo.style('--whole', 'Src/A.h')
+        self.assertEqual(code, 1, output)
+        self.assertIn('NAME004 Src/A.h:9: parameter count', output)
 
     def test_frozen_templates(self):
         path = 'Core-Test/FrozenTemplates/v10/Blank/Source/Blank.cpp'
