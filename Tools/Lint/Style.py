@@ -1,44 +1,55 @@
-"""Checks and fixes the engine's C++ style (Docs/CodeStyle.md) on the lines a change touches.
+"""Checks and fixes the engine's C++ style (Docs/CodeStyle.md) on the lines a change touches, or in whole files.
 
-    python -I Tools/Lint/Style.py [--fix] [--staged | --base=<rev> | --all] [--whole] [--no-naming] [<file>...]
+    python -I Tools/Lint/Style.py [--fix] [--staged | --base=<rev> | --all] [--whole] [--no-naming] [--jobs=<n>]
+                                  [<file>...]
     FRT.bat style [--fix] [--staged | --base=<rev> | --all] [--whole] [<file>...]
 
-Four steps, in this order, over each C++ file in scope:
+Four steps over each C++ file in scope:
   1. `virtual` written where a member function says `override` without it (Style.py's own: clang-format cannot);
   2. clang-format 19.1.5 with the repository's .clang-format;
   3. exactly two blank lines around a class definition and a namespace (Style.py's own);
   4. the naming rules (NAME001-NAME011), read with tree-sitter: reported, never fixed, since a rename reaches
      every use and only a person can pick the meaning a name should carry.
+Steps 1 to 3 run again until they change nothing (clang-format changes some of its own output), so a check after --fix
+finds nothing left. A file that does not settle in MAX_PASSES keeps its layout and is named (STYLE002).
 
 Which files and lines:
   (default)      the working tree against HEAD: modified, added and untracked C++ files
-  --staged       the index against HEAD (the pre-commit hook); a merge commit is not checked
+  --staged       the index against HEAD (the pre-commit hook). Of a merge commit, only what the merge itself made: whole
+                 files that differ from every parent's, once whole files are the rule; before that, nothing
   --base=<rev>   HEAD against its merge base with <rev> (CI); check only
-  --all          every tracked C++ file, whole (after the mass reformat)
-  --whole        whole files instead of the changed lines
-  <file>...      only these files, within the scope
+  --all          every tracked C++ file, whole; its names too once the rename pass is made, or with --whole
+  --whole        whole files instead of the changed lines, and every name in them
+  <file>...      only these files, within the scope; without --staged or --base, whole files are checked changed or not
 
 Until the one mass reformat (bWholeFiles below), only the changed lines are laid out and checked, so a commit never
-reformats code it did not touch. Until the rename pass (bLegacyNames below), a declaration on a changed line is
-checked only when its name is new: a legacy name (`SFoo`, `CBar`, `EBaz`) that a change merely edits around, or
-moves to another file, waits for the rename pass instead of forcing it on whoever touches it.
+reformats code it did not touch; from then on, whole files. Until the rename pass (bLegacyNames below), a declaration
+is checked only when a change touches its line and its name is new: a legacy name (`SFoo`, `CBar`, `EBaz`) that a change
+merely edits around, or moves to another file, waits for the rename pass instead of forcing it on whoever touches it.
+With both made, every name of a file is checked.
 
 Without --fix, it reports what --fix would change and every naming problem, and exits 1 when there is any. With --fix,
 it applies the layout (with --staged: to the index, then to the working file, merged with unstaged edits) and exits 1
-only for naming problems. Exit 2: the tools could not run. A declaration whose line says NOLINT(naming), or whose line
-above says NOLINTNEXTLINE(naming), is not checked (a name std or a third-party API fixes).
+only for naming problems and files that do not settle. Exit 2: the tools could not run. A declaration whose line says
+NOLINT(naming), or whose line above says NOLINTNEXTLINE(naming), is not checked (a name std or a third-party API fixes).
 
-Python 3.9 or newer runs it; the tools run in a virtual environment of their own, made on first use (or by --install,
+Many files are shared out among processes (--jobs=<n>: at most n, 1 for none); what is said, and its order, is the same.
+
+Python 3.9 or newer runs it, with the tools of a virtual environment of their own, made on first use (or by --install,
 which FRT.bat setup runs) under %LOCALAPPDATA%\\FRTEngine\\StyleTools (~/.cache/FRTEngine/StyleTools elsewhere;
 FRT_STYLE_TOOLS_DIR overrides it): clang-format, tree-sitter and tree-sitter-cpp, pinned below.
 
 --claude-hook: Claude Code's PostToolUse hook (.claude/settings.json). It reads the hook's JSON on standard input and
-lays out the changed lines of the C++ file an Edit or a Write touched; naming waits for the commit.
+lays out the changed lines of the C++ file an Edit or a Write touched, never the whole file: the code may be half
+written (a brace open until the next edit), and all below it would move. Names, and the rest of the file, wait for the
+commit.
 """
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,9 +61,16 @@ from pathlib import Path
 PINS = ('clang-format==19.1.5', 'tree-sitter==0.27.0', 'tree-sitter-cpp==0.23.4')
 CLANG_FORMAT_VERSION = '19.1.5'
 
-# Flip both after the mass reformat and the rename pass (Docs/CodeStyle.md, "Enforcement").
+# Flip the first after the mass reformat, the second after the rename pass (Docs/CodeStyle.md, "Enforcement").
 bWholeFiles = False
 bLegacyNames = True
+
+# How often the layout steps run over a file until they change nothing: two or three do. What still moves then goes on
+# doing so.
+MAX_PASSES = 6
+# .clang-format's TabWidth and IndentWidth, for the columns of comments (true_comment_columns).
+TAB_WIDTH = 4
+INDENT_WIDTH = 4
 
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 CPP_EXTENSIONS = ('.h', '.hpp', '.hh', '.hxx', '.cpp', '.cc', '.cxx', '.c', '.inl', '.ipp')
@@ -114,6 +132,17 @@ class StyleError(Exception):
     """A tool could not run: exit 2, with this said."""
 
 
+@contextlib.contextmanager
+def scratch_folder(parent=None):
+    """A folder for as long as it is used. A file in it that cannot be deleted then (a virus scanner reads each new one)
+    goes with the folder's parent, or stays in the temporary files: no reason to fail."""
+    folder = tempfile.mkdtemp(prefix='frt-style-', dir=parent)
+    try:
+        yield Path(folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # The tools' virtual environment
 # ----------------------------------------------------------------------------------------------------------------------
@@ -130,6 +159,33 @@ def tools_dir():
 
 def tools_python(venv):
     return venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+
+
+def tools_packages(venv):
+    return venv / ('Lib/site-packages' if os.name == 'nt' else
+                   f'lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages')
+
+
+def clang_format_exe():
+    name = 'clang-format.exe' if os.name == 'nt' else 'clang-format'
+    exe = tools_packages(tools_dir()) / 'clang_format/data/bin' / name
+    if not exe.is_file():
+        raise StyleError(f'the clang-format package has no {exe}')
+    return exe
+
+
+def load_tools():
+    """Whether the installed tools load into this process. The environment is one of this Python's version, so they do,
+    unless a Python of another architecture made it."""
+    packages = str(tools_packages(tools_dir()))
+    sys.path.insert(0, packages)
+    try:
+        import tree_sitter  # noqa: F401
+        import tree_sitter_cpp  # noqa: F401
+        return True
+    except ImportError:
+        sys.path.remove(packages)
+        return False
 
 
 def ensure_tools():
@@ -175,6 +231,9 @@ def ensure_tools():
                 tail = result.stdout.decode(errors='replace').strip().splitlines()[-3:]
                 raise StyleError('could not install the style tools (' + ' '.join(command[:4]) + '): ' +
                                  ' / '.join(tail) + '. Offline? FRT.bat setup installs them once there is a network.')
+        version = subprocess.run([str(clang_format_exe()), '--version'], stdout=subprocess.PIPE).stdout.decode()
+        if f'version {CLANG_FORMAT_VERSION}' not in version:
+            raise StyleError(f'clang-format is {version.strip()}, not {CLANG_FORMAT_VERSION} (Style.py pins it)')
         stamp.write_text(wanted, encoding='utf-8')
         return tools_python(venv)
     finally:
@@ -189,9 +248,30 @@ def ensure_tools():
 # git
 # ----------------------------------------------------------------------------------------------------------------------
 
+class Change:
+    """One file a diff adds or changes: its path, the blobs before (None: it is new) and after, and its mode."""
+
+    def __init__(self, path, old, new, mode):
+        self.path = path
+        self.old = old
+        self.new = new
+        self.mode = mode
+
+
 class Git:
-    def __init__(self, top):
-        self.top = top
+    """The repository: its top folder, whether it has a commit yet, and the commits a merge being made brings in."""
+
+    def __init__(self, folder):
+        # One process answers all three: HEAD comes last, as git stops at it in a repository without a commit.
+        result = subprocess.run(['git', 'rev-parse', '--show-toplevel', '--git-path', 'MERGE_HEAD', 'HEAD', '--'],
+                                cwd=folder or None, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        lines = result.stdout.decode().splitlines()
+        if len(lines) < 2:
+            raise StyleError('not in a git repository')
+        self.top = Path(lines[0])
+        self.bHead = result.returncode == 0
+        merging = Path(folder or '.') / lines[1]
+        self.merged = merging.read_text(encoding='ascii').split() if merging.is_file() else []
 
     def run(self, *args, data=None, ok=(0,)):
         result = subprocess.run(['git', '-c', 'core.quotepath=false', *args], cwd=self.top, input=data,
@@ -204,23 +284,60 @@ class Git:
         return subprocess.run(['git', 'rev-parse', '-q', '--verify', rev + '^{commit}'], cwd=self.top,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
-    def blob(self, spec):
-        return self.run('cat-file', 'blob', spec)
+    def merge_base(self, rev):
+        return self.run('merge-base', rev, 'HEAD').decode().strip()
 
-    def name_status(self, *args):
-        """(status, old path, new path) for each entry of a -z --name-status diff, renames followed."""
-        fields = self.run('diff', '--name-status', '-z', '-M', '--no-ext-diff', '--diff-filter=ACMR', *args).split(b'\0')
-        entries = []
+    def blobs(self, names):
+        """{name: contents} of these blobs, all read by one process."""
+        names = list(dict.fromkeys(names))
+        output = self.run('cat-file', '--batch', data='\n'.join(names).encode() + b'\n') if names else b''
+        found = {}
+        at = 0
+        for name in names:
+            end = output.index(b'\n', at)
+            header = output[at:end].split()
+            if len(header) != 3 or header[1] != b'blob':
+                raise StyleError(f'git cat-file has no blob {name}: ' + output[at:end].decode(errors='replace'))
+            size = int(header[2])
+            found[name] = output[end + 1:end + 1 + size]
+            at = end + 1 + size + 1
+        return found
+
+    def changes(self, *args):
+        """A Change for each regular file a diff adds or changes, renames followed (links and submodules left out)."""
+        fields = self.run('diff', '--raw', '-z', '-M', '--no-abbrev', '--no-ext-diff', '--diff-filter=ACMR',
+                          *args).split(b'\0')
+        found = []
         i = 0
         while i < len(fields) - 1:
-            status = fields[i].decode()
-            if status[:1] in 'RC':
-                entries.append((status[0], fields[i + 1].decode(), fields[i + 2].decode()))
-                i += 3
-            else:
-                entries.append((status[0], fields[i + 1].decode(), fields[i + 1].decode()))
-                i += 2
-        return entries
+            _, mode, old, new, status = fields[i].decode().split(' ')
+            bMoved = status[0] in 'RC'
+            path = fields[i + (2 if bMoved else 1)].decode()
+            i += 3 if bMoved else 2
+            if mode in ('100644', '100755'):
+                found.append(Change(path, None if status[0] == 'A' else old, new, mode))
+        return found
+
+    def stage(self, files, scratch):
+        """Writes (path, mode, contents) of each file into the index."""
+        names = []
+        for number, (_, _, contents) in enumerate(files):
+            names.append(Path(scratch) / f'staged-{number}')
+            names[-1].write_bytes(contents)
+        shas = self.run('hash-object', '-w', '--no-filters', '--stdin-paths',
+                        data=''.join(f'{name.as_posix()}\n' for name in names).encode()).decode().split()
+        entries = ''.join(f'{mode} {sha} 0\t{path}\0' for (path, mode, _), sha in zip(files, shas)).encode()
+        self.run('update-index', '-z', '--index-info', data=entries)
+        # git commit <paths> runs the hook on a temporary index (next-index-*.lock) and commits that, while the index
+        # the clone keeps is the index.lock beside it, written before the hook: without the same entries there, the
+        # clone would be left with the old layout staged, undoing the commit's.
+        index = os.environ.get('GIT_INDEX_FILE', '')
+        if Path(index).name.startswith('next-index-'):
+            kept = Path(index).with_name('index.lock')
+            if kept.is_file():
+                subprocess.run(['git', 'update-index', '-z', '--index-info'], cwd=self.top, input=entries,
+                               env=dict(os.environ, GIT_INDEX_FILE=str(kept)), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
 
 
 def is_cpp(path):
@@ -242,30 +359,64 @@ def line_count(data):
     return data.count(b'\n') + (1 if data and not data.endswith(b'\n') else 0)
 
 
-HUNK = re.compile(rb'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@', re.MULTILINE)
+HUNK = re.compile(rb'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
+DIFF_OF = re.compile(rb'^diff --git .*/(\d+)"?$', re.MULTILINE)
+SHOWN_LINES = 40
 
 
-def changed_lines(old, new, scratch):
-    """The 1-based lines of new that are not in old (git's histogram diff, the one people read)."""
-    if old is None:
-        return set(range(1, line_count(new) + 1))
-    if old == new:
-        return set()
-    a = Path(scratch) / 'old'
-    b = Path(scratch) / 'new'
-    a.write_bytes(old)
-    b.write_bytes(new)
-    result = subprocess.run(['git', '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'diff', '--no-index',
-                             '--no-color', '--no-ext-diff', '-U0', '--diff-algorithm=histogram', '--', str(a), str(b)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+class Difference:
+    """What a text has that the one before it did not: its 1-based lines, and the diff to show for them."""
+
+    def __init__(self, lines=(), shown=''):
+        self.lines = set(lines)
+        self.shown = shown
+
+
+def compare(pairs, scratch):
+    """The Difference of each (old, new) pair of texts, by one git process for all of them (its histogram diff, the one
+    people read). An old of None: every line of new."""
+    found = [Difference(range(1, line_count(new) + 1)) if old is None else Difference() for old, new in pairs]
+    numbers = [number for number, (old, new) in enumerate(pairs) if old is not None and old != new]
+    if not numbers:
+        return found
+    with scratch_folder(scratch) as folder:
+        sides = [folder / name for name in ('old', 'new')]
+        for index, side in enumerate(sides):
+            side.mkdir()
+            for number in numbers:
+                (side / str(number)).write_bytes(pairs[number][index])
+        result = subprocess.run(['git', '-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'diff', '--no-index',
+                                 '--text', '--no-color', '--no-ext-diff', '--no-renames', '-U1',
+                                 '--diff-algorithm=histogram', '--', *map(str, sides)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode not in (0, 1):
         raise StyleError('git diff --no-index failed: ' + result.stderr.decode(errors='replace').strip())
+    headers = list(DIFF_OF.finditer(result.stdout))
+    for header, end in zip(headers, [h.start() for h in headers[1:]] + [len(result.stdout)]):
+        found[int(header.group(1))] = read_difference(result.stdout[header.end():end])
+    return found
+
+
+def read_difference(diff):
+    """The Difference one file's part of a unified diff tells."""
     lines = set()
-    for match in HUNK.finditer(result.stdout):
-        start = int(match.group(1))
-        count = int(match.group(2)) if match.group(2) is not None else 1
-        lines.update(range(start, start + count))
-    return lines
+    shown = []
+    number = None
+    for line in diff.split(b'\n'):
+        hunk = HUNK.match(line)
+        if hunk:
+            number = int(hunk.group(1))
+        elif number is None or line[:1] not in (b'+', b'-'):
+            number = number + 1 if number is not None and line[:1] == b' ' else number
+            continue
+        elif line[:1] == b'+':
+            lines.add(number)
+            number += 1
+        shown.append(line)
+    head = ['    ' + line.decode('utf-8', errors='replace').replace('\t', '→   ') for line in shown[:SHOWN_LINES]]
+    if len(shown) > SHOWN_LINES:
+        head.append(f'    ... ({len(shown) - SHOWN_LINES} more lines)')
+    return Difference(lines, '\n'.join(head))
 
 
 def ranges(lines):
@@ -283,72 +434,101 @@ def describe_lines(lines):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# What to check: (path, old bytes or None for "all new", new bytes, how to write a fix)
+# What to check
 # ----------------------------------------------------------------------------------------------------------------------
 
 class Item:
-    def __init__(self, path, old, new, write):
+    """One file to check: its text now and before the change, both with LF line ends (old is None when every line is
+    new, or counts as new); whether all of it is laid out or only the lines old does not have; whether its names are
+    judged; and where a fix goes: 'index', 'worktree' or None."""
+
+    def __init__(self, path, old, new, write=None, mode=None, bWhole=False, bNames=True):
         self.path = path
-        self.old = old
-        self.new = new
-        self.write = write  # 'index', 'worktree' or None
+        self.old = to_lf(old)[0] if old is not None else None
+        self.new, self.bCrlf = to_lf(new)
+        self.write = write
+        self.mode = mode
+        self.bWhole = bWhole or old is None
+        self.bNames = bNames
+
+
+def named_paths(git, paths):
+    """The files named on the command line, as paths from the repository's top; None when none is."""
+    if not paths:
+        return None
+    wanted = set()
+    for given in paths:
+        full = Path(given) if Path(given).is_absolute() else Path.cwd() / given
+        try:
+            wanted.add(full.resolve().relative_to(git.top.resolve()).as_posix())
+        except ValueError:
+            raise StyleError(f'{given} is not in this repository ({git.top})')
+    return wanted
 
 
 def collect(git, args):
-    bHead = git.has('HEAD')
-    wanted = None
-    if args.paths:
-        wanted = set()
-        for given in args.paths:
-            full = Path(given) if Path(given).is_absolute() else Path.cwd() / given
-            try:
-                wanted.add(full.resolve().relative_to(git.top.resolve()).as_posix())
-            except ValueError:
-                raise StyleError(f'{given} is not in this repository ({git.top})')
+    wanted = named_paths(git, args.paths)
+    # An edit may leave the code half written (a brace open until the next one): only its lines are laid out then.
+    bWhole = (bWholeFiles or args.whole) and not args.claude_hook
 
     def chosen(path):
         return bool(path) and is_cpp(path) and (wanted is None or path in wanted)
 
-    items = []
+    def on_disk(path, old):
+        return Item(path, None if args.whole else old, (git.top / path).read_bytes(), 'worktree', bWhole=bWhole)
+
     if args.all:
-        for path in git.run('ls-files', '-z').decode().split('\0'):
-            if chosen(path) and (git.top / path).is_file():
-                items.append(Item(path, None, (git.top / path).read_bytes(), 'worktree'))
-    elif args.staged:
-        base = 'HEAD' if bHead else EMPTY_TREE
-        modes = {}
-        for line in git.run('ls-files', '-s', '-z').decode().split('\0'):
-            if line:
-                info, path = line.split('\t', 1)
-                modes[path] = info.split()[0]
-        for status, old_path, path in git.name_status('--cached', base, '--'):
-            if not chosen(path) or modes.get(path) not in ('100644', '100755'):
-                continue
-            old = git.blob(f'{base}:{old_path}') if status in 'MRC' and bHead else None
-            items.append(Item(path, old, git.blob(f':{path}'), 'index'))
+        tracked = git.run('ls-files', '-z').decode().split('\0')
+        # No change here to tell the names it brings: until the rename pass, all are legacy, listed when asked for.
+        return [Item(path, None, (git.top / path).read_bytes(), 'worktree', bNames=args.whole or not bLegacyNames)
+                for path in tracked if chosen(path) and (git.top / path).is_file()]
+    if args.staged:
+        base = 'HEAD' if git.bHead else EMPTY_TREE
+        if git.merged and not bWhole:
+            return []
+        changes = [change for change in git.changes('--cached', base, '--') if chosen(change.path)]
+        # Of a merge commit, what the merge itself made: a file equal to one parent's is that parent's, checked by the
+        # commits that wrote it. Its names came with the branches too.
+        for head in git.merged:
+            theirs = {change.path for change in git.changes('--cached', head, '--')}
+            changes = [change for change in changes if change.path in theirs]
+        write, bNames = 'index', not git.merged
     elif args.base:
         if not git.has(args.base):
             raise StyleError(f'--base={args.base} is not a commit here (a shallow clone? fetch more history)')
-        base = git.run('merge-base', args.base, 'HEAD').decode().strip()
-        for status, old_path, path in git.name_status(base, 'HEAD', '--'):
-            if chosen(path):
-                old = git.blob(f'{base}:{old_path}') if status in 'MRC' else None
-                items.append(Item(path, old, git.blob(f'HEAD:{path}'), None))
+        changes = [change for change in git.changes(git.merge_base(args.base), 'HEAD', '--') if chosen(change.path)]
+        write, bNames = None, True
     else:
-        if bHead:
-            for status, old_path, path in git.name_status('HEAD', '--'):
-                if chosen(path) and (git.top / path).is_file():
-                    old = git.blob(f'HEAD:{old_path}') if status in 'MRC' else None
-                    items.append(Item(path, old, (git.top / path).read_bytes(), 'worktree'))
-        listed = {item.path for item in items}
-        others = git.run('ls-files', '-z', '--others', '--exclude-standard') + (
-            b'' if bHead else git.run('ls-files', '-z', '--cached'))
-        for path in others.decode().split('\0'):
-            if chosen(path) and path not in listed and (git.top / path).is_file():
-                items.append(Item(path, None, (git.top / path).read_bytes(), 'worktree'))
-    if args.whole or bWholeFiles:
-        for item in items:
-            item.old = None
+        return collect_working_tree(git, wanted, chosen, on_disk, bWhole)
+    blobs = git.blobs([blob for change in changes for blob in (change.old, change.new) if blob])
+    return [Item(change.path, blobs[change.old] if change.old and not args.whole else None, blobs[change.new], write,
+                 change.mode, bWhole, bNames) for change in changes]
+
+
+def collect_working_tree(git, wanted, chosen, on_disk, bWhole):
+    """The working tree against HEAD, untracked files whole; and each file named, changed or not, when whole files are
+    checked."""
+    # A few files named (the Claude Code hook names one): git looks at those alone, not at the whole tree. But a file
+    # that is new there may be an old one renamed, which git sees only when it looks at both.
+    only = [f':(literal){path}' for path in sorted(wanted)] if wanted is not None and len(wanted) <= 20 else []
+    changes = []
+    if git.bHead:
+        changes = git.changes('HEAD', '--', *only)
+        if only and any(change.old is None for change in changes):
+            changes = git.changes('HEAD', '--')
+    changes = [change for change in changes if chosen(change.path) and (git.top / change.path).is_file()]
+    blobs = git.blobs([change.old for change in changes if change.old])
+    items = [on_disk(change.path, blobs.get(change.old)) for change in changes]
+    listed = {item.path for item in items}
+    others = git.run('ls-files', '-z', '--others', '--exclude-standard', '--', *only) + (
+        b'' if git.bHead else git.run('ls-files', '-z', '--cached'))
+    for path in others.decode().split('\0'):
+        if chosen(path) and path not in listed and (git.top / path).is_file():
+            items.append(on_disk(path, None))
+            listed.add(path)
+    if bWhole and wanted is not None:
+        items += [on_disk(path, (git.top / path).read_bytes()) for path in sorted(wanted - listed)
+                  if chosen(path) and (git.top / path).is_file()]
     return items
 
 
@@ -356,9 +536,21 @@ def collect(git, args):
 # Parsing (tree-sitter), with the macros it cannot read blanked out first
 # ----------------------------------------------------------------------------------------------------------------------
 
-EXPORT_MACROS = re.compile(rb'\b[A-Z][A-Z0-9_]*_API\b|\bFRT_[A-Z0-9_]+\b(?=[ \t]+[A-Za-z_~])')
+# Macros that say something about a declaration (export, qualifiers, Windows' calling conventions and annotations), or
+# stand alone on a line (FRT_GPU_NAMESPACE_END); and the class of a pointer to a member (`bool SWeapon::*`).
+NOISE = re.compile(rb'(?<!#define )\b(?=[A-Z_])(?:[A-Z][A-Z0-9_]*_API|FRT_[A-Z0-9_]+(?=[ \t]+[A-Za-z_~])'
+                   rb'|FRT_LIFETIMEBOUND|STDMETHODCALLTYPE|STDAPICALLTYPE|WINAPI|APIENTRY|CALLBACK|VKAPI_ATTR'
+                   rb'|VKAPI_CALL|_ACRTIMP|__(?:stdcall|cdecl|fastcall|vectorcall)|_(?:In|Out|Inout|Outptr)_(?:opt_)?'
+                   rb'|_Printf_format_string_)\b'
+                   rb'|^[ \t]*(?:NAMESPACE_)?FRT_[A-Z0-9_]+[ \t]*$|^[A-Z][A-Z0-9]*_[A-Z0-9_]+[ \t]*$(?=\n\s*\n)',
+                   re.MULTILINE)
+MEANS = {b'FRT_GPU_CONST': b'constexpr'}    # what one of them says that the naming rules ask for
+MEMBER_POINTER = re.compile(rb'(?:\b[A-Za-z_]\w*::)+(?=\*)')
 EMPTY_BRACES = re.compile(rb'=[ \t]*\{[ \t]*\}')
-MACRO_STATEMENT = re.compile(rb'^[ \t]*([A-Z][A-Z0-9_]{2,})[ \t]*\(', re.MULTILINE)
+MACRO_STATEMENT = re.compile(rb'(?:^|(?<=[{};]))[ \t]*([A-Z][A-Z0-9_]{2,}|frt_assert)[ \t]*\(', re.MULTILINE)
+PARENTHESES = re.compile(rb'[()]')
+NEXT = re.compile(rb'\s*')
+GOES_ON = re.compile(rb'(?!//|/\*)[^\w{}#\[~\s]')
 SYNTHETIC_FUNCTION = b'__frt_macro'
 
 
@@ -368,33 +560,29 @@ def blank(data):
 
 def prepare(data):
     """The source as tree-sitter can read it, byte for byte the same length, so offsets and lines hold for the real
-    text: export and qualifier macros (FRT_CORE_API, FRT_GPU_CONST) blanked; `= {}` (a default argument tree-sitter
-    misreads) made `= 0`; a statement-like macro (FRT_FIELD(...), EXPECT_EQ(...) alone on its line) blanked, and one
-    followed by a body (TEST(Suite, Name) { ... }) made a function header, so the body parses as a function."""
-    out = bytearray(EXPORT_MACROS.sub(lambda m: b' ' * len(m.group(0)), data))
-    out = bytearray(EMPTY_BRACES.sub(lambda m: b'=' + b' ' * (len(m.group(0)) - 2) + b'0', bytes(out)))
+    text: NOISE and MEMBER_POINTER blanked; `= {}` (a default argument tree-sitter misreads) made `= 0`; a call of a
+    macro that is a statement without a `;` (FRT_FIELD(...), first on its line or in a body) blanked, and one followed
+    by a body (TEST(Suite, Name) { ... }) made a function header, so the body parses as a function."""
+    out = NOISE.sub(lambda m: MEANS.get(m.group(0), b'').ljust(len(m.group(0))), data)
+    if b'::*' in out:
+        out = MEMBER_POINTER.sub(lambda m: b' ' * len(m.group(0)), out)
+    out = bytearray(EMPTY_BRACES.sub(lambda m: b'=' + b' ' * (len(m.group(0)) - 2) + b'0', out))
     for match in MACRO_STATEMENT.finditer(bytes(out)):
         start = match.start(1)
-        end = match.end()
         depth = 1
-        while end < len(out) and depth:
-            if out[end] == 0x28:
-                depth += 1
-            elif out[end] == 0x29:
-                depth -= 1
-            end += 1
+        for parenthesis in PARENTHESES.finditer(out, match.end()):
+            depth += 1 if parenthesis.group() == b'(' else -1
+            if depth == 0:
+                break
         if depth:
             continue
-        rest = end
-        while rest < len(out) and out[rest] in b' \t':
-            rest += 1
-        if rest < len(out) and out[rest] not in b'\r\n{' and out[rest:rest + 2] != b'//':
+        end = parenthesis.end()
+        # What comes next, on its line and below it: an operator goes on with the call (EXPECT_EQ(A, B) << "why").
+        after = NEXT.match(out, end).end()
+        if GOES_ON.match(out, after):
             continue
-        after = rest
-        while after < len(out) and out[after] in b' \t\r\n':
-            after += 1
         header = b'void ' + SYNTHETIC_FUNCTION + b'()'
-        if after < len(out) and out[after] == 0x7B and end - start >= len(header) and b'\n' not in out[start:end]:
+        if out[after:after + 1] == b'{' and end - start >= len(header) and b'\n' not in out[start:end]:
             out[start:end] = header + b' ' * (end - start - len(header))
         else:
             out[start:end] = blank(bytes(out[start:end]))
@@ -411,24 +599,30 @@ class Parser:
         return self.parser.parse(prepare(data))
 
 
-def walk(node):
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        yield current
-        stack.extend(reversed(current.children))
+QUERIES = {}
 
 
-def broken(node):
-    """Inside or around a part tree-sitter could not read: nothing about it is reported or changed."""
-    if node.has_error:
-        return True
+def find(tree, *kinds):
+    """The nodes of these kinds in the tree, in the order of the source, an outer one before those in it."""
+    import tree_sitter
+    if kinds not in QUERIES:
+        QUERIES[kinds] = tree_sitter.Query(tree.language, '[' + ' '.join(f'({kind})' for kind in kinds) + '] @node')
+    return tree_sitter.QueryCursor(QUERIES[kinds]).captures(tree.root_node).get('node', [])
+
+
+def in_error(node):
+    """Inside a part tree-sitter could not read."""
     parent = node.parent
     while parent is not None:
         if parent.type == 'ERROR':
             return True
         parent = parent.parent
     return False
+
+
+def broken(node):
+    """Inside or around a part tree-sitter could not read: nothing about it is reported or changed."""
+    return node.has_error or in_error(node)
 
 
 def text(node):
@@ -489,63 +683,193 @@ def specifiers(node):
 # 1. `virtual` beside `override`
 # ----------------------------------------------------------------------------------------------------------------------
 
+def touches(changed, first, last):
+    """Whether any of the lines first to last (1-based) is among the changed ones; changed is None for all of them."""
+    return changed is None or any(line in changed for line in range(first, last + 1))
+
+
 def add_virtual(data, tree, changed):
     edits = []
-    for node in walk(tree.root_node):
-        if node.type not in ('field_declaration', 'function_definition', 'declaration'):
+    for word in find(tree, 'virtual_specifier'):
+        declarator = word.parent
+        if text(word) != 'override' or declarator is None or declarator.type != 'function_declarator':
             continue
-        if node.parent is None or node.parent.type != 'field_declaration_list' or broken(node):
+        node = declarator.parent
+        while node is not None and node.type.endswith('_declarator'):
+            node = node.parent
+        if node is None or node.type not in ('field_declaration', 'function_definition', 'declaration'):
             continue
-        declarator = function_declarator(node)
-        if declarator is None or row(declarator) not in changed:
+        scope = node.parent
+        while scope is not None and scope.type.startswith('preproc_'):
+            scope = scope.parent  # under an #if in the class
+        # Its head has to be read right, not its body.
+        head = [c for c in node.children if c.type != 'compound_statement']
+        if scope is None or scope.type != 'field_declaration_list' or in_error(node) or any(c.has_error for c in head):
             continue
-        if not any(c.type == 'virtual_specifier' and text(c) == 'override' for c in declarator.children):
-            continue
-        if any(c.type == 'virtual' for c in node.children):
+        if not touches(changed, row(declarator), row(declarator)) or any(c.type == 'virtual' for c in node.children):
             continue
         first = next((c for c in node.children if c.type not in ('attribute_declaration', 'comment')), None)
-        if first is not None:
+        if first is not None and not cut_off(node):
             edits.append(first.start_byte)
     for offset in sorted(edits, reverse=True):
         data = data[:offset] + b'virtual ' + data[offset:]
     return data
 
 
+def cut_off(node):
+    """Whether a declaration begins further up than tree-sitter says. It may go on after a macro it does not know by
+    ending a declaration there: `HRESULT SOME_CALL Run () override { ... }` is then a field SOME_CALL of type HRESULT,
+    its `;` missing, and a function Run without a type; `virtual` before that Run does not compile."""
+    before = node.prev_sibling
+    while before is not None and before.type == 'comment':
+        before = before.prev_sibling
+    return before is not None and (before.type == 'ERROR' or bool(before.children) and before.children[-1].is_missing)
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # 2. clang-format
 # ----------------------------------------------------------------------------------------------------------------------
 
-class ClangFormat:
-    def __init__(self):
-        import clang_format
-        name = 'clang-format.exe' if os.name == 'nt' else 'clang-format'
-        self.exe = Path(clang_format.__file__).parent / 'data' / 'bin' / name
-        if not self.exe.is_file():
-            raise StyleError(f'the clang-format package has no {self.exe}')
-        version = subprocess.run([str(self.exe), '--version'], stdout=subprocess.PIPE).stdout.decode(errors='replace')
-        if f'version {CLANG_FORMAT_VERSION}' not in version:
-            raise StyleError(f'clang-format is {version.strip()}, not {CLANG_FORMAT_VERSION} (Style.py pins it)')
+# What can hold a line end or a comment's or a string's beginning: comments, raw strings, strings, characters.
+TOKENS = re.compile(rb'//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z)'
+                    rb'|(?<![0-9A-Za-z_])(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.*?\)\1"'
+                    rb'|"(?:\\.|[^"\\\n])*"'
+                    rb"|(?<![0-9A-Za-z_])(?:u8|[uUL])?'(?:\\.|[^'\\\n])+'", re.DOTALL)
+FORMAT_SWITCH = re.compile(rb'(?://|/\*)\s*clang-format (off|on)\b')
 
-    def style_file(self, top, path):
-        folder = (top / path).parent
-        while True:
-            for name in ('.clang-format', '_clang-format'):
-                if (folder / name).is_file():
-                    return folder / name
-            if folder == top or folder.parent == folder:
+
+def closed_lines(data):
+    """The 0-based lines that begin inside a string or a comment, or where clang-format is switched off: text that is
+    not laid out."""
+    found = set()
+    off = None
+    line = at = 0
+    for match in TOKENS.finditer(data):
+        first = line + data.count(b'\n', at, match.start())
+        line = first + match.group(0).count(b'\n')
+        at = match.end()
+        found.update(range(first + 1, line + 1))
+        switch = FORMAT_SWITCH.match(match.group(0))
+        if switch and switch.group(1) == b'off':
+            off = first if off is None else off
+        elif switch and off is not None:
+            found.update(range(off, line + 1))
+            off = None
+    if off is not None:
+        found.update(range(off, data.count(b'\n') + 1))
+    return found
+
+
+def true_comment_columns(data, changed):
+    """data with the whitespace before some comments spelled another way, their columns the same.
+
+    A comment on a line of its own, below a line that ends in one, goes on with that one or belongs to the code after
+    it. clang-format tells by where it stands: at the column of the next line's code, or one indent further in, it is
+    that code's, and stays there; else it is aligned with the comment above. But it counts a tab as one column there
+    (WhitespaceManager::alignTrailingComments). So a comment aligned at three tabs and a space passes for one that
+    stands one indent in from the `}` below, and is moved there; the next run finds it there and moves it back. And one
+    that does stand one indent in from the `}` does not pass, and is moved beside the comment above. Behind the
+    whitespace of the next code, then spaces, a comment is as many characters further in as it is columns."""
+    lines = data.split(b'\n')
+    if not any(miscounted(lines, None)):
+        return data
+    for index, below, further in miscounted(lines, closed_lines(data)):
+        if not touches(changed, index + 1, index + 1):
+            continue
+        spelled = [below + b' ' * further]
+        if further < 0:
+            # Further out than the next code, which clang-format never leaves: any spelling that does not pass will do.
+            column = len(below.expandtabs(TAB_WIDTH)) + further
+            spelled = [b'\t' * tabs + b' ' * (column - tabs * TAB_WIDTH) for tabs in range(column // TAB_WIDTH, -1, -1)]
+        for indent in spelled:
+            if (len(indent) - len(below) in (0, INDENT_WIDTH)) == (further in (0, INDENT_WIDTH)):
+                lines[index] = indent + lines[index].lstrip(b' \t')
                 break
-            folder = folder.parent
-        return ENGINE_ROOT / '.clang-format'
+    return b'\n'.join(lines)
 
-    def format(self, data, top, path, lines):
+
+def miscounted(lines, closed):
+    """The comments on lines of their own that stand where clang-format, counting characters, takes them for the next
+    code's and they are not, or the other way round: (0-based line, the whitespace before the next code, how many
+    columns further in than it), from the last line up. closed is closed_lines(), or None for a quick look, which knows
+    a comment of several lines by how it ends."""
+    below = None
+    bInside = False
+    for index in range(len(lines) - 1, -1, -1):
+        code = lines[index].lstrip(b' \t')
+        if closed is None:
+            bInside = b'/*' not in code and (bInside or code.rstrip().endswith(b'*/'))
+        if not code or (bInside if closed is None else index in closed):
+            continue
+        indent = lines[index][:len(lines[index]) - len(code)]
+        bBlock = code.startswith(b'/*') and (b'*/' not in code or code.rstrip().endswith(b'*/'))
+        if not code.startswith(b'//') and not bBlock:
+            below = indent
+        elif below is not None and indent != below and (b'\t' in indent or b'\t' in below):
+            further = len(indent.expandtabs(TAB_WIDTH)) - len(below.expandtabs(TAB_WIDTH))
+            if (further in (0, INDENT_WIDTH)) != (len(indent) - len(below) in (0, INDENT_WIDTH)):
+                yield index, below, further
+
+
+class ClangFormat:
+    def __init__(self, top, scratch):
+        self.exe = clang_format_exe()
+        self.top = top
+        self.scratch = scratch
+        self.styles = {}
+
+    def style_file(self, path):
+        """The .clang-format nearest to the file, up to the repository's top; the engine's where there is none."""
+        folder = (self.top / path).parent
+        if folder not in self.styles:
+            within = [folder, *folder.parents][:len(Path(path).parts)]
+            found = (place / name for place in within for name in ('.clang-format', '_clang-format'))
+            self.styles[folder] = next((file for file in found if file.is_file()), ENGINE_ROOT / '.clang-format')
+        return self.styles[folder]
+
+    def run(self, style, *args, data=None):
+        command = [str(self.exe), f'--style=file:{style}', '--fallback-style=none', '--sort-includes=0', *args]
+        return subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def format(self, files):
+        """The layout of each (path, text, changed lines or None for all): the whole files by one process."""
+        results = [true_comment_columns(data, changed) for _, data, changed in files]
+        for number, (path, _, changed) in enumerate(files):
+            if changed is not None:
+                results[number] = self.format_lines(results[number], path, changed)
+        whole = [number for number, (_, _, changed) in enumerate(files) if changed is None]
+        by_style = {}
+        for number in whole:
+            by_style.setdefault(self.style_file(files[number][0]), []).append(number)
+        if whole:
+            with scratch_folder(self.scratch) as folder:
+                for style, numbers in by_style.items():
+                    self.format_whole(style, numbers, files, results, folder)
+        return results
+
+    def format_whole(self, style, numbers, files, results, folder):
+        copies = {number: folder / f'{number}{Path(files[number][0]).suffix}' for number in numbers}
+        for number, copy in copies.items():
+            copy.write_bytes(results[number])
+        listing = folder / 'files.txt'
+        listing.write_text(''.join(f'{copy.as_posix()}\n' for copy in copies.values()), encoding='utf-8')
+        result = self.run(style, '-i', f'--files={listing}')
+        if result.returncode != 0:
+            said = result.stderr.decode(errors='replace').strip()
+            for number, copy in copies.items():
+                said = said.replace(str(copy), files[number][0]).replace(copy.as_posix(), files[number][0])
+            raise StyleError(f'clang-format failed: {said}')
+        for number, copy in copies.items():
+            results[number] = copy.read_bytes()
+
+    def format_lines(self, data, path, lines):
         """data with the given lines laid out; bottom chunk first, so the lines of the chunks above stay put."""
         chunks = ranges(lines)
-        style = self.style_file(top, path)
+        style = self.style_file(path)
         for index in range(len(chunks), 0, -200):
             part = chunks[max(0, index - 200):index]
-            command = [str(self.exe), f'--style=file:{style}', '--fallback-style=none', '--sort-includes=0',
-                       f'--assume-filename={top / path}'] + [f'--lines={a}:{b}' for a, b in part]
-            result = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            result = self.run(style, f'--assume-filename={self.top / path}', *[f'--lines={a}:{b}' for a, b in part],
+                              data=data)
             if result.returncode != 0:
                 raise StyleError(f'clang-format failed on {path}: ' + result.stderr.decode(errors='replace').strip())
             data = result.stdout
@@ -557,57 +881,62 @@ class ClangFormat:
 # ----------------------------------------------------------------------------------------------------------------------
 
 ACCESS = re.compile(rb'^(public|protected|private)\s*:')
+OPENING = re.compile(rb'^\{\s*(//|/\*|$)|\{$')
 
 
-def comment_start(lines, index):
-    """The first line of the comment block that ends right above lines[index] (the one that belongs to it)."""
-    start = index
-    i = index - 1
-    while i >= 0:
-        stripped = lines[i].strip()
-        if stripped.startswith(b'//'):
-            start = i
-            i -= 1
-        elif stripped.endswith(b'*/'):
-            while i >= 0 and b'/*' not in lines[i]:
-                i -= 1
-            if i < 0:
-                break
-            start = i
-            i -= 1
-        else:
-            break
-    return start
+def own_comments(lines, tree):
+    """{last line: first line} (0-based) of each comment that has its lines to itself. Read from the tree: the text of a
+    block comment may hold another `/*` (a path like Fonts/*.ttf)."""
+    found = {}
+    for node in find(tree, 'comment'):
+        (first, column), (last, end) = node.start_point, node.end_point
+        if not lines[first][:column].strip() and not lines[last][end:].strip():
+            found[last] = first
+    return found
+
+
+def comment_start(comments, index):
+    """The first line of the comments that end right above the line index: they belong to it."""
+    while index - 1 in comments:
+        index = comments[index - 1]
+    return index
+
+
+def braces_match(body):
+    """Whether a body closes on the line it opens on, or right below: then it was read as it is, even with something in
+    it that tree-sitter could not read."""
+    opening, closing = body.children[0], body.children[-1]
+    return opening.type == '{' and closing.type == '}' and not closing.is_missing and (
+        opening.start_point[0] == closing.start_point[0] or opening.start_point[1] == closing.start_point[1])
+
+
+def in_function(node):
+    """Whether a class is local to a function: those keep their spacing. One that is indented, among what could not be
+    read, may be."""
+    parent = node.parent
+    while parent is not None:
+        if parent.type in ('compound_statement', 'lambda_expression') or (
+                parent.type == 'ERROR' and node.start_point[1] != 0):
+            return True
+        parent = parent.parent
+    return False
 
 
 def two_blank_lines(data, tree, changed):
     lines = data.split(b'\n')
-    gaps = {}  # first line index after the gap -> (index of the line before it, wanted blank lines)
-    for node in walk(tree.root_node):
-        if node.type in ('class_specifier', 'struct_specifier', 'union_specifier'):
+    comments = own_comments(lines, tree)
+    gaps = {}  # first line index after the gap -> index of the line before it
+    for node in find(tree, 'class_specifier', 'struct_specifier', 'union_specifier', 'namespace_definition'):
+        unit = node
+        if node.type != 'namespace_definition':
             if node.child_by_field_name('body') is None:
                 continue
-            unit = node
             if unit.parent is not None and unit.parent.type in ('template_declaration', 'declaration',
                                                                  'field_declaration'):
                 unit = unit.parent
-        elif node.type == 'namespace_definition':
-            unit = node
-        else:
+        if not braces_match(node.child_by_field_name('body')) or in_function(unit):
             continue
-        if broken(unit):
-            continue
-        # Local classes in a function body keep their spacing.
-        ancestor = unit.parent
-        bLocal = False
-        while ancestor is not None:
-            if ancestor.type in ('compound_statement', 'lambda_expression'):
-                bLocal = True
-                break
-            ancestor = ancestor.parent
-        if bLocal:
-            continue
-        first = comment_start(lines, unit.start_point[0])
+        first = comment_start(comments, unit.start_point[0])
         last = unit.end_point[0]
         sibling = unit.next_sibling
         if sibling is not None and sibling.type == ';' and sibling.start_point[0] == last:
@@ -615,30 +944,29 @@ def two_blank_lines(data, tree, changed):
         # A new or re-declared one (its first line changed) gets both gaps; otherwise a gap is fixed when a change
         # touches it or the lines beside it. A diff can pair a new `};` with an old one, so the last line alone
         # cannot tell.
-        bNew = (unit.start_point[0] + 1) in changed
+        bNew = touches(changed, unit.start_point[0] + 1, unit.start_point[0] + 1)
         # Before: from the previous line that is not blank.
         previous = first - 1
         while previous >= 0 and not lines[previous].strip():
             previous -= 1
         if previous >= 0:
             before = lines[previous].strip()
-            bScopeStart = before.endswith(b'{') or ACCESS.match(before) or before.startswith((b'#if', b'#else',
-                                                                                              b'#elif'))
-            if not bScopeStart and (bNew or changed & set(range(previous + 1, first + 2))):
-                gaps[first] = (previous, 2)
+            bScopeStart = OPENING.search(before) or ACCESS.match(before) or before.startswith((b'#if', b'#else',
+                                                                                               b'#elif'))
+            if not bScopeStart and (bNew or touches(changed, previous + 1, first + 1)):
+                gaps[first] = previous
         # After: to the next line that is not blank.
         following = last + 1
         while following < len(lines) and not lines[following].strip():
             following += 1
         if following < len(lines):
             after = lines[following].strip()
-            bScopeEnd = after.startswith(b'}') or after.startswith((b'#endif', b'#else', b'#elif'))
-            if not bScopeEnd and (bNew or changed & set(range(last + 1, following + 2))):
-                gaps[following] = (last, 2)
+            bScopeEnd = after.startswith((b'}', b'#endif', b'#else', b'#elif'))
+            if not bScopeEnd and (bNew or touches(changed, last + 1, following + 1)):
+                gaps[following] = last
     for start in sorted(gaps, reverse=True):
-        previous, wanted = gaps[start]
-        if start - previous - 1 != wanted:
-            lines[previous + 1:start] = [b''] * wanted
+        if start - gaps[start] - 1 != 2:
+            lines[gaps[start] + 1:start] = [b'', b'']
     return b'\n'.join(lines)
 
 
@@ -730,10 +1058,9 @@ class Namer:
 
     def declarations(self):
         found = []
-        for node in walk(self.tree.root_node):
-            handler = getattr(self, 'on_' + node.type, None)
-            if handler is not None and not broken(node) and not self.in_std(node):
-                result = handler(node)
+        for node in find(self.tree, *(name[3:] for name in dir(self) if name.startswith('on_'))):
+            if not broken(node) and not self.in_std(node):
+                result = getattr(self, 'on_' + node.type)(node)
                 if result:
                     found.extend(result)
         # tree-sitter cannot read an anonymous enum with an underlying type (enum : uint8 { ... }): found by its text.
@@ -1292,11 +1619,17 @@ class Namer:
     on_preproc_function_def = macro
 
 
-def legacy_names(parser, old):
-    """(category, name) of every declaration in the old text: the names a change did not introduce."""
-    if not old:
-        return set()
-    return {(d.category, d.name) for d in Namer(old, parser.parse(old)).declarations()}
+class Problem:
+    """A name that breaks a rule, as plain data: a worker process hands it over."""
+
+    def __init__(self, declaration):
+        self.line = row(declaration.node)
+        self.category = declaration.category
+        self.name = declaration.name
+        self.code = declaration.code
+        self.what = declaration.what
+        self.rule = declaration.rule
+        self.hint = declaration.hint
 
 
 # How a type, a macro and a namespace are declared, to find one that already exists elsewhere in the sources.
@@ -1307,14 +1640,12 @@ DECLARED_ELSEWHERE = {
 }
 
 
-def declared_elsewhere(git, rev, declarations):
-    """(category, name) of the types, macros and namespaces among declarations that rev already declares in some C++
+def declared_elsewhere(git, rev, problems):
+    """(category, name) of the types, macros and namespaces among the problems that rev already declares in some C++
     file: moved, not new."""
-    if rev is None:
-        return set()
     found = set()
     for category, pattern in DECLARED_ELSEWHERE.items():
-        names = sorted({d.name for d in declarations if d.category == category and re.match(r'^\w+$', d.name)})
+        names = sorted({p.name for p in problems if p.category == category and re.match(r'^\w+$', p.name)})
         for start in range(0, len(names), 50):
             batch = names[start:start + 50]
             output = git.run('grep', '-h', '-o', '-E', '--no-color', '-e', pattern.format(names='|'.join(batch)), rev,
@@ -1324,74 +1655,201 @@ def declared_elsewhere(git, rev, declarations):
     return found
 
 
-def check_names(parser, git, item, data, changed, rev):
-    declarations = Namer(data, parser.parse(data)).declarations()
-    problems = []
+def name_problems(parser, data):
+    """Every name in data that breaks a rule, but for those its line, or the one above, excuses."""
     lines = data.split(b'\n')
-    for declaration in declarations:
-        if declaration.rule is None:
-            continue
-        line = row(declaration.node)
-        if line not in changed or SUPPRESS in lines[line - 1] or line > 1 and SUPPRESS_NEXT in lines[line - 2]:
-            continue
-        problems.append(declaration)
-    if problems and bLegacyNames:
-        # A name the old version of this file declared is legacy; so is a type, macro or namespace that another file
-        # already declares (moved here).
-        if item.old is not None:
-            old = legacy_names(parser, to_lf(item.old)[0])
-            problems = [d for d in problems if (d.category, d.name) not in old]
-        elsewhere = declared_elsewhere(git, rev, problems)
-        problems = [d for d in problems if (d.category, d.name) not in elsewhere]
-    return problems
+    problems = [Problem(d) for d in Namer(data, parser.parse(data)).declarations() if d.rule is not None]
+    return [p for p in problems if SUPPRESS not in lines[p.line - 1]
+            and not (p.line > 1 and SUPPRESS_NEXT in lines[p.line - 2])]
 
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Running
 # ----------------------------------------------------------------------------------------------------------------------
 
-def lay_out(item, data, old, cf, parser, git, scratch):
-    """Steps 1-3 on the changed lines of data; the result."""
-    changed = changed_lines(old, data, scratch)
-    if not changed:
-        return data
-    data = add_virtual(data, parser.parse(data), changed)
-    data = cf.format(data, git.top, item.path, changed)
-    after = changed_lines(old, data, scratch)
-    return two_blank_lines(data, parser.parse(data), after)
+# Files go to a worker in groups, one clang-format and one git process for all of a group; more processes than this one
+# only when there is this much to do (a process costs about as much as a dozen files).
+GROUP_BYTES = 300_000
+SHARE_BYTES = 1_200_000
+FILE_BYTES = 10_000     # what a file costs beside its text
 
 
-def write_index(git, item, data, bCrlf):
-    blob = from_lf(data, bCrlf)
-    sha = git.run('hash-object', '-w', '--no-filters', '--stdin', data=blob).decode().strip()
-    mode = git.run('ls-files', '-s', '--', item.path).decode().split()[0]
-    git.run('update-index', '--cacheinfo', f'{mode},{sha},{item.path}')
-    # git commit <paths> runs the hook on a temporary index (next-index-*.lock) and commits that, while the index the
-    # clone keeps is the index.lock beside it, written before the hook: without the same entry there, the clone would
-    # be left with the old layout staged, undoing the commit's.
-    index = os.environ.get('GIT_INDEX_FILE', '')
-    if Path(index).name.startswith('next-index-'):
-        kept = Path(index).with_name('index.lock')
-        if kept.is_file():
-            subprocess.run(['git', 'update-index', '--cacheinfo', f'{mode},{sha},{item.path}'], cwd=git.top,
-                           env=dict(os.environ, GIT_INDEX_FILE=str(kept)), stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
+class Outcome:
+    """What a worker found out about an item: the text its layout should be (None: it is right as it is) and how that
+    differs, the lines that do not settle (None: they do), and the names that break a rule."""
+
+    def __init__(self, text=None, difference=None, unsettled=None, problems=()):
+        self.text = text
+        self.difference = difference
+        self.unsettled = unsettled
+        self.problems = list(problems)
 
 
-def write_worktree_after_index(git, item, staged_before, staged_after, scratch):
-    """Carries the layout of the staged lines into the working file: written outright when the file holds just what
-    was staged, merged (git merge-file) when it has unstaged edits too. Returns a warning, or None."""
+class Worker:
+    """What one process needs to check files: the parser, clang-format and a scratch folder of its own."""
+
+    def __init__(self, top, scratch):
+        self.scratch = tempfile.mkdtemp(dir=scratch)
+        self.clang_format = ClangFormat(Path(top), self.scratch)
+        self.parser = Parser()
+
+    def check(self, items, bFix, bNaming):
+        """The Outcome of each item. It writes nothing outside the scratch folder."""
+        texts, unsettled = self.settle(items)
+        outcomes = [Outcome(text if text != item.new else None, None, lines)
+                    for item, text, lines in zip(items, texts, unsettled)]
+        # The names are read where the line numbers will be true: in the laid-out text once a fix writes it.
+        finals = [text if bFix else item.new for item, text in zip(items, texts)]
+        if bNaming:
+            for item, outcome, final in zip(items, outcomes, finals):
+                outcome.problems = name_problems(self.parser, final) if item.bNames else []
+        # Two questions to one git process: what the layout changed, and which lines a name must be on to be new.
+        changed = [n for n, outcome in enumerate(outcomes) if outcome.text is not None]
+        named = [n for n, outcome in enumerate(outcomes) if outcome.problems and items[n].old is not None
+                 and (bLegacyNames or not items[n].bWhole)]
+        pairs = [(items[n].new, outcomes[n].text) for n in changed] + [(items[n].old, finals[n]) for n in named]
+        found = compare(pairs, self.scratch)
+        for number, difference in zip(changed, found):
+            outcomes[number].difference = difference
+        for number, difference in zip(named, found[len(changed):]):
+            outcomes[number].problems = self.new_names(items[number].old, outcomes[number].problems, difference.lines)
+        return outcomes
+
+    def new_names(self, old, problems, changed):
+        """The problems on the changed lines; until the rename pass, only those of names the old text did not have."""
+        problems = [problem for problem in problems if problem.line in changed]
+        if problems and bLegacyNames:
+            legacy = {(d.category, d.name) for d in Namer(old, self.parser.parse(old)).declarations()}
+            problems = [problem for problem in problems if (problem.category, problem.name) not in legacy]
+        return problems
+
+    def settle(self, items):
+        """The layout steps over the items until they change nothing: the text of each, and None, or for one that still
+        changes after MAX_PASSES its own text and the lines that do."""
+        texts = [item.new for item in items]
+        moving = list(range(len(items)))
+        for _ in range(MAX_PASSES):
+            before = {number: texts[number] for number in moving}
+            for number, text in zip(moving, self.lay_out([items[n] for n in moving], [texts[n] for n in moving])):
+                texts[number] = text
+            moving = [number for number in moving if texts[number] != before[number]]
+            if not moving:
+                break
+        unsettled = [None] * len(items)
+        for number, difference in zip(moving, compare([(before[n], texts[n]) for n in moving], self.scratch)):
+            unsettled[number] = difference.lines
+            texts[number] = items[number].new
+        return texts, unsettled
+
+    def lay_out(self, items, texts):
+        """Steps 1 to 3, once, on the whole text of each item or on the lines its old text does not have."""
+        lines = self.changed_lines(items, texts)
+        texts = self.own_step(add_virtual, texts, lines)
+        texts = self.clang_format.format([(item.path, *file) for item, *file in zip(items, texts, lines)])
+        return self.own_step(two_blank_lines, texts, self.changed_lines(items, texts))
+
+    def changed_lines(self, items, texts):
+        """For each text the lines to lay out, None for all of them."""
+        partial = [n for n, item in enumerate(items) if not item.bWhole]
+        found = dict(zip(partial, compare([(items[n].old, texts[n]) for n in partial], self.scratch)))
+        return [found[n].lines if n in found else None for n in range(len(items))]
+
+    def own_step(self, step, texts, lines):
+        """One of Style.py's own steps over the texts. It keeps off what clang-format is switched off for, as
+        clang-format does."""
+        results = []
+        for text, changed in zip(texts, lines):
+            if b'clang-format off' in text:
+                changed = set(range(1, line_count(text) + 1) if changed is None else changed)
+                changed -= {line + 1 for line in closed_lines(text)}
+            bNothing = changed is not None and not changed
+            results.append(text if bNothing else step(text, self.parser.parse(text), changed))
+        return results
+
+
+WORKER = None   # a worker process's own
+
+
+def start_worker(top, scratch):
+    global WORKER
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)    # Ctrl+C is the first process's to answer: it cancels the rest
+    WORKER = Worker(top, scratch)
+
+
+def check_group(items, bFix, bNaming):
+    return WORKER.check(items, bFix, bNaming)
+
+
+def cost(item):
+    return len(item.new) + FILE_BYTES
+
+
+def grouped(items):
+    """The items in groups of about GROUP_BYTES, in their order."""
+    groups = []
+    room = 0
+    for item in items:
+        if cost(item) > room:
+            groups.append([])
+            room = GROUP_BYTES
+        groups[-1].append(item)
+        room -= cost(item)
+    return groups
+
+
+def outcomes(git, items, args, scratch):
+    """The Outcome of each item, in their order, as they come: from this process, or for many files from several."""
+    groups = grouped(items)
+    jobs = min(args.jobs or default_jobs(), len(groups))
+    if jobs < 2 or sum(map(cost, items)) < SHARE_BYTES:
+        worker = Worker(git.top, scratch)
+        for group in groups:
+            yield from worker.check(group, args.fix, args.naming)
+        return
+    from concurrent.futures import ProcessPoolExecutor
+    from itertools import repeat
+    pool = ProcessPoolExecutor(jobs, initializer=start_worker, initargs=(str(git.top), scratch))
+    try:
+        for found in pool.map(check_group, groups, repeat(args.fix), repeat(args.naming)):
+            yield from found
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+def default_jobs():
+    """Half the processors, for a machine that stays usable; all of a small one's (CI's)."""
+    count = usable_processors()
+    return min(max(count // 2, min(count, 4)), 16)
+
+
+def usable_processors():
+    """The processors this process may run on: fewer than there are where someone keeps the machine quiet."""
+    if hasattr(os, 'sched_getaffinity'):
+        return len(os.sched_getaffinity(0))
+    if os.name == 'nt':
+        import ctypes
+        mine, all_there_are = ctypes.c_size_t(), ctypes.c_size_t()
+        this_process = ctypes.c_void_p(-1)
+        if ctypes.windll.kernel32.GetProcessAffinityMask(this_process, ctypes.byref(mine), ctypes.byref(all_there_are)):
+            return bin(mine.value).count('1') or 1
+    return os.cpu_count() or 1
+
+
+def write_worktree_after_index(git, item, staged_after, scratch):
+    """Carries the layout of what was staged into the working file: written outright when the file holds just what was
+    staged, merged (git merge-file) when it has unstaged edits too. Returns a warning, or None."""
     file = git.top / item.path
     if not file.is_file():
         return None
     current, bCrlf = to_lf(file.read_bytes())
     if current == staged_after:
         return None
-    if current == staged_before:
+    if current == item.new:
         file.write_bytes(from_lf(staged_after, bCrlf))
         return None
     paths = [Path(scratch) / name for name in ('current', 'base', 'other')]
-    for path, content in zip(paths, (current, staged_before, staged_after)):
+    for path, content in zip(paths, (current, item.new, staged_after)):
         path.write_bytes(content)
     result = subprocess.run(['git', 'merge-file', '-p', '--quiet', *map(str, paths)], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE)
@@ -1402,93 +1860,85 @@ def write_worktree_after_index(git, item, staged_before, staged_after, scratch):
     return None
 
 
-def show_diff(before, after, path, scratch):
-    a = Path(scratch) / 'before'
-    b = Path(scratch) / 'after'
-    a.write_bytes(before)
-    b.write_bytes(after)
-    result = subprocess.run(['git', '-c', 'core.autocrlf=false', 'diff', '--no-index', '--no-color', '-U1',
-                             f'--src-prefix=a/{path}#', f'--dst-prefix=b/{path}#', '--', str(a), str(b)],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    lines = result.stdout.decode('utf-8', errors='replace').splitlines()
-    body = [line for line in lines if line.startswith(('@@', '+', '-')) and not line.startswith(('+++', '---'))]
-    shown = body[:40]
-    text = '\n'.join('    ' + line.replace('\t', '→   ') for line in shown)
-    return text + (f'\n    ... ({len(body) - 40} more lines)' if len(body) > 40 else '')
+def write_worktree(git, item, text):
+    """The laid-out text into the working file, unless it changed since it was read (an editor saved it meanwhile).
+    Returns a warning, or None."""
+    file = git.top / item.path
+    if to_lf(file.read_bytes())[0] != item.new:
+        return f'{item.path}: it changed while it was laid out, so it stays as it is now (run this again)'
+    file.write_bytes(from_lf(text, item.bCrlf))
+    return None
 
 
 def run(args):
-    top_text = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=args.root or None, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE)
-    if top_text.returncode != 0:
-        raise StyleError('not in a git repository')
-    git = Git(Path(top_text.stdout.decode().strip()))
-    if args.staged and git.has('MERGE_HEAD'):
-        return 0
+    git = Git(args.root)
     items = collect(git, args)
     if not items:
         return 0
-    cf = ClangFormat()
-    parser = Parser()
-    rev = None if args.all else (args.base and git.run('merge-base', args.base, 'HEAD').decode().strip()) or (
-        'HEAD' if git.has('HEAD') else None)
     formatted = []
     unformatted = []
+    unsettled = []
     warnings = []
     naming = []
-    with tempfile.TemporaryDirectory(prefix='frt-style-') as scratch:
-        for item in items:
-            try:
-                new, bCrlf = to_lf(item.new)
-                old = to_lf(item.old)[0] if item.old is not None else None
-                result = lay_out(item, new, old, cf, parser, git, scratch)
-            except UnicodeDecodeError:
+    staged = []
+    with scratch_folder() as scratch:
+        for item, outcome in zip(items, outcomes(git, items, args, scratch)):
+            naming += [(item.path, problem) for problem in outcome.problems]
+            if outcome.unsettled is not None:
+                unsettled.append((item.path, outcome.unsettled))
+            elif outcome.text is None:
                 continue
-            if result != new:
-                lines = changed_lines(new, result, scratch)
-                if args.fix and item.write == 'index':
-                    write_index(git, item, result, bCrlf)
-                    warning = write_worktree_after_index(git, item, new, result, scratch)
-                    if warning:
-                        warnings.append(warning)
-                    formatted.append((item.path, lines))
-                elif args.fix and item.write == 'worktree':
-                    (git.top / item.path).write_bytes(from_lf(result, bCrlf))
-                    formatted.append((item.path, lines))
+            elif not args.fix or item.write is None:
+                unformatted.append((item.path, outcome.difference))
+            elif item.write == 'index':
+                staged.append((item, outcome.text))
+                formatted.append((item.path, outcome.difference))
+            else:
+                warning = write_worktree(git, item, outcome.text)
+                if warning:
+                    warnings.append(warning)
                 else:
-                    unformatted.append((item.path, lines, show_diff(new, result, item.path, scratch)))
-            if args.naming:
-                final = result if args.fix else new
-                changed = changed_lines(old, final, scratch)
-                for declaration in check_names(parser, git, item, final, changed, rev):
-                    naming.append((item.path, declaration))
-    return report(args, formatted, unformatted, warnings, naming)
+                    formatted.append((item.path, outcome.difference))
+        if staged:
+            git.stage([(item.path, item.mode, from_lf(text, item.bCrlf)) for item, text in staged], scratch)
+            warnings += filter(None, [write_worktree_after_index(git, item, text, scratch) for item, text in staged])
+    if naming and bLegacyNames and not args.all and git.bHead:
+        # A type, macro or namespace that another file already declares was moved here: legacy too.
+        known = declared_elsewhere(git, git.merge_base(args.base) if args.base else 'HEAD', [p for _, p in naming])
+        naming = [(path, problem) for path, problem in naming if (problem.category, problem.name) not in known]
+    return report(args, formatted, unformatted, unsettled, warnings, naming)
 
 
-def report(args, formatted, unformatted, warnings, naming):
+def report(args, formatted, unformatted, unsettled, warnings, naming):
     if args.claude_hook:
         if formatted:
             context = 'Tools/Lint/Style.py laid out ' + '; '.join(
-                f'{path} (lines {describe_lines(lines)})' for path, lines in formatted) + \
+                f'{path} (lines {describe_lines(difference.lines)})' for path, difference in formatted) + \
                 ' after this edit (Docs/CodeStyle.md); read the file again before the next edit of those lines.'
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': context}}))
         return 0
-    for path, lines in formatted:
+    for path, difference in formatted:
         where = ' and staged' if args.staged else ''
-        print(f'Style: laid out{where} {path} (lines {describe_lines(lines)})')
+        print(f'Style: laid out{where} {path} (lines {describe_lines(difference.lines)})')
     for warning in warnings:
         print(f'Style: warning: {warning}')
-    for path, lines, diff in unformatted:
-        print(f'STYLE001 {path}: lines {describe_lines(lines)} are not laid out as Docs/CodeStyle.md says '
-              '(FRT.bat style --fix):')
-        print(diff)
-    for path, declaration in naming:
-        hint = f' (e.g. {declaration.hint})' if declaration.hint else ''
-        print(f'{declaration.code} {path}:{row(declaration.node)}: {declaration.what}: {declaration.rule}{hint}')
+    fix = 'FRT.bat style --fix' + ''.join(f' --{each}' for each in ('staged', 'all', 'whole') if getattr(args, each))
+    # A file is named to fix it where it was named to check it, and in a commit already made, where nothing is changed.
+    bNamed = bool(args.paths) or bool(args.base) and bWholeFiles
+    for path, difference in unformatted:
+        print(f'STYLE001 {path}: lines {describe_lines(difference.lines)} are not laid out as Docs/CodeStyle.md says '
+              f'({fix}{" " + path if bNamed else ""}):')
+        print(difference.shown)
+    for path, lines in unsettled:
+        print(f'STYLE002 {path}: lines {describe_lines(lines)} change on every run of the layout, so the file keeps '
+              'the one it has: write them another way (a comment after code that goes on below it does this at times).')
+    for path, problem in naming:
+        hint = f' (e.g. {problem.hint})' if problem.hint else ''
+        print(f'{problem.code} {path}:{problem.line}: {problem.what}: {problem.rule}{hint}')
     if naming:
         print(f'Style: {len(naming)} name(s) break the naming rules (Docs/CodeStyle.md, "Naming"). A name std or a '
               'third-party API fixes takes // NOLINT(naming) on its line, or // NOLINTNEXTLINE(naming) above it.')
-    return 1 if naming or unformatted else 0
+    return 1 if naming or unformatted or unsettled else 0
 
 
 class Arguments:
@@ -1497,6 +1947,7 @@ class Arguments:
         self.naming = True
         self.base = None
         self.root = None
+        self.jobs = None
         self.paths = []
         for argument in argv:
             if argument == '--fix':
@@ -1519,6 +1970,8 @@ class Arguments:
                 self.base = argument[len('--base='):]
             elif argument.startswith('--root='):
                 self.root = argument[len('--root='):]
+            elif re.match(r'^--jobs=[1-9][0-9]*$', argument):
+                self.jobs = int(argument[len('--jobs='):])
             elif argument in ('-h', '--help'):
                 print(__doc__)
                 sys.exit(0)
@@ -1559,9 +2012,10 @@ def main(argv):
             if arguments.install:
                 print(f'Style: the style tools are ready ({", ".join(PINS)}) in {tools_dir()}.')
                 return 0
-            environment = dict(os.environ, FRT_STYLE_IN_TOOLS='1')
-            return subprocess.run([str(python), '-I', str(Path(__file__).resolve()), *argv],
-                                  env=environment).returncode
+            if not load_tools():
+                environment = dict(os.environ, FRT_STYLE_IN_TOOLS='1')
+                return subprocess.run([str(python), '-I', str(Path(__file__).resolve()), *argv],
+                                      env=environment).returncode
         if arguments.claude_hook:
             arguments = claude_hook_arguments(arguments)
             if arguments is None:

@@ -31,6 +31,13 @@ Style.py adds what clang-format cannot say:
 - **`virtual` beside `override`**: an overriding member function, destructor included, says both
   (`virtual void Run () override;`).
 
+It also helps clang-format with one thing: a comment that goes on below the code it stands after stays aligned with its first
+line, and a comment on a line of its own stays with the code it is indented like (clang-format counts a tab as one column
+there, and moves such comments to and fro).
+
+These steps run over a file until they change nothing, since clang-format changes some of its own output: what one run leaves,
+the next finds right. Between `// clang-format off` and `// clang-format on` nothing is laid out.
+
 ## Naming
 
 A name says what a thing *means*; the technical kind of a type is a suffix that extends the `struct` or `class` keyword,
@@ -135,6 +142,7 @@ A name std or a third-party API requires and the rules above do not foresee take
 |---|---|
 | `STYLE000` | the check could not run (no Python 3.9 for the hook) |
 | `STYLE001` | lines not laid out (without `--fix`) |
+| `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
 | `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
 | `NAME003` | a function name |
@@ -172,9 +180,12 @@ FRT.bat style                    the working tree's changed C++ lines, against H
 FRT.bat style --fix              lays them out
 FRT.bat style --staged           what the hook would check
 FRT.bat style --base=origin/main what CI checks: the commits since the merge base
-FRT.bat style --whole <file>...  whole files, not only the changed lines
-FRT.bat style --all              every tracked C++ file, whole
+FRT.bat style --whole <file>...  whole files, changed or not, and every name in them
+FRT.bat style --all              the layout of every tracked C++ file (its names too after the rename pass)
 ```
+
+Many files, as with `--all`, are shared out among processes: `python -I Tools/Lint/Style.py --all --jobs=<n>` takes at most `n`
+of them (half the processors by default).
 
 The tools are pinned (`clang-format==19.1.5`, `tree-sitter`, `tree-sitter-cpp`; `PINS` in Style.py): the same clang-format
 everywhere is the only way two machines agree on a layout. They live in a virtual environment per user,
