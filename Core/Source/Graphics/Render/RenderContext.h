@@ -147,8 +147,12 @@ inline constexpr FStringLiteral IeeeStrictArgument = "-Gis";
 //
 // The raster image keeps its plain programs, so a swap can still move it: beside another program that loads the GPU,
 // Demo's raster capture was another image in 16 of 21 runs (2026-12-25, rel-RMSE up to 1.2e-4), and one image in 9 of 9
-// with IEEE strictness on every program. So raster captures are recorded and compared on a quiet GPU only. The
-// post-process after the upscaler keeps its programs too; a path-traced capture's HDR image does not include it.
+// with IEEE strictness on every program. So raster captures are recorded and compared on a quiet GPU only.
+//
+// Plain too, though the path-traced image reads what they make: the sky bake with its luminance pyramid and the energy
+// table (CGpuScene), made once, the sky again when it changes, and the exposure (CPostProcess), which weighs the
+// upscaler's history while auto exposure is on; captures pin it (-Render:AutoExposure=false). The rest of the
+// post-process comes after the HDR image a path-traced capture holds.
 FRT_CORE_API rhi::SShaderCompileDesc MakeIeeeStrictShaderDesc (
 	FStringView RelativePath,
 	FStringView EntryPoint,

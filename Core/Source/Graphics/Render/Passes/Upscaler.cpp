@@ -323,7 +323,9 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		impl.bHistoryValid = false;
 		if (impl.Fallback == rhi::InvalidPipelineHandle)
 		{
-			impl.Fallback = Context.Pipelines->CreateCompute("Upscaler_ResolveFallback", MakeShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
+			// Strict for both images: only a broken resolve brings it, so no capture of the raster image has it.
+			impl.Fallback = Context.Pipelines->CreateCompute("Upscaler_ResolveFallback",
+				MakeIeeeStrictShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
 		}
 		FRT_GPU_SCOPE(Context.CommandList, "Upscaler_ResolveFallback");
 		Context.Barriers.Transition(*Inputs.Color, ShaderReadState);
