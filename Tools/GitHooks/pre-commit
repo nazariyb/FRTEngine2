@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The Git provider's pre-commit hook (Docs/Assets.md, "Version control"). Opt-in, per clone:
-# FRT.bat setup --hooks sets core.hooksPath to this directory, --hooks=off clears it, and
-# git commit --no-verify skips it for one commit. It never parses YAML, and it reads the index, not the
+# The Git provider's pre-commit hook (Docs/Assets.md, "Version control"; Docs/CodeStyle.md, "Enforcement"). On in
+# every clone FRT.bat setup runs in, which sets core.hooksPath to this directory (setup --hooks=off clears it and keeps
+# it off), and git commit --no-verify skips it for one commit. It never parses YAML, and it reads the index, not the
 # working files, except where the check is about the disk. Every check runs, so one commit reports
 # everything at once.
 #   1. pairs: a staged meta whose source is neither staged nor tracked, and a staged delete or rename of
@@ -23,7 +23,12 @@
 #      start a build. --ci is read-only by request, so it runs beside an open editor. The project is the
 #      .frtproject at the top of the work tree, else the engine in an engine checkout together with each
 #      .frtproject in the index with a staged path below its folder (its templates), else each
-#      .frtproject in the index (a project in a folder of its repository), one run each.
+#      .frtproject in the index (a project in a folder of its repository), one run each;
+#   7. style, when a C++ file is staged: Tools/Lint/Style.py --staged --fix lays out the staged lines (clang-format
+#      19.1.5, two blank lines around classes and namespaces, virtual beside override), stages the result and writes
+#      it into the working file too, merged with any unstaged edits there: the commit goes on with it ("fix and
+#      continue"). A name on a staged line that breaks the naming rules refuses the commit: only a person can rename.
+#      Python 3.9 or newer runs it (the py launcher, python3 or python); the tools themselves install on first use.
 # Then, once they passed, the clone's own .git/hooks/pre-commit, which core.hooksPath would silence
 # (chain; the other hooks here only pass on).
 
@@ -284,8 +289,32 @@ if [ ${#targets[@]} -ne 0 ]; then
 	fi
 fi
 
+# 7. A Windows Store alias named python only opens the Store: the version test skips it.
+stylePython ()
+{
+	local candidate
+	for candidate in "py -3" python3 python; do
+		if $candidate -c 'import sys; sys.exit(sys.version_info < (3, 9))' > /dev/null 2>&1; then
+			echo "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+if awk 'BEGIN { RS = "\0" } !bHaveStatus { status = $0; bHaveStatus = 1; next }
+	{ bHaveStatus = 0; if (status != "D" && tolower($0) ~ /\.(h|hpp|hh|hxx|cpp|cc|cxx|c|inl|ipp)$/) bFound = 1 }
+	END { exit !bFound }' "$staged"; then
+	if python=$(stylePython); then
+		$python -I "$hookDir/../Lint/Style.py" --staged --fix || failed=1
+	else
+		echo "  STYLE000 not checked: Tools/Lint/Style.py needs Python 3.9 or newer (the py launcher, python3 or python)."
+		failed=1
+	fi
+fi
+
 if [ "$failed" -ne 0 ]; then
-	echo "pre-commit: commit refused (FRT's asset checks, Docs/Assets.md; git commit --no-verify skips them)." >&2
+	echo "pre-commit: commit refused (FRT's checks: assets, Docs/Assets.md; style, Docs/CodeStyle.md;" \
+		"git commit --no-verify skips them)." >&2
 	exit 1
 fi
 chainHook pre-commit "$@"

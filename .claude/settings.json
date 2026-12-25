@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for p in \"py -3\" python3 python; do if $p -c \"import sys; sys.exit(sys.version_info < (3, 9))\" > /dev/null 2>&1; then exec $p -I \"$CLAUDE_PROJECT_DIR/Tools/Lint/Style.py\" --claude-hook; fi; done",
+            "timeout": 120,
+            "statusMessage": "Laying out the changed C++ lines (Tools/Lint/Style.py)"
+          }
+        ]
+      }
+    ]
+  }
+}

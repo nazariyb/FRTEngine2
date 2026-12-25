@@ -3777,9 +3777,10 @@ through `platform::RunToolProcess`, blocking, on a worker; only `IsBusy` and `Is
 long-lived `SpawnToolProcess` and `IToolPipe` (M9c) serve the Blender bridge; one spawn routine starts both kinds of
 tool.
 
-**The pre-commit hook** (`Tools/GitHooks/pre-commit`, bash under Git for Windows) is opt-in per clone: `FRT.bat setup --hooks`
-sets `core.hooksPath` (relative for an engine inside the clone, absolute for a shared one), `--hooks=off` clears it, `FRT.bat
-new` only prints the hint, and `git commit --no-verify` skips it once. A `core.hooksPath` that is not FRT's (husky, a team's
+**The pre-commit hook** (`Tools/GitHooks/pre-commit`, bash under Git for Windows) is on in every clone `FRT.bat setup` ran
+in: setup, or `setup --hooks` alone, sets `core.hooksPath` (relative for an engine inside the clone, absolute for a shared
+one), `--hooks=off` clears it and keeps it off (`frt.hooks=off` in the clone's config, which a later setup respects until
+`setup --hooks`), `FRT.bat new` only prints the hint, and `git commit --no-verify` skips it once. A `core.hooksPath` that is not FRT's (husky, a team's
 folder) is never replaced or cleared: setup refuses and names it, since git runs the hooks of one folder only. That folder
 would silence the clone's own `.git/hooks`, so `Tools/GitHooks` also holds `pre-push`, `post-checkout`, `post-commit`,
 `post-merge`, `prepare-commit-msg`, `commit-msg` (Gerrit's `Change-Id`), `pre-merge-commit`, `pre-rebase` and
@@ -3819,7 +3820,9 @@ the clone's own `pre-commit` once its checks passed. It parses no YAML and repor
    what `git commit -a` is about to commit; the hook names the committing repository in `FRT_HOOK_TOPLEVEL`, and the Git
    provider of any other repository (an `Engine/` submodule, a shared engine) runs its git without that variable, which
    would otherwise read as an empty index there, and lists nothing staged (`GetStaged`): what is staged in a plugin's
-   submodule is not in its parent's commit, which records at most the gitlink, and that submodule's own hook checks it.
+   submodule is not in its parent's commit, which records at most the gitlink, and that submodule's own hook checks it;
+7. the C++ style, when a C++ file is staged: `Tools/Lint/Style.py --staged --fix` lays out the staged lines, stages them
+   and carries them into the working file, and refuses a new name that breaks the naming rules ([Code style](CodeStyle.md)).
 
 A file name is always quoted in the commands a person is shown to paste (`GetRestoreCommand`, `GetAddCommand`), so a name
 with `&` in it stays one argument. A case-only rename of a tracked file is `git mv -f`, since git's own same-file test folds

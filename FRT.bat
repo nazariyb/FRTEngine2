@@ -1,7 +1,7 @@
 @echo off
 rem FRTEngine's command line: FRT.bat <command> [options]. FRT.bat --help lists everything.
-rem   setup      registers this engine for projects to find, generates FRTEngine2.sln (once per checkout);
-rem              setup --hooks[=off] only turns the pre-commit hook on or off for this clone
+rem   setup      registers this engine for projects to find, generates FRTEngine2.sln, turns the pre-commit
+rem              hook on (once per checkout); setup --hooks[=off] only turns the hook on or off for this clone
 rem   new        creates a project: FRT.bat new --name=MyGame [--template=Demo] [--layout=embedded] [--build]
 rem   generate   (re)generates the engine's solution, or a project's (--project=<.frtproject file>)
 rem   build      builds the engine, or a project (--config=Development|Debug|Release[-Headless])
@@ -11,6 +11,8 @@ rem              everything it runs with, to a directory that runs anywhere:
 rem              FRT.bat package --project=<file> [--config=Release-Headless] [--output=<dir>]
 rem   assets     the asset tool, for a project or the engine: FRT.bat assets <verb> [arguments]
 rem              (FRT.bat assets help lists the verbs)
+rem   style      checks the C++ style of the lines a change touches; --fix lays them out
+rem              (Docs/CodeStyle.md): FRT.bat style [--fix] [--staged] [--all] [<file>...]
 rem Premake/tools.lua has the details. A project has its own FRT.bat, which runs this one for it.
 setlocal
 
