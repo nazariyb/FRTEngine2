@@ -38,15 +38,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
 #include <set>
-#include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -67,6 +64,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/Snapshot.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
 #include "Platform/Process.h"
 
 using namespace frt;
@@ -402,7 +400,7 @@ FString LeadOf (const CRegistryView& View, const SRef& Ref)
  * against FindLead: the row's id and each tag, whose value tells the entries of the world apart. Empty when they are the same.
  * A path is no lookup's argument.
  */
-std::string CompareLookups (const CRegistryView& View, const SRef& Ref)
+FString CompareLookups (const CRegistryView& View, const SRef& Ref)
 {
 	if (Ref.Form == EForm::Path)
 	{
@@ -412,7 +410,7 @@ std::string CompareLookups (const CRegistryView& View, const SRef& Ref)
 	const std::optional<SRecordId> lead = FindLead(View, Ref);
 	SAssetData data;
 	const uint64 leadSub = lead && View.GetRecord(*lead, data) ? data.Id.SubId : 0u;
-	std::string out;
+	FString out;
 	const auto compareRow = [&] (SAssetId64 Asset, FStringView Key, uint64 RowId)
 	{
 		uint64 row = 0u;
@@ -422,7 +420,7 @@ std::string CompareLookups (const CRegistryView& View, const SRef& Ref)
 		}
 		if (row != leadSub)
 		{
-			out += FString::Format("FindRow gives {:016x}, not {:016x}; ", row, leadSub).CStr();
+			out += FString::Format("FindRow gives {:016x}, not {:016x}; ", row, leadSub);
 		}
 	};
 	const auto compareTags = [&] (SAssetId64 Asset, uint64 RowId)
@@ -435,7 +433,7 @@ std::string CompareLookups (const CRegistryView& View, const SRef& Ref)
 			const bool bGot = lookup.GetTag(lookup.Context, Asset, RowId, key, &value);
 			if (bGot != bWanted || (bGot && value.Bits != wanted.Bits))
 			{
-				out += FString::Format("GetTag {} gives {}, not {}; ", key, bGot ? static_cast<int64>(value.Bits) : -1, bWanted ? static_cast<int64>(wanted.Bits) : -1).CStr();
+				out += FString::Format("GetTag {} gives {}, not {}; ", key, bGot ? static_cast<int64>(value.Bits) : -1, bWanted ? static_cast<int64>(wanted.Bits) : -1);
 			}
 		}
 	};
@@ -518,53 +516,45 @@ std::vector<SDiagnostic> Judge (const CRegistryView& View, const FString& Path, 
 	return problems;
 }
 
-std::string TextOf (const std::vector<SDiagnostic>& Problems)
+FString TextOf (const std::vector<SDiagnostic>& Problems)
 {
-	std::string text;
+	FString text;
 	for (const SDiagnostic& problem : Problems)
 	{
-		text += std::string(problem.FieldPath.CStr()) + " " + problem.Message.CStr() + "; ";
+		text += problem.FieldPath + " " + problem.Message + "; ";
 	}
-	return text.empty() ? "passes" : text;
+	return text.IsEmpty() ? FString("passes") : text;
 }
 
 // ---------------- What a store says ----------------
 
-void ReplaceAll (std::string& Text, std::string_view What, std::string_view By)
-{
-	for (size_t at = Text.find(What); at != std::string::npos; at = Text.find(What, at + By.size()))
-	{
-		Text.replace(at, What.size(), By);
-	}
-}
-
 // Everything that one store is compared with another by, as text. StaleTags is what a commit's past leaves, and TagsPending
 // what no image keeps, so they are no part of it.
-std::string Describe (const CRegistryView& View)
+FString Describe (const CRegistryView& View)
 {
-	std::string text = Dump(View, EDumpFlags::NoFolders | EDumpFlags::NoProblems).CStr();
-	for (const std::string flag : { "StaleTags", "TagsPending" })
+	FString text = Dump(View, EDumpFlags::NoFolders | EDumpFlags::NoProblems);
+	for (const FString& flag : { FString("StaleTags"), FString("TagsPending") })
 	{
-		ReplaceAll(text, "|" + flag, "");
-		ReplaceAll(text, flag + "|", "");
-		ReplaceAll(text, "flags=" + flag, "flags=-");
+		text.ReplaceInline("|" + flag, "");
+		text.ReplaceInline(flag + "|", "");
+		text.ReplaceInline("flags=" + flag, "flags=-");
 	}
 	const auto line = [&] (const FString& Line)
 	{
-		text += Line.CStr();
+		text += Line;
 		text += '\n';
 	};
 
-	std::vector<std::string> facts;
+	std::vector<FString> facts;
 	View.ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
-		std::string message = Diagnostic.Message.CStr();
+		FString message = Diagnostic.Message;
 		if (Diagnostic.Code == Ref002)
 		{
-			message.resize((std::min)(message.size(), message.find("#")));   // without the key and the candidates (the file's head)
+			message.LeftInline(message.Find('#'));   // without the key and the candidates (the file's head)
 		}
-		facts.push_back(std::string("problem ") + FString::Format("{} {} {} {} {}: ", Subject, static_cast<uint32>(Source), FormatDiagnosticCode(Diagnostic.Code),
-			static_cast<uint32>(Diagnostic.Severity), Diagnostic.FieldPath).CStr() + message);
+		facts.push_back(FString::Format("problem {} {} {} {} {}: {}", Subject, static_cast<uint32>(Source), FormatDiagnosticCode(Diagnostic.Code),
+			static_cast<uint32>(Diagnostic.Severity), Diagnostic.FieldPath, message));
 	});
 	View.ForEachRecord([&] (SRecordId Record)
 	{
@@ -573,33 +563,33 @@ std::string Describe (const CRegistryView& View)
 		{
 			facts.push_back(FString::Format("edge {} {} '{}' {{{}}}#{:016x} -> {}#{:016x}{}{}", PathOfRecord(View, Edge.From), Edge.FieldPath, Edge.TargetPath,
 				Edge.TargetId.Guid.ToString(), Edge.TargetId.SubId, Edge.To.IsValid() ? PathOfRecord(View, Edge.To) : FString("nothing"), Edge.TargetSub,
-				Edge.bRedirected ? " redirected" : "", Edge.bAmbiguous ? " ambiguous" : "").CStr());
+				Edge.bRedirected ? " redirected" : "", Edge.bAmbiguous ? " ambiguous" : ""));
 		});
 		const auto tags = [&] (SRecordId Tagged)
 		{
 			View.ForEachTag(Tagged, [&] (FStringView Key, const STagValue& Value)
 			{
-				facts.push_back(FString::Format("tag {} {} {} {:016x} '{}'", PathOfRecord(View, Tagged), Key, static_cast<uint32>(Value.Type), Value.Bits, Value.Text).CStr());
+				facts.push_back(FString::Format("tag {} {} {} {:016x} '{}'", PathOfRecord(View, Tagged), Key, static_cast<uint32>(Value.Type), Value.Bits, Value.Text));
 			});
 		};
 		tags(Record);
 		View.ForEachSubEntry(Record, [&] (SRecordId Sub)
 		{
 			tags(Sub);
-			facts.push_back(FString::Format("referrers {} {}", PathOfRecord(View, Sub), View.GetRowReferrerCount(Sub)).CStr());
+			facts.push_back(FString::Format("referrers {} {}", PathOfRecord(View, Sub), View.GetRowReferrerCount(Sub)));
 		});
 		View.ForEachFormerName(Record, [&] (FStringView Name, EFormerNameSource Source, bool bResolves)
 		{
-			facts.push_back(FString::Format("former name {} '{}' {} {}", path, Name, static_cast<uint32>(Source), bResolves).CStr());
+			facts.push_back(FString::Format("former name {} '{}' {} {}", path, Name, static_cast<uint32>(Source), bResolves));
 		});
 	});
 	View.ForEachRetiredId([&] (const SAssetId& Id)
 	{
 		const std::optional<SRecordId> record = View.Find(Id);
-		facts.push_back(FString::Format("retired {{{}}}#{:016x} -> {}", Id.Guid.ToString(), Id.SubId, record ? PathOfRecord(View, *record) : FString("nothing")).CStr());
+		facts.push_back(FString::Format("retired {{{}}}#{:016x} -> {}", Id.Guid.ToString(), Id.SubId, record ? PathOfRecord(View, *record) : FString("nothing")));
 	});
 	std::sort(facts.begin(), facts.end());
-	for (const std::string& fact : facts)
+	for (const FString& fact : facts)
 	{
 		text += fact;
 		text += '\n';
@@ -627,30 +617,28 @@ std::string Describe (const CRegistryView& View)
 }
 
 // The lines only one of the two texts has.
-std::string DifferenceOf (std::string_view Live, std::string_view Other, std::string_view OtherName)
+FString DifferenceOf (FStringView Live, FStringView Other, FStringView OtherName)
 {
-	const auto lines = [] (std::string_view Text)
+	const auto lines = [] (FStringView Text)
 	{
-		std::vector<std::string_view> out;
-		while (!Text.empty())
+		std::vector<FStringView> out;
+		for (const FStringView line : Text.Lines())
 		{
-			const size_t end = (std::min)(Text.find('\n'), Text.size());
-			out.push_back(Text.substr(0u, end));
-			Text.remove_prefix((std::min)(end + 1u, Text.size()));
+			out.push_back(line);
 		}
 		return out;
 	};
-	const std::vector<std::string_view> live = lines(Live);
-	const std::vector<std::string_view> other = lines(Other);
-	std::string out;
+	const std::vector<FStringView> live = lines(Live);
+	const std::vector<FStringView> other = lines(Other);
+	FString out;
 	uint32 count = 0u;
-	const auto only = [&] (const std::vector<std::string_view>& Of, const std::vector<std::string_view>& Without, std::string_view Name)
+	const auto only = [&] (const std::vector<FStringView>& Of, const std::vector<FStringView>& Without, FStringView Name)
 	{
-		for (const std::string_view text : Of)
+		for (const FStringView text : Of)
 		{
 			if (std::count(Of.begin(), Of.end(), text) != std::count(Without.begin(), Without.end(), text) && ++count <= 16u)
 			{
-				out.append("    ").append(Name).append(": ").append(text).append("\n");
+				out.AppendFormat("    {}: {}\n", Name, text);
 			}
 		}
 	};
@@ -664,8 +652,8 @@ std::string DifferenceOf (std::string_view Live, std::string_view Other, std::st
 struct SFailure
 {
 	size_t Step = 0u;
-	std::string Kind;   // what a shorter script must still fail by
-	std::string Text;
+	FString Kind;   // what a shorter script must still fail by
+	FString Text;
 };
 
 // A commit as its process journaled it.
@@ -699,7 +687,7 @@ public:
 	}
 
 private:
-	void Fail (std::string Kind, std::string Text)
+	void Fail (FString Kind, FString Text)
 	{
 		if (!Failure)
 		{
@@ -928,7 +916,7 @@ private:
 			}
 			if (!bMoved)
 			{
-				Fail("needless", std::string(path.CStr()) + " passed, and every reference of it leads where it led, yet it is analyzed again\n");
+				Fail("needless", path + " passed, and every reference of it leads where it led, yet it is analyzed again\n");
 			}
 		}
 		std::map<FString, uint64> flagged;
@@ -937,14 +925,14 @@ private:
 			SAssetData data;
 			if (!live.GetRecord(RecordAt(live, path), data))
 			{
-				Fail("missing", std::string(path.CStr()) + " has no record\n");
+				Fail("missing", path + " has no record\n");
 				return;
 			}
 			ForEachJudgedRef(record, [&] (const SRef& Ref, const FString& FieldPath)
 			{
-				if (const std::string different = CompareLookups(live, Ref); !different.empty())
+				if (const FString different = CompareLookups(live, Ref); !different.IsEmpty())
 				{
-					Fail("lookup differs", std::string(path.CStr()) + " " + FieldPath.CStr() + ", which leads to '" + LeadOf(live, Ref).CStr() + "': " + different + "\n");
+					Fail("lookup differs", path + " " + FieldPath + ", which leads to '" + LeadOf(live, Ref) + "': " + different + "\n");
 				}
 			});
 			const std::vector<FString>& listed = Store->GetLastCommitStats().RevalidateFiles;
@@ -954,24 +942,24 @@ private:
 				const auto before = FlaggedAt.find(path);
 				if (!bListed && before == FlaggedAt.end())
 				{
-					Fail("unlisted", std::string(path.CStr()) + " is flagged and no file to analyze again\n");
+					Fail("unlisted", path + " is flagged and no file to analyze again\n");
 				}
 				flagged[path] = bListed || before == FlaggedAt.end() ? live.GetRevision() : before->second;
 				continue;
 			}
 			if (HasAnyFlags(data.Flags, ERecordFlags::TagsPending) != Waiting.contains(path))
 			{
-				Fail("step", std::string(path.CStr()) + (Waiting.contains(path) ? " waits for its main-thread step no more\n" : " waits for a main-thread step that ended\n"));
+				Fail("step", path + (Waiting.contains(path) ? " waits for its main-thread step no more\n" : " waits for a main-thread step that ended\n"));
 			}
 			if (Waiting.contains(path))
 			{
 				continue;   // nothing validated it yet
 			}
-			const std::string present = TextOf(Judge(live, path, record));
-			const std::string stored = TextOf(Verdicts[path]);
+			const FString present = TextOf(Judge(live, path, record));
+			const FString stored = TextOf(Verdicts[path]);
 			if (present != stored)
 			{
-				Fail("unflagged", std::string(path.CStr()) + " is not analyzed again\n    stored: " + stored + "\n    now:    " + present + "\n");
+				Fail("unflagged", path + " is not analyzed again\n    stored: " + stored + "\n    now:    " + present + "\n");
 			}
 		}
 		FlaggedAt = std::move(flagged);
@@ -1001,7 +989,7 @@ private:
 		{
 			if (Diagnostic.Code == Ref002 && ParseRowPinText(Diagnostic.Message) && !FindRowPinFix(Live, Diagnostic))
 			{
-				Fail("pin", std::string(FString(Subject).CStr()) + " is offered a pin that does not fit: " + Diagnostic.Message.CStr() + "\n");
+				Fail("pin", FString(Subject) + " is offered a pin that does not fit: " + Diagnostic.Message + "\n");
 			}
 		});
 	}
@@ -1022,8 +1010,8 @@ private:
 		{
 			return;
 		}
-		const std::string live = Describe(Store->Live());
-		const std::string adopted = Describe(Adopt()->Live());
+		const FString live = Describe(Store->Live());
+		const FString adopted = Describe(Adopt()->Live());
 		if (live != adopted)
 		{
 			Fail("adopted", "a store that adopts the image says something else\n" + DifferenceOf(live, adopted, "adopted"));
@@ -1052,8 +1040,8 @@ private:
 		delta.IdLedgers = Ledgers;
 		CRegistryStore fresh;
 		fresh.Commit(std::move(delta));
-		const std::string live = Describe(Store->Live());
-		const std::string other = Describe(fresh.Live());
+		const FString live = Describe(Store->Live());
+		const FString other = Describe(fresh.Live());
 		if (live != other)
 		{
 			Fail("fresh", "a new store given the same records says something else\n" + DifferenceOf(live, other, "fresh"));
@@ -1118,8 +1106,7 @@ private:
 		std::filesystem::remove(GetJournalPath(path), ec);
 		if (!bWritten || report.State != ESnapshotFileState::Loaded || report.JournalCommits != Journal.size())
 		{
-			Fail("journal", std::string(error.CStr()) + report.Message.CStr() + report.JournalMessage.CStr() + "; " + std::to_string(report.JournalCommits) + " commits of "
-				+ std::to_string(Journal.size()) + " are read\n");
+			Fail("journal", FString::Format("{}{}{}; {} commits of {} are read\n", error, report.Message, report.JournalMessage, report.JournalCommits, Journal.size()));
 			return;
 		}
 		for (const auto& [file, record] : World)
@@ -1128,18 +1115,18 @@ private:
 			SAssetData replayed;
 			if (!Store->Live().GetRecord(RecordAt(Store->Live(), file), live) || !loaded->Live().GetRecord(RecordAt(loaded->Live(), file), replayed))
 			{
-				Fail("crash missing", std::string(file.CStr()) + " has no record after a crash\n");
+				Fail("crash missing", file + " has no record after a crash\n");
 				return;
 			}
 			const bool bWas = HasAnyFlags(live.Flags, ERecordFlags::StaleTags | ERecordFlags::TagsPending);
 			const bool bIs = HasAnyFlags(replayed.Flags, ERecordFlags::StaleTags);
 			if (bWas != bIs && !(bIs && unknown.contains(file)))
 			{
-				Fail(bIs ? "crash needless" : "crash unflagged", std::string(file.CStr()) + (bIs ? " is analyzed again after a crash alone\n" : " is not analyzed again after a crash\n"));
+				Fail(bIs ? "crash needless" : "crash unflagged", file + (bIs ? " is analyzed again after a crash alone\n" : " is not analyzed again after a crash\n"));
 			}
 		}
-		const std::string before = Describe(Store->Live());
-		const std::string after = Describe(loaded->Live());
+		const FString before = Describe(Store->Live());
+		const FString after = Describe(loaded->Live());
 		if (before != after)
 		{
 			Fail("crash differs", "the next process says something else after a crash\n" + DifferenceOf(before, after, "after"));
@@ -1148,8 +1135,8 @@ private:
 		{
 			if (seen[i] != Journal[i].Seen)
 			{
-				Fail("crash view", "commit " + std::to_string(i) + " of the journal, at revision " + std::to_string(Journal[i].Revision) + ", was validated after "
-					+ std::to_string(Journal[i].Seen) + " of its commits, and the journal says " + std::to_string(seen[i]) + "\n");
+				Fail("crash view", FString::Format("commit {} of the journal, at revision {}, was validated after {} of its commits, and the journal says {}\n", i, Journal[i].Revision,
+					Journal[i].Seen, seen[i]));
 			}
 		}
 		Begin(std::move(loaded), bContinue);
@@ -1203,7 +1190,7 @@ private:
 		{
 			if (round == MaxRounds)
 			{
-				Fail("endless", std::string(FlaggedAt.begin()->first.CStr()) + " is flagged again after every Analyze\n");
+				Fail("endless", FlaggedAt.begin()->first + " is flagged again after every Analyze\n");
 				return;
 			}
 			SRegistryDelta delta;
@@ -1334,9 +1321,7 @@ private:
 		{
 			return Record.PrimaryName;
 		}
-		const std::string path = Path.CStr();
-		const size_t slash = path.rfind('/');
-		return FString(path.substr(slash + 1u, path.rfind('.') - slash - 1u).c_str());
+		return FString(Path.SplitLast('/').Right.SplitLast('.').Left);
 	}
 
 	std::vector<SRef> MakeWeaponRefs ()
@@ -1710,7 +1695,7 @@ std::optional<SFailure> PlaySteps (const STypes& Types, const std::vector<SStep>
 }
 
 // Leaves out whatever the failure does not need: steps, edits, options, entries, references, redirects. Bounded by Budget runs.
-std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const std::string& Kind, uint32 Budget = 4000u)
+std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const FString& Kind, uint32 Budget = 4000u)
 {
 	const auto keeps = [&] (const std::vector<SStep>& Shorter)
 	{
@@ -1790,7 +1775,7 @@ std::vector<SStep> Shorten (const STypes& Types, std::vector<SStep> Steps, const
 }
 
 // An id of the pools by the name it has there: "Table 2", "Rifle".
-std::string NameGuid (const SGuid& Guid)
+FString NameGuid (const SGuid& Guid)
 {
 	for (uint32 kind = 0u; kind < KindCount; ++kind)
 	{
@@ -1798,76 +1783,76 @@ std::string NameGuid (const SGuid& Guid)
 		{
 			if (GuidOf(static_cast<EKind>(kind), i) == Guid)
 			{
-				return std::string(kind == 0u ? "Table" : kind == 1u ? "Model" : "Weapon") + "Guid" + std::to_string(i);
+				return FString::Format("{}Guid{}", kind == 0u ? "Table" : kind == 1u ? "Model" : "Weapon", i);
 			}
 		}
 	}
-	return Guid.ToString().CStr();
+	return Guid.ToString();
 }
 
-std::string NameId (const SAssetId& Id)
+FString NameId (const SAssetId& Id)
 {
-	std::string text = NameGuid(Id.Guid);
+	FString text = NameGuid(Id.Guid);
 	for (const EKind kind : { EKind::Table, EKind::Model })
 	{
 		for (const FString& key : KeysOf(kind))
 		{
 			if (Id.SubId != 0u && IdOfKey(kind, key) == Id.SubId)
 			{
-				return text + "+id(" + key.CStr() + ")";
+				return text + "+id(" + key + ")";
 			}
 		}
 	}
 	return text;
 }
 
-std::string TextOf (const SRef& Ref)
+FString TextOf (const SRef& Ref)
 {
-	return std::string(Ref.Field.CStr()) + (Ref.bHard ? " (hard)" : "") + " = " + (Ref.Form == EForm::Id ? NameId(SAssetId { Ref.Guid, Ref.Sub })
-		: (Ref.Form == EForm::Path ? "path " : "name ") + std::string(Ref.Text.CStr()));
+	return Ref.Field + (Ref.bHard ? " (hard)" : "") + " = " + (Ref.Form == EForm::Id ? NameId(SAssetId { Ref.Guid, Ref.Sub })
+		: (Ref.Form == EForm::Path ? "path " : "name ") + Ref.Text);
 }
 
-std::string TextOf (const std::vector<SStep>& Steps)
+FString TextOf (const std::vector<SStep>& Steps)
 {
-	std::string text;
+	FString text;
 	for (size_t i = 0u; i < Steps.size(); ++i)
 	{
 		const SStep& step = Steps[i];
-		text += "  step " + std::to_string(i) + (step.ViewAge != 0u ? " validated " + std::to_string(step.ViewAge) + " commits ago" : "")
+		text += FString::Format("  step {}", i) + (step.ViewAge != 0u ? FString::Format(" validated {} commits ago", step.ViewAge) : FString())
 			+ (step.bMetaOnly ? ", the metas alone" : "") + (step.bReanalyze ? " with the flagged records" : "") + (step.bEndSteps ? "" : ", main-thread steps still wait")
 			+ (step.bSettle ? "" : ", not settled") + (step.bCompact ? ", after a compaction" : "") + (step.bSnapshot ? ", after a full write" : "")
 			+ (step.bCrash ? ", after a crash" : step.bRestart ? ", after a restart" : "") + (step.bCrash && step.bContinue ? " whose journal goes on" : "")
 			+ (step.bReloadLedgers ? ", after the ledgers alone" : "") + (step.bCompareFresh ? ", compared with a new store" : "") + "\n";
 		for (const SEdit& edit : step.Edits)
 		{
-			text += std::string("    ") + edit.Path.CStr();
+			text += "    " + edit.Path;
 			if (!edit.Record)
 			{
 				text += edit.bFileStays ? " removed, the file stays\n" : " removed\n";
 				continue;
 			}
 			const SRecord& record = *edit.Record;
-			text += (edit.bReplace ? " replaced" : "") + std::string(edit.bMainThread ? " with a main-thread step: " : ": ") + NameGuid(record.Guid);
+			text += FString(edit.bReplace ? " replaced" : "") + (edit.bMainThread ? " with a main-thread step: " : ": ") + NameGuid(record.Guid);
 			for (const SGuid& alias : record.Aliases)
 			{
 				text += " alias " + NameGuid(alias);
 			}
 			for (const FString& path : record.FormerPaths)
 			{
-				text += std::string(" former path ") + path.CStr();
+				text += " former path " + path;
 			}
 			for (const FString& name : record.FormerNames)
 			{
-				text += std::string(" former name ") + name.CStr();
+				text += " former name " + name;
 			}
 			if (!record.PrimaryName.IsEmpty())
 			{
-				text += std::string(" named ") + record.PrimaryName.CStr();
+				text += " named " + record.PrimaryName;
 			}
 			for (const SEntry& entry : record.Entries)
 			{
-				text += std::string(" [") + entry.Key.CStr() + (entry.IdOf.IsEmpty() ? "" : std::string(entry.bPinned ? " pinned to " : " renamed from ") + entry.IdOf.CStr())
-					+ (entry.bOtherType ? " of another type" : "") + " " + std::to_string(entry.Value);
+				text += " [" + entry.Key + (entry.IdOf.IsEmpty() ? FString() : (entry.bPinned ? " pinned to " : " renamed from ") + entry.IdOf)
+					+ (entry.bOtherType ? " of another type " : " ") + FString::FromNumber(entry.Value);
 				for (const SRef& ref : entry.Refs)
 				{
 					text += ", " + TextOf(ref);
@@ -1887,11 +1872,11 @@ std::string TextOf (const std::vector<SStep>& Steps)
 			{
 				for (const SIdLedgerAlias& alias : set.Aliases)
 				{
-					text += std::string(" ") + set.Root.CStr() + " " + NameId(alias.Retired) + " -> " + NameId(alias.Canonical) + ";";
+					text += " " + set.Root + " " + NameId(alias.Retired) + " -> " + NameId(alias.Canonical) + ";";
 				}
 				for (const SIdLedgerName& name : set.Names)
 				{
-					text += std::string(" ") + set.Root.CStr() + " " + name.Alias.CStr() + ":" + name.Name.CStr() + " -> " + NameGuid(name.Asset) + ";";
+					text += " " + set.Root + " " + name.Alias + ":" + name.Name + " -> " + NameGuid(name.Asset) + ";";
 				}
 			}
 			text += "\n";
@@ -1910,13 +1895,13 @@ bool RunSeed (const STypes& Types, uint32 Seed, uint32 StepCount)
 		return true;
 	}
 	// Making it short plays it thousands of times and may be ended before it is done.
-	std::printf("[random edits] seed %u of %u steps fails at step %u: %s; it is made short now\n", Seed, StepCount, static_cast<uint32>(failure->Step), failure->Kind.c_str());
+	std::printf("[random edits] seed %u of %u steps fails at step %u: %s; it is made short now\n", Seed, StepCount, static_cast<uint32>(failure->Step), failure->Kind.CStr());
 	std::fflush(stdout);
 	steps.resize(failure->Step + 1u);
 	const std::vector<SStep> shorter = Shorten(Types, steps, failure->Kind);
 	const std::optional<SFailure> last = PlaySteps(Types, shorter);
 	ADD_FAILURE() << "seed " << Seed << " (FRT_RANDOM_EDITS=" << Seed << ":1:" << StepCount << "), step " << failure->Step << ", " << failure->Kind << ": " << failure->Text
-		<< "made short:\n" << TextOf(shorter) << "  " << (last ? last->Text : std::string("does not fail any more"));
+		<< "made short:\n" << TextOf(shorter) << "  " << (last ? last->Text : FString("does not fail any more"));
 	return false;
 }
 }
@@ -1929,14 +1914,19 @@ TEST(RegistryRandomEditsTest, AnySequenceOfCommitsSaysWhatAnAdoptedImageAndANewS
 	uint32 first = 1u;
 	uint32 count = 24u;
 	uint32 steps = 40u;
-	char* text = nullptr;
-	size_t length = 0u;
-	const bool bGiven = _dupenv_s(&text, &length, "FRT_RANDOM_EDITS") == 0 && text != nullptr;
+	const std::optional<FString> text = platform::GetEnvironmentValue("FRT_RANDOM_EDITS");
+	const bool bGiven = text.has_value();
 	if (bGiven)
 	{
-		sscanf_s(text, "%u:%u:%u", &first, &count, &steps);
+		uint32* const settings[] = { &first, &count, &steps };
+		size_t given = 0u;
+		for (const FStringView number : text->Split(':'))
+		{
+			const std::optional<uint32> value = number.TryParse<uint32>();
+			ASSERT_TRUE(value.has_value() && given < std::size(settings)) << "FRT_RANDOM_EDITS is <first seed>:<count>[:<steps>], not " << *text;
+			*settings[given++] = *value;
+		}
 	}
-	std::free(text);
 	uint32 failed = 0u;
 	for (uint32 seed = first; seed < first + count && failed < (bGiven ? 400u : 1u); ++seed)
 	{
