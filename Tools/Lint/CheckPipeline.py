@@ -571,15 +571,35 @@ def check_mutable_globals(code):
     return hits
 
 
+def opening_lines(lines):
+    """For each of the blanked Lines, the line that opened the innermost parenthesis it starts in; '' outside of any. A
+    brace in the first column starts afresh, whatever an #if left open."""
+    openers = []
+    stack = []
+    for line in lines:
+        if line[:1] in ('{', '}'):
+            stack = []
+        openers.append(stack[-1] if stack else '')
+        for c in line:
+            if c == '(':
+                stack.append(line.strip())
+            elif c == ')' and stack:
+                stack.pop()
+    return openers
+
+
 def check_text(text):
-    """{gate: [(line, text)]} of one file's text, before exemptions."""
+    """{gate: [(line, text)]} of one file's text, before exemptions. A line that goes on inside a parenthesis is given
+    behind the line that opened it: an exemption names a function with its argument, and a long call or declaration is
+    laid out over two lines."""
     code = blank(text)
     lines = code.split('\n')
+    openers = opening_lines(lines)
     hits = {name: [] for name in GATE_NAMES}
     for name, pattern, _ in LINE_GATES:
         for number, line in enumerate(lines, 1):
             if re.search(pattern, line):
-                hits[name].append((number, line.strip()))
+                hits[name].append((number, f'{openers[number - 1]} {line.strip()}'.strip()))
     for position, snippet in check_unordered_iteration(code, unordered_names(code)):
         hits[UNORDERED_GATE[0]].append((line_of(code, position), ' '.join(snippet.split())))
     for position, snippet in check_mutable_globals(code):
@@ -685,6 +705,17 @@ SELF_TEST = [
 ]
 
 
+# What a hit is given with (opening_lines): (text, the hit's line, its text). All of the gate std-filesystem.
+SELF_TEST_WRAPPED = [
+    ('bool F (std::filesystem::path P);', 1, 'bool F (std::filesystem::path P);'),
+    ('bool F (\n\tint N,\n\tstd::filesystem::path P);', 3, 'bool F ( std::filesystem::path P);'),
+    ('Run(Name, [&]\n\t{\n\t\tif (A &&\n\t\t\tstd::filesystem::exists(P)) {}\n\t});', 4,
+     'if (A && std::filesystem::exists(P)) {}'),
+    ('Run("(", ")(");\nstd::filesystem::path P;', 2, 'std::filesystem::path P;'),
+    ('#if A\nvoid F (int N,\n#endif\n{\n\tstd::filesystem::path P;\n}', 5, 'std::filesystem::path P;'),
+]
+
+
 # The exemption rules (is_allowed), against an exemption list of their own: (file, gate, line, other listed
 # files, whether exempt).
 SELF_TEST_ALLOWED = [
@@ -747,6 +778,10 @@ def self_test():
         found = check_text(clean)[gate]
         if found:
             failures.append(f'{gate} wrongly flags {found} in: {clean!r}')
+    for text, number, expected in SELF_TEST_WRAPPED:
+        found = check_text(text)['std-filesystem']
+        if found != [(number, expected)]:
+            failures.append(f'a hit is given as {found}, not as {(number, expected)}, in: {text!r}')
     for relative, gate, line, listed, expected in SELF_TEST_EXEMPTIONS:
         if is_allowed(relative, gate, line, [relative] + listed, SELF_TEST_ALLOWED) != expected:
             failures.append(f'exemption: {gate} on {line!r} in {relative} (listed with {listed}) should be '
@@ -810,7 +845,7 @@ def lint(listed, root, say=print):
                     exempt += 1
                     continue
                 hits[gate] += 1
-                say(f'{gate:20} {relative}:{number}: {line[:160]}')
+                say(f'{gate:20} {relative}:{number}: {line[:240]}')
     for relative in missing:
         say(f'{"missing":20} {relative}: listed, but not there (a stale list: build the engine, or run FRT.bat builder-hashes)')
     for gate in GATE_NAMES:

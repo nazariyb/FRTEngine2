@@ -251,6 +251,14 @@ class GltfAnalyzeProbes(unittest.TestCase):
                 self.assertEqual(flagged_after_exemptions(relative, text, gate=gate), [])
                 self.assertEqual(flagged_after_exemptions(self.TRANSLATE, text, gate=gate), [1], 'exempt in its own file only')
 
+    def test_a_use_that_goes_on_below_the_function_it_belongs_to_is_exempt_as_on_one_line(self):
+        text = 'std::optional<std::vector<uint8>> ReadGlbJsonChunk (\n\tconst std::filesystem::path& Path, FString* E)\n'
+        self.assertEqual(hits(text, 'std-filesystem'), [2])
+        self.assertEqual(flagged_after_exemptions(self.PARSE_CPP, text, gate='std-filesystem'), [])
+        self.assertEqual(flagged_after_exemptions(self.TRANSLATE, text, gate='std-filesystem'), [2], 'exempt in its own file only')
+        other = text.replace('ReadGlbJsonChunk', 'ReadGlbBinChunk')
+        self.assertEqual(flagged_after_exemptions(self.PARSE_CPP, other, gate='std-filesystem'), [2], 'another function')
+
     def test_another_probe_or_read_in_the_importer_is_flagged(self):
         # What Translate must never do in the same file: read a buffer or a texture, or probe another name, past the context.
         for gate, text in (('platform-file', '\tauto bytes = platform::ReadFileBytes(Path);\n'),
