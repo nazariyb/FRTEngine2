@@ -28,6 +28,8 @@
 #      19.1.5, two blank lines around classes and namespaces, virtual beside override), stages the result and writes
 #      it into the working file too, merged with any unstaged edits there: the commit goes on with it ("fix and
 #      continue"). A name on a staged line that breaks the naming rules refuses the commit: only a person can rename.
+#      It runs before 5, which hashes the working files: a builder's source laid out here is BUILD003 in this commit, not
+#      after it (FRT.bat style --fix before check-builders --update avoids the second new GUID).
 #      Python 3.9 or newer runs it (the py launcher, python3 or python); the tools themselves install on first use.
 # Then, once they passed, the clone's own .git/hooks/pre-commit, which core.hooksPath would silence
 # (chain; the other hooks here only pass on).
@@ -224,6 +226,31 @@ else
 	failed=1
 fi
 
+# 7, before 5: laying out a staged line of a builder's source changes that source's hash, which check 5 compares with the
+# one committed beside the builder's version. A Windows Store alias named python only opens the Store: the version test
+# skips it.
+stylePython ()
+{
+	local candidate
+	for candidate in "py -3" python3 python; do
+		if $candidate -c 'import sys; sys.exit(sys.version_info < (3, 9))' > /dev/null 2>&1; then
+			echo "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+if awk 'BEGIN { RS = "\0" } !bHaveStatus { status = $0; bHaveStatus = 1; next }
+	{ bHaveStatus = 0; if (status != "D" && tolower($0) ~ /\.(h|hpp|hh|hxx|cpp|cc|cxx|c|inl|ipp)$/) bFound = 1 }
+	END { exit !bFound }' "$staged"; then
+	if python=$(stylePython); then
+		$python -I "$hookDir/../Lint/Style.py" --staged --fix || failed=1
+	else
+		echo "  STYLE000 not checked: Tools/Lint/Style.py needs Python 3.9 or newer (the py launcher, python3 or python)."
+		failed=1
+	fi
+fi
+
 # 5.
 if [ -f Engine.frtengine ] && [ -f FRT.bat ] && tr '\0' '\n' < "$staged" | grep -q -e '^Core/Source/' -e '^ThirdParty/'; then
 	if ! ./FRT.bat check-builders > "$scratch/builders" 2>&1; then
@@ -286,29 +313,6 @@ if [ ${#targets[@]} -ne 0 ]; then
 				failed=1
 			fi
 		done
-	fi
-fi
-
-# 7. A Windows Store alias named python only opens the Store: the version test skips it.
-stylePython ()
-{
-	local candidate
-	for candidate in "py -3" python3 python; do
-		if $candidate -c 'import sys; sys.exit(sys.version_info < (3, 9))' > /dev/null 2>&1; then
-			echo "$candidate"
-			return 0
-		fi
-	done
-	return 1
-}
-if awk 'BEGIN { RS = "\0" } !bHaveStatus { status = $0; bHaveStatus = 1; next }
-	{ bHaveStatus = 0; if (status != "D" && tolower($0) ~ /\.(h|hpp|hh|hxx|cpp|cc|cxx|c|inl|ipp)$/) bFound = 1 }
-	END { exit !bFound }' "$staged"; then
-	if python=$(stylePython); then
-		$python -I "$hookDir/../Lint/Style.py" --staged --fix || failed=1
-	else
-		echo "  STYLE000 not checked: Tools/Lint/Style.py needs Python 3.9 or newer (the py launcher, python3 or python)."
-		failed=1
 	fi
 fi
 
