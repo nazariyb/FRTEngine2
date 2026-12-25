@@ -116,9 +116,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      tools line, and every template AssetTool summary (scan, validate, the nightly's determinism check and cook --verify)
      its tools counters: located 0, started 0 (a template has no .blend);
   6. automation captures of Templates/Demo through the launcher, in Debug and in Development: one raster,
-     compared byte for byte with its baseline, and one path traced, compared by relative RMSE - path
-     tracing still varies a little from run to run, as its radiance cache inserts with GPU atomics, so a
-     path-traced capture beyond the tolerance is taken again (PATH_TRACED_ATTEMPTS). Demo's raster capture is
+     compared byte for byte with its baseline, which holds on a quiet GPU only (RASTER_NEEDS_QUIET_GPU), and one
+     path traced, compared by relative RMSE and taken again when it is beyond the tolerance
+     (PATH_TRACED_TOLERANCE, PATH_TRACED_ATTEMPTS). Demo's raster capture is
      taken once more in Development at -Assets:BlasBuildsPerFrame=1 (BLAS_DEFERRED_CAPTURE, M9b) and must equal
      that run's default capture byte for byte at the same frame, its geometry line reading deferred 8 and blas
      built as at the default - the end state once every BLAS has landed, as a capture waits for idle (the frames
@@ -981,13 +981,18 @@ NIGHTLY_TIMEOUT = 7200
 RELATIVE_PERF = ROOT / 'Tools' / 'Verify' / 'RelativePerf.py'
 SMOKE_CONFIGS = ('Debug', 'Development')
 CAPTURE_FRAME = 400
-# ||capture - baseline|| / ||baseline|| over every channel of every pixel of the linear HDR capture. Two
-# path-traced runs of identical binaries differ by up to about 1e-4 (commit fee4062), more while other
-# work shares the GPU, which reorders the radiance cache's atomics further: a path-traced capture beyond
-# the tolerance is taken again, up to PATH_TRACED_ATTEMPTS times. A real change moves the image by far
-# more than the noise, so it fails every attempt; the summary shows the attempts a pass needed.
+# ||capture - baseline|| / ||baseline|| over every channel of every pixel of the linear HDR capture. Path-traced
+# runs of identical binaries came out as different images while the driver could swap recompiled programs in
+# mid-run; the programs of that image are IEEE-strict since (MakeIeeeStrictShaderDesc, RenderContext.h), and every
+# compilation of them has given one image, beside other work on the GPU too. The tolerance and the repeats stay for
+# a driver that breaks this: a capture beyond it is taken again, up to PATH_TRACED_ATTEMPTS times. A real change
+# moves the image by far more, so it fails every attempt; the summary shows the attempts a pass needed.
 PATH_TRACED_TOLERANCE = 1e-4
 PATH_TRACED_ATTEMPTS = 5
+# The raster image keeps its plain programs, whose image such a swap still moves: beside another program that loaded
+# the GPU, Demo's raster capture was another image in 16 of 21 runs (2026-12-25; at most 0.012, rel-RMSE 1.2e-4), on a
+# quiet GPU never. Said wherever a raster capture differs, as it is no fault of the code then.
+RASTER_NEEDS_QUIET_GPU = 'raster captures repeat on a quiet GPU only: rule out other work on it first'
 
 # Every capture: frame-indexed, manual exposure, windowed.
 #
@@ -4306,7 +4311,7 @@ class Gate:
                 return True, f'{size}, identical'
             verb = 'differs' if len(different) == 1 else 'differ'
             return False, f'{size}, the {" and ".join(different)} {verb} (linear: rel-RMSE {relative:.2e}, ' \
-                          f'max abs {largest:.3g})'
+                          f'max abs {largest:.3g}; {RASTER_NEEDS_QUIET_GPU})'
         return relative <= self.tolerance, f'{size}, rel-RMSE {relative:.2e} (max {self.tolerance:.0e}), ' \
                                            f'max abs {largest:.3g}'
 
