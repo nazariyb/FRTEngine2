@@ -21,3 +21,11 @@ indent_size = 2
 
 [*.md]
 trim_trailing_whitespace = false
+
+# Third-party code keeps its own layout, whatever it is (nvrhi, which carries local patches, indents with four blanks).
+[ThirdParty/**]
+indent_style = unset
+indent_size = unset
+tab_width = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
