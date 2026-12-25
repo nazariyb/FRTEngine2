@@ -7,8 +7,9 @@
 // not read its first line. `FRT.bat setup --hooks` sets core.hooksPath and nothing else, `=off` clears it, relative for
 // an engine inside the clone, and neither touches another tool's; FRT's hooks pass on to the clone's own (and to Git
 // LFS), which it would silence, and setup names those that run, warns of those that will not, and tells an LFS clone
-// not to force LFS's hooks over FRT's. A failing commit costs a bash and a few git processes, so one commit asserts
-// many messages. Skipped without git on PATH.
+// not to force LFS's hooks over FRT's. A staged C++ file is laid out (Tools/Lint/Style.py, here a stand-in) before the
+// builders' sources are hashed. A failing commit costs a bash and a few git processes, so one commit asserts many
+// messages. Skipped without git on PATH.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -41,13 +42,23 @@ constexpr FStringLiteral GuidC = "cccccccccccccccccccccccccccccccc";
 	return FString::Format("FormatVersion: 1\nGuid: {}\n", Guid);
 }
 
-// The engine's Tools/GitHooks, every file of it (the hooks source their sibling `chain`), into To.
+// The engine's Tools/GitHooks, every file of it (the hooks source their sibling `chain`), into To, and beside them a
+// stand-in for the script check 7 runs on staged C++ files, Tools/Lint/Style.py: it notes its arguments in arguments.txt
+// and ends with the code exit.txt holds, 0 without one. The script itself installs its tools from the network on its first
+// use, which no test may; Tools/Lint/StyleTest.py tests it.
 void CopyHooks (const std::filesystem::path& To)
 {
 	std::error_code ec;
 	std::filesystem::create_directories(To, ec);
 	std::filesystem::copy(paths::GetEngineDir() / "Tools" / "GitHooks", To, std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	ASSERT_TRUE(platform::WriteFileText(To.parent_path() / "Lint" / "Style.py",
+		"import pathlib, sys\n"
+		"here = pathlib.Path(__file__).parent\n"
+		"with open(here / 'arguments.txt', 'a', newline='') as file:\n"
+		"\tfile.write(' '.join(sys.argv[1:]) + '\\n')\n"
+		"code = here / 'exit.txt'\n"
+		"sys.exit(int(code.read_text()) if code.exists() else 0)\n"));
 }
 
 std::filesystem::path gGit;
@@ -284,9 +295,9 @@ TEST_F(GitHooksTest, AGoodCommitGoesThroughAndEveryPairMovesTogether)
 	ASSERT_EQ(RunGit({ "mv", "--", "Content/Base.png", "Content/Renamed.png" }).ExitCode, 0);
 	ASSERT_EQ(RunGit({ "mv", "--", "Content/Base.png.meta", "Content/Renamed.png.meta" }).ExitCode, 0);
 	ASSERT_EQ(RunGit({ "rm", "-q", "--", "Content/Гра.png", "Content/Гра.png.meta" }).ExitCode, 0);
-	Write("Source/Code.cpp");
+	Write("Source/Notes.txt");
 	Write("Source/Not content.meta", "no Guid here\n");
-	Stage({ "Content/New.png", "Content/New.png.meta", "Content/Model.bin", "Source/Code.cpp", "Source/Not content.meta" });
+	Stage({ "Content/New.png", "Content/New.png.meta", "Content/Model.bin", "Source/Notes.txt", "Source/Not content.meta" });
 
 	const test::SProcessResult commit = Commit();
 	EXPECT_EQ(commit.ExitCode, 0) << commit.Output.CStr() << commit.Errors.CStr();
@@ -440,8 +451,8 @@ TEST_F(GitHooksTest, BuildersAreCheckedOnlyInAnEngineCheckoutAndOnlyForEngineSou
 {
 	// A check-builders that fails, not yet in an engine checkout.
 	Write("FRT.bat", "@echo BUILD003 Test.Stub\r\n@exit /b 1\r\n");
-	Write("Core/Source/Assets/Elsewhere.cpp");
-	Stage({ "Core/Source/Assets/Elsewhere.cpp" });
+	Write("Core/Source/Assets/Elsewhere.txt");
+	Stage({ "Core/Source/Assets/Elsewhere.txt" });
 	const test::SProcessResult elsewhere = Commit();
 	EXPECT_EQ(elsewhere.ExitCode, 0) << elsewhere.Output.CStr() << elsewhere.Errors.CStr();
 
@@ -474,6 +485,53 @@ TEST_F(GitHooksTest, BuildersAreCheckedOnlyInAnEngineCheckoutAndOnlyForEngineSou
 	const test::SProcessResult thirdParty = Commit();
 	EXPECT_EQ(thirdParty.ExitCode, 1) << thirdParty.Output.CStr() << thirdParty.Errors.CStr();
 	EXPECT_TRUE((thirdParty.Output + thirdParty.Errors).Contains("BUILD003 Test.Stub")) << thirdParty.Output.CStr() << thirdParty.Errors.CStr();
+}
+
+// Check 7 runs Tools/Lint/Style.py --staged --fix once when a C++ file is staged and not otherwise, and its refusal is the
+// commit's. It runs before check 5: what it lays out in a builder's source changes the hash check-builders compares, so the
+// other order would commit a source that is no longer the one recorded with its builder's version.
+TEST_F(GitHooksTest, StagedCppFilesAreLaidOutBeforeTheBuildersAreChecked)
+{
+	if (platform::FindOnPath("py").empty() && platform::FindOnPath("python3").empty() && platform::FindOnPath("python").empty())
+	{
+		GTEST_SKIP() << "no Python on PATH";
+	}
+	const std::filesystem::path lint = gDir / "Hooks" / "Tools" / "Lint";
+	const std::filesystem::path arguments = lint / "arguments.txt";
+	std::error_code ec;
+	std::filesystem::remove(arguments, ec);
+
+	Write("Docs/Page.md");
+	Stage({ "Docs/Page.md" });
+	const test::SProcessResult page = Commit();
+	EXPECT_EQ(page.ExitCode, 0) << page.Output.CStr() << page.Errors.CStr();
+	EXPECT_FALSE(std::filesystem::exists(arguments, ec)) << "no C++ file is staged";
+
+	Write("Source/Code.CPP");
+	Stage({ "Source/Code.CPP" });
+	const test::SProcessResult code = Commit();
+	EXPECT_EQ(code.ExitCode, 0) << code.Output.CStr() << code.Errors.CStr();
+	EXPECT_EQ(platform::ReadFileText(arguments).value_or(FString()), "--staged --fix\n");
+
+	// An engine checkout whose check-builders says whether the style script ran before it. The path is relative: cmd.exe
+	// reads a batch file in its own code page.
+	std::filesystem::remove(arguments, ec);
+	Write("Engine.frtengine", "[Engine]\nName=Scratch\n");
+	Write("FRT.bat", "@if exist ..\\Hooks\\Tools\\Lint\\arguments.txt (echo laid out first) else (echo not laid out yet)\r\n@exit /b 1\r\n");
+	Write("Core/Source/Assets/Code.cpp");
+	Stage({ "Core/Source/Assets/Code.cpp" });
+	const test::SProcessResult builders = Commit();
+	EXPECT_EQ(builders.ExitCode, 1) << builders.Output.CStr() << builders.Errors.CStr();
+	EXPECT_TRUE((builders.Output + builders.Errors).Contains("laid out first")) << builders.Output.CStr() << builders.Errors.CStr();
+	ASSERT_EQ(RunGit({ "reset", "-q" }).ExitCode, 0);
+
+	Write("Source/Refused.h");
+	Stage({ "Source/Refused.h" });
+	ASSERT_TRUE(platform::WriteFileText(lint / "exit.txt", "1"));
+	const test::SProcessResult refused = Commit();
+	std::filesystem::remove(lint / "exit.txt", ec);
+	EXPECT_EQ(refused.ExitCode, 1) << refused.Output.CStr() << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains("commit refused")) << refused.Errors.CStr();
 }
 
 // The hook starts check-builders for what is staged under Core/Source or ThirdParty, so a builder with a source elsewhere
