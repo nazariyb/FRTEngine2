@@ -28,7 +28,9 @@
 #include "Assets/Io/LooseChunkSource.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/CodeUses.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Safety.h"
 #include "Assets/Pipeline/BuildService.h"
@@ -49,6 +51,7 @@
 #include "Assets/Types/MeshTypes.h"
 #include "Assets/Types/TextureType.h"
 #include "Assets/Vcs/VcsProviderSet.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Config/Config.h"
 #include "Engine/GameModule.h"
 #include "Hash/StableHash.h"
@@ -98,6 +101,12 @@ struct CAssetStage::SImpl
 	assets::SToolSettings ToolSettings;
 	std::unique_ptr<assets::CPendingLabels> PendingLabels;
 	uint64 ToolGeneration = 0u;
+#if FRT_WITH_DEV_TOOLS
+	// StartAssetCommands made them, all or none. The runner works with both tables, so it goes first.
+	std::unique_ptr<assets::VcsStatusTable_T> StatusTable;
+	std::unique_ptr<assets::CodeUses_T> CodeUses;
+	std::unique_ptr<assets::AssetCommands_T> Commands;
+#endif
 
 	// ---- Cooked ----
 	std::unique_ptr<assets::CCookedRegistry> Cooked;
@@ -951,6 +960,13 @@ void CAssetStage::Pump (uint64 Frame)
 		s.PendingLabels->Tick();
 	}
 	WatchToolAvailability(s);
+	// The runner last: it plans with what the tables know.
+	if (s.Commands != nullptr)
+	{
+		s.StatusTable->Pump(assets::GetLifecycleNowMs());
+		s.CodeUses->Pump();
+		s.Commands->Pump();
+	}
 #endif
 	if (s.bIdleLineLogged)
 	{
@@ -1023,8 +1039,10 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	LogGeometryLine(s);
 	// Decision 6: the build service first (its running steps may run game builder code; it commits the requested ones, drops
 	// what only a cancelled request needed, and closes its logs), then the registry (the deferred computed tags, the commits, the
-	// exit snapshot while the game's types are bound), then the barrier. After both, neither writes a file.
+	// exit snapshot while the game's types are bound), then the barrier. After both, neither writes a file. Before either, the
+	// commands and the tables that work with them.
 #if FRT_WITH_DEV_TOOLS
+	StopAssetCommands();
 	if (s.BuildService != nullptr)
 	{
 		s.BuildService->Quiesce();
@@ -1096,6 +1114,7 @@ void CAssetStage::ShutDown ()
 	// Decision 6's quiesce when no UnloadGameModuleForExit ran it (both are idempotent): the pool's drain below destroys
 	// the completions of what the build service and the registry still have in flight, and a registry that still counts
 	// a scan in flight would wait for it for good in its ShutDown.
+	StopAssetCommands();
 	if (s.BuildService != nullptr)
 	{
 		s.BuildService->Quiesce();
@@ -1308,6 +1327,62 @@ assets::CLoadSet& CAssetStage::GetGlobalAssets () const
 const assets::SToolSettings& CAssetStage::GetToolSettings () const noexcept
 {
 	return Impl->ToolSettings;
+}
+
+bool CAssetStage::StartAssetCommands (const assets::AssetCommandsDesc_D& Host)
+{
+	SImpl& s = *Impl;
+	assets::CAssetRegistry* const registry = GetAssetRegistry();
+	if (!s.bRunning || registry == nullptr || registry->IsQuiesced() || s.Commands != nullptr)
+	{
+		return false;
+	}
+	jobs::CWorkerPool& pool = *s.Desc.Pool;
+	s.StatusTable = std::make_unique<assets::VcsStatusTable_T>(*registry, pool, s.Lifecycle->Settings.VcsSettleMs);
+	s.CodeUses = std::make_unique<assets::CodeUses_T>(*registry, pool);
+	assets::AssetCommandsDesc_D desc = Host;
+	desc.Registry = registry;
+	desc.WorkerPool = &pool;
+	desc.Repairs = registry->GetRepairs();
+	desc.CodeUses = s.CodeUses.get();
+	desc.StatusTable = s.StatusTable.get();
+	desc.BuildService = s.BuildService.get();
+	s.Commands = std::make_unique<assets::AssetCommands_T>(desc);
+	registry->SetBatchHooks(
+		[&s] (std::span<const assets::SFileChange> Changes) { s.CodeUses->OnSourcesChanged(Changes); },
+		[&s] { s.StatusTable->Request(); });
+	return true;
+}
+
+void CAssetStage::StopAssetCommands ()
+{
+	SImpl& s = *Impl;
+	if (s.Commands == nullptr)
+	{
+		return;
+	}
+	s.Registry->SetBatchHooks({}, {});
+	s.Commands->Quiesce();
+	s.StatusTable->Quiesce();
+	s.CodeUses->Quiesce();
+	s.Commands.reset();
+	s.StatusTable.reset();
+	s.CodeUses.reset();
+}
+
+assets::AssetCommands_T* CAssetStage::GetAssetCommands () const noexcept
+{
+	return Impl->Commands.get();
+}
+
+assets::VcsStatusTable_T* CAssetStage::GetVcsStatusTable () const noexcept
+{
+	return Impl->StatusTable.get();
+}
+
+assets::CodeUses_T* CAssetStage::GetCodeUses () const noexcept
+{
+	return Impl->CodeUses.get();
 }
 #endif
 

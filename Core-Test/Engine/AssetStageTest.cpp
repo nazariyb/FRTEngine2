@@ -57,6 +57,9 @@
 //   and prints the pool's textures line, a claim still held is the one leak, and the renderer's detach (the drain, the
 //   pump until idle, unregistered and uninstalled, ReleaseAll) leaves the stage to shut down; a stage with no pool (a
 //   headless host's) fails a texture request once, naming that no GPU pool is installed (Development-Headless: no build).
+// - the editor's commands (StartAssetCommands): made once, and only over a project's registry that runs; the stage's Pump makes a
+//   requested plan, and the source folders are watched, from the start to the stop; an exit with a plan under way ends
+//   them before the registry, and none are made after it, through both exit paths.
 // Core-TestGame exists in Debug and Development only, and the dev pipeline in dev builds: in Release only the cooked
 // stage's refusal, the idempotent shutdown and the font constants' GUIDs run.
 #include <gtest/gtest.h>
@@ -104,6 +107,7 @@
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Types/MeshType.h"
 #include "Assets/Types/MeshTypes.h"
+#include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
@@ -3713,6 +3717,98 @@ TEST_F(AssetStageTest, AReconfigureThatFlipsAToolsAvailabilityAnalyzesItsImporte
 	EXPECT_EQ(FindStoredFile(registry.Live(), boatPath)->ImportStatus, EImportStatus::Analyzed);
 	EXPECT_EQ(CountLines(capture, "tools: FakeTool "), 1u + 2u) << "the first line, then one per flip";
 	World->Exit();
+}
+
+
+namespace
+{
+// A command that has something to plan: Hero moved.
+[[nodiscard]] SAssetCommand MakeMoveOfHero ()
+{
+	SAssetCommand command;
+	command.Kind = AssetCommandKind_E::Move;
+	AssetCommandItem_D& item = command.Items.emplace_back();
+	item.Asset = SAssetId { HeroRef.Guid };
+	item.To = "/Project/Data/Moved.frt";
+	return command;
+}
+}
+
+
+TEST_F(AssetStageTest, TheEditorsCommandsArePlannedByThePumpFromTheirStartToTheirStop)
+{
+	SStageWorld::SOptions options;
+	options.bWatcher = true;
+	Start(options);
+	CAssetStage& stage = *World->Stage;
+	EXPECT_EQ(stage.GetAssetCommands(), nullptr) << "only a host that asks has them";
+	EXPECT_EQ(stage.GetVcsStatusTable(), nullptr);
+	EXPECT_EQ(stage.GetCodeUses(), nullptr);
+	const uint32 subscriptions = World->Watcher->GetStats().Subscriptions;
+
+	ASSERT_TRUE(stage.StartAssetCommands({}));
+	AssetCommands_T* const commands = stage.GetAssetCommands();
+	ASSERT_NE(commands, nullptr);
+	EXPECT_NE(stage.GetVcsStatusTable(), nullptr);
+	EXPECT_NE(stage.GetCodeUses(), nullptr);
+	EXPECT_EQ(World->Watcher->GetStats().Subscriptions, subscriptions + 1u) << "the project's Source/";
+	EXPECT_FALSE(stage.StartAssetCommands({})) << "they are there";
+	EXPECT_EQ(stage.GetAssetCommands(), commands);
+
+	const uint64 ticket = commands->RequestPlan(MakeMoveOfHero());
+	EXPECT_TRUE(World->FramesUntil([&] { return commands->GetPlan(ticket) != nullptr; }));
+
+	stage.StopAssetCommands();
+	EXPECT_EQ(stage.GetAssetCommands(), nullptr);
+	EXPECT_EQ(stage.GetVcsStatusTable(), nullptr);
+	EXPECT_EQ(stage.GetCodeUses(), nullptr);
+	EXPECT_EQ(World->Watcher->GetStats().Subscriptions, subscriptions);
+	stage.StopAssetCommands();
+	World->Frame();
+	EXPECT_TRUE(stage.StartAssetCommands({})) << "another editor over the same stage";
+	World->Exit();
+}
+
+TEST_F(AssetStageTest, AStageWithNoProjectsRegistryHasNoCommands)
+{
+	SStageWorld::SOptions options;
+	options.bProject = false;
+	options.bLoadGame = false;
+	Start(options);
+	EXPECT_FALSE(World->Stage->StartAssetCommands({}));
+	EXPECT_EQ(World->Stage->GetAssetCommands(), nullptr);
+	World->Stage->StopAssetCommands();
+	World->Exit(false);
+}
+
+// The host has not stopped them: the exit does, first of all, while a plan is on its way and the registry stands.
+TEST_F(AssetStageTest, AnExitWithAPlanUnderWayEndsTheCommandsAndNoneAreMadeAfterIt)
+{
+	Start();
+	CAssetStage& stage = *World->Stage;
+	ASSERT_TRUE(stage.StartAssetCommands({}));
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		(void)stage.GetAssetCommands()->RequestPlan(MakeMoveOfHero());
+	}
+	World->Frame();
+	stage.UnloadGameModuleForExit(World->Module);
+	EXPECT_EQ(stage.GetAssetCommands(), nullptr);
+	EXPECT_EQ(stage.GetVcsStatusTable(), nullptr);
+	EXPECT_EQ(stage.GetCodeUses(), nullptr);
+	EXPECT_FALSE(stage.StartAssetCommands({})) << "the registry takes no more work";
+	World->Exit(false);
+}
+
+TEST_F(AssetStageTest, AShutDownWithoutAnExitEndsTheCommandsToo)
+{
+	Start();
+	ASSERT_TRUE(World->Stage->StartAssetCommands({}));
+	(void)World->Stage->GetAssetCommands()->RequestPlan(MakeMoveOfHero());
+	World->Frame();
+	World->Stage->ShutDown();
+	EXPECT_EQ(World->Stage->GetAssetCommands(), nullptr);
+	World->Exit(false);
 }
 
 // Decision 38's baseline: the tool goes after the stage's records were analyzed with it but before the stage's first frame

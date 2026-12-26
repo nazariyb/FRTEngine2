@@ -61,6 +61,12 @@ class CLoadSet;
 class CMountTable;
 class CStreamableManager;
 class ICatalog;
+#if FRT_WITH_DEV_TOOLS
+class AssetCommands_T;
+class CodeUses_T;
+class VcsStatusTable_T;
+struct AssetCommandsDesc_D;
+#endif
 }
 
 
@@ -165,6 +171,13 @@ struct SAssetStageFigures
  * whose step 2 ticks the catalog (the registry's commits) and the build service - nothing else pumps the registry - and,
  * once a host's first BuildWorld ran (NoteWorldBuilt), the `[assets] idle at frame` line the first time all is idle.
  *
+ * Commands (dev; the editor's, StartAssetCommands). The runner of the asset commands (Assets/Meta/AssetCommandRunner.h) and
+ * the two tables beside the registry, version control's status (Assets/Vcs/VcsStatusTable.h) and what the source code names
+ * (Assets/Meta/CodeUses.h). They are pumped after the catalog's commits and the build service, the runner last. The file
+ * watcher's settled batches reach them through the registry (CAssetRegistry::SetBatchHooks): those of a mount's content ask
+ * for the status again, those of the source folders go to the code's uses. All three end before the build service, the
+ * registry, the VCS providers and the pool do: at StopAssetCommands, or first thing at the exit.
+ *
  * External tools (dev; M9c decisions 17, 30, 38, 40). StartUp configures the process's CExternalTools (Assets/Tools/
  * ExternalTools.h) before the registry starts, from the [Tools] keys (BlenderExe - Local/UserSettings.ini or
  * -Tools:BlenderExe= -, ToolIdleExitSec, ToolTimeoutSec) and the stage's DDC root, with BlenderProcesses 1 whatever the key
@@ -266,6 +279,22 @@ public:
 #if FRT_WITH_DEV_TOOLS
 	// What StartUp configured the process's external tools with (see the class comment); defaults before it, and in cooked mode.
 	[[nodiscard]] const assets::SToolSettings& GetToolSettings () const noexcept;
+
+	// ---- The editor's commands and tables (see the class comment) ----
+	/**
+	 * Makes the runner and the two tables, for a host that has open documents and a selection; one without them asks no
+	 * version control and reads no source file. Of Host the caller fills Documents, Selection and OpenFile, which must stand
+	 * until StopAssetCommands; the rest is the stage's own, whatever Host says. False, with nothing made, where no project's
+	 * registry runs (GetAssetRegistry) and when they are there already.
+	 */
+	bool StartAssetCommands (const assets::AssetCommandsDesc_D& Host);
+	// Waits for what they have running and drops the rest (their Quiesce). Before the host's documents and selection go;
+	// idempotent. The exit does it for a host that did not.
+	void StopAssetCommands ();
+	// Null unless StartAssetCommands made them.
+	[[nodiscard]] assets::AssetCommands_T* GetAssetCommands () const noexcept;
+	[[nodiscard]] assets::VcsStatusTable_T* GetVcsStatusTable () const noexcept;
+	[[nodiscard]] assets::CodeUses_T* GetCodeUses () const noexcept;
 #endif
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
