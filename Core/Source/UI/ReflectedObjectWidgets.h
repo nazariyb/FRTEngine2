@@ -48,6 +48,9 @@ struct ReferenceCell_D
 	// What the field takes: an asset of this type, or a row of a table whose rows are of it (bRow).
 	reflect::TypeId Target = reflect::InvalidTypeId;
 	bool bRow = false;
+	// Only these of them, where the field says so (meta::AllowedTypes); empty: all, and always without editor data.
+	std::span<const FStringLiteral> AllowedTypes;
+	bool bRequired = false;   // meta::Required: to name nothing is an error
 	bool bReadOnly = false;
 };
 

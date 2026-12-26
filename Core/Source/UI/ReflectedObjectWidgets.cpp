@@ -391,10 +391,7 @@ public:
 		row.bPresent = Access.IsPresent(Cell.Path);
 		if (resolved.Field != nullptr)
 		{
-			const uint32 dot = Cell.Path.FindLast('.');
-			const reflect::SReflectedPath parent = reflect::ResolveReflectedPath(
-				Types(), Access.GetType(), dot == FStringView::NotFound ? FStringView() : Cell.Path.Left(dot));
-			row.Meta = FindFieldMeta(SkipOptionals(parent.Type), resolved.Field);
+			row.Meta = FindField(Cell.Path).Meta;
 		}
 		if (!row.bPresent)
 		{
@@ -418,6 +415,33 @@ public:
 	}
 
 private:
+	// A field of a struct, and the path that names it.
+	struct Field_D
+	{
+		const SFieldInfo* Info = nullptr;
+		const reflect::SFieldMeta* Meta = nullptr;
+		FStringView Path;
+	};
+
+
+	// The field that the value at Path belongs to: an entry of a list or a map belongs to the list's or the map's.
+	[[nodiscard]] Field_D FindField (FStringView Path) const
+	{
+		while (!Path.IsEmpty())
+		{
+			const uint32 dot = Path.FindLast('.');
+			const FStringView outer = dot == FStringView::NotFound ? FStringView() : Path.Left(dot);
+			const reflect::SReflectedPath resolved = reflect::ResolveReflectedPath(Types(), Access.GetType(), Path);
+			if (resolved.Field != nullptr)
+			{
+				const reflect::SReflectedPath parent = reflect::ResolveReflectedPath(Types(), Access.GetType(), outer);
+				return { resolved.Field, FindFieldMeta(SkipOptionals(parent.Type), resolved.Field), Path };
+			}
+			Path = outer;
+		}
+		return {};
+	}
+
 	// Problems whose FieldPath names no field: above the fields.
 	void DrawLooseProblems ()
 	{
@@ -1307,6 +1331,16 @@ private:
 		cell.Target = Info.Target;
 		cell.bRow = Info.Kind == EKind::RowRef || Info.Kind == EKind::SoftRowRef;
 		cell.bReadOnly = bReadOnly;
+		const Field_D field = FindField(Row.Path);
+#if FRT_WITH_EDITOR_DATA
+		if (field.Meta != nullptr)
+		{
+			cell.AllowedTypes = field.Meta->AllowedTypes;
+		}
+#endif
+		// Of a list it says that there is an entry, not what each of them names.
+		cell.bRequired = field.Info != nullptr && field.Path == FStringView(Row.Path)
+			&& reflect::HasAnyFlags(field.Info->Flags, reflect::EFieldFlags::Required);
 		if (!Row.Value.IsValid() || !reflect::ReadAssetRefNode(Row.Value, cell.Ref))
 		{
 			cell.Ref = {};

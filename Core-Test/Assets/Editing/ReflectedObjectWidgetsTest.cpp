@@ -8,7 +8,7 @@
 //
 // One value alone (DrawReflectedValue), for a table's cell: every field draws without asking for an edit; what is typed is one
 // edit, at Enter and also when something else takes the keyboard before; a list or a map stands as one line. A reference's cell
-// (UI/Assets/ReferenceCell.h) takes what its text names, also when the field is left, clears it by "None", and says what is
+// (UI/Assets/ReferenceCell.h) is told what its field takes and whether it must name something, and takes what its text names, also when the field is left, clears it by "None", and says what is
 // wrong with any other text, which stays in the field of its object.
 #include <gtest/gtest.h>
 
@@ -100,6 +100,8 @@ struct SEverything
 	std::optional<SInner> Extra;
 	assets::TSoftAssetRef<SEverything> Next;
 	assets::TSoftRowRef<SLootRow> Loot;
+	assets::TSoftAssetRef<SEverything> Twin;
+	TArray<assets::TSoftAssetRef<SEverything>> Kin;
 };
 }
 
@@ -151,6 +153,8 @@ FRT_REFLECT_STRUCT(widgettest::SEverything, meta::DataAsset)
 	FRT_FIELD(Extra)
 	FRT_FIELD(Next)
 	FRT_FIELD(Loot)
+	FRT_FIELD(Twin, meta::Required, meta::AllowedTypes("WidgetTest.Everything"))
+	FRT_FIELD(Kin, meta::Required, meta::AllowedTypes("WidgetTest.Everything"))
 FRT_REFLECT_END()
 
 
@@ -291,10 +295,12 @@ public:
 
 	[[nodiscard]] virtual bool DrawCell (const ui::ReferenceCell_D& Cell, SArchiveRef& Out) const override
 	{
+		LastCell = Cell;
 		return ui::DrawReferenceCell(*this, Host, Cell, Out);
 	}
 
 	ui::ReferenceCellHost_H Host;
+	mutable ui::ReferenceCell_D LastCell;
 	mutable reflect::TypeId LastTarget = reflect::InvalidTypeId;
 };
 
@@ -466,6 +472,28 @@ TEST(ReflectedObjectWidgetsTest, AReferencesCellTakesWhatItsTextNamesAndSaysWhat
 	world.Type("Next", "None");
 	world.Press("Next", ImGuiKey_Enter);
 	EXPECT_EQ(world.Read("Next"), "~");
+}
+
+TEST(ReflectedObjectWidgetsTest, AReferencesCellIsToldWhatItsFieldTakes)
+{
+	ValueWorld_T world("Що бере поле", "Kin: [~]\n");
+	ASSERT_TRUE(world.Access.has_value());
+	const auto draw = [&world] (FStringView Path) -> const ui::ReferenceCell_D&
+	{
+		world.References.LastCell = {};
+		(void)world.Draw(Path);
+		EXPECT_EQ(world.References.LastCell.Target, test::CScopedTestTypes::Find<widgettest::SEverything>()) << Path;
+		return world.References.LastCell;
+	};
+	const size_t named = FRT_WITH_EDITOR_DATA ? 1u : 0u;
+	EXPECT_TRUE(draw("Next").AllowedTypes.empty());
+	EXPECT_FALSE(draw("Next").bRequired);
+	EXPECT_EQ(draw("Twin").AllowedTypes.size(), named);
+	EXPECT_TRUE(draw("Twin").bRequired);
+	const ui::ReferenceCell_D& entry = draw("Kin.0");
+	ASSERT_EQ(entry.AllowedTypes.size(), named) << "an entry of a list has its field's";
+	EXPECT_TRUE(named == 0u || entry.AllowedTypes[0] == FStringLiteral("WidgetTest.Everything"));
+	EXPECT_FALSE(entry.bRequired) << "the list has to have one, whatever it names";
 }
 
 TEST(ReflectedObjectWidgetsTest, WhatIsTypedIntoAReferenceIsNotLostWhenTheKeyboardIsTakenAway)
