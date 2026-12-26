@@ -191,6 +191,8 @@ struct SLifecycleAction
 	std::vector<std::pair<SGuid, SGuid>> Remap;   // old GUID, new GUID
 	FString Row;                                  // PinRow only
 	uint64 Pin = 0u;                              // PinRow only
+
+	[[nodiscard]] bool operator== (const SLifecycleAction&) const = default;
 };
 
 
