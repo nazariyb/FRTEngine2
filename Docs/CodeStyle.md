@@ -20,19 +20,22 @@ the value the code followed most when this was written.
   out as if it were not there;
 - braces on their own line (Allman) for namespaces, types, functions, control statements, `case` blocks, lambdas and
   `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement. A function of one statement
-  inside its class, a lambda of one and a `case` of one or two stand on one line where they fit
-  (`uint32 Count () const { return Dense.Count(); }`, `case 2: Run(); break;`);
-- a space between a declared function's name and its parentheses, an operator's too, and before a lambda's:
-  `void Run (int X);`, `bool operator== (const Id& Rhs) const;`, `[&] (int Y) { ... }`, but none in a call, a macro's
-  neither: `Run(3)`, `FRT_FIELD(X)`;
+  inside its class (below the line of its `template <...>` too), a lambda of one and a `case` of one or two stand on one line
+  where they fit (`uint32 Count () const { return Dense.Count(); }`, `case 2: Run(); break;`), but not a function whose
+  statement holds a lambda;
+- a space between a declared function's name and its parentheses, an operator's too, before a lambda's and a reference to an
+  array's: `void Run (int X);`, `bool operator== (const Id& Rhs) const;`, `[&] (int Y) { ... }`, `float (&Out)[4]`, but none
+  in a call, a macro's neither, and in the type of a function: `Run(3)`, `FRT_FIELD(X)`, `std::function<void(int)>`;
 - a call or a declaration that does not fit on its line goes on below the parenthesis, one tab deeper: a call's arguments as
-  many to a line as fit, the parameters of a function or a lambda one to a line. A condition begins beside its parenthesis,
-  and so do the arguments of a name so short that a break wins no room (`Add(`);
+  many to a line as fit, the parameters of a function or a lambda one to a line. clang-format takes a `static_assert`, a
+  variable at namespace scope and what a constructor initializes a member with for a declaration: their arguments may stand
+  one to a line as well. A condition begins beside its parenthesis, and so do the arguments of a name so short that a break
+  wins no room (`Add(`) and at times a chain of calls that is the only argument;
 - an operator leads the line it wraps to, one tab deeper (`&&`, `<<`, `+`, `?`, `:`), but an `=` ends its line; a lambda's
   body stands under the statement that holds it;
 - a constructor's initializers stand below its head, one to a line, each behind its colon or comma, and so do two bases or
   more that do not fit beside the name of their class; a `requires` clause has a line of its own;
-- namespaces are not indented, nested ones neither;
+- namespaces are not indented, nested ones neither; a directive stands at the beginning of its line, one within an `#if` too;
 - `T* Name`, `T& Name`: the `*` and `&` beside the type; a return type stays on its function's line;
 - a space before a braced initializer and inside it (`Id { 1u, 2u }`); three blanks before a comment behind code, and such
   comments on neighbouring lines aligned;
@@ -42,30 +45,40 @@ the value the code followed most when this was written.
 
 Style.py adds what clang-format cannot say, or lays out as no one here would:
 
-- **exactly two blank lines** around a namespace and around a class, struct or union definition in a namespace or a class, its
-  comment counted with it. None are needed where the scope around it begins or ends, behind an access specifier (`public:`),
-  and at either end of the `#if` block it stands in. A class local to a function keeps its lines as they are;
+- **exactly two blank lines** around a namespace and around a class, struct or union definition in a namespace or a class,
+  its comment counted with it. None are needed where the scope around it begins or ends, behind an access specifier
+  (`public:`), and at either end of the `#if` block it stands in. A class local to a function keeps its lines as they are;
+- **a blank line** at least between a function or an enum of several lines and what is declared beside it; functions of one
+  line may stand together;
 - **`virtual` beside `override`**: an overriding member function, destructor included, says both
   (`virtual void Run () override;`);
-- **a lambda in several lines** has its braces on lines of their own; the call, its other arguments and the lambda's head stay
-  together on one line where they fit, and what follows goes on behind its `}`. In a braced list, and in what a constructor
-  initializes a member with, its body stands under the element that holds it; clang-format counts the body's columns from the
-  statement, so there a line can be a little wider than 120;
-- **a conditional expression in several lines** has `?` and `:` both at the beginning of a line. In a chain of them
-  (`a ? b : c ? d : e`) each `:` leads a line, and a `?` that does not fit behind its condition stands one tab further in;
-- **a braced list that does not fit on one line** begins below its `{`, one tab deeper, and its `}` has a line of its own. Its
-  elements stand one to a line if any of them has a name (`.X = 1`) or is a list with something in it, else as many to a
-  line as fit;
+- **a lambda in several lines** has its braces on lines of their own, as a `requires` expression has; the call, its other
+  arguments and the lambda's head stay together on one line where they fit, and what follows goes on behind its `}`. In a
+  braced list, and in what a constructor initializes a member with, its body stands under the element that holds it;
+  clang-format counts the body's columns from the statement, so there a line can be a little wider than 120. Within a `?`, a
+  `||` or a call within a call the body of such a lambda reads badly under the statement: give the lambda a name above it;
+- **a conditional expression in several lines** has `?` and `:` both at the beginning of a line, and what is left of a
+  condition that does not fit in front of them two tabs in. In a chain of them (`a ? b : c ? d : e`) each `:` leads a line,
+  and a `?` that does not fit behind its condition stands one tab further in;
+- **three operands or more of one operator** that stand one to a line (the conditions of a rule, the parts of a sum) stay so;
+- **a macro's arguments** in no function, where they do not fit beside its name: on one line below the parenthesis if they
+  fit there, else one to a line, and always so if one of them is a macro's call or a string literal;
+- **a braced list that does not fit on one line** begins below its `{`, one tab deeper, and its `}` has a line of its own.
+  Its elements stand on one line there if they fit, unless one of them has a name (`.X = 1`) or all of them are lists, the
+  rows of a table: then each has a line. If they do not fit, each has one if any of them is a list with something in it;
+  else as many stand on a line as fit, but one that needs several lines by itself;
 - **no line stands further right than one tab from the line it goes on with**: what is in a bracket is measured from the line
   of the bracket, the rest of a statement or an argument from its first line, never from a column in the middle of a line.
   Only where two brackets open on one line and more of the outer one follows, what is in the inner one stands another tab in;
-- **what takes several lines anyway begins behind what comes before it**: a value behind its `=` or `return`, an operand behind
-  its operator, and `.View()` or `!= 0` behind the bracket that closes before it. String literals side by side stay so, and
-  those below one another begin at the same column;
-- **the rows of a braced list stay** when it breaks right after its `{`: a table says something by its rows. With several
-  elements on a line, columns made by hand or comments behind the rows, nothing within a row moves (one wider than 120
-  columns is broken before an element); with one element to a line, each keeps its line and is laid out. A list with a
-  directive (`#if`) in it keeps all its lines.
+- **what takes several lines anyway begins behind what comes before it**: a value behind its `=` or `return` (a lambda whose
+  head does not fit there, below it), an operand behind its operator, and `.View()` or `!= 0` behind the bracket that closes
+  before it;
+- **string literals** side by side stay so, and those below one another too: at one column if the first of them begins its
+  line, one tab in if it stands behind something (`<<`, `return`, a parenthesis);
+- **the rows of a braced list stay** when it breaks right after its `{`, those of an enum too: a table says something by its
+  rows. With several elements on a line, columns made by hand or comments behind the rows, nothing within a row moves (one
+  wider than 120 columns is broken before an element, one element that needs several lines gets them); with one element to a
+  line, each keeps its line and is laid out. A list with a directive (`#if`) in it keeps all its lines.
 
 Columns made by hand anywhere else (the `=` of neighbouring lines below one another, the arguments of one call below those of
 another) go. A table of that kind stands between `// clang-format off` and `// clang-format on`, where nothing is laid out.
@@ -190,7 +203,7 @@ the exemption holds for all its names (a function's parameters), but not for wha
 | `STYLE001` | lines not laid out (without `--fix`) |
 | `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
 | `STYLE003` | a layout that would change what the code says: the file keeps the one it has. Most often there is a slip on the line named or above it (a parenthesis too many), or an unknown macro behind an `if` without braces; if not, Style.py is at fault |
-| `STYLE004` | a file that is no code yet, and was not checked: an unresolved merge conflict, or no UTF-8 text |
+| `STYLE004` | a file that was not checked: it is no code yet (an unresolved merge conflict, no UTF-8 text), or Style.py stopped at it by a fault of its own, which the message names |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
 | `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
 | `NAME003` | a function name |

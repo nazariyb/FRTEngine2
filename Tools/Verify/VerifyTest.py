@@ -876,12 +876,12 @@ class OwnerRestart(unittest.TestCase):
         name their bases, each a step built only as an upstream, which must be no step the world loads (the owner
         restart's exact count rests on it), and every glTF record whose intermediate is read - a loaded model's, a base's -
         is one Translate step built only as an upstream."""
-        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
+        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) =\s+FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
         edge = re.compile(r'^    edge (?:\{[0-9a-f]{32}\} )?(\S+) sub=([0-9a-f]{16}) flags=(\S+) field=(\S+)')
         for name in verify.TEMPLATES:
             source = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
             paths = dict(constant.findall(source))
-            preload = re.search(r'Preload\(\{([^}]*)\}\)', source)
+            preload = re.search(r'Preload\(\s*\{([^}]*)\}\s*\)', source)
             self.assertIsNotNone(preload, name)
             loaded = [paths[ref.strip()] for ref in preload.group(1).split(',') if ref.strip()]
             edges = {}
@@ -923,7 +923,7 @@ class TemplateData(unittest.TestCase):
         game module's own types): the FRT_ASSET constants each of the two preloads (Templates/<T>/Source/<T>Game.cpp) and what
         their records in Registry-<T>.txt reach through hard edges, less the kinds other constants count."""
         source = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
-        guids = dict(re.findall(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("([0-9a-f]{32})", "[^"]+"\);', source))
+        guids = dict(re.findall(r'constexpr assets::SAssetRefConst (\w+) =\s+FRT_ASSET\("([0-9a-f]{32})", "[^"]+"\);', source))
         bodies = dict(re.findall(r'^void \w+::(\w+) \([^\n]*\n\{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL))
         types, edges = {}, {}
         current = None
@@ -936,7 +936,7 @@ class TemplateData(unittest.TestCase):
                 edges[current].append(edge.group(1))
 
         def closure(functions):
-            pending = [guids[ref.strip()] for function in functions for preload in re.findall(r'Preload\(\{([^}]*)\}\)', bodies.get(function, ''))
+            pending = [guids[ref.strip()] for function in functions for preload in re.findall(r'Preload\(\s*\{([^}]*)\}\s*\)', bodies.get(function, ''))
                        for ref in preload.split(',') if ref.strip()]
             reached = set()
             while pending:
@@ -1429,11 +1429,11 @@ class TemplateCounts(unittest.TestCase):
 
     def test_the_mesh_contents_follow_the_game_modules_and_the_golden(self):
         models, transients = verify.Gate.mesh_golden()
-        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
+        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) =\s+FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
         for name in verify.TEMPLATES:
             cooked, calls = verify.MESH_CONTENTS[name]
             paths = dict(constant.findall(self.source(name)))
-            preload = re.search(r'Preload\(\{([^}]*)\}\)', self.source(name))
+            preload = re.search(r'Preload\(\s*\{([^}]*)\}\s*\)', self.source(name))
             gltfs = sorted(paths[ref.strip()] for ref in preload.group(1).split(',') if paths.get(ref.strip(), '').endswith('.gltf'))
             self.assertEqual(sorted(cooked), gltfs, name)
             self.assertEqual(len(cooked), verify.TEMPLATE_GLTF_MODELS[name], name)

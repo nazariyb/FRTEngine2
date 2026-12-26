@@ -229,6 +229,21 @@ class Layout(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(text, textwrap.dedent(wanted).lstrip('\n'))
 
+    def check_edits(self, old, *edits):
+        """Each (part of old, what an edit makes of it, how that is to be laid out), with changed lines as the rule: nothing
+        else moves. old is laid out."""
+        old = textwrap.dedent(old).lstrip('\n')
+        self.assertEqual(laid_out(old, 'Src/A.cpp'), old)
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            found = Style.Worker(Style.ENGINE_ROOT, scratch).check(
+                [Style.Item(f'Src/{n}.cpp', old.encode(), old.replace(part, new).encode())
+                 for n, (part, new, _) in enumerate(edits)], True, False)
+        for (part, new, wanted), outcome in zip(edits, found):
+            with self.subTest(edit=new):
+                self.assertIn(part, old)
+                self.assertEqual((outcome.unsettled, outcome.lost), (None, None))
+                self.assertEqual((outcome.text or old.replace(part, new).encode()).decode(), old.replace(part, wanted))
+
     def test_reads_what_the_engine_writes(self):
         for source in ('class A : public B { HRESULT STDMETHODCALLTYPE Run (_In_opt_ void* X) override; };',
                        'struct A { FString (const char* Text FRT_LIFETIMEBOUND); const char* Get () const FRT_LIFETIMEBOUND; };',
@@ -258,6 +273,7 @@ class Layout(unittest.TestCase):
             		Use(X);
             		return S_OK;
             	}
+            	STDMETHODIMP_(ULONG) Release() override;
             	~CWatcher() override;
             	[[nodiscard]] std::unique_ptr<int> Make() const noexcept override;
             #if FRT_WITH_DEV_TOOLS
@@ -271,6 +287,7 @@ class Layout(unittest.TestCase):
                      '\tvirtual HRESULT STDMETHODCALLTYPE PreDelete (DWORD Flags) override\n',
                      '\tHRESULT SOME_CALLING_CONVENTION Unknown (int X) override;\n',    # not known where they begin: left alone
                      '\tHRESULT SOME_CALLING_CONVENTION Below (int X) override\n',
+                     '\tSTDMETHODIMP_(ULONG) Release () override;\n',                  # the macro is its type
                      '\tvirtual ~CWatcher () override;\n',
                      '\t[[nodiscard]] virtual std::unique_ptr<int> Make () const noexcept override;\n',
                      '\tvirtual void Under () override;\n', '\tvirtual void Has () override;\n', '\tvoid Final () final;\n'):
@@ -421,6 +438,7 @@ as
             struct SWeapon { FRT_WEAPON_MEMBERS(10) int Weight = 5; };
             class TLSF { public: TLSF(); TLSF(int Size); };
             void* F() { return ::operator new(Size); }
+            void Run(const float(&Mean)[4]) { const auto Any = [] (const char(&Type)[5]) { return Type[0]; }; }
             // Not of a type, a reference.
             const bool Values[] = { bFirst && Second(Argument), !bFirst&&bSecond };
             ''', '''
@@ -459,6 +477,12 @@ as
             {
             	return ::operator new(Size);
             }
+
+            void Run (const float (&Mean)[4])
+            {
+            	const auto Any = [] (const char (&Type)[5]) { return Type[0]; };
+            }
+
             // Not of a type, a reference.
             const bool Values[] = { bFirst && Second(Argument), !bFirst && bSecond };
             '''))
@@ -479,6 +503,12 @@ as
             	Desc.Pool.store(MakePool(First, Second)); // {long}
             	return; // why
             }}
+            void G()
+            {{
+            	Copies.push_back(SCopy {{ copy.Guid, copy.Hash, std::move(copy.Bytes), std::move(sourcePathOfTheCopy), copy.Dim }}); // why
+            	// Logs go to C:\\Temp\\ 
+            	int A;
+            }}
             #define FRT_MAX_LIGHTS 64 // keep in step with Lights.hlsl:
                                       // its array is as long
             ''', f'''
@@ -495,6 +525,13 @@ as
             {{
             	Desc.Pool.store(MakePool(First, Second));   // {long}
             	return;                                     // why
+            }}
+
+            void G ()
+            {{
+            	Copies.push_back(SCopy {{ copy.Guid, copy.Hash, std::move(copy.Bytes), std::move(sourcePathOfTheCopy), copy.Dim }});   // why
+            	// Logs go to C:\\Temp\\ 
+            	int A;
             }}
             #define FRT_MAX_LIGHTS 64 // keep in step with Lights.hlsl:
             						  // its array is as long
@@ -566,6 +603,7 @@ as
             	},
             	.Uv = { 1, 2 }
             };
+
             enum class EKind
             {
             	First,      // one
@@ -581,10 +619,14 @@ as
         self.assertEqual(laid_out(text), text)
 
     def test_a_list_opened_for_its_length(self):
-        # Named elements stand one to a line, whichever they are; others fill the lines.
+        # On one line below its brace where it fits. One element to a line if they are named or a table's rows, or if they
+        # do not fit and one of them has parts; else they fill the lines.
         self.check(('''
             const SInput input = { .Kind = FString("Content"), .Name = FString("Document"), .Hash = ContentHash, .Size = 0u, .Is = 1u };
             const SCase c { "a size no texture has", png, MakeSettings("MaxSize", "-1"), {}, "Settings.MaxSize", "MaxSize '-1' is no size" };
+            const SCase d { "a size no texture has", { 1, 2 }, MakeSettings("MaxSize", "-1"), {}, "Settings.MaxSize", "MaxSize '-1' is no size, at all" };
+            const SCase Table[] = { { "the first of all the empty ones", {} }, { "the second of all the empty ones", {} }, { "a third", { 3 } } };
+            const FString Names[] = { "one name that is long enough", "another name that is long enough", "a third name, long enough", "and a fourth one, too" };
             void F()
             {
             	for (const FStringView path : { FStringView("/Project/Materials/A.cookrhi"), FStringView("/Project/Materials/B.cookrhi") }) { Use(path); }
@@ -600,6 +642,24 @@ as
             const SCase c {
             	"a size no texture has", png, MakeSettings("MaxSize", "-1"), {}, "Settings.MaxSize", "MaxSize '-1' is no size"
             };
+            const SCase d {
+            	"a size no texture has",
+            	{ 1, 2 },
+            	MakeSettings("MaxSize", "-1"),
+            	{},
+            	"Settings.MaxSize",
+            	"MaxSize '-1' is no size, at all"
+            };
+            const SCase Table[] = {
+            	{ "the first of all the empty ones", {} },
+            	{ "the second of all the empty ones", {} },
+            	{ "a third", { 3 } }
+            };
+            const FString Names[] = {
+            	"one name that is long enough", "another name that is long enough", "a third name, long enough",
+            	"and a fourth one, too"
+            };
+
             void F ()
             {
             	for (const FStringView path :
@@ -658,6 +718,7 @@ as
             		}
             	});
             }
+
             CFoo::CFoo (CRegistry& InRegistry)
             	: Registry(InRegistry)
             	, Callback([this] (const SEvent& Event)
@@ -687,6 +748,7 @@ as
             {
             	Run();
             }
+
             void F ()
             {
             	const auto describe = [&Context, &Report] (
@@ -729,6 +791,243 @@ as
             	int A;
             };
             '''))
+
+    def test_operands_one_to_a_line(self):
+        # Three or more of one operator keep their lines, and the operator leads each.
+        self.check(('''
+            bool F()
+            {
+            	const bool bBoth = A.First == B.First
+            		&& A.Second == B.Second;
+            	const float Sum = A.X * B.X
+            	    + A.Y * B.Y
+            	    + A.Z * B.Z;
+            	return A.First == B.First ||
+            	       A.Second == B.Second || // so
+            	       A.Third == B.Third;
+            }
+            ''', '''
+            bool F ()
+            {
+            	const bool bBoth = A.First == B.First && A.Second == B.Second;
+            	const float Sum = A.X * B.X
+            		+ A.Y * B.Y
+            		+ A.Z * B.Z;
+            	return A.First == B.First
+            		|| A.Second == B.Second ||   // so
+            		A.Third == B.Third;
+            }
+            '''))
+
+    def test_literals_below_one_another(self):
+        self.check(('''
+            void F()
+            {
+            	Report(bRenamed ? FString::Format("{} of them were "
+            		"renamed", Count) : FString());
+            	Log << "what stands behind the sign, "
+            		"and what goes on below";
+            	Run("one "
+            		"two", [&] (int X) { Use(X); Stop(); });
+            }
+            ''', '''
+            void F ()
+            {
+            	Report(
+            		bRenamed
+            			? FString::Format(
+            				"{} of them were "
+            				"renamed",
+            				Count)
+            			: FString());
+            	Log << "what stands behind the sign, "
+            		"and what goes on below";
+            	Run("one "
+            		"two", [&] (int X)
+            	{
+            		Use(X);
+            		Stop();
+            	});
+            }
+            '''))
+
+    def test_members_of_one_statement(self):
+        # On one line below the line of its template or its attribute too. One of several lines has a blank line on either
+        # side, as an enum has; those of one line may stand together.
+        self.check(('''
+            class CPool
+            {
+            public:
+            	template <typename T>
+            	T* Get() { return static_cast<T*>(Find()); } // or null
+            	[[nodiscard]]
+            	int Count() const { return Number; }
+            	int First() const { return 1; }
+            	int Second() const { return 2; }
+            	void Reset(FStringView Why, const SPoolSettings& Settings, std::vector<SPoolEntry>& OutEntries) { Entries.clear(); }
+            	int Third;
+            	// What it drops.
+            	void Drop() { Entries.clear(); Third = 0; }
+            	enum class EKind { First, Second, TheThirdOfThem, TheFourthOfThem, TheFifthOfThem, TheSixthOfThem, TheSeventhOfThem };
+            	EKind Kind;
+            };
+            extern "C" int Free() { return 0; }
+            extern "C" int Another();
+            static_assert(sizeof(CPool) == 8);
+            ''', '''
+            class CPool
+            {
+            public:
+            	template <typename T>
+            	T* Get () { return static_cast<T*>(Find()); }   // or null
+
+            	[[nodiscard]]
+            	int Count () const { return Number; }
+
+            	int First () const { return 1; }
+            	int Second () const { return 2; }
+
+            	void Reset (FStringView Why, const SPoolSettings& Settings, std::vector<SPoolEntry>& OutEntries)
+            	{
+            		Entries.clear();
+            	}
+
+            	int Third;
+
+            	// What it drops.
+            	void Drop ()
+            	{
+            		Entries.clear();
+            		Third = 0;
+            	}
+
+            	enum class EKind
+            	{
+            		First,
+            		Second,
+            		TheThirdOfThem,
+            		TheFourthOfThem,
+            		TheFifthOfThem,
+            		TheSixthOfThem,
+            		TheSeventhOfThem
+            	};
+
+            	EKind Kind;
+            };
+
+
+            extern "C" int Free ()
+            {
+            	return 0;
+            }
+
+            extern "C" int Another ();
+            static_assert(sizeof(CPool) == 8);
+            '''))
+
+    def test_requirements(self):
+        self.check(('''
+            template <typename T>
+            concept CShort = requires (T X) { X.Run(); };
+            template <typename T>
+            concept CReader = std::is_class_v<T> && requires (const T& Reader, FString* OutError) {
+            	{ Reader.Read(OutError) } -> std::same_as<bool>;
+            	{ Reader.Name() };
+            	typename T::Type;
+            };
+            ''', '''
+            template <typename T>
+            concept CShort = requires (T X) { X.Run(); };
+            template <typename T>
+            concept CReader = std::is_class_v<T> && requires (const T& Reader, FString* OutError)
+            {
+            	{ Reader.Read(OutError) } -> std::same_as<bool>;
+            	{ Reader.Name() };
+            	typename T::Type;
+            };
+            '''))
+
+    def test_arguments_of_a_macro(self):
+        # At namespace scope: on one line below its parenthesis where they fit, else one to a line; so always where one is a
+        # macro's call or a literal.
+        self.check(('''
+            FRT_REFLECT_STRUCT(frt::test::datatypes::SWeapon, meta::DataAsset, meta::Version(3), meta::Upgrade(1, &frt::UpgradeWeapon))
+            FRT_REFLECT_END()
+            FRT_REFLECT_STRUCT(frt::test::datatypes::SWeapon, meta::DataAsset, meta::Version(3), meta::Upgrade(1, &frt::UpgradeWeapon), meta::Upgrade(2, &F))
+            FRT_REFLECT_END()
+            FRT_DECLARE_ENUM_REFLECTION(EMetaState, FRT_ENUM_ENTRY(EMetaState, Ok), FRT_ENUM_ENTRY(EMetaState, Broken), FRT_ENUM_ENTRY(EMetaState, Newer));
+            ''', '''
+            FRT_REFLECT_STRUCT(
+            	frt::test::datatypes::SWeapon, meta::DataAsset, meta::Version(3), meta::Upgrade(1, &frt::UpgradeWeapon))
+            FRT_REFLECT_END()
+            FRT_REFLECT_STRUCT(
+            	frt::test::datatypes::SWeapon,
+            	meta::DataAsset,
+            	meta::Version(3),
+            	meta::Upgrade(1, &frt::UpgradeWeapon),
+            	meta::Upgrade(2, &F))
+            FRT_REFLECT_END()
+            FRT_DECLARE_ENUM_REFLECTION(
+            	EMetaState,
+            	FRT_ENUM_ENTRY(EMetaState, Ok),
+            	FRT_ENUM_ENTRY(EMetaState, Broken),
+            	FRT_ENUM_ENTRY(EMetaState, Newer));
+            '''))
+
+    def test_a_block_is_no_list(self):
+        # The parser takes the one behind an `else` that an #if holds for a braced list, and the body of such a class.
+        self.check(('''
+            void F()
+            {
+            	if (A) { Stop(); }
+            #if FRT_X
+            	else
+            	{
+            		if (B) Run(1);
+            		Run(2);
+            	}
+            #endif
+            }
+            ''', '''
+            void F ()
+            {
+            	if (A)
+            	{
+            		Stop();
+            	}
+            #if FRT_X
+            	else
+            	{
+            		if (B)
+            		{
+            			Run(1);
+            		}
+            		Run(2);
+            	}
+            #endif
+            }
+            '''), ('''
+            class FRT_API(Core) CThing final : public CBase { public: CThing(int A); private: int A; };
+            ''', '''
+            class FRT_API(Core) CThing final : public CBase
+            {
+            public:
+            	CThing (int A);
+
+            private:
+            	int A;
+            };
+            '''))
+
+    def test_the_file_a_directive_names(self):
+        # The blanks in it count: clang-format puts some where a macro makes the name.
+        source = '#include TEXT_OF(Dir/A-B.h)   // why\n#include <Dir/A.h>\n#embed <Data/Table.bin>\nint A;\n'
+        self.assertEqual(laid_out(source.replace('int A', 'int  A').replace('#include', '#  include  ')), source)
+        self.assertIsNone(Style.lost(source.encode(), source.replace('#include', '# include').encode()))
+        self.assertEqual(Style.lost(source.encode(), source.replace('Dir/A-B', 'Dir / A-B').encode()), 1)
+        self.assertEqual(Style.lost(source.encode(), source.replace('Data/', 'Data / ').encode()), 3)
+        # A byte order mark does not hide that the first line is a directive.
+        self.assertEqual(Style.lost('\ufeff#define A (B)\nint C;\n'.encode(), '\ufeff#define A (B) int C;\n'.encode()), 1)
 
     def test_conditional_expressions_in_others(self):
         self.check(('''
@@ -950,12 +1249,14 @@ as
 \t// the lower half
 \t3u, 10u,7u,   10u,6u,7u,
 };
+
 enum class ECategory : uint8
 {
 \tUnassigned = 0,                     // Cn (the default)
 \tUppercaseLetter, LowercaseLetter,   // Lu Ll
 \tCount
 };
+
 const SCase Cases[] = {
 \t{ "a",      1 },
 \t{ "longer", 2 }
@@ -1019,7 +1320,11 @@ const std::array<float3, 2> Rows = { {
         rows = text.split('\n')[1:-2]
         self.assertEqual(rows, ['\t' + ', '.join(numbers[:10]) + ',', '\t' + ', '.join(numbers[10:]) + ',   // all',
                                 '\t1, 2,   // ' + 'x' * 120])
-        # An element that needs more than a line goes on below; the rows around it stay.
+        # An element that needs more than a line has its lines to itself; the rows around it stay.
+        named = f'{{ .Position = {{ 1, 2 }}, .Name = "{"x" * 60}", .Text = "{"y" * 20}", .Uv = {{ 7, 8 }} }}'
+        self.assertEqual(laid_out(f'const S A[] = {{\n\t1.f, 0.f,   0.f,\n\t{named}, 5.f,\n\t0.f, 0.f,   1.f\n}};\n'),
+                         'const S A[] = {\n\t1.f, 0.f,   0.f,\n\t{\n\t\t.Position = { 1, 2 },\n\t\t.Name = "' + 'x' * 60 + '",\n'
+                         '\t\t.Text = "' + 'y' * 20 + '",\n\t\t.Uv = { 7, 8 }\n\t},\n\t5.f,\n\t0.f, 0.f,   1.f\n};\n')
         x, y = '"' + 'x' * 60 + '"', '"' + 'y' * 60 + '"'
         self.assertEqual(laid_out(f'const S A[] = {{\n\t{{ "a", "b" }},   // one\n\t{{ {x}, {y} }},\n\t{{ "c", "d" }}\n}};\n'),
                          f'const S A[] = {{\n\t{{ "a", "b" }},   // one\n\t{{\n\t\t{x},\n\t\t{y}\n\t}},\n\t{{ "c", "d" }}\n}};\n')
@@ -1036,18 +1341,78 @@ const std::array<float3, 2> Rows = { {
             }
             ''')
         self.assertIn('\n\t\t{\n\t\t\t"one",\n\t\t\t[] (SWorld& W)\n\t\t\t{\n\t\t\t\tW.Add(1);\n', old)
-        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
-            worker = Style.Worker(Style.ENGINE_ROOT, scratch)
-            changes = [('bAny', 'bSome'), ('bProcessed', 'bReported'), ('A.end(),', 'A.end( ),'), ('isfinite', 'isnormal'),
-                       ('it is no number, not at all', 'there is no number, not at all'), ('mesh:Body', 'mesh:Arm'), ('CoreTypes::Get().Mesh', 'MeshType'),
-                       ('W.Add(1);', 'W.Add( 5 );'), ('W.Add(4);', 'W.Add(5);'), ('"two"', '"three"')]
-            wanted = [old.replace(a, b) for a, b in changes]
-            texts, unsettled = worker.settle([Style.Item(f'Src/{n}.cpp', old.encode(), new.encode())
-                                              for n, new in enumerate(wanted)])
-            for (a, b), new, text, lines in zip(changes, wanted, texts, unsettled):
-                with self.subTest(change=b):
-                    self.assertIsNone(lines)
-                    self.assertEqual(text.decode(), new.replace('( )', '()').replace('( 5 )', '(5)'))
+        self.check_edits(old, *((part, new, new.replace('( )', '()').replace('( 5 )', '(5)')) for part, new in (
+            ('bAny', 'bSome'), ('bProcessed', 'bReported'), ('A.end(),', 'A.end( ),'), ('isfinite', 'isnormal'),
+            ('it is no number, not at all', 'there is no number, not at all'), ('mesh:Body', 'mesh:Arm'),
+            ('CoreTypes::Get().Mesh', 'MeshType'), ('W.Add(1);', 'W.Add( 5 );'), ('W.Add(4);', 'W.Add(5);'), ('"two"', '"three"'))))
+        self.check_edits('''
+            void F ()
+            {
+            	const int code = Run(
+            		{
+            			"config", "core.hooksPath",
+            			"--type", "path"
+            		},
+            		Folder).ExitCode;
+            	const FString text = FString::Format(
+            		"the first line of a text that says {} and goes on for quite a while until the next", Name, Other).View();
+            }
+            ''', ('hooksPath', 'hooksPaths', 'hooksPaths'), ('"path"', '"paths"  ', '"paths"'), ('Name, Other', 'Name,First', 'Name, First'))
+
+    def test_a_change_beside_comments(self):
+        # Those on lines of their own stay where they are; those behind code keep one column.
+        self.check_edits('''
+            enum class EKind : uint8
+            {
+            	First,    // one
+            	Second,   // two
+            	// The ones below are the tool's.
+            	Third,   // three
+            	Last
+            };
+            ''', ('First,    // one\n\tSecond,', 'First,    // one\n\tAnother,', 'First,     // one\n\tAnother,'),
+            ('First,    // one', 'First1,    // one', 'First1,   // one'),
+            ('\tThird,', '\tNew, // new\n\tThird,', '\tNew,     // new\n\tThird,'), ('Third,   //', 'TheThird,//', 'TheThird,   //'))
+        self.check_edits('''
+            void F (int X)
+            {
+            	switch (X)
+            	{
+            		case 1:
+            			Load();   // the module first
+            			// Then what needs it.
+            			Start();
+            			break;
+            		case 2:
+            			Load();
+            			Stop();   // the last one
+            			// and so on
+            	}
+            }
+            ''', ('Load();   // the', 'Load( 1 );   // the', 'Load(1);   // the'), ('Stop();', 'Stop( 1 );', 'Stop(1);'))
+        self.check_edits('''
+            #if FRT_WITH_DEV_TOOLS   // as the tools are
+            // What only the tools need.
+            void F ();
+            #endif   // FRT_WITH_DEV_TOOLS
+            // What all need.
+            void G ();
+
+
+            class CFoo
+            {
+            #if FRT_X   // one
+            	// goes on
+            	int A;
+            #endif
+            	int B;   // why
+            			 // and more
+            	int C;
+            };
+            ''', ('void F ();', 'void  F ();', 'void F ();'), ('void G ();', 'void  G ();', 'void G ();'),
+            ('// What all need.', '// What all do need.', '// What all do need.'), ('int A;', 'int  A;', 'int A;'),
+            ('#endif   // FRT_WITH', '#endif // FRT_WITH', '#endif   // FRT_WITH'), ('int B;', 'int  B;', 'int B;'),
+            ('// and more', '// and so on', '// and so on'))
 
     def test_rows_no_change_touches(self):
         # With changed lines as the rule, a list stays byte for byte, unless the statement around it moves.
@@ -1156,12 +1521,23 @@ void F ()
                 return [super(Faulty, self).lay_out([item], [text.replace(b'Lost();', b'')])[0]
                         for item, text in zip(items, texts)]
 
+        class Stopping(Style.Worker):
+            def lay_out(self, items, texts):
+                if any(b'Stop' in text for text in texts):
+                    raise KeyError(7)
+                return super().lay_out(items, texts)
+
         with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
             items = [Style.Item('Src/Fine.cpp', None, b'void F() {\n  Kept();\n}\n'),
                      Style.Item('Src/Faulty.cpp', None, b'void F() {\n  Kept();\n  Lost();\n}\n')]
             fine, faulty = Faulty(Style.ENGINE_ROOT, scratch).check(items, True, False)
+            items[1].new = b'void F() { Stop(); }\n'
+            stopped = Stopping(Style.ENGINE_ROOT, scratch).check(items, True, False)
         self.assertEqual((fine.text, fine.lost), (b'void F ()\n{\n\tKept();\n}\n', None))
         self.assertEqual((faulty.text, faulty.unsettled, faulty.lost), (None, None, 3))
+        # Where the program itself stops, the other files are laid out all the same.
+        self.assertEqual((stopped[0].text, stopped[1].text), (fine.text, None))
+        self.assertEqual(stopped[1].unread, (1, 'Tools/Lint/Style.py stopped at it (KeyError: 7)'))
 
     def test_what_a_layout_may_change(self):
         old = (b'#define TWICE(X) \\\n\t((X) + (X))\n#if FRT_X\nstruct A : B { void F () override; };\n#endif\n'
@@ -1170,7 +1546,7 @@ void F ()
                 b'void G ()\n{\n\tif (a)\n\t{\n\t\tRun(\n\t\t\t"a  b", 1);   // why so\n\t}\n}\n')
         self.assertIsNone(Style.lost(old, old))
         self.assertIsNone(Style.lost(old, same))
-        for part, wrong, line in ((b'"a  b"', b'"a b"', 8), (b'// why so', b'// why', 8), (b'\n\t}\n}', b'\n}', 9),
+        for part, wrong, line in ((b'"a  b"', b'"a b"', 8), (b'// why so', b'// why', 8), (b'\n\t}\n}', b'\n}', 8),
                                   (b'void G', b'voidG', 6), (b', 1);', b', 1)', 8), (b'"a  b", 1)', b'1, "a  b")', 8),
                                   (b'(X))\n#if', b'(X)) #if', 2), (b'#endif\nvoid G ()', b'#endif void G ()', 5),
                                   (b'#if FRT_X\n', b'#if FRT_X\n#if FRT_Y\n', 4), (b'(X) + (X)', b'(X) +\n(X)', 2),
@@ -1183,13 +1559,15 @@ void F ()
         # clang-format puts braces around the body of an `if` that has none. Of code it cannot read, half an edit or a
         # macro it does not know, it gets the wrong part between them, and the text would mean something else.
         for body, line in (
-                ('for (int A : B)\n\t\tif (A)\n\t\t\tRun(1);\n#if FRT_EDITOR\n\t\telse\n\t\t\tRun(2);\n#endif', 9),
-                ('if (A)\n\t\tRun(1,\n#if FRT_EDITOR\n\t\t\t2);\n#else\n\t\t\t3);\n#endif', 7),
-                ('if (A)\n\t\tFRT_SUPPRESS_WARNING(4996)\n\t\tRun(1);', 5),
-                ('if (A)\n\t\tFRT_SUPPRESS_WARNING(4996)   // or a loop\n\t{\n\t\tRun(1);\n\t}', 4),
+                ('for (int A : B)\n\t\tif (A)\n\t\t\tRun(1);\n#if FRT_EDITOR\n\t\telse\n\t\t\tRun(2);\n#endif', 3),
+                ('if (A)\n\t\tRun(1,\n#if FRT_EDITOR\n\t\t\t2);\n#else\n\t\t\t3);\n#endif', 3),
+                ('if (A)\n\t\tFRT_SUPPRESS_WARNING(4996)\n\t\tRun(1);', 3),
+                ('if (A)\n\t\tFRT_SUPPRESS_WARNING(4996)   // or a loop\n\t{\n\t\tRun(1);\n\t}', 3),
                 ('if (A & EFlag::Shown) != EFlag::None)\n\t{\n\t\tRun(1);\n\t}', 3),
                 ('if (A && Has(B)))\n\t{\n\t\tRun(1);\n\t}', 3),
                 ('if (A) && (B)\n\t{\n\t\tRun(1);\n\t}', 3),
+                ('if (A)\n\t\tcheck_it(B)\n\tRun(1);', 3),
+                ('if (A)\n\t\tRun({\n\t\t// clang-format off\n\t\t\t1,  2\n\t\t// clang-format on\n\t\t});', 3),
                 ('if A:\n\t\tRun(1);', 3)):
             with self.subTest(body=body):
                 found = outcome(f'void F ()\n{{\n\t{body}\n\tRun(3);\n}}\n')
@@ -1205,6 +1583,18 @@ void F ()
             ('\tif (A) FRT_RUN(B);\n\t{ Run(1); }\n', '\tif (A)\n\t{\n\t\tFRT_RUN(B);\n\t}\n' + braced),
             ('#if FRT_X\n\tif (A) Run(1);\n#else\n\tif (B) Run(1);\n#endif\n',
              f'#if FRT_X\n\tif (A)\n{braced}#else\n\tif (B)\n{braced}#endif\n'))))
+
+    def test_a_brace_given_to_another_statement(self):
+        # Where only the lines above are laid out, clang-format gives the `}` of an outer statement to an `if` in it that has
+        # no braces: `++count` would leave the loop, and the `else` go to the other `if`.
+        loop = 'void F ()\n{\n\tfor (const SItem& item : Items)\n\t{\n\t\tif (item.bFree) continue;\n\t\t++count;\n\t}\n}\n'
+        choice = 'void F ()\n{\n\tif (B) Run(1);\n\telse Run(2);\n}\n'
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            for old, new in ((loop, loop.replace('\tfor', '\tif (bAll)\n\tfor')), (choice, choice.replace('\tif', '\tif (A)\n\tif')),
+                             (choice, choice.replace('\tif', '\tfor (int A : C)\n\tif'))):
+                with self.subTest(new=new):
+                    found, = Style.Worker(Style.ENGINE_ROOT, scratch).check([Style.Item('Src/A.cpp', old.encode(), new.encode())], True, False)
+                    self.assertEqual((found.text, found.unsettled, found.lost), (None, None, 3))
 
     def test_a_blank_that_parts_or_joins(self):
         old = (b'#define BOTH(A) (A)\n#define NONE (A)\nint F (int* A)\n{\n\treturn B - -1 + +C & &D | E->*F ? G::H : "%" PRIx64 L"x"sv;\n}\n'
@@ -1344,6 +1734,16 @@ class Flows(unittest.TestCase):
         code, output = self.repo.style('--staged')
         self.assertEqual((code, output), (0, ''))                        # idempotent
 
+    def test_whatever_git_shows(self):
+        # An empty line of a diff may come without its blank.
+        self.repo.git('config', 'diff.suppressBlankEmpty', 'true')
+        self.repo.write('Src/B.h', 'void Run ();\n\nvoid Stop ();\n')
+        self.repo.commit_all()
+        self.repo.write('Src/B.h', 'void Run ();\n\nvoid  Go ();\n')
+        code, output = self.repo.style('--fix')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.repo.read('Src/B.h'), b'void Run ();\r\n\r\nvoid Go ();\r\n')
+
     def test_naming_legacy_and_new(self):
         self.edit()
         text = self.repo.read('Src/A.h').decode().replace('struct Fresh_D { bool bReady; };',
@@ -1387,14 +1787,14 @@ class Flows(unittest.TestCase):
             template <typename T>
             struct is_looked_up { static constexpr bool bValue = false; };
             enum bare_kind { }; // NOLINT(naming)
-            void Free(int first_of_them, int second_of_them, int the_third_of_them, int the_fourth_of_them, int and_the_last_one); // NOLINT(naming)
+            void Free(int first_of_them, int second_of_them, int the_third_of_them, int the_fourth_of_them, int and_the_last_one_of_all); // NOLINT(naming)
             ''')
         self.repo.git('add', '-A')
         for _ in range(2):
             code, output = self.repo.style('--staged', '--fix')
             self.assertNotIn('NAME', output)
             self.assertEqual(code, 0, output)
-        self.assertIn('\tint and_the_last_one);   // NOLINT(naming)\n', self.repo.staged('Src/C.h'))
+        self.assertIn('\tint and_the_last_one_of_all);   // NOLINT(naming)\n', self.repo.staged('Src/C.h'))
         # A member's own does not speak for its class.
         self.repo.write('Src/D.h', 'struct Plain\n{\n\tint Value;   // NOLINT(naming)\n};\n')
         self.repo.git('add', '-A')
@@ -1646,6 +2046,13 @@ class WholeFiles(unittest.TestCase):
         text = self.hook('Src/B.h')
         self.assertIn('\tif (X)\n\t{\n\t\tUse(X);\n\t}\n}\n', text)
         self.assertIn('\nvoid Middle(int  count)\n', text)       # and nothing the edits left alone
+        # So too in a file the parser cannot read in full, here for a default argument.
+        self.repo.write('Src/C.h', 'static bool Stat (const int&, int* = nullptr) = delete;\nvoid F ()\n{\n\tRun();\n}\n')
+        self.repo.commit_all('C')
+        self.edit('Src/C.h', ('\tRun();', '\tif( X )\r\n\t{\r\n\tRun();'))
+        self.assertIn('\tif( X )\n\t{\n\tRun();\n}\n', self.hook('Src/C.h'))
+        self.edit('Src/C.h', ('\tRun();', '\tRun();\r\n\t}'))
+        self.assertIn('\tif (X)\n\t{\n\t\tRun();\n\t}\n}\n', self.hook('Src/C.h'))
         # A new file is laid out whole, once it can be read.
         self.repo.write('Src/New.h', 'template <typename T>\nstruct SNew { int  A;\n')
         self.assertEqual(self.hook('Src/New.h'), 'template <typename T>\nstruct SNew { int  A;\n')
@@ -1698,6 +2105,24 @@ class WholeFiles(unittest.TestCase):
             self.assertEqual(file.read_bytes(), before)
         finally:
             os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
+
+    @unittest.skipUnless(os.name == 'nt', 'a file is not held against others elsewhere')
+    def test_a_working_file_another_program_holds(self):
+        import ctypes
+        for path in ('Src/A.h', 'Src/B.h'):
+            self.edit(path, ('void Last (int X)', 'void Last(int  X)'))
+        self.repo.git('add', '-A')
+        create = ctypes.windll.kernel32.CreateFileW
+        create.restype = ctypes.c_void_p
+        held = create(str(self.repo.top / 'Src/A.h'), 0x80000000, 0, None, 3, 0, None)     # to read, shared with none
+        try:
+            code, output = self.repo.style('--staged', '--fix')
+        finally:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(held))
+        self.assertEqual(code, 0, output + self.repo.errors)
+        self.assertIn('Style: warning: Src/A.h: the working file could not be written', output)
+        self.assertIn('void Last (int X)', self.repo.staged('Src/A.h'))
+        self.assertIn(b'void Last (int X)', self.repo.read('Src/B.h'))
 
     def test_files_that_cannot_be_checked(self):
         self.repo.write('README.md', 'text\n')
