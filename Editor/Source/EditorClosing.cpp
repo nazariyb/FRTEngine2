@@ -27,11 +27,22 @@ enum class Button_E : uint8
 	return State != assets::AssetCommandState_E::Queued && State != assets::AssetCommandState_E::Running;
 }
 
-void NoteLosses (EditorDialog_D& Dialog)
+// What follows from the ticks as they are.
+void WriteNotes (EditorDialog_D& Dialog)
 {
 	const size_t lost =
 		std::ranges::count_if(Dialog.Lines, [] (const assets::PlanChoice_D& Line) { return !Line.bSelected; });
+	const size_t refused = std::ranges::count_if(
+		Dialog.Lines, [] (const assets::PlanChoice_D& Line) { return Line.bSelected && !Line.Refusal.IsEmpty(); });
 	Dialog.Notes.clear();
+	if (refused != 0u)
+	{
+		// Mostly the next try is refused as well: the ways out of it.
+		const bool bOne = refused == 1u;
+		Dialog.Notes.push_back(FString::Format(
+			"{} {} not saved. Untick {} to close without {} changes, or cancel and use Revert in the Inspector.",
+			refused, bOne ? "file was" : "files were", bOne ? "it" : "them", bOne ? "its" : "their"));
+	}
 	if (lost != 0u)
 	{
 		Dialog.Notes.push_back(FString::Format("Changes in {} {} will be lost.", lost, lost == 1u ? "file" : "files"));
@@ -112,7 +123,7 @@ void EditorClosing_T::Ask (
 	Step = Step_E::Asking;
 	AskUser(
 		std::move(dialog), [this] (const EditorDialog_D& Answered, uint32 Button) { TakeAnswer(Answered, Button); },
-		&NoteLosses);
+		&WriteNotes);
 }
 
 void EditorClosing_T::TakeAnswer (const EditorDialog_D& Dialog, uint32 Button)

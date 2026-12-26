@@ -3,8 +3,8 @@
 // - somebody to ask: one question names every document with changes, also one that has not taken its edit yet, all of them
 //   ticked; Cancel changes nothing, and the next wish asks anew;
 // - it ends only when what was ticked is saved: what was not is lost, and said before; a save that is refused brings the
-//   question back with the reason beside its file, and so does an edit that was made while it waited, also in a file whose
-//   changes were given up, but not one that waited already when they were;
+//   question back with the reason beside its file and the ways out of it, and so does an edit that was made while it waited,
+//   also in a file whose changes were given up, but not one that waited already when they were;
 // - nobody to ask: it ends, and the log names what is lost;
 // - it waits for the command at work, unless it is told not to.
 #include <gtest/gtest.h>
@@ -208,8 +208,14 @@ TEST(EditorClosingTest, ARefusedSaveBringsTheQuestionBackWithItsReason)
 	EXPECT_FALSE(lines[1].bSelected) << "what nobody wanted is not wanted now either";
 	EXPECT_EQ(world.World.GetDamageOnDisk(0u), "99");
 	EXPECT_EQ(world.World.GetDamageOnDisk(1u), "24");
+	// To save it again would be refused again.
+	constexpr FStringView kWaysOut =
+		"1 file was not saved. Untick it to close without its changes, or cancel and use Revert in the Inspector.";
+	EXPECT_EQ(
+		world.Question->Dialog.Notes, (std::vector<FString> { FString(kWaysOut), "Changes in 1 file will be lost." }));
 
 	ASSERT_NO_FATAL_FAILURE(world.Untick(0u));
+	EXPECT_EQ(world.Question->Dialog.Notes, (std::vector<FString> { "Changes in 2 files will be lost." }));
 	world.Press(kSave);
 	EXPECT_EQ(world.Run(), ClosingKind_E::SwitchProject) << "nothing is ticked: nothing is left to save";
 }
