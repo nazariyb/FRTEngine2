@@ -5,11 +5,11 @@
 #include <ctime>
 #include <fstream>
 #include <system_error>
+#include <thread>
 
 #include <Windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <shobjidl.h>
 
 #include "imgui.h"
 
@@ -20,6 +20,7 @@
 #include "Containers/WideString.h"
 #include "Engine/Engine.h"
 #include "Graphics/Render/Renderer.h"
+#include "Platform/FileDialog.h"
 #include "Platform/Platform.h"
 #include "Project/UserRegistry.h"
 #include "UI/ImGuiLayer.h"
@@ -103,55 +104,6 @@ int FilterNameCharacter (ImGuiInputTextCallbackData* Data)
 	const bool bAllowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 	return bAllowed ? 0 : 1;
 }
-
-// The shell's file dialog, on a thread of its own: it needs a single-threaded apartment, and the
-// manager keeps drawing meanwhile (the dialog disables its window, so nothing else happens).
-std::filesystem::path ShowFileDialog (HWND Owner, bool bFolder, const std::filesystem::path& StartDir)
-{
-	std::filesystem::path result;
-	const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-	IFileOpenDialog* dialog = nullptr;
-	if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
-	{
-		DWORD options = 0u;
-		dialog->GetOptions(&options);
-		dialog->SetOptions(options | FOS_FORCEFILESYSTEM | (bFolder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
-		if (bFolder)
-		{
-			dialog->SetTitle(L"Location of the new project");
-		}
-		else
-		{
-			const COMDLG_FILTERSPEC filter[] = { { L"FRTEngine projects (*.frtproject)", L"*.frtproject" } };
-			dialog->SetFileTypes(1u, filter);
-			dialog->SetTitle(L"Open a project");
-		}
-		IShellItem* start = nullptr;
-		if (!StartDir.empty()
-			&& SUCCEEDED(SHCreateItemFromParsingName(StartDir.c_str(), nullptr, IID_PPV_ARGS(&start))))
-		{
-			dialog->SetFolder(start);
-			start->Release();
-		}
-		IShellItem* item = nullptr;
-		if (SUCCEEDED(dialog->Show(Owner)) && SUCCEEDED(dialog->GetResult(&item)))
-		{
-			PWSTR path = nullptr;
-			if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-			{
-				result = path;
-				CoTaskMemFree(path);
-			}
-			item->Release();
-		}
-		dialog->Release();
-	}
-	if (SUCCEEDED(init))
-	{
-		CoUninitialize();
-	}
-	return result;
-}
 }
 
 
@@ -223,13 +175,7 @@ CProjectManager::CProjectManager (CEngine& InEngine, SProjectManagerRequest InRe
 	bShowNewProject = Recent.empty();
 }
 
-CProjectManager::~CProjectManager ()
-{
-	if (BrowseThread.joinable())
-	{
-		BrowseThread.join();
-	}
-}
+CProjectManager::~CProjectManager () = default;
 
 int CProjectManager::Run ()
 {
@@ -907,47 +853,60 @@ void CProjectManager::StartBrowse (EBrowse Kind)
 	{
 		return;
 	}
-	if (BrowseThread.joinable())
-	{
-		BrowseThread.join();
-	}
-	Browse = Kind;
-	bBrowseDone = false;
-	BrowseResult.clear();
-	const HWND owner = Engine.GetWindow()->GetHandle();
 	std::filesystem::path start =
 		Kind == EBrowse::Location ? Location.TryToPath().value_or(std::filesystem::path()) : std::filesystem::path();
 	if (!start.empty() && !Exists(start))
 	{
 		start = start.parent_path();
 	}
-	BrowseThread = std::thread([this, owner, Kind, start] ()
+	const auto answer = std::make_shared<BrowseAnswer_T>();
+	platform::FileDialogDesc_D dialog;
+	dialog.OwnerWindow = Engine.GetWindow()->GetHandle();
+	dialog.Folder = start;
+	if (Kind == EBrowse::Location)
 	{
-		BrowseResult = ShowFileDialog(owner, Kind == EBrowse::Location, start);
-		bBrowseDone = true;
-	});
+		dialog.Title = "Location of the new project";
+		dialog.bPickFolder = true;
+	}
+	else
+	{
+		dialog.Title = "Open a project";
+		dialog.FilterName = "FRTEngine projects (*.frtproject)";
+		dialog.FilterPatterns = "*.frtproject";
+	}
+	dialog.OnAnswer = [answer] (const std::vector<std::filesystem::path>& Picked)
+	{
+		answer->Picked = Picked.empty() ? std::filesystem::path() : Picked.front();
+		answer->bDone = true;
+	};
+	if (platform::ShowOpenFileDialog(std::move(dialog)))
+	{
+		Browse = Kind;
+		BrowseAnswer = answer;
+	}
 }
 
 void CProjectManager::UpdateBrowse ()
 {
-	if (Browse == EBrowse::None || !bBrowseDone)
+	if (Browse == EBrowse::None || !BrowseAnswer->bDone)
 	{
 		return;
 	}
-	BrowseThread.join();
+	const std::filesystem::path picked = BrowseAnswer->Picked;
 	const EBrowse kind = Browse;
 	Browse = EBrowse::None;
-	if (BrowseResult.empty())
+	BrowseAnswer.reset();
+	if (picked.empty())
 	{
 		return;
 	}
 	if (kind == EBrowse::Location)
 	{
-		Location = FString::FromPath(BrowseResult, EPathStyle::Preferred);
+		Location = FString::FromPath(picked, EPathStyle::Preferred);
 	}
 	else
 	{
-		Open(BrowseResult, false);
+		Open(picked, false);
 	}
 }
 

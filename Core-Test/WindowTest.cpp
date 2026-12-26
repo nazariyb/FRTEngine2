@@ -4,12 +4,22 @@
 // size off screen and back. Every window here is off screen: nothing shows while the tests run. On a desktop where
 // no place off screen has the primary monitor's DPI for a window's size (other monitors around the primary that
 // scale differently) the window stays on the screen, behind every other window, and the test is skipped.
+//
+// In dev builds also what the window tells its host: that someone wants to close it, which it does by itself only when nobody
+// listens, and which files were dropped on it, where.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
 
 #include <Windows.h>
 #include <ShellScalingApi.h>
+#include <shellapi.h>
+#include <ShlObj.h>
+
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
 
 #pragma comment(lib, "Shcore.lib")
 
@@ -176,5 +186,78 @@ TEST(WindowPresenceTest, ImmersiveModeGivesAnOffScreenWindowTheMonitorsSizeAndBa
 	EXPECT_EQ(GetWindowLongPtrW(window, GWL_STYLE) & WS_OVERLAPPEDWINDOW, static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
 	ExpectNotActivated(window);
 }
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// What the Explorer sends with WM_DROPFILES, which DragFinish frees.
+HDROP MakeDrop (const std::vector<std::filesystem::path>& Files, POINT Point)
+{
+	std::vector<WCHAR> names;   // each with its terminator, and one more behind the last
+	for (const std::filesystem::path& file : Files)
+	{
+		names.insert(names.end(), file.native().begin(), file.native().end());
+		names.push_back(0);
+	}
+	names.push_back(0);
+	const size_t size = sizeof(DROPFILES) + names.size() * sizeof(WCHAR);
+	const HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
+	uint8* const bytes = static_cast<uint8*>(GlobalLock(memory));
+	DROPFILES header = {};
+	header.pFiles = sizeof(DROPFILES);
+	header.pt = Point;
+	header.fWide = TRUE;
+	std::memcpy(bytes, &header, sizeof(header));
+	std::memcpy(bytes + sizeof(header), names.data(), names.size() * sizeof(WCHAR));
+	GlobalUnlock(memory);
+	return static_cast<HDROP>(memory);
+}
+}
+
+
+TEST(WindowEventsTest, ACloseRequestGoesToWhoeverListensAndTheWindowStaysOpen)
+{
+	COffScreenWindow test;
+	const HWND window = test.Window.GetHandle();
+	uint32 requests = 0u;
+	test.Window.CloseRequestEvent.Add([&requests] { ++requests; });
+	SendMessageW(window, WM_CLOSE, 0u, 0);
+	SendMessageW(window, WM_CLOSE, 0u, 0);
+	EXPECT_EQ(requests, 2u);
+	EXPECT_TRUE(IsWindow(window)) << "it closes when the listener ends the program, never by itself";
+}
+
+TEST(WindowEventsTest, AWindowThatNobodyListensToClosesByItself)
+{
+	COffScreenWindow test;
+	const HWND window = test.Window.GetHandle();
+	const SDelegateHandle listener = test.Window.CloseRequestEvent.Add([] {});
+	test.Window.CloseRequestEvent.Remove(listener);
+	SendMessageW(window, WM_CLOSE, 0u, 0);
+	EXPECT_FALSE(IsWindow(window));
+	MSG message = {};
+	EXPECT_TRUE(PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) << "and that ends the program's loop";
+}
+
+TEST(WindowEventsTest, DroppedFilesArriveWithTheirPoint)
+{
+	COffScreenWindow test;
+	const HWND window = test.Window.GetHandle();
+	std::vector<DroppedFiles_D> drops;
+	test.Window.PostDropFilesEvent.Add([&drops] (const DroppedFiles_D& Dropped) { drops.push_back(Dropped); });
+	EXPECT_EQ(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_ACCEPTFILES, 0)
+		<< "nothing is taken before it is asked for";
+	test.Window.AcceptDroppedFiles();
+	EXPECT_NE(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_ACCEPTFILES, 0);
+	const std::vector<std::filesystem::path> files = {
+		FString("C:\\Дані\\Плитка 瓷砖.png").ToPath(), FString("D:\\Model.gltf").ToPath()
+	};
+	SendMessageW(window, WM_DROPFILES, reinterpret_cast<WPARAM>(MakeDrop(files, POINT { 120, 45 })), 0);
+	ASSERT_EQ(drops.size(), 1u);
+	EXPECT_EQ(drops.front().Files, files);
+	EXPECT_EQ(drops.front().Point.x, 120);
+	EXPECT_EQ(drops.front().Point.y, 45);
+}
+#endif
 
 #endif   // !FRT_HEADLESS
