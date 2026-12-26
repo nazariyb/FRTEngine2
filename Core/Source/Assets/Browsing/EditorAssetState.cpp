@@ -350,6 +350,8 @@ EditorAssetStateText_D ParseEditorAssetState (FStringView Text)
 			state.Recent.push_back(std::move(assets));
 		}
 	}
+	// A person or a merge may have left them in another order than they are written in.
+	std::ranges::sort(state.Recent, {}, [] (const RecentAssets_D& Known) { return Known.Type.View(); });
 
 	static constexpr FStringLiteral kCsvKeys[] = { "Delimiter", "DecimalSign", "ForExcel" };
 	const reflect::HDataNode csv = reader.Find(root, "Csv");
@@ -410,8 +412,9 @@ struct EditorAssetStateFile_T::Writer_T
 			return;
 		}
 		LastNumber = Number;
-		FString error;
-		if (!platform::WriteFileAtomic(Path, Text, true, &error) && !std::exchange(bFailed, true))
+		// No text at all: the state has none. What the file says is better than nothing.
+		FString error = "it cannot be written as YAML";
+		if ((Text.IsEmpty() || !platform::WriteFileAtomic(Path, Text, true, &error)) && !std::exchange(bFailed, true))
 		{
 			log::Warning("editor", "what the asset panels remember is not saved: {}", error);
 		}

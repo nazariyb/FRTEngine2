@@ -5,7 +5,8 @@
 //   that makes no sense costs that value alone, and nothing of a hostile file gets through: no number that is none, no path
 //   that leaves its mount, no list without an end;
 // - the file is written when the state changed, at most once in kWriteInterval seconds, and once more at the end; the last
-//   state is the one that stays, also from a worker; a newer editor's file keeps every byte.
+//   state is the one that stays, also from a worker; a newer editor's file keeps every byte, and so does any file when the
+//   state has no text.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -138,6 +139,23 @@ TEST(EditorAssetStateTest, TheRecentAssetsOfAPickerAreTheNewestFirstAndEachOnce)
 	const std::vector<SAssetId>* const meshes = FindRecentAssets(state, "frt.Mesh");
 	ASSERT_NE(meshes, nullptr);
 	EXPECT_EQ(*meshes, (std::vector<SAssetId> { MakeId(1u) }));
+}
+
+TEST(EditorAssetStateTest, RecentAssetsInAnyOrderAreFoundAndWrittenInTheirs)
+{
+	EditorAssetState_D state = ParseEditorAssetState(
+		"FormatVersion: 1\nRecent:\n  frt.Texture: [7a000000000000000000000000000001]\n"
+		"  frt.Mesh: [7a000000000000000000000000000002]\n  Абетка: [7a000000000000000000000000000003]\n"
+		"  frt.Animation: [7a000000000000000000000000000004]\n").State;
+	ASSERT_EQ(state.Recent.size(), 4u);
+	for (const FStringView type : { "frt.Texture", "frt.Mesh", "Абетка", "frt.Animation" })
+	{
+		NoteRecentAsset(state, type, MakeId(9u));
+	}
+	EXPECT_EQ(state.Recent.size(), 4u) << "each type once";
+	const FString text = EmitEditorAssetState(state);
+	ASSERT_FALSE(text.IsEmpty());
+	EXPECT_EQ(ParseEditorAssetState(text).State, state) << text.CStr();
 }
 
 TEST(EditorAssetStateTest, WhatIsBrokenOrOfAnotherFormatGivesTheDefaults)
@@ -327,5 +345,23 @@ TEST(EditorAssetStateTest, ABrokenFileIsReplacedAndANewerEditorsKeepsEveryByte)
 		9.0f);
 	constexpr FStringView kNewer = "FormatVersion: 2\nBrowser: { Tiles: large }\n";
 	EXPECT_EQ(load(kNewer, 1u), kNewer);
+}
+
+TEST(EditorAssetStateTest, AStateWithoutATextLeavesTheFileAsItWas)
+{
+	const StateFolder_T folder("Без тексту");
+	EditorAssetStateFile_T file;
+	EditorAssetState_D state = file.Load(folder.File);
+	state.TileSize = 9.0f;
+	file.Update(state, 1.0);
+	const FString before = ReadText(folder.File);
+	ASSERT_FALSE(before.IsEmpty());
+	state.Recent = { { "frt.Mesh", { MakeId(1u) } }, { "frt.Mesh", { MakeId(2u) } } };
+	ASSERT_TRUE(EmitEditorAssetState(state).IsEmpty()) << "a map says no key twice";
+	const test::CLogCapture log;
+	file.Update(state, 100.0);
+	file.Flush(state);
+	EXPECT_EQ(ReadText(folder.File), before);
+	EXPECT_EQ(log.GetEntries().size(), 1u) << "said once";
 }
 #endif

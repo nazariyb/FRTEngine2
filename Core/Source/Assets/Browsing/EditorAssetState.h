@@ -48,7 +48,7 @@ struct EditorAssetState_D
 	bool bSortDescending = false;
 	std::vector<FString> ExpandedFolders;   // mount paths
 	// ---- the pickers ----
-	std::vector<RecentAssets_D> Recent;   // by type
+	std::vector<RecentAssets_D> Recent;   // in the order of the types' names
 	// ---- CSV files that are written ----
 	char CsvDelimiter = ',';     // ',', ';' or a tab
 	char CsvDecimalSign = '.';   // '.' or ','
@@ -77,6 +77,7 @@ struct EditorAssetStateText_D
 };
 
 
+// Empty: State has no text, since it names one type twice in Recent.
 [[nodiscard]] FRT_CORE_API FString EmitEditorAssetState (const EditorAssetState_D& State);
 // What Text leaves out keeps its default, and so does what cannot be read or does not make sense: a folder that is no mount
 // path, a tile a kilometre wide.
