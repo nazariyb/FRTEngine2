@@ -680,11 +680,18 @@ void CInspectorPanel::DrawCsvRow ()
 	}
 }
 
+void CInspectorPanel::Execute (EEditorCommand Command, const EditorContext_H& Context)
+{
+	(void)Command;
+	(void)Context;
+}
+
 void CInspectorPanel::Draw (assets::CDocumentSet& Documents)
 {
 	TakeRequests();
 	GInspected = Target.Id;
 	ReconcileDocuments(Documents);
+	bFocused = false;
 	if (!bOpen)
 	{
 		bWasVisible = false;
@@ -702,6 +709,7 @@ void CInspectorPanel::Draw (assets::CDocumentSet& Documents)
 	}
 	ImGui::SetNextWindowSize(ImVec2(440.0f, 560.0f), ImGuiCond_FirstUseEver);
 	const bool bVisible = ImGui::Begin(Name, &bOpen);
+	bFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 	bWasVisible = bVisible;
 	if (bVisible)
 	{

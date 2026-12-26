@@ -19,6 +19,10 @@ class CEngine;
 
 namespace frt::editor
 {
+enum class EEditorCommand : uint8;
+struct EditorContext_H;
+
+
 /**
  * The Data Browser (design §12.2, M5 piece L5): the registry as a spreadsheet, read-only, with nothing loaded. It only
  * draws its view model (assets::CDataView, Assets/Registry/DataView.h), which decides the rows, columns and cells:
@@ -46,6 +50,10 @@ public:
 
 	// Every frame (also when closed: it returns at once). The engine's registry, DDC and pool.
 	void Draw (CEngine& Engine);
+	// A command given while the panel has the focus (EditorPanels_T::Execute); one that is not the panel's does nothing.
+	void Execute (EEditorCommand Command, const EditorContext_H& Context);
+	// Whether it had the keyboard's focus when it was last drawn.
+	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
 	// The pool's queued reads dropped; before the engine's registry and pool go.
 	void ShutDown ();
 
@@ -83,5 +91,6 @@ private:
 	uint64 DrawnSignature = 0u;      // the column set the table was last drawn with
 	FString SyncedSortColumn;        // the sort the view and the table last agreed on
 	bool bSyncedDescending = false;
+	bool bFocused = false;
 };
 }

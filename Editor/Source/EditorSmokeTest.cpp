@@ -6668,7 +6668,13 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		|| (GetTextureSmoke().Edit != STextureSmoke::EEdit::Idle
 			&& GetTextureSmoke().Edit != STextureSmoke::EEdit::Done)
 		|| GetTextureSmoke().bWatching || AreModelEditsPending() || AreDccStepsPending() || GetReloadSmoke().bArmed;
-	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
+	const double now = platform::TimestampToSeconds(platform::ReadTimestamp());
+	if (NextStep == std::size(steps) && !bAwaiting)
+	{
+		Sequence.Update(now, check, log);
+	}
+	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && Sequence.IsDone()
+		&& !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;
 		// V20's smoke half (M6 piece L6): only the edit world's set holds Blank's scene, so the exit drops it to the soft
@@ -6691,7 +6697,14 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		const ImTextureData* atlas = ImGui::GetIO().Fonts->TexData;
 		Log(FString::Format("UI font atlas: {}x{}", atlas->Width, atlas->Height));
 		Log(Failures == 0u ? "PASSED" : FString::Format("FAILED: {} check(s)", Failures));
-		Engine.RequestQuit(Failures == 0u ? 0 : 2);
+		if (Sequence.CloseEditor(now, Failures != 0u, log))
+		{
+			bFinished = false;   // the step quits; if it does not in time, that fails and the run ends here after all
+		}
+		else
+		{
+			Engine.RequestQuit(Failures == 0u ? 0 : 2);
+		}
 	}
 }
 
@@ -6811,10 +6824,12 @@ void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
 	// A list made now, on a worker as the panel always makes it, against what validate's function returns for the same
 	// options over the same revision.
 	CAssetProblemsPanel& panel = Editor.GetProblemsPanel();
-	panel.RefreshNow(Engine);
+	panel.RefreshNow(Editor.MakeContext());
 	const std::shared_ptr<const assets::CRegistryView> view = registry->Acquire();
 	std::vector<SDiagnostic> expected;
-	assets::RunValidation(*view, assets::MakeProblemListOptions(*registry, nullptr, nullptr), expected);
+	const assets::SValidateOptions options = assets::MakeProblemListOptions(
+		*registry, Engine.GetAssetStage()->GetCodeUses(), Engine.GetAssetStage()->GetVcsStatusTable());
+	assets::RunValidation(*view, options, expected);
 	const std::vector<assets::SProblemEntry>& entries = panel.GetEntries();
 	bool bSame = panel.GetShownRevision() == view->GetRevision() && entries.size() == expected.size();
 	for (size_t i = 0u; bSame && i < entries.size(); ++i)
@@ -6824,7 +6839,7 @@ void CEditorSmokeTest::CheckProblemsPanel (CEditor& Editor, CEngine& Engine)
 	const assets::SValidationCounts counts = assets::CountValidation(expected);
 	panel.SetFilter(assets::SProblemFilter {});
 	// The panel's options, which are validate's but for the providers: the lifecycle's, none where no lifecycle runs.
-	const size_t providers = assets::MakeProblemListOptions(*registry, nullptr, nullptr).Providers.size();
+	const size_t providers = options.Providers.size();
 	Check(
 		bSame,
 		FString::Format(
@@ -6953,7 +6968,7 @@ void CEditorSmokeTest::GoToProblem (CEditor& Editor)
 {
 	if (!GoToQuery.IsEmpty())
 	{
-		Editor.GetProblemsPanel().GoTo(Editor.GetAssetsPanel(), GoToEntry);
+		Editor.GetProblemsPanel().GoTo(Editor.MakeContext(), GoToEntry);
 	}
 }
 

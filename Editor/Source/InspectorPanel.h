@@ -31,6 +31,10 @@ class CRegistryView;
 
 namespace frt::editor
 {
+enum class EEditorCommand : uint8;
+struct EditorContext_H;
+
+
 // What the inspector shows: a data asset, or one row of a table, named as the registry names it.
 struct SInspectorTarget
 {
@@ -138,6 +142,10 @@ public:
 	void ShutDown ();
 	// Every frame (also when closed: it takes requests then, and returns).
 	void Draw (assets::CDocumentSet& Documents);
+	// A command given while the panel has the focus (EditorPanels_T::Execute); one that is not the panel's does nothing.
+	void Execute (EEditorCommand Command, const EditorContext_H& Context);
+	// Whether it had the keyboard's focus when it was last drawn.
+	[[nodiscard]] bool HasFocus () const noexcept { return bFocused; }
 	// Shows Target (opening its document at the next Draw) and opens the panel.
 	void Open (const SInspectorTarget& Target);
 	[[nodiscard]] const SInspectorTarget& GetTarget () const noexcept { return Target; }
@@ -172,5 +180,6 @@ private:
 	uint64 ReconciledDocumentRevision = 0u;   // the newest document revision then
 	bool bFocusNextDraw = false;
 	bool bWasVisible = false;
+	bool bFocused = false;
 };
 }

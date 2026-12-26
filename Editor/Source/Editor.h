@@ -6,13 +6,18 @@
 #include "CoreTypes.h"
 #include "GameInstance.h"
 #include "Containers/String.h"
+#include "Functional/MulticastDelegate.h"
 #include "Graphics/Camera.h"
 #include "Graphics/Render/Scene/WorldExtraction.h"
+#include "Assets/AssetId.h"
+#include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "UI/DebugTools.h"
 
 #include "CursorCapture.h"
 #include "EditorCommands.h"
+#include "EditorContext.h"
+#include "EditorDialogs.h"
 #include "EditorInput.h"
 #include "EditorLayout.h"
 #include "EditorPanels.h"
@@ -72,7 +77,9 @@ class CEditorSmokeTest;
  * The asset stage (Engine/AssetStage.h) serves it as it serves the launcher: the first BuildWorld
  * waits for the registry's initial scan; BuildWorld, the frame's commands and a module reload are
  * loading phases (design §8.11); the inspector's edits load as transient builds of the documents'
- * working copies, never written to the DDC (CAssetStage::UpdateTransientBuilds).
+ * working copies, never written to the DDC (CAssetStage::UpdateTransientBuilds). It also runs the asset commands and keeps
+ * the tables of version control's status and of the code's uses, which only the editor asks for
+ * (CAssetStage::StartAssetCommands): it has the documents and the selection that the commands work on.
  *
  * The editor's own input is plain key bindings (CEditorInput, Editor/Config/EditorInput.ini):
  * chords that run commands, and keys that move the Scene camera, which navigates the way
@@ -126,6 +133,8 @@ public:
 	// The open data documents and their command queue, applied at the start of each frame; their edits load as transient
 	// builds (M6 decision 25, CAssetStage::UpdateTransientBuilds).
 	assets::CDocumentSet& GetDocuments () { return Documents; }
+	// What the panels are handed (EditorContext_H), for one call.
+	[[nodiscard]] EditorContext_H MakeContext ();
 	// Newer builds of the game module loaded so far.
 	uint32 GetGameReloads () const { return GameReloads; }
 	// Whether the asset registry's initial scan was complete when the first BuildWorld ran (design §5.4: game code
@@ -136,6 +145,9 @@ public:
 	void PollGameModuleNow () { NextGamePoll = 0.0; }
 
 private:
+	// The asset stage's part that an editor needs (CAssetStage::StartAssetCommands), and version control asked again whenever
+	// the window gets the focus. Without a project's registry: neither.
+	void StartAssetCommands ();
 	void ApplyCommands ();
 	void ForgetClosedViewports ();
 	void ApplyCommand (const SEditorCommand& Command);
@@ -196,7 +208,11 @@ private:
 	// The inspector's documents (declared before the panels, whose inspector's accessor reads them, so they go first).
 	CEditorDocumentHost DocumentHost;
 	assets::CDocumentSet Documents;
+	assets::AssetSelection_T Selection;
+	assets::SAssetId FocusedDocument;   // EditorContext_H::FocusedDocument
+	EditorDialogs_T Dialogs;
 	EditorPanels_T Panels;
+	SDelegateHandle FocusGained;   // the window's, while the asset commands run
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 

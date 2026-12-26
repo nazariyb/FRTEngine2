@@ -15,7 +15,11 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Window.h"
 #include "WorldScene.h"
+#include "Assets/Meta/AssetCommandRunner.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Vcs/VcsStatusTable.h"
 #include "Engine/AssetStage.h"
+#include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "Engine/LaunchConfig.h"
@@ -100,6 +104,7 @@ bool CEditor::StartUp ()
 	// Decision 25: after a module reload, every document with unsaved edits builds them again over the new types (the
 	// barrier released the types their builds were made of).
 	stage.SetDirtyDocumentsHook([this] { Engine.GetAssetStage()->UpdateTransientBuilds(Documents, true); });
+	StartAssetCommands();
 	ApplyRenderLaunchConfig(config, renderer);
 
 	// The Scene view starts where the game's camera is, then goes its own way.
@@ -146,7 +151,14 @@ void CEditor::ShutDown ()
 		stage->SetDirtyDocumentsHook({});
 	}
 	// First, while everything the panels' jobs read still stands.
+	Dialogs.ShutDown();
 	Panels.ShutDown();
+	// The commands write what the documents and the selection hold.
+	Engine.GetWindow()->PostGainFocusEvent.Remove(FocusGained);
+	if (CAssetStage* stage = Engine.GetAssetStage())
+	{
+		stage->StopAssetCommands();
+	}
 	// A first check-out on the pool uses a VCS provider: waited for before the registry and the providers go.
 	Documents.ShutDown();
 	if (const size_t dirty = Documents.GetDirtyDocuments().size(); dirty != 0u)
@@ -166,6 +178,47 @@ void CEditor::ShutDown ()
 	EditWorldAssets->Clear();
 	SmokeTest.reset();
 	bStarted = false;
+}
+
+void CEditor::StartAssetCommands ()
+{
+	assets::AssetCommandsDesc_D desc;
+	desc.Documents = &Documents;
+	desc.Selection = &Selection;
+	if (CAutomation::IsScriptedRun(Engine.GetConfig()))
+	{
+		desc.OpenFile = [] (const std::filesystem::path& File)
+		{
+			log::Info("editor", "a scripted run opens no file: {}", FString::FromPath(File));
+			return true;
+		};
+	}
+	CAssetStage& stage = *Engine.GetAssetStage();
+	if (stage.StartAssetCommands(desc))
+	{
+		// Whoever comes back to the editor may have committed, pulled or locked something meanwhile.
+		FocusGained = Engine.GetWindow()->PostGainFocusEvent.Add([&stage]
+		{
+			if (assets::VcsStatusTable_T* table = stage.GetVcsStatusTable())
+			{
+				table->Request();
+			}
+		});
+	}
+}
+
+EditorContext_H CEditor::MakeContext ()
+{
+	EditorContext_H context { Engine, Panels, Dialogs, Selection, Documents, FocusedDocument };
+	if (const assets::CAssetRegistry* registry = Engine.GetAssetRegistry())
+	{
+		context.View = registry->Acquire();
+	}
+	const CAssetStage& stage = *Engine.GetAssetStage();
+	context.Commands = stage.GetAssetCommands();
+	context.VcsStatus = stage.GetVcsStatusTable();
+	context.CodeUses = stage.GetCodeUses();
+	return context;
 }
 
 int CEditor::Run ()
@@ -251,7 +304,9 @@ int CEditor::Run ()
 		// Also under a fullscreen viewport: a docked window left out for a frame gives up its
 		// dock node, and the layout would come back rearranged.
 		Tools.Draw(tools);
-		Panels.Draw(EditorContext_H { Engine, Documents });
+		const EditorContext_H context = MakeContext();
+		Panels.Draw(context);
+		Dialogs.Draw(context);
 
 		// ---- input: routed from what the panels reported ----
 		HandleShortcuts();
@@ -378,6 +433,8 @@ int32 CEditor::ResolveViewport (EViewportTarget Target) const
 
 void CEditor::ApplyCommands ()
 {
+	// What the last frame selected, before the commands that it gave for it.
+	(void)Selection.ApplyPending();
 	// Editor commands are a loading phase (design §8.11): what one loads (Play's BeginPlay) is batched, and waited for at the
 	// phase's end, which costs nothing when nothing was requested.
 	assets::SLoadingPhaseScope phase = Engine.GetAssets().GetStreamableManager().BeginLoadingPhase("EditorCommands");
@@ -392,6 +449,10 @@ void CEditor::ApplyCommands ()
 	// tree changes while a panel draws from it. Then what they changed loads (decision 25): a document's edits as a transient
 	// build of its working copy, swapped into the loaded asset in a later Pump.
 	(void)Documents.ApplyPending();
+	if (!ImGui::IsAnyItemActive())
+	{
+		Documents.EndLostInteraction();
+	}
 	Engine.GetAssetStage()->UpdateTransientBuilds(Documents);
 }
 
@@ -495,7 +556,7 @@ void CEditor::ApplyCommand (const SEditorCommand& Command)
 			Engine.RequestQuit(0);
 			break;
 		}
-		default: break;
+		default: Panels.Execute(Command.Id, MakeContext()); break;
 	}
 }
 
@@ -726,6 +787,10 @@ void CEditor::DrawMainMenu ()
 		{
 			Execute(EEditorCommand::Exit);
 		}
+		ImGui::EndMenu();
+	}
+	if (ImGui::BeginMenu("Edit"))
+	{
 		ImGui::EndMenu();
 	}
 	if (ImGui::BeginMenu("View"))

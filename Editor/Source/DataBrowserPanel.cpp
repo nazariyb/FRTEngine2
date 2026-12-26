@@ -161,14 +161,22 @@ bool CDataBrowserPanel::SaveView (CEngine& Engine)
 	return true;
 }
 
+void CDataBrowserPanel::Execute (EEditorCommand Command, const EditorContext_H& Context)
+{
+	(void)Command;
+	(void)Context;
+}
+
 void CDataBrowserPanel::Draw (CEngine& Engine)
 {
+	bFocused = false;
 	if (!bOpen)
 	{
 		return;
 	}
 	ImGui::SetNextWindowSize(ImVec2(960.0f, 480.0f), ImGuiCond_FirstUseEver);
 	const bool bVisible = ImGui::Begin(Name, &bOpen);
+	bFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 	if (bVisible)
 	{
 		assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
