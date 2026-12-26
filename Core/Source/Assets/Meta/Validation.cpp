@@ -19,6 +19,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Meta/ValidationImpl.h"
 #include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
@@ -89,45 +90,11 @@ constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 	return GetMetaSource(Path).value_or(Path);
 }
 
-[[nodiscard]] bool IsTracked (const SVcsStatus& Status) noexcept
-{
-	return Status.State != EVcsState::Untracked;
-}
 
-
-class CValidation
+class CValidation : private ValidationRun_T
 {
 public:
-	CValidation (const CRegistryView& InView, const SValidateOptions& InOptions)
-		: View(InView)
-		, Options(InOptions)
-		, Mounts(*InOptions.Mounts)
-	{
-		const std::span<const SMount> mounts = Mounts.GetMounts();
-		InScopeMount.assign(mounts.size(), Options.Scope.empty() ? 1u : 0u);
-		for (const MountId mount : Options.Scope)
-		{
-			if (mount < InScopeMount.size())
-			{
-				InScopeMount[mount] = 1u;
-			}
-		}
-		Providers.assign(mounts.size(), nullptr);
-		for (const auto& [mount, provider] : Options.Providers)
-		{
-			if (mount < Providers.size() && provider != nullptr && provider->GetName() != "None")
-			{
-				Providers[mount] = provider;
-			}
-		}
-		if (Options.Paths.has_value())
-		{
-			for (const FString& path : *Options.Paths)
-			{
-				FoldedPaths.push_back(FString(GetAssetOf(path)).FoldCase());
-			}
-		}
-	}
+	using ValidationRun_T::ValidationRun_T;
 
 	void Run (std::vector<SDiagnostic>& Out)
 	{
@@ -197,6 +164,8 @@ public:
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
 		CheckFormerNames();
+		CheckNames();
+		CheckCode();
 		CheckDataValidators();
 		CheckInputActionKinds();
 		ApplyValidation();
@@ -245,49 +214,9 @@ private:
 	};
 
 
-	struct SPair
-	{
-		MountId Mount = InvalidMountId;
-		FString Source;   // mount paths
-		FString Meta;
-	};
-
-
-	const CRegistryView& View;
-	const SValidateOptions& Options;
-	const CMountTable& Mounts;
-	std::vector<uint8> InScopeMount;
-	std::vector<IVcsProvider*> Providers;
-	std::vector<FString> FoldedPaths;
-	std::vector<SDiagnostic> Own;
 	std::vector<std::pair<std::filesystem::path, std::vector<FString>>> RootLedgers;   // MIG002: each owner root's recorded steps
 	std::map<SGuid, std::optional<ETextureColorSpace>> TextureSpaces;                  // MIG002: a texture's main space, once
 	TStringMap<SModelMaterials> ModelMaterials;                                        // MIG002: each model's Remap and labels, once
-
-	[[nodiscard]] const SMount* MountOf (FStringView Subject) const noexcept
-	{
-		return Mounts.Find(GetMountNameOf(Subject));
-	}
-
-	[[nodiscard]] bool IsInMountScope (FStringView Subject) const noexcept
-	{
-		const SMount* mount = MountOf(Subject);
-		return mount != nullptr && mount->Id < InScopeMount.size() && InScopeMount[mount->Id] != 0u;
-	}
-
-	[[nodiscard]] bool IsInPaths (FStringView Subject) const
-	{
-		if (!Options.Paths.has_value())
-		{
-			return true;
-		}
-		const FString folded = FString(GetAssetOf(Subject)).FoldCase();
-		return std::any_of(
-			FoldedPaths.begin(), FoldedPaths.end(),
-			[&] (const FString& Path) { return IsMountPathAtOrBelow(folded, Path, true); });
-	}
-
-	[[nodiscard]] bool IsInScope (FStringView Subject) const { return IsInMountScope(Subject) && IsInPaths(Subject); }
 
 	// RootMountPath is one of Options.StagedRuleMounts (ASCII and Unicode case folded, as mount names are).
 	[[nodiscard]] bool IsStagedRuleMount (FStringView RootMountPath) const
@@ -325,32 +254,6 @@ private:
 			}
 		}
 		return FString("/Project");
-	}
-
-	// File per the diagnostics convention for a file's or folder's mount path; empty for a mount root or no mount.
-	[[nodiscard]] FString GetSourceFileOf (FStringView MountPath) const
-	{
-		FStringView mountName;
-		FStringView relative;
-		if (const SMount* mount = MountOf(MountPath);
-			mount != nullptr && SplitMountPath(MountPath, mountName, relative) && !relative.IsEmpty())
-		{
-			return mount->GetSourceFile(relative);
-		}
-		return FString();
-	}
-
-	// A V-only problem about Subject (a file's or folder's mount path), File per the diagnostics convention.
-	SDiagnostic& Add (ESeverity Severity, uint32 Code, FStringView Subject, FString Message, FStringView FieldPath = {})
-	{
-		SDiagnostic& problem = Own.emplace_back();
-		problem.Severity = Severity;
-		problem.Code = Code;
-		problem.Subject = FString(Subject);
-		problem.FieldPath = FString(FieldPath);
-		problem.Message = std::move(Message);
-		problem.File = GetSourceFileOf(Subject);
-		return problem;
 	}
 
 	// ---- Metas ----
@@ -612,90 +515,6 @@ private:
 					"a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
 					"add its folder to Directories",
 					GetTypeName(asset.Type), missed->Directories, missed->Source));
-		}
-	}
-
-	// ---- VCS003: one StatusOf per provider over every pair in scope ----
-
-	void AddPair (const SFileData& Source, std::vector<SPair>& Pairs) const
-	{
-		if (Source.Mount >= Providers.size() || Providers[Source.Mount] == nullptr)
-		{
-			return;
-		}
-		FString meta = GetMetaPath(Source.MountPath);
-		if (const std::optional<uint32> row = View.FindMetaOfSource(Source.MountPath); row.has_value())
-		{
-			SFileData data;
-			if (View.GetFile(*row, data))
-			{
-				meta = FString(data.MountPath);   // as spelled on disk
-			}
-		}
-		Pairs.push_back(SPair { Source.Mount, FString(Source.MountPath), std::move(meta) });
-	}
-
-	void CheckTracking (std::span<const SPair> Pairs)
-	{
-		std::map<MountId, std::vector<const SPair*>> byMount;
-		for (const SPair& pair : Pairs)
-		{
-			byMount[pair.Mount].push_back(&pair);
-		}
-		std::map<IVcsProvider*, std::vector<const SPair*>> byProvider;
-		for (const auto& [mount, pairs] : byMount)
-		{
-			std::vector<const SPair*>& list = byProvider[Providers[mount]];
-			list.insert(list.end(), pairs.begin(), pairs.end());
-		}
-		for (const auto& [provider, pairs] : byProvider)
-		{
-			std::vector<FString> files;
-			std::vector<const SPair*> asked;
-			for (const SPair* pair : pairs)
-			{
-				const std::optional<std::filesystem::path> source = Mounts.FromMountPath(pair->Source);
-				const std::optional<std::filesystem::path> meta = Mounts.FromMountPath(pair->Meta);
-				if (source.has_value() && meta.has_value())
-				{
-					files.push_back(FString::FromPath(*source));
-					files.push_back(FString::FromPath(*meta));
-					asked.push_back(pair);
-				}
-			}
-			std::vector<SVcsStatus> status;
-			const SVcsResult result = provider->StatusOf(files, status);
-			if (result.Error != EVcsError::None || status.size() != files.size())
-			{
-				continue;   // nothing is known: no finding
-			}
-			for (size_t i = 0u; i < asked.size(); ++i)
-			{
-				const bool bSource = IsTracked(status[2u * i]);
-				const bool bMeta = IsTracked(status[2u * i + 1u]);
-				if (bSource == bMeta)
-				{
-					continue;
-				}
-				const FString command = provider->GetAddCommand(files[2u * i + (bSource ? 1u : 0u)]);
-				const FString hint = command.IsEmpty() ? FString() : FString::Format(" ({})", command);
-				SDiagnostic& problem = Add(ESeverity::Warning, Vcs003, asked[i]->Source,
-					bSource
-						? FString::Format(
-							"generated locally: commit it. '{}' is tracked and its meta is not{}",
-							ToDisplayText(asked[i]->Source), hint)
-						: FString::Format(
-							"'{}' is not tracked and its meta is: add it{}", ToDisplayText(asked[i]->Source), hint));
-				// File names the half the VCS does not track, the one to add (the problems panel's fix-it).
-				FStringView mountName;
-				FStringView relative;
-				const FStringView untracked = bSource ? asked[i]->Meta.View() : asked[i]->Source.View();
-				if (const SMount* mount = MountOf(untracked);
-					mount != nullptr && SplitMountPath(untracked, mountName, relative))
-				{
-					problem.File = mount->GetSourceFile(relative);
-				}
-			}
 		}
 	}
 
@@ -1387,6 +1206,90 @@ private:
 		}
 	}
 };
+}
+
+
+ValidationRun_T::ValidationRun_T (const CRegistryView& InView, const SValidateOptions& InOptions)
+	: View(InView)
+	, Options(InOptions)
+	, Mounts(*InOptions.Mounts)
+{
+	const std::span<const SMount> mounts = Mounts.GetMounts();
+	InScopeMount.assign(mounts.size(), Options.Scope.empty() ? 1u : 0u);
+	for (const MountId mount : Options.Scope)
+	{
+		if (mount < InScopeMount.size())
+		{
+			InScopeMount[mount] = 1u;
+		}
+	}
+	Providers.assign(mounts.size(), nullptr);
+	for (const auto& [mount, provider] : Options.Providers)
+	{
+		if (mount < Providers.size() && provider != nullptr && provider->GetName() != "None")
+		{
+			Providers[mount] = provider;
+		}
+	}
+	if (Options.Paths.has_value())
+	{
+		for (const FString& path : *Options.Paths)
+		{
+			FoldedPaths.push_back(FString(GetAssetOf(path)).FoldCase());
+		}
+	}
+}
+
+const SMount* ValidationRun_T::MountOf (FStringView Subject) const noexcept
+{
+	return Mounts.Find(GetMountNameOf(Subject));
+}
+
+bool ValidationRun_T::IsInMountScope (FStringView Subject) const noexcept
+{
+	const SMount* mount = MountOf(Subject);
+	return mount != nullptr && mount->Id < InScopeMount.size() && InScopeMount[mount->Id] != 0u;
+}
+
+bool ValidationRun_T::IsInPaths (FStringView Subject) const
+{
+	if (!Options.Paths.has_value())
+	{
+		return true;
+	}
+	const FString folded = FString(GetAssetOf(Subject)).FoldCase();
+	return std::any_of(
+		FoldedPaths.begin(), FoldedPaths.end(),
+		[&] (const FString& Path) { return IsMountPathAtOrBelow(folded, Path, true); });
+}
+
+FString ValidationRun_T::GetSourceFileOf (FStringView MountPath) const
+{
+	FStringView mountName;
+	FStringView relative;
+	if (const SMount* mount = MountOf(MountPath);
+		mount != nullptr && SplitMountPath(MountPath, mountName, relative) && !relative.IsEmpty())
+	{
+		return mount->GetSourceFile(relative);
+	}
+	return FString();
+}
+
+SDiagnostic& ValidationRun_T::Add (
+	ESeverity Severity,
+	uint32 Code,
+	FStringView Subject,
+	FString Message,
+	FStringView FieldPath)
+{
+	SDiagnostic& problem = Own.emplace_back();
+	problem.Severity = Severity;
+	problem.Code = Code;
+	problem.Subject = FString(Subject);
+	problem.FieldPath = FString(FieldPath);
+	problem.Message = std::move(Message);
+	problem.File = GetSourceFileOf(Subject);
+	return problem;
 }
 
 
