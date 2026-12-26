@@ -108,7 +108,7 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 
 bool GetAssetBuildPlan (const CRegistryView& View, SRecordId Asset, SRecordBuildPlan& Out)
 {
-	// The asset record the (sub)asset belongs to, as MakePlan resolves it (BuildService.cpp): its file's status and its
+	// The asset record the (sub)asset belongs to, as MakePlan resolves it (BuildServicePlan.cpp): its file's status and its
 	// sub-entries are that record's.
 	const SRecordId owner = View.GetOwner(Asset);
 	SAssetData data;

@@ -112,7 +112,7 @@ constexpr double BuildTimeoutSeconds = 600.0;
 // The step's build service's workers: enough for a root's materials, without a second machine-wide pool.
 constexpr uint32 MaxBuildThreads = 8u;
 // The passes that build again the transient builds a repair left failed (Compare): the build service's own bound on a
-// request's runs after repairs (BuildService.cpp, MaxUpstreamRepairRetries), one level of a base chain each.
+// request's runs after repairs (BuildServiceImpl.h, kMaxUpstreamRepairRetries), one level of a base chain each.
 constexpr uint32 MaxRepairPasses = 3u;
 
 // The forced-mismatch seam (SetModelMaterialsRecordedMetallicForTest): the document whose recorded defaults read with

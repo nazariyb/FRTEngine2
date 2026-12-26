@@ -429,7 +429,7 @@ struct CRegistryCatalog::SImpl
 
 	/**
 	 * What the asset Id loads from, hashed (decision 37; NoRecord when the view has none): everything of its record and its
-	 * file the build service reads to plan and key its build (BuildService.cpp MakePlan) and the manager to make its slot
+	 * file the build service reads to plan and key its build (BuildServicePlan.cpp) and the manager to make its slot
 	 * and walk its closure - its asset type, reflected type, the flags its producer set, a table's row type (Find's), a
 	 * sub-entry's label, its edges as they resolve now, a primary asset's bundle members (which bundle a target is in: a
 	 * type whose field moved to another bundle changes that alone), and of its file's asset record the importer, its

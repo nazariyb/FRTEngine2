@@ -35,7 +35,7 @@
 //   the Translate step, one mismatch counted; from an empty DDC over a kept BuildState (a fresh FRT_DDC_DIR, a collected DDC)
 //   the intermediate its checks read, and the main asset's output a ".tupl" record's check reads through GetUpstream (the
 //   test family's Test.Upstream), are state hits with no record behind them: each is repaired (decision 36) and the checks
-//   that failed on it run again, MaxUpstreamRepairRetries times at most, so every check passes;
+//   that failed on it run again, kMaxUpstreamRepairRetries times at most, so every check passes;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
 //   holds - no second translation - in this service and the next; a transient build of the record's main asset fails on
 //   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
@@ -2514,9 +2514,9 @@ TEST_F(BuildServiceTranslateTest, AStepWhoseUpstreamFailedSaysWhyThatUpstreamFai
 // its record's Translate step, a state hit of BuildState with no record behind it in this DDC; the check of a step that
 // reads the main asset through GetUpstream (the Test.Upstream reader) reads a state hit of that asset's step, whose record
 // is not there either. Each check reports what it found unreadable, gets decision 36's repair of it (the intermediate, then
-// the main asset's output, built again into the DDC) and is requested again, at most MaxUpstreamRepairRetries times in a
-// row, as a Store step's request is (CommitStore): every check passes. The intermediate is built once more, beside its own
-// check's two runs, and only the checks that ended are counted. (Seen failing at 41658316: each of the record's three
+// the main asset's output, built again into the DDC) and is requested again, at most kMaxUpstreamRepairRetries times in
+// a row, as a Store step's request is (CommitStore): every check passes. The intermediate is built once more, beside its
+// own check's two runs, and only the checks that ended are counted. (Seen failing at 41658316: each of the record's three
 // checks Failed with "its Translate step's stored intermediate is not readable from the DDC: it is built again", and the
 // reader's on its input 'A:'; the repairs were armed but no check ran again.)
 TEST_F(BuildServiceTranslateTest, ADeterminismCheckFromAnEmptyDdcOverAKeptBuildStateRepairsWhatItReadsAndPasses)

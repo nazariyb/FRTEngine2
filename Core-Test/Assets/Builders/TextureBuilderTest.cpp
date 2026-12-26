@@ -1116,7 +1116,7 @@ TEST(TextureBuilderTest, TheKeySchemaIsFrozenEachFieldOutAtItsBaselineAndVariant
 		EXPECT_EQ(texture.Finish(), key.Finish()) << "MaxSize as a signed 64-bit integer";
 	}
 
-	// The builder's part of the KeyBlob (BuildService.cpp MakeKeyBlob), with every setting at its baseline.
+	// The builder's part of the KeyBlob (BuildServicePlan.cpp MakeKeyBlob), with every setting at its baseline.
 	const IAssetBuilder& builder = GetTextureBuilder();
 	CKeyWriter key;
 	key.WriteStr("Builder", builder.GetInfo().Name);
