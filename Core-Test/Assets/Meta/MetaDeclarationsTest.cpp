@@ -250,7 +250,7 @@ TEST(MetaDeclarationsTest, TheStoredEnumsOnlyGrewAtTheirEnd)
 	ExpectNames<EFileClass>(
 		std::array<FStringView, 6u> { "Asset", "Companion", "Raw", "Unclaimed", "Excluded", "Meta" });
 	ExpectNames<EProblemSource>(
-		std::array<FStringView, 6u> { "Scan", "Rules", "Analyze", "Registry", "Unclaimed", "Lifecycle" });
+		std::array<FStringView, 7u> { "Scan", "Rules", "Analyze", "Registry", "Unclaimed", "Lifecycle", "Build" });
 	ExpectNames<EMetaState>(std::array<FStringView, 5u> { "Paired", "PendingMeta", "Orphan", "Broken", "MissingMeta" });
 }
 
@@ -276,6 +276,12 @@ TEST(MetaDeclarationsTest, EveryNewCodeSpellsItsOwnName)
 	expect(Vcs004, "VCS004");
 	expect(Mig001, "MIG001");
 	expect(Mig002, "MIG002");
+	expect(kRef001, "REF001");
+	expect(kRef005, "REF005");
+	expect(kRef008, "REF008");
+	expect(kRef010, "REF010");
+	expect(kName002, "NAME002");
+	expect(kBuild002, "BUILD002");
 }
 
 

@@ -1112,8 +1112,13 @@ struct SRowReferrerTable
 // ---------------- Problems ----------------
 
 using FProblemList = std::shared_ptr<const std::vector<SDiagnostic>>;
-inline constexpr uint32 ProblemSourceCount = 6u;   // EProblemSource
-static_assert(ProblemSourceCount == static_cast<uint32>(EProblemSource::Lifecycle) + 1u, "a list per EProblemSource");
+// The sources that the registry keeps: every EProblemSource but Build, whose problems never enter a registry, a journal or a
+// snapshot.
+inline constexpr uint32 ProblemSourceCount = 6u;
+static_assert(
+	ProblemSourceCount == static_cast<uint32>(EProblemSource::Lifecycle) + 1u
+		&& ProblemSourceCount == static_cast<uint32>(EProblemSource::Build),
+	"a list per source of the registry's own");
 
 
 // Per (subject, source) lists (RegistryDelta.h). A subject row is never removed; its lists empty instead.

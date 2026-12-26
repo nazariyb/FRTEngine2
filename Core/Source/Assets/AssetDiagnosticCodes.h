@@ -102,6 +102,15 @@
  *	COOK004  a runtime query names something a package does not have: a field without meta::CookTag, rows of a type
  *	         without meta::CookRowTags, an editor scope such as $Folder; the query does not compile, in dev as in a
  *	         package (error, where it is compiled)
+ * What the editor's work on references, names and builds reports (each where Docs/Assets.md says, as the check that finds it
+ * lands):
+ *	REF001   a declared reference that resolves to nothing, with where it last was and the first candidate (warning)
+ *	REF005   a reference to a sub-asset whose label its asset no longer has, or to an image of a model that lives in its own
+ *	         file (error)
+ *	REF008   an FRT_ASSET in the source code that names no asset (warning; error at cook)
+ *	REF010   an FRT_ASSET with a path alone, which a package without the path table cannot find (warning; error at cook)
+ *	NAME002  a name that `Validation.Naming` does not allow (warning)
+ *	BUILD002 two builds of one step with one key gave different bytes (error)
  */
 namespace frt::assets
 {
@@ -163,6 +172,12 @@ inline constexpr uint32 Imp012 = DiagnosticCode("IMP012");
 inline constexpr uint32 Name003 = DiagnosticCode("NAME003");
 inline constexpr uint32 Rule003 = DiagnosticCode("RULE003");
 inline constexpr uint32 Cook004 = DiagnosticCode("COOK004");
+inline constexpr uint32 kRef001 = DiagnosticCode("REF001");
+inline constexpr uint32 kRef005 = DiagnosticCode("REF005");
+inline constexpr uint32 kRef008 = DiagnosticCode("REF008");
+inline constexpr uint32 kRef010 = DiagnosticCode("REF010");
+inline constexpr uint32 kName002 = DiagnosticCode("NAME002");
+inline constexpr uint32 kBuild002 = DiagnosticCode("BUILD002");
 
 
 /**
