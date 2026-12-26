@@ -1,0 +1,420 @@
+// The runner of the asset commands (Assets/Meta/AssetCommandRunner.h). Invariants:
+// - a plan, of whatever kind, writes nothing: every file of the engine and the project has the bytes and the time it had;
+// - a command that nothing can plan or run is refused with its kind's name and "not built yet", also one of a kind that this
+//   build does not know, and the status line says so in red until it is dismissed;
+// - plans and commands draw their tickets from one row, the last kMaxOutcomes are remembered, and an older one or a number
+//   that never was one is Forgotten;
+// - a plan is null while it is made; one that a module barrier dropped before it ran is made again; Quiesce drops what no
+//   worker has begun as NotApplied, and nothing is planned after it.
+// A small tree with a texture, a table and a document, through a real registry with a lifecycle of its own.
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#include "../Rules/RulesTestUtils.h"
+#include "Assets/Vcs/RecordingVcsProvider.h"
+#include "TestCommon.h"
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/Meta/AssetCommandRunner.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "BuildConfig.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/Platform.h"
+
+
+#if FRT_WITH_DEV_TOOLS
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace
+{
+constexpr FStringLiteral kNotesGuid = "7a1d7a3b9c0f42d68e1a2b3c4d5e6f71";
+constexpr FStringLiteral kTableGuid = "7a2d7a3b9c0f42d68e1a2b3c4d5e6f72";
+constexpr FStringLiteral kOtherGuid = "7a3d7a3b9c0f42d68e1a2b3c4d5e6f73";
+
+SAssetId MakeId (FStringView Guid)
+{
+	return SAssetId { SGuid::Parse(Guid).value_or(SGuid {}), 0u };
+}
+
+FString MakeMeta (FStringView Guid)
+{
+	return FString::Format("FormatVersion: 1\nGuid: {}\n", Guid);
+}
+
+
+struct FileState_D
+{
+	std::vector<uint8> Bytes;
+	std::filesystem::file_time_type Time;
+
+	[[nodiscard]] bool operator== (const FileState_D&) const = default;
+};
+
+
+class RunnerWorld_T
+{
+public:
+	explicit RunnerWorld_T (FStringView Name, uint32 Threads = 2u)
+		: Tree(Name)
+		, Pool(MakePoolDesc(Threads))
+	{
+		Tree.WriteProjectContent("Дані/Нотатки.yml", "text: перша\n");
+		Tree.WriteProjectContent("Дані/Нотатки.yml.meta", MakeMeta(kNotesGuid));
+		Tree.WriteProjectContent("Дані/Здобич.csv", "Name,Gold\nAxe,9\n");
+		Tree.WriteProjectContent("Дані/Здобич.csv.meta", MakeMeta(kTableGuid));
+		Tree.WriteProjectContent("Інше/Другі.yml", "text: друга\n");
+		Tree.WriteProjectContent("Інше/Другі.yml.meta", MakeMeta(kOtherGuid));
+		Lifecycle.Providers = { { ProjectMountId, &Vcs } };
+		Lifecycle.ProjectSalt = "Runner";
+		Lifecycle.bRepairs = true;
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
+		desc.Pool = &Pool;
+		desc.bWriter = true;
+		desc.bLoadSnapshots = false;
+		desc.bSnapshotAtShutDown = false;
+		desc.Lifecycle = &Lifecycle;
+		Registry = std::make_unique<CAssetRegistry>(desc);
+		Registry->Start();
+		// The registry's own files (its journal, Rules.cache) are written behind the scan: they are on disk when the pool rests.
+		bOpened = Registry->WaitForInitialScan(60.0)
+			&& Registry->GetRepairs()->Settle(GetLifecycleNowMs(), 30.0)
+			&& Registry->Flush(60.0)
+			&& Pool.PumpUntil([this] { return Pool.IsIdle(); }, 60.0);
+		AssetCommandsDesc_D commands;
+		commands.Registry = Registry.get();
+		commands.WorkerPool = &Pool;
+		commands.Repairs = Registry->GetRepairs();
+		Commands = std::make_unique<AssetCommands_T>(commands);
+	}
+
+	~RunnerWorld_T ()
+	{
+		Commands.reset();
+		Registry->ShutDown();
+	}
+
+	// Every file below the engine's and the project's directories, the registry's own among them.
+	[[nodiscard]] std::map<std::filesystem::path, FileState_D> Capture () const
+	{
+		std::map<std::filesystem::path, FileState_D> files;
+		std::error_code ec;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(Tree.Tree.Root, ec))
+		{
+			if (entry.is_regular_file(ec))
+			{
+				FileState_D& state = files[entry.path()];
+				state.Bytes = platform::ReadFileBytes(entry.path()).value_or(std::vector<uint8> {});
+				// Asked of the file: a directory's entry lags behind for one that is open, as the registry's journal is.
+				state.Time = std::filesystem::last_write_time(entry.path(), ec);
+			}
+			else
+			{
+				files[entry.path()] = {};
+			}
+		}
+		EXPECT_FALSE(ec) << ec.message();
+		return files;
+	}
+
+	// A command of Kind with an item that says as much as any kind asks for.
+	[[nodiscard]] SAssetCommand MakeCommand (AssetCommandKind_E Kind) const
+	{
+		SAssetCommand command;
+		command.Kind = Kind;
+		AssetCommandItem_D& item = command.Items.emplace_back();
+		item.Asset = MakeId(kNotesGuid);
+		item.With = MakeId(kOtherGuid);
+		switch (Kind)
+		{
+			case AssetCommandKind_E::Create:
+			case AssetCommandKind_E::NewFolder:
+				item.Asset = {};
+				item.To = "/Project/Дані/Нове.frt";
+				command.Options.DocumentType = "frt.Material";
+				break;
+			case AssetCommandKind_E::Import:
+				item.Asset = {};
+				item.From = FString::FromPath(Tree.ProjectRules());
+				item.To = "/Project/Дані/Нотатки.yml";
+				item.OnTaken = OnTaken_E::ReplaceContents;
+				break;
+			case AssetCommandKind_E::Move:
+			case AssetCommandKind_E::Duplicate: item.To = "/Project/Інше/Нотатки.yml"; break;
+			case AssetCommandKind_E::AddRow:
+			case AssetCommandKind_E::RenameRow:
+			case AssetCommandKind_E::DuplicateRows:
+			case AssetCommandKind_E::DeleteRows:
+			case AssetCommandKind_E::ImportCsv:
+			case AssetCommandKind_E::ConvertTable:
+				item.Asset = MakeId(kTableGuid);
+				item.To = "Bow";
+				break;
+			case AssetCommandKind_E::Repair:
+			{
+				command.Items.clear();
+				SLifecycleAction& action = command.Repairs.emplace_back();
+				action.Kind = ELifecycleAction::ReGuid;
+				action.Path = "/Project/Дані/Нотатки.yml";
+				break;
+			}
+			case AssetCommandKind_E::RetryOperation:
+			case AssetCommandKind_E::AbandonOperation:
+				item = {};
+				item.From = "/Project";
+				break;
+			default: break;
+		}
+		return command;
+	}
+
+	test::rules::CRulesTree Tree;
+	test::CRecordingVcsProvider Vcs;
+	jobs::CWorkerPool Pool;
+	SLifecycleDesc Lifecycle;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::unique_ptr<AssetCommands_T> Commands;
+	bool bOpened = false;
+
+private:
+	static jobs::SWorkerPoolDesc MakePoolDesc (uint32 Threads)
+	{
+		jobs::SWorkerPoolDesc desc;
+		desc.ThreadCount = Threads;
+		desc.Name = "Command Runner Test";
+		return desc;
+	}
+};
+
+
+// Fails with the path of whatever Files holds now that Before did not, or not so.
+void ExpectSameFiles (
+	const std::map<std::filesystem::path, FileState_D>& Before,
+	const std::map<std::filesystem::path, FileState_D>& Files)
+{
+	for (const auto& [path, state] : Before)
+	{
+		const auto found = Files.find(path);
+		EXPECT_TRUE(found != Files.end()) << "gone: " << FString::FromPath(path).CStr();
+		EXPECT_TRUE(found == Files.end() || found->second == state) << "changed: " << FString::FromPath(path).CStr();
+	}
+	for (const auto& [path, state] : Files)
+	{
+		EXPECT_TRUE(Before.contains(path)) << "new: " << FString::FromPath(path).CStr();
+	}
+}
+
+
+// Holds the pool's one worker, so that nothing submitted meanwhile begins, until it is released or cancelled.
+class BusyWorker_T
+{
+public:
+	explicit BusyWorker_T (jobs::CWorkerPool& Pool)
+	{
+		(void)Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [state = State] ()
+		{
+			state->bRunning.store(true);
+			while (!state->bReleased.load() && !jobs::CWorkerPool::IsCancelled())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		});
+		while (!State->bRunning.load())
+		{
+			std::this_thread::yield();
+		}
+	}
+
+	~BusyWorker_T () { Release(); }
+
+	void Release () const { State->bReleased.store(true); }
+
+private:
+	struct State_T
+	{
+		std::atomic<bool> bRunning = false;
+		std::atomic<bool> bReleased = false;
+	};
+
+
+	std::shared_ptr<State_T> State = std::make_shared<State_T>();
+};
+
+
+// The kinds that nothing plans or runs yet. A kind leaves the list with the piece of code that does.
+constexpr AssetCommandKind_E kNotBuilt[] = {
+	AssetCommandKind_E::Edit,
+	AssetCommandKind_E::SetMeta,
+	AssetCommandKind_E::AddRow,
+	AssetCommandKind_E::RenameRow,
+	AssetCommandKind_E::DuplicateRows,
+	AssetCommandKind_E::DeleteRows,
+	AssetCommandKind_E::ImportCsv,
+	AssetCommandKind_E::Save,
+	AssetCommandKind_E::Create,
+	AssetCommandKind_E::Import,
+	AssetCommandKind_E::NewFolder,
+	AssetCommandKind_E::Move,
+	AssetCommandKind_E::Duplicate,
+	AssetCommandKind_E::Delete,
+	AssetCommandKind_E::Consolidate,
+	AssetCommandKind_E::ReplaceReferences,
+	AssetCommandKind_E::RefreshReferences,
+	AssetCommandKind_E::PruneAliases,
+	AssetCommandKind_E::ExtractMaterials,
+	AssetCommandKind_E::ConfirmRename,
+	AssetCommandKind_E::ConvertTable,
+	AssetCommandKind_E::Repair,
+	AssetCommandKind_E::RetryOperation,
+	AssetCommandKind_E::AbandonOperation,
+	AssetCommandKind_E::PinCodeUse,
+	AssetCommandKind_E::Rebuild,
+	AssetCommandKind_E::RetryBuild,
+	AssetCommandKind_E::EditSource
+};
+}
+
+
+TEST(AssetCommandRunnerTest, APlanOfAnyKindWritesNothing)
+{
+	RunnerWorld_T world("План");
+	ASSERT_TRUE(world.bOpened);
+	const std::map<std::filesystem::path, FileState_D> before = world.Capture();
+	ASSERT_GE(before.size(), 6u);
+	for (const auto& [kind, name] : enum_::TEnumTraits<AssetCommandKind_E>::Entries)
+	{
+		SCOPED_TRACE(FString(name).CStr());
+		const uint64 ticket = world.Commands->RequestPlan(world.MakeCommand(kind));
+		EXPECT_EQ(world.Commands->GetPlan(ticket), nullptr) << "it is made on a worker, never at once";
+		EXPECT_EQ(world.Commands->GetOutcome(ticket).State, AssetCommandState_E::Queued);
+		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(ticket);
+		const AssetCommandPlan_D* const plan = world.Commands->GetPlan(ticket);
+		ASSERT_NE(plan, nullptr);
+		EXPECT_EQ(outcome.State, plan->Refusals.empty() ? AssetCommandState_E::Applied : AssetCommandState_E::Refused);
+		EXPECT_EQ(outcome.Problems, plan->Refusals);
+	}
+	ExpectSameFiles(before, world.Capture());
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {}) << "a plan is no command";
+}
+
+TEST(AssetCommandRunnerTest, AKindThatNothingPlansOrRunsIsRefusedByName)
+{
+	RunnerWorld_T world("Відмова");
+	ASSERT_TRUE(world.bOpened);
+	const std::map<std::filesystem::path, FileState_D> before = world.Capture();
+	const auto expectRefusal = [&world] (SAssetCommand Command, FStringView Text)
+	{
+		const uint64 ticket = world.Commands->Submit(std::move(Command));
+		const AssetCommandStatus_D waiting = world.Commands->GetStatus();
+		EXPECT_EQ(waiting.Ticket, ticket);
+		EXPECT_FALSE(waiting.bRefused) << "it is not refused before it is planned";
+		const AssetCommandOutcome_D outcome = world.Commands->WaitFor(ticket);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+		ASSERT_EQ(outcome.Problems.size(), 1u);
+		EXPECT_EQ(outcome.Problems.front().Severity, ESeverity::Error);
+		EXPECT_EQ(outcome.Problems.front().Message, Text);
+		EXPECT_EQ(world.Commands->GetPlan(ticket), nullptr) << "a command's ticket has no plan to show";
+		EXPECT_EQ(world.Commands->GetStatus(), (AssetCommandStatus_D { ticket, FString(Text), true, false }));
+		world.Commands->DismissStatus();
+		EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+	};
+	for (const AssetCommandKind_E kind : kNotBuilt)
+	{
+		SCOPED_TRACE(FString(enum_::ToString(kind)).CStr());
+		expectRefusal(world.MakeCommand(kind), FString::Format("{}: not built yet", enum_::ToString(kind)));
+	}
+	// One that a newer build may have.
+	expectRefusal(world.MakeCommand(static_cast<AssetCommandKind_E>(200u)), "command kind 200: not built yet");
+	ExpectSameFiles(before, world.Capture());
+	EXPECT_TRUE(world.Commands->DescribeUndo().IsEmpty());
+	EXPECT_EQ(world.Commands->Undo(), 0u);
+}
+
+TEST(AssetCommandRunnerTest, TheLastTicketsAreRememberedAndOlderOnesForgotten)
+{
+	RunnerWorld_T world("Квитки");
+	ASSERT_TRUE(world.bOpened);
+	const SAssetCommand command = world.MakeCommand(static_cast<AssetCommandKind_E>(200u));
+	EXPECT_EQ(world.Commands->GetOutcome(1u).State, AssetCommandState_E::Forgotten) << "never given";
+	std::vector<uint64> tickets;
+	for (uint32 index = 0u; index <= kMaxOutcomes; ++index)
+	{
+		tickets.push_back(index % 2u == 0u ? world.Commands->RequestPlan(command) : world.Commands->Submit(command));
+		ASSERT_EQ(world.Commands->WaitFor(tickets.back()).State, AssetCommandState_E::Refused);
+		ASSERT_TRUE(index == 0u || tickets[index] > tickets[index - 1u]);
+	}
+	EXPECT_EQ(world.Commands->GetOutcome(tickets.front()).State, AssetCommandState_E::Forgotten);
+	EXPECT_EQ(world.Commands->GetPlan(tickets.front()), nullptr);
+	EXPECT_EQ(world.Commands->GetOutcome(tickets[1u]).State, AssetCommandState_E::Refused) << "the oldest of the last";
+	EXPECT_NE(world.Commands->GetPlan(tickets[2u]), nullptr);
+}
+
+TEST(AssetCommandRunnerTest, AnEndedTicketIsForgottenBeforeOneThatStillWaits)
+{
+	RunnerWorld_T world("Черга", 1u);
+	ASSERT_TRUE(world.bOpened);
+	const SAssetCommand command = world.MakeCommand(static_cast<AssetCommandKind_E>(200u));
+	const uint64 ended = world.Commands->RequestPlan(command);
+	ASSERT_EQ(world.Commands->WaitFor(ended).State, AssetCommandState_E::Refused);
+	const BusyWorker_T busy(world.Pool);
+	const uint64 waiting = world.Commands->RequestPlan(command);
+	for (uint32 index = 0u; index < kMaxOutcomes; ++index)
+	{
+		(void)world.Commands->RequestPlan(command);
+	}
+	EXPECT_EQ(world.Commands->GetOutcome(ended).State, AssetCommandState_E::Forgotten);
+	EXPECT_EQ(world.Commands->GetOutcome(waiting).State, AssetCommandState_E::Queued);
+	busy.Release();
+	EXPECT_EQ(world.Commands->WaitFor(waiting).State, AssetCommandState_E::Refused);
+}
+
+TEST(AssetCommandRunnerTest, APlanThatAModuleBarrierDroppedIsMadeAgain)
+{
+	RunnerWorld_T world("Бар'єр", 1u);
+	ASSERT_TRUE(world.bOpened);
+	const SAssetCommand command = world.MakeCommand(static_cast<AssetCommandKind_E>(200u));
+	uint64 ticket = 0u;
+	{
+		const BusyWorker_T busy(world.Pool);
+		ticket = world.Commands->RequestPlan(command);
+		world.Pool.CancelAllAndDrain();
+	}
+	EXPECT_EQ(world.Commands->GetPlan(ticket), nullptr);
+	EXPECT_EQ(world.Commands->WaitFor(ticket).State, AssetCommandState_E::Refused);
+	EXPECT_NE(world.Commands->GetPlan(ticket), nullptr);
+}
+
+TEST(AssetCommandRunnerTest, QuiesceDropsWhatWaitsAndNothingIsPlannedAfterIt)
+{
+	RunnerWorld_T world("Кінець", 1u);
+	ASSERT_TRUE(world.bOpened);
+	const SAssetCommand command = world.MakeCommand(static_cast<AssetCommandKind_E>(200u));
+	{
+		const BusyWorker_T busy(world.Pool);
+		const uint64 waiting = world.Commands->Submit(command);
+		world.Commands->Quiesce();
+		const AssetCommandOutcome_D outcome = world.Commands->GetOutcome(waiting);
+		EXPECT_EQ(outcome.State, AssetCommandState_E::NotApplied);
+		EXPECT_EQ(world.Commands->GetStatus(), (AssetCommandStatus_D { waiting, outcome.Text, true, false }));
+	}
+	const uint64 late = world.Commands->Submit(command);
+	EXPECT_EQ(world.Commands->GetOutcome(late).State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(world.Commands->GetStatus().Ticket, late);
+	EXPECT_TRUE(world.Commands->GetStatus().bRefused);
+	const uint64 latePlan = world.Commands->RequestPlan(command);
+	EXPECT_EQ(world.Commands->GetOutcome(latePlan).State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(world.Commands->GetPlan(latePlan), nullptr);
+}
+#endif

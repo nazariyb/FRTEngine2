@@ -12,6 +12,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Discovery/MountScanner.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
+#include "Assets/Meta/AssetCommandRunner.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Platform/FileSystem.h"
@@ -518,4 +519,73 @@ bool PlanDeleteAssets (
 	}
 	return bOk;
 }
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// What a planner that is not written yet answers.
+bool RefuseAsNotBuilt (const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	SDiagnostic& refusal = Out.Refusals.emplace_back();
+	refusal.Message = FString::Format("{}: not built yet", enum_::ToString(Command.Kind));
+	return false;
+}
+}
+
+
+bool PlanSetMeta (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanSave (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanCreate (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanImport (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanNewFolder (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanMove (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanDuplicate (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanDelete (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+
+bool PlanRepair (const PlanContext_H& Context, const SAssetCommand& Command, AssetCommandPlan_D& Out)
+{
+	(void)Context;
+	return RefuseAsNotBuilt(Command, Out);
+}
+#endif
 }
