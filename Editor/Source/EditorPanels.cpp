@@ -49,7 +49,7 @@ void EditorPanels_T::Draw (const EditorContext_H& Context)
 	AssetsPanel.Draw(Context.Engine.GetAssetRegistry());
 	ContentBrowser.Draw(Context);
 	ProblemsPanel.Draw(Context);
-	DataBrowser.Draw(Context.Engine);
+	DataBrowser.Draw(Context);
 	ReferenceViewer.Draw(Context);
 	Inspector.Draw(Context);
 	// Save is for the inspector's document, unless a panel below has the focus and one of its own (EditorContext_H).

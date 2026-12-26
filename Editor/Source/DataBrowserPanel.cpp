@@ -17,6 +17,7 @@
 #include "Reflect/TypeRegistry.h"
 #include "UI/ImGuiString.h"
 
+#include "EditorContext.h"
 #include "InspectorPanel.h"
 
 
@@ -167,8 +168,9 @@ void CDataBrowserPanel::Execute (EEditorCommand Command, const EditorContext_H& 
 	(void)Context;
 }
 
-void CDataBrowserPanel::Draw (CEngine& Engine)
+void CDataBrowserPanel::Draw (const EditorContext_H& Context)
 {
+	CEngine& engine = Context.Engine;
 	bFocused = false;
 	if (!bOpen)
 	{
@@ -179,13 +181,13 @@ void CDataBrowserPanel::Draw (CEngine& Engine)
 	bFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 	if (bVisible)
 	{
-		assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-		assets::CDataView& view = EnsureView(Engine);
+		assets::CAssetRegistry* registry = engine.GetAssetRegistry();
+		assets::CDataView& view = EnsureView(engine);
 		if (!bSavedViewsLoaded)
 		{
 			LoadSavedViews();
 		}
-		DrawToolbar(Engine);
+		DrawToolbar(engine);
 		if (registry == nullptr)
 		{
 			ImGui::TextDisabled("No asset registry here (Release, a project manager, or [Assets] Registry=0).");
@@ -229,7 +231,7 @@ void CDataBrowserPanel::Draw (CEngine& Engine)
 					ImGui::PopStyleColor();
 				}
 			}
-			DrawTable(Engine);
+			DrawTable(engine);
 		}
 	}
 	ImGui::End();

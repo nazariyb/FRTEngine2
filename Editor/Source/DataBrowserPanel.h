@@ -48,8 +48,8 @@ class CDataBrowserPanel
 public:
 	static constexpr const char* Name = "Data Browser";
 
-	// Every frame (also when closed: it returns at once). The engine's registry, DDC and pool.
-	void Draw (CEngine& Engine);
+	// Every frame (also when closed: it returns at once).
+	void Draw (const EditorContext_H& Context);
 	// A command given while the panel has the focus (EditorPanels_T::Execute); one that is not the panel's does nothing.
 	void Execute (EEditorCommand Command, const EditorContext_H& Context);
 	// Whether it had the keyboard's focus when it was last drawn.
