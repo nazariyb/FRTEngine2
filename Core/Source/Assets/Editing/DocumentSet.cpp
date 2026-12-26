@@ -254,6 +254,11 @@ void CDocumentSet::RequestRevert (const SAssetId& Document)
 	Pending.push_back(SRequest { ERequest::Revert, MainOf(Document), {} });
 }
 
+void CDocumentSet::EndLostInteraction ()
+{
+	// No edit belongs to a drag yet: each is a step of its own, and nothing is left open.
+}
+
 uint32 CDocumentSet::ApplyPending ()
 {
 	std::vector<SRequest> requests;

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <vector>
+
+#include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
 #include "Containers/String.h"
@@ -19,4 +22,40 @@ struct SelectionEntry_D
 
 	[[nodiscard]] bool operator== (const SelectionEntry_D&) const = default;
 };
+
+
+#if FRT_WITH_DEV_TOOLS
+/**
+ * What is selected in the editor, one for all panels: the entries, and the one of them that has the focus, which the
+ * inspector shows.
+ *
+ * A new selection takes effect at the start of the next frame, whoever makes it: a field in which something is being typed
+ * loses the focus first, and what was typed goes to the asset that it was typed for.
+ *
+ * Main thread only.
+ */
+class FRT_CORE_API AssetSelection_T
+{
+public:
+	// In the order in which they were selected, none twice.
+	[[nodiscard]] const std::vector<SelectionEntry_D>& GetEntries () const noexcept { return Entries; }
+	// One of the entries; null: nothing is selected.
+	[[nodiscard]] const SelectionEntry_D* GetFocused () const noexcept;
+	[[nodiscard]] bool IsSelected (const SelectionEntry_D& Entry) const noexcept;
+	// Grows whenever the entries or the focused one changed; 0 before the first time.
+	[[nodiscard]] uint64 GetRevision () const noexcept { return Revision; }
+	/**
+	 * Instead of what is selected, from the next ApplyPending on: NewEntries, the one at NewFocused with the focus (past the
+	 * end: the last). None: nothing is selected. Of several calls in a frame the last one counts.
+	 */
+	void Select (std::vector<SelectionEntry_D> NewEntries, uint32 NewFocused = 0u);
+	// The start of a frame, before its commands: takes what Select was given. Whether the selection changed.
+	bool ApplyPending ();
+
+private:
+	std::vector<SelectionEntry_D> Entries;
+	uint32 Focused = 0u;   // into Entries
+	uint64 Revision = 0u;
+};
+#endif
 }

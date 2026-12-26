@@ -87,6 +87,12 @@ public:
 	 * nothing. Returns how many were applied.
 	 */
 	uint32 ApplyPending ();
+	/**
+	 * Ends a drag (AssetCommandOptions_D::Interaction) that got no edit since the frame before: its widget is gone and sent no
+	 * command that ends it, since its panel was closed or shows another asset. The editor calls it after ApplyPending in
+	 * every frame that begins without an active ImGui item.
+	 */
+	void EndLostInteraction ();
 	// Before the pool and the VCS providers go (CEditor::ShutDown): a check-out not started is dropped, a running one waited
 	// for (pumping the pool, PumpUntil). The destructor touches no pool.
 	void ShutDown ();
