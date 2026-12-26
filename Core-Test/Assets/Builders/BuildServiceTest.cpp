@@ -62,6 +62,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
 #include "Assets/DerivedDataCache.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -1794,7 +1795,7 @@ TEST_F(BuildServiceTest, ATransientBuildWritesNothingToTheDdcOrBuildStateAndTheN
 
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
-	service.RunTransient(a, edit, 1u);
+	service.RunTransient(a, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	std::set<SAssetId64> changed;
 	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
@@ -1810,12 +1811,12 @@ TEST_F(BuildServiceTest, ATransientBuildWritesNothingToTheDdcOrBuildStateAndTheN
 
 	// An older or equal revision is ignored; a newer one replaces it.
 	const uint64 builds = service.GetCounters().Builds;
-	service.RunTransient(a, edit, 1u);
+	service.RunTransient(a, DocumentSnapshot_D::FromTree(edit), 1u);
 	EXPECT_TRUE(service.IsIdle());
 	EXPECT_EQ(service.GetCounters().Builds, builds);
 	reflect::CDataTree newer;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 8\n", newer));
-	service.RunTransient(a, newer, 2u);
+	service.RunTransient(a, DocumentSnapshot_D::FromTree(newer), 2u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	EXPECT_TRUE(Contains(ReadChunk(LastChunks(), a, 0u).value_or(std::vector<uint8>()), "Value: 8"));
 
@@ -1845,7 +1846,7 @@ TEST_F(BuildServiceTest, AnUnsavedBuildServesUntilItsFileChangesAndOnlyTransient
 
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
-	service.RunTransient(a, edit, 1u);
+	service.RunTransient(a, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	EXPECT_EQ(drain(), std::set<SAssetId64>({ a })) << "a transient build published";
 
@@ -1895,7 +1896,7 @@ TEST_F(BuildServiceTest, AnUnsavedEditWhoseUpstreamIsSavedDuringItsBuildIsPublis
 	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
-	service.RunTransient(d, edit, 1u);
+	service.RunTransient(d, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0))
 		<< "X's step, planned for "
 			"the edit, read the first bytes and waits";
@@ -1937,7 +1938,7 @@ TEST_F(BuildServiceTest, AnUnsavedEditWhoseUpstreamIsSavedDuringEachOfTwoBuildsP
 	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
-	service.RunTransient(d, edit, 1u);
+	service.RunTransient(d, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 1u; }, 10.0));
 	WriteContent("Data/X.counting", "second, saved during the edit's first build");
 	Rescan("/Project/Data/X.counting");
@@ -1985,7 +1986,7 @@ TEST_F(BuildServiceTest, AnUnsavedDocumentSavedWhileItsEditBuildsIsPublishedOnce
 	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
-	service.RunTransient(d, edit, 1u);
+	service.RunTransient(d, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
 
 	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\nSaved: 1\n", xGuid).View());
@@ -2448,7 +2449,7 @@ TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestruc
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 1\n", edit));
 	const SBuildServiceCounters beforeEdit = service.GetCounters();
-	service.RunTransient(a, edit, 1u);
+	service.RunTransient(a, DocumentSnapshot_D::FromTree(edit), 1u);
 	EXPECT_TRUE(service.IsIdle()) << "an unsaved edit starts no step after Quiesce either";
 	(void)service.PumpUntil([&service] { return service.IsIdle(); }, 10.0);
 	EXPECT_EQ(service.GetCounters().Builds, beforeEdit.Builds);
@@ -2488,7 +2489,7 @@ TEST_F(BuildServiceTest, QuiesceDropsTheStepsThatWaitInThePoolForAWorker)
 	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Building);
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 1\n", edit));
-	service.RunTransient(b, edit, 1u);
+	service.RunTransient(b, DocumentSnapshot_D::FromTree(edit), 1u);
 	EXPECT_EQ(service.Ensure(c, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
 	service.Tick(EPumpScope::Frame);
 	ASSERT_EQ(Pool->GetStats().Queued, 3u) << "the premise: each step was handed to the pool, and waits there";

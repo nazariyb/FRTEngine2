@@ -44,6 +44,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Meta/AssetCommands.h"
@@ -1389,10 +1390,10 @@ public:
 		return FString::Format("its built Header is not readable from the DDC, rebuilt or not: {}", unreadable);
 	}
 
-	// The tree a document's transient build builds: its planned bytes, or for one whose base: is in place, its bytes as they are.
-	[[nodiscard]] static const CDataTree& GetBuiltTree (const SDocumentEntry& Document)
+	// What a document's transient build builds: its planned bytes, or for one whose base: is in place, its bytes as they are.
+	[[nodiscard]] static std::shared_ptr<const DocumentSnapshot_D> TakeBuiltSnapshot (const SDocumentEntry& Document)
 	{
-		return Document.bDocumentDone ? Document.Read.Tree : Document.NewTree;
+		return DocumentSnapshot_D::FromTree(Document.bDocumentDone ? Document.Read.Tree : Document.NewTree);
 	}
 
 	// The transient builds requested so far, waited for; false, with Out.Error, when they did not finish in time.
@@ -1863,7 +1864,7 @@ public:
 				// Its base: names its label already (a person merged the printed plan of a document with comments, or one was
 				// written without its Remap entry), so only the Remap entry is to write - and that entry makes the document
 				// the model's material N. So it is built as it is and compared like a planned document; its bytes stay.
-				Builds->Service->RunTransient(document.Id, GetBuiltTree(document), 1u);
+				Builds->Service->RunTransient(document.Id, TakeBuiltSnapshot(document), 1u);
 				building.push_back(index);
 				continue;
 			}
@@ -1873,7 +1874,7 @@ public:
 			}
 			if (!document.bRefused)
 			{
-				Builds->Service->RunTransient(document.Id, GetBuiltTree(document), 1u);
+				Builds->Service->RunTransient(document.Id, TakeBuiltSnapshot(document), 1u);
 				building.push_back(index);
 			}
 		}
@@ -1896,7 +1897,7 @@ public:
 				SDocumentEntry& document = Documents[index];
 				if (!Builds->ReadHeader(document.Id).has_value())
 				{
-					Builds->Service->RunTransient(document.Id, GetBuiltTree(document), 1u + pass);
+					Builds->Service->RunTransient(document.Id, TakeBuiltSnapshot(document), 1u + pass);
 					bAgain = true;
 				}
 			}

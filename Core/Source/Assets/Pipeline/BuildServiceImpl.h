@@ -397,7 +397,7 @@ struct SStepPlan
 	std::optional<hash::SContentHash> CrashedKey;
 	FString CrashedWhy;   // a tool step's crash this session (M9c decision 18): what its refusal says again
 	float VerifyPercent = 0.0f;
-	std::shared_ptr<const reflect::CDataTree> TransientTree;
+	std::shared_ptr<const DocumentSnapshot_D> TransientDocument;
 	uint64 Revision = 0u;
 	std::atomic<void (*)(const SBuildStepId&)>* ReadSourceHook = nullptr;
 };
@@ -572,7 +572,7 @@ struct CBuildService::SImpl
 		uint64 InFlightRevision = 0u;   // 0: none in flight
 		uint64 InFlightRequest = 0u;
 		uint64 PublishedRevision = 0u;
-		std::shared_ptr<const reflect::CDataTree> PendingTree;
+		std::shared_ptr<const DocumentSnapshot_D> PendingDocument;
 		uint64 PendingRevision = 0u;
 		FString Failure;   // the latest build's failure (DescribeFailure), until a later one publishes
 	};
@@ -1225,7 +1225,7 @@ struct CBuildService::SImpl
 		std::span<const FString> StepLines,
 		std::span<const FString> SchedulerLines) const;
 
-	void StartTransient (SAssetId64 Id, std::shared_ptr<const reflect::CDataTree> Tree, uint64 Revision);
+	void StartTransient (SAssetId64 Id, std::shared_ptr<const DocumentSnapshot_D> Document, uint64 Revision);
 
 	void ForgetFinishedRuns ();
 

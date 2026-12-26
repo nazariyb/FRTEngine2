@@ -20,6 +20,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Io/DdcChunkSource.h"
@@ -1560,7 +1561,7 @@ void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, 
 		}
 		state.bBuilt = true;
 		state.FileHash = fileHash;
-		s.BuildService->RunTransient(id, document->GetTree(), ++s.TransientRevision);
+		s.BuildService->RunTransient(id, document->TakeSnapshot(), ++s.TransientRevision);
 	}
 	// Closed documents are forgotten: the editor closes only clean ones, whose last build (if any) was their file's tree.
 	std::erase_if(s.TransientDocuments, [&] (const auto& Entry) { return !open.contains(Entry.first); });

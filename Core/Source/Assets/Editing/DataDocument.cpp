@@ -6,6 +6,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/OpJournal.h"
@@ -706,6 +707,11 @@ void CDataDocument::Refinish ()
 bool CDataDocument::Emit (FString& Out, SDiagnostic* OutError) const
 {
 	return reflect::EmitDocument(Finished, Type, Out, OutError);
+}
+
+std::shared_ptr<const DocumentSnapshot_D> CDataDocument::TakeSnapshot () const
+{
+	return DocumentSnapshot_D::FromTree(Finished);
 }
 
 FString CDataDocument::FindRowKey (uint64 RowId) const

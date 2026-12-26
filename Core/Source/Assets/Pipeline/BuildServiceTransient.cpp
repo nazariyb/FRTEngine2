@@ -1,9 +1,9 @@
 #include "Assets/Pipeline/BuildServiceImpl.h"
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Registry/RegistryRecords.h"
-#include "Reflect/DataTree.h"
 
 
 namespace frt::assets
@@ -36,7 +36,7 @@ bool CBuildService::SImpl::HasTransientUnderway (SAssetId64 Id) const
 {
 	const auto transient = Transients.find(Id);
 	return transient != Transients.end()
-		&& (transient->second.InFlightRevision != 0u || transient->second.PendingTree != nullptr);
+		&& (transient->second.InFlightRevision != 0u || transient->second.PendingDocument != nullptr);
 }
 
 void CBuildService::SImpl::CommitTransientBlocks (
@@ -75,7 +75,7 @@ void CBuildService::SImpl::CommitTransient (
 		transient.InFlightRevision = 0u;
 		transient.InFlightRequest = 0u;
 	}
-	std::shared_ptr<const reflect::CDataTree> again;
+	std::shared_ptr<const DocumentSnapshot_D> again;
 	const auto runIt = Runs.find(Key);
 	// A cancelled build may still be on its worker, which writes its outcome: nothing here reads it.
 	if (runIt != Runs.end() && Outcome.Outcome != EBuildOutcome::Cancelled)
@@ -97,7 +97,7 @@ void CBuildService::SImpl::CommitTransient (
 			{
 				ApplyUpstreamRepairs();   // an upstream it found unreadable is rebuilt for the build again (M8 decision 2)
 			}
-			again = runIt->second->Plan.TransientTree;
+			again = runIt->second->Plan.TransientDocument;
 		}
 		else if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded
 			&& Revision > transient.PublishedRevision)
@@ -128,12 +128,12 @@ void CBuildService::SImpl::CommitTransient (
 		}
 	}
 	// The latest pending edit builds next; else this edit again, when a registry commit overlapped its build.
-	if (transient.PendingTree && transient.InFlightRevision == 0u)
+	if (transient.PendingDocument && transient.InFlightRevision == 0u)
 	{
-		std::shared_ptr<const reflect::CDataTree> tree = std::move(transient.PendingTree);
+		std::shared_ptr<const DocumentSnapshot_D> document = std::move(transient.PendingDocument);
 		const uint64 revision = transient.PendingRevision;
-		transient.PendingTree.reset();
-		StartTransient(Id, std::move(tree), revision);
+		transient.PendingDocument.reset();
+		StartTransient(Id, std::move(document), revision);
 	}
 	else if (again && transient.InFlightRevision == 0u)
 	{
@@ -143,7 +143,7 @@ void CBuildService::SImpl::CommitTransient (
 
 void CBuildService::SImpl::StartTransient (
 	SAssetId64 Id,
-	std::shared_ptr<const reflect::CDataTree> Tree,
+	std::shared_ptr<const DocumentSnapshot_D> Document,
 	uint64 Revision)
 {
 	if (bQuiesced)
@@ -162,7 +162,7 @@ void CBuildService::SImpl::StartTransient (
 			plan.bNotYet ? FStringView("the registry does not know it yet") : plan.Failure.View());
 		return;
 	}
-	plan.Run->Plan.TransientTree = std::move(Tree);
+	plan.Run->Plan.TransientDocument = std::move(Document);
 	plan.Run->Plan.Revision = Revision;
 	plan.Run->Plan.SchedulerKey = MakeTransientKey(Id, Revision);
 	plan.Run->Plan.bCrashed = false;   // an unsaved edit is no retry of a crash: it builds
@@ -174,21 +174,30 @@ void CBuildService::SImpl::StartTransient (
 		[this, Id, Revision, key] (const SBuildOutcome& Outcome) { CommitTransient(Id, Revision, key, Outcome); });
 }
 
-void CBuildService::RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision)
+void CBuildService::RunTransient (SAssetId64 Id, std::shared_ptr<const DocumentSnapshot_D> Document, uint64 Revision)
 {
+	frt_assert(Document != nullptr);
 	SImpl::STransientState& transient = Impl->Transients[Id];
 	if (Revision <= transient.PublishedRevision || Revision <= transient.InFlightRevision
 		|| Revision <= transient.PendingRevision)
 	{
 		return;   // not newer than what is published, building or waiting
 	}
-	auto tree = std::make_shared<const reflect::CDataTree>(Tree);
 	if (transient.InFlightRevision != 0u)
 	{
-		transient.PendingTree = std::move(tree);   // the latest only: one in flight, one pending
+		transient.PendingDocument = std::move(Document);   // the latest only: one in flight, one pending
 		transient.PendingRevision = Revision;
 		return;
 	}
-	Impl->StartTransient(Id, std::move(tree), Revision);
+	Impl->StartTransient(Id, std::move(Document), Revision);
 }
+
+#if FRT_WITH_DEV_TOOLS
+// The service does not keep yet how an unsaved document's newest build went, but for GetFailure's text.
+TransientStatus_D CBuildService::GetTransientStatus (SAssetId64 Id) const
+{
+	(void)Id;
+	return {};
+}
+#endif
 }

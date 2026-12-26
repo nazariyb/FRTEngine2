@@ -97,6 +97,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Editing/DataDocument.h"
 #include "Assets/Editing/DocumentSet.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Manager/AssetManager.h"
@@ -2637,14 +2638,14 @@ TEST_F(AssetStageTest, ADirtyDocumentsEditSurvivesTheReloadWithNoDdcWrite)
 	CBuildService& service = *World->Stage->GetBuildService();
 	const SDdcCounters ddcBefore = World->Ddc.GetCounters();
 	uint64 revision = 1u;
-	service.RunTransient(GetIdOf(HeroRef), edited, revision);
+	service.RunTransient(GetIdOf(HeroRef), DocumentSnapshot_D::FromTree(edited), revision);
 	ASSERT_TRUE(World->FramesUntil([&] { return DisplayNameOf(held.Hero) == "Edited"; }))
 		<< DisplayNameOf(held.Hero).CStr();
 	uint32 hookRuns = 0u;
 	World->Stage->SetDirtyDocumentsHook([&]
 	{
 		++hookRuns;
-		service.RunTransient(GetIdOf(HeroRef), edited, ++revision);
+		service.RunTransient(GetIdOf(HeroRef), DocumentSnapshot_D::FromTree(edited), ++revision);
 	});
 	ASSERT_TRUE(World->Reload("base").IsEmpty());
 	ASSERT_TRUE(World->WaitIdle());

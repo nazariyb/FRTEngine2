@@ -15,6 +15,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/ByteStream.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/KeyWriter.h"
@@ -42,7 +43,6 @@
 #include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
-#include "Reflect/DocumentIO.h"
 #include "Reflect/TypeRegistry.h"
 
 
@@ -828,7 +828,7 @@ public:
 		, StepContext(InStep)
 		, Meta(InMeta)
 		, Source(InSource)
-		, bLazySource(!InPlan.bKeySource && !InPlan.TransientTree)
+		, bLazySource(!InPlan.bKeySource && !InPlan.TransientDocument)
 	{
 		Target.Rhi = Plan.KeyParts.TargetRhi;
 		Target.Name = Plan.KeyParts.TargetName;
@@ -1727,11 +1727,11 @@ public:
 		Meta.emplace(Plan);
 		std::vector<uint8> source;
 		const hash::SContentHash* sourceHash = nullptr;
-		if (Plan.TransientTree)
+		if (Plan.TransientDocument)
 		{
 			FString text;
 			SDiagnostic error;
-			if (!reflect::EmitDocument(*Plan.TransientTree, Plan.RecordType, text, &error))
+			if (!Plan.TransientDocument->Emit(Plan.RecordType, text, &error))
 			{
 				return Fail(FString::Format("the unsaved document cannot be written for its build: {}", error.Message));
 			}
@@ -1863,12 +1863,12 @@ public:
 		{
 			return RunCheck(source, settings);
 		}
-		const bool bCrLf = !Plan.TransientTree && (bFedFromMemory || IsCrLfHashedText(Plan.FileMountPath, source));
+		const bool bCrLf = !Plan.TransientDocument && (bFedFromMemory || IsCrLfHashedText(Plan.FileMountPath, source));
 		const bool bTransient =
 			Plan.Kind == EStepKind::Transient || Plan.BuilderInfo.Cache == ECachePolicy::Transient || bCrLf;
 		if (bTransient)
 		{
-			const FString why = Plan.TransientTree ? FString("an unsaved edit")
+			const FString why = Plan.TransientDocument ? FString("an unsaved edit")
 				: Plan.BuilderInfo.Cache == ECachePolicy::Transient
 					? FString::Format("the {} builder keeps its outputs in memory", Plan.BuilderName)
 				: FString::Format("VCS001: its source {} has CRLF line endings", Plan.FileMountPath);
@@ -2379,7 +2379,7 @@ private:
 		{
 			return EBuildResult::Cancelled;   // no B line for a build that never starts
 		}
-		const bool bJournal = Plan.Journal != nullptr && !Plan.TransientTree;
+		const bool bJournal = Plan.Journal != nullptr && !Plan.TransientDocument;
 		if (bJournal)
 		{
 			FString error;
@@ -4980,7 +4980,7 @@ void CBuildService::Quiesce ()
 	Impl->Scheduler->CancelAll(checks);
 	for (auto& [id, transient] : Impl->Transients)
 	{
-		transient.PendingTree.reset();
+		transient.PendingDocument.reset();
 	}
 	// The requested steps on workers finish (they may run a game builder's code) and commit; their logs' lines are the last. The
 	// scheduler counts the runs the cancels above let go of as running until they have returned (BuildScheduler.h, Cancellation),
@@ -5136,6 +5136,30 @@ void CBuildService::SetReadSourceHookForTest (void (*Hook)(const SBuildStepId& S
 }
 
 #if FRT_WITH_DEV_TOOLS
+// Nothing is rebuilt, listed or reconfigured on the editor's word yet.
+uint64 CBuildService::Rebuild (SAssetId64 Id)
+{
+	(void)Id;
+	return 0u;
+}
+
+RebuildResult_D CBuildService::GetRebuildResult (uint64 Ticket) const
+{
+	(void)Ticket;
+	return {};
+}
+
+std::shared_ptr<const std::vector<SDiagnostic>> CBuildService::GetBuildProblems () const
+{
+	return nullptr;
+}
+
+void CBuildService::ReconfigureTool (FStringView Tool, const SToolSettings& Settings)
+{
+	(void)Tool;
+	(void)Settings;
+}
+
 void CBuildService::SetQuiesceWindowForTest (double Seconds)
 {
 	Impl->QuiesceWindowSeconds = Seconds;

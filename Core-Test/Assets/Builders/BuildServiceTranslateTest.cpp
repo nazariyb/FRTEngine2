@@ -97,6 +97,7 @@
 #include "Assets/BuildState.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/DerivedDataCache.h"
+#include "Assets/Editing/DocumentSnapshot.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Pipeline/BuildService.h"
@@ -2001,7 +2002,7 @@ TEST_F(
 	Rescan({ ShipPath });
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
-	service.RunTransient(Ship, edit, 1u);
+	service.RunTransient(Ship, DocumentSnapshot_D::FromTree(edit), 1u);
 	// The edit's step returns Need of the Translate step at once, and this thread joins it.
 	(void)service.PumpUntil([] { return false; }, 1.0);
 	GTranslateRelease.store(true, std::memory_order_release);
@@ -2346,7 +2347,7 @@ TEST_F(BuildServiceTranslateTest, AFailedTransientBuildSaysWhyWithItsFailedInput
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
 	test::CLogCapture capture;
-	service.RunTransient(Ship, edit, 1u);
+	service.RunTransient(Ship, DocumentSnapshot_D::FromTree(edit), 1u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	const FString why = Failure(service, Ship);
 	EXPECT_TRUE(why.Contains("its input 'I:")) << why.CStr();
@@ -2371,7 +2372,7 @@ TEST_F(BuildServiceTranslateTest, AFailedTransientBuildSaysWhyWithItsFailedInput
 	// A later build of the edit that publishes ends it.
 	WriteContent("Моделі/Корабель.tlate", ShipSource);
 	Rescan({ ShipPath });
-	service.RunTransient(Ship, edit, 2u);
+	service.RunTransient(Ship, DocumentSnapshot_D::FromTree(edit), 2u);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
 	EXPECT_TRUE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location))
 		<< Failure(service, Ship).CStr();

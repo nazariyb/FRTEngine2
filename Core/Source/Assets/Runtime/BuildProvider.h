@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
 #include "Assets/Runtime/Priorities.h"
@@ -7,14 +9,9 @@
 #include "Functional/FunctionRef.h"
 
 
-namespace frt::reflect
-{
-class CDataTree;
-}
-
-
 namespace frt::assets
 {
+class DocumentSnapshot_D;        // Assets/Editing/DocumentSnapshot.h
 enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
 }
 
@@ -54,11 +51,11 @@ public:
 	// Commits finished steps, restarts NeedInputs steps and resolves DDC hits for new loads. EPumpScope::Wait commits
 	// whole results unbudgeted (a PumpUntil drives it like the frame's tick, decision 52).
 	virtual void Tick (EPumpScope Scope) = 0;
-	// The transient build of an open document's unsaved state (decision 25): Tree is a copy of the document's tree at
-	// Revision; outputs stay in CAssetHeap blocks published through CDdcChunkSource::PublishTransient, never written to
-	// the DDC or BuildState. At most one build per document in flight plus the latest pending; a result publishes only
-	// if its revision is newer than the last published one.
-	virtual void RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision) = 0;
+	// The transient build of an open document's unsaved state (decision 25): Document is the document as it was at Revision
+	// (CDataDocument::TakeSnapshot), never null; outputs stay in CAssetHeap blocks published through
+	// CDdcChunkSource::PublishTransient, never written to the DDC or BuildState. At most one build per document in flight
+	// plus the latest pending; a result publishes only if its revision is newer than the last published one.
+	virtual void RunTransient (SAssetId64 Id, std::shared_ptr<const DocumentSnapshot_D> Document, uint64 Revision) = 0;
 
 	/**
 	 * Decision 36's miss path: a DDC read of Id's values failed (a failed I/O group, a short read, a raw-hash mismatch).
