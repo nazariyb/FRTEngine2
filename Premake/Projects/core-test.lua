@@ -18,6 +18,9 @@ project "Core-Test"
 		-- commandlet context's option and mount rules. Compiled in every configuration, Release
 		-- included, where there is no AssetTool to run.
 		rootpath("AssetTool/Source/CommandletContext.cpp"),
+		-- The part of the editor that they check without it (Core-Test/Editor): the waiting steps of a
+		-- scripted run, which know neither the editor nor its window.
+		rootpath("Editor/Source/SmokeSequence.cpp"),
 	}
 	-- Core-TestModule's sources (below); the tests include its header and load the DLL.
 	removefiles { rootpath("%{prj.name}/TestModule/**.cpp") }
@@ -32,6 +35,7 @@ project "Core-Test"
 		-- project root is what makes TestCommon.h reachable from ECS/ and Math/.
 		rootpath("%{prj.name}"),
 		rootpath("AssetTool/Source"),
+		rootpath("Editor/Source"),
 	}
 
 	defines { "_CONSOLE" }
