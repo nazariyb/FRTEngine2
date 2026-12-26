@@ -19,8 +19,8 @@ clang-format and knows none of the rules Style.py adds: it fills or breaks the r
 tell what they were. Rider formats with a clang-format of its own, a newer one.
 
 - tabs for indentation, 4 columns wide, blanks for what is aligned within a line; lines up to 120 columns. A comment and a
-  string literal stay as their author wrote them: a comment behind code may pass column 120, and the code before it is laid
-  out as if it were not there;
+  string literal stay as their author wrote them: a `//` comment behind code may pass column 120, and the code before it is
+  laid out as if it were not there;
 - braces on their own line (Allman) for namespaces, types, functions, control statements, `case` blocks, lambdas and
   `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement. `case` and `default` stand one
   tab in from their `switch`. A function of one statement inside its class (below the line of its `template <...>` too), a
@@ -35,7 +35,8 @@ tell what they were. Rider formats with a clang-format of its own, a newer one.
   `static_assert`, a variable at namespace scope and what a constructor initializes a member with for a declaration: their
   arguments may stand one to a line as well. A condition begins beside its parenthesis; one behind a declaration
   (`if (T X = F(); X && ...)`) that does not fit there begins below the `;`. The arguments of a name so short that a break
-  wins no room (`Add(`) begin beside the parenthesis too, and at times a chain of calls that is the only argument;
+  wins no room (`Add(`) begin beside the parenthesis too, and at times a chain of calls that is the only argument, or those
+  of a call behind an `&&` or `||`;
 - an operator leads the line it wraps to, one tab deeper (`&&`, `<<`, `+`, `?`, `:`), but an `=` ends its line; a lambda's
   body stands under the statement that holds it;
 - a constructor's initializers stand below its head, one to a line, each behind its colon or comma, and so do two bases or
@@ -45,8 +46,8 @@ tell what they were. Rider formats with a clang-format of its own, a newer one.
 - namespaces are not indented, nested ones neither; a directive stands at the beginning of its line, one within an `#if` too;
 - `T* Name`, `T& Name`: the `*` and `&` beside the type; a return type stands on its function's line, but a word of five
   capitals or more typed alone above it (`HRESULT`) stays there, as it could be a macro;
-- a space before a braced initializer and inside it (`Id { 1u, 2u }`); three blanks before a comment behind code, and such
-  comments on neighbouring lines aligned;
+- a space before a braced initializer and inside it (`Id { 1u, 2u }`); three blanks before a `//` comment behind code, and
+  such comments on neighbouring lines aligned;
 - `<...>` includes before `"..."` ones, by hand: nothing sorts includes, as their order can matter (`<dxcapi.h>` needs
   `<Windows.h>` before it);
 - at most two blank lines in a row; a newline at the end of the file.
@@ -56,8 +57,8 @@ Style.py adds what clang-format cannot say, or lays out as no one here would:
 - **exactly two blank lines** around a namespace and around a class, struct or union definition in a namespace or a class,
   its comment counted with it. None are needed where the scope around it begins or ends, behind an access specifier
   (`public:`), and at either end of the `#if` block it stands in. A class local to a function keeps its lines as they are;
-- **a blank line** at least between a function or an enum of several lines and what is declared beside it; functions of one
-  line may stand together;
+- **a blank line** at least between a function with a body or an enum of several lines and what is declared beside it;
+  functions of one line may stand together, and those without a body whatever lines their parameters take;
 - **`virtual` beside `override`**: an overriding member function, destructor included, says both
   (`virtual void Run () override;`);
 - **a lambda in several lines** has its braces on lines of their own, as a `requires` expression has; the call, its other
@@ -66,12 +67,14 @@ Style.py adds what clang-format cannot say, or lays out as no one here would:
   the head of an `if` or a loop one tab further in than that, so that it is not taken for the statement's own;
   clang-format counts the body's columns from the statement, so there a line can be a little wider than 120. Within a `?`, a
   `||` or a call within a call the body of such a lambda reads badly under the statement: give the lambda a name above it;
-- **a conditional expression in several lines** has `?` and `:` both at the beginning of a line, and what is left of a
-  condition that does not fit in front of them two tabs in. In a chain of them (`a ? b : c ? d : e`) each `:` leads a line,
-  and a `?` that does not fit behind its condition stands one tab further in;
-- **three operands or more of one operator** that stand one to a line (the conditions of a rule, the parts of a sum) stay so;
-- **a macro's arguments** in no function, where they do not fit beside its name: on one line below the parenthesis if they
-  fit there, else one to a line, and always so if one of them is a macro's call or a string literal;
+- **a conditional expression** stands on one line where it fits on one. Else `?` and `:` both begin a line, and what is left
+  of a condition that does not fit in front of them stands two tabs in. In a chain of them (`a ? b : c ? d : e`) each `:`
+  leads a line, and a `?` that does not fit behind its condition stands one tab further in;
+- **three operands or more of one operator** that stand one to a line (the conditions of a rule, the parts of a sum) stay so,
+  but not those of a `<<`;
+- **a macro's arguments** at the beginning of a line that do not fit beside its name: on one line below the parenthesis if
+  they fit there, else one to a line, and always so if one of them is a macro's call or a string literal. In a reflected type
+  (`FRT_FIELD`) they stand like a call's, in a class like a function's parameters;
 - **a braced list that does not fit on one line** begins below its `{`, one tab deeper, and its `}` has a line of its own.
   Its elements stand on one line there if they fit, unless one of them has a name (`.X = 1`) or all of them are lists, the
   rows of a table: then each has a line. If they do not fit, each has one if any of them is a list with something in it;
@@ -214,7 +217,7 @@ the exemption holds for all its names (a function's parameters), but not for wha
 | `STYLE001` | lines not laid out (without `--fix`) |
 | `STYLE002` | lines that change on every run of the layout: the file keeps the one it has until they are written another way |
 | `STYLE003` | a layout that would change what the code says: the file keeps the one it has. Most often there is a slip on the line named or above it (a parenthesis too many), or an unknown macro behind an `if` without braces; if not, Style.py is at fault |
-| `STYLE004` | a file that was not checked: it is no code yet (an unresolved merge conflict, a bracket or an `#if` without an end, UTF-16 text), or Style.py or clang-format stopped at it by a fault of its own, which the message names |
+| `STYLE004` | a file that was not checked: it is no code yet (an unresolved merge conflict, a bracket or an `#if` without an end, UTF-16 text), it has more than twelve `#if` within one another, or Style.py or clang-format stopped at it by a fault of its own, which the message names |
 | `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
 | `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
 | `NAME003` | a function name |
@@ -263,7 +266,7 @@ FRT.bat style --all              the layout of every tracked C++ file (its names
 ```
 
 Many files, as with `--all`, are shared out among processes: `python -I Tools/Lint/Style.py --all --jobs=<n>` takes at most `n`
-of them (half the processors by default).
+of them (half the processors by default, and never more than 16).
 
 The tools are pinned (`clang-format==19.1.5`, `tree-sitter`, `tree-sitter-cpp`; `PINS` in Style.py): the same clang-format
 everywhere is the only way two machines agree on a layout. They live in a virtual environment per user,

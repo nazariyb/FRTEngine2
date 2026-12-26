@@ -833,13 +833,14 @@ def last_arguments_up(data, tree, changed):
         comma, last = inside[-2:]
         if last.start_point[0] != comma.end_point[0] + 1 or not touches(changed, row(comma), row(last)):
             continue
+        start = last.start_byte - len(data[comma.end_byte:last.start_byte].lstrip())    # with a word prepare hid before it
         if node.type == 'parameter_list' or not any(line_before(data, c.start_byte).strip() for c in inside if c.type != ','):
             one = on_one_line(data[node.start_byte:node.end_byte])
             code = one and line_before(data, node.start_byte) + one + line_after(data, node.end_byte)
         else:
-            code = line_before(data, comma.end_byte) + b' ' + line_after(data, last.start_byte)
+            code = line_before(data, comma.end_byte) + b' ' + line_after(data, start)
         if code and fits(code):
-            edits.append((comma.end_byte, last.start_byte, b' '))
+            edits.append((comma.end_byte, start, b' '))
     return replaced(data, edits)
 
 
@@ -881,13 +882,19 @@ def leading_operators(data, tree, changed):
         for before, sign, after in zip(operands, operators, operands[1:]):
             if (row(sign) == before.end_point[0] + 1 and not data[sign.end_byte:after.start_byte].strip()
                     and touches(changed, row(sign), row(after))):
-                edits += [(before.end_byte, sign.end_byte, b''), (after.start_byte, after.start_byte, sign.text + b' ')]
+                edits += moved_sign(data, before, sign, after)
     moved = {start for start, _, _ in edits}
     for before, sign, literals in before_literals(tree):
         if (row(sign) == before.end_point[0] + 1 == literals.start_point[0] and before.end_byte not in moved
                 and not data[sign.end_byte:literals.start_byte].strip() and touches(changed, row(sign), row(literals))):
-            edits += [(before.end_byte, sign.end_byte, b''), (literals.start_byte, literals.start_byte, sign.text + b' ')]
+            edits += moved_sign(data, before, sign, literals)
     return replaced(data, sorted(edits))
+
+
+def moved_sign(data, before, sign, after):
+    """The edits that put an operator before the operand below it. A comment in front of it stays where it is."""
+    return [(before.end_byte, sign.end_byte, data[before.end_byte:sign.start_byte].rstrip()),
+            (after.start_byte, after.start_byte, sign.text + b' ')]
 
 
 def before_literals(tree):
@@ -1211,6 +1218,13 @@ def switched_off(data):
     return found + ([(off, len(data))] if off is not None else [])
 
 
+def off_again(old, new):
+    """The new text with what clang-format is switched off for as it was in the old one."""
+    if old == new or b'clang-format off' not in old:
+        return new
+    return replaced(new, [(*now, old[start:end]) for now, (start, end) in zip(switched_off(new), switched_off(old))])
+
+
 def spliced_lines(data):
     """The 0-based lines a backslash joins with another: a macro's. clang-format lays them out, but where it breaks one a
     backslash has to stand, so Style.py's own steps leave them alone."""
@@ -1337,7 +1351,8 @@ class Rows:
                     or items[0].start_point[0] == opening.start_point[0] or opening.start_point[0] in spliced):
                 continue
             bDirective = node.has_error or any(c.type.startswith(('preproc', '#')) for c in inside)
-            if bDirective or any(FORMAT_SWITCH.match(c.text) for c in inside):
+            switch = next(filter(None, (FORMAT_SWITCH.match(c.text) for c in inside)), None)
+            if bDirective or switch and switch.group(1) == b'off':
                 if not holds_statements(node):
                     done = node.end_byte
                     self.put_away_whole(opening, closing, closed, stand_ins, changed)
@@ -1487,7 +1502,7 @@ class AccessComments:
     """The comments behind access specifiers (`private:   // for the tools`), taken away while a text is laid out: where only
     comments follow, clang-format takes the specifier for something else."""
 
-    WORD = re.compile(rb'\b(?:public|protected|private)\b[ \t]*:(?!:)')
+    WORD = re.compile(rb'\b(?:public|protected|private)\b\s*:(?!:)')
     COMMENT = re.compile(rb'([ \t]*)(//[^\n]*(?<!\\))(?=\n|\Z)')
 
     def __init__(self, data):
@@ -1507,13 +1522,16 @@ class AccessComments:
         """The specifiers in the code, not those in a comment or a string."""
         return self.WORD.finditer(TOKENS.sub(lambda token: blank(token.group(0)), data))
 
-    def put_back(self, data, changed):
+    def put_back(self, data, changed, before):
+        """before: those of the text before the change, which has none of what was typed since."""
         edits = []
+        known = set(before.kept.values())
         for number, word in enumerate(self.words(data) if self.kept else ()):
             if number in self.kept:
                 line = data.count(b'\n', 0, word.start()) + 1
                 blanks, comment = self.kept[number]
-                blanks = b' ' * COMMENT_BLANKS if touches(changed, line, line) else blanks
+                if touches(changed, line, line) or self.kept[number] not in known:
+                    blanks = b' ' * COMMENT_BLANKS
                 edits.append((word.end(), word.end(), blanks + comment))
         return replaced(data, edits)
 
@@ -1929,8 +1947,8 @@ def mended_blanks(data, tree, changed):
 
 def is_declared_function(node):
     """Whether a function_declarator is one: `CFoo foo(Bar);` in a body or a namespace reads like the declaration of a
-    function, and makes an object. One that is deleted, returns `void` or has a parameter no expression could be (`int A`,
-    `const T&`) makes none."""
+    function, and makes an object. One that is deleted, returns `void`, has no type (a specialized constructor, a deduction
+    guide) or a parameter no expression could be (`int A`, `const T&`) makes none."""
     scope = node.parent
     while scope.type.endswith('_declarator'):
         scope = scope.parent
@@ -1941,8 +1959,9 @@ def is_declared_function(node):
         holder = holder.parent
     if scope.type != 'declaration' or holder is None:
         return False
-    return (holder.type == 'field_declaration_list' or node.parent.type == 'init_declarator'
-            or node.parent == scope and scope.child_by_field_name('type').text == b'void'
+    kind = scope.child_by_field_name('type')
+    return (holder.type == 'field_declaration_list' or node.parent.type == 'init_declarator' or kind is None
+            or node.parent == scope and kind.text == b'void'
             or any(part.type in ('identifier', 'type_qualifier') for parameter in node.child_by_field_name('parameters').children
                    if parameter.type == 'parameter_declaration' for part in parameter.children))
 
@@ -2282,12 +2301,21 @@ def joined_lines(data, tree, changed):
     """What clang-format breaks although no one would. The call that takes a lambda in several lines, its other arguments and
     the lambda's head stand on one line where they fit, and what follows goes on behind the lambda's `}`; clang-format
     breaks after the parenthesis of whatever goes on below. A condition begins beside its parenthesis, and two bases of a
-    class stand beside its name, where they fit. A member or a comparison behind a call of several lines (`...).View()`,
-    `...) != 0`) stays behind its parenthesis. And what takes several lines anyway begins behind what comes before it: a
-    value behind its `=` or `return`, an operand behind its operator and that behind the one before, the one call of an
-    object behind its name, and a variable behind its type."""
+    class stand beside its name, where they fit. A conditional expression that fits on one line stands on one, and then the
+    call it is an argument of where that does: clang-format breaks a chain of them whenever the statement breaks. A member
+    or a comparison behind a call of several lines (`...).View()`, `...) != 0`) stays behind its parenthesis. And what takes
+    several lines anyway begins behind what comes before it: a value behind its `=` or `return`, an operand behind its
+    operator and that behind the one before, the one call of an object behind its name, and a variable behind its type."""
     out = Joined(data, changed)
     lines = out.lines
+    for node in find(tree, 'conditional_expression'):
+        parent = node.parent
+        bLink = parent.type == 'conditional_expression' and parent.children[-1] == node
+        bOne = node.start_point[0] != node.end_point[0] and not bLink and out.join(node.start_point[0], node.end_point[0])
+        while bOne and parent.type == 'argument_list':
+            first, last = parent.start_point[0], parent.end_point[0]
+            bOne = out.join(first, last) or out.join(first + 1, last)
+            parent = parent.parent.parent
     for node in find(tree, 'base_class_clause'):
         if node.start_point[0] != node.end_point[0]:
             out.join(node.parent.start_point[0], node.end_point[0])
@@ -2322,8 +2350,8 @@ def joined_lines(data, tree, changed):
         operands.setdefault(outer.id, []).append((number, node))
     for number, node in (links[0] for links in operands.values() if len(links) == 1):
         after = node.child_by_field_name('right').start_byte
-        bLiterals = BEGINS_WITH_STRING.match(data, after) and BEGINS_WITH_STRING.match(lines[number + 1])
-        if node.start_point[0] == number - 1 and node.end_point[0] > number and not bLiterals:
+        if (node.start_point[0] == number - 1 and node.end_point[0] > number
+                and not (BEGINS_WITH_STRING.match(data, after) and BEGINS_WITH_STRING.match(lines[number + 1]))):
             out.join(number - 1, number)
     for links in chains.values():
         links.sort(key=lambda link: link[0])
@@ -2390,10 +2418,17 @@ def ends_statement_of(node, lines):
 
 
 def behind_a_bracket(out, node, first, last):
-    """Puts the lines first to last behind the end of the expression above them, if a bracket of several lines ends it. What
-    is in that bracket will stand one tab in, or two when more follows on the line below (see Bracket.bMore)."""
-    while node is not None and node.children and node.children[-1].type not in (')', ']', '}'):
-        node = node.children[-1]
+    """Puts the lines first to last behind the end of the expression above them, if a bracket of several lines ends it, or a
+    call on its last line of what it returns (`}).View()`). What is in that bracket will stand one tab in, or two when more
+    follows on the line below (see Bracket.bMore)."""
+    while node is not None and node.children:
+        function = node.parent.child_by_field_name('function')
+        if node.children[-1].type not in (')', ']', '}'):
+            node = node.children[-1]
+        elif node.start_point[0] == first - 1 and function is not None and function.type == 'field_expression':
+            node = function.child_by_field_name('argument')
+        else:
+            break
     if node is None or not node.children or node.end_point[0] != first - 1 or node.start_point[0] >= first - 1:
         return
     start = node.start_point[0]
@@ -2408,9 +2443,27 @@ def behind_a_bracket(out, node, first, last):
     out.join(first - 1, last, 0 if bCloses else max(0, inside - begins - (2 if bMore else 1) * TAB_WIDTH))
 
 
+def lambda_heads(data, tree, changed):
+    """The head of a lambda that does not fit behind its `=` stands below that where it fits there. If the lambda has a
+    return type, clang-format goes on within its captures instead."""
+    edits = []
+    for node in find(tree, 'lambda_expression'):
+        captures, body = node.child_by_field_name('captures'), node.child_by_field_name('body')
+        first, last = captures.start_point[0], captures.end_point[0]
+        if first == last or body.has_error or not touches(changed, first + 1, last + 1):
+            continue
+        before, head = data[:node.start_byte].rstrip(), data[node.start_byte:body.start_byte].rstrip()
+        below = indentation(before[before.rfind(b'\n') + 1:]) + b'\t'
+        one = on_one_line(head) if before.endswith(b'=') else None
+        if one is not None and columns(below + one) <= COLUMN_LIMIT:
+            edits.append((len(before), node.start_byte + len(head), b'\n' + below + one))
+    return replaced(data, edits)
+
+
 def filled_arguments(data, tree, changed):
     """The arguments below the parenthesis of a call, as many to a line as fit, where that saves a line: clang-format filled
-    their lines from further right than far_right put them. Those that stand one to a line stay."""
+    their lines from further right than far_right put them. Those that stand one to a line stay, but where it gave them each
+    a line for a conditional expression that took several (see joined_lines)."""
     lines = data.split(b'\n')
     kept = closed_lines(data) | spliced_lines(data) | {number for number, _ in comment_places(data)}
     edits = []
@@ -2419,6 +2472,7 @@ def filled_arguments(data, tree, changed):
         arguments = node.named_children
         if (last < first + 2 or column + 1 != len(lines[first]) or node.has_error or not touches(changed, first + 1, last + 1)
                 or len({a.start_point[0] for a in arguments}) == len(arguments)
+                and not any(a.type == 'conditional_expression' for a in arguments)
                 or any(a.type == 'comment' or a.start_point[0] != a.end_point[0] for a in arguments)
                 or any(n in kept or lines[n].lstrip().startswith(b'#') for n in range(first, last + 1))):
             continue
@@ -2473,6 +2527,9 @@ def conditions_below(data, tree, changed):
             continue
         operands, operators = operands_of(value)
         sign = operators[0].type.encode()
+        if (data[before.end_byte:operands[0].start_byte].strip()
+                or any(data[a.end_byte:b.start_byte].strip() != sign for a, b in zip(operands, operands[1:]))):
+            continue        # a comment between two of them
         if sign not in (b'&&', b'||') or operands[0].start_point[0] != operands[0].end_point[0]:
             continue
         bEach = one_below_another(operands)
@@ -2497,8 +2554,8 @@ LINE_END = re.compile(rb'\s*\n\s*')
 def wrapped_parameters(data, tree, changed):
     """The parameters of a function or a lambda whose head does not fit on one line stand one to a line below its
     parenthesis, with what follows them (`const override`) behind the last. clang-format leaves them where they are and puts
-    a `const` that does not fit on a line of its own, and fills the lines of a lambda's. In a pointer to a function it breaks the
-    name (`(\\n*Fn)(int A)`), or the line before its value."""
+    a `const` that does not fit on a line of its own, and fills the lines of a lambda's, and of those of a pointer to a function
+    in a body. In such a pointer it breaks the name (`(\\n*Fn)(int A)`), or the line before its value."""
     lines = data.split(b'\n')
     edits = []
     for node in find(tree, 'function_declarator', 'abstract_function_declarator', 'lambda_expression'):
@@ -2510,8 +2567,9 @@ def wrapped_parameters(data, tree, changed):
         number, last = parameters.start_point[0], parameters.end_point[0]
         after = QUALIFIER.match(data, parameters.end_byte)
         name = None if bLambda else node.child_by_field_name('declarator')
-        torn = []
+        torn, bFilled = [], False
         if name is not None and name.type.endswith('parenthesized_declarator') and b'/' not in name.text:
+            bFilled = last > number and len({c.start_point[0] for c in parameters.named_children}) < parameters.named_child_count
             number = name.start_point[0]
             torn = [(m.start(), m.end(), b'') for m in LINE_END.finditer(data, name.start_byte, name.end_byte)]
             value = VALUE_BELOW.match(data, node.end_byte) if node.parent.type == 'field_declaration' else None
@@ -2523,7 +2581,7 @@ def wrapped_parameters(data, tree, changed):
             bWraps = number != last or (not fits(outdented(lines[number], further))
                                         and fits(outdented(line_before(data, parameters.start_byte), further)))
         else:
-            bWraps = torn or number == last and after is not None
+            bWraps = torn or bFilled or number == last and after is not None
         if (not bWraps or not touches(changed, number + 1, last + 2)
                 or any(c.type.startswith('preproc') or c.type == 'comment' and c.text.startswith(b'//')
                        for c in parameters.children)):
@@ -3768,11 +3826,11 @@ def left_open(data):
     return [[*(code.count(opening) - code.count(closing) for opening, closing in pairs), ends] for code in codes]
 
 
-def open_since(item):
+def open_since(item, some=any):
     """(line, why) for a file in which more brackets are open than in its old text, or too many closed, else None: all that
-    follows would move."""
+    follows would move. In some of its configurations, or in all: they can join branches that no compiler does."""
     counts = left_open(item.new)
-    if not any(map(any, counts)):
+    if not some(map(any, counts)):
         return None
     before = left_open(item.old or b'')
     if all(count in before for count in counts if any(count)):
@@ -3827,7 +3885,7 @@ class Worker:
 
     def check(self, items, bFix, bNaming):
         """The Outcome of each item. It writes nothing outside the scratch folder."""
-        unread = [unreadable(item.new) or open_since(item) for item in items]
+        unread = [unreadable(item.new) or open_since(item, all) for item in items]
         try:
             checked = iter(self.check_code([item for item, why in zip(items, unread) if why is None], bFix, bNaming))
         except StyleError:
@@ -3875,9 +3933,8 @@ class Worker:
     def settle(self, items):
         """The layout steps over the items until they change nothing: the text of each, and None, or for one that comes back
         to a layout it had, or still changes after MAX_PASSES, its own text and the lines that do."""
-        given, access = items, [AccessComments(item.new) for item in items]
-        items = [item.without(kept.text, AccessComments(item.old or b'').text) if kept.kept else item
-                 for item, kept in zip(items, access)]
+        given, access, were = items, [AccessComments(item.new) for item in items], [AccessComments(item.old or b'') for item in items]
+        items = [item.without(kept.text, old.text) if kept.kept else item for item, kept, old in zip(items, access, were)]
         self.trees = {}
         texts = [item.new for item in items]
         had = [{text} for text in texts]
@@ -3899,7 +3956,7 @@ class Worker:
         for number, difference in zip(fights, compare([(fights[n], texts[n]) for n in fights], self.scratch)):
             unsettled[number] = same_lines(fights[number], items[number].new, difference.before)
         lines = self.changed_lines(items, texts) if any(each.kept for each in access) else [None] * len(items)
-        texts = [kept.put_back(text, changed) if kept.kept else text for kept, text, changed in zip(access, texts, lines)]
+        texts = [kept.put_back(text, changed, old) for kept, text, changed, old in zip(access, texts, lines, were)]
         return [item.new if lines else text for item, text, lines in zip(given, texts, unsettled)], unsettled
 
     def lay_out(self, items, texts):
@@ -3924,11 +3981,12 @@ class Worker:
         texts = [kept.put_back(text, rows, changed) for text, kept, rows, changed in zip(texts, comments, away, moving)]
         texts = [kept.put_back(text) for text, kept in zip(texts, literals)]
         texts = [rows.put_back(text) for text, rows in zip(texts, away)]
+        texts = [off_again(old, new) for old, new in zip(before, texts)]    # a list put away can hold the `off`
         opened = [self.opened_lists(old, new) for old, new in zip(given, texts)]
         for step in (blanks_of_macros, mended_blanks, wrapped_parameters, wrapped_conditionals, short_members,
-                     wrapped_lists, requirements, wrapped_lambdas, far_right, joined_lines, far_right, filled_arguments,
-                     conditions_beside, conditions_below, moved_lambdas, arguments_of_macros, one_blank_line,
-                     two_blank_lines):
+                     wrapped_lists, requirements, wrapped_lambdas, far_right, lambda_heads, joined_lines, far_right,
+                     filled_arguments, conditions_beside, conditions_below, moved_lambdas, arguments_of_macros,
+                     one_blank_line, two_blank_lines):
             more = (opened,) if step == wrapped_lists else ()
             lines = self.changed_lines(items, texts)
             if step in (far_right, joined_lines):
@@ -3962,9 +4020,7 @@ class Worker:
                 changed = set(range(1, line_count(text) + 1) if changed is None else changed)
                 changed -= {line + 1 for line in kept}
             new = text if changed is not None and not changed else step(text, self.tree(text), changed, *others)
-            if bOff and new != text:
-                new = replaced(new, [(*now, text[start:end]) for now, (start, end) in zip(switched_off(new), switched_off(text))])
-            results.append(new)
+            results.append(off_again(text, new))
         return results
 
 

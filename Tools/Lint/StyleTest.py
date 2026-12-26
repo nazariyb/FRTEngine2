@@ -498,6 +498,10 @@ as
             extern "C" _ACRTIMP void __cdecl _wassert(wchar_t const* Message, unsigned Line);
             void Set(EMode);
             FString Read(std::string_view) = delete;
+            template <typename T>
+            TBox(T) -> TBox<T>;
+            template <>
+            CPool<int>::CPool(int Size);
             const FString kName(Other);
 
             void F ()
@@ -512,6 +516,10 @@ as
             extern "C" _ACRTIMP void __cdecl _wassert (wchar_t const* Message, unsigned Line);
             void Set (EMode);
             FString Read (std::string_view) = delete;
+            template <typename T>
+            TBox (T) -> TBox<T>;
+            template <>
+            CPool<int>::CPool (int Size);
             const FString kName(Other);
 
             void F ()
@@ -838,6 +846,12 @@ as
             }
             '''))
 
+    def test_a_last_parameter_behind_an_annotation(self):
+        # The parser does not see the `_In_`.
+        for source in ('_In_ LPWSTR,\n\t_In_ int)', '_In_ LPWSTR, _In_\n\tint)'):
+            self.assertEqual(laid_out(f'int APIENTRY wWinMain (_In_ HINSTANCE, _In_opt_ HINSTANCE, {source}\n{{\n\tRun();\n}}\n'),
+                             'int APIENTRY wWinMain (_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR, _In_ int)\n{\n\tRun();\n}\n')
+
     def test_parameters_that_do_not_fit(self):
         # One to a line, those of a lambda too; its body's braces then have lines of their own.
         self.check(('''
@@ -876,6 +890,7 @@ as
             	const FString text = FString::Format("the first line of a text that says {} and goes on for quite a while until the second", Name, Other).View();
             	const FString Message = FString::Format("  deleted {} corrupt manifest(s), and what goes on for a while, " "{} corrupt record(s)", A, B);
             	Golden += "01074275696c646572" "084d6174657269616c";
+            	const bool bAny = std::ranges::find_if(Items, [&] (const SItem& Item) { ++Count; return Item.bAny; }).base() != Items.end();
             	return DeviceIoControl(Handle.Get(), FSCTL_GET_COMPRESSION, nullptr, 0u, &Compression, sizeof(Compression), &Returned, nullptr) != 0;
             }
             class CWriteGate final : public platform::IIoBackend, private platform::IIoCompletionSink { int A; };
@@ -887,6 +902,11 @@ as
             	const FString Message = FString::Format(
             		"  deleted {} corrupt manifest(s), and what goes on for a while, " "{} corrupt record(s)", A, B);
             	Golden += "01074275696c646572" "084d6174657269616c";
+            	const bool bAny = std::ranges::find_if(Items, [&] (const SItem& Item)
+            	{
+            		++Count;
+            		return Item.bAny;
+            	}).base() != Items.end();
             	return DeviceIoControl(
             		Handle.Get(), FSCTL_GET_COMPRESSION, nullptr, 0u, &Compression, sizeof(Compression), &Returned, nullptr) != 0;
             }
@@ -1029,6 +1049,10 @@ as
             	void (*// why
             		Release)(void* Context) = nullptr;
             };
+            void F ()
+            {
+            	void (*reportEverything)(void* Context, ESeverity Severity, SAssetId64 Subject, FStringView FieldPath, FStringView Message) = nullptr;
+            }
             static_assert(std::is_same_v<decltype(&IAssetImporter::Translate), EBuildResult (IAssetImporter::*)(
             	IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Outputs) const>);
             uint64 (*const HashPath)(FStringView) = Options.PathHashForTest != nullptr ?
@@ -1054,6 +1078,15 @@ as
             };
 
 
+            void F ()
+            {
+            	void (*reportEverything)(
+            		void* Context,
+            		ESeverity Severity,
+            		SAssetId64 Subject,
+            		FStringView FieldPath,
+            		FStringView Message) = nullptr;
+            }
             static_assert(std::is_same_v<
             	decltype(&IAssetImporter::Translate),
             	EBuildResult (IAssetImporter::*)(
@@ -1397,6 +1430,78 @@ as
             }
             '''))
 
+    def test_a_conditional_expression_that_fits_on_one_line(self):
+        # In a statement of several lines clang-format breaks a chain of them, and at times one alone, and gives each argument
+        # beside it a line.
+        self.check(('''
+            void F ()
+            {
+            	EXPECT_EQ(one.Deferred[update], update <= published ? 0u : update == published + 1u ? 1u : 2u) << "Update " << update << " at one byte of the budget";
+            	if (Enabled) { if (ImGui::Button(FailedTask == ETask::Migrate ? "Close, Build and Migrate in a Console" : "Close and Build in a Console")) { Run(); } }
+            	Report(First, bA ? 1 : bB ? 2 : 3, "a text that is long enough to break the line of this call at its hundred", 12345);
+            	Report(NameOfTheFirstArgumentOfThisCall, bA ? 1 : bB ? 2 : 3, NameOfTheSecondArgumentOfThisCall(Other), TheThirdOfThem);
+            	Report(NameOfTheFirstArgumentOfThisCall, Inner(bA ? 1 : bB ? 2 : 3, NameOfTheSecondArgumentOfThisCall), TheThirdOfThem, 4);
+            	Copy.Kind = Index == 0u ? EIoChunkKind::Header : Asset.Data.AssetType == EAssetTypeIndex::Raw ? EIoChunkKind::Raw : EIoChunkKind::Bulk;
+            }
+            ''', '''
+            void F ()
+            {
+            	EXPECT_EQ(one.Deferred[update], update <= published ? 0u : update == published + 1u ? 1u : 2u)
+            		<< "Update " << update << " at one byte of the budget";
+            	if (Enabled)
+            	{
+            		if (ImGui::Button(
+            			FailedTask == ETask::Migrate ? "Close, Build and Migrate in a Console" : "Close and Build in a Console"))
+            		{
+            			Run();
+            		}
+            	}
+            	Report(
+            		First, bA ? 1 : bB ? 2 : 3, "a text that is long enough to break the line of this call at its hundred", 12345);
+            	Report(
+            		NameOfTheFirstArgumentOfThisCall, bA ? 1 : bB ? 2 : 3, NameOfTheSecondArgumentOfThisCall(Other),
+            		TheThirdOfThem);
+            	Report(
+            		NameOfTheFirstArgumentOfThisCall, Inner(bA ? 1 : bB ? 2 : 3, NameOfTheSecondArgumentOfThisCall), TheThirdOfThem,
+            		4);
+            	Copy.Kind = Index == 0u ? EIoChunkKind::Header
+            		: Asset.Data.AssetType == EAssetTypeIndex::Raw ? EIoChunkKind::Raw
+            		: EIoChunkKind::Bulk;
+            }
+            '''))
+
+    def test_the_head_of_a_lambda_below_its_sign(self):
+        # Where it does not fit behind the `=`; with a return type clang-format goes on within the captures instead.
+        self.check(('''
+            void F ()
+            {
+            	request.DetectProviders = [&Stage, &rollProviders, &mounts] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>> { Roll(); return rollProviders; };
+            	const std::function<bool()> run = [&Stage, &rollProviders, &mountsOfTheProject, &aThirdThing, &aFourthThing] () -> bool { return true; };
+            	step.Run = [&Stage, &rollProviders, &mountsOfTheProject, &aThirdThing, &aFourthThing, &aFifthThing, &aSixthOfThem] () -> bool { Roll(); return true; };
+            }
+            ''', '''
+            void F ()
+            {
+            	request.DetectProviders =
+            		[&Stage, &rollProviders, &mounts] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
+            	{
+            		Roll();
+            		return rollProviders;
+            	};
+            	const std::function<bool()> run =
+            		[&Stage, &rollProviders, &mountsOfTheProject, &aThirdThing, &aFourthThing] () -> bool
+            	{
+            		return true;
+            	};
+            	step.Run = [&Stage, &rollProviders, &mountsOfTheProject, &aThirdThing, &aFourthThing, &aFifthThing,
+            		&aSixthOfThem] () -> bool
+            	{
+            		Roll();
+            		return true;
+            	};
+            }
+            '''))
+
     def test_condition(self):
         condition = 'Node->State == EBuildStepState::Running && Node->Run != nullptr && Priority < Node->Run->WorkPriority'
         text = laid_out(f'void F() {{ if (bFirst) {{ Use(1); }} else if ({condition} && Order == 0) {{ Use(2); }} }}')
@@ -1513,13 +1618,15 @@ private:   // for later
 };
 '''
         self.assertEqual(laid_out(source), source)
+        self.assertEqual(laid_out(source.replace('public:', 'public\n:')), source)
         self.assertEqual(laid_out(source.replace(':   //', ' : //').replace('int B', 'int  B')), source)
         # A line no change touches keeps its blanks.
         old = source.replace(':   // for', ': // for').encode()
         with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
             worker = Style.Worker(Style.ENGINE_ROOT, scratch)
-            texts, _ = worker.settle([Style.Item('Src/A.h', old, old.replace(b'int B', b'int  C'))])
-        self.assertEqual(texts[0], old.replace(b'int B', b'int C'))
+            texts, _ = worker.settle([Style.Item('Src/A.h', old, old.replace(b'int B', b'int  C')),
+                                      Style.Item('Src/B.h', old, old.replace(b'// for later', b'// for now'))])
+        self.assertEqual(texts, [old.replace(b'int B', b'int C'), old.replace(b' // for later', b'   // for now')])
 
     def test_a_literal_behind_the_call_of_a_macro(self):
         # The parser cannot read the two as one, and no more takes the call for a statement if the literal has a prefix.
@@ -1580,7 +1687,39 @@ const char* const kText = "first" "one";
             	{ 0x93, 0xa4,   0x77, 0xe6,   0x29, 0x87 }
             	// clang-format on
             };
+            ''', '''
+            const SRow kRows[] = {
+            	// clang-format off
+            	{ 1,   2 }, { 33, 4 },
+            };
+            const SRow kNamed[] = {
+            	{ "Position",   1,  EFormat::A },
+            	{ "Normal",    22,  EFormat::B },
+            };
+            const int   kFar   = 1;
+            // clang-format on
+            int B;
             ''')])
+        # Where the `on` stands in a list, what follows is laid out.
+        self.check(('''
+            // clang-format off
+            const int   kFar   = 1;
+            const SRow kRows[] = {
+            	{ 1,   2 },
+            	// clang-format on
+            	{ 33, 4 },
+            };
+            int   B;
+            ''', '''
+            // clang-format off
+            const int   kFar   = 1;
+            const SRow kRows[] = {
+            	{ 1,   2 },
+            	// clang-format on
+            	{ 33, 4 },
+            };
+            int B;
+            '''))
 
     def test_a_friend_with_a_body(self):
         # One of several lines is a function like any other.
@@ -1958,6 +2097,70 @@ const std::array<float3, 2> Rows = { {
                       'static_assert(sizeof(int) == 4,\n\t"one"\n\t"two");', 'void F () { Run([&]\n{ A(); B(); },\n1); }', '// the end'):
             with self.subTest(given=given):
                 self.assertEqual(laid_out(given), laid_out(given + '\n'))
+
+    def test_an_edit_above_a_last_line_without_an_end(self):
+        old = b'int  A;\nint  B;\nconst FString kText = Name\n\t+ "x";'
+        with tempfile.TemporaryDirectory(prefix='frt-style-test-') as scratch:
+            [found] = Style.Worker(Style.ENGINE_ROOT, scratch).check([Style.Item('Src/A.cpp', old, old.replace(b'B', b'C'))], True, False)
+        self.assertEqual((found.unread, found.text), (None, old.replace(b'int  B', b'int C')))
+
+    def test_a_comment_between_operands(self):
+        # What moves an operator, or a condition below the declaration before it, loses none.
+        self.check(('''
+            void F ()
+            {
+            	const bool bAny = First /* one */ &&
+            		Second /* two */ &&
+            		Third;
+            	const FString text = Prefix /* one */ +
+            		"abc"
+            		"def";
+            	if (const SRow* row = FindTheRowOfThatNameOrNothing(Table, Name);
+            		row != nullptr && row->IsAliveAndNotYetRead(/*bWait=*/true)
+            		/* the same but for its case */ && row->Name.FoldCase() == Name.FoldCase())
+            	{
+            		Run();
+            	}
+            	if (const SRow* row = FindTheRowOfThatNameOrNothing(Table, Name); row != nullptr && row->IsAliveAndNotYetRead(/*bWait=*/true) && row->Name.FoldCase() == Name.FoldCase())
+            	{
+            		Run();
+            	}
+            }
+            ''', '''
+            void F ()
+            {
+            	const bool bAny = First /* one */
+            		&& Second /* two */
+            		&& Third;
+            	const FString text = Prefix /* one */
+            		+ "abc"
+            		"def";
+            	if (const SRow* row = FindTheRowOfThatNameOrNothing(Table, Name); row != nullptr
+            		&& row->IsAliveAndNotYetRead(/*bWait=*/true)
+            		/* the same but for its case */
+            		&& row->Name.FoldCase() == Name.FoldCase())
+            	{
+            		Run();
+            	}
+            	if (const SRow* row = FindTheRowOfThatNameOrNothing(Table, Name);
+            		row != nullptr && row->IsAliveAndNotYetRead(/*bWait=*/true) && row->Name.FoldCase() == Name.FoldCase())
+            	{
+            		Run();
+            	}
+            }
+            '''))
+
+    def test_a_brace_one_directive_opens_and_another_closes(self):
+        # With more branches in the one than in the other, some ways through them are none a compiler takes.
+        for source in ('#ifdef __cplusplus\n#if __cplusplus < 202002L\n#error "C++20 is needed"\n#endif\nextern "C"\n{\n#endif\n\n'
+                       '\tint  Run (int A);\n\n#ifdef __cplusplus\n}\n#endif\n',
+                       '#if defined(_WIN32)\nnamespace frt::win\n{\n#elif defined(__linux__)\nnamespace frt::nix\n{\n#endif\nint  A;\n'
+                       '#if defined(_WIN32) || defined(__linux__)\n}\n#endif\n',
+                       'void F ()\n{\n#if FRT_A\n#if FRT_B\n\tPrepare();\n#endif\n\tif (Run())\n\t{\n#endif\n\t\tint  A;\n#if FRT_A\n'
+                       '\t}\n#endif\n}\n'):
+            with self.subTest(source=source):
+                found = outcome(source)
+                self.assertEqual((found.unread, found.text), (None, source.replace('int  ', 'int ').encode()))
 
     def test_a_message_behind_a_lambda_that_is_not_last(self):
         self.check(('''
