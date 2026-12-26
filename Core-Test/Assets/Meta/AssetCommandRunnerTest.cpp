@@ -5,7 +5,12 @@
 // - plans and commands draw their tickets from one row, the last kMaxOutcomes are remembered, and an older one or a number
 //   that never was one is Forgotten;
 // - a plan is null while it is made; one that a module barrier dropped before it ran is made again; Quiesce drops what no
-//   worker has begun as NotApplied, and nothing is planned after it.
+//   worker has begun as NotApplied, and nothing is planned after it;
+// - an Edit and a Save are requests to the open documents: nothing changes before the frame begins, all of their documents take
+//   part or none, and a save that one file refuses writes the others; without items a Save is about every document with
+//   changes, and no other;
+// - Undo and Redo move in the document that is selected, take the edit that still waits before those that were made, and do
+//   nothing where none is selected.
 // A small tree with a texture, a table and a document, through a real registry with a lifecycle of its own.
 #include <gtest/gtest.h>
 
@@ -20,6 +25,7 @@
 #include <vector>
 
 #include "../Rules/RulesTestUtils.h"
+#include "Assets/Editing/OpenDocumentsTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "TestCommon.h"
 
@@ -255,14 +261,12 @@ private:
 
 // The kinds that nothing plans or runs yet. A kind leaves the list with the piece of code that does.
 constexpr AssetCommandKind_E kNotBuilt[] = {
-	AssetCommandKind_E::Edit,
 	AssetCommandKind_E::SetMeta,
 	AssetCommandKind_E::AddRow,
 	AssetCommandKind_E::RenameRow,
 	AssetCommandKind_E::DuplicateRows,
 	AssetCommandKind_E::DeleteRows,
 	AssetCommandKind_E::ImportCsv,
-	AssetCommandKind_E::Save,
 	AssetCommandKind_E::Create,
 	AssetCommandKind_E::Import,
 	AssetCommandKind_E::NewFolder,
@@ -416,5 +420,182 @@ TEST(AssetCommandRunnerTest, QuiesceDropsWhatWaitsAndNothingIsPlannedAfterIt)
 	const uint64 latePlan = world.Commands->RequestPlan(command);
 	EXPECT_EQ(world.Commands->GetOutcome(latePlan).State, AssetCommandState_E::NotApplied);
 	EXPECT_EQ(world.Commands->GetPlan(latePlan), nullptr);
+}
+
+TEST(AssetCommandRunnerTest, AnEditAndItsSaveWaitForTheFrameAndArrive)
+{
+	test::documents::OpenDocuments_T world("Правка", { "Лук" });
+	const uint64 edit = world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "24"));
+	EXPECT_EQ(world.Commands->GetOutcome(edit).State, AssetCommandState_E::Running);
+	EXPECT_EQ(world.GetDamage(0u), "10") << "a panel may still draw from it";
+	world.BeginFrame();
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	world.BeginFrame();
+	EXPECT_EQ(world.Commands->GetOutcome(edit).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {}) << "an edit is seen where it was made";
+
+	const uint64 save = world.Save({ 0u });
+	EXPECT_EQ(world.Commands->GetStatus(), (AssetCommandStatus_D { save, "Saving Лук.frt", false, false }));
+	EXPECT_EQ(world.GetDamageOnDisk(0u), "10");
+	EXPECT_EQ(world.Commands->WaitFor(save).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamageOnDisk(0u), "24");
+	EXPECT_FALSE(world.Get(0u).IsDirty());
+	EXPECT_EQ(world.Commands->GetStatus(), (AssetCommandStatus_D { save, "Saved Лук.frt.", false, false }));
+	const AssetCommandOutcome_D outcome = world.Commands->GetOutcome(save);
+	EXPECT_EQ(outcome.FilesDone, 1u);
+	EXPECT_EQ(outcome.FilesTotal, 1u);
+}
+
+TEST(AssetCommandRunnerTest, ASaveWithoutItemsIsForEveryDocumentWithChangesAndNoOther)
+{
+	test::documents::OpenDocuments_T world("Усе", { "Лук", "Меч", "Спис" });
+	const uint64 nothing = world.Save({});
+	EXPECT_EQ(world.Commands->GetOutcome(nothing).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Nothing to save.");
+	world.SetDamage(0u, "24");
+	// Not in its document yet, and saved all the same.
+	(void)world.Commands->Submit(world.MakeEdit(world.Ids[2], "Damage", "26"));
+	const auto unchanged = std::filesystem::last_write_time(world.Tree.Abs(world.Get(1u).GetMountPath()));
+	const uint64 save = world.Save({});
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Saving 2 files");
+	EXPECT_EQ(world.Commands->WaitFor(save).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Saved 2 files.");
+	EXPECT_EQ(world.GetDamageOnDisk(0u), "24");
+	EXPECT_EQ(world.GetDamageOnDisk(2u), "26");
+	EXPECT_EQ(std::filesystem::last_write_time(world.Tree.Abs(world.Get(1u).GetMountPath())), unchanged);
+	EXPECT_TRUE(world.Documents.GetDirtyDocuments().empty());
+}
+
+TEST(AssetCommandRunnerTest, WhatCanBeUndoneIsNamedAsItWasDone)
+{
+	using enum reflect::EReflectedEditOp;
+	test::documents::OpenDocuments_T world("Назви", { "Лук" });
+	const auto expectNames =
+		[&world] (reflect::EReflectedEditOp Op, FStringView Path, FStringView Value, FStringView Name)
+	{
+		SCOPED_TRACE(FString(Name).CStr());
+		SAssetCommand edit = world.MakeEdit(world.Ids[0], Path, Value);
+		edit.Edit.Op = Op;
+		ASSERT_EQ(world.Commands->WaitFor(world.Commands->Submit(edit)).State, AssetCommandState_E::Applied);
+		EXPECT_EQ(world.Commands->DescribeUndo(), Name);
+		(void)world.Commands->WaitFor(world.Commands->Undo());
+		EXPECT_EQ(world.Commands->DescribeRedo(), Name);
+		(void)world.Commands->WaitFor(world.Commands->Redo());
+		EXPECT_EQ(world.Commands->DescribeUndo(), Name);
+	};
+	expectNames(Set, "Range", "3", "Set Range in Лук.frt");
+	expectNames(Set, "Range", "4", "Set Range in Лук.frt");
+	expectNames(Reset, "Range", "~", "Reset Range in Лук.frt");
+	// A plain list is one value: what changes in it sets the whole of it.
+	expectNames(AddKey, "Levels.0", "8", "Set Levels in Лук.frt");
+}
+
+TEST(AssetCommandRunnerTest, UndoAndRedoMoveInTheDocumentThatIsSelected)
+{
+	test::documents::OpenDocuments_T world("Назад", { "Лук", "Меч" });
+	EXPECT_TRUE(world.Commands->DescribeUndo().IsEmpty());
+	EXPECT_EQ(world.Commands->Undo(), 0u);
+	world.SetDamage(0u, "24");
+	world.SetDamage(1u, "25");
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Лук.frt");
+	EXPECT_TRUE(world.Commands->DescribeRedo().IsEmpty());
+
+	const uint64 undo = world.Commands->Undo();
+	EXPECT_EQ(world.GetDamage(0u), "24") << "at the next frame's start";
+	EXPECT_EQ(world.Commands->WaitFor(undo).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "10");
+	EXPECT_EQ(world.GetDamage(1u), "25") << "the other one's edit is newer, and not the one that is shown";
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Undid: Set Damage in Лук.frt.");
+	EXPECT_TRUE(world.Commands->DescribeUndo().IsEmpty());
+	EXPECT_EQ(world.Commands->DescribeRedo(), "Set Damage in Лук.frt");
+
+	EXPECT_EQ(world.Commands->WaitFor(world.Commands->Redo()).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "24");
+	EXPECT_EQ(world.Commands->GetStatus().Text, "Redid: Set Damage in Лук.frt.");
+	EXPECT_EQ(world.Commands->Redo(), 0u);
+
+	world.Select(1u);
+	EXPECT_EQ(world.Commands->DescribeUndo(), "Set Damage in Меч.frt");
+	world.Selection.Select({});
+	(void)world.Selection.ApplyPending();
+	EXPECT_TRUE(world.Commands->DescribeUndo().IsEmpty());
+	EXPECT_EQ(world.Commands->Undo(), 0u);
+}
+
+TEST(AssetCommandRunnerTest, UndoTakesTheEditThatStillWaitsFirst)
+{
+	test::documents::OpenDocuments_T world("Черга правок", { "Лук" });
+	world.SetDamage(0u, "24");
+	(void)world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "30"));
+	const uint64 undo = world.Commands->Undo();
+	ASSERT_NE(undo, 0u);
+	EXPECT_EQ(world.Commands->WaitFor(undo).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.GetDamage(0u), "24") << "30 is undone, not 24";
+}
+
+TEST(AssetCommandRunnerTest, WhatADocumentRefusesIsRefusedAsAWholeAndNamed)
+{
+	test::documents::OpenDocuments_T world("Відмови", { "Лук", "Меч" });
+	SAssetCommand edit = world.MakeEdit(world.Ids[0], "Нема", "24");
+	const AssetCommandOutcome_D unknown = world.Commands->GetOutcome(world.Commands->Submit(edit));
+	EXPECT_EQ(unknown.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(unknown.Text.View().StartsWith("Not applied: Лук.frt: ")) << unknown.Text.CStr();
+	EXPECT_TRUE(world.Commands->GetStatus().bRefused);
+	EXPECT_FALSE(world.Documents.HasPending());
+
+	// One of two is not open: the other is not changed either.
+	SAssetCommand both = world.MakeEdit(world.Ids[0], "Damage", "24");
+	SAssetId closed;
+	closed.Guid.Bytes[0] = 1u;
+	both.Items = { { .Asset = world.Ids[0] }, { .Asset = closed } };
+	EXPECT_EQ(world.Commands->GetOutcome(world.Commands->Submit(both)).State, AssetCommandState_E::Refused);
+	EXPECT_FALSE(world.Documents.HasPending());
+
+	// The next command that ends takes the red line away.
+	world.SetDamage(0u, "24");
+	EXPECT_EQ(world.Commands->GetStatus(), AssetCommandStatus_D {});
+}
+
+TEST(AssetCommandRunnerTest, ASaveThatOneFileRefusesWritesTheOthersAndSaysWhich)
+{
+	test::documents::OpenDocuments_T world("Чужі зміни", { "Лук", "Меч" });
+	world.SetDamage(0u, "24");
+	world.SetDamage(1u, "25");
+	world.ChangeOnDisk(0u, "99");
+	const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Save({}));
+	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(outcome.Text, "Not saved: 1 of 2 files");
+	ASSERT_EQ(outcome.Problems.size(), 1u);
+	EXPECT_EQ(outcome.Problems.front().Subject, "/Project/Зброя/Лук.frt");
+	EXPECT_FALSE(outcome.Problems.front().Message.IsEmpty());
+	EXPECT_EQ(outcome.FilesDone, 1u);
+	EXPECT_EQ(world.GetDamageOnDisk(0u), "99");
+	EXPECT_EQ(world.GetDamageOnDisk(1u), "25");
+	EXPECT_TRUE(world.Get(0u).IsDirty());
+	EXPECT_EQ(
+		world.Commands->GetStatus(),
+		(AssetCommandStatus_D {
+			world.Commands->GetStatus().Ticket, "Not saved: 1 of 2 files", true, false
+		}));
+
+	const AssetCommandOutcome_D alone = world.Commands->WaitFor(world.Save({ 0u }));
+	EXPECT_EQ(alone.State, AssetCommandState_E::Refused);
+	EXPECT_TRUE(alone.Text.View().StartsWith("Not saved: Лук.frt: ")) << alone.Text.CStr();
+}
+
+TEST(AssetCommandRunnerTest, ASaveThatWaitsForTheWriterIsGivenUpAtTheEnd)
+{
+	test::documents::OpenDocuments_T world("Зайнято", { "Лук" });
+	world.SetDamage(0u, "24");
+	world.bBusy = true;
+	const uint64 save = world.Save({ 0u });
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.BeginFrame();
+		EXPECT_EQ(world.Commands->GetOutcome(save).State, AssetCommandState_E::Running);
+	}
+	world.Commands->Quiesce();
+	EXPECT_EQ(world.Commands->GetOutcome(save).State, AssetCommandState_E::NotApplied);
+	EXPECT_EQ(world.GetDamageOnDisk(0u), "10");
 }
 #endif

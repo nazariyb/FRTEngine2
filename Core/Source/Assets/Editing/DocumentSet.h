@@ -78,6 +78,10 @@ public:
 	void RequestSave (const SAssetId& Document);
 	void RequestRevert (const SAssetId& Document);
 	[[nodiscard]] bool HasPending () const noexcept { return !Pending.empty(); }
+	// Whether something waits for this document (any SubId of it).
+	[[nodiscard]] bool HasPending (const SAssetId& Document) const noexcept;
+	// Whether what waits for it may leave it with unsaved edits: an edit, an undo or a redo.
+	[[nodiscard]] bool HasPendingEdit (const SAssetId& Document) const noexcept;
 	/**
 	 * Applies the queue in order: each edit through CDataDocument::Execute, each request through Undo, Redo, Save or Revert,
 	 * its outcome the document's status line. A save the writer cannot run yet (busy) stays queued for the next call, and

@@ -254,6 +254,21 @@ void CDocumentSet::RequestRevert (const SAssetId& Document)
 	Pending.push_back(SRequest { ERequest::Revert, MainOf(Document), {} });
 }
 
+bool CDocumentSet::HasPending (const SAssetId& Document) const noexcept
+{
+	return std::ranges::any_of(
+		Pending, [&Document] (const SRequest& Request) { return Request.Document.Guid == Document.Guid; });
+}
+
+bool CDocumentSet::HasPendingEdit (const SAssetId& Document) const noexcept
+{
+	return std::ranges::any_of(Pending, [&Document] (const SRequest& Request)
+	{
+		return Request.Document.Guid == Document.Guid && Request.Kind != ERequest::Save
+			&& Request.Kind != ERequest::Revert;
+	});
+}
+
 void CDocumentSet::EndLostInteraction ()
 {
 	// No edit belongs to a drag yet: each is a step of its own, and nothing is left open.

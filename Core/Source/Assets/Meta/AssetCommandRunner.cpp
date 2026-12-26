@@ -5,17 +5,23 @@
 #include <deque>
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/Browsing/AssetSelection.h"
 #include "Assets/Editing/DataDocument.h"
 #include "Assets/Editing/DocumentSet.h"
 #include "Assets/Meta/AssetCommandPlanners.h"
 #include "Assets/Meta/CodeUses.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
+#include "Unicode/DisplayText.h"
 
 
 #if FRT_WITH_DEV_TOOLS
-// The tickets and the plans. Nothing is run yet: Submit plans its command and refuses it, with the plan's reasons or, where
-// the plan has none, as "not built yet".
+// The tickets and the plans, and the commands about open documents: an Edit, a Save, Undo and Redo become requests to
+// CDocumentSet, and their ticket ends when the document has taken them. Nothing else is run yet: Submit plans the command and
+// refuses it, with the plan's reasons or, where the plan has none, as "not built yet".
+//
+// There is no history over all commands yet. What stands for it is the undo stack of the document that is selected, which is
+// the one that the inspector shows.
 namespace frt::assets
 {
 namespace
@@ -61,6 +67,10 @@ struct Ticket_T
 	AssetCommandOutcome_D Outcome;
 	std::shared_ptr<PlanJob_T> Job;                   // while it is planned
 	std::shared_ptr<const AssetCommandPlan_D> Plan;   // a plan's, once it is made
+	// Of a command about open documents: those that have not taken its request yet, and what it says when all did.
+	std::vector<SAssetId> Documents;
+	FString Success;   // "Saved Weapons.frt."; empty: the status line has nothing to say
+	FString Failure;   // "Not saved"
 };
 
 
@@ -82,7 +92,6 @@ void MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 	switch (Command.Kind)
 	{
 		case AssetCommandKind_E::SetMeta: bPlanned = PlanSetMeta(Context, Command, Out); break;
-		case AssetCommandKind_E::Save: bPlanned = PlanSave(Context, Command, Out); break;
 		case AssetCommandKind_E::Create: bPlanned = PlanCreate(Context, Command, Out); break;
 		case AssetCommandKind_E::Import: bPlanned = PlanImport(Context, Command, Out); break;
 		case AssetCommandKind_E::NewFolder: bPlanned = PlanNewFolder(Context, Command, Out); break;
@@ -103,8 +112,11 @@ void MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 		case AssetCommandKind_E::ImportCsv: bPlanned = PlanImportCsv(Context, Command, Out); break;
 		case AssetCommandKind_E::ConvertTable: bPlanned = PlanConvertTable(Context, Command, Out); break;
 
-		// Without a planner, by their nature. They need no plan, but none of them can be run yet.
+		// The documents say whether they take it, when they do.
 		case AssetCommandKind_E::Edit:
+		case AssetCommandKind_E::Save: return;
+
+		// Without a planner, by their nature. They need no plan, but none of them can be run yet.
 		case AssetCommandKind_E::RetryOperation:
 		case AssetCommandKind_E::AbandonOperation:
 		case AssetCommandKind_E::PinCodeUse:
@@ -124,6 +136,36 @@ void MakePlan (const PlanContext_H& Context, const SAssetCommand& Command, Asset
 		Out.Op = {};
 		Out.Edits.clear();
 	}
+}
+
+// "Weapons.frt", as a person reads it.
+[[nodiscard]] FString GetFileName (FStringView MountPath)
+{
+	return unicode::ToDisplayText(GetMountPathLeaf(MountPath));
+}
+
+[[nodiscard]] FString GetFileName (const CDataDocument& Document)
+{
+	return GetFileName(Document.GetMountPath().View());
+}
+
+/**
+ * What an entry of a document's stack stands for, as the user did it. An entry sets a value or deletes its key
+ * (CDataDocument). One of the redo stack does the edit again; one of the undo stack takes it back, so there it is turned round.
+ */
+[[nodiscard]] FString DescribeEntry (const CDataDocument& Document, const SAssetCommand& Entry, bool bRedo)
+{
+	using reflect::EReflectedEditOp;
+	SAssetCommand done;
+	done.Edit.FieldPath = Entry.Edit.FieldPath;
+	done.Edit.Op = Entry.Edit.Op;
+	if (!bRedo)
+	{
+		// Without a value there now, the edit was the one that deleted its key.
+		const bool bHasValue = Document.GetOwnNode(Entry.Target).Find(Entry.Edit.FieldPath).IsValid();
+		done.Edit.Op = bHasValue ? EReflectedEditOp::Set : EReflectedEditOp::Reset;
+	}
+	return FString::Format("{} in {}", DescribeAssetCommand(done), GetFileName(Document));
 }
 
 // What a refused command says in one line.
@@ -150,8 +192,7 @@ struct AssetCommands_T::Impl_T
 		return found != Tickets.end() ? &*found : nullptr;
 	}
 
-	// A new ticket, its command on its way to a worker.
-	Ticket_T& Start (SAssetCommand Command, bool bPlan)
+	Ticket_T& AddTicket (bool bPlan)
 	{
 		// The oldest that has ended goes. One that has not is never forgotten, however many came after it.
 		while (Tickets.size() >= kMaxOutcomes)
@@ -170,10 +211,236 @@ struct AssetCommands_T::Impl_T
 		if (bQuiesced)
 		{
 			GiveUp(ticket);
-			return ticket;
 		}
-		ticket.Job = StartPlan(std::move(Command));
 		return ticket;
+	}
+
+	// A new ticket, its command on its way to a worker.
+	Ticket_T& Start (SAssetCommand Command, bool bPlan)
+	{
+		Ticket_T& ticket = AddTicket(bPlan);
+		if (!bQuiesced)
+		{
+			ticket.Job = StartPlan(std::move(Command));
+		}
+		return ticket;
+	}
+
+	// An Edit or a Save: requests to its documents, all of them or, where one refuses at once, none.
+	uint64 SubmitToDocuments (const SAssetCommand& Command)
+	{
+		Ticket_T& ticket = AddTicket(false);
+		if (bQuiesced)
+		{
+			return ticket.Number;
+		}
+		const bool bSave = Command.Kind == AssetCommandKind_E::Save;
+		ticket.Failure = bSave ? "Not saved" : "Not applied";
+		std::vector<SAssetId> targets;
+		for (const AssetCommandItem_D& item : Command.Items)
+		{
+			targets.push_back(item.Asset);
+		}
+		if (targets.empty() && !bSave)
+		{
+			targets.push_back(Command.Target);
+		}
+		else if (targets.empty() && Desc.Documents != nullptr)
+		{
+			for (const CDataDocument* document : Desc.Documents->GetDocuments())
+			{
+				if (document->IsDirty() || Desc.Documents->HasPendingEdit(document->GetId()))
+				{
+					targets.push_back(document->GetId());
+				}
+			}
+		}
+		const auto makeEdit = [&Command] (const SAssetId& Target)
+		{
+			SAssetCommand edit;
+			edit.Target = Target;
+			edit.Edit = Command.Edit;
+			edit.Options = Command.Options;
+			return edit;
+		};
+		std::vector<FString> names;
+		for (const SAssetId& target : targets)
+		{
+			CDataDocument* const document = Desc.Documents != nullptr ? Desc.Documents->Find(target) : nullptr;
+			if (document == nullptr)
+			{
+				AddProblem(ticket, {}, "its document is not open here");
+				continue;
+			}
+			FString error;
+			// Behind a request that waits, only the document can say it, when its turn comes.
+			if (!bSave && !Desc.Documents->HasPending(target) && !document->CanApply(makeEdit(target), &error))
+			{
+				AddProblem(ticket, document->GetMountPath(), error);
+			}
+			if (std::ranges::find(ticket.Documents, document->GetId()) == ticket.Documents.end())
+			{
+				ticket.Documents.push_back(document->GetId());
+				names.push_back(GetFileName(*document));
+			}
+		}
+		if (!ticket.Outcome.Problems.empty())
+		{
+			End(ticket);
+			return ticket.Number;
+		}
+		for (const SAssetId& target : bSave ? ticket.Documents : targets)
+		{
+			if (bSave)
+			{
+				Desc.Documents->RequestSave(target);
+			}
+			else
+			{
+				Desc.Documents->Enqueue(makeEdit(target));
+			}
+		}
+		if (names.empty())
+		{
+			ticket.Success = "Nothing to save.";
+			End(ticket);
+			return ticket.Number;
+		}
+		const FString what = names.size() == 1u ? names.front() : FString::Format("{} files", names.size());
+		ticket.Outcome.State = AssetCommandState_E::Running;
+		ticket.Outcome.FilesTotal = bSave ? static_cast<uint32>(names.size()) : 0u;
+		if (bSave)
+		{
+			ticket.Success = FString::Format("Saved {}.", what);
+			Status = { ticket.Number, FString::Format("Saving {}", what), false, false };
+		}
+		return ticket.Number;
+	}
+
+	// The document whose undo stack stands for the history; null: there is none that can be written.
+	[[nodiscard]] CDataDocument* FindHistory () const
+	{
+		const SelectionEntry_D* const focused = Desc.Selection != nullptr ? Desc.Selection->GetFocused() : nullptr;
+		if (focused == nullptr || !focused->Asset.IsValid() || Desc.Documents == nullptr)
+		{
+			return nullptr;
+		}
+		CDataDocument* const document = Desc.Documents->Find(focused->Asset);
+		return document != nullptr && !document->IsReadOnly() ? document : nullptr;
+	}
+
+	// What Undo, or Redo, would take; empty: nothing.
+	[[nodiscard]] FString DescribeHistory (bool bRedo) const
+	{
+		const CDataDocument* const document = FindHistory();
+		if (document == nullptr)
+		{
+			return {};
+		}
+		const std::span<const SAssetCommand> stack = bRedo ? document->GetRedoStack() : document->GetUndoStack();
+		return stack.empty() ? FString() : DescribeEntry(*document, stack.back(), bRedo);
+	}
+
+	uint64 MoveInHistory (bool bRedo)
+	{
+		const CDataDocument* const document = FindHistory();
+		if (bQuiesced || document == nullptr)
+		{
+			return 0u;
+		}
+		FString what = DescribeHistory(bRedo);
+		if (Desc.Documents->HasPending(document->GetId()))
+		{
+			what = FString::Format("the last change in {}", GetFileName(*document));   // the one that waits, whatever it is
+		}
+		else if (what.IsEmpty())
+		{
+			return 0u;
+		}
+		const SAssetId id = document->GetId();
+		if (bRedo)
+		{
+			Desc.Documents->RequestRedo(id);
+		}
+		else
+		{
+			Desc.Documents->RequestUndo(id);
+		}
+		Ticket_T& ticket = AddTicket(false);
+		ticket.Documents.push_back(id);
+		ticket.Success = FString::Format("{}: {}.", bRedo ? "Redid" : "Undid", what);
+		ticket.Failure = bRedo ? "Not redone" : "Not undone";
+		ticket.Outcome.State = AssetCommandState_E::Running;
+		Status = { ticket.Number, FString::Format("{} {}", bRedo ? "Redo" : "Undo", what), false, false };
+		return ticket.Number;
+	}
+
+	static void AddProblem (Ticket_T& Ticket, FStringView MountPath, FStringView Message)
+	{
+		SDiagnostic& problem = Ticket.Outcome.Problems.emplace_back();
+		problem.Subject = FString(MountPath);
+		problem.Message = FString(Message);
+	}
+
+	// Ends the ticket of a command about open documents once none of them has a request of it any more. Each says in its own
+	// status line what became of the last request.
+	bool UpdateDocuments (Ticket_T& Ticket)
+	{
+		if (std::ranges::any_of(
+			Ticket.Documents, [this] (const SAssetId& Document) { return Desc.Documents->HasPending(Document); }))
+		{
+			return false;
+		}
+		for (const SAssetId& id : Ticket.Documents)
+		{
+			const CDataDocument* const document = Desc.Documents->Find(id);
+			if (document == nullptr)
+			{
+				AddProblem(Ticket, {}, "its document was closed");
+			}
+			else if (document->IsStatusError())
+			{
+				AddProblem(Ticket, document->GetMountPath(), document->GetStatus());
+			}
+			else if (Ticket.Outcome.FilesTotal != 0u)
+			{
+				++Ticket.Outcome.FilesDone;
+			}
+		}
+		End(Ticket);
+		return true;
+	}
+
+	// The end of a command about open documents, by its problems. Of a save of several files the others are written all the same.
+	void End (Ticket_T& Ticket)
+	{
+		AssetCommandOutcome_D& outcome = Ticket.Outcome;
+		if (outcome.Problems.empty())
+		{
+			outcome.State = AssetCommandState_E::Applied;
+			outcome.Text = Ticket.Success;
+			if (!Ticket.Success.IsEmpty() || Status.bRefused)
+			{
+				Status = { Ticket.Success.IsEmpty() ? 0u : Ticket.Number, Ticket.Success, false, false };
+			}
+			return;
+		}
+		outcome.State = AssetCommandState_E::Refused;
+		const SDiagnostic& first = outcome.Problems.front();
+		if (Ticket.Documents.size() > 1u)
+		{
+			outcome.Text =
+				FString::Format("{}: {} of {} files", Ticket.Failure, outcome.Problems.size(), Ticket.Documents.size());
+		}
+		else if (first.Subject.IsEmpty())
+		{
+			outcome.Text = FString::Format("{}: {}", Ticket.Failure, first.Message);
+		}
+		else
+		{
+			outcome.Text = FString::Format("{}: {}: {}", Ticket.Failure, GetFileName(first.Subject), first.Message);
+		}
+		Status = { Ticket.Number, outcome.Text, true, false };
 	}
 
 	[[nodiscard]] std::shared_ptr<PlanJob_T> StartPlan (SAssetCommand Command)
@@ -235,6 +502,18 @@ struct AssetCommands_T::Impl_T
 		bool bMoved = false;
 		for (Ticket_T& ticket : Tickets)
 		{
+			if (!ticket.Documents.empty() && !HasEnded(ticket.Outcome.State))
+			{
+				if (bQuiesced)
+				{
+					GiveUp(ticket);
+				}
+				else
+				{
+					bMoved = UpdateDocuments(ticket) || bMoved;
+				}
+				continue;
+			}
 			if (ticket.Job == nullptr || !ticket.Job->bFinished.load(std::memory_order_acquire))
 			{
 				continue;
@@ -343,6 +622,10 @@ const AssetCommandPlan_D* AssetCommands_T::GetPlan (uint64 Ticket) const
 uint64 AssetCommands_T::Submit (SAssetCommand Command)
 {
 	Impl->CheckOwnerThread();
+	if (Command.Kind == AssetCommandKind_E::Edit || Command.Kind == AssetCommandKind_E::Save)
+	{
+		return Impl->SubmitToDocuments(Command);
+	}
 	FString text = FString::Format("{}...", enum_::ToString(Command.Kind));
 	const Ticket_T& ticket = Impl->Start(std::move(Command), false);
 	if (!HasEnded(ticket.Outcome.State))
@@ -385,7 +668,7 @@ bool AssetCommands_T::IsTouched (const SAssetId& Asset, FStringView MountPath) c
 	(void)Asset;
 	(void)MountPath;
 	Impl->CheckOwnerThread();
-	return false;   // no command gets as far as touching anything
+	return false;   // no command is under way for longer than a frame but a save that waits for the writer
 }
 
 void AssetCommands_T::Pump ()
@@ -400,6 +683,11 @@ AssetCommandOutcome_D AssetCommands_T::WaitFor (uint64 Ticket)
 	bool bMoved = false;
 	const auto done = [this, Ticket, &bMoved]
 	{
+		if (const Ticket_T* const waiting = Impl->Find(Ticket);
+			waiting != nullptr && !waiting->Documents.empty() && !HasEnded(waiting->Outcome.State))
+		{
+			(void)Impl->Desc.Documents->ApplyPending();   // no frame begins meanwhile
+		}
 		bMoved = Impl->Pump();
 		const Ticket_T* const ticket = Impl->Find(Ticket);
 		return ticket == nullptr || HasEnded(ticket->Outcome.State);
@@ -410,29 +698,28 @@ AssetCommandOutcome_D AssetCommands_T::WaitFor (uint64 Ticket)
 	return GetOutcome(Ticket);
 }
 
-// The history has no entry yet.
 FString AssetCommands_T::DescribeUndo () const
 {
 	Impl->CheckOwnerThread();
-	return {};
+	return Impl->DescribeHistory(false);
 }
 
 FString AssetCommands_T::DescribeRedo () const
 {
 	Impl->CheckOwnerThread();
-	return {};
+	return Impl->DescribeHistory(true);
 }
 
 uint64 AssetCommands_T::Undo ()
 {
 	Impl->CheckOwnerThread();
-	return 0u;
+	return Impl->MoveInHistory(false);
 }
 
 uint64 AssetCommands_T::Redo ()
 {
 	Impl->CheckOwnerThread();
-	return 0u;
+	return Impl->MoveInHistory(true);
 }
 
 void AssetCommands_T::Quiesce ()
