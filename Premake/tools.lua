@@ -24,7 +24,7 @@
 --              (Packaging, below)
 --   verify     the check before a merge: builds, Core-Test, lints, smoke runs and captures
 --              compared with recorded baselines (Tools/Verify/Verify.py says what and how)
---   style      checks the C++ style of the lines a change touches, or with --fix lays them out
+--   style      checks the C++ style of the files a change touches, or with --fix lays them out
 --              (Tools/Lint/Style.py, Docs/CodeStyle.md): FRT.bat style [--fix] [--staged |
 --              --base=<rev> | --all] [--whole] [<file>...]
 --   assets     the asset system's command line, AssetTool: FRT.bat assets <verb> [arguments]
@@ -214,7 +214,7 @@ newoption
 newoption
 {
 	trigger     = "whole",
-	description = "style: whole files, not only the changed lines"
+	description = "style: every name in the files, not only the new ones"
 }
 
 -----------------------------------------
@@ -2748,7 +2748,7 @@ newaction
 newaction
 {
 	trigger     = "style",
-	description = "Check the C++ style of the lines a change touches (Tools/Lint/Style.py, Docs/CodeStyle.md): " ..
+	description = "Check the C++ style of the files a change touches (Tools/Lint/Style.py, Docs/CodeStyle.md): " ..
 		"[--fix] [--staged|--base=<rev>|--all] [--whole] [<file>...]",
 	execute     = function ()
 		local project, delegated = commandProject("style")

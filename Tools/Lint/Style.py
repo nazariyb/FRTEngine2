@@ -1,4 +1,4 @@
-"""Checks and fixes the engine's C++ style (Docs/CodeStyle.md) on the lines a change touches, or in whole files.
+"""Checks and fixes the engine's C++ style (Docs/CodeStyle.md) in the files a change touches, or in all of them.
 
     python -I Tools/Lint/Style.py [--fix] [--staged | --base=<rev> | --all] [--whole] [--no-naming] [--jobs=<n>]
                                   [<file>...]
@@ -25,7 +25,7 @@ Which files and lines:
                  files that differ from every parent's, once whole files are the rule; before that, nothing
   --base=<rev>   HEAD against its merge base with <rev>, but never what is older than these rules (CI); check only
   --all          every tracked C++ file, whole; its names too once the rename pass is made, or with --whole
-  --whole        whole files instead of the changed lines, and every name in them
+  --whole        every name in the files, not only the new ones; and whole files wherever changed lines are the rule
   <file>...      only these files, within the scope; without --staged or --base, whole files are checked changed or not. One
                  that is not there or is no C++ file is an error, one that is never checked (EXCLUDED) only a remark
 
@@ -74,7 +74,7 @@ PINS = ('clang-format==19.1.5', 'tree-sitter==0.27.0', 'tree-sitter-cpp==0.23.4'
 CLANG_FORMAT_VERSION = '19.1.5'
 
 # Flip the first after the mass reformat, the second after the rename pass (Docs/CodeStyle.md, "Enforcement").
-bWholeFiles = False
+bWholeFiles = True
 bLegacyNames = True
 
 # How often the layout steps run over a file, at the most, until they change nothing. Two or three do, but of macros that
