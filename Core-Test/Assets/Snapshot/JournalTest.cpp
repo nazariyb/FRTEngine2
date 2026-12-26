@@ -533,8 +533,10 @@ TEST_F(JournalTest, AViewIsSoughtAmongTheCommitsOfItsOwnProcessAndNotNamedWhereT
 		uint32 After;   // wanted
 	};
 	const SCommit commits[] = {
-		{ 101u, 0u, true, 0u }, { 102u, 0u, false, 1u }, { 104u, 0u, false, 2u }, { 105u, 102u, false, 2u }, { 106u, 100u, false, 0u },
-		{ 104u, 0u, true, 5u }, { 105u, 0u, false, 6u }, { 107u, 104u, false, 6u }, { 108u, 103u, false, 5u }, { 109u, 105u, false, 7u },
+		{ 101u, 0u, true, 0u }, { 102u, 0u, false, 1u }, { 104u, 0u, false, 2u },
+		{ 105u, 102u, false, 2u }, { 106u, 100u, false, 0u },
+		{ 104u, 0u, true, 5u }, { 105u, 0u, false, 6u }, { 107u, 104u, false, 6u },
+		{ 108u, 103u, false, 5u }, { 109u, 105u, false, 7u },
 		{ 200u, 0u, true, 10u }, { 201u, 0u, false, 11u }, { 203u, 200u, false, 11u }, { 204u, 150u, false, 10u },
 		{ 205u, 105u, false, ViewBeforeJournal }, { 206u, 99u, false, ViewBeforeJournal },
 		{ 150u, 0u, false, 16u }, { 152u, 150u, false, 17u }, { 153u, 149u, false, 16u },

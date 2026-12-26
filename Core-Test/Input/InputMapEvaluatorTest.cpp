@@ -560,9 +560,19 @@ TEST(InputMapEvaluatorTest, TheFlyCameraFliesTheSameWayWithTheMigratedMapAsWithT
 	};
 	constexpr SScripted script[] = {
 		{ 5u, KeyCode::W, true },   // before the button: moves nothing yet
-		{ 60u, KeyCode::A, true }, { 90u, KeyCode::W, false }, { 100u, KeyCode::S, true }, { 120u, KeyCode::A, false }, { 121u, KeyCode::D, true },
-		{ 150u, KeyCode::Space, true }, { 170u, KeyCode::LeftCtrl, true }, { 180u, KeyCode::Space, false }, { 200u, KeyCode::LeftCtrl, false },
-		{ 230u, KeyCode::S, false }, { 240u, KeyCode::RightCtrl, true }, { 280u, KeyCode::RightCtrl, false }, { 285u, KeyCode::D, false },
+		{ 60u, KeyCode::A, true },
+		{ 90u, KeyCode::W, false },
+		{ 100u, KeyCode::S, true },
+		{ 120u, KeyCode::A, false },
+		{ 121u, KeyCode::D, true },
+		{ 150u, KeyCode::Space, true },
+		{ 170u, KeyCode::LeftCtrl, true },
+		{ 180u, KeyCode::Space, false },
+		{ 200u, KeyCode::LeftCtrl, false },
+		{ 230u, KeyCode::S, false },
+		{ 240u, KeyCode::RightCtrl, true },
+		{ 280u, KeyCode::RightCtrl, false },
+		{ 285u, KeyCode::D, false },
 	};
 	SDevice device;
 	graphics::CCamera oldCamera;

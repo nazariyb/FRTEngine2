@@ -151,7 +151,8 @@ struct SStep
 
 const std::vector<FString>& PathsOf (EKind Kind)
 {
-	static const std::vector<FString> paths[KindCount] = {   // the last table's is a weapon's too: its file changes kind in place
+	// The last table's is a weapon's too: its file changes kind in place.
+	static const std::vector<FString> paths[KindCount] = {
 		{ "/Project/A/Ammo.frt", "/Project/B/Ammo.frt", "/Project/A/Perks.frt", "/Project/B/Coins.frt", "/Project/W/Bow.frt" },
 		{ "/Project/A/Hero.gltf", "/Project/B/Hero.gltf", "/Project/A/Tree.gltf" },
 		{ "/Project/V/Carbine.frt", "/Project/V/Rifle.frt", "/Project/W/Rifle.frt", "/Project/W/Musket.frt", "/Project/W/Sniper.frt", "/Project/W/Bow.frt" } };

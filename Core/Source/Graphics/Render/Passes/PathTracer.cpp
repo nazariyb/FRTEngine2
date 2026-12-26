@@ -315,8 +315,8 @@ void CPathTracer::DrawSettingsUi (SPathTracerSettings& Edit, SRadianceCacheSetti
 	}
 	static const char* kDebugModes[] = {
 		"None", "Base colour", "Shading normal", "Geometric normal", "Roughness", "Metallic", "Emission",
-		"Motion vectors", "View Z", "Path length", "Direct only", "Indirect only", "UV", "Instance / section", "First bounce hit",
-		"Radiance cache", "Radiance cache cells" };
+		"Motion vectors", "View Z", "Path length", "Direct only", "Indirect only", "UV", "Instance / section",
+		"First bounce hit", "Radiance cache", "Radiance cache cells" };
 	int mode = static_cast<int>(Edit.DebugMode);
 	if (ImGui::Combo("Debug view", &mode, kDebugModes, static_cast<int>(std::size(kDebugModes))))
 	{

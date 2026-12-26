@@ -43,7 +43,8 @@ public:
 	virtual ~IKnownFiles () = default;
 	virtual std::optional<SKnownFile> Find (FStringView FileMountPath) const = 0;   // tools and tests: a map
 };
-struct SScanScope { virtual ~SScanScope () = default; };          // the oracle's immutable per-folder state (its rule chain)
+// The oracle's immutable per-folder state (its rule chain).
+struct SScanScope { virtual ~SScanScope () = default; };
 struct SFileVerdict   // Asset (claimed), Raw or Unclaimed
 {
 	EFileClass Class = EFileClass::Asset; bool bQuiet = false;
@@ -82,7 +83,8 @@ public:
 	// nullopt: excluded (Scan.Exclude or a built-in exclude): not in the batch, never in FILES.
 	virtual std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const = 0;
 };
-enum class EScanFileState : uint8 { New, Changed, IdentityChanged, Unchanged };   // Changed: size or mtime differ (inequality)
+// Changed: size or mtime differ (inequality).
+enum class EScanFileState : uint8 { New, Changed, IdentityChanged, Unchanged };
 /**
  * The Unchanged test (§5.4 step 4), the one implementation of it: a listed file against what is known of it (nullopt:
  * nothing, New). Changed when its size or mtime differs - inequality, never "newer than": tunnelling and CopyFile

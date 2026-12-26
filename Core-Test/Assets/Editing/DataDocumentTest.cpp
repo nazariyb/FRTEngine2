@@ -832,8 +832,7 @@ TEST(DataDocumentTest, WhatAnEntryOrAnOptionalLeavesOutIsItsElementTypesDefaultI
 		ASSERT_EQ(typed.Modes.size(), 1u);
 		ASSERT_EQ(typed.Slots.count(FString("main")), 1u);
 		ASSERT_TRUE(typed.Charge.has_value());
-		const std::pair<const char*, int32> fields[] = {
-			{ "Modes.Burst.Rate", typed.Modes[0].Rate }, { "Modes.Burst.Spread", typed.Modes[0].Spread },
+		const std::pair<const char*, int32> fields[] = { { "Modes.Burst.Rate", typed.Modes[0].Rate }, { "Modes.Burst.Spread", typed.Modes[0].Spread },
 			{ "Slots.main.Power", typed.Slots.at(FString("main")).Power }, { "Slots.main.Delay", typed.Slots.at(FString("main")).Delay },
 			{ "Charge.Power", typed.Charge->Power }, { "Charge.Delay", typed.Charge->Delay },
 		};

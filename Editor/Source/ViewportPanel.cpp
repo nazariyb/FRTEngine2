@@ -23,12 +23,12 @@ constexpr uint32 ResizeSettleFrames = 4u;
 constexpr double FullscreenHintSeconds = 3.0;
 
 constexpr ImGuiWindowFlags ViewportWindowFlags =
-	ImGuiWindowFlags_MenuBar |
-	ImGuiWindowFlags_NoScrollbar |
-	ImGuiWindowFlags_NoScrollWithMouse |
-	ImGuiWindowFlags_NoCollapse |
+	ImGuiWindowFlags_MenuBar
+	| ImGuiWindowFlags_NoScrollbar
+	| ImGuiWindowFlags_NoScrollWithMouse
+	| ImGuiWindowFlags_NoCollapse
 	// Keyboard navigation would take Space, arrows and Enter from the camera and the game.
-	ImGuiWindowFlags_NoNavInputs;
+	| ImGuiWindowFlags_NoNavInputs;
 
 constexpr ImU32 LetterboxColor = IM_COL32(12, 12, 12, 255);
 constexpr ImU32 OverlayText = IM_COL32(235, 235, 235, 255);

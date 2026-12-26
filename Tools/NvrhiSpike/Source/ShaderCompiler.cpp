@@ -53,7 +53,8 @@ bool CompileShader (EBackend Backend, const std::filesystem::path& ShaderDir, co
 	{
 		// nvrhi's Vulkan binding offsets (VulkanBindingOffsets) per register class, in every space;
 		// ResourceDescriptorHeap at set 1 (the bindless layout is the pipeline's second layout).
-		args.insert(args.end(), { L"-spirv", L"-fspv-target-env=vulkan1.3",
+		args.insert(args.end(), {
+			L"-spirv", L"-fspv-target-env=vulkan1.3",
 			L"-fvk-t-shift", L"0", L"all", L"-fvk-s-shift", L"128", L"all",
 			L"-fvk-b-shift", L"256", L"all", L"-fvk-u-shift", L"384", L"all",
 			L"-fvk-bind-resource-heap", L"0", L"1", L"-D", L"SPIRV" });

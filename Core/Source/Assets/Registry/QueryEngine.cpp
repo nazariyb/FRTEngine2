@@ -20,8 +20,7 @@ using namespace query_values;
 
 namespace
 {
-constexpr FStringLiteral SystemColumnNames[] = {
-	"$Type", "$Name", "$Path", "$Folder", "$Labels", "$Size", "$ImportStatus", "$Problems", "$Referencers", "$Dependencies",
+constexpr FStringLiteral SystemColumnNames[] = { "$Type", "$Name", "$Path", "$Folder", "$Labels", "$Size", "$ImportStatus", "$Problems", "$Referencers", "$Dependencies",
 	"$CookRule", "$Chunk", "$PrimaryName",
 };
 static_assert(std::size(SystemColumnNames) == SystemColumnCount);

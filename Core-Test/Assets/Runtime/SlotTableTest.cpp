@@ -691,8 +691,7 @@ TEST(SlotTable, FindResidentAndFindLoadedAnswerByState)
 		EAssetState State;
 		bool bResident;
 		bool bLoaded;
-	} cases[] = {
-		{ EAssetState::Registered, false, false }, { EAssetState::Queued, false, false }, { EAssetState::Reading, false, false },
+	} cases[] = { { EAssetState::Registered, false, false }, { EAssetState::Queued, false, false }, { EAssetState::Reading, false, false },
 		{ EAssetState::Finalizing, false, false }, { EAssetState::Ready, true, true }, { EAssetState::Cached, true, true },
 		{ EAssetState::Failed, false, true }, { EAssetState::Unbound, false, false },
 	};

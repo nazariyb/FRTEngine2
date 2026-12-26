@@ -740,8 +740,7 @@ void CDenoiser::DrawSettingsUi (SDenoiserSettings& Edit)
 void CDenoiser::ApplyConfig (const config::CConfig& Config, SDenoiserSettings& Out)
 {
 	SDenoiserSettings& s = Out;
-	const std::pair<const char*, bool*> bools[] = {
-		{ "Enabled", &s.bEnabled }, { "DenoiseDiffuse", &s.bDenoiseDiffuse }, { "DenoiseSpecular", &s.bDenoiseSpecular },
+	const std::pair<const char*, bool*> bools[] = { { "Enabled", &s.bEnabled }, { "DenoiseDiffuse", &s.bDenoiseDiffuse }, { "DenoiseSpecular", &s.bDenoiseSpecular },
 		{ "HistoryFix", &s.bHistoryFix }, { "AntiLag", &s.bAntiLag }, { "FireflySuppression", &s.bFireflySuppression },
 		{ "VirtualMotionSpecular", &s.bVirtualMotionSpecular }, { "CatmullRomHistory", &s.bCatmullRomHistory },
 		{ "JitterCompensation", &s.bJitterCompensation }, { "FeedbackFirstIteration", &s.bFeedbackFirstIteration },
@@ -752,8 +751,7 @@ void CDenoiser::ApplyConfig (const config::CConfig& Config, SDenoiserSettings& O
 		{ "AtrousIterations", &s.AtrousIterations }, { "HistoryFixFrames", &s.HistoryFixFrames },
 		{ "HistoryDebugSignal", &s.HistoryDebugSignal }, { "OutputSignal", &s.OutputSignal },
 		{ "DebugInputScaleFrame", &s.DebugInputScaleFrame } };
-	const std::pair<const char*, float*> floats[] = {
-		{ "AntilagSigma", &s.AntilagSigma }, { "PhiNormal", &s.PhiNormal }, { "PhiDepth", &s.PhiDepth },
+	const std::pair<const char*, float*> floats[] = { { "AntilagSigma", &s.AntilagSigma }, { "PhiNormal", &s.PhiNormal }, { "PhiDepth", &s.PhiDepth },
 		{ "PhiLuminanceDiffuse", &s.PhiLuminanceDiffuse }, { "PhiLuminanceSpecular", &s.PhiLuminanceSpecular },
 		{ "DisocclusionThreshold", &s.DisocclusionThreshold }, { "ReprojectionNormalAngle", &s.ReprojectionNormalAngle },
 		{ "SpecularParallaxScale", &s.SpecularParallaxScale }, { "MomentsMinAlpha", &s.MomentsMinAlpha },

@@ -28,6 +28,5 @@ namespace _private
 		uint32 SliceCount,
 		TArray<SVertex>& OutVertices,
 		TArray<uint32>& OutIndices);
-
 }
 }

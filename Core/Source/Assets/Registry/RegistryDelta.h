@@ -110,8 +110,10 @@
  */
 namespace frt::assets
 {
-struct SMountUpsert    { FString Name; bool bCaseSensitive = false; MountId Id = InvalidMountId; };   // "Engine", "Project", "Plugin.X"; idempotent; Id from CMountTable
-struct SFolderUpsert   { FString MountPath; };                           // a missing parent is created
+// "Engine", "Project", "Plugin.X"; idempotent; Id from CMountTable.
+struct SMountUpsert    { FString Name; bool bCaseSensitive = false; MountId Id = InvalidMountId; };
+// A missing parent is created.
+struct SFolderUpsert   { FString MountPath; };
 /**
  * A FILES row's meta columns (§5.2): State, and Hash = Xxh3_64 of the meta's raw bytes (MetaFile.h HashMetaBytes; 0 for
  * none). A source row holds its meta's (Paired, PendingMeta, Broken from a scan; the lifecycle's other states), a Meta
@@ -129,8 +131,10 @@ struct SFileUpsert
 	EFileClass Class = EFileClass::Unclaimed;
 	std::optional<SFileMetaState> Meta;              // nullopt: keep the stored values (as ContentHash's nullopt); a new row starts PendingMeta
 };
-struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };  // empty folder = the mount's Config/Assets.yml
-struct STagDecl        { FString Key; STagValue Value; };                // a key of the record type's table; MultiValue keys repeat
+// Empty folder = the mount's Config/Assets.yml.
+struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };
+// A key of the record type's table; MultiValue keys repeat.
+struct STagDecl        { FString Key; STagValue Value; };
 // A tag key of a type table as a snapshot stores it: name, type, flags (TYPETABLES, SPendingType::Keys).
 struct SImageTagKey
 {
@@ -272,8 +276,10 @@ struct SMetaCopy { SGuid Guid; uint64 Hash = 0u; std::vector<uint8> Bytes; FStri
  * producer's clock. Pruned at snapshot write after 30 days.
  */
 struct STombstone { SGuid Guid; FString LastPath; hash::SContentHash Hash; platform::SFileIdentity Identity; int64 RemovedFileTime = 0; };
-enum class EProblemSource : uint8 { Scan, Rules, Analyze, Registry, Unclaimed, Lifecycle };   // values are stored: append only
-struct SProblemsSet { FString Subject; EProblemSource Source = EProblemSource::Scan; std::vector<SDiagnostic> Diagnostics; };  // replaces that pair's list; empty clears
+// Values are stored: append only.
+enum class EProblemSource : uint8 { Scan, Rules, Analyze, Registry, Unclaimed, Lifecycle };
+// Replaces that pair's list; empty clears.
+struct SProblemsSet { FString Subject; EProblemSource Source = EProblemSource::Scan; std::vector<SDiagnostic> Diagnostics; };
 // Clears every list of Source whose Subject equals MountPath or continues it with '/' or '#' (byte-exact).
 struct SProblemsClear { FString MountPath; EProblemSource Source = EProblemSource::Scan; };
 /**

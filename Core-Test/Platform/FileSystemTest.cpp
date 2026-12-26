@@ -147,7 +147,6 @@ void AgeFile (const std::filesystem::path& Path)
 // Where the Recycle Bin says an item came from (its "Original Location" column: PSGUID_DISPLACED
 // and PID_DISPLACED_FROM of shlguid.h).
 constexpr PROPERTYKEY RecycledFromKey = { { 0x9B174B33u, 0x40FFu, 0x11D2u, { 0xA2u, 0x7Eu, 0x00u, 0xC0u, 0x4Fu, 0xC3u, 0x08u, 0x71u } }, 2u };
-
 }
 
 

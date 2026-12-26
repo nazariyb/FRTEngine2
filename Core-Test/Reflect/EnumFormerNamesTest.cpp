@@ -1123,8 +1123,7 @@ TEST(EnumFormerNamesTest, AQueryByAnEntrysNameOrFormerNameInAnyCaseFindsThatEntr
 	const std::vector<FString> srgb = Names({ "/Project/Paints/Небо.frt" });
 	const std::vector<FString> linear = Names({ "/Project/Paints/Плівка.frt" });
 	const std::vector<FString> both = Names({ "/Project/Paints/Небо.frt", "/Project/Paints/Плівка.frt" });
-	const std::pair<FStringView, const std::vector<FString>*> cases[] = {
-		{ "ColorSpace=Srgb", &srgb }, { "ColorSpace=SRGB", &srgb }, { "colorspace=srgb", &srgb }, { "ColorSpace!=SRGB", &linear },
+	const std::pair<FStringView, const std::vector<FString>*> cases[] = { { "ColorSpace=Srgb", &srgb }, { "ColorSpace=SRGB", &srgb }, { "colorspace=srgb", &srgb }, { "ColorSpace!=SRGB", &linear },
 		{ "ColorSpace=Linear", &linear }, { "ColorSpace=Gamma", &linear }, { "ColorSpace=gAMMA", &linear },
 		{ "ColorSpace in (SRGB,Gamma)", &both },
 	};

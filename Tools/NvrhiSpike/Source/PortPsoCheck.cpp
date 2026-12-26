@@ -925,8 +925,7 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 		Context.NativeDevice->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&native.DsvHeap));
 		native.RtvStride = Context.NativeDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 		native.DsvStride = Context.NativeDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-		const std::pair<nvrhi::ITexture*, DXGI_FORMAT> rtvs[5] = {
-			{ today.Color, DXGI_FORMAT_R16G16B16A16_FLOAT }, { today.Motion, DXGI_FORMAT_R16G16_FLOAT },
+		const std::pair<nvrhi::ITexture*, DXGI_FORMAT> rtvs[5] = { { today.Color, DXGI_FORMAT_R16G16B16A16_FLOAT }, { today.Motion, DXGI_FORMAT_R16G16_FLOAT },
 			{ today.ViewZ, DXGI_FORMAT_R32_FLOAT }, { today.Output, DXGI_FORMAT_R8G8B8A8_UNORM }, { today.Ui, DXGI_FORMAT_R8G8B8A8_UNORM } };
 		for (uint32 i = 0u; i < 5u; ++i)
 		{

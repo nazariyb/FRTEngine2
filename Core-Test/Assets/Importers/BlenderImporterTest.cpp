@@ -525,8 +525,7 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 	EXPECT_EQ(std::count_if(ship.Edges.begin(), ship.Edges.end(), [] (const auto& Edge) { return std::get<1>(Edge) == FString(LibPath); }), 8)
 		<< ship.Describe().CStr();
 	EXPECT_EQ(ship.Companions, std::vector<FString> { FString(CachePath) });
-	const std::map<FString, STagValue> tags {
-		{ FString("MeshCount"), STagValue::FromInt64(2) }, { FString("MaterialCount"), STagValue::FromInt64(2) },
+	const std::map<FString, STagValue> tags { { FString("MeshCount"), STagValue::FromInt64(2) }, { FString("MaterialCount"), STagValue::FromInt64(2) },
 		{ FString("ImageCount"), STagValue::FromInt64(2) }, { FString("VertexCount"), STagValue::FromInt64(8) },
 		{ FString("TriangleCount"), STagValue::FromInt64(4) }, { FString("BlenderVersion"), STagValue::FromName("5.3") },
 	};

@@ -81,7 +81,8 @@ enum class EFileClass : uint8 { Asset, Companion, Raw, Unclaimed, Excluded, Meta
 	return Class == EFileClass::Asset || Class == EFileClass::Raw;
 }
 // §4.7's ErrorMissingMeta is PendingMeta plus an error-severity META001; MissingMeta is a lost meta (META008).
-enum class EMetaState : uint8 { Paired, PendingMeta, Orphan, Broken, MissingMeta };   // a scan sets Paired/Broken/Orphan, the lifecycle the rest
+// A scan sets Paired/Broken/Orphan, the lifecycle the rest.
+enum class EMetaState : uint8 { Paired, PendingMeta, Orphan, Broken, MissingMeta };
 enum class ERecordFlags : uint16
 {
 	None = 0, Primary = 1 << 0, HasProblems = 1 << 1, StaleTags = 1 << 2, LoadedThroughRedirect = 1 << 3,
@@ -208,7 +209,8 @@ enum class EImportStatus : uint8 { NotAnalyzed, Analyzed, AnalyzeFailed, Importe
  * into Text.
  */
 enum class ECompare : uint8 { Eq, Ne, Lt, Le, Gt, Ge, In, Prefix, Contains, Exists, Missing, Match };
-enum class EExists : uint8 { No, Yes, Unknown };                   // Unknown only while a scan is incomplete (tools)
+// Unknown only while a scan is incomplete (tools).
+enum class EExists : uint8 { No, Yes, Unknown };
 enum class ERecordScope : uint8 { Assets, Rows, SubAssets, All };
 
 /**

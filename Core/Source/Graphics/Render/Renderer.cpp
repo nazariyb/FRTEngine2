@@ -85,11 +85,13 @@ constexpr double kAssetsDetachTimeoutSlackSeconds = 0.016;
 DirectX::XMMATRIX MakeReversedInfinitePerspective (float FovY, float Aspect, float Near)
 {
 	const float f = 1.0f / std::tan(0.5f * FovY);
+	// clang-format off
 	return DirectX::XMMATRIX(
 		f / Aspect, 0.0f, 0.0f, 0.0f,
 		0.0f, f, 0.0f, 0.0f,
 		0.0f, 0.0f, 0.0f, 1.0f,
 		0.0f, 0.0f, Near, 0.0f);
+	// clang-format on
 }
 
 uint64 HashBytes (uint64 Hash, const void* Data, size_t Size)
@@ -1016,8 +1018,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 		--View.AccumulationFrames; // hold the counter at the target
 	}
 	cacheSettings.AccumulationFrames = cacheAccumulationFrames;
-	DumpTargets(*Capture, Context, View, {
-		{ "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
+	DumpTargets(*Capture, Context, View, { { "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
 		{ "PathTracer.NormalRoughness", &targets.NormalRoughness }, { "PathTracer.ViewZ", &targets.ViewZ },
 		{ "PathTracer.MotionVectors", &targets.MotionVectors }, { "PathTracer.DiffuseAlbedo", &targets.DiffuseAlbedo },
 		{ "PathTracer.SpecularAlbedo", &targets.SpecularAlbedo }, { "PathTracer.Emission", &targets.Emission },

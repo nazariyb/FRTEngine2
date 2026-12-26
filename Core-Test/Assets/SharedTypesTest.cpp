@@ -34,8 +34,10 @@ using namespace frt::assets;
 
 namespace sharedtypestest
 {
-struct SArmor { int32 Rating = 1; };      // a Component ([G1]): never a document $type
-struct SCrate { int32 Slots = 4; };       // a data asset, for contrast
+// A Component ([G1]): never a document $type.
+struct SArmor { int32 Rating = 1; };
+// A data asset, for contrast.
+struct SCrate { int32 Slots = 4; };
 }
 
 FRT_DECLARE_TYPE(sharedtypestest::SArmor, "SharedTypesTest.Armor");
@@ -288,8 +290,7 @@ TEST(SharedTypesTest, CoreAssetTypesHaveSameNamedReflectedTypesExceptDataAsset)
 {
 	// The reflected TypeIds are resolved by name (core_types), never assumed equal to the asset-type indices.
 	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-	const std::pair<EAssetTypeIndex, reflect::TypeId> pairs[] = {
-		{ EAssetTypeIndex::Unknown, core.Unknown }, { EAssetTypeIndex::Raw, core.Raw }, { EAssetTypeIndex::Texture, core.Texture },
+	const std::pair<EAssetTypeIndex, reflect::TypeId> pairs[] = { { EAssetTypeIndex::Unknown, core.Unknown }, { EAssetTypeIndex::Raw, core.Raw }, { EAssetTypeIndex::Texture, core.Texture },
 		{ EAssetTypeIndex::Model, core.Model }, { EAssetTypeIndex::Mesh, core.Mesh }, { EAssetTypeIndex::Material, core.Material },
 		{ EAssetTypeIndex::InputActionMap, core.InputActionMap }, { EAssetTypeIndex::InputAction, core.InputAction },
 		{ EAssetTypeIndex::DataTable, core.DataTable } };
@@ -326,7 +327,8 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 	EXPECT_EQ(keys(core.Model), (FKeys { { "MeshCount", ETagType::Int64, ETagFlags::None }, { "MaterialCount", ETagType::Int64, ETagFlags::None },
 		{ "ImageCount", ETagType::Int64, ETagFlags::None }, { "VertexCount", ETagType::Int64, ETagFlags::None },
 		{ "TriangleCount", ETagType::Int64, ETagFlags::None },
-		{ "BlenderVersion", ETagType::Name, ETagFlags::None } }));   // M9c decision 35: appended, so no key's index moved
+		{ "BlenderVersion", ETagType::Name, ETagFlags::None }   // M9c decision 35: appended, so no key's index moved
+	}));
 	EXPECT_EQ(keys(core.Mesh), (FKeys { { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } }));
 	// The input types are data assets: their searchable fields are their keys (Input/InputActionData.h).
 	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions.Name", ETagType::Name, ETagFlags::MultiValue },

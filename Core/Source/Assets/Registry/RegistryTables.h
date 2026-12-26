@@ -619,7 +619,8 @@ struct STombstonesTable
 // Name (M5): a primary id ("Weapon:Rifle") or a row ("DataTable:Ammo#Rifle556") as written (Text); stays Unresolved until
 // name resolution (piece I5) resolves it.
 enum class ETargetKind : uint8 { Path, Guid, Name };
-enum class ETargetState : uint8 { Unresolved, Resolved, Ambiguous, Companion };   // Ambiguous: PATH001, two records match
+// Ambiguous: PATH001, two records match.
+enum class ETargetState : uint8 { Unresolved, Resolved, Ambiguous, Companion };
 
 struct STargetRow
 {

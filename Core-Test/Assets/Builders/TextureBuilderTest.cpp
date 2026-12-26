@@ -973,8 +973,7 @@ TEST(TextureBuilderTest, TheKeySchemaIsFrozenEachFieldOutAtItsBaselineAndVariant
 		{ "MaxSize", "I64", "0", "512" },
 		{ "Mips", "Enum", "Box", "None" },
 	};
-	std::initializer_list<std::pair<FStringView, FStringView>> all = {
-		{ Golden[0].Field, Golden[0].Other }, { Golden[1].Field, Golden[1].Other }, { Golden[2].Field, Golden[2].Other },
+	std::initializer_list<std::pair<FStringView, FStringView>> all = { { Golden[0].Field, Golden[0].Other }, { Golden[1].Field, Golden[1].Other }, { Golden[2].Field, Golden[2].Other },
 		{ Golden[3].Field, Golden[3].Other }, { "Variants", "Linear" } };
 	const std::vector<FString> written = KeySettingsOf(MakeSettings(all));
 	ASSERT_EQ(written.size(), std::size(Golden));

@@ -259,8 +259,7 @@ TEST_F(BlockingIoBackendTest, AReadPastFourGibibytesInASparseFileReadsItsOwnRang
 	uint8 got[3][16] = {};
 	uint8 hole[32];
 	std::memset(hole, 0xCD, sizeof(hole));
-	const SIoRead reads[] = {
-		MakeRead(handle, markers[0], got[0]), MakeRead(handle, markers[1], got[1]), MakeRead(handle, markers[2], got[2]),
+	const SIoRead reads[] = { MakeRead(handle, markers[0], got[0]), MakeRead(handle, markers[1], got[1]), MakeRead(handle, markers[2], got[2]),
 		MakeRead(handle, 3ull << 30u, hole),
 	};
 	const uint32 groupEnds[] = { 2u, 4u };
@@ -347,8 +346,10 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 		SIoRead second = MakeRead(file, 200u, seconds[group]);
 		switch (group)
 		{
-		case 1u: second.Memory = nullptr; second.NativeResource = &gpuResource; break;   // a GPU destination (M8)
-		case 2u: second.Codec = platform::EIoCodec::GDeflate; second.RawSize = 40u; break; // GDeflate (M12)
+		// A GPU destination (M8).
+		case 1u: second.Memory = nullptr; second.NativeResource = &gpuResource; break;
+		// GDeflate (M12).
+		case 2u: second.Codec = platform::EIoCodec::GDeflate; second.RawSize = 40u; break;
 		case 3u: second.SourceMemory = memorySource; break;                               // a memory source (M8)
 		case 4u: second.RawSize = 20u; break;                                             // no codec, two sizes
 		case 5u: second.Offset = 995u; break;                                             // short: 5 of 10 bytes

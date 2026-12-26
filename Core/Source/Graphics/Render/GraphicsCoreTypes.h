@@ -111,8 +111,6 @@ enum class ERenderMode : int32
 	Hybrid,
 	Count,
 };
-
-
 }
 
 

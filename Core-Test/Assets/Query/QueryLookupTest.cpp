@@ -79,7 +79,8 @@ struct SPerkRow
 };
 
 struct SGadgetA { int32 Charges = 1; };
-struct SNever { int32 Count = 0; };   // declared, never registered
+// Declared, never registered.
+struct SNever { int32 Count = 0; };
 struct SGadgetB { int32 Charges = 2; };
 
 // A type and a live type renamed from its name, registered at once (each its own TypeId), the first one then released:

@@ -499,8 +499,7 @@ TEST(MaterialFromModelTest, EveryFactorAndSlotOfItsLabelsDescriptionLandsBitForB
 		}
 
 		// The import table in first-use (descriptor) order, each texture a soft reference.
-		const std::vector<SCookedImport> imports = {
-			{ Guid(TextureGuids[0]), 0u }, { Guid(TextureGuids[3]), 0u }, { Guid(TextureGuids[2]), 0u }, { Guid(TextureGuids[1]), 0u },
+		const std::vector<SCookedImport> imports = { { Guid(TextureGuids[0]), 0u }, { Guid(TextureGuids[3]), 0u }, { Guid(TextureGuids[2]), 0u }, { Guid(TextureGuids[1]), 0u },
 			{ Guid(TextureGuids[4]), 0u },
 		};
 		EXPECT_EQ(decoded.Imports, imports);
@@ -586,8 +585,7 @@ TEST(MaterialFromModelTest, AMaterialTheImportSetsNothingOfStillDecidesEveryLeaf
 
 	const graphics::SMaterialData cpp;
 	const graphics::SMaterialData& data = decoded.Data;
-	for (const auto& [got, want] : std::initializer_list<std::pair<float, float>> {
-		{ data.Albedo.Color.R, cpp.Albedo.Color.R }, { data.Albedo.Color.G, cpp.Albedo.Color.G }, { data.Albedo.Color.B, cpp.Albedo.Color.B },
+	for (const auto& [got, want] : std::initializer_list<std::pair<float, float>> { { data.Albedo.Color.R, cpp.Albedo.Color.R }, { data.Albedo.Color.G, cpp.Albedo.Color.G }, { data.Albedo.Color.B, cpp.Albedo.Color.B },
 		{ data.Albedo.Color.A, cpp.Albedo.Color.A }, { data.Metallic, cpp.Metallic }, { data.Roughness, cpp.Roughness },
 		{ data.Emissive.Color.R, cpp.Emissive.Color.R }, { data.Emissive.Color.G, cpp.Emissive.Color.G },
 		{ data.Emissive.Color.B, cpp.Emissive.Color.B }, { data.Emissive.Color.A, cpp.Emissive.Color.A },

@@ -453,16 +453,19 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 	{
 		{ "newguid", "abc" }, { "newguid", "0" }, { "newguid", "10001" }, { "newguid", "1", "2" }, { "help", "nosuch" },
 		{ "help", "a", "b" }, { ProjectArgument(), "lock", "extra" },
-		{ "ddc" }, { "ddc", "frob" }, { "ddc", "stats", "extra" }, { "ddc", "stats", "--max-gb=1" }, { "ddc", "gc", "--max-gb=abc" },
-		{ "ddc", "gc", "--max-gb=-1" }, { "ddc", "verify", "--ddc=" }, { "ddc", "stats", "--max-size=1" },
+		{ "ddc" }, { "ddc", "frob" }, { "ddc", "stats", "extra" }, { "ddc", "stats", "--max-gb=1" },
+		{ "ddc", "gc", "--max-gb=abc" }, { "ddc", "gc", "--max-gb=-1" }, { "ddc", "verify", "--ddc=" },
+		{ "ddc", "stats", "--max-size=1" },
 		// Options nobody reads: a typo, a negative number, a host option in the wrong form.
 		{ "newguid", "--jsno" }, { "--cii", ProjectArgument(), "lock" }, { "newguid", "-3" }, { "newguid", "--json=1" },
 		{ "-Run", "newguid" }, { "newguid", "-Assets:ReadOnly" }, { "help", "-" },
 		// resave --references is gone (M7 decision 17); migrate's options are its own.
-		{ ProjectArgument(), "resave", "--references" }, { ProjectArgument(), "migrate", "--all", "--material-uses" },
+		{ ProjectArgument(), "resave", "--references" },
+		{ ProjectArgument(), "migrate", "--all", "--material-uses" },
 		{ ProjectArgument(), "migrate", "--all", "--references" },
 		// size --ddc (M8) takes no --target or --top: the DDC half is the BuildState's, whatever target built it.
-		{ ProjectArgument(), "size", "--ddc", "--top=2" }, { ProjectArgument(), "size", "--ddc", "--target=Win64-D3D12" },
+		{ ProjectArgument(), "size", "--ddc", "--top=2" },
+		{ ProjectArgument(), "size", "--ddc", "--target=Win64-D3D12" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{

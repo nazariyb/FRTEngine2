@@ -1215,8 +1215,14 @@ TEST_P(FileWatcherServiceTest, AGitCheckoutOf300FilesIsOneBatchAfterTheTreeSettl
 	ASSERT_TRUE(std::filesystem::create_directories(content / "Materials", ec));
 	const auto runGit = [&] (std::vector<FString> Arguments)
 	{
-		const std::vector<FString> prefix = { "-C", FString::FromPath(repository), "-c", "core.autocrlf=false", "-c", "user.name=FRT Test", "-c",
-			"user.email=frt-test@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main" };
+		const std::vector<FString> prefix = {
+			"-C", FString::FromPath(repository),
+			"-c", "core.autocrlf=false",
+			"-c", "user.name=FRT Test",
+			"-c", "user.email=frt-test@example.invalid",
+			"-c", "commit.gpgsign=false",
+			"-c", "init.defaultBranch=main"
+		};
 		Arguments.insert(Arguments.begin(), prefix.begin(), prefix.end());
 		const test::SProcessResult result = test::RunProcess(*git, Arguments, repository);
 		ASSERT_EQ(result.ExitCode, 0) << Arguments.back().CStr() << ": " << result.Errors.CStr() << result.Output.CStr();

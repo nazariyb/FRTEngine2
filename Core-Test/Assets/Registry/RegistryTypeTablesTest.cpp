@@ -1894,8 +1894,7 @@ TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAn
 
 	// One reference per Core asset type that has a reflected type, each target resolved by name to Core's TypeId.
 	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-	const std::pair<FStringView, reflect::TypeId> expected[] = {
-		{ "Icon", core.Texture }, { "Model", core.Model }, { "Mesh", core.Mesh }, { "Material", core.Material }, { "Raw", core.Raw },
+	const std::pair<FStringView, reflect::TypeId> expected[] = { { "Icon", core.Texture }, { "Model", core.Model }, { "Mesh", core.Mesh }, { "Material", core.Material }, { "Raw", core.Raw },
 		{ "Unknown", core.Unknown }, { "InputMap", core.InputActionMap }, { "InputAction", core.InputAction }, { "Table", core.DataTable },
 		{ "Ammo", row }, { "SpareAmmo", row } };
 	for (const auto& [path, target] : expected)

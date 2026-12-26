@@ -270,7 +270,6 @@ uint32 SubmitGroup (jobs::CWorkerPool& Pool, const std::shared_ptr<SVerifyGroup>
 	}
 	return chunks;
 }
-
 }
 
 

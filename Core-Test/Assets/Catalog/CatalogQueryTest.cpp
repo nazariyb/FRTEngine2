@@ -534,7 +534,8 @@ TEST(CatalogQueryTest, ARowsPathNamesTheRowThatShipsInDevAndInAPackage)
 			{ "Holder=/Project/Stats.frt#None", { "COOK004: CatalogTest.Relic.Holder:/Project/Stats.frt#None names no row that ships" } },
 			{ "Holder=/Project/Unshipped.frt#Elf", { "COOK004: CatalogTest.Relic.Holder:/Project/Unshipped.frt#Elf names no asset that ships" } },
 			{ "Holder=/Project/Nope.frt#Elf", { "COOK004: CatalogTest.Relic.Holder:/Project/Nope.frt#Elf names no asset that ships" } },
-			{ "Holder=/Project/Helm.frt#Elf", { "COOK004: CatalogTest.Relic.Holder:/Project/Helm.frt#Elf names no asset that ships" } },   // no table
+			{ "Holder=/Project/Helm.frt#Elf",   // no table
+				{ "COOK004: CatalogTest.Relic.Holder:/Project/Helm.frt#Elf names no asset that ships" } },
 		});
 		ExpectAll(world, {
 			{ "table:/Project/No#1.frt", { "No#1.Elf" } },
@@ -897,8 +898,7 @@ TEST(CatalogQueryTest, WholeNumbersAndRealsHaveOneExactOrder)
 	constexpr int64 Min = (std::numeric_limits<int64>::min)();
 	constexpr int64 Max = (std::numeric_limits<int64>::max)();
 	// Ascending; the keys of one step are equal.
-	const std::vector<std::vector<SKey>> steps {
-		{ real(-Infinity) }, { real(-1.0e19) }, { whole(Min), real(-9223372036854775808.0) }, { whole(Min + 1) }, { whole(-Exact - 1) },
+	const std::vector<std::vector<SKey>> steps { { real(-Infinity) }, { real(-1.0e19) }, { whole(Min), real(-9223372036854775808.0) }, { whole(Min + 1) }, { whole(-Exact - 1) },
 		{ whole(-Exact), real(-Big) }, { whole(-3) }, { real(-2.5) }, { whole(-2), real(-2.0) }, { real(-0.5) }, { whole(0), real(0.0), real(-0.0) },
 		{ real(0.5) }, { whole(2), real(2.0) }, { real(2.5) }, { whole(3) }, { whole(Exact - 1) }, { whole(Exact), real(Big) }, { whole(Exact + 1) },
 		{ whole(Exact + 2), real(Big + 2.0) }, { whole(Max) }, { real(9223372036854775808.0) }, { real(Infinity) } };
@@ -940,7 +940,8 @@ TEST(CatalogQueryTest, OneTagIsReadAsTheRecordTypeThatDeclaresIt)
 		{ 8u, world.Types.Gear, "Armor" },        // another type
 		{ 3u, world.Types.Gear, "Armor" },        // absent
 		{ 30u, world.Types.Gear, "Armor" },       // it does not ship
-		{ 98u, world.Types.Gear, "Armor" } })     // no such asset
+		{ 98u, world.Types.Gear, "Armor" }        // no such asset
+	})
 	{
 		EXPECT_EQ(read(number, type, key), "none: untouched") << number;
 		EXPECT_EQ(error.Code, 0u) << number;

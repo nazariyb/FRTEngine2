@@ -67,7 +67,8 @@ public:
 					case '"': Out += '"'; break;
 					case 'n': Out += '\n'; break;
 					case 't': Out += '\t'; break;
-					default: Out += '\\'; Out += e; break;   // not an escape KeyValues knows: kept as written
+					// Not an escape KeyValues knows: kept as written.
+					default: Out += '\\'; Out += e; break;
 					}
 					continue;
 				}

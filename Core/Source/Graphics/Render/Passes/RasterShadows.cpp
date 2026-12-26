@@ -249,11 +249,13 @@ void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, b
 		const float b = lmin.y - marginY, t = lmax.y + marginY;
 		const float zn = lmin.z - 0.1f, zf = lmax.z + 0.1f;
 		// Reversed-Z orthographic projection: z' = (zf - z) / (zf - zn).
+		// clang-format off
 		const XMMATRIX proj(
 			2.0f / (r - l), 0.0f, 0.0f, 0.0f,
 			0.0f, 2.0f / (t - b), 0.0f, 0.0f,
 			0.0f, 0.0f, -1.0f / (zf - zn), 0.0f,
 			-(r + l) / (r - l), -(t + b) / (t - b), zf / (zf - zn), 1.0f);
+		// clang-format on
 		sunViewProj = XMMatrixMultiply(view, proj);
 		StoreView(Constants.Views[gpu::RasterSunShadowView], sunViewProj, 0.0f, 0.0f, 1.0f, 1.0f);
 		Constants.SunShadowTexelWorld = (std::max)(r - l, t - b) / SunShadowSize;
@@ -338,11 +340,13 @@ void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, b
 	for (uint32 c = 0; c < cubeCount; ++c)
 	{
 		const SCubeShadow& cube = cubes[c];
+		// clang-format off
 		const XMMATRIX proj(
 			scale, 0.0f, 0.0f, 0.0f,
 			0.0f, scale, 0.0f, 0.0f,
 			0.0f, 0.0f, 0.0f, 1.0f,
 			0.0f, 0.0f, cube.NearZ, 0.0f);
+		// clang-format on
 		const XMVECTOR position = XMLoadFloat3(&cube.Center);
 		for (uint32 f = 0; f < 6u; ++f)
 		{

@@ -90,7 +90,8 @@ float ComputeDps (const SProbeWeapon& Weapon)
 // Non-virtual single inheritance.
 struct SProbeBase { int32 A = 0; float B = 0.f; };
 struct SProbeDerived : SProbeBase { int32 C = 0; };
-struct SProbePaddedBase { int64 X = 0; int8 Y = 0; };   // 7 bytes of tail padding
+// 7 bytes of tail padding.
+struct SProbePaddedBase { int64 X = 0; int8 Y = 0; };
 struct SProbePaddedDerived : SProbePaddedBase { int8 Z = 0; };
 }
 
@@ -401,8 +402,7 @@ bool ValidateWeapon (const void* Object, SValidateContext& Ctx)
 	return true;
 }
 
-inline constexpr STypeDesc WeaponDesc {
-	.Name = "Probe.Weapon", .Kind = EKind::Struct, .Role = ETypeRole::DataAsset, .PrimaryAlias = "Weapon",
+inline constexpr STypeDesc WeaponDesc { .Name = "Probe.Weapon", .Kind = EKind::Struct, .Role = ETypeRole::DataAsset, .PrimaryAlias = "Weapon",
 	.Size = sizeof(SProbeWeapon), .Alignment = alignof(SProbeWeapon), .Version = 3u, .Fields = WeaponFields,
 	.Upgrades = WeaponUpgrades, .FormerTypeNames = WeaponFormerTypeNames, .Construct = &ConstructWeapon,
 	.Destruct = &DestructWeapon, .Copy = &CopyWeapon, .ComputedTags = WeaponComputedTags, .ValidateObject = &ValidateWeapon,

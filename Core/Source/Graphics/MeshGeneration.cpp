@@ -740,5 +740,4 @@ void _private::BuildCylinderCap(
 		}
 	}
 }
-
 }

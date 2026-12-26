@@ -60,17 +60,28 @@ public:
 	TVector3<Real>& operator*= (const Real& Rhs);
 	TVector3<Real>& operator/= (const Real& Rhs);
 
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator+(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator-(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator*(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical N> friend constexpr TVector3<N> operator/(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator+(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator-(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator*(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<L> operator/(const TVector3<L>& lhs, const R& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<R> operator+(const L& lhs, const TVector3<R>& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<R> operator-(const L& lhs, const TVector3<R>& rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R> constexpr friend TVector3<R> operator*(const L& lhs, const TVector3<R>& rhs) noexcept;
+	template<concepts::Numerical N>
+	friend constexpr TVector3<N> operator+(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template<concepts::Numerical N>
+	friend constexpr TVector3<N> operator-(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template<concepts::Numerical N>
+	friend constexpr TVector3<N> operator*(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template<concepts::Numerical N>
+	friend constexpr TVector3<N> operator/(const TVector3<N>& lhs, const TVector3<N>& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator+(const TVector3<L>& lhs, const R& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator-(const TVector3<L>& lhs, const R& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator*(const TVector3<L>& lhs, const R& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<L> operator/(const TVector3<L>& lhs, const R& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<R> operator+(const L& lhs, const TVector3<R>& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<R> operator-(const L& lhs, const TVector3<R>& rhs) noexcept;
+	template<concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector3<R> operator*(const L& lhs, const TVector3<R>& rhs) noexcept;
 
 	TVector3<T>& NormalizeUnsafe ();
 	TVector3<T> GetNormalizedUnsafe () const;
@@ -402,5 +413,4 @@ template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::L
 template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::XAxisVector = TVector3<Real>(1, 0, 0);
 template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::YAxisVector = TVector3<Real>(0, 1, 0);
 template<concepts::Numerical Real> inline const TVector3<Real> TVector3<Real>::ZAxisVector = TVector3<Real>(0, 0, 1);
-
 }

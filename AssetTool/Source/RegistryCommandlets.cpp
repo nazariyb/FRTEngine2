@@ -176,7 +176,6 @@ FStringView TypeNameOf (const assets::CRegistryView& View, assets::SRecordId Rec
 }
 
 // ---- scan ----
-
 }
 
 

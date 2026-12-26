@@ -599,8 +599,7 @@ TEST(DataTreeYamlTest, HostileInputNeverCrashesOrThrows)
 {
 	// Random text from YAML's own punctuation, quotes, escapes, invalid UTF-8 and NUL bytes: every outcome is a
 	// tree or an error with a message.
-	static constexpr const char* pieces[] = {
-		"a", "b: ", ":", "- ", "[", "]", "{", "}", ",", "'", "\"", "\\", "|", ">", "&x ", "*x", "!", "!!str ", "?", "#",
+	static constexpr const char* pieces[] = { "a", "b: ", ":", "- ", "[", "]", "{", "}", ",", "'", "\"", "\\", "|", ">", "&x ", "*x", "!", "!!str ", "?", "#",
 		"\n", "\r\n", "  ", "\t", "---\n", "...\n", "%YAML 1.2\n", "~", "null", "\xFF", "\xC3", "\xE2\x82", "😀", "ключ",
 		"\\u12", "\"\\x", "@", "`", "%", "1e999", "-.inf",
 	};

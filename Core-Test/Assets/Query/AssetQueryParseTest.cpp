@@ -354,8 +354,7 @@ TEST(AssetQueryParseTest, ErrorsPointAtTheTermAtFault)
 
 TEST(AssetQueryParseTest, RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition)
 {
-	static constexpr const char* tokens[] = {
-		"type:", "t:", "type=", "dir:", "dir=", "/Project", "/Project/Data", "label:", "-label:", "-", "table:", "rows",
+	static constexpr const char* tokens[] = { "type:", "t:", "type=", "dir:", "dir=", "/Project", "/Project/Data", "label:", "-label:", "-", "table:", "rows",
 		"ref:", "ref:~", "dep:", "is:", "broken-ref", "pending-meta", "order:", "limit:", "50", "0", "desc", "asc", "or",
 		"OR", "in", "(", ")", ",", "\"", "'", "\\", "~", "Damage", ">=", "<", "!=", "=", ":", "Texture", "rifle",
 		"камінь", "😀", "$Size", "1.5", "-5", "\xFF", "\xC3", "#", "mesh:Body", "\t", "\n",

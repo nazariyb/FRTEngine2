@@ -34,7 +34,8 @@ namespace rulestypes
 struct SItem { int32 Price = 1; };
 struct SSword : SItem { int32 Edge = 2; };
 struct SShield { int32 Block = 3; };
-struct SOtherItem { int32 Weight = 4; };   // a second type whose short name is Item
+// A second type whose short name is Item.
+struct SOtherItem { int32 Weight = 4; };
 }
 FRT_DECLARE_TYPE(rulestypes::SItem, "RulesTest.Item");
 FRT_DECLARE_TYPE(rulestypes::SSword, "RulesTest.Sword");
@@ -364,8 +365,7 @@ TEST(RulesParse, EveryErrorIsARule001WithItsPositionAndRejectsTheFile)
 		"  ref010: Info\n"                                      // 26 not a code
 		"  REF010: Loud\n"                                      // 27 not a severity
 		"Extras: 1\n");                                         // 28 unknown section
-	const std::pair<uint32, FStringView> expected[] = {
-		{ 3u, "bad glob" }, { 4u, "unknown key 'Ignore'" }, { 6u, "unknown importer 'Model.Gltff'" }, { 8u, "'Purple' is not a ColorSpace value" },
+	const std::pair<uint32, FStringView> expected[] = { { 3u, "bad glob" }, { 4u, "unknown key 'Ignore'" }, { 6u, "unknown importer 'Model.Gltff'" }, { 8u, "'Purple' is not a ColorSpace value" },
 		{ 8u, "MaxSize must be a whole number" }, { 9u, "unknown importer 'Nope'" }, { 10u, "has no settings" }, { 13u, "Final must be true or false" },
 		{ 14u, "unknown key 'Colour'" }, { 16u, "Settings need 'For: <Importer>'" }, { 17u, "unknown engine type 'frt.Textur'" },
 		{ 19u, "cannot set Importer" }, { 21u, "unknown platform or target 'Win32'" }, { 23u, "'Sometimes' is not a cook rule" },
@@ -596,8 +596,7 @@ TEST(RulesEngine, TheGlobQuickRejectNeverChangesAnAnswer)
 		"\"{Old,Bak}/**\", \"Tex{,_old}.png\", \"[Zz]ip/*\" ]\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	const std::pair<FStringView, bool> cases[] = {
-		{ "/Project/Art/reference/x.png", true }, { "/Project/Art/Referenc/x.png", false }, { "/Project/Art/x_ä.png", true },
+	const std::pair<FStringView, bool> cases[] = { { "/Project/Art/reference/x.png", true }, { "/Project/Art/Referenc/x.png", false }, { "/Project/Art/x_ä.png", true },
 		{ "/Project/Art/x_a.png", false }, { "/Project/X_Ä.dir/y.png", true }, { "/Project/Old/TEMP/y.png", true },
 		{ "/Project/Keep/Temporary/y.png", false }, { "/Project/ςxy.png", true }, { "/Project/σx.png", false },
 		{ "/Project/Src/a.kra", true }, { "/Project/Src/a.kr", false }, { "/Project/bak/x.png", true }, { "/Project/Back/x.png", false },

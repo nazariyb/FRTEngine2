@@ -102,10 +102,10 @@ TEST(TextureFootprintWarpTest, EveryRangeTheBuilderPlansHasWarpsFootprintsAndEve
 	// chunk (2048x2048 exactly is one chunk; 2049 wide or high is banded), several bands (4096x4096, 16384x1024), a band
 	// of one row's worth (16384x16384's 16 MiB rows: 256 to a band), and the largest side.
 	const std::pair<uint32, uint32> odd[] = {
-		{ 3u, 5u }, { 5u, 3u }, { 7u, 1u }, { 1u, 9u }, { 127u, 129u }, { 129u, 127u }, { 128u, 127u }, { 127u, 128u }, { 255u, 257u },
-		{ 300u, 200u }, { 513u, 511u }, { 1000u, 1u }, { 1u, 1000u }, { 1023u, 1025u }, { 2049u, 2048u }, { 2048u, 2049u },
-		{ 2049u, 2049u }, { 4095u, 4097u }, { 4097u, 4095u }, { 6000u, 3000u }, { 12345u, 6789u }, { 16384u, 1024u },
-		{ 16384u, 1u }, { 1u, 16384u }, { 16384u, 16384u },
+		{ 3u, 5u }, { 5u, 3u }, { 7u, 1u }, { 1u, 9u }, { 127u, 129u }, { 129u, 127u }, { 128u, 127u }, { 127u, 128u },
+		{ 255u, 257u }, { 300u, 200u }, { 513u, 511u }, { 1000u, 1u }, { 1u, 1000u }, { 1023u, 1025u },
+		{ 2049u, 2048u }, { 2048u, 2049u }, { 2049u, 2049u }, { 4095u, 4097u }, { 4097u, 4095u },
+		{ 6000u, 3000u }, { 12345u, 6789u }, { 16384u, 1024u }, { 16384u, 1u }, { 1u, 16384u }, { 16384u, 16384u },
 	};
 	sizes.insert(sizes.end(), std::begin(odd), std::end(odd));
 

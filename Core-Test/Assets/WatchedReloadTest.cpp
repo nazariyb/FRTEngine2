@@ -121,8 +121,7 @@ TEST(FileChangeRule, AnIndexOfChangesAnswersAsTheRuleDoes)
 	changes[3].OldPath = root / FStringView("Було.ini").ToPath();
 	const assets::CAffectedFiles affected(changes);
 
-	const std::filesystem::path files[] = {
-		root / FStringView("матеріали/ЦЕГЛА.frtmat.yml").ToPath(), root / FStringView("Шейдери/Common.hlsli").ToPath(),
+	const std::filesystem::path files[] = { root / FStringView("матеріали/ЦЕГЛА.frtmat.yml").ToPath(), root / FStringView("Шейдери/Common.hlsli").ToPath(),
 		root / FStringView("Шейдери/Глибше/x.hlsli").ToPath(), root / FStringView("Старе.frtmat.yml").ToPath(), root / FStringView("s.ini").ToPath(),
 		root / FStringView("\u017f.ini").ToPath(), root / FStringView("Було.ini").ToPath(), root / FStringView("Шейдери2/x.hlsli").ToPath(),
 		root / FStringView("Матеріали/../Шейдери/y.hlsli").ToPath() };

@@ -242,7 +242,8 @@ TEST(CookedWriterTest, ReferencesReachTheSinkWithTheirEdgeFlagsAndImportIndices)
 		{ 5u, EDepFlags::EditorOnly },
 		{ 6u, EDepFlags::Hard | EDepFlags::EditorOnly },   // a hard reference in a NoCook field: EditorOnly says the cook skips it
 		{ 8u, EDepFlags::Bundle },       // inherited from the struct field
-		{ 1u, EDepFlags::Hard } };       // a hard reference under a bundled field: in no bundle
+		{ 1u, EDepFlags::Hard }          // a hard reference under a bundled field: in no bundle
+	};
 	for (size_t i = 0u; i < expected.size(); ++i)
 	{
 		EXPECT_EQ(sink.Calls[i].Target, expected[i].first) << i;

@@ -26,10 +26,12 @@
 namespace frt::assets
 {
 enum class EVcsError : uint8 { None, Busy, ReadOnly, LockedByOther, NotLatest, Offline, Failed };
-struct SVcsResult { EVcsError Error = EVcsError::None; FString Message; };     // the message names files and owners
+// The message names files and owners.
+struct SVcsResult { EVcsError Error = EVcsError::None; FString Message; };
 
 enum class EVcsState : uint8 { Untracked, Clean, Modified, Added, Deleted, Conflicted, OpenedByOther, LockedByOther, OutOfDate };
-struct SVcsStatus { EVcsState State = EVcsState::Untracked; FString Owner; };   // who holds the lock or the open file
+// Owner: who holds the lock or the open file.
+struct SVcsStatus { EVcsState State = EVcsState::Untracked; FString Owner; };
 struct SVcsMove   { FString From; FString To; };
 
 class IVcsProvider                                  // one instance per mount; every call takes a batch of absolute paths

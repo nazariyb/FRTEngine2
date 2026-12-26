@@ -367,8 +367,7 @@ TEST(GpuTexturePoolTest, InDeterministicModeSeededRunsPublishTheClaimOrderEveryT
 {
 	constexpr uint32 Runs = 100u;
 	// Sizes from a lone tail to two mips of their own: 2 to 4 textures a tick under a 1 MiB upload budget.
-	const std::vector<SSyntheticTexture> textures = {
-		MakeSyntheticTexture(256u, 256u, 0u, ETextureColorSpace::Srgb, 1u), MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Normal, 2u),
+	const std::vector<SSyntheticTexture> textures = { MakeSyntheticTexture(256u, 256u, 0u, ETextureColorSpace::Srgb, 1u), MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Normal, 2u),
 		MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Linear, 3u), MakeSyntheticTexture(128u, 128u, 0u, ETextureColorSpace::Srgb, 4u),
 		MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Srgb, 5u), MakeSyntheticTexture(200u, 300u, 0u, ETextureColorSpace::Normal, 6u),
 	};

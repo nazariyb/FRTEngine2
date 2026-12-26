@@ -53,8 +53,7 @@ std::optional<FString> Verb (std::vector<FString> CommandLine)
 TEST(CommandletTest, TheHostsOptionsAreKnownInEverySpelling)
 {
 	const std::vector<FString> known =
-	{
-		"--json", "-json", "--JSON", "-Json", "--ci", "-CI", "--engine", "-Engine", "--help", "-help", "-?", "--?",
+	{ "--json", "-json", "--JSON", "-Json", "--ci", "-CI", "--engine", "-Engine", "--help", "-help", "-?", "--?",
 		"-Run=NewGuid", "--run=x", "-RUN=", "-Project=C:\\Гра\\Гра.frtproject", "--project=Templates/Blank", "-Project=",
 		"-Assets:ReadOnly=1", "--Assets:ReadOnly=true", "-Automation:CapturePath=C:/Captures=1",
 	};

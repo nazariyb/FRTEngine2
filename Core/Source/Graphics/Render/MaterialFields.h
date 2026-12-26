@@ -108,7 +108,6 @@ struct FRT_CORE_API SMaterialFields
 	bool bDepthEnable = true;
 	bool bDepthWrite = true;
 	bool bAlphaBlend = false;
-
 };
 
 /**

@@ -457,7 +457,8 @@ TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBot
 		"/Project/M/raw%41.bin", "/Project/M/rawA.bin",
 		"/Project/M/not yet.bin", "/Project/M/not%20yet.bin",
 		"/Project/M/plain.bin",                                            // no escape: one spelling
-		"/Project/M/colon%3A.bin" }));                                     // "colon:.bin" is no relative path
+		"/Project/M/colon%3A.bin"   // "colon:.bin" is no relative path
+	}));
 	const SEdgeDecl* brick = FindEdgeTo(result, "/Project/M/Brick Wall.png");
 	ASSERT_NE(brick, nullptr);
 	EXPECT_EQ(brick->FromSub, MakeSubId("image:#0"));

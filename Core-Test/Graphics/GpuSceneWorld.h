@@ -168,6 +168,5 @@ inline graphics::SSceneInstance InstanceOf (const assets::TAssetPtr<graphics::SR
 	instance.Key = Key;
 	return instance;
 }
-
 }
 #endif

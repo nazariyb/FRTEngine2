@@ -60,8 +60,7 @@ constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
 	}
 }
 
-constexpr std::array<ESnapshotSection, 17u> SectionOrder = {
-	ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files,
+constexpr std::array<ESnapshotSection, 17u> SectionOrder = { ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files,
 	ESnapshotSection::RuleFiles, ESnapshotSection::Assets, ESnapshotSection::SubEntry, ESnapshotSection::Labels, ESnapshotSection::Types,
 	ESnapshotSection::TypeTables, ESnapshotSection::Deps, ESnapshotSection::Aliases, ESnapshotSection::FormerPaths, ESnapshotSection::Metas,
 	ESnapshotSection::Tombstones, ESnapshotSection::Problems };

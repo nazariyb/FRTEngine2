@@ -314,8 +314,9 @@ TEST (CanonicalEmitterTest, APlainNumberKeepsItsTextSinceTheEmitterNeverRetextsA
 	// M5 decision 14: without a descriptor nothing says which spelling is meant, so every plain number is written as it was
 	// read, and only EmitDocument, which knows the field's type, gives a value its one spelling (AppendCanonicalNumber).
 	static constexpr FStringLiteral Spellings[] = {
-		"0.1", "1.50", "1.0", "+5", "-12", "100000", "1e5", "10000.0", "2.5e-3", ".5", "1.", "1e21", "1E-7", "0.30000000000000004",
-		"0.1000000000000000055", ".inf", "+.inf", "-.inf", ".nan", "-9223372036854775808", "2.20", "1.0e0", "true", "false",
+		"0.1", "1.50", "1.0", "+5", "-12", "100000", "1e5", "10000.0", "2.5e-3", ".5", "1.", "1e21", "1E-7",
+		"0.30000000000000004", "0.1000000000000000055", ".inf", "+.inf", "-.inf", ".nan", "-9223372036854775808",
+		"2.20", "1.0e0", "true", "false",
 		// Past what a double or an int64 holds: still a number's spelling, so the typed read reports the range.
 		"1e400", "1e999", "-1E+999", "99999999999999999999999",
 	};
@@ -333,8 +334,7 @@ TEST (CanonicalEmitterTest, ATypedValuesOneSpellingComesFromAppendCanonicalNumbe
 		double Value;
 		FStringLiteral Expected;
 	};
-	static constexpr SCase Cases[] = {
-		{ 0.1, "0.1" }, { 1.5, "1.5" }, { 1.0, "1" }, { 1e5, "1e+05" }, { 10000.0, "10000" }, { 2.5e-3, "0.0025" }, { 1e21, "1e+21" },
+	static constexpr SCase Cases[] = { { 0.1, "0.1" }, { 1.5, "1.5" }, { 1.0, "1" }, { 1e5, "1e+05" }, { 10000.0, "10000" }, { 2.5e-3, "0.0025" }, { 1e21, "1e+21" },
 		{ 1e-7, "1e-07" }, { 0.30000000000000004, "0.30000000000000004" }, { -0.0, "-0" }, { 2.2, "2.2" },
 	};
 	for (const SCase& testCase : Cases)
@@ -454,8 +454,7 @@ TEST (CanonicalEmitterTest, TheScalarsOfAReferenceAndTextKeysAreNeverNumbers)
 
 TEST (CanonicalEmitterTest, TextThatYamlWouldRetypeIsQuotedWhateverTheStyleItCameIn)
 {
-	static constexpr FStringLiteral Retyped[] = {
-		"yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF", "y", "Y", "n", "N", "True", "TRUE", "False", "FALSE",
+	static constexpr FStringLiteral Retyped[] = { "yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF", "y", "Y", "n", "N", "True", "TRUE", "False", "FALSE",
 		"Null", "NULL", "0x1F", "0o17", "0b101", "1_000", ".Inf", "-.INF", ".NaN", ".NAN",
 	};
 	for (const FStringLiteral text : Retyped)
@@ -492,8 +491,7 @@ TEST (CanonicalEmitterTest, ColonsAndHashesAlwaysQuote)
 
 TEST (CanonicalEmitterTest, LeadingIndicatorsAndOuterSpacesQuote)
 {
-	static constexpr FStringLiteral Texts[] = {
-		"-x", "?x", ":x", ",x", "[x", "]x", "{x", "}x", "#x", "&x", "*x", "!x", "|x", ">x", "'x", "\"x", "%x", "@x", "`x", " x", "x ",
+	static constexpr FStringLiteral Texts[] = { "-x", "?x", ":x", ",x", "[x", "]x", "{x", "}x", "#x", "&x", "*x", "!x", "|x", ">x", "'x", "\"x", "%x", "@x", "`x", " x", "x ",
 		"<<", "=", "...", "---",
 	};
 	for (const FStringLiteral text : Texts)
@@ -538,8 +536,7 @@ TEST (CanonicalEmitterTest, HostileTextSurvivesExactlyOrIsRefusedNeverAltered)
 {
 	// Short strings of what breaks a YAML writer, in every style. The emitter's own read-back is under test here too, so
 	// a refusal is a finding: any valid UTF-8 must be writable, or a meta holding it could never be saved.
-	static constexpr FStringLiteral Pieces[] = {
-		" ", "  ", "\t", "\n", "\r", ":", ": ", " #", "#", "-", "- ", "?", "? ", ",", "[", "]", "{", "}", "&", "*", "!", "|", ">",
+	static constexpr FStringLiteral Pieces[] = { " ", "  ", "\t", "\n", "\r", ":", ": ", " #", "#", "-", "- ", "?", "? ", ",", "[", "]", "{", "}", "&", "*", "!", "|", ">",
 		"'", "''", "\"", "\\", "\\n", "%", "@", "`", "~", "null", "true", "1", "0x", ".", "..", "...", "---", "e", "_", "=", "<<",
 		"Я", "游", "💎", "\xC2\x85", "\xE2\x80\xA8", "\xEF\xBB\xBF", "\xEF\xBF\xBE", "a", "$asset",
 	};

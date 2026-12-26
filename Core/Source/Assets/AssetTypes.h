@@ -50,7 +50,8 @@ class IAssetType;
 // The registrar member SGameTypeRegistrar::AssetTypes (Engine/GameTypes.h): MakeModuleAssetTypeRegistrar's result.
 struct SAssetTypeRegistrar;
 
-enum class EAssetRole : uint8 { Secondary, Primary };      // Primary: Alias:Name lookup, bundles, cook roots (§10)
+// Primary: Alias:Name lookup, bundles, cook roots (§10).
+enum class EAssetRole : uint8 { Secondary, Primary };
 enum class EReloadPolicy : uint8 { SwapPayload, RefinalizeDependents };
 
 // §6.2, as a registrant writes it: copied into registry storage at registration.

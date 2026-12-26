@@ -199,7 +199,6 @@ nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Forma
 	desc.isShaderResource = true;
 	return desc;
 }
-
 }
 
 
