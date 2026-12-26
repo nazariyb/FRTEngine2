@@ -7,8 +7,8 @@
 // - a plan is null while it is made; one that a module barrier dropped before it ran is made again; Quiesce drops what no
 //   worker has begun as NotApplied, and nothing is planned after it;
 // - an Edit and a Save are requests to the open documents: nothing changes before the frame begins, all of their documents take
-//   part or none, and a save that one file refuses writes the others; without items a Save is about every document with
-//   changes, and no other;
+//   part or none, and a save that one file refuses writes the others and names it with the reason; without items a Save is
+//   about every document with changes, and no other;
 // - each ends with what became of its own requests, whatever the documents were asked behind them, and a refusal stays in the
 //   status line until a later command ends; WaitFor waits for all that they wait for, a first check-out included;
 // - Undo and Redo move in the document that is selected, take the edit that still waits before those that were made, and do
@@ -566,19 +566,25 @@ TEST(AssetCommandRunnerTest, ASaveThatOneFileRefusesWritesTheOthersAndSaysWhich)
 	world.ChangeOnDisk(0u, "99");
 	const AssetCommandOutcome_D outcome = world.Commands->WaitFor(world.Save({}));
 	EXPECT_EQ(outcome.State, AssetCommandState_E::Refused);
-	EXPECT_EQ(outcome.Text, "Not saved: 1 of 2 files");
 	ASSERT_EQ(outcome.Problems.size(), 1u);
 	EXPECT_EQ(outcome.Problems.front().Subject, "/Project/Зброя/Лук.frt");
-	EXPECT_FALSE(outcome.Problems.front().Message.IsEmpty());
+	const FString reason = outcome.Problems.front().Message;
+	EXPECT_FALSE(reason.IsEmpty());
+	EXPECT_EQ(outcome.Text, FString::Format("Not saved: Лук.frt: {} (1 of 2 files)", reason));
 	EXPECT_EQ(outcome.FilesDone, 1u);
 	EXPECT_EQ(world.GetDamageOnDisk(0u), "99");
 	EXPECT_EQ(world.GetDamageOnDisk(1u), "25");
 	EXPECT_TRUE(world.Get(0u).IsDirty());
 	EXPECT_EQ(
 		world.Commands->GetStatus(),
-		(AssetCommandStatus_D {
-			world.Commands->GetStatus().Ticket, "Not saved: 1 of 2 files", true, false
-		}));
+		(AssetCommandStatus_D { world.Commands->GetStatus().Ticket, outcome.Text, true, false }));
+
+	// The first of several, and how many there are.
+	world.SetDamage(1u, "26");
+	world.ChangeOnDisk(1u, "98");
+	const AssetCommandOutcome_D both = world.Commands->WaitFor(world.Save({}));
+	ASSERT_EQ(both.Problems.size(), 2u);
+	EXPECT_EQ(both.Text, FString::Format("Not saved: Лук.frt: {} (2 of 2 files)", both.Problems.front().Message));
 
 	const AssetCommandOutcome_D alone = world.Commands->WaitFor(world.Save({ 0u }));
 	EXPECT_EQ(alone.State, AssetCommandState_E::Refused);

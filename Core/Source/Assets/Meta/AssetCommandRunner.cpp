@@ -441,18 +441,12 @@ struct AssetCommands_T::Impl_T
 		}
 		outcome.State = AssetCommandState_E::Refused;
 		const SDiagnostic& first = outcome.Problems.front();
+		outcome.Text = first.Subject.IsEmpty()
+			? FString::Format("{}: {}", Ticket.Failure, first.Message)
+			: FString::Format("{}: {}: {}", Ticket.Failure, GetFileName(first.Subject), first.Message);
 		if (Ticket.Documents.size() > 1u)
 		{
-			outcome.Text =
-				FString::Format("{}: {} of {} files", Ticket.Failure, outcome.Problems.size(), Ticket.Documents.size());
-		}
-		else if (first.Subject.IsEmpty())
-		{
-			outcome.Text = FString::Format("{}: {}", Ticket.Failure, first.Message);
-		}
-		else
-		{
-			outcome.Text = FString::Format("{}: {}: {}", Ticket.Failure, GetFileName(first.Subject), first.Message);
+			outcome.Text += FString::Format(" ({} of {} files)", outcome.Problems.size(), Ticket.Documents.size());
 		}
 		SayRefused(Ticket);
 	}
