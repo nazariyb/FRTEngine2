@@ -12,16 +12,18 @@ namespace frt::ui
 {
 namespace
 {
-// The field that is typed in, one at a time, and what was wrong with the last text of each (main thread).
-struct TypedField_D
+// What a field holds that has not become a reference: it is being typed, or it names nothing.
+struct TypedReference_D
 {
-	ImGuiID Id = 0;
+	FString Object;   // ReferenceCellHost_H::Object
 	FString Text;
+	FString Before;   // when the typing began: what Esc goes back to
+	FString Error;    // why Text names nothing; empty: nobody asked yet
 };
 
 
-TypedField_D gTyped;
-std::unordered_map<ImGuiID, FString> gErrors;
+// By the field's id (main thread).
+std::unordered_map<ImGuiID, TypedReference_D> gTyped;
 
 // The reference that a person typed; false with the reason otherwise.
 bool ReadTyped (
@@ -52,47 +54,56 @@ bool DrawReferenceCell (
 	const ReferenceCell_D& Cell,
 	assets::SArchiveRef& Out)
 {
-	(void)Host;
 	ui::TextUnformatted(FormatReference(Cell, &References));
 	if (Cell.bReadOnly)
 	{
 		return false;
 	}
 	const ImGuiID id = ImGui::GetID("##ref");
-	FString scratch;
-	FString& buffer = gTyped.Id == id ? gTyped.Text : scratch;
+	auto typed = gTyped.find(id);
+	if (typed != gTyped.end() && typed->second.Object != Host.Object)
+	{
+		gTyped.erase(typed);
+		typed = gTyped.end();
+	}
+	FString text = typed != gTyped.end() ? typed->second.Text : FString();
+	const FString before = text;
 	const bool bEnter = ui::InputTextWithHint(
-		"##ref", Cell.bRow ? "DataTable:Name#Row or /Project/...frt#Row" : "/Project/... or Alias:Name", buffer,
+		"##ref", Cell.bRow ? "DataTable:Name#Row or /Project/...frt#Row" : "/Project/... or Alias:Name", text,
 		ImGuiInputTextFlags_EnterReturnsTrue);
 	if (ImGui::IsItemActivated())
 	{
-		gTyped.Id = id;
-		gTyped.Text = buffer;
+		typed = gTyped.try_emplace(id, TypedReference_D { Host.Object, {}, {}, {} }).first;
+		typed->second.Before = before;
 	}
+	if (typed == gTyped.end())
+	{
+		return false;
+	}
+
 	bool bChosen = false;
-	if (bEnter)
+	TypedReference_D& field = typed->second;
+	field.Text = text;
+	if (bEnter || ImGui::IsItemDeactivated())
 	{
-		FString error;
-		bChosen = ReadTyped(References, Cell, buffer.View().TrimStartAndEnd(), Out, error);
-		if (bChosen)
+		const FStringView name = text.View().TrimStartAndEnd();
+		// To leave an empty field clears nothing, and to leave it as it was, also by Esc, asks for nothing.
+		if (bEnter || (!name.IsEmpty() && text != field.Before))
 		{
-			gErrors.erase(id);
+			field.Error.Clear();
+			bChosen = ReadTyped(References, Cell, name, Out, field.Error);
 		}
-		else
+		if (name.IsEmpty() || field.Error.IsEmpty())
 		{
-			gErrors[id] = error;
+			gTyped.erase(typed);
+			return bChosen;
 		}
-		buffer.Clear();
 	}
-	if (ImGui::IsItemDeactivated() && gTyped.Id == id)
-	{
-		gTyped.Id = 0;
-	}
-	if (const auto found = gErrors.find(id); found != gErrors.end())
+	if (!field.Error.IsEmpty())
 	{
 		ImGui::PushStyleColor(ImGuiCol_Text, kErrorColor);
 		ImGui::PushTextWrapPos(0.0f);
-		ui::TextUnformatted(found->second);
+		ui::TextUnformatted(field.Error);
 		ImGui::PopTextWrapPos();
 		ImGui::PopStyleColor();
 	}

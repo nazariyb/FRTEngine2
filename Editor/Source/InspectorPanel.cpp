@@ -198,9 +198,10 @@ void CEditorDocumentHost::AfterWrite (const assets::SAssetOp& Op)
 }
 
 
-CRegistryReferenceResolver::CRegistryReferenceResolver (const EditorContext_H& Context)
+CRegistryReferenceResolver::CRegistryReferenceResolver (const EditorContext_H& Context, FStringView Object)
 	: Engine(Context.Engine)
 {
+	Host.Object = FString(Object);
 	Host.View = Context.View.get();
 	Host.State = &Context.State;
 	Host.FindPicture = [&panels = Context.Panels] (const assets::SAssetId& Asset)
@@ -802,7 +803,7 @@ void CInspectorPanel::Draw (const EditorContext_H& Context)
 			if (ImGui::BeginChild("##fields"))
 			{
 				const FString prefix = Target.RowKey.IsEmpty() ? FString() : FString::Format("Rows.{}.", Target.RowKey);
-				const CRegistryReferenceResolver references(Context);
+				const CRegistryReferenceResolver references(Context, Target.GetRecordPath());
 				ui::SReflectedObjectOptions options;
 				options.References = &references;
 				options.Problems = Problems;

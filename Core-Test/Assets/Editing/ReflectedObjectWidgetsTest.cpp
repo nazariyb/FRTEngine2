@@ -8,7 +8,8 @@
 //
 // One value alone (DrawReflectedValue), for a table's cell: every field draws without asking for an edit; what is typed is one
 // edit, at Enter and also when something else takes the keyboard before; a list or a map stands as one line. A reference's cell
-// (UI/Assets/ReferenceCell.h) takes what its text names, clears it by "None", and says what is wrong with any other text.
+// (UI/Assets/ReferenceCell.h) takes what its text names, also when the field is left, clears it by "None", and says what is
+// wrong with any other text, which stays in the field of its object.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -290,9 +291,10 @@ public:
 
 	[[nodiscard]] virtual bool DrawCell (const ui::ReferenceCell_D& Cell, SArchiveRef& Out) const override
 	{
-		return ui::DrawReferenceCell(*this, {}, Cell, Out);
+		return ui::DrawReferenceCell(*this, Host, Cell, Out);
 	}
 
+	ui::ReferenceCellHost_H Host;
 	mutable reflect::TypeId LastTarget = reflect::InvalidTypeId;
 };
 
@@ -358,11 +360,15 @@ struct ValueWorld_T
 		return ui::FormatReflectedValue(Access->Read(Path));
 	}
 
-	// Goes to the field of the value at Path and types Text into it.
+	// Goes to the field of the value at Path and types Text into it, in place of what stands there.
 	void Type (FStringView Path, const char* Text)
 	{
 		(void)Draw(Path, true);
 		(void)Draw(Path);
+		if (ImGuiInputTextState* const field = ImGui::GetInputTextState(ImGui::GetActiveID()))
+		{
+			field->SelectAll();
+		}
 		ImGui::GetIO().AddInputCharactersUTF8(Text);
 		(void)Draw(Path);
 	}
@@ -460,6 +466,47 @@ TEST(ReflectedObjectWidgetsTest, AReferencesCellTakesWhatItsTextNamesAndSaysWhat
 	world.Type("Next", "None");
 	world.Press("Next", ImGuiKey_Enter);
 	EXPECT_EQ(world.Read("Next"), "~");
+}
+
+TEST(ReflectedObjectWidgetsTest, WhatIsTypedIntoAReferenceIsNotLostWhenTheKeyboardIsTakenAway)
+{
+	ValueWorld_T world("Набране посилання", "Next: ~\n");
+	ASSERT_TRUE(world.Access.has_value());
+	world.Type("Next", "/Project/Інше.frt");
+	ImGui::ClearActiveID();   // as before a save, or by a click into another panel
+	(void)world.Draw("Next");
+	const FString value = world.Read("Next");
+	EXPECT_TRUE(value.View().Contains(EverythingGuid)) << value.CStr();
+	(void)world.Draw("Next");
+	(void)world.Draw("Next");
+	EXPECT_FALSE(world.Documents.HasPending()) << "it is taken once";
+
+	// What names nothing stays to be put right, with what is wrong.
+	world.Type("Next", "/Project/Нема.frt");
+	ImGui::ClearActiveID();
+	(void)world.Draw("Next");
+	EXPECT_FALSE(world.Documents.HasPending());
+	FString drawn = world.Draw("Next");
+	EXPECT_TRUE(drawn.View().Contains("no such asset: /Project/Нема.frt")) << drawn.CStr();
+	EXPECT_TRUE(drawn.View().Contains("{ /Project/Нема.frt }")) << "in the field: " << drawn.CStr();
+
+	// Esc brings it back, and asks for nothing.
+	world.Type("Next", "/Project/Інше.frt");
+	world.Press("Next", ImGuiKey_Escape);
+	EXPECT_FALSE(world.Documents.HasPending());
+	drawn = world.Draw("Next");
+	EXPECT_TRUE(drawn.View().Contains("{ /Project/Нема.frt }")) << drawn.CStr();
+
+	// Another object in the same place has nothing of it.
+	world.References.Host.Object = "/Project/Другий.frt";
+	drawn = world.Draw("Next");
+	EXPECT_FALSE(drawn.View().Contains("Нема.frt")) << drawn.CStr();
+
+	(void)world.Draw("Next", true);
+	(void)world.Draw("Next");
+	ImGui::ClearActiveID();
+	(void)world.Draw("Next");
+	EXPECT_FALSE(world.Documents.HasPending()) << "an empty field clears no reference by itself";
 }
 
 #endif

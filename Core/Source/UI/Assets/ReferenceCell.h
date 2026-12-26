@@ -26,14 +26,17 @@ struct ReferenceCellHost_H
 	assets::EditorAssetState_D* State = nullptr;                             // the assets that were picked last
 	std::function<ImTextureID(const assets::SAssetId& Asset)> FindPicture;   // ImTextureID_Invalid: not there yet
 	std::function<void(const assets::SAssetId& Asset)> ShowTarget;           // goes to where the cell points
+	// Whose fields these are, where the ids do not say it: a text that names nothing stays in its field, and another object
+	// drawn in the same place does not show it.
+	FString Object;
 };
 
 
 /**
  * The cell of a reference, the same in the inspector and in tables: IReferenceTextResolver::DrawCell for an editor. What the
  * reference names stands as text, and below it is a field for another one, typed as References reads it (a mount path with an
- * optional "#label", "Alias:Name" or "DataTable:T#Row"; "None", "~" or nothing: null). Enter takes it, and what is wrong with it
- * is said under the field.
+ * optional "#label", "Alias:Name" or "DataTable:T#Row"; "None", "~" or nothing: null). Enter takes it, and so does leaving the
+ * field, but for an empty one; Esc does not. A text that names nothing stays, with what is wrong with it under the field.
  */
 [[nodiscard]] FRT_CORE_API bool DrawReferenceCell (
 	const IReferenceTextResolver& References,

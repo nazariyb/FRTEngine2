@@ -104,7 +104,8 @@ private:
 class CRegistryReferenceResolver final : public ui::IReferenceTextResolver
 {
 public:
-	explicit CRegistryReferenceResolver (const EditorContext_H& Context);
+	// Object: whose fields it is for, where one is drawn in the place of another (ui::ReferenceCellHost_H).
+	explicit CRegistryReferenceResolver (const EditorContext_H& Context, FStringView Object = {});
 
 	virtual bool Resolve (
 		FStringView Text,
