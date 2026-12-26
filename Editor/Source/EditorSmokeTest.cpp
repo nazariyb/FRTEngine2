@@ -3753,6 +3753,8 @@ void UpdateDccSmoke (
 					stored.has_value() && stored->Record.IsValid() && registry->Live().GetRecord(stored->Record, data);
 				const std::optional<assets::SCatalogEntry> entry =
 					file.Id.IsValid() ? manager.GetCatalog().Find(file.Id) : std::nullopt;
+				std::filesystem::path meta = file.File;
+				meta += ".meta";
 				names += FString::Format(
 					"{}{} (record {}{}, catalog {}, slot {}, version {} past {})", names.IsEmpty() ? "" : ", ",
 					file.Name, stored.has_value() ? static_cast<uint32>(stored->ImportStatus) : 0u,
@@ -3760,13 +3762,7 @@ void UpdateDccSmoke (
 						? FString::Format(
 							" under another id: GUID {} "
 							"(sub {}), the meta's {}; registered as {}",
-							data.Id.Guid.ToString(), data.Id.SubId, ReadFileText([&]
-				{
-					std::filesystem::path meta = file.File;
-					meta += ".meta";
-					return meta;
-				}()).Left(60),
-							file.Guid.ToString())
+							data.Id.Guid.ToString(), data.Id.SubId, ReadFileText(meta).Left(60), file.Guid.ToString())
 						: FString(),
 					entry.has_value() ? static_cast<uint32>(entry->AssetType) : 99u,
 					slot.IsValid() ? static_cast<uint32>(assets::detail::GetState(slot)) : 99u,

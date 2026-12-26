@@ -464,10 +464,8 @@ struct CToolBridge::SImpl
 		FString text;
 		std::error_code ec;
 		const std::filesystem::path temp = Process.Dir / "temp";
-		for (std::filesystem::recursive_directory_iterator
-			it(temp, std::filesystem::directory_options::skip_permission_denied, ec),
-			end;
-			!ec && it != end; it.increment(ec))
+		const auto flags = std::filesystem::directory_options::skip_permission_denied;
+		for (std::filesystem::recursive_directory_iterator it(temp, flags, ec), end; !ec && it != end; it.increment(ec))
 		{
 			if (it.depth() > 1)
 			{

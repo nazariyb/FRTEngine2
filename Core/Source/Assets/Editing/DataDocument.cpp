@@ -99,12 +99,12 @@ bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocu
 	};
 	const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
 	FString bytes;
-	const platform::EStableRead stable = path.has_value()
-		? platform::ReadFileChunksStable(*path, [&bytes] (std::span<const uint8> Chunk)
+	const auto append = [&bytes] (std::span<const uint8> Chunk)
 	{
 		bytes += FStringView(reinterpret_cast<const char*>(Chunk.data()), static_cast<uint32>(Chunk.size()));
-	})
-		: platform::EStableRead::Failed;
+	};
+	const platform::EStableRead stable =
+		path.has_value() ? platform::ReadFileChunksStable(*path, append) : platform::EStableRead::Failed;
 	if (stable != platform::EStableRead::Stable)
 	{
 		return fail(

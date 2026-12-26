@@ -757,12 +757,12 @@ std::optional<std::vector<uint8>> MakeKeyBlob (
 	{
 		key.WriteStr("Path", Parts.Path);   // where its source's relative names resolve, and the file its output may name (above)
 	}
-	const bool bKeysRecord = Parts.DeclaredRecord.IsValid()
-		&& (Parts.bSelfRelative
-			|| std::none_of(Declared.begin(), Declared.end(), [] (const SDeclaredValue& Value)
+	const auto isIntermediate = [] (const SDeclaredValue& Value)
 	{
 		return Value.Name.View() == FStringView(TranslateIntermediateName);
-	}));
+	};
+	const bool bKeysRecord = Parts.DeclaredRecord.IsValid()
+		&& (Parts.bSelfRelative || std::none_of(Declared.begin(), Declared.end(), isIntermediate));
 	if (!Declared.empty() || bKeysRecord)
 	{
 		key.BeginRecord("Declared");

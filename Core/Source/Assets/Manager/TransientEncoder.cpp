@@ -76,17 +76,17 @@ public:
 				}
 				return;
 			case reflect::EKind::Array:
-				for (uint32 i = 0u,
-					count = ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr
-						? ops->GetCount(Value)
-						: 0u;
-					i < count; ++i)
+			{
+				const bool bReadable = ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr;
+				const uint32 count = bReadable ? ops->GetCount(Value) : 0u;
+				for (uint32 i = 0u; i < count; ++i)
 				{
 					Path.push_back(SStep { {}, i });
 					Walk(info->Element, ops->GetElement(Value, i), Flags, Depth + 1u);
 					Path.pop_back();
 				}
 				return;
+			}
 			case reflect::EKind::Optional:
 				if (ops != nullptr && ops->GetCount != nullptr && ops->GetElement != nullptr
 					&& ops->GetCount(Value) != 0u)
