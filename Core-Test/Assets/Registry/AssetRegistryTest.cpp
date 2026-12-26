@@ -12,7 +12,8 @@
 // its own mounts. A meta that changes while read is read again within the pass (an error once it kept changing), once
 // the pass's analyses are in (each file is analyzed once) and even in a pass that re-evaluated everything else, one
 // held by another process during the initial scan is registered in that scan, and one that cannot be read is an error
-// on it. Every tree has non-ASCII names and lives in the temp directory.
+// on it. The hooks beside it (SetBatchHooks) hear of one side each: batches of the source folders, which are watched only
+// for them, and batches of the content. Every tree has non-ASCII names and lives in the temp directory.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <system_error>
 #include <vector>
 
@@ -188,6 +190,7 @@ struct SOpen
 	bool bWriter = false;
 	bool bLoadSnapshots = true;
 	bool bSnapshotAtShutDown = true;
+	bool bEngineMetasWritable = false;
 	CFileWatcherService* Watcher = nullptr;
 	FString Target;
 };
@@ -229,6 +232,7 @@ std::unique_ptr<CAssetRegistry> Open (
 	desc.bWriter = Options.bWriter;
 	desc.bLoadSnapshots = Options.bLoadSnapshots;
 	desc.bSnapshotAtShutDown = Options.bSnapshotAtShutDown;
+	desc.bEngineMetasWritable = Options.bEngineMetasWritable;
 	desc.Watcher = Options.Watcher;
 	desc.RulesOptions.Target = Options.Target;
 	auto registry = std::make_unique<CAssetRegistry>(std::move(desc));
@@ -1649,3 +1653,144 @@ TEST(AssetRegistry, AProjectWriterFencesOnlyItsOwnMounts)
 	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
 	(void)Close(registry);
 }
+
+#if FRT_WITH_DEV_TOOLS
+// The hooks hear of one side each, through the registry's own watcher: the sources with the paths that changed, our own
+// writes among them; the content only that something settled. A source file never becomes the registry's business.
+TEST(AssetRegistry, ABatchOfSourcesReachesItsHookWithItsPathsAndOneOfContentTheOther)
+{
+	const CServiceTree tree("Batch Hooks");
+	const std::filesystem::path sources = tree.Tree.ProjectDir() / "Source";
+	frt::test::rules::MakeDirectories(sources / FStringView("Гра").ToPath());
+	jobs::CWorkerPool pool(MakePoolDesc(4u));
+	SFileWatcherSettings settings;
+	settings.SettleMs = 50u;
+	CFileWatcherService watcher(settings);
+	const std::shared_ptr<const CMountTable> mounts = tree.Project();
+	for (const SMount& mount : mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+		watcher.AddMount(mount.RulesFile.parent_path());
+	}
+	SOpen writer;
+	writer.bWriter = true;
+	writer.bLoadSnapshots = false;
+	writer.Watcher = &watcher;
+	std::unique_ptr<CAssetRegistry> registry = Open(pool, mounts, writer);
+	EXPECT_TRUE(registry->Flush(30.0));
+	const uint32 subscriptions = watcher.GetStats().Subscriptions;
+
+	std::set<FString> heard;
+	uint32 contents = 0u;
+	registry->SetBatchHooks([&] (std::span<const SFileChange> Changes)
+	{
+		for (const SFileChange& change : Changes)
+		{
+			heard.insert(change.RelativePath);
+		}
+	}, [&] { ++contents; });
+	EXPECT_EQ(watcher.GetStats().Subscriptions, subscriptions + 1u) << "the project's Source/, not the engine's";
+	EXPECT_TRUE(watcher.Flush(sources, 30.0));
+	heard.clear();
+	const uint64 revision = registry->GetRevision();
+
+	const FString text = "// Гра\n";
+	const std::span<const uint8> bytes = text.View().AsBytes();
+	const std::filesystem::path own = sources / FStringView("Гра/Своє.cpp").ToPath();
+	watcher.ExpectWrite(own, bytes);
+	EXPECT_TRUE(platform::WriteFileBytes(own, bytes));
+	EXPECT_TRUE(platform::WriteFileBytes(sources / FStringView("Чуже.h").ToPath(), bytes));
+	EXPECT_TRUE(watcher.Flush(sources, 30.0));
+	EXPECT_TRUE(heard.contains(FString("Гра/Своє.cpp"))) << "a write of our own is told too";
+	EXPECT_TRUE(heard.contains(FString("Чуже.h")));
+	EXPECT_EQ(contents, 0u);
+	EXPECT_TRUE(registry->Flush(30.0));
+	EXPECT_EQ(registry->GetRevision(), revision);
+
+	heard.clear();
+	tree.WriteProjectPng("Textures/Нова.png");
+	EXPECT_TRUE(registry->Flush(30.0));
+	EXPECT_GE(contents, 1u);
+	EXPECT_TRUE(heard.empty());
+
+	// Nobody hears any more, and nothing is watched for nobody.
+	registry->SetBatchHooks({}, {});
+	EXPECT_EQ(watcher.GetStats().Subscriptions, subscriptions);
+	contents = 0u;
+	tree.WriteProjectPng("Textures/Ще одна.png");
+	EXPECT_TRUE(platform::WriteFileBytes(sources / "Later.h", bytes));
+	EXPECT_TRUE(registry->Flush(30.0));
+	EXPECT_EQ(contents, 0u);
+	EXPECT_TRUE(heard.empty());
+
+	// What is set when it quiesces is dropped, and nothing is taken after it.
+	registry->SetBatchHooks([&] (std::span<const SFileChange>) { heard.insert(FString("late")); }, [&] { ++contents; });
+	registry->Quiesce();
+	const uint32 left = watcher.GetStats().Subscriptions;
+	EXPECT_LE(left, subscriptions);
+	registry->SetBatchHooks([&] (std::span<const SFileChange>) { heard.insert(FString("late")); }, [&] { ++contents; });
+	EXPECT_EQ(watcher.GetStats().Subscriptions, left);
+	(void)Close(registry);
+	EXPECT_EQ(contents, 0u);
+	EXPECT_TRUE(heard.empty());
+}
+
+TEST(AssetRegistry, HooksThatWereSetBeforeTheStartHearFromTheStartOn)
+{
+	const CServiceTree tree("Early Hooks");
+	const std::filesystem::path sources = tree.Tree.ProjectDir() / "Source";
+	frt::test::rules::MakeDirectories(sources);
+	jobs::CWorkerPool pool(MakePoolDesc(2u));
+	SFileWatcherSettings settings;
+	settings.SettleMs = 50u;
+	CFileWatcherService watcher(settings);
+	SAssetRegistryDesc desc;
+	desc.Mounts = tree.Project();
+	desc.Pool = &pool;
+	desc.bLoadSnapshots = false;
+	desc.Watcher = &watcher;
+	auto registry = std::make_unique<CAssetRegistry>(std::move(desc));
+	bool bHeard = false;
+	registry->SetBatchHooks([&] (std::span<const SFileChange>) { bHeard = true; }, {});
+	EXPECT_EQ(watcher.GetStats().Subscriptions, 0u) << "nothing is watched before the start";
+	registry->Start();
+	EXPECT_TRUE(watcher.Flush(sources, 30.0));
+	bHeard = false;
+	EXPECT_TRUE(platform::WriteFileBytes(sources / "Game.cpp", FStringView("// game\n").AsBytes()));
+	EXPECT_TRUE(watcher.Flush(sources, 30.0));
+	EXPECT_TRUE(bHeard);
+	(void)Close(registry);
+	EXPECT_EQ(watcher.GetStats().Subscriptions, 0u);
+}
+
+TEST(AssetRegistry, TheEnginesSourcesBelongToAProcessThatOwnsTheEngine)
+{
+	const CServiceTree tree("Source Folders");
+	jobs::CWorkerPool pool(MakePoolDesc(2u));
+	const std::filesystem::path project = tree.Tree.ProjectDir() / "Source";
+	const std::filesystem::path engine = tree.Tree.EngineDir() / "Core" / "Source";
+	using Dirs_D = std::vector<std::filesystem::path>;
+	const auto dirsOf = [&] (const std::shared_ptr<const CMountTable>& Mounts, const SOpen& Options)
+	{
+		std::unique_ptr<CAssetRegistry> registry = Open(pool, Mounts, Options);
+		const Dirs_D dirs = registry->GetSourceDirs();
+		(void)Close(registry);
+		return dirs;
+	};
+	SOpen options;
+	options.bLoadSnapshots = false;
+	options.bSnapshotAtShutDown = false;
+	EXPECT_EQ(dirsOf(tree.Project(), options), Dirs_D { project });
+	options.bWriter = true;
+	EXPECT_EQ(dirsOf(tree.Project(), options), Dirs_D { project }) << "a project's writer uses the engine as it is";
+	options.bEngineMetasWritable = true;
+	EXPECT_EQ(dirsOf(tree.Project(), options), (Dirs_D { project, engine }));
+	SOpen engineOnly;
+	engineOnly.Owner = EAssetRegistryOwner::Engine;
+	engineOnly.bLoadSnapshots = false;
+	engineOnly.bSnapshotAtShutDown = false;
+	EXPECT_EQ(dirsOf(tree.EngineOnly(), engineOnly), Dirs_D {});
+	engineOnly.bWriter = true;
+	EXPECT_EQ(dirsOf(tree.EngineOnly(), engineOnly), Dirs_D { engine });
+}
+#endif
