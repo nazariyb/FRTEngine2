@@ -83,6 +83,8 @@ CEditor::CEditor (CEngine& InEngine)
 		Documents, [this] (EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer, DialogQueue_T::Change_T OnChanged)
 	{
 		Dialogs.Ask(std::move(Dialog), std::move(OnAnswer), std::move(OnChanged));
+		// It may be closed by its taskbar button while it is minimized or behind another program.
+		Engine.GetWindow()->BringForward();
 	})
 	, CommandLine([this] (EditorDialog_D Dialog, DialogQueue_T::Answer_T OnAnswer)
 	{

@@ -87,6 +87,9 @@ public:
 
 	// The window is the foreground (active) window: input reaches it.
 	bool IsForeground () const;
+	// Back from the taskbar and in front of the other windows: somebody is asked something here. A window that is not
+	// Interactive is neither activated nor raised.
+	void BringForward ();
 
 	EWindowPresence GetPresence () const { return Params.Presence; }
 

@@ -1,7 +1,7 @@
 // A scripted run's window stays out of the way of whoever works at the desktop (EWindowPresence, Window.h): an
 // OffScreen window opens on no monitor with the primary monitor's DPI, and is never activated; Maximize gives it the
 // primary monitor's maximized client area without moving it onto a monitor; immersive mode gives it that monitor's
-// size off screen and back. Every window here is off screen: nothing shows while the tests run. On a desktop where
+// size off screen and back; and a minimized one comes back to its place when it is brought forward. Every window here is off screen: nothing shows while the tests run. On a desktop where
 // no place off screen has the primary monitor's DPI for a window's size (other monitors around the primary that
 // scale differently) the window stays on the screen, behind every other window, and the test is skipped.
 //
@@ -184,6 +184,30 @@ TEST(WindowPresenceTest, ImmersiveModeGivesAnOffScreenWindowTheMonitorsSizeAndBa
 	EXPECT_EQ(ClientSize(window).cx, clientBefore.cx);
 	EXPECT_EQ(ClientSize(window).cy, clientBefore.cy);
 	EXPECT_EQ(GetWindowLongPtrW(window, GWL_STYLE) & WS_OVERLAPPEDWINDOW, static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+	ExpectNotActivated(window);
+}
+
+TEST(WindowPresenceTest, AMinimizedOffScreenWindowComesBackWithoutBeingActivated)
+{
+	COffScreenWindow test;
+	const HWND window = test.Window.GetHandle();
+	if (*NoPlaceOffScreen(test.Window))
+	{
+		GTEST_SKIP() << NoPlaceOffScreen(test.Window);
+	}
+	const RECT before = WindowRect(window);
+	test.Window.BringForward();
+	EXPECT_EQ(WindowRect(window).left, before.left) << "it is there already";
+	ShowWindow(window, SW_SHOWMINNOACTIVE);
+	ASSERT_TRUE(IsIconic(window));
+	test.Window.BringForward();
+	EXPECT_FALSE(IsIconic(window));
+	EXPECT_FALSE(IsOnAMonitor(window));
+	const RECT after = WindowRect(window);
+	EXPECT_EQ(after.left, before.left);
+	EXPECT_EQ(after.top, before.top);
+	EXPECT_EQ(after.right, before.right);
+	EXPECT_EQ(after.bottom, before.bottom);
 	ExpectNotActivated(window);
 }
 

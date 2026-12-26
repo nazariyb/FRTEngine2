@@ -165,6 +165,20 @@ bool CWindow::IsForeground () const
 	return GetForegroundWindow() == hWindow;
 }
 
+void CWindow::BringForward ()
+{
+	const bool bInteractive = Params.Presence == EWindowPresence::Interactive;
+	if (IsIconic(hWindow))
+	{
+		ShowWindow(hWindow, bInteractive ? SW_RESTORE : SW_SHOWNOACTIVATE);
+	}
+	if (bInteractive)
+	{
+		// Windows may refuse it while the user works in another program; the taskbar button blinks then.
+		SetForegroundWindow(hWindow);
+	}
+}
+
 void CWindow::Maximize ()
 {
 	if (Params.Presence == EWindowPresence::Interactive)
