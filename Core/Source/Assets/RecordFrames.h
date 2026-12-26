@@ -26,8 +26,8 @@ namespace frt::assets::record_frames
 {
 // 0xFE never occurs in UTF-8, so text in payloads cannot fake it; the checksum rejects the rest.
 inline constexpr uint8 RecordMagic[4] = { 0xFEu, 0x42u, 0x53u, 0xA7u };
-inline constexpr size_t FrameHeaderBytes = 4u + 4u + 1u;     // magic, payload size, kind
-inline constexpr size_t FrameBytes = FrameHeaderBytes + 8u;  // ... and the trailing checksum
+inline constexpr size_t FrameHeaderBytes = 4u + 4u + 1u;      // magic, payload size, kind
+inline constexpr size_t FrameBytes = FrameHeaderBytes + 8u;   // ... and the trailing checksum
 // No record comes near this: a size beyond it is garbage.
 inline constexpr uint32 MaxPayloadBytes = 16u * 1024u * 1024u;
 
@@ -43,6 +43,7 @@ inline void AppendFrame (std::vector<uint8>& Out, uint8 Kind, std::span<const ui
 	binary::AppendLittleEndian(Out, checksum, 8u);
 }
 
+
 // The checked record at Offset of Bytes: its kind and payload, or nullopt when there is none there
 // (no magic, a size past the end or beyond reason, a checksum that fails).
 struct SFrame
@@ -51,6 +52,7 @@ struct SFrame
 	std::span<const uint8> Payload;
 	size_t Size = 0u;
 };
+
 
 inline std::optional<SFrame> ReadFrame (std::span<const uint8> Bytes, size_t Offset)
 {
@@ -87,7 +89,8 @@ inline size_t FindNextMagic (std::span<const uint8> Bytes, size_t Offset)
 			break;
 		}
 		at = static_cast<size_t>(static_cast<const uint8*>(found) - Bytes.data());
-		if (at + sizeof(RecordMagic) <= Bytes.size() && std::memcmp(Bytes.data() + at, RecordMagic, sizeof(RecordMagic)) == 0)
+		if (at + sizeof(RecordMagic) <= Bytes.size()
+			&& std::memcmp(Bytes.data() + at, RecordMagic, sizeof(RecordMagic)) == 0)
 		{
 			return at;
 		}

@@ -45,14 +45,16 @@ hash::SContentHash HashOf (FStringView Text)
 	return hash::HashContent(std::span(reinterpret_cast<const uint8*>(Text.GetData()), Text.Len()));
 }
 
+
 // Every test has a store of its own in a directory with a non-ASCII name, and no FRT_DDC_DIR of the developer's.
 class TreeCacheTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Дерева 树 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Дерева 树 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -65,7 +67,7 @@ protected:
 		ASSERT_TRUE(Ddc.Open(Dir / FStringView("Сховище").ToPath(), &error)) << error.CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Ddc.Close();
 		platform::SetEnvironmentPath("FRT_USER_DATA_DIR", SavedUserDataDir);
@@ -85,7 +87,7 @@ protected:
 
 // ---- CTreeCache ----
 
-TEST_F (TreeCacheTest, ATreePutUnderItsContentHashComesBackEqualWithoutAParse)
+TEST_F(TreeCacheTest, ATreePutUnderItsContentHashComesBackEqualWithoutAParse)
 {
 	const FString text = test::MakeDataTable(100u);
 	const CDataTree tree = Parse(text.View());
@@ -121,7 +123,7 @@ TEST_F (TreeCacheTest, ATreePutUnderItsContentHashComesBackEqualWithoutAParse)
 	EXPECT_EQ(cache.GetCounters().Puts, 0u);
 }
 
-TEST_F (TreeCacheTest, AnotherDocumentsHashMisses)
+TEST_F(TreeCacheTest, AnotherDocumentsHashMisses)
 {
 	CTreeCache cache(&Ddc);
 	ASSERT_TRUE(cache.Put(HashOf("A: 1\n"), Parse("A: 1\n")));
@@ -131,7 +133,7 @@ TEST_F (TreeCacheTest, AnotherDocumentsHashMisses)
 	EXPECT_EQ(read.Find("A").GetText(), "1");
 }
 
-TEST_F (TreeCacheTest, ABumpOfTheParserOrBinaryVersionMissesEveryOldEntry)
+TEST_F(TreeCacheTest, ABumpOfTheParserOrBinaryVersionMissesEveryOldEntry)
 {
 	const hash::SContentHash hash = HashOf("A: 1\n");
 	const hash::SContentHash key = CTreeCache::ComputeKey(hash);
@@ -153,7 +155,7 @@ TEST_F (TreeCacheTest, ABumpOfTheParserOrBinaryVersionMissesEveryOldEntry)
 	EXPECT_TRUE(std::filesystem::exists(Ddc.GetRecordPath(CTreeCache::Bucket, key)));
 }
 
-TEST_F (TreeCacheTest, ARecordThatDoesNotDecodeIsACorruptMissNeverABadTree)
+TEST_F(TreeCacheTest, ARecordThatDoesNotDecodeIsACorruptMissNeverABadTree)
 {
 	const hash::SContentHash hash = HashOf("A: 1\n");
 	const hash::SContentHash key = CTreeCache::ComputeKey(hash);
@@ -195,7 +197,7 @@ TEST_F (TreeCacheTest, ARecordThatDoesNotDecodeIsACorruptMissNeverABadTree)
 	EXPECT_TRUE(read.IsEmpty());
 }
 
-TEST_F (TreeCacheTest, WithoutADdcEveryLookupMissesAndNothingIsStored)
+TEST_F(TreeCacheTest, WithoutADdcEveryLookupMissesAndNothingIsStored)
 {
 	CTreeCache cache(nullptr);
 	EXPECT_FALSE(cache.HasStore());
@@ -210,7 +212,7 @@ TEST_F (TreeCacheTest, WithoutADdcEveryLookupMissesAndNothingIsStored)
 	EXPECT_EQ(cache.GetCounters().Puts, 0u);
 }
 
-TEST_F (TreeCacheTest, WorkersShareOneCache)
+TEST_F(TreeCacheTest, WorkersShareOneCache)
 {
 	constexpr uint32 Threads = 8u;
 	constexpr uint32 PerThread = 12u;
@@ -254,6 +256,7 @@ TEST_F (TreeCacheTest, WorkersShareOneCache)
 
 // ---- CTreeLru ----
 
+
 namespace
 {
 hash::SContentHash LruHash (uint32 I)
@@ -267,7 +270,8 @@ std::shared_ptr<const CDataTree> LruTree (uint32 I)
 }
 }
 
-TEST (TreeLruTest, ItHoldsTheMostRecentlyUsedTreesWithinItsBytes)
+
+TEST(TreeLruTest, ItHoldsTheMostRecentlyUsedTreesWithinItsBytes)
 {
 	CTreeLru lru(300u);
 	EXPECT_EQ(lru.GetCapacityBytes(), 300u);
@@ -299,7 +303,7 @@ TEST (TreeLruTest, ItHoldsTheMostRecentlyUsedTreesWithinItsBytes)
 	EXPECT_EQ(lru.GetHeldBytes(), 0u);
 }
 
-TEST (TreeLruTest, PuttingAHashAgainReplacesItsTreeAndItsBytes)
+TEST(TreeLruTest, PuttingAHashAgainReplacesItsTreeAndItsBytes)
 {
 	CTreeLru lru(1000u);
 	lru.Put(LruHash(1u), LruTree(1u), 400u);
@@ -311,7 +315,7 @@ TEST (TreeLruTest, PuttingAHashAgainReplacesItsTreeAndItsBytes)
 	EXPECT_EQ(lru.GetCount(), 1u);
 }
 
-TEST (TreeLruTest, EveryEntryCostsSomethingSoEmptyTreesCannotPileUp)
+TEST(TreeLruTest, EveryEntryCostsSomethingSoEmptyTreesCannotPileUp)
 {
 	// An empty document's tree estimates at 0 bytes; held at 0, it would never count toward the capacity and the Data
 	// Browser over many empty documents would keep every one. Each entry costs at least its overhead.
@@ -335,7 +339,7 @@ TEST (TreeLruTest, EveryEntryCostsSomethingSoEmptyTreesCannotPileUp)
 	EXPECT_EQ(none.GetHeldBytes(), 0u);
 }
 
-TEST (TreeLruTest, AnEvictedTreeLivesOnForTheReaderThatHoldsIt)
+TEST(TreeLruTest, AnEvictedTreeLivesOnForTheReaderThatHoldsIt)
 {
 	CTreeLru lru(100u);
 	lru.Put(LruHash(1u), LruTree(1u), 100u);
@@ -346,7 +350,7 @@ TEST (TreeLruTest, AnEvictedTreeLivesOnForTheReaderThatHoldsIt)
 	EXPECT_EQ(held->Find("Value").GetText(), "1");
 }
 
-TEST (TreeLruTest, ATreesBytesAreEstimatedFromWhatItHolds)
+TEST(TreeLruTest, ATreesBytesAreEstimatedFromWhatItHolds)
 {
 	EXPECT_EQ(CTreeLru::EstimateBytes(CDataTree()), 0u);
 	const uint64 smallest = CTreeLru::EstimateBytes(Parse("A: 1\n"));

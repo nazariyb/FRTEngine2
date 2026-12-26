@@ -52,7 +52,9 @@ FRT_CORE_API void RestoreConsoleCodePages () noexcept;
 // ones, like a later config layer), the name compared IgnoreCaseAscii. nullopt when there is none;
 // "-Name=" alone is an empty value.
 [[nodiscard]] FRT_CORE_API std::optional<FString> FindCommandLineValue (FStringView Name);
-[[nodiscard]] FRT_CORE_API std::optional<FString> FindCommandLineValue (std::span<const FString> Arguments, FStringView Name);
+[[nodiscard]] FRT_CORE_API std::optional<FString> FindCommandLineValue (
+	std::span<const FString> Arguments,
+	FStringView Name);
 
 // The process environment (GetEnvironmentVariableW). nullopt when the variable is not set; a
 // variable set to an empty value is an empty string.
@@ -113,7 +115,9 @@ FRT_CORE_API void ShowErrorMessage (FStringView Title, FStringView Text) noexcep
 // UTF-16BE, transcoded to canonical WTF-8 (an odd byte count after the BOM is no UTF-16: nullopt);
 // anything else is returned unchanged - bytes are never validated or replaced here. Raw: the bytes
 // as stored. nullopt if the file cannot be read (missing, a directory, locked, over 2 GB).
-[[nodiscard]] FRT_CORE_API std::optional<FString> ReadFileText (const std::filesystem::path& Path, ETextFileEncoding Encoding = ETextFileEncoding::Detect);
+[[nodiscard]] FRT_CORE_API std::optional<FString> ReadFileText (
+	const std::filesystem::path& Path,
+	ETextFileEncoding Encoding = ETextFileEncoding::Detect);
 // What ReadFileText(Detect) makes of a file's bytes as stored (ReadFileText(Raw)): for a reader that
 // also hashes the stored bytes, so the hash and the text it uses come from one read. In
 // Platform/TextDecoding.cpp, a source of the Shader.Dxil builder (its output is what DXC compiles).
@@ -123,8 +127,10 @@ FRT_CORE_API void ShowErrorMessage (FStringView Title, FStringView Text) noexcep
 // past 4 GB too. A std::vector: usable before the memory pool exists and on worker threads. nullopt if
 // the file cannot be opened or read whole (missing, a directory, locked, shorter than when opened),
 // with the reason in OutError and whether to retry in OutFailure (None after a success).
-[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> ReadFileBytes (const std::filesystem::path& Path,
-	FString* OutError = nullptr, EFileFailure* OutFailure = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> ReadFileBytes (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr,
+	EFileFailure* OutFailure = nullptr);
 // Replaces the file with Text's bytes: binary, so UTF-8 without a BOM and line endings as given.
 // Creates the parent directories first when bCreateDirectories. False if anything failed.
 // WriteFileBytes (Platform/FileSystem.h) with Text.AsBytes(), for callers that need no reason.

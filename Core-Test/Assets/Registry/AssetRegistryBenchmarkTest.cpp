@@ -58,8 +58,10 @@ jobs::SWorkerPoolDesc MakePoolDesc (uint32 Threads)
 
 std::vector<uint8> MakePngHeader ()
 {
-	return { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0, 0, 0, 0, 0,
-		0, 0, 0, 0, 'I', 'D', 'A', 'T', 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 };
+	return {
+		0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'D', 'A', 'T', 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0
+	};
 }
 
 // A source file's meta as the lifecycle writes it (EmitMeta, canonical): a GUID derived from its mount path.
@@ -91,7 +93,8 @@ void WriteSyntheticProject (const CRulesTree& Tree, uint32 Files, bool bMetas = 
 	for (uint32 folder = 0u; folder < folders; ++folder)
 	{
 		const FString folderPath = FString::Format("/Project/Тека {:02}/Folder {}", folder / 20u, folder);
-		const std::filesystem::path directory = content / FString::Format("Тека {:02}", folder / 20u).ToPath() / FString::Format("Folder {}", folder).ToPath();
+		const std::filesystem::path directory = content / FString::Format("Тека {:02}", folder / 20u).ToPath()
+			/ FString::Format("Folder {}", folder).ToPath();
 		frt::test::rules::MakeDirectories(directory);
 		for (uint32 file = 0u; file < 100u && folder * 100u + file < Files; ++file)
 		{
@@ -107,7 +110,8 @@ void WriteSyntheticProject (const CRulesTree& Tree, uint32 Files, bool bMetas = 
 			else if (file < 80u)
 			{
 				const FString name = FString::Format("М_{}.frtmat.yml", file);
-				const FString text = FString::Format("version: 2\nname: М_{}\n\nalbedo:\n  texture: Файл_{}.png\n", file, file - 70u);
+				const FString text =
+					FString::Format("version: 2\nname: М_{}\n\nalbedo:\n  texture: Файл_{}.png\n", file, file - 70u);
 				ASSERT_TRUE(platform::WriteFileBytes(directory / name.ToPath(), text.AsBytes()));
 				if (bMetas)
 				{
@@ -116,17 +120,20 @@ void WriteSyntheticProject (const CRulesTree& Tree, uint32 Files, bool bMetas = 
 			}
 			else
 			{
-				ASSERT_TRUE(platform::WriteFileBytes(directory / FString::Format("Нотатка_{}.txt", file).ToPath(), FStringView("notes").AsBytes()));
+				ASSERT_TRUE(platform::WriteFileBytes(
+					directory / FString::Format("Нотатка_{}.txt", file).ToPath(), FStringView("notes").AsBytes()));
 			}
 		}
 	}
 }
+
 
 struct SStart
 {
 	SInitialScanReport Report;
 	SAssetRegistryCounters Counters;
 };
+
 
 std::shared_ptr<const CMountTable> EngineOnly (const CRulesTree& Tree)
 {
@@ -138,7 +145,11 @@ std::shared_ptr<const CMountTable> EngineOnly (const CRulesTree& Tree)
 }
 
 // One registry's start, Start to the initial scan's end, then its shut-down.
-SStart StartOnce (jobs::CWorkerPool& Pool, std::shared_ptr<const CMountTable> Mounts, EAssetRegistryOwner Owner, bool bWriter)
+SStart StartOnce (
+	jobs::CWorkerPool& Pool,
+	std::shared_ptr<const CMountTable> Mounts,
+	EAssetRegistryOwner Owner,
+	bool bWriter)
 {
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::move(Mounts);
@@ -154,7 +165,10 @@ SStart StartOnce (jobs::CWorkerPool& Pool, std::shared_ptr<const CMountTable> Mo
 }
 
 // The snapshots a warm start loads: Engine.snapshot by an engine-owner writer, then AssetRegistry.snapshot.
-SStart WriteSnapshots (jobs::CWorkerPool& Pool, std::shared_ptr<const CMountTable> EngineMounts, std::shared_ptr<const CMountTable> ProjectMounts)
+SStart WriteSnapshots (
+	jobs::CWorkerPool& Pool,
+	std::shared_ptr<const CMountTable> EngineMounts,
+	std::shared_ptr<const CMountTable> ProjectMounts)
 {
 	(void)StartOnce(Pool, std::move(EngineMounts), EAssetRegistryOwner::Engine, true);
 	return StartOnce(Pool, std::move(ProjectMounts), EAssetRegistryOwner::Project, true);
@@ -176,15 +190,22 @@ SStart BestWarmStart (jobs::CWorkerPool& Pool, const std::shared_ptr<const CMoun
 	return best;
 }
 
-void MeasureWarmStart (uint32 Files, const SBudget& Warm, const SBudget& AfterEdit, bool bWatchedEdit, bool bMetas = false)
+void MeasureWarmStart (
+	uint32 Files,
+	const SBudget& Warm,
+	const SBudget& AfterEdit,
+	bool bWatchedEdit,
+	bool bMetas = false)
 {
 	CRulesTree tree(FString::Format("Registry Budget {}{}", Files, bMetas ? " metas" : ""));
 	WriteSyntheticProject(tree, Files, bMetas);
 	jobs::CWorkerPool pool(MakePoolDesc(jobs::CWorkerPool::GetDefaultThreadCount()));
 	const std::shared_ptr<const CMountTable> project = std::make_shared<const CMountTable>(tree.Resolve());
 	const SStart cold = WriteSnapshots(pool, EngineOnly(tree), project);
-	std::printf("%s cold start of %u files: %.1f ms, %llu analyzed (%u threads; not budgeted at this size)\n", Prefix, cold.Report.Files,
-		cold.Report.TotalMs, static_cast<unsigned long long>(cold.Counters.Analyzed), pool.GetThreadCount());
+	std::printf(
+		"%s cold start of %u files: %.1f ms, %llu analyzed (%u threads; not budgeted at this size)\n", Prefix,
+		cold.Report.Files, cold.Report.TotalMs, static_cast<unsigned long long>(cold.Counters.Analyzed),
+		pool.GetThreadCount());
 
 	const uint32 assets = Files / 100u * 80u + (std::min)(Files % 100u, 80u);
 	if (bMetas)
@@ -196,22 +217,29 @@ void MeasureWarmStart (uint32 Files, const SBudget& Warm, const SBudget& AfterEd
 	EXPECT_EQ(warm.Counters.Analyzed, 0u);
 	EXPECT_EQ(warm.Counters.Hashed, 0u);
 	EXPECT_EQ(warm.Counters.MetasRead, 0u);
-	const FString name = bMetas ? FString::Format("WarmStart{}kAssetsWithMetasMs", assets / 1000u) : FString::Format("WarmStart{}kMs", Files / 1000u);
-	const FString note = FString::Format("({} files, {} records; snapshot load {:.2f}, scan {:.2f}, convert {:.2f}, commit {:.2f}, RULE002 {:.2f} ms; best of 3)",
-		warm.Report.Files, warm.Report.Records, warm.Report.LoadMs, warm.Report.ScanMs, warm.Report.ConvertMs, warm.Report.CommitMs, warm.Report.UnclaimedMs);
+	const FString name = bMetas
+		? FString::Format("WarmStart{}kAssetsWithMetasMs", assets / 1000u)
+		: FString::Format("WarmStart{}kMs", Files / 1000u);
+	const FString note = FString::Format(
+		"({} files, {} records; snapshot load {:.2f}, scan {:.2f}, convert {:.2f}, commit {:.2f}, RULE002 {:.2f} ms; best of 3)",
+		warm.Report.Files, warm.Report.Records, warm.Report.LoadMs, warm.Report.ScanMs, warm.Report.ConvertMs,
+		warm.Report.CommitMs, warm.Report.UnclaimedMs);
 	CheckBudget(Prefix, name.CStr(), warm.Report.TotalMs, Warm, "ms", note.CStr());
 
 	// A mount-rule edit with no Analyze-relevant change: every record re-evaluated in memory (glob matching), nothing
 	// analyzed or hashed; the edit labels one folder, so a hundred records are committed again.
-	tree.WriteProjectRules(FString(ProjectRulesText) + "Rules:\n  - { Match: \"Тека 00/Folder 0/**\", Labels: [ Budget ] }\n");
+	tree.WriteProjectRules(
+		FString(ProjectRulesText) + "Rules:\n  - { Match: \"Тека 00/Folder 0/**\", Labels: [ Budget ] }\n");
 	const SStart edited = BestWarmStart(pool, project);
 	EXPECT_EQ(edited.Counters.Analyzed, 0u);
 	EXPECT_EQ(edited.Counters.Hashed, 0u);
 	EXPECT_GT(edited.Counters.ReEvaluated, 0u);
 	EXPECT_EQ(edited.Counters.MetasRead, 0u) << "a re-evaluation takes an unchanged meta from its copy";
-	const FString editName = bMetas ? FString::Format("WarmStartAfterRuleEdit{}kAssetsWithMetasMs", assets / 1000u)
+	const FString editName = bMetas
+		? FString::Format("WarmStartAfterRuleEdit{}kAssetsWithMetasMs", assets / 1000u)
 		: FString::Format("WarmStartAfterRuleEdit{}kMs", Files / 1000u);
-	const FString editNote = FString::Format("({} records re-evaluated, 0 analyzed, 0 hashed; scan {:.2f}, convert {:.2f}, commit {:.2f} ms; best of 3)",
+	const FString editNote = FString::Format(
+		"({} records re-evaluated, 0 analyzed, 0 hashed; scan {:.2f}, convert {:.2f}, commit {:.2f} ms; best of 3)",
 		edited.Counters.ReEvaluated, edited.Report.ScanMs, edited.Report.ConvertMs, edited.Report.CommitMs);
 	CheckBudget(Prefix, editName.CStr(), edited.Report.TotalMs, AfterEdit, "ms", editNote.CStr());
 
@@ -220,7 +248,8 @@ void MeasureWarmStart (uint32 Files, const SBudget& Warm, const SBudget& AfterEd
 	const SStart everything = BestWarmStart(pool, project, 1u);
 	EXPECT_EQ(everything.Counters.Analyzed, 0u);
 	const FString allName = FString::Format("WarmStartRelabelAll{}kMs", Files / 1000u);
-	const FString allNote = FString::Format("(every texture's labels change: commit {:.2f} ms of it)", everything.Report.CommitMs);
+	const FString allNote =
+		FString::Format("(every texture's labels change: commit {:.2f} ms of it)", everything.Report.CommitMs);
 	CheckBudget(Prefix, allName.CStr(), everything.Report.TotalMs, SBudget {}, "ms", allNote.CStr(), false);
 
 	if (!bWatchedEdit)
@@ -249,7 +278,8 @@ void MeasureWarmStart (uint32 Files, const SBudget& Warm, const SBudget& AfterEd
 	{
 		const SAssetRegistryCounters before = registry.GetCounters();
 		const FString text = FString::Format("version: 2\nname: М_70\n\nalbedo:\n  texture: Файл_{}.png\n", round + 1u);
-		ASSERT_TRUE(platform::WriteFileBytes(tree.Tree.ProjectContent() / FStringView("Тека 00/Folder 0/М_70.frtmat.yml").ToPath(), text.AsBytes()));
+		ASSERT_TRUE(platform::WriteFileBytes(
+			tree.Tree.ProjectContent() / FStringView("Тека 00/Folder 0/М_70.frtmat.yml").ToPath(), text.AsBytes()));
 		ASSERT_TRUE(registry.Flush(30.0));
 		const SAssetRegistryCounters& after = registry.GetCounters();
 		EXPECT_EQ(after.Analyzed - before.Analyzed, 1u);
@@ -283,9 +313,11 @@ void MeasureWarmStart (uint32 Files, const SBudget& Warm, const SBudget& AfterEd
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "re-evaluated, never analyzed";
 	const uint64 deltas = registry.GetCounters().Committed - committed;
 	registry.ShutDown();
-	CheckBudget(Prefix, "WatchedEditCommitMs", best, SBudget { 2.0, -1.0, 2.0, 2.0 }, "ms",
+	CheckBudget(
+		Prefix, "WatchedEditCommitMs", best, SBudget { 2.0, -1.0, 2.0, 2.0 }, "ms",
 		"(owner thread: the edit's commits and journal appends, settle not included; best of 3)");
-	const FString ruleEditNote = FString::Format("(every texture relabelled: {} deltas over {} frames, {:.2f} ms of Pump in all)", deltas, frames, total);
+	const FString ruleEditNote = FString::Format(
+		"(every texture relabelled: {} deltas over {} frames, {:.2f} ms of Pump in all)", deltas, frames, total);
 	CheckBudget(Prefix, "WatchedRuleEditLongestPumpMs", longest, SBudget {}, "ms", ruleEditNote.CStr(), false);
 }
 }
@@ -329,12 +361,14 @@ TEST(AssetRegistryBudget, TheDemoTemplateWarmStartsWithinItsBudget)
 	jobs::CWorkerPool pool(MakePoolDesc(jobs::CWorkerPool::GetDefaultThreadCount()));
 	const std::shared_ptr<const CMountTable> project = std::make_shared<const CMountTable>(copy.Mounts);
 	const SStart cold = WriteSnapshots(pool, std::make_shared<const CMountTable>(copy.ResolveEngineOnly()), project);
-	std::printf("%s Demo cold start: %u files, %llu analyzed, %.1f ms (%u threads; not budgeted)\n", Prefix, cold.Report.Files,
+	std::printf(
+		"%s Demo cold start: %u files, %llu analyzed, %.1f ms (%u threads; not budgeted)\n", Prefix, cold.Report.Files,
 		static_cast<unsigned long long>(cold.Counters.Analyzed), cold.Report.TotalMs, pool.GetThreadCount());
 	const SStart warm = BestWarmStart(pool, project);
 	EXPECT_EQ(warm.Counters.Analyzed, 0u);
 	EXPECT_EQ(warm.Counters.Hashed, 0u);
-	const FString note = FString::Format("({} files; snapshot load {:.2f} ms; best of 3)", warm.Report.Files, warm.Report.LoadMs);
+	const FString note =
+		FString::Format("({} files; snapshot load {:.2f} ms; best of 3)", warm.Report.Files, warm.Report.LoadMs);
 	CheckBudget(Prefix, "DemoWarmStartMs", warm.Report.TotalMs, SBudget { 20.0, -1.0, 20.0, 30.0 }, "ms", note.CStr());
 }
 
@@ -364,7 +398,9 @@ TEST(AssetRegistryBudget, AColdFullScanWithAnalyzeOf10kFilesStaysWithinItsBudget
 	registry.ShutDown();
 	EXPECT_EQ(report.Analyzed, report.Records);
 	const FString note = FString::Format("({} files, {} records analyzed, 16 threads)", report.Files, report.Records);
-	CheckBudget(Prefix, "ColdScan10kMs", report.TotalMs, SBudget { 3000.0, -1.0, 3000.0, 3000.0 }, "ms", note.CStr(), files == 10000u);
+	CheckBudget(
+		Prefix, "ColdScan10kMs", report.TotalMs, SBudget { 3000.0, -1.0, 3000.0, 3000.0 }, "ms", note.CStr(),
+		files == 10000u);
 }
 
 // Nightly (§5.11's 100k column; writes 200k files: run alone). No regression guard: FRT_PERF_STRICT=1 holds the

@@ -45,15 +45,22 @@ private:
 	void* OutputRead = nullptr;
 	std::thread Reader;
 	mutable std::mutex OutputMutex;
-	FString Output;                      // every complete line, decoded once as it arrived (UTF-8)
-	FString PendingLine;                 // the bytes after the last '\n', decoded once their line is complete
+	FString Output;        // every complete line, decoded once as it arrived (UTF-8)
+	FString PendingLine;   // the bytes after the last '\n', decoded once their line is complete
 	std::optional<int> ExitCode;
 };
 
+
 // Starts an executable on its own (the editor for another project), not waiting for it.
-bool StartDetached (const std::filesystem::path& Executable, FStringView Arguments, const std::filesystem::path& WorkingDir);
+bool StartDetached (
+	const std::filesystem::path& Executable,
+	FStringView Arguments,
+	const std::filesystem::path& WorkingDir);
 // Runs an executable and waits for it to exit: its exit code, or -1 if it could not start.
-int RunAndWait (const std::filesystem::path& Executable, FStringView Arguments, const std::filesystem::path& WorkingDir);
+int RunAndWait (
+	const std::filesystem::path& Executable,
+	FStringView Arguments,
+	const std::filesystem::path& WorkingDir);
 // Runs a command line through cmd.exe on its own, in a console of its own (bConsole) or with no
 // window at all.
 bool StartCommand (FStringView CommandLine, const std::filesystem::path& WorkingDir, bool bConsole);

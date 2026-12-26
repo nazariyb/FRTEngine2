@@ -134,6 +134,7 @@ constexpr FStringLiteral SponzaBytes =
 	"blend:\n"
 	"  enable: false\n";
 
+
 // The committed textures' GUIDs (their metas at BASE), so each expected text is the `.frt` the migrations will write.
 struct STexture
 {
@@ -141,12 +142,14 @@ struct STexture
 	FStringLiteral Guid;
 };
 
+
 constexpr STexture Textures[] = {
 	{ "/Project/Models/Duck/DuckCM.png", "66d6cc786ffc48999852aeab007e9eee" },
 	{ "/Project/Models/Cube/Cube_BaseColor.png", "8bacbb9bdb4f4d09a3284600b93ec76e" },
 	{ "/Project/Models/Sponza/white.png", "52f940e0afd449159adf4ab26c3ee619" },
 	{ "/Project/Матеріали/Камінь.png", "0a1b2c3d4e5f40718293a4b5c6d7e8f9" },
 };
+
 
 // The registry's path index, as the migrations resolve: the committed textures; every other path names nothing.
 struct SResolver
@@ -166,6 +169,7 @@ struct SResolver
 		return std::nullopt;
 	}
 };
+
 
 CDataTree ParseLegacy (FStringView Text)
 {
@@ -204,7 +208,8 @@ FString Emit (const SLegacyMaterialRead& Read)
 	EXPECT_FALSE(Read.Error.has_value()) << (Read.Error.has_value() ? Read.Error->Message.CStr() : "");
 	FString out;
 	SDiagnostic error;
-	EXPECT_TRUE(reflect::EmitDocument(Read.Tree, reflect::core_types::Get().Material, out, &error)) << error.Message.CStr();
+	EXPECT_TRUE(reflect::EmitDocument(Read.Tree, reflect::core_types::Get().Material, out, &error))
+		<< error.Message.CStr();
 	return out;
 }
 
@@ -232,37 +237,43 @@ float ChannelOf (const CDataTree& Tree, FStringView Path) noexcept
 
 TEST(LegacyMaterialTreeTest, TheSixRepresentativeMaterialsConvertToTheFrtTheMigrationsWillWrite)
 {
-	EXPECT_EQ(ConvertAndEmit(DuckBytes, DuckPath),
+	EXPECT_EQ(
+		ConvertAndEmit(DuckBytes, DuckPath),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
 		"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
 		"roughness: 0.9\n");
-	EXPECT_EQ(ConvertAndEmit(FloorBytes, FloorPath),
+	EXPECT_EQ(
+		ConvertAndEmit(FloorBytes, FloorPath),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
 		"  color: [ 0.55, 0.55, 0.55, 1 ]\n");
-	EXPECT_EQ(ConvertAndEmit(LightBytes, LightPath),
+	EXPECT_EQ(
+		ConvertAndEmit(LightBytes, LightPath),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"emissive:\n"
 		"  color: [ 1, 0.85, 0.6, 1 ]\n"
 		"  intensity: 40\n");
-	EXPECT_EQ(ConvertAndEmit(LightMat0Bytes, LightMat0Path),
+	EXPECT_EQ(
+		ConvertAndEmit(LightMat0Bytes, LightMat0Path),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"emissive:\n"
 		"  color: [ 0.75, 0.3, 0.1, 1 ]\n"
 		"  intensity: 50\n");
-	EXPECT_EQ(ConvertAndEmit(CubeBytes, CubePath),
+	EXPECT_EQ(
+		ConvertAndEmit(CubeBytes, CubePath),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
 		"  color: [ 0.8, 0.8, 0.8, 1 ]\n"
 		"  texture: { $asset: 8bacbb9bdb4f4d09a3284600b93ec76e, path: /Project/Models/Cube/Cube_BaseColor.png }\n"
 		"roughness: 0.1\n");
-	EXPECT_EQ(ConvertAndEmit(SponzaBytes, SponzaPath),
+	EXPECT_EQ(
+		ConvertAndEmit(SponzaBytes, SponzaPath),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
@@ -318,7 +329,8 @@ TEST(LegacyMaterialTreeTest, TheReadReturnsTheNameAndVersionAndKeepsEachScalarsS
 	const SLegacyMaterialRead sponza = ConvertResolved(ParseLegacy(SponzaBytes), SponzaPath, resolver);
 	EXPECT_EQ(sponza.Version, 3);
 	EXPECT_FALSE(sponza.bBlendEnabled) << "`blend: { enable: false }`";
-	for (const FStringView dropped : { FStringView("depth"), FStringView("cull"), FStringView("blend"), FStringView("shaders") })
+	for (const FStringView dropped :
+		{ FStringView("depth"), FStringView("cull"), FStringView("blend"), FStringView("shaders") })
 	{
 		EXPECT_FALSE(sponza.Tree.GetRoot().FindChild(dropped).IsValid()) << FString(dropped).CStr();
 	}
@@ -333,9 +345,11 @@ TEST(LegacyMaterialTreeTest, APartialColourTakesTheFieldsDefaultComponentAndIsLi
 	EXPECT_EQ(light.Tree.Find("emissive.color.3").GetText(), "1") << "emissive is Black: alpha 1";
 
 	// Albedo is White: a missing r, b and a are 1.
-	const SLegacyMaterialRead albedo = ConvertResolved(ParseLegacy("version: 3\nalbedo:\n  color: { g: 0.5 }\nemissive:\n  color: { r: 1, b: 1 }\n"),
+	const SLegacyMaterialRead albedo = ConvertResolved(
+		ParseLegacy("version: 3\nalbedo:\n  color: { g: 0.5 }\nemissive:\n  color: { r: 1, b: 1 }\n"),
 		"/Project/A.frtmat.yml", resolver);
-	EXPECT_EQ(Emit(albedo),
+	EXPECT_EQ(
+		Emit(albedo),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
@@ -353,8 +367,10 @@ TEST(LegacyMaterialTreeTest, AnEmptyTexturePathIsAPresentNullThatDecidesItsLeaf)
 	const SResolver resolver;
 	const SLegacyMaterialRead sponza = ConvertResolved(ParseLegacy(SponzaBytes), SponzaPath, resolver);
 	ASSERT_FALSE(sponza.Error.has_value());
-	for (const FStringView path : { FStringView("emissive.texture"), FStringView("metallicRoughnessTexture"), FStringView("normal.texture"),
-		FStringView("occlusion.texture") })
+	for (const FStringView path : {
+		FStringView("emissive.texture"), FStringView("metallicRoughnessTexture"), FStringView("normal.texture"),
+		FStringView("occlusion.texture")
+	})
 	{
 		EXPECT_TRUE(sponza.Tree.Find(path).IsValid()) << FString(path).CStr();
 		EXPECT_TRUE(sponza.Tree.Find(path).IsNull()) << FString(path).CStr();
@@ -367,7 +383,8 @@ TEST(LegacyMaterialTreeTest, AnEmptyTexturePathIsAPresentNullThatDecidesItsLeaf)
 
 	// The v4 body's null (`texture:`, decision 16's empty texture) is the same present null; without a resolver too. A v2 or
 	// v3 null is not: AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesReaderSkippedIt.
-	const SLegacyMaterialRead empty = ConvertLegacyMaterialTree(ParseLegacy("version: 4\nnormal:\n  texture:\n"), "/Project/N.frtmat.yml");
+	const SLegacyMaterialRead empty =
+		ConvertLegacyMaterialTree(ParseLegacy("version: 4\nnormal:\n  texture:\n"), "/Project/N.frtmat.yml");
 	EXPECT_TRUE(empty.Tree.Find("normal.texture").IsNull());
 	EXPECT_TRUE(empty.Tree.Find("normal.texture").IsValid());
 	EXPECT_TRUE(empty.LegacyRefs.empty());
@@ -417,9 +434,12 @@ TEST(LegacyMaterialTreeTest, AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesR
 	EXPECT_EQ(resolver.Calls, 0u) << "a null is no path";
 	EXPECT_TRUE(read.LegacyRefs.empty());
 	EXPECT_TRUE(read.CompletedColours.empty());
-	EXPECT_EQ(graphics::ComputeMaterialPresentMask(read.Tree.GetRoot()),
-		graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::OcclusionTexture) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlphaCutoff)
-		| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::SpecularIor)) << "only `\"\"` and the numbers decide their leaves";
+	EXPECT_EQ(
+		graphics::ComputeMaterialPresentMask(read.Tree.GetRoot()),
+		graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::OcclusionTexture)
+			| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlphaCutoff)
+			| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::SpecularIor))
+		<< "only `\"\"` and the numbers decide their leaves";
 	// Analyze's form is the same tree: no texture path to leave out.
 	const SLegacyMaterialRead analyze = ConvertLegacyMaterialTree(ParseLegacy(NullsBytes), NullsPath);
 	EXPECT_EQ(Emit(analyze), Expected);
@@ -427,13 +447,15 @@ TEST(LegacyMaterialTreeTest, AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesR
 
 	// A null colour decides nothing either (the runtime ignored it; it is no malformed colour), and a null component is a
 	// missing one: the field's C++ default component, listed.
-	const SLegacyMaterialRead colour = ConvertResolved(ParseLegacy(
-		"version: 2\n"
-		"albedo:\n"
-		"  color: ~\n"
-		"emissive:\n"
-		"  color: { r: 1, g: ~, b: 0.5 }\n"), NullsPath, resolver);
-	EXPECT_EQ(Emit(colour),
+	const SLegacyMaterialRead colour = ConvertResolved(
+		ParseLegacy("version: 2\n"
+			"albedo:\n"
+			"  color: ~\n"
+			"emissive:\n"
+			"  color: { r: 1, g: ~, b: 0.5 }\n"),
+		NullsPath, resolver);
+	EXPECT_EQ(
+		Emit(colour),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"emissive:\n"
@@ -441,7 +463,8 @@ TEST(LegacyMaterialTreeTest, AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesR
 	EXPECT_EQ(colour.CompletedColours, (std::vector<FString> { FString("emissive.color") }));
 
 	// The v4 body's null is a present null (§6.5): a scalar decides its leaf, a group all of its leaves.
-	const SLegacyMaterialRead body = ConvertResolved(ParseLegacy("version: 4\nroughness: ~\nemissive:\n"), NullsPath, resolver);
+	const SLegacyMaterialRead body =
+		ConvertResolved(ParseLegacy("version: 4\nroughness: ~\nemissive:\n"), NullsPath, resolver);
 	ASSERT_FALSE(body.Error.has_value());
 	EXPECT_TRUE(body.Tree.Find("roughness").IsValid());
 	EXPECT_TRUE(body.Tree.Find("roughness").IsNull());
@@ -463,7 +486,8 @@ TEST(LegacyMaterialTreeTest, TheResolversGuidBecomesAnAssetMapAndAPathItCannotFi
 		"emissive:\n"
 		"  texture: C:/Textures/glow.png\n");
 	const SLegacyMaterialRead read = ConvertResolved(legacy, "/Project/Стіни/Wall.frtmat.yml", resolver);
-	EXPECT_EQ(Emit(read),
+	EXPECT_EQ(
+		Emit(read),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
@@ -475,7 +499,8 @@ TEST(LegacyMaterialTreeTest, TheResolversGuidBecomesAnAssetMapAndAPathItCannotFi
 	EXPECT_EQ(resolver.Calls, 2u) << "a machine path is never given to the resolver";
 	ASSERT_EQ(read.LegacyRefs.size(), 2u) << "only the references not converted";
 	EXPECT_EQ(read.LegacyRefs[0].FieldPath, "normal.texture");
-	EXPECT_EQ(read.LegacyRefs[0].MountPath, "/Project/Стіни/Missing/normal.png") << "'\\' separates, against the material's folder";
+	EXPECT_EQ(read.LegacyRefs[0].MountPath, "/Project/Стіни/Missing/normal.png")
+		<< "'\\' separates, against the material's folder";
 	EXPECT_EQ(read.LegacyRefs[0].Text, "Missing\\normal.png");
 	EXPECT_EQ(read.LegacyRefs[0].Line, 5u);
 	EXPECT_EQ(read.LegacyRefs[0].Column, 12u);
@@ -507,7 +532,8 @@ TEST(LegacyMaterialTreeTest, WithoutAResolverEveryTexturePathIsALegacyReferenceL
 	ASSERT_EQ(cube.LegacyRefs.size(), 1u);
 	EXPECT_EQ(cube.LegacyRefs[0].MountPath, "/Project/Models/Cube/Cube_BaseColor.png");
 
-	const SLegacyMaterialRead machine = ConvertLegacyMaterialTree(ParseLegacy("version: 2\nmetallicRoughnessTexture: /orm.png\n"), DuckPath);
+	const SLegacyMaterialRead machine =
+		ConvertLegacyMaterialTree(ParseLegacy("version: 2\nmetallicRoughnessTexture: /orm.png\n"), DuckPath);
 	ASSERT_EQ(machine.LegacyRefs.size(), 1u);
 	EXPECT_TRUE(machine.LegacyRefs[0].MountPath.IsEmpty()) << "a rooted path is a machine path";
 	EXPECT_FALSE(machine.Tree.GetRoot().FindChild("metallicRoughnessTexture").IsValid());
@@ -517,20 +543,22 @@ TEST(LegacyMaterialTreeTest, AV4BodyUnderALegacyHeaderIsReadAsItIs)
 {
 	// Decision 16: what `migrate material-refs` leaves - the legacy header, then the canonical v4 body.
 	const SResolver resolver;
-	const SLegacyMaterialRead read = ConvertResolved(ParseLegacy(
-		"version: 4\n"
-		"name: blinn3-fx\n"
-		"albedo:\n"
-		"  color: [1, 0.5, 0.25, 1]\n"
-		"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
-		"emissive:\n"
-		"  texture: null\n"
-		"alpha:\n"
-		"  mode: Mask\n"
-		"roughness: 0.9\n"), DuckPath, resolver);
+	const SLegacyMaterialRead read = ConvertResolved(
+		ParseLegacy("version: 4\n"
+			"name: blinn3-fx\n"
+			"albedo:\n"
+			"  color: [1, 0.5, 0.25, 1]\n"
+			"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
+			"emissive:\n"
+			"  texture: null\n"
+			"alpha:\n"
+			"  mode: Mask\n"
+			"roughness: 0.9\n"),
+		DuckPath, resolver);
 	EXPECT_EQ(read.Version, 4);
 	EXPECT_EQ(read.Name, "blinn3-fx");
-	EXPECT_EQ(Emit(read),
+	EXPECT_EQ(
+		Emit(read),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"albedo:\n"
@@ -558,7 +586,8 @@ TEST(LegacyMaterialTreeTest, AV4BodyUnderALegacyHeaderIsReadAsItIs)
 	EXPECT_EQ(Emit(whole), expected);
 	EXPECT_EQ(whole.Tree.GetRoot().GetCount(), 4u) << "one $type and one $version";
 	// Another type or version is no material body under this header.
-	const auto refused = [&] (FStringView HeaderKeys) {
+	const auto refused = [&] (FStringView HeaderKeys)
+	{
 		FString text("version: 4\n");
 		text += HeaderKeys;
 		text += FStringView(Body);
@@ -598,11 +627,15 @@ TEST(LegacyMaterialTreeTest, AV1KeyValueTreeConvertsWithTheRuntimesColourAndNumb
 	EXPECT_EQ(std::bit_cast<uint32>(ChannelOf(read.Tree, "albedo.color.1")), std::bit_cast<uint32>(albedo.G));
 	EXPECT_EQ(ChannelOf(read.Tree, "albedo.color.3"), 1.0f);
 	EXPECT_EQ(read.Tree.Find("emissive.color.3").GetText(), "0.75");
-	EXPECT_EQ(read.Tree.Find("metallic").GetText(), "0.25") << "a number's comment is stripped, as the runtime strips it";
-	EXPECT_FALSE(read.Tree.GetRoot().FindChild("roughness").IsValid()) << "no number: the runtime leaves the field alone";
+	EXPECT_EQ(read.Tree.Find("metallic").GetText(), "0.25")
+		<< "a number's comment is stripped, as the runtime strips it";
+	EXPECT_FALSE(read.Tree.GetRoot().FindChild("roughness").IsValid())
+		<< "no number: the runtime leaves the field alone";
 	EXPECT_EQ(read.Tree.Find("emissive.intensity").GetText(), "3");
-	for (const FStringView gone : { FStringView("vertex_shader"), FStringView("cull"), FStringView("depth_func"), FStringView("alpha_blend"),
-		FStringView("glow"), FStringView("color"), FStringView("base_color_texture") })
+	for (const FStringView gone : {
+		FStringView("vertex_shader"), FStringView("cull"), FStringView("depth_func"), FStringView("alpha_blend"),
+		FStringView("glow"), FStringView("color"), FStringView("base_color_texture")
+	})
 	{
 		EXPECT_FALSE(read.Tree.GetRoot().FindChild(gone).IsValid()) << FString(gone).CStr();
 	}
@@ -618,20 +651,23 @@ TEST(LegacyMaterialTreeTest, AV1KeyValueTreeConvertsWithTheRuntimesColourAndNumb
 	ASSERT_EQ(analyze.LegacyRefs.size(), 1u);
 
 	// A v1 colour that is none of the runtime's forms is refused.
-	ExpectRefused(ConvertLegacyMaterialTree(KeyValueTree({ { "version", "1" }, { "color", "1 1 1" } }), "/Project/Old/x.frtmat.yml"),
+	ExpectRefused(
+		ConvertLegacyMaterialTree(
+			KeyValueTree({ { "version", "1" }, { "color", "1 1 1" } }), "/Project/Old/x.frtmat.yml"),
 		"albedo.color", "no colour");
 }
 
 TEST(LegacyMaterialTreeTest, UnknownKeysStayAndBlendEnableIsFlagged)
 {
 	const SResolver resolver;
-	const SLegacyMaterialRead read = ConvertResolved(ParseLegacy(
-		"version: 3\n"
-		"glow: 2\n"
-		"albedo:\n"
-		"  tint: 1\n"
-		"blend:\n"
-		"  enable: true\n"), "/Project/G.frtmat.yml", resolver);
+	const SLegacyMaterialRead read = ConvertResolved(
+		ParseLegacy("version: 3\n"
+			"glow: 2\n"
+			"albedo:\n"
+			"  tint: 1\n"
+			"blend:\n"
+			"  enable: true\n"),
+		"/Project/G.frtmat.yml", resolver);
 	EXPECT_TRUE(read.bBlendEnabled);
 	EXPECT_EQ(read.Tree.Find("glow").GetText(), "2") << "the gatherer reports it (TYPE003) and a writer keeps it";
 	EXPECT_EQ(read.Tree.Find("albedo.tint").GetText(), "1");
@@ -640,7 +676,10 @@ TEST(LegacyMaterialTreeTest, UnknownKeysStayAndBlendEnableIsFlagged)
 
 TEST(LegacyMaterialTreeTest, AnUnknownVersionAMalformedColourAndATextureThatIsNoStringAreRefused)
 {
-	const auto convert = [] (FStringView Text) { return ConvertLegacyMaterialTree(ParseLegacy(Text), "/Project/Bad.frtmat.yml"); };
+	const auto convert = [] (FStringView Text)
+	{
+		return ConvertLegacyMaterialTree(ParseLegacy(Text), "/Project/Bad.frtmat.yml");
+	};
 	ExpectRefused(convert("version: 7\nroughness: 1\n"), "version", "has no reader");
 	ExpectRefused(convert("version: two\n"), "version", "has no reader");
 	ExpectRefused(convert("roughness: 1\n"), "version", "no `version:`");
@@ -648,10 +687,12 @@ TEST(LegacyMaterialTreeTest, AnUnknownVersionAMalformedColourAndATextureThatIsNo
 	ExpectRefused(convert("version: 2\nalbedo:\n  color: { r: 1, x: 2 }\n"), "albedo.color", "'x'");
 	ExpectRefused(convert("version: 2\nemissive:\n  color: { r: one }\n"), "emissive.color", "no number");
 	ExpectRefused(convert("version: 3\nalbedo:\n  color: [1, 1, 1, 1]\n"), "albedo.color", "no colour");
-	ExpectRefused(convert("version: 2\nemissive:\n  texture: { path: x }\n"), "emissive.texture", "a texture is a string");
+	ExpectRefused(
+		convert("version: 2\nemissive:\n  texture: { path: x }\n"), "emissive.texture", "a texture is a string");
 	ExpectRefused(convert("version: 4\nnormal:\n  texture: [a.png]\n"), "normal.texture", "a texture is a string");
-	ExpectRefused(convert("version: 2\nmetallicRoughnessTexture: { $asset: 66d6cc786ffc48999852aeab007e9eee }\n"), "metallicRoughnessTexture",
-		"a texture is a string");
+	ExpectRefused(
+		convert("version: 2\nmetallicRoughnessTexture: { $asset: 66d6cc786ffc48999852aeab007e9eee }\n"),
+		"metallicRoughnessTexture", "a texture is a string");
 
 	const SLegacyMaterialRead position = convert("version: 2\nalbedo:\n  color: red\n");
 	ASSERT_TRUE(position.Error.has_value());
@@ -667,13 +708,15 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	EXPECT_TRUE(HasLegacyMaterialComments("version: 2\nroughness: 0.5  # glossy\n"));
 	EXPECT_TRUE(HasLegacyMaterialComments("# a note\nversion: 2\n"));
 	EXPECT_TRUE(HasLegacyMaterialComments("version: 2\nalbedo:\n    # indented\n  texture: a.png\n"));
-	EXPECT_TRUE(HasLegacyMaterialComments("version: 2\nname: it's #1\n")) << "a quote inside a plain scalar opens nothing";
+	EXPECT_TRUE(HasLegacyMaterialComments("version: 2\nname: it's #1\n"))
+		<< "a quote inside a plain scalar opens nothing";
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 2\nalbedo:\n  texture: \"stone #1.png\"\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 2\nalbedo:\n  texture: 'it''s #1.png'\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 2\nalbedo:\n  color: { r: 1, g: 1, b: 1 }\nname: a#b\n"));
 	// Inside a flow collection, over lines too, `,` and `: ` start a value; a block sequence's `- ` starts one, nested too.
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 4\nalbedo:\n  color: [0.5, '0.5 #1', 0.5, 1]\n"));
-	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: { path: 'x #1.png',\n    other: \"y #2\" }\nroughness: 1\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments(
+		"version: 3\nalbedo:\n  texture: { path: 'x #1.png',\n    other: \"y #2\" }\nroughness: 1\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - 'a #1.png'\n  - - \"b #2.png\"\n"));
 	// A line no more indented than the parent of the value a line ended with is nodes again: a key's sibling, a sequence
 	// entry's sibling key, a key's sibling after a value alone on its line (one nested too), and every line after a
@@ -711,5 +754,6 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	EXPECT_TRUE(HasLegacyMaterialComments("version = 1  # legacy\n"));
 	EXPECT_TRUE(HasLegacyMaterialComments("version = 1\n// note\n"));
 	EXPECT_TRUE(HasLegacyMaterialComments("version = 1\nmetallic = 0.5 # x\n"));
-	EXPECT_FALSE(HasLegacyMaterialComments("version = 1\nbase_color_texture = stone #1.png\nname = a #b\ncolor = #FF8000\n"));
+	EXPECT_FALSE(
+		HasLegacyMaterialComments("version = 1\nbase_color_texture = stone #1.png\nname = a #b\ncolor = #FF8000\n"));
 }

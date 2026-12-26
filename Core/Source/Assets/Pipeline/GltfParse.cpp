@@ -27,17 +27,17 @@ void SetError (FString* OutError, FStringView Message)
 {
 	switch (Result)
 	{
-	case cgltf_result_success:         return "success";
-	case cgltf_result_data_too_short:  return "the data ends too early";
-	case cgltf_result_unknown_format:  return "not glTF";
-	case cgltf_result_invalid_json:    return "invalid JSON";
-	case cgltf_result_invalid_gltf:    return "invalid glTF";
-	case cgltf_result_invalid_options: return "invalid options";
-	case cgltf_result_file_not_found:  return "a file was not found";
-	case cgltf_result_io_error:        return "an I/O error";
-	case cgltf_result_out_of_memory:   return "out of memory";
-	case cgltf_result_legacy_gltf:     return "glTF 1.0, which is not supported";
-	default:                           return "an unknown error";
+		case cgltf_result_success: return "success";
+		case cgltf_result_data_too_short: return "the data ends too early";
+		case cgltf_result_unknown_format: return "not glTF";
+		case cgltf_result_invalid_json: return "invalid JSON";
+		case cgltf_result_invalid_gltf: return "invalid glTF";
+		case cgltf_result_invalid_options: return "invalid options";
+		case cgltf_result_file_not_found: return "a file was not found";
+		case cgltf_result_io_error: return "an I/O error";
+		case cgltf_result_out_of_memory: return "out of memory";
+		case cgltf_result_legacy_gltf: return "glTF 1.0, which is not supported";
+		default: return "an unknown error";
 	}
 }
 }
@@ -69,7 +69,9 @@ std::optional<SGlbJsonChunk> ParseGlbHeader (std::span<const uint8> Headers, uin
 	const uint32 totalLength = ReadU32(Headers, 8u);
 	if (totalLength > FileSize || totalLength < GlbHeaderBytes + GlbChunkHeaderBytes)
 	{
-		SetError(OutError, FString::Format("the GLB header's length {} does not fit the file's {} bytes", totalLength, FileSize));
+		SetError(
+			OutError,
+			FString::Format("the GLB header's length {} does not fit the file's {} bytes", totalLength, FileSize));
 		return std::nullopt;
 	}
 	const uint32 chunkLength = ReadU32(Headers, GlbHeaderBytes);
@@ -86,7 +88,10 @@ std::optional<SGlbJsonChunk> ParseGlbHeader (std::span<const uint8> Headers, uin
 	}
 	if (chunkLength > MaxGlbJsonChunkBytes)
 	{
-		SetError(OutError, FString::Format("the GLB's JSON chunk ({} bytes) is larger than {} bytes", chunkLength, MaxGlbJsonChunkBytes));
+		SetError(
+			OutError,
+			FString::Format(
+				"the GLB's JSON chunk ({} bytes) is larger than {} bytes", chunkLength, MaxGlbJsonChunkBytes));
 		return std::nullopt;
 	}
 	SGlbJsonChunk chunk;

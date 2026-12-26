@@ -27,13 +27,17 @@ inline constexpr int32 DefaultZstdLevel = 3;
 // One zstd frame holding Bytes (an empty span gives a valid frame). Level as zstd takes it: 1 to
 // ZSTD_maxCLevel() (22), negative levels trade ratio for speed, 0 is the default; out-of-range levels
 // are clamped. Empty only if zstd failed (it allocates its context), which a valid frame never is.
-[[nodiscard]] FRT_CORE_API std::vector<uint8> CompressZstd (std::span<const uint8> Bytes, int32 Level = DefaultZstdLevel);
+[[nodiscard]] FRT_CORE_API std::vector<uint8> CompressZstd (
+	std::span<const uint8> Bytes,
+	int32 Level = DefaultZstdLevel);
 
 // The bytes of exactly one frame, as CompressZstd writes it, which must decode to exactly ExpectedSize
 // bytes. nullopt for anything else: not zstd, corrupt or truncated, trailing bytes, a frame whose
 // recorded size differs. ExpectedSize comes from the caller's own record, never from the frame, so a
 // damaged header cannot make it allocate more.
-[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> DecompressZstd (std::span<const uint8> Frame, size_t ExpectedSize);
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> DecompressZstd (
+	std::span<const uint8> Frame,
+	size_t ExpectedSize);
 
 // The first bytes of the content of the zstd frame Frame starts with (M9c decision 28: a zstd
 // .blend's header): at most MaxBytes, fewer when the frame's content is shorter or when Frame - the
@@ -44,5 +48,7 @@ inline constexpr int32 DefaultZstdLevel = 3;
 // at the frame's end too: nothing after the frame is read. nullopt when Frame does not start with a
 // zstd frame's magic (a skippable frame's is not one), or when zstd refuses the frame before MaxBytes
 // are decoded.
-[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> DecompressZstdPrefix (std::span<const uint8> Frame, size_t MaxBytes);
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> DecompressZstdPrefix (
+	std::span<const uint8> Frame,
+	size_t MaxBytes);
 }

@@ -58,6 +58,7 @@ struct SSyntheticMesh
 	std::vector<graphics::SMeshSection> Sections;
 };
 
+
 /**
  * VertexCount vertices, IndexCount indices (each below VertexCount) in SectionCount sections of whole triangles (the last
  * takes the rest), RT records of assets::SRtVertexBytes each unless bRtStream is false, every byte a pure function of Seed;
@@ -65,8 +66,13 @@ struct SSyntheticMesh
  * disagree sets one of them afterwards); blocks from Heap (null: CAssetHeap::Get()). A zero count gives that stream the
  * empty span (an empty mesh).
  */
-[[nodiscard]] inline SSyntheticMesh MakeSyntheticMesh (uint32 VertexCount, uint32 IndexCount, uint32 SectionCount = 1u, uint32 Seed = 1u,
-	bool bRtStream = true, assets::CAssetHeap* Heap = nullptr)
+[[nodiscard]] inline SSyntheticMesh MakeSyntheticMesh (
+	uint32 VertexCount,
+	uint32 IndexCount,
+	uint32 SectionCount = 1u,
+	uint32 Seed = 1u,
+	bool bRtStream = true,
+	assets::CAssetHeap* Heap = nullptr)
 {
 	assets::CAssetHeap& heap = Heap != nullptr ? *Heap : assets::CAssetHeap::Get();
 	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, 0u, 0u };
@@ -90,8 +96,12 @@ struct SSyntheticMesh
 		}
 		static_assert(sizeof(values) == sizeof(graphics::SVertex));
 		std::memcpy(&vertices[i], values, sizeof(values));
-		boundsMin = { std::min(boundsMin.x, values[0]), std::min(boundsMin.y, values[1]), std::min(boundsMin.z, values[2]) };
-		boundsMax = { std::max(boundsMax.x, values[0]), std::max(boundsMax.y, values[1]), std::max(boundsMax.z, values[2]) };
+		boundsMin = {
+			std::min(boundsMin.x, values[0]), std::min(boundsMin.y, values[1]), std::min(boundsMin.z, values[2])
+		};
+		boundsMax = {
+			std::max(boundsMax.x, values[0]), std::max(boundsMax.y, values[1]), std::max(boundsMax.z, values[2])
+		};
 	}
 	std::vector<uint32> indices(IndexCount);
 	for (uint32& index : indices)
@@ -141,16 +151,20 @@ struct SSyntheticMesh
 	const uint64 vertexBytes = static_cast<uint64>(vertices.size()) * sizeof(graphics::SVertex);
 	const uint64 indexBytes = static_cast<uint64>(indices.size()) * sizeof(uint32);
 	const uint64 sectionBytes = static_cast<uint64>(mesh.Sections.size()) * sizeof(graphics::SMeshSection);
-	mesh.Streams.Vertices = assets::MakeAssetSpan<graphics::SVertex>(adopt(vertices.data(), vertexBytes, 16u), 0u, vertices.size());
+	mesh.Streams.Vertices =
+		assets::MakeAssetSpan<graphics::SVertex>(adopt(vertices.data(), vertexBytes, 16u), 0u, vertices.size());
 	mesh.Streams.Indices = assets::MakeAssetSpan<uint32>(adopt(indices.data(), indexBytes, 16u), 0u, indices.size());
 	mesh.Streams.RtVertices = assets::MakeAssetSpan<uint8>(adopt(rt.data(), rt.size(), 16u), 0u, rt.size());
-	mesh.Streams.Sections = assets::MakeAssetSpan<graphics::SMeshSection>(adopt(mesh.Sections.data(), sectionBytes, 16u), 0u, mesh.Sections.size());
+	mesh.Streams.Sections = assets::MakeAssetSpan<graphics::SMeshSection>(
+		adopt(mesh.Sections.data(), sectionBytes, 16u), 0u, mesh.Sections.size());
 	mesh.Streams.BoundsMin = boundsMin;
 	mesh.Streams.BoundsMax = boundsMax;
 	// The flag the pool's RT code reads (M9b decision 18), as frt.Mesh's Admit sets it from SMesh::Flags: never the span.
 	mesh.Streams.bHasRtStream = bRtStream;
-	mesh.VertexBytes.assign(reinterpret_cast<const uint8*>(vertices.data()), reinterpret_cast<const uint8*>(vertices.data()) + vertexBytes);
-	mesh.IndexBytes.assign(reinterpret_cast<const uint8*>(indices.data()), reinterpret_cast<const uint8*>(indices.data()) + indexBytes);
+	mesh.VertexBytes.assign(
+		reinterpret_cast<const uint8*>(vertices.data()), reinterpret_cast<const uint8*>(vertices.data()) + vertexBytes);
+	mesh.IndexBytes.assign(
+		reinterpret_cast<const uint8*>(indices.data()), reinterpret_cast<const uint8*>(indices.data()) + indexBytes);
 	mesh.RtVertexBytes = std::move(rt);
 	return mesh;
 }
@@ -185,15 +199,17 @@ public:
 		ReleaseBlas,
 	};
 
+
 	struct SOp
 	{
 		EOp Op = EOp::Create;
-		uint32 Index = ~0u;          // the set's (Create, Publish, Release) or the structure's (the BLAS ops)
+		uint32 Index = ~0u;   // the set's (Create, Publish, Release) or the structure's (the BLAS ops)
 		FString Name;
 		platform::SNativeFence Fence;
-		uint64 Frame = 0u;           // the context's frame number (Publish, BuildBlas, Compact)
-		uint64 Bytes = 0u;           // a structure's size (BuildBlas, Compact) or the answered compacted size
+		uint64 Frame = 0u;   // the context's frame number (Publish, BuildBlas, Compact)
+		uint64 Bytes = 0u;   // a structure's size (BuildBlas, Compact) or the answered compacted size
 	};
+
 
 	// One Create: a mesh's buffers.
 	struct SBufferSet
@@ -206,7 +222,7 @@ public:
 		bool bPublished = false;
 		bool bReleased = false;
 		uint32 WritesAtRelease[StreamCount] = { 0u, 0u, 0u };
-		std::vector<uint8> AtPublish[StreamCount];              // each buffer's bytes when Publish was called
+		std::vector<uint8> AtPublish[StreamCount];   // each buffer's bytes when Publish was called
 		platform::SNativeFence Fence;
 
 		[[nodiscard]] std::vector<uint8> Read (graphics::EGeometryStream Stream) const
@@ -228,10 +244,11 @@ public:
 		}
 	};
 
+
 	// One BLAS: its build's inputs, or a compaction's copy.
 	struct SBlas
 	{
-		uint32 Set = ~0u;                  // the buffer set it was built over
+		uint32 Set = ~0u;   // the buffer set it was built over
 		uint32 SectionCount = 0u;
 		std::vector<uint8> OpaqueSections;
 		FString Name;
@@ -241,9 +258,10 @@ public:
 		bool bReleased = false;
 	};
 
+
 	// ---- graphics::IGeometryDeviceOps ----
 
-	graphics::SGeometryGpu Create (const graphics::SGeometryCreateDesc& Desc) override
+	virtual graphics::SGeometryGpu Create (const graphics::SGeometryCreateDesc& Desc) override
 	{
 		const uint32 index = static_cast<uint32>(Sets.size());
 		Ops.push_back(SOp { EOp::Create, index, FString(Desc.DebugName), {}, 0u, 0u });
@@ -279,10 +297,15 @@ public:
 		return gpu;
 	}
 
-	void Publish (const graphics::SGeometryGpu& Geometry, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+	virtual void Publish (
+		const graphics::SGeometryGpu& Geometry,
+		const platform::SNativeFence& Fence,
+		graphics::CRenderContext& Render) override
 	{
 		SBufferSet* const set = Find(Geometry);
-		Ops.push_back(SOp { EOp::Publish, Geometry.Index, set != nullptr ? set->Name : FString(), Fence, Render.FrameNumber, 0u });
+		Ops.push_back(SOp {
+			EOp::Publish, Geometry.Index, set != nullptr ? set->Name : FString(), Fence, Render.FrameNumber, 0u
+		});
 		if (set == nullptr || set->bReleased || set->bPublished)
 		{
 			++Violations;
@@ -304,7 +327,7 @@ public:
 		}
 	}
 
-	void Release (const graphics::SGeometryGpu& Geometry) override
+	virtual void Release (const graphics::SGeometryGpu& Geometry) override
 	{
 		SBufferSet* const set = Find(Geometry);
 		Ops.push_back(SOp { EOp::Release, Geometry.Index, set != nullptr ? set->Name : FString(), {}, 0u, 0u });
@@ -320,7 +343,9 @@ public:
 		}
 	}
 
-	graphics::SBlasGpu BuildBlas (const graphics::SBlasBuildDesc& Desc, graphics::CRenderContext& Render) override
+	virtual graphics::SBlasGpu BuildBlas (
+		const graphics::SBlasBuildDesc& Desc,
+		graphics::CRenderContext& Render) override
 	{
 		const uint32 index = static_cast<uint32>(Blases.size());
 		const uint64 bytes = BlasBaseBytes + BlasBytesPerSection * Desc.Sections.size();
@@ -345,11 +370,12 @@ public:
 		return graphics::SBlasGpu { index, bytes, nullptr };
 	}
 
-	uint64 RequestCompaction (const graphics::SBlasGpu& Blas) override
+	virtual uint64 RequestCompaction (const graphics::SBlasGpu& Blas) override
 	{
 		SBlas* const blas = Find(Blas);
 		const uint64 compacted = blas != nullptr ? blas->Bytes * CompactedPercent / 100u : 0u;
-		Ops.push_back(SOp { EOp::RequestCompaction, Blas.Index, blas != nullptr ? blas->Name : FString(), {}, 0u, compacted });
+		Ops.push_back(
+			SOp { EOp::RequestCompaction, Blas.Index, blas != nullptr ? blas->Name : FString(), {}, 0u, compacted });
 		if (blas == nullptr || blas->bReleased)
 		{
 			++Violations;
@@ -357,11 +383,16 @@ public:
 		return compacted;
 	}
 
-	graphics::SBlasGpu Compact (const graphics::SBlasGpu& Blas, uint64 CompactedBytes, graphics::CRenderContext& Render) override
+	virtual graphics::SBlasGpu Compact (
+		const graphics::SBlasGpu& Blas,
+		uint64 CompactedBytes,
+		graphics::CRenderContext& Render) override
 	{
 		const uint32 index = static_cast<uint32>(Blases.size());
 		SBlas* const source = Find(Blas);
-		Ops.push_back(SOp { EOp::Compact, index, source != nullptr ? source->Name : FString(), {}, Render.FrameNumber, CompactedBytes });
+		Ops.push_back(SOp {
+			EOp::Compact, index, source != nullptr ? source->Name : FString(), {}, Render.FrameNumber, CompactedBytes
+		});
 		if (source == nullptr || source->bReleased)
 		{
 			++Violations;
@@ -376,7 +407,7 @@ public:
 		return graphics::SBlasGpu { index, CompactedBytes, nullptr };
 	}
 
-	void ReleaseBlas (const graphics::SBlasGpu& Blas) override
+	virtual void ReleaseBlas (const graphics::SBlasGpu& Blas) override
 	{
 		SBlas* const blas = Find(Blas);
 		Ops.push_back(SOp { EOp::ReleaseBlas, Blas.Index, blas != nullptr ? blas->Name : FString(), {}, 0u, 0u });
@@ -444,7 +475,9 @@ public:
 		{
 			for (uint32 stream = 0u; stream < StreamCount; ++stream)
 			{
-				count += set.bReleased && set.Buffers[stream] != nullptr ? set.Buffers[stream]->WritesLanded - set.WritesAtRelease[stream] : 0u;
+				count += set.bReleased && set.Buffers[stream] != nullptr
+					? set.Buffers[stream]->WritesLanded - set.WritesAtRelease[stream]
+					: 0u;
 			}
 		}
 		return count;
@@ -465,7 +498,9 @@ public:
 
 	[[nodiscard]] const SBufferSet* FindBySrv (uint32 IndexSrv) const
 	{
-		return IndexSrv >= FirstSrv && (IndexSrv - FirstSrv) / 2u < Sets.size() ? &Sets[(IndexSrv - FirstSrv) / 2u] : nullptr;
+		return IndexSrv >= FirstSrv && (IndexSrv - FirstSrv) / 2u < Sets.size()
+			? &Sets[(IndexSrv - FirstSrv) / 2u]
+			: nullptr;
 	}
 
 	std::vector<SBufferSet> Sets;
@@ -484,7 +519,9 @@ public:
 private:
 	[[nodiscard]] SBufferSet* Find (const graphics::SGeometryGpu& Geometry)
 	{
-		return Geometry.Index < Sets.size() && Sets[Geometry.Index].IndexSrv == Geometry.IndexSrv ? &Sets[Geometry.Index] : nullptr;
+		return Geometry.Index < Sets.size() && Sets[Geometry.Index].IndexSrv == Geometry.IndexSrv
+			? &Sets[Geometry.Index]
+			: nullptr;
 	}
 
 	[[nodiscard]] SBlas* Find (const graphics::SBlasGpu& Blas)

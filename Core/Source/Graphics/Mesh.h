@@ -43,8 +43,10 @@ struct SMesh
 	[[nodiscard]] bool HasRtStream () const noexcept { return (Flags & assets::MeshFlagHasRtStream) != 0u; }
 };
 
+
 static_assert(sizeof(SMesh) == 128u && alignof(SMesh) == 8u);
-static_assert(offsetof(SMesh, Vertices) == 0u && offsetof(SMesh, Indices) == 24u && offsetof(SMesh, RtVertices) == 48u
+static_assert(
+	offsetof(SMesh, Vertices) == 0u && offsetof(SMesh, Indices) == 24u && offsetof(SMesh, RtVertices) == 48u
 	&& offsetof(SMesh, Sections) == 72u && offsetof(SMesh, BoundsMin) == 96u && offsetof(SMesh, BoundsMax) == 108u
 	&& offsetof(SMesh, Flags) == 120u && offsetof(SMesh, Reserved) == 124u);
 

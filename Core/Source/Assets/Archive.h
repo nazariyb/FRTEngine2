@@ -104,7 +104,11 @@ struct SArchiveRef
 
 	// A row by its key, or by its pin when the row's id is not the hash of its key (the row was renamed, §4.3). Key is not
 	// empty (§4.3); a writer refuses a row reference without one.
-	[[nodiscard]] static SArchiveRef MakeRow (const SGuid& Guid, FStringView Key, FStringView Path = {}, uint64 PinnedId = 0u)
+	[[nodiscard]] static SArchiveRef MakeRow (
+		const SGuid& Guid,
+		FStringView Key,
+		FStringView Path = {},
+		uint64 PinnedId = 0u)
 	{
 		SArchiveRef ref = MakeAsset(Guid, Path);
 		ref.Id.SubId = PinnedId != 0u ? PinnedId : MakeSubId(FString::Format("row:{}", Key));
@@ -159,6 +163,7 @@ public:
 	}
 
 	[[nodiscard]] std::span<const SDiagnostic> GetDiagnostics () const noexcept { return Reported; }
+
 	[[nodiscard]] bool HasErrors () const noexcept
 	{
 		for (const SDiagnostic& diagnostic : Reported)
@@ -170,6 +175,7 @@ public:
 		}
 		return false;
 	}
+
 	[[nodiscard]] std::vector<SDiagnostic> TakeDiagnostics () noexcept { return std::exchange(Reported, {}); }
 
 protected:
@@ -193,7 +199,8 @@ protected:
 		FString path = MakeFieldPath(Name);
 		if (!Diagnostic.FieldPath.IsEmpty())
 		{
-			path = path.IsEmpty() ? std::move(Diagnostic.FieldPath) : FString::Format("{}.{}", path, Diagnostic.FieldPath);
+			path =
+				path.IsEmpty() ? std::move(Diagnostic.FieldPath) : FString::Format("{}.{}", path, Diagnostic.FieldPath);
 		}
 		Diagnostic.FieldPath = std::move(path);
 		Reported.push_back(std::move(Diagnostic));
@@ -209,7 +216,9 @@ protected:
 		}
 		CurrentPath.Append(Segment);
 	}
+
 	void PushFieldPath (uint32 Index) { PushFieldPath(FString::Format("{}", Index)); }
+
 	void PopFieldPath ()
 	{
 		if (!SegmentStarts.empty())
@@ -218,6 +227,7 @@ protected:
 			SegmentStarts.pop_back();
 		}
 	}
+
 	void ResetFieldPath ()
 	{
 		CurrentPath = FString();
@@ -289,6 +299,7 @@ public:
 	virtual bool ReadAssetRef (FStringLiteral Name, SArchiveRef& Out) = 0;
 };
 
+
 class FRT_CORE_API IWriteArchive : public CArchiveDiagnostics
 {
 public:
@@ -349,6 +360,7 @@ public:
 	// that is no mount path.
 	virtual void WriteAssetRef (FStringLiteral Name, const SArchiveRef& Ref) = 0;
 };
+
 
 // Generic Read for non-primitive types. Enters a group named `Name`,
 // delegates to `Serialize(Ar, V)` (found by ADL), exits the group.

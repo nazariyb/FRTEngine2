@@ -91,6 +91,7 @@ std::vector<uint8> MakeModelHeader (std::span<const SCookedImport> Materials)
 	return header;
 }
 
+
 /**
  * A model's load without a manager: the driver's slot table and worker, a slot per import the test makes (by canonical id,
  * in the state it says), and a Finalize context whose ResolveId answers an authored id's MakeAssetId64 and whose FindSlot
@@ -99,7 +100,11 @@ std::vector<uint8> MakeModelHeader (std::span<const SCookedImport> Materials)
 class CModelLoad
 {
 public:
-	HAsset AddSlot (SAssetId64 Id, EAssetState State, const void* Payload = nullptr, reflect::TypeId Type = reflect::InvalidTypeId)
+	HAsset AddSlot (
+		SAssetId64 Id,
+		EAssetState State,
+		const void* Payload = nullptr,
+		reflect::TypeId Type = reflect::InvalidTypeId)
 	{
 		SSlotInit init;
 		init.Id64 = Id;
@@ -118,7 +123,8 @@ public:
 		init.Id = SAssetId { Guid, 0u };
 		init.Id64 = MakeAssetId64(init.Id);
 		init.AssetType = EAssetTypeIndex::Model;
-		init.Payload = GetModelAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId);
+		init.Payload =
+			GetModelAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId);
 		return Driver.Table.CreateSlot(init);
 	}
 
@@ -189,6 +195,7 @@ private:
 	}
 };
 
+
 [[nodiscard]] const graphics::SRenderModel& ModelOf (const SDriveResult& Result)
 {
 	return *static_cast<const graphics::SRenderModel*>(Result.Payload);
@@ -235,7 +242,8 @@ TEST(ModelTypeTest, ACookedModelsHandlesNameTheSlotsItsImportsResolveToInAssimpO
 	EXPECT_EQ(payload.Mesh.Handle, mesh) << "the zero GUID names the model's own mesh:#flat";
 	ASSERT_EQ(payload.Materials.size(), 3u);
 	EXPECT_EQ(payload.Materials[0].Handle, own) << "a material of its own file, by its label's sub-id";
-	EXPECT_EQ(payload.Materials[1].Handle, remapped) << "the Remap target's slot, Failed: it serves its Failed placeholder";
+	EXPECT_EQ(payload.Materials[1].Handle, remapped)
+		<< "the Remap target's slot, Failed: it serves its Failed placeholder";
 	EXPECT_EQ(load.Driver.Table.GetPayload(payload.Materials[1].Handle), &failedPlaceholder);
 	EXPECT_TRUE(payload.Materials[2].IsNull()) << "an import naming no slot is a null handle";
 	EXPECT_EQ(GetModelAssetType().GetReloadCost(result.Payload), 3u * sizeof(SMaterialHandle));
@@ -281,7 +289,9 @@ TEST(ModelTypeTest, AnImportWhoseSlotIsOfAnotherTypeThanItsRoleFailsTheModelNami
 		ASSERT_EQ(result.Decode, EDecodeResult::Ok) << result.ErrorText.CStr();
 		EXPECT_EQ(result.Finalize, EFinalizeResult::Failed) << "a model whose material handle names its mesh's slot";
 		EXPECT_EQ(result.ErrorCode, ExpectedFailure);
-		EXPECT_TRUE(result.ErrorText.Contains("its material 0 (import 1:") && result.ErrorText.Contains("frt.Mesh, not frt.Material"))
+		EXPECT_TRUE(
+			result.ErrorText.Contains("its material 0 (import 1:")
+			&& result.ErrorText.Contains("frt.Mesh, not frt.Material"))
 			<< result.ErrorText.CStr();
 	}
 	// The mesh import naming a material.
@@ -292,14 +302,17 @@ TEST(ModelTypeTest, AnImportWhoseSlotIsOfAnotherTypeThanItsRoleFailsTheModelNami
 		const std::vector<std::vector<uint8>> chunks = { MakeModelHeader({}) };
 		const SDriveResult result = load.Load(chunks, load.AddModelSlot(ModelGuid));
 		EXPECT_EQ(result.Finalize, EFinalizeResult::Failed);
-		EXPECT_TRUE(result.ErrorText.Contains("its mesh (import 0:") && result.ErrorText.Contains("frt.Material, not frt.Mesh"))
+		EXPECT_TRUE(
+			result.ErrorText.Contains("its mesh (import 0:") && result.ErrorText.Contains("frt.Material, not frt.Mesh"))
 			<< result.ErrorText.CStr();
 	}
 	// Each of the right type finalizes.
 	{
 		CModelLoad load;
-		const HAsset mesh = load.AddSlot(IdOfLabel(ModelGuid, FlatMeshLabel), EAssetState::Ready, &meshPayload, meshType);
-		const HAsset material = load.AddSlot(IdOfLabel(ModelGuid, "material:a"), EAssetState::Ready, nullptr, materialType);
+		const HAsset mesh =
+			load.AddSlot(IdOfLabel(ModelGuid, FlatMeshLabel), EAssetState::Ready, &meshPayload, meshType);
+		const HAsset material =
+			load.AddSlot(IdOfLabel(ModelGuid, "material:a"), EAssetState::Ready, nullptr, materialType);
 		const SCookedImport materials[] = { { SGuid {}, MakeSubId("material:a") } };
 		const std::vector<std::vector<uint8>> chunks = { MakeModelHeader(materials) };
 		const SDriveResult result = load.Load(chunks, load.AddModelSlot(ModelGuid));
@@ -314,7 +327,10 @@ TEST(ModelTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDecod
 {
 	FRT_TEST_MEMORY_POOL();
 	CModelLoad load;
-	const SCookedImport materials[] = { { SGuid {}, MakeSubId("material:a") }, { SGuid {}, MakeSubId(DefaultMaterialLabel) } };
+	const SCookedImport materials[] = {
+		{ SGuid {}, MakeSubId("material:a") },
+		{ SGuid {}, MakeSubId(DefaultMaterialLabel) }
+	};
 	const std::vector<uint8> good = MakeModelHeader(materials);
 	SCookedContainerView container;
 	FString error;
@@ -342,10 +358,18 @@ TEST(ModelTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDecod
 		C[0].clear();
 		EXPECT_TRUE(WriteCookedMesh(mesh, C[0]));   // an empty mesh: no bulk chunk to read
 	});
-	with("another payload layout version", "no cooked model", [] (auto& C) { PokeLe(C[0], 6u, ModelTypeVersion + 1u, 2u); });
-	with("the mesh's import outside the table", "no cooked model", [&] (auto& C) { PokeLe(C[0], payload + 0u, 9u, 4u); });
-	with("a material's import outside the table", "no cooked model", [&] (auto& C) { PokeLe(C[0], payload + 12u, 3u, 4u); });
-	with("a material count the payload's size does not hold", "no cooked model", [&] (auto& C) { PokeLe(C[0], payload + 4u, 3u, 4u); });
+	with(
+		"another payload layout version", "no cooked model",
+		[] (auto& C) { PokeLe(C[0], 6u, ModelTypeVersion + 1u, 2u); });
+	with(
+		"the mesh's import outside the table", "no cooked model",
+		[&] (auto& C) { PokeLe(C[0], payload + 0u, 9u, 4u); });
+	with(
+		"a material's import outside the table", "no cooked model",
+		[&] (auto& C) { PokeLe(C[0], payload + 12u, 3u, 4u); });
+	with(
+		"a material count the payload's size does not hold", "no cooked model",
+		[&] (auto& C) { PokeLe(C[0], payload + 4u, 3u, 4u); });
 	with("a node table", "no cooked model", [&] (auto& C) { PokeLe(C[0], payload + 16u, 1u, 4u); });
 	with("a bulk chunk", "a model has none", [] (auto& C) { C.push_back(std::vector<uint8>(16u, 0u)); });
 
@@ -383,6 +407,7 @@ TEST(ModelTypeTest, ThePlaceholdersAreAModelWithNoMeshAndNoMaterialAndItsSlotsAr
 
 // ---------------- In a streamable manager, with the real frt.Mesh ----------------
 
+
 namespace
 {
 // A cooked mesh of one quad (4 vertices, 6 indices) with its RT stream: Header, Vertices, Indices, RtVertices.
@@ -401,8 +426,10 @@ std::vector<FString> QuadMeshChunks ()
 	std::vector<uint8> indices(24u);
 	const uint32 quad[6] = { 0u, 1u, 2u, 0u, 2u, 3u };
 	std::memcpy(indices.data(), quad, sizeof(quad));
-	return { ChunkText(header), ChunkText(std::vector<uint8>(4u * SVertexBytes, 0x11u)), ChunkText(indices),
-		ChunkText(std::vector<uint8>(4u * SRtVertexBytes, 0x22u)) };
+	return {
+		ChunkText(header), ChunkText(std::vector<uint8>(4u * SVertexBytes, 0x11u)), ChunkText(indices),
+		ChunkText(std::vector<uint8>(4u * SRtVertexBytes, 0x22u))
+	};
 }
 
 // The model's Pool's Cached slots evicted by that pool: TrimPool in dev; Release has no such seam, so the same walk from
@@ -419,7 +446,10 @@ void EvictMeshes (test::CStreamableTestWorld& World, CRecordingGeometryPool& Poo
 }
 }
 
-TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlaceholderAndACachedModelWhoseMeshWasEvictedLoadsAgainInItsSlot)
+
+TEST(
+	ModelTypeTest,
+	InAManagerItsHandlesResolveAFailedMaterialServesItsPlaceholderAndACachedModelWhoseMeshWasEvictedLoadsAgainInItsSlot)
 {
 	FRT_TEST_MEMORY_POOL();
 	CRecordingGeometryPool pool;
@@ -443,17 +473,26 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 	const SAssetId64 good = test::TestId(31u);
 	const SAssetId64 broken = test::TestId(32u);
 	SCookedModel model;
-	model.Imports = { { SGuid {}, MakeSubId(FlatMeshLabel) }, { test::TestGuid(31u), 0u }, { test::TestGuid(32u), 0u } };
+	model.Imports = {
+		{ SGuid {}, MakeSubId(FlatMeshLabel) },
+		{ test::TestGuid(31u), 0u },
+		{ test::TestGuid(32u), 0u }
+	};
 	model.MaterialImports = { 1u, 2u };
 	std::vector<uint8> header;
 	ASSERT_TRUE(WriteCookedModel(model, header));
 	const reflect::TypeId materialType = assets::detail::FindRefTypeId("frt.Material");
-	world.Catalog.Add(SAssetId { ModelGuid, MakeSubId(FlatMeshLabel) }, meshType, assets::detail::FindRefTypeId(MeshTypeName),
+	world.Catalog.Add(
+		SAssetId { ModelGuid, MakeSubId(FlatMeshLabel) }, meshType, assets::detail::FindRefTypeId(MeshTypeName),
 		"/Project/Test/Model.gltf#mesh:#flat");
 	world.AddChunks(meshId, QuadMeshChunks());
 	world.AddAsset(good, test::STestAssetTypes::BlobIndex, { "a material" }, EChunkCodec::None, materialType);
-	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "fail-decode: a material that does not load" }, EChunkCodec::None, materialType);
-	world.Catalog.Add(SAssetId { ModelGuid, 0u }, modelType, assets::detail::FindRefTypeId(ModelTypeName), "/Project/Test/Model.gltf");
+	world.AddAsset(
+		broken, test::STestAssetTypes::BlobIndex, { "fail-decode: a material that does not load" }, EChunkCodec::None,
+		materialType);
+	world.Catalog.Add(
+		SAssetId { ModelGuid, 0u }, modelType, assets::detail::FindRefTypeId(ModelTypeName),
+		"/Project/Test/Model.gltf");
 	world.AddChunks(modelId, { ChunkText(header) });
 	world.Catalog.AddHardDependency(modelId, meshId);
 	world.Catalog.AddHardDependency(modelId, good);
@@ -482,7 +521,8 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 		oldMesh = world.Table.Find(meshId);
 		ASSERT_EQ(world.StateOf(modelSlot), EAssetState::Ready);
 		ASSERT_EQ(world.StateOf(oldMesh), EAssetState::Ready);
-		ASSERT_EQ(world.Table.GetAssetId(modelSlot).Guid, ModelGuid) << "the slot carries the GUID the catalog hands out";
+		ASSERT_EQ(world.Table.GetAssetId(modelSlot).Guid, ModelGuid)
+			<< "the slot carries the GUID the catalog hands out";
 		const auto& payload = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(modelSlot));
 		EXPECT_EQ(payload.Mesh.Handle, oldMesh) << "the zero GUID names the model's own mesh:#flat";
 		{
@@ -533,12 +573,13 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 
 // ---------------- The Model builder's output (dev builds) ----------------
 
+
 namespace
 {
 class ModelTypeBuilderTest : public test::models::CModelProjectTest
-{
-};
+{};
 }
+
 
 TEST_F(ModelTypeBuilderTest, WhatTheModelBuilderMakesOfDuckDecodesIntoItsMeshAndItsTwoMaterialsInAssimpOrder)
 {

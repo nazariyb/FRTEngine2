@@ -29,6 +29,7 @@ namespace frt::assets
 template <typename T>
 class TAssetPtr;
 
+
 namespace detail
 {
 /**
@@ -44,6 +45,7 @@ struct TRefTypeIds
 };
 }
 
+
 // The game's mutable copy of a payload plus a TAssetPtr to its source, so the TAssetRefs it copied stay valid (§8.3).
 template <typename T>
 struct TAssetClone
@@ -56,6 +58,7 @@ struct TAssetClone
 	[[nodiscard]] T& operator* () noexcept { return Value; }
 	[[nodiscard]] const T& operator* () const noexcept { return Value; }
 };
+
 
 template <typename T>
 class TAssetPtr
@@ -107,7 +110,8 @@ public:
 	[[nodiscard]] static TAssetPtr FromSlot (HAsset Slot) noexcept
 	{
 		TAssetPtr pointer;
-		pointer.Slot = detail::MakeTypedRef(Slot, detail::TRefTypeIds<T>::GetType(), detail::TRefTypeIds<T>::GetRowType());
+		pointer.Slot =
+			detail::MakeTypedRef(Slot, detail::TRefTypeIds<T>::GetType(), detail::TRefTypeIds<T>::GetRowType());
 		return pointer;
 	}
 
@@ -150,7 +154,8 @@ public:
 	// Copies the payload (or placeholder) into Out; false, leaving Out alone, for an empty handle.
 	bool CopyTo (T& Out) const
 	{
-		static_assert(std::is_copy_assignable_v<T>, "TAssetPtr<T>::CopyTo assigns the payload: T must be copy-assignable");
+		static_assert(
+			std::is_copy_assignable_v<T>, "TAssetPtr<T>::CopyTo assigns the payload: T must be copy-assignable");
 		const T* payload = Get();
 		if (payload == nullptr)
 		{
@@ -166,6 +171,7 @@ public:
 private:
 	HAsset Slot;
 };
+
 
 static_assert(sizeof(TAssetPtr<int>) == 8u);
 

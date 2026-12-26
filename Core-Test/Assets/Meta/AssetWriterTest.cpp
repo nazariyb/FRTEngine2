@@ -85,8 +85,10 @@ std::vector<FString> Sorted (std::vector<FString> Files)
 
 void SetReadOnly (const std::filesystem::path& File, bool bReadOnly)
 {
-	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
-	std::filesystem::permissions(File, write, bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add);
+	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+		| std::filesystem::perms::others_write;
+	std::filesystem::permissions(
+		File, write, bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add);
 }
 }
 
@@ -97,7 +99,8 @@ TEST(AssetWriterTest, NothingIsWrittenWithoutTheWriterLock)
 	tree.Write("/Project/Камінь.png", "png");
 	const std::unique_ptr<CAssetWriter> writer = tree.MakeWriter(false);
 	SAssetWriteReport report;
-	const SVcsResult result = writer->Run(MakeOp({ WriteStep("/Project/Камінь.png.meta", MakeMetaText(SGuid::NewRandom())) }), report);
+	const SVcsResult result =
+		writer->Run(MakeOp({ WriteStep("/Project/Камінь.png.meta", MakeMetaText(SGuid::NewRandom())) }), report);
 	EXPECT_NE(result.Error, EVcsError::None);
 	EXPECT_FALSE(report.bChangedDisk);
 	EXPECT_FALSE(tree.Exists("/Project/Камінь.png.meta"));
@@ -111,7 +114,8 @@ TEST(AssetWriterTest, AnAssetAndItsMetaGoThroughEveryCallTogetherMetaFirst)
 	CWriterTree tree("Пара");
 	const SGuid guid = SGuid::NewRandom();
 	// Planned source first: the writer puts the meta first.
-	const SAssetOp op = MakeOp({ WriteStep("/Project/Б.png", "png bytes"), WriteStep("/Project/Б.png.meta", MakeMetaText(guid)) });
+	const SAssetOp op =
+		MakeOp({ WriteStep("/Project/Б.png", "png bytes"), WriteStep("/Project/Б.png.meta", MakeMetaText(guid)) });
 
 	tree.Writer->SetStopAfterStepForTest(1u);
 	SAssetWriteReport report;
@@ -163,9 +167,13 @@ TEST(AssetWriterTest, ARefusedCheckOutWritesNothing)
 		tree.Vcs.Refuse("CheckOut", refusal);
 
 		SAssetWriteReport report;
-		const SVcsResult result = tree.Writer->Run(MakeOp({ PathStep(EAssetOpStep::Move, "/Project/a.png", "/Project/b.png"),
-			PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"),
-			RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), before) }), report);
+		const SVcsResult result = tree.Writer->Run(
+			MakeOp({
+				PathStep(EAssetOpStep::Move, "/Project/a.png", "/Project/b.png"),
+				PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"),
+				RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), before)
+			}),
+			report);
 		EXPECT_EQ(result.Error, refusal) << static_cast<int>(refusal);
 		EXPECT_TRUE(report.bRefusedByVcs);
 		EXPECT_FALSE(report.bChangedDisk);
@@ -175,7 +183,8 @@ TEST(AssetWriterTest, ARefusedCheckOutWritesNothing)
 		EXPECT_FALSE(tree.JournalExists());
 		const std::vector<CRecordingVcsProvider::SCall> writes = tree.Vcs.GetWriteCalls();
 		ASSERT_EQ(writes.size(), 1u) << "nothing after the refusal";
-		EXPECT_EQ(Sorted(writes[0].Files), Sorted({ tree.VcsPath("/Project/a.png"), tree.VcsPath("/Project/a.png.meta") }))
+		EXPECT_EQ(
+			Sorted(writes[0].Files), Sorted({ tree.VcsPath("/Project/a.png"), tree.VcsPath("/Project/a.png.meta") }))
 			<< "the meta is checked out under its old name, with its source";
 	}
 }
@@ -190,7 +199,8 @@ TEST(AssetWriterTest, AReadOnlyFileUnderNoneIsRefusedAndKeepsItsAttribute)
 
 	const std::unique_ptr<CAssetWriter> writer = tree.MakeNoneWriter();
 	SAssetWriteReport report;
-	const SVcsResult result = writer->Run(MakeOp({ RewriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom()), before) }), report);
+	const SVcsResult result =
+		writer->Run(MakeOp({ RewriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom()), before) }), report);
 	EXPECT_EQ(result.Error, EVcsError::ReadOnly);
 	EXPECT_TRUE(report.bRefusedByVcs);
 	EXPECT_EQ(tree.Read("/Project/a.png.meta"), before);
@@ -207,9 +217,13 @@ TEST(AssetWriterTest, ARefusedMoveMovesAndRewritesNothing)
 	tree.Vcs.Refuse("Move", EVcsError::Busy);
 
 	SAssetWriteReport report;
-	const SVcsResult result = tree.Writer->Run(MakeOp({ PathStep(EAssetOpStep::Move, "/Project/a.png", "/Project/b.png"),
-		PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"),
-		RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), before) }), report);
+	const SVcsResult result = tree.Writer->Run(
+		MakeOp({
+			PathStep(EAssetOpStep::Move, "/Project/a.png", "/Project/b.png"),
+			PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"),
+			RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), before)
+		}),
+		report);
 	EXPECT_EQ(result.Error, EVcsError::Busy);
 	EXPECT_TRUE(report.bRefusedByVcs);
 	EXPECT_FALSE(report.bChangedDisk);
@@ -222,8 +236,13 @@ TEST(AssetWriterTest, ARefusedMoveMovesAndRewritesNothing)
 	const std::vector<CRecordingVcsProvider::SCall> writes = tree.Vcs.GetWriteCalls();
 	ASSERT_EQ(writes.size(), 2u);
 	EXPECT_EQ(writes[1].Name, "Move");
-	EXPECT_EQ(writes[1].Files, (std::vector<FString> { tree.VcsPath("/Project/a.png"), tree.VcsPath("/Project/b.png"),
-		tree.VcsPath("/Project/a.png.meta"), tree.VcsPath("/Project/b.png.meta") })) << "asset and meta in one call";
+	EXPECT_EQ(
+		writes[1].Files,
+		(std::vector<FString> {
+			tree.VcsPath("/Project/a.png"), tree.VcsPath("/Project/b.png"), tree.VcsPath("/Project/a.png.meta"),
+			tree.VcsPath("/Project/b.png.meta")
+		}))
+		<< "asset and meta in one call";
 }
 
 TEST(AssetWriterTest, AMoveAcrossProvidersAndAPathOutsideTheRootAreRefused)
@@ -235,7 +254,8 @@ TEST(AssetWriterTest, AMoveAcrossProvidersAndAPathOutsideTheRootAreRefused)
 	const FString plugin = FString::Format("/Plugin.{}/a.png", FStringView(test::meta::PluginName));
 
 	SAssetWriteReport report;
-	EXPECT_NE(writer->Run(MakeOp({ PathStep(EAssetOpStep::Move, "/Project/a.png", plugin) }), report).Error, EVcsError::None);
+	EXPECT_NE(
+		writer->Run(MakeOp({ PathStep(EAssetOpStep::Move, "/Project/a.png", plugin) }), report).Error, EVcsError::None);
 	EXPECT_TRUE(report.bRefusedByVcs) << "VCS002: two repositories cannot move one file";
 	EXPECT_TRUE(tree.Exists("/Project/a.png"));
 	EXPECT_EQ(writer->FindProvider(plugin), &pluginVcs);
@@ -243,7 +263,9 @@ TEST(AssetWriterTest, AMoveAcrossProvidersAndAPathOutsideTheRootAreRefused)
 
 	tree.Write("/Engine/x.png", "png");
 	EXPECT_EQ(writer->FindProvider("/Engine/x.png"), nullptr) << "/Engine has its own owner root";
-	EXPECT_NE(writer->Run(MakeOp({ WriteStep("/Engine/x.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error, EVcsError::None);
+	EXPECT_NE(
+		writer->Run(MakeOp({ WriteStep("/Engine/x.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error,
+		EVcsError::None);
 	EXPECT_FALSE(tree.Exists("/Engine/x.png.meta"));
 	EXPECT_TRUE(tree.Vcs.GetCalls().empty());
 	EXPECT_TRUE(pluginVcs.GetCalls().empty());
@@ -258,12 +280,15 @@ TEST(AssetWriterTest, ARefusedAddLeavesTheOpForTheLockHoldersRollForward)
 	const SGuid guid = SGuid::NewRandom();
 	tree.Vcs.Refuse("Add", EVcsError::Offline);
 	SAssetWriteReport report;
-	EXPECT_EQ(tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(guid)) }), report).Error, EVcsError::Offline);
+	EXPECT_EQ(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(guid)) }), report).Error,
+		EVcsError::Offline);
 	EXPECT_TRUE(report.bRefusedByVcs);
 	EXPECT_TRUE(report.bChangedDisk);
 	EXPECT_TRUE(report.bLeftUnfinished);
 	ASSERT_TRUE(tree.Writer->GetUnfinished().has_value());
-	EXPECT_EQ(tree.Writer->GetUnfinished()->AddFiles, (std::vector<FString> { "/Project/a.png.meta", "/Project/a.png" }));
+	EXPECT_EQ(
+		tree.Writer->GetUnfinished()->AddFiles, (std::vector<FString> { "/Project/a.png.meta", "/Project/a.png" }));
 
 	tree.Vcs.Refuse("Add", EVcsError::None);
 	FString error;
@@ -289,7 +314,9 @@ TEST(AssetWriterTest, RunFinishesAnUnfinishedOpBeforeItsOwnAndGivesItsOwnBackToB
 	tree.Write("/Project/a.png", "png");
 	tree.Write("/Project/b.png", "png");
 	tree.Writer->SetStopAfterStepForTest(0u);
-	EXPECT_NE(tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())) })).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())) })).Error,
+		EVcsError::None);
 	EXPECT_FALSE(tree.Exists("/Project/a.png.meta"));
 	ASSERT_TRUE(tree.Writer->GetUnfinished().has_value());
 
@@ -346,15 +373,30 @@ TEST(AssetWriterTest, AnOpThatAReplayCouldNotRedoIsRefused)
 	tree.Write("/Project/x.png", "x");
 	tree.Write("/Project/y.png", "y");
 	const std::vector<SAssetOp> refused = {
-		MakeOp({ PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/t.png"), PathStep(EAssetOpStep::Move, "/Project/y.png", "/Project/x.png"),
-			PathStep(EAssetOpStep::Move, "/Project/t.png", "/Project/y.png") }),
-		MakeOp({ WriteStep("/Project/x.png.meta", MakeMetaText(SGuid::NewRandom())),
-			PathStep(EAssetOpStep::Move, "/Project/x.png.meta", "/Project/q.png.meta") }),
-		MakeOp({ WriteStep("/Project/x.png.meta", MakeMetaText(SGuid::NewRandom())), WriteStep("/Project/X.png.meta", MakeMetaText(SGuid::NewRandom())) }),
-		MakeOp({ PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/t.png"), PathStep(EAssetOpStep::Trash, "/Project/T.png") }),
+		MakeOp({
+			PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/t.png"),
+			PathStep(EAssetOpStep::Move, "/Project/y.png", "/Project/x.png"),
+			PathStep(EAssetOpStep::Move, "/Project/t.png", "/Project/y.png")
+		}),
+		MakeOp({
+			WriteStep("/Project/x.png.meta", MakeMetaText(SGuid::NewRandom())),
+			PathStep(EAssetOpStep::Move, "/Project/x.png.meta", "/Project/q.png.meta")
+		}),
+		MakeOp({
+			WriteStep("/Project/x.png.meta", MakeMetaText(SGuid::NewRandom())),
+			WriteStep("/Project/X.png.meta", MakeMetaText(SGuid::NewRandom()))
+		}),
+		MakeOp({
+			PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/t.png"),
+			PathStep(EAssetOpStep::Trash, "/Project/T.png")
+		}),
 		MakeOp({ PathStep(EAssetOpStep::CopyFile, "/Project/x.png", "/Project/c.png") }),
-		MakeOp({ SAssetOpStep { EAssetOpStep::WriteFile, "/Project/x.png.meta", FString(), std::vector<uint8>(record_frames::MaxPayloadBytes, uint8('a')),
-			hash::SContentHash() } }),
+		MakeOp({
+			SAssetOpStep {
+				EAssetOpStep::WriteFile, "/Project/x.png.meta", FString(),
+				std::vector<uint8>(record_frames::MaxPayloadBytes, uint8('a')), hash::SContentHash()
+			}
+		}),
 	};
 	for (size_t index = 0u; index < refused.size(); ++index)
 	{
@@ -373,20 +415,29 @@ TEST(AssetWriterTest, AnOpThatAReplayCouldNotRedoIsRefused)
 	// A case-only rename, then the rewrite of its meta under the new spelling, is one file in each role.
 	const FString meta = MakeMetaText(SGuid::NewRandom());
 	tree.Write("/Project/x.png.meta", meta);
-	EXPECT_EQ(tree.Writer->Run(MakeOp({ PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/X.png"),
-		PathStep(EAssetOpStep::Move, "/Project/x.png.meta", "/Project/X.png.meta"),
-		RewriteStep("/Project/X.png.meta", MakeMetaText(SGuid::NewRandom(), { "/Project/old.png" }), meta) })).Error, EVcsError::None);
+	EXPECT_EQ(
+		tree.Writer->Run(MakeOp({
+			PathStep(EAssetOpStep::Move, "/Project/x.png", "/Project/X.png"),
+			PathStep(EAssetOpStep::Move, "/Project/x.png.meta", "/Project/X.png.meta"),
+			RewriteStep("/Project/X.png.meta", MakeMetaText(SGuid::NewRandom(), { "/Project/old.png" }), meta)
+		})).Error,
+		EVcsError::None);
 	EXPECT_TRUE(tree.IsSpelled("/Project/X.png"));
 	EXPECT_TRUE(tree.IsSpelled("/Project/X.png.meta"));
-	EXPECT_EQ(tree.ReadMeta("/Project/X.png.meta").value_or(SAssetMeta()).FormerPaths, std::vector<FString> { "/Project/old.png" });
+	EXPECT_EQ(
+		tree.ReadMeta("/Project/X.png.meta").value_or(SAssetMeta()).FormerPaths,
+		std::vector<FString> { "/Project/old.png" });
 }
 
 TEST(AssetWriterTest, TheExpectedWritesAreTheBytesInHand)
 {
 	const FString meta = MakeMetaText(SGuid::NewRandom());
-	const SAssetOp op = MakeOp({ PathStep(EAssetOpStep::Move, "/Project/a.png", "/Project/b.png"),
-		PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"), WriteStep("/Project/b.png.meta", meta),
-		PathStep(EAssetOpStep::CopyFile, "/Project/b.png", "/Project/c.png"), PathStep(EAssetOpStep::Trash, "/Project/d.png") });
+	const SAssetOp op = MakeOp({
+		PathStep(EAssetOpStep::Move, "/Project/a.png", "/Project/b.png"),
+		PathStep(EAssetOpStep::Move, "/Project/a.png.meta", "/Project/b.png.meta"),
+		WriteStep("/Project/b.png.meta", meta), PathStep(EAssetOpStep::CopyFile, "/Project/b.png", "/Project/c.png"),
+		PathStep(EAssetOpStep::Trash, "/Project/d.png")
+	});
 	std::vector<FString> visited;
 	ForEachExpectedWrite(op, [&] (FStringView Path, const hash::SContentHash& Hash, uint64 Size)
 	{
@@ -410,8 +461,10 @@ TEST(AssetWriterTest, AFirstRunGivesBackAWholeOpWhoseFileChangedSinceItWasPlanne
 	const FString b = MakeMetaText(SGuid::NewRandom());
 	tree.Write("/Project/a.png.meta", a);
 	tree.Write("/Project/b.png.meta", b);
-	const SAssetOp op = MakeOp({ RewriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom()), a),
-		RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), b) });
+	const SAssetOp op = MakeOp({
+		RewriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom()), a),
+		RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), b)
+	});
 	const FString pulled = MakeMetaText(SGuid::NewRandom());
 	tree.Write("/Project/b.png.meta", pulled);   // a pull, after the plan
 
@@ -429,10 +482,15 @@ TEST(AssetWriterTest, AFirstRunGivesBackAWholeOpWhoseFileChangedSinceItWasPlanne
 	// A create whose meta exists by now (in another spelling too), and a meta whose source has gone with its folder.
 	tree.Write("/Project/c.png", "png");
 	tree.Write("/Project/C.PNG.META", MakeMetaText(SGuid::NewRandom()));
-	EXPECT_NE(tree.Writer->Run(MakeOp({ WriteStep("/Project/c.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/c.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error,
+		EVcsError::None);
 	EXPECT_TRUE(report.bStale);
 	EXPECT_TRUE(tree.IsSpelled("/Project/C.PNG.META"));
-	EXPECT_NE(tree.Writer->Run(MakeOp({ WriteStep("/Project/Gone/d.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/Gone/d.png.meta", MakeMetaText(SGuid::NewRandom())) }), report)
+			.Error,
+		EVcsError::None);
 	EXPECT_TRUE(report.bStale);
 	std::error_code ec;
 	EXPECT_FALSE(std::filesystem::exists(tree.Abs("/Project/Gone"), ec)) << "no folder is made for a meta";
@@ -446,7 +504,9 @@ TEST(AssetWriterTest, AReplayKeepsAMetaThatArrivedAfterTheCrashAndNeverAddsIt)
 	CWriterTree tree("Після збою");
 	tree.Write("/Project/a.png", "png");
 	tree.Writer->SetStopAfterStepForTest(0u);
-	EXPECT_NE(tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())) })).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())) })).Error,
+		EVcsError::None);
 	ASSERT_TRUE(tree.Writer->GetUnfinished().has_value());
 	const FString pulled = MakeMetaText(SGuid::NewRandom());
 	tree.Write("/Project/a.png.meta", pulled);
@@ -471,8 +531,12 @@ TEST(AssetWriterTest, AReplayKeepsAMetaThatArrivedAfterTheCrashAndNeverAddsIt)
 	tree.Write("/Project/b.png", "png");
 	tree.Write("/Project/b.png.meta", before);
 	tree.Writer->SetStopAfterStepForTest(0u);
-	EXPECT_NE(tree.Writer->Run(MakeOp({ RewriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom()), before),
-		RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), before) })).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({
+			RewriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom()), before),
+			RewriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()), before)
+		})).Error,
+		EVcsError::None);
 	const FString edited = MakeMetaText(SGuid::NewRandom());
 	tree.Write("/Project/a.png.meta", edited);
 	std::error_code ec;
@@ -491,7 +555,9 @@ TEST(AssetWriterTest, AMetaThatArrivesBetweenThePlanAndTheRunIsKept)
 	const FString delivered = MakeMetaText(SGuid::NewRandom());
 	tree.Writer->SetBeforeRunForTest([&] (const SAssetOp&) { tree.Write("/Project/a.png.meta", delivered); });
 	SAssetWriteReport report;
-	EXPECT_NE(tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error,
+		EVcsError::None);
 	EXPECT_TRUE(report.bStale);
 	EXPECT_EQ(tree.Read("/Project/a.png.meta"), delivered);
 	EXPECT_TRUE(tree.Vcs.GetCalls().empty());
@@ -526,8 +592,12 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 	const FString delivered = MakeMetaText(SGuid::NewRandom());
 	tree.Vcs.SetDuringNextCheckOut([&] { tree.Write("/Project/a.png.meta", delivered); });
 	SAssetWriteReport report;
-	const SVcsResult result = tree.Writer->Run(MakeOp({ WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())),
-		WriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom())) }), report);
+	const SVcsResult result = tree.Writer->Run(
+		MakeOp({
+			WriteStep("/Project/a.png.meta", MakeMetaText(SGuid::NewRandom())),
+			WriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom()))
+		}),
+		report);
 	EXPECT_NE(result.Error, EVcsError::None) << "not run as planned";
 	EXPECT_TRUE(report.bStale);
 	EXPECT_TRUE(report.bChangedDisk);
@@ -538,7 +608,9 @@ TEST(AssetWriterTest, AMetaThatLandsWhileTheOpRunsIsKeptAndTheOpFailsStale)
 	EXPECT_FALSE(tree.JournalExists()) << "the op is finished";
 	for (const CRecordingVcsProvider::SCall& call : tree.Vcs.GetWriteCalls())
 	{
-		EXPECT_FALSE(call.Name == "Add" && std::count(call.Files.begin(), call.Files.end(), tree.VcsPath("/Project/a.png.meta")) != 0)
+		EXPECT_FALSE(
+			call.Name == "Add"
+			&& std::count(call.Files.begin(), call.Files.end(), tree.VcsPath("/Project/a.png.meta")) != 0)
 			<< "a meta this op did not write is not its to add";
 	}
 }
@@ -552,7 +624,8 @@ TEST(AssetWriterTest, ARewriteOfAnOrphanMetaIsWrittenThoughItHasNoSource)
 	tree.Write("/Project/Gone.png.meta", before);
 	const FString after = MakeMetaText(SGuid::NewRandom(), { "/Project/old.png" });
 	SAssetWriteReport report;
-	const SVcsResult result = tree.Writer->Run(MakeOp({ RewriteStep("/Project/Gone.png.meta", after, before) }), report);
+	const SVcsResult result =
+		tree.Writer->Run(MakeOp({ RewriteStep("/Project/Gone.png.meta", after, before) }), report);
 	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
 	EXPECT_FALSE(report.bStale);
 	EXPECT_EQ(tree.Read("/Project/Gone.png.meta"), after);
@@ -568,7 +641,8 @@ TEST(AssetWriterTest, OnACaseSensitiveMountTheFoldPairsAMetaAndAFolderIsNoFile)
 	{
 		GTEST_SKIP() << "the per-directory case-sensitive attribute cannot be set here";
 	}
-	tree.Mounts = test::meta::ResolveMounts(tree.Tree.EngineDir(), tree.Tree.EngineContent(), tree.Tree.EngineConfig(), tree.Tree.ProjectDir());
+	tree.Mounts = test::meta::ResolveMounts(
+		tree.Tree.EngineDir(), tree.Tree.EngineContent(), tree.Tree.EngineConfig(), tree.Tree.ProjectDir());
 	tree.Writer = tree.MakeWriter();
 	ASSERT_TRUE(tree.Mounts.Find("Project")->Volume.bCaseSensitive);
 
@@ -592,7 +666,9 @@ TEST(AssetWriterTest, OnACaseSensitiveMountTheFoldPairsAMetaAndAFolderIsNoFile)
 
 	tree.Write("/Project/b.png", "png");
 	tree.Write("/Project/b.PNG.META", MakeMetaText(SGuid::NewRandom()));
-	EXPECT_NE(tree.Writer->Run(MakeOp({ WriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error, EVcsError::None);
+	EXPECT_NE(
+		tree.Writer->Run(MakeOp({ WriteStep("/Project/b.png.meta", MakeMetaText(SGuid::NewRandom())) }), report).Error,
+		EVcsError::None);
 	EXPECT_TRUE(report.bStale);
 	EXPECT_FALSE(tree.IsSpelled("/Project/b.png.meta"));
 }

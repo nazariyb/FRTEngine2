@@ -46,6 +46,7 @@ inline void WriteFile (const std::filesystem::path& Path, FStringView Text)
 	ASSERT_TRUE(platform::WriteFileBytes(Path, Text.AsBytes())) << FString::FromPath(Path).CStr();
 }
 
+
 /**
  * <temp>/.../<Name> with Engine/{Content,Config} and Проєкт 项目/{Content,Config}; plugins on demand. Rule files and
  * content are written with the members below; Resolve gives the mount table of the tree as it is then.
@@ -64,14 +65,31 @@ public:
 
 	[[nodiscard]] std::filesystem::path EngineRules () const { return Tree.EngineConfig() / "Assets.yml"; }
 	[[nodiscard]] std::filesystem::path ProjectRules () const { return Tree.ProjectDir() / "Config" / "Assets.yml"; }
-	[[nodiscard]] std::filesystem::path PluginDir (FStringView Plugin) const { return Tree.ProjectDir() / "Plugins" / Plugin.ToPath(); }
+
+	[[nodiscard]] std::filesystem::path PluginDir (FStringView Plugin) const
+	{
+		return Tree.ProjectDir() / "Plugins" / Plugin.ToPath();
+	}
 
 	void WriteEngineRules (FStringView Text) const { WriteFile(EngineRules(), Text); }
 	void WriteProjectRules (FStringView Text) const { WriteFile(ProjectRules(), Text); }
-	void WritePluginRules (FStringView Plugin, FStringView Text) const { WriteFile(PluginDir(Plugin) / "Config" / "Assets.yml", Text); }
+
+	void WritePluginRules (FStringView Plugin, FStringView Text) const
+	{
+		WriteFile(PluginDir(Plugin) / "Config" / "Assets.yml", Text);
+	}
+
 	// Relative: below the mount's content directory, '/' separated.
-	void WriteEngineContent (FStringView Relative, FStringView Text = "x") const { WriteFile(Tree.EngineContent() / Relative.ToPath(), Text); }
-	void WriteProjectContent (FStringView Relative, FStringView Text = "x") const { WriteFile(Tree.ProjectContent() / Relative.ToPath(), Text); }
+	void WriteEngineContent (FStringView Relative, FStringView Text = "x") const
+	{
+		WriteFile(Tree.EngineContent() / Relative.ToPath(), Text);
+	}
+
+	void WriteProjectContent (FStringView Relative, FStringView Text = "x") const
+	{
+		WriteFile(Tree.ProjectContent() / Relative.ToPath(), Text);
+	}
+
 	void WritePluginContent (FStringView Plugin, FStringView Relative, FStringView Text = "x") const
 	{
 		WriteFile(PluginDir(Plugin) / "Content" / Relative.ToPath(), Text);
@@ -90,9 +108,12 @@ public:
 	discovery::CDiscoveryTree Tree;
 };
 
+
 inline uint32 CountCode (std::span<const SDiagnostic> Diagnostics, uint32 Code)
 {
-	return static_cast<uint32>(std::count_if(Diagnostics.begin(), Diagnostics.end(), [Code] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Code; }));
+	return static_cast<uint32>(std::count_if(
+		Diagnostics.begin(), Diagnostics.end(),
+		[Code] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Code; }));
 }
 
 // "file:line: message" lines, for failure messages.
@@ -101,8 +122,9 @@ inline FString DescribeDiagnostics (std::span<const SDiagnostic> Diagnostics)
 	FString text;
 	for (const SDiagnostic& diagnostic : Diagnostics)
 	{
-		text += FString::Format("\n  [{}] {} {}:{}:{}: {}", FormatDiagnosticCode(diagnostic.Code), diagnostic.Subject, diagnostic.File, diagnostic.Line,
-			diagnostic.Column, diagnostic.Message);
+		text += FString::Format(
+			"\n  [{}] {} {}:{}:{}: {}", FormatDiagnosticCode(diagnostic.Code), diagnostic.Subject, diagnostic.File,
+			diagnostic.Line, diagnostic.Column, diagnostic.Message);
 	}
 	return text;
 }

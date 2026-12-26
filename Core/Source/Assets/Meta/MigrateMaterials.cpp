@@ -101,7 +101,8 @@ constexpr int32 HeaderVersion = 4;
 [[nodiscard]] bool IsLegacyMaterialPath (FStringView MountPath) noexcept
 {
 	const FStringView leaf = GetMountPathLeaf(MountPath);
-	return leaf.Len() > LegacyMaterialExtension.Len() && leaf.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension);
+	return leaf.Len() > LegacyMaterialExtension.Len()
+		&& leaf.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension);
 }
 
 // "/Project/A/X.frtmat.yml" -> "X": the material's name as the `.frt` it becomes gives it (its stem).
@@ -125,7 +126,12 @@ constexpr int32 HeaderVersion = 4;
 }
 
 // A problem about Subject (a mount path), its File relative to the owner root when Mounts knows the mount.
-[[nodiscard]] SDiagnostic MakeProblem (const CMountTable& Mounts, ESeverity Severity, uint32 Code, FStringView Subject, FString Message)
+[[nodiscard]] SDiagnostic MakeProblem (
+	const CMountTable& Mounts,
+	ESeverity Severity,
+	uint32 Code,
+	FStringView Subject,
+	FString Message)
 {
 	SDiagnostic problem;
 	problem.Severity = Severity;
@@ -171,31 +177,37 @@ constexpr int32 HeaderVersion = 4;
 // write is never planned (DocumentWriters.h), in DocumentWriters' words.
 [[nodiscard]] FString DescribeTooLarge (FStringView MountPath, const SAssetOpStep& Step)
 {
-	return FString::Format("{} would be {} MiB written, past the {} MiB the operation journal holds in one step", ToDisplayText(MountPath),
+	return FString::Format(
+		"{} would be {} MiB written, past the {} MiB the operation journal holds in one step", ToDisplayText(MountPath),
 		(Step.Bytes.size() + (1u << 20u) - 1u) >> 20u, record_frames::MaxPayloadBytes >> 20u);
 }
+
 
 // One legacy material of the root, as planned.
 struct SLegacyMaterial
 {
-	FString MountPath;                 // "/Project/Models/Duck/Duck_mat0.frtmat.yml"
-	std::filesystem::path File;        // its absolute path
-	SGuid Guid;                        // its meta's; invalid while it has none
+	FString MountPath;            // "/Project/Models/Duck/Duck_mat0.frtmat.yml"
+	std::filesystem::path File;   // its absolute path
+	SGuid Guid;                   // its meta's; invalid while it has none
 	SRecordId Record;
-	FString Bytes;                     // as read, the precondition of its write
+	FString Bytes;   // as read, the precondition of its write
 	hash::SContentHash Hash;
-	FString Text;                      // Bytes decoded
+	FString Text;   // Bytes decoded
 	int32 Version = 0;
-	SLegacyMaterialRead Read;          // the conversion (resolver form)
-	FString NewText;                   // what is written
-	FString NewPath;                   // documents: X.frt
+	SLegacyMaterialRead Read;   // the conversion (resolver form)
+	FString NewText;            // what is written
+	FString NewPath;            // documents: X.frt
 };
+
 
 // A failed read as a person reads it: "<field>: <why>", or the message alone.
 [[nodiscard]] FString DescribeReadFailure (const SDiagnostic& Failure)
 {
-	return Failure.FieldPath.IsEmpty() ? Failure.Message : FString::Format("{}: {}", Failure.FieldPath, Failure.Message);
+	return Failure.FieldPath.IsEmpty()
+		? Failure.Message
+		: FString::Format("{}: {}", Failure.FieldPath, Failure.Message);
 }
+
 
 /**
  * What both steps share over one root: the registry's live view (its records also name the decided textures' files), the
@@ -208,8 +220,7 @@ public:
 		: Context(InContext)
 		, Step(InStep)
 		, Comparer(InContext)
-	{
-	}
+	{}
 
 	// False, with Out.Error, when the step cannot run at all (no registry, recordings that do not read).
 	bool Open ()
@@ -221,7 +232,8 @@ public:
 		}
 		if (GetMaterialType() == reflect::InvalidTypeId)
 		{
-			Out.Error = FString::Format("migrate {}: {} is not registered in this build", Step, reflect::TTypeTraits<SMaterialData>::Name);
+			Out.Error = FString::Format(
+				"migrate {}: {} is not registered in this build", Step, reflect::TTypeTraits<SMaterialData>::Name);
 			return false;
 		}
 		for (const std::filesystem::path& file : Context.MaterialUseFiles)
@@ -231,7 +243,8 @@ public:
 			FString error;
 			if (!text.has_value() || !graphics::ReadMaterialUses(text->View(), uses, error))
 			{
-				Out.Error = FString::Format("migrate {}: --material-uses: {}: {}", Step, FString::FromPath(file, EPathStyle::Generic),
+				Out.Error = FString::Format(
+					"migrate {}: --material-uses: {}: {}", Step, FString::FromPath(file, EPathStyle::Generic),
 					text.has_value() ? error.View() : FStringView("cannot be read"));
 				return false;
 			}
@@ -243,7 +256,9 @@ public:
 					continue;   // a requested path that resolved to nothing: no material of a root
 				}
 				std::vector<graphics::SMaterialUse>& ofGuid = Uses[use.Guid];
-				if (std::none_of(ofGuid.begin(), ofGuid.end(), [&] (const graphics::SMaterialUse& U) { return U.DefaultHash == use.DefaultHash; }))
+				if (std::none_of(
+					ofGuid.begin(), ofGuid.end(),
+					[&] (const graphics::SMaterialUse& U) { return U.DefaultHash == use.DefaultHash; }))
 				{
 					ofGuid.push_back(std::move(use));
 				}
@@ -263,7 +278,8 @@ public:
 		view.ForEachFile([&] (uint32 Row)
 		{
 			SFileData file;
-			if (!view.GetFile(Row, file) || file.Class != EFileClass::Asset || !IsLegacyMaterialPath(file.MountPath) || !IsOwnMount(file.Mount))
+			if (!view.GetFile(Row, file) || file.Class != EFileClass::Asset || !IsLegacyMaterialPath(file.MountPath)
+				|| !IsOwnMount(file.Mount))
 			{
 				return;
 			}
@@ -317,8 +333,11 @@ public:
 		std::optional<FString> text = bytes.has_value() ? platform::DecodeTextFile(*bytes) : std::nullopt;
 		if (!text.has_value() || !text->IsValidUtf8())
 		{
-			Refuse(Material.MountPath, FString::Format("{} cannot be read as text (gone, changing while read, or not UTF-8)",
-				ToDisplayText(Material.MountPath)));
+			Refuse(
+				Material.MountPath,
+				FString::Format(
+					"{} cannot be read as text (gone, changing while read, or not UTF-8)",
+					ToDisplayText(Material.MountPath)));
 			return false;
 		}
 		Material.Hash = hash::HashContent(bytes->View().AsBytes());
@@ -345,20 +364,24 @@ public:
 			SDiagnostic error;
 			if (!reflect::ParseYaml(Material.Text, legacy, &error))
 			{
-				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, Material.MountPath, FString::Format(
-					"{} is not YAML FRT reads: {}", ToDisplayText(Material.MountPath), error.Message));
+				SDiagnostic problem = MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, Material.MountPath,
+					FString::Format("{} is not YAML FRT reads: {}", ToDisplayText(Material.MountPath), error.Message));
 				problem.Line = error.Line;
 				problem.Column = error.Column;
 				RefuseWith(Material.MountPath, std::move(problem));
 				return false;
 			}
 		}
-		Material.Read = ConvertLegacyMaterialTree(legacy, Material.MountPath, [this] (FStringView MountPath) { return ResolveTexture(MountPath); });
+		Material.Read = ConvertLegacyMaterialTree(
+			legacy, Material.MountPath, [this] (FStringView MountPath) { return ResolveTexture(MountPath); });
 		Material.Read.bHasComments = HasLegacyMaterialComments(Material.Text);
 		if (Material.Read.Error.has_value())
 		{
-			SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, Material.MountPath, FString::Format(
-				"{} cannot be converted: {}", ToDisplayText(Material.MountPath), Material.Read.Error->Message));
+			SDiagnostic problem = MakeProblem(
+				*Context.Mounts, ESeverity::Error, 0u, Material.MountPath,
+				FString::Format(
+					"{} cannot be converted: {}", ToDisplayText(Material.MountPath), Material.Read.Error->Message));
 			problem.FieldPath = Material.Read.Error->FieldPath;
 			problem.Line = Material.Read.Error->Line;
 			problem.Column = Material.Read.Error->Column;
@@ -369,11 +392,16 @@ public:
 		{
 			for (const SLegacyTextureRef& reference : Material.Read.LegacyRefs)
 			{
-				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, Material.MountPath, reference.MountPath.IsEmpty()
-					? FString::Format("{}: {} names '{}', which is no file under a mount: give it a texture of the project", ToDisplayText(Material.MountPath),
-						reference.FieldPath, reference.Text)
-					: FString::Format("{}: {} names '{}' ({}), which resolves to no asset with a meta: add the texture or fix the path",
-						ToDisplayText(Material.MountPath), reference.FieldPath, reference.Text, reference.MountPath));
+				SDiagnostic problem = MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, Material.MountPath,
+					reference.MountPath.IsEmpty()
+						? FString::Format(
+							"{}: {} names '{}', which is no file under a mount: give it a texture of the project",
+							ToDisplayText(Material.MountPath), reference.FieldPath, reference.Text)
+						: FString::Format(
+							"{}: {} names '{}' ({}), which resolves to no asset with a meta: add the texture or fix the path",
+							ToDisplayText(Material.MountPath), reference.FieldPath, reference.Text,
+							reference.MountPath));
 				problem.FieldPath = reference.FieldPath;
 				problem.Line = reference.Line;
 				problem.Column = reference.Column;
@@ -387,7 +415,12 @@ public:
 
 	// The read the Material builder and the asset type make of a v4 tree of Material, over Default
 	// (CMaterialMigrationCompare::ReadDocument, against Material's file).
-	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterialFields& Default, SMaterialFields& Live, SDiagnostic& Error) const
+	bool ReadDocument (
+		HDataNode Root,
+		const SLegacyMaterial& Material,
+		const SMaterialFields& Default,
+		SMaterialFields& Live,
+		SDiagnostic& Error) const
 	{
 		return Comparer.ReadDocument(Root, Material.MountPath, Material.File, Default, Live, Error);
 	}
@@ -403,14 +436,19 @@ public:
 	[[nodiscard]] std::vector<SMaterialCompareDefault> GetDefaults (const SGuid& Guid) const
 	{
 		const auto found = Uses.find(Guid);
-		return CMaterialMigrationCompare::GetDefaults(found != Uses.end() ? std::span<const graphics::SMaterialUse>(found->second)
-			: std::span<const graphics::SMaterialUse>());
+		return CMaterialMigrationCompare::GetDefaults(
+			found != Uses.end()
+				? std::span<const graphics::SMaterialUse>(found->second)
+				: std::span<const graphics::SMaterialUse>());
 	}
 
 	// Both reads of Material over each of its defaults (CMaterialMigrationCompare::Compare): Compared counts the defaults
 	// they agree over, Difference names the first that differs (and what), and Failed holds a read that fails, which leaves
 	// nothing to compare (neither read depends on the default for that, so the first default tells).
-	[[nodiscard]] SMaterialComparison Compare (const SLegacyMaterial& Material, FMaterialFieldsRead ReadOld, FMaterialFieldsRead ReadNew) const
+	[[nodiscard]] SMaterialComparison Compare (
+		const SLegacyMaterial& Material,
+		FMaterialFieldsRead ReadOld,
+		FMaterialFieldsRead ReadNew) const
 	{
 		return CMaterialMigrationCompare::Compare(GetDefaults(Material.Guid), ReadOld, ReadNew);
 	}
@@ -423,12 +461,17 @@ public:
 	 */
 	void RefuseUnread (const SLegacyMaterial& Material, const SDiagnostic& Failure, bool bOld)
 	{
-		SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, Material.MountPath, bOld
-			? FString::Format("{}: the legacy read fails ({}), so the two reads cannot be compared: settle it by hand, then run migrate {} again",
-				ToDisplayText(Material.MountPath), DescribeReadFailure(Failure), Step)
-			: FString::Format("{}: {}: {} does not read the value as written, so the two reads cannot be compared: write it as the "
-				"document form takes it by hand, then run migrate {} again", ToDisplayText(Material.MountPath), DescribeReadFailure(Failure),
-				reflect::TTypeTraits<SMaterialData>::Name, Step));
+		SDiagnostic problem = MakeProblem(
+			*Context.Mounts, ESeverity::Error, 0u, Material.MountPath,
+			bOld
+				? FString::Format(
+					"{}: the legacy read fails ({}), so the two reads cannot be compared: settle it by hand, then run migrate {} again",
+					ToDisplayText(Material.MountPath), DescribeReadFailure(Failure), Step)
+				: FString::Format(
+					"{}: {}: {} does not read the value as written, so the two reads cannot be compared: write it as the "
+					"document form takes it by hand, then run migrate {} again",
+					ToDisplayText(Material.MountPath), DescribeReadFailure(Failure),
+					reflect::TTypeTraits<SMaterialData>::Name, Step));
 		problem.FieldPath = Failure.FieldPath;
 		problem.Line = Failure.Line;
 		problem.Column = Failure.Column;
@@ -440,14 +483,18 @@ public:
 	{
 		if (HasRecordings())
 		{
-			Print(FString::Format("  comparing over SMaterial{{}} and the {} use(s) recorded in {} file(s) (--material-uses)", UseCount,
+			Print(FString::Format(
+				"  comparing over SMaterial{{}} and the {} use(s) recorded in {} file(s) (--material-uses)", UseCount,
 				Context.MaterialUseFiles.size()));
 		}
 		else
 		{
-			Print(FString::Format("  comparing over SMaterial{{}} alone (no --material-uses: {})", Step == MaterialRefsStep
-				? FStringView("a partial colour is refused, since its missing component came from a caller's default no recording names")
-				: FStringView("no recorded default")));
+			Print(FString::Format(
+				"  comparing over SMaterial{{}} alone (no --material-uses: {})",
+				Step == MaterialRefsStep
+					? FStringView(
+						"a partial colour is refused, since its missing component came from a caller's default no recording names")
+					: FStringView("no recorded default")));
 		}
 	}
 
@@ -473,15 +520,9 @@ public:
 	 * op the writer or the VCS refused, prints none of them: its Error, Refused and problems say what happened instead, so
 	 * neither a person nor a `--json` reader counts a conversion or a rename that was not written.
 	 */
-	void Report (FString Line)
-	{
-		Reports.push_back({ std::move(Line), std::nullopt });
-	}
+	void Report (FString Line) { Reports.push_back({ std::move(Line), std::nullopt }); }
 
-	void ReportJson (json::CJsonObject Object)
-	{
-		Reports.push_back({ FString(), std::move(Object) });
-	}
+	void ReportJson (json::CJsonObject Object) { Reports.push_back({ FString(), std::move(Object) }); }
 
 	void PrintReports ()
 	{
@@ -521,7 +562,8 @@ public:
 	// A difference: the root is aborted before anything is written.
 	SMigrateResult Abort (const SLegacyMaterial& Material, FStringView Difference)
 	{
-		Out.Error = FString::Format("{}: the two reads differ {}; nothing in {} was written (settle it by hand, then run migrate {} again)",
+		Out.Error = FString::Format(
+			"{}: the two reads differ {}; nothing in {} was written (settle it by hand, then run migrate {} again)",
 			ToDisplayText(Material.MountPath), Difference, Context.RootMountPath, Step);
 		Out.bComplete = false;
 		Out.Changed = 0u;
@@ -537,7 +579,8 @@ public:
 	{
 		if (Context.Writer == nullptr)
 		{
-			Out.Error = FString::Format("migrate {}: no writer for {} (a read-only run cannot migrate)", Step, Context.RootMountPath);
+			Out.Error = FString::Format(
+				"migrate {}: no writer for {} (a read-only run cannot migrate)", Step, Context.RootMountPath);
 			return false;
 		}
 		SAssetCommandResult result = RunAssetOp(*Context.Writer, std::move(Op));
@@ -562,11 +605,13 @@ public:
 		return std::move(Out);
 	}
 
+
 	struct SReport
 	{
 		FString Line;
 		std::optional<json::CJsonObject> Json;
 	};
+
 
 	const SMigrateContext& Context;
 	FStringLiteral Step;
@@ -576,6 +621,7 @@ public:
 	uint32 UseCount = 0u;
 	std::vector<SReport> Reports;   // Report's and ReportJson's, until PrintReports
 };
+
 
 // Tree as canonical `.frt` bytes of frt.Material.
 bool EmitMaterial (const CDataTree& Tree, FString& Out, FString& Error)
@@ -646,19 +692,28 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 		}
 		if (material.Version < 1 || material.Version > 3)
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} has no legacy reader (its version is {}; 1, 2 and 3 have one)",
-				ToDisplayText(material.MountPath), material.Version));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} has no legacy reader (its version is {}; 1, 2 and 3 have one)",
+					ToDisplayText(material.MountPath), material.Version));
 			continue;
 		}
 		if (!material.Guid.IsValid())
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} has no meta yet: run FRT.bat assets migrate metas first", ToDisplayText(material.MountPath)));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} has no meta yet: run FRT.bat assets migrate metas first", ToDisplayText(material.MountPath)));
 			continue;
 		}
 		if (HasLegacyMaterialComments(material.Text))
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} holds comments, which the canonical body cannot keep: merge it by hand",
-				ToDisplayText(material.MountPath)));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} holds comments, which the canonical body cannot keep: merge it by hand",
+					ToDisplayText(material.MountPath)));
 			continue;
 		}
 		if (!migration.Convert(material))
@@ -667,17 +722,23 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 		}
 		if (material.Read.Tree.GetRoot().FindChild(BaseKey).IsValid())
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} holds a base: key, which no legacy version has: settle it by hand",
-				ToDisplayText(material.MountPath)));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} holds a base: key, which no legacy version has: settle it by hand",
+					ToDisplayText(material.MountPath)));
 			continue;
 		}
 		if (!migration.HasRecordings() && !material.Read.CompletedColours.empty())
 		{
 			for (const FString& field : material.Read.CompletedColours)
 			{
-				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, material.MountPath, FString::Format(
-					"{}: {} lacks a component, which came from its caller's default: complete it by hand, or give the "
-					"recordings of its uses (--material-uses)", ToDisplayText(material.MountPath), field));
+				SDiagnostic problem = MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, material.MountPath,
+					FString::Format(
+						"{}: {} lacks a component, which came from its caller's default: complete it by hand, or give the "
+						"recordings of its uses (--material-uses)",
+						ToDisplayText(material.MountPath), field));
 				problem.FieldPath = field;
 				migration.Out.Problems.push_back(std::move(problem));
 			}
@@ -693,20 +754,19 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 		// The comparison, over every default: any difference aborts the root before anything is written; a read that fails
 		// refuses this file alone.
 		const HDataNode root = material.Read.Tree.GetRoot();
-		const SMaterialComparison comparison = migration.Compare(material,
-			[&] (const SMaterialFields& Default, SMaterialFields& Before, SDiagnostic& Error)
+		const SMaterialComparison comparison = migration.Compare(
+			material, [&] (const SMaterialFields& Default, SMaterialFields& Before, SDiagnostic& Error)
+		{
+			if (!ReadLegacyMaterialText(material.Text, material.File, Default, Before, Error.Message))
 			{
-				if (!ReadLegacyMaterialText(material.Text, material.File, Default, Before, Error.Message))
-				{
-					return false;
-				}
-				migration.CompareTextures(Before, material);
-				return true;
-			},
-			[&] (const SMaterialFields& Default, SMaterialFields& After, SDiagnostic& Error)
-			{
-				return migration.ReadDocument(root, material, Default, After, Error);
-			});
+				return false;
+			}
+			migration.CompareTextures(Before, material);
+			return true;
+		}, [&] (const SMaterialFields& Default, SMaterialFields& After, SDiagnostic& Error)
+		{
+			return migration.ReadDocument(root, material, Default, After, Error);
+		});
 		if (comparison.Failed.has_value())
 		{
 			migration.RefuseUnread(material, *comparison.Failed, comparison.bOldReadFailed);
@@ -721,30 +781,44 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 		FString error;
 		if (!MakeHeaderedText(material.Read, material.NewText, error))
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} cannot be written canonically: {}", ToDisplayText(material.MountPath), error));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format("{} cannot be written canonically: {}", ToDisplayText(material.MountPath), error));
 			continue;
 		}
-		if (const SAssetOpStep step = MakeWrite(material.MountPath, material.NewText, material.Hash); !FitsOpJournalFrame(step))
+		if (const SAssetOpStep step = MakeWrite(material.MountPath, material.NewText, material.Hash);
+			!FitsOpJournalFrame(step))
 		{
 			migration.Refuse(material.MountPath, DescribeTooLarge(material.MountPath, step) + ": settle it by hand");
 			continue;
 		}
 		planned.push_back(&material);
 		// Printed once the root's op is written (or the dry run's plan is complete): Report.
-		migration.Report(FString::Format("  {}  {} (v{} -> v{}, {} name, compared equal over {} default(s))", Context.bDryRun ? "would convert" : "converted",
-			ToDisplayText(material.MountPath), material.Version, HeaderVersion, material.Read.Name.IsEmpty() ? "no" : "its", compared));
+		migration.Report(FString::Format(
+			"  {}  {} (v{} -> v{}, {} name, compared equal over {} default(s))",
+			Context.bDryRun ? "would convert" : "converted", ToDisplayText(material.MountPath), material.Version,
+			HeaderVersion, material.Read.Name.IsEmpty() ? "no" : "its", compared));
 		for (const FString& field : material.Read.CompletedColours)
 		{
-			migration.Report(FString::Format("  completed  {}: {} (a missing component takes the field's default, as every recorded use does)",
+			migration.Report(FString::Format(
+				"  completed  {}: {} (a missing component takes the field's default, as every recorded use does)",
 				ToDisplayText(material.MountPath), field));
 		}
 		if (material.Read.bBlendEnabled)
 		{
-			migration.Report(FString::Format("  dropped    {}: blend.enable was true (nothing reads it: blending follows alpha.mode)", ToDisplayText(material.MountPath)));
+			migration.Report(FString::Format(
+				"  dropped    {}: blend.enable was true (nothing reads it: blending follows alpha.mode)",
+				ToDisplayText(material.MountPath)));
 		}
-		migration.ReportJson(json::CJsonObject().AddString("kind", "material").AddString("step", MaterialRefsStep).AddString("path", material.MountPath)
-			.AddString("guid", material.Guid.ToString()).AddInt("from", material.Version).AddUInt("compared", compared)
-			.AddStringArray("completedColours", material.Read.CompletedColours).AddBool("blendEnabled", material.Read.bBlendEnabled)
+		migration.ReportJson(json::CJsonObject()
+			.AddString("kind", "material")
+			.AddString("step", MaterialRefsStep)
+			.AddString("path", material.MountPath)
+			.AddString("guid", material.Guid.ToString())
+			.AddInt("from", material.Version)
+			.AddUInt("compared", compared)
+			.AddStringArray("completedColours", material.Read.CompletedColours)
+			.AddBool("blendEnabled", material.Read.bBlendEnabled)
 			.AddBool("dryRun", Context.bDryRun));
 	}
 
@@ -788,28 +862,43 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		material.NewPath = GetDocumentPath(material.MountPath);
 		if (material.Version != HeaderVersion)
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} is version {}: run FRT.bat assets migrate material-refs first (documents "
-				"renames only what it left at version {})", ToDisplayText(material.MountPath), material.Version, HeaderVersion));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} is version {}: run FRT.bat assets migrate material-refs first (documents "
+					"renames only what it left at version {})",
+					ToDisplayText(material.MountPath), material.Version, HeaderVersion));
 			continue;
 		}
 		if (!material.Guid.IsValid())
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} has no meta: run FRT.bat assets migrate metas first", ToDisplayText(material.MountPath)));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} has no meta: run FRT.bat assets migrate metas first", ToDisplayText(material.MountPath)));
 			continue;
 		}
 		if (HasLegacyMaterialComments(material.Text))
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} holds comments, which the canonical .frt cannot keep: merge it by hand",
-				ToDisplayText(material.MountPath)));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} holds comments, which the canonical .frt cannot keep: merge it by hand",
+					ToDisplayText(material.MountPath)));
 			continue;
 		}
 		const std::optional<std::filesystem::path> target = Context.Mounts->FromMountPath(material.NewPath);
-		const std::optional<std::filesystem::path> targetMeta = Context.Mounts->FromMountPath(GetMetaPath(material.NewPath));
+		const std::optional<std::filesystem::path> targetMeta =
+			Context.Mounts->FromMountPath(GetMetaPath(material.NewPath));
 		std::error_code ec;
-		if (!target.has_value() || !targetMeta.has_value() || std::filesystem::exists(*target, ec) || std::filesystem::exists(*targetMeta, ec))
+		if (!target.has_value() || !targetMeta.has_value() || std::filesystem::exists(*target, ec)
+			|| std::filesystem::exists(*targetMeta, ec))
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} would become {}, which exists already (or its meta does): settle the two by hand",
-				ToDisplayText(material.MountPath), ToDisplayText(material.NewPath)));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format(
+					"{} would become {}, which exists already (or its meta does): settle the two by hand",
+					ToDisplayText(material.MountPath), ToDisplayText(material.NewPath)));
 			continue;
 		}
 		if (!migration.Convert(material))
@@ -833,7 +922,9 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		FString error;
 		if (!EmitMaterial(material.Read.Tree, text, error))
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} cannot be written canonically: {}", ToDisplayText(material.MountPath), error));
+			migration.Refuse(
+				material.MountPath,
+				FString::Format("{} cannot be written canonically: {}", ToDisplayText(material.MountPath), error));
 			continue;
 		}
 		if (const SAssetOpStep step = MakeWrite(material.NewPath, text, material.Hash); !FitsOpJournalFrame(step))
@@ -863,30 +954,44 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		FString error;
 		if (!edit.Finish(tree, &editError) || !EmitMaterial(tree, material->NewText, error))
 		{
-			return migration.Abort(*material, FString::Format("(its .frt cannot be written: {}{})", editError.Message, error));
+			return migration.Abort(
+				*material, FString::Format("(its .frt cannot be written: {}{})", editError.Message, error));
 		}
-		if (const SAssetOpStep step = MakeWrite(material->NewPath, material->NewText, material->Hash); !FitsOpJournalFrame(step))
+		if (const SAssetOpStep step = MakeWrite(material->NewPath, material->NewText, material->Hash);
+			!FitsOpJournalFrame(step))
 		{
-			return migration.Abort(*material, FString::Format("(its .frt cannot be written once its hints name the renamed materials: {})",
-				DescribeTooLarge(material->NewPath, step)));
+			return migration.Abort(
+				*material,
+				FString::Format(
+					"(its .frt cannot be written once its hints name the renamed materials: {})",
+					DescribeTooLarge(material->NewPath, step)));
 		}
 		// The Material.Legacy read of the old bytes, the Document read of the new ones.
 		CDataTree document;
 		SDiagnostic parseError;
 		if (!reflect::ParseYaml(material->NewText, document, &parseError))
 		{
-			return migration.Abort(*material, FString::Format("(its .frt does not parse back: {})", parseError.Message));
+			return migration.Abort(
+				*material, FString::Format("(its .frt does not parse back: {})", parseError.Message));
 		}
 		const HDataNode legacyRoot = material->Read.Tree.GetRoot();
 		const HDataNode documentRoot = document.GetRoot();
-		const SMaterialComparison comparison = migration.Compare(*material,
-			[&] (const SMaterialFields& Default, SMaterialFields& Before, SDiagnostic& Error) { return migration.ReadDocument(legacyRoot, *material, Default, Before, Error); },
-			[&] (const SMaterialFields& Default, SMaterialFields& After, SDiagnostic& Error) { return migration.ReadDocument(documentRoot, *material, Default, After, Error); });
+		const SMaterialComparison comparison = migration.Compare(
+			*material, [&] (const SMaterialFields& Default, SMaterialFields& Before, SDiagnostic& Error)
+		{
+			return migration.ReadDocument(legacyRoot, *material, Default, Before, Error);
+		}, [&] (const SMaterialFields& Default, SMaterialFields& After, SDiagnostic& Error)
+		{
+			return migration.ReadDocument(documentRoot, *material, Default, After, Error);
+		});
 		if (comparison.Failed.has_value())
 		{
 			// The planning loop read the body already, so this is the emitted `.frt` read back: the conversion's own fault.
-			return migration.Abort(*material, FString::Format("(the {} read failed: {})", comparison.bOldReadFailed ? "Material.Legacy" : "Document",
-				DescribeReadFailure(*comparison.Failed)));
+			return migration.Abort(
+				*material,
+				FString::Format(
+					"(the {} read failed: {})", comparison.bOldReadFailed ? "Material.Legacy" : "Document",
+					DescribeReadFailure(*comparison.Failed)));
 		}
 		if (comparison.Difference.has_value())
 		{
@@ -894,18 +999,28 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		}
 		const uint32 compared = comparison.Compared;
 		// Printed once the root's op is written (or the dry run's plan is complete): Report.
-		migration.Report(FString::Format("  {}  {} -> {} (compared equal over {} default(s))", Context.bDryRun ? "would rename" : "renamed",
+		migration.Report(FString::Format(
+			"  {}  {} -> {} (compared equal over {} default(s))", Context.bDryRun ? "would rename" : "renamed",
 			ToDisplayText(material->MountPath), ToDisplayText(material->NewPath), compared));
 		const FStringView stem = GetLegacyStem(material->MountPath);
 		if (!material->Read.Name.IsEmpty() && material->Read.Name.View() != stem)
 		{
-			migration.Report(FString::Format("  name       {}: its name: '{}' is not its stem '{}' (dropped: nothing reads it, and the .frt is named by its "
-				"stem)", ToDisplayText(material->MountPath), material->Read.Name, stem));
+			migration.Report(FString::Format(
+				"  name       {}: its name: '{}' is not its stem '{}' (dropped: nothing reads it, and the .frt is named by its "
+				"stem)",
+				ToDisplayText(material->MountPath), material->Read.Name, stem));
 		}
-		migration.ReportJson(json::CJsonObject().AddString("kind", "material").AddString("step", "documents.material").AddString("path", material->MountPath)
-			.AddString("to", material->NewPath).AddString("guid", material->Guid.ToString()).AddUInt("compared", compared)
-			.AddString("name", material->Read.Name).AddBool("nameIsStem", material->Read.Name.IsEmpty() || material->Read.Name.View() == stem)
-			.AddBool("dryRun", Context.bDryRun));
+		migration.ReportJson(
+			json::CJsonObject()
+				.AddString("kind", "material")
+				.AddString("step", "documents.material")
+				.AddString("path", material->MountPath)
+				.AddString("to", material->NewPath)
+				.AddString("guid", material->Guid.ToString())
+				.AddUInt("compared", compared)
+				.AddString("name", material->Read.Name)
+				.AddBool("nameIsStem", material->Read.Name.IsEmpty() || material->Read.Name.View() == stem)
+				.AddBool("dryRun", Context.bDryRun));
 	}
 
 	// The documents of the root that reference a renamed material: their hints refreshed (the step's own pass, decision 18).
@@ -917,13 +1032,17 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 			records.push_back(material->Record);
 		}
 	}
-	std::vector<SAssetOpStep> hints = PlanHintRefreshes(*Context.Mounts, view, Context.OwnMounts, records, renamed, "renamed materials",
-		migration.Out.Problems);
+	std::vector<SAssetOpStep> hints = PlanHintRefreshes(
+		*Context.Mounts, view, Context.OwnMounts, records, renamed, "renamed materials", migration.Out.Problems);
 	for (const SAssetOpStep& hint : hints)
 	{
-		migration.Report(FString::Format("  {}  {} (references to renamed materials name their new paths)", Context.bDryRun ? "would refresh" : "refreshed",
-			ToDisplayText(hint.Path)));
-		migration.ReportJson(json::CJsonObject().AddString("kind", "hints").AddString("step", "documents.material").AddString("path", hint.Path)
+		migration.Report(FString::Format(
+			"  {}  {} (references to renamed materials name their new paths)",
+			Context.bDryRun ? "would refresh" : "refreshed", ToDisplayText(hint.Path)));
+		migration.ReportJson(json::CJsonObject()
+			.AddString("kind", "hints")
+			.AddString("step", "documents.material")
+			.AddString("path", hint.Path)
 			.AddBool("dryRun", Context.bDryRun));
 	}
 
@@ -931,7 +1050,8 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 	{
 		if (Context.Writer == nullptr)
 		{
-			migration.Out.Error = FString::Format("migrate {}: no writer for {} (a read-only run cannot migrate)", DocumentsStep, Context.RootMountPath);
+			migration.Out.Error = FString::Format(
+				"migrate {}: no writer for {} (a read-only run cannot migrate)", DocumentsStep, Context.RootMountPath);
 			return migration.Finish();
 		}
 		std::vector<SAssetMove> moves;

@@ -35,14 +35,26 @@ using namespace frt::assets;
 
 namespace widgettest
 {
-enum class EShape : uint8 { Box, Ball };
-enum class ETraits : uint16 { None = 0, Hot = 1u << 0u, Cold = 1u << 1u };
+enum class EShape : uint8
+{
+	Box,
+	Ball
+};
+
+enum class ETraits : uint16
+{
+	None = 0,
+	Hot = 1u << 0u,
+	Cold = 1u << 1u
+};
 FRT_DECLARE_FLAG_ENUM(ETraits)
+
 
 struct SInner
 {
 	int32 Level = 1;
 };
+
 
 struct SMode
 {
@@ -50,10 +62,12 @@ struct SMode
 	float Rate = 1.0f;
 };
 
+
 struct SLootRow
 {
 	int32 Gold = 1;
 };
+
 
 struct SEverything
 {
@@ -81,11 +95,14 @@ struct SEverything
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(widgettest::EShape,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	widgettest::EShape,
 	FRT_ENUM_ENTRY(widgettest::EShape, Box),
 	FRT_ENUM_ENTRY(widgettest::EShape, Ball));
 FRT_DECLARE_TYPE(widgettest::EShape, "WidgetTest.Shape");
-FRT_DECLARE_ENUM_REFLECTION(widgettest::ETraits,
+FRT_DECLARE_ENUM_REFLECTION(
+	widgettest::ETraits,
 	FRT_ENUM_ENTRY(widgettest::ETraits, Hot),
 	FRT_ENUM_ENTRY(widgettest::ETraits, Cold));
 FRT_DECLARE_TYPE(widgettest::ETraits, "WidgetTest.Traits");
@@ -134,6 +151,7 @@ namespace
 constexpr FStringLiteral EverythingGuid = "5e1a7a3b9c0f42d68e1a2b3c4d5e6f73";
 constexpr FStringLiteral EverythingPath = "/Project/Віджети/Усе.frt";
 
+
 // An ImGui context of the test's own with its font atlas built (no renderer: draw data is made and dropped), current
 // while it lives.
 class CImGuiFrames
@@ -168,21 +186,26 @@ private:
 	ImGuiContext* Context = nullptr;
 };
 
+
 class CHost final : public IDataDocumentHost
 {
 public:
-	explicit CHost (test::meta::CWriterTree& InTree) : Tree(InTree) {}
-	const CMountTable* GetMounts () override { return &Tree.Mounts; }
-	SDocumentWriteAccess GetWriteAccess (FStringView) override { return { Tree.Writer.get(), {} }; }
+	explicit CHost (test::meta::CWriterTree& InTree)
+		: Tree(InTree)
+	{}
+
+	virtual const CMountTable* GetMounts () override { return &Tree.Mounts; }
+	virtual SDocumentWriteAccess GetWriteAccess (FStringView) override { return { Tree.Writer.get(), {} }; }
 
 	test::meta::CWriterTree& Tree;
 };
+
 
 // Rejects every reference text: the widget shows the error inline.
 class CNoReferences final : public ui::IReferenceTextResolver
 {
 public:
-	bool Resolve (FStringView, reflect::TypeId, bool, SArchiveRef&, FString& OutError) const override
+	virtual bool Resolve (FStringView, reflect::TypeId, bool, SArchiveRef&, FString& OutError) const override
 	{
 		OutError = "no registry in this test";
 		return false;
@@ -194,14 +217,19 @@ public:
 TEST(ReflectedObjectWidgetsTest, EveryKindDrawsOpenThroughADocumentAndATypedInstanceAndDrawingAsksForNoEdit)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types { test::TypeDescOf<widgettest::SEverything>(), test::TypeDescOf<widgettest::SLootRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<widgettest::SEverything>(), test::TypeDescOf<widgettest::SLootRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	test::meta::CWriterTree tree("Віджети інспектора");
-	tree.Write(EverythingPath,
+	tree.Write(
+		EverythingPath,
 		"$type: WidgetTest.Everything\n$note: every kind\nbOn: false\nCount: 7\nSpeed: 2.5\nShape: Ball\nTraits: [Hot, Cold]\nName: Ящик\n"
 		"Tint: [1, 0.5, 0.25, 1]\nOffset: [1, 2, 3]\nInner: { Level: 4 }\nAmmo: [1, 2, 3]\nModes:\n  Burst: { Rate: 9 }\nTags: { heavy: 1 }\n"
 		"Charge: 5\nExtra: { Level: 2 }\nLoot: { $asset: 6a1e7a3b9c0f42d68e1a2b3c4d5e6f71, row: Axe, path: /Project/Loot.frt }\n");
-	tree.Write(FString::Format("{}.meta", EverythingPath), test::meta::MakeMetaText(SGuid::Parse(EverythingGuid).value_or(SGuid {})));
+	tree.Write(
+		FString::Format("{}.meta", EverythingPath),
+		test::meta::MakeMetaText(SGuid::Parse(EverythingGuid).value_or(SGuid {})));
 	CHost host(tree);
 	CDocumentSet documents(&host);
 	const SAssetId id { SGuid::Parse(EverythingGuid).value_or(SGuid {}), 0u };
@@ -221,8 +249,12 @@ TEST(ReflectedObjectWidgetsTest, EveryKindDrawsOpenThroughADocumentAndATypedInst
 	CImGuiFrames frames;
 	CNoReferences references;
 	const SDiagnostic problems[] = {
-		SDiagnostic { ESeverity::Error, 0u, FString(EverythingPath), {}, 0u, 0u, FString("Count"), FString("a problem of Count") },
-		SDiagnostic { ESeverity::Warning, 0u, FString(EverythingPath), {}, 0u, 0u, {}, FString("a problem of the asset") },
+		SDiagnostic {
+			ESeverity::Error, 0u, FString(EverythingPath), {}, 0u, 0u, FString("Count"), FString("a problem of Count")
+		},
+		SDiagnostic {
+			ESeverity::Warning, 0u, FString(EverythingPath), {}, 0u, 0u, {}, FString("a problem of the asset")
+		},
 	};
 	for (uint32 frame = 0u; frame < 3u; ++frame)
 	{

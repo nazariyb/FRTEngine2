@@ -6,6 +6,7 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RenderSettings.h"
 
+
 namespace frt::graphics
 {
 /**
@@ -19,18 +20,20 @@ namespace frt::graphics
  * previous-minus-current, linear view depth).
  */
 
+
 struct SUpscalerInputs
 {
-	rhi::SGpuTexture* Color = nullptr;          // HDR, render resolution, RGBA16F
-	rhi::SGpuTexture* ViewZ = nullptr;          // R32F linear view depth (>= 1e5 = sky)
-	rhi::SGpuTexture* MotionVectors = nullptr;  // RG16F, previous - current, render pixels
-	float JitterX = 0.0f;                       // render pixels, the jitter used this frame
+	rhi::SGpuTexture* Color = nullptr;           // HDR, render resolution, RGBA16F
+	rhi::SGpuTexture* ViewZ = nullptr;           // R32F linear view depth (>= 1e5 = sky)
+	rhi::SGpuTexture* MotionVectors = nullptr;   // RG16F, previous - current, render pixels
+	float JitterX = 0.0f;                        // render pixels, the jitter used this frame
 	float JitterY = 0.0f;
 	bool bResetHistory = false;
-	float Exposure = 1.0f;                      // for tonemapped-space history weighting
+	float Exposure = 1.0f;   // for tonemapped-space history weighting
 	// The path-traced image: the upscaler runs the IEEE-strict twins of its programs (MakeIeeeStrictShaderDesc).
 	bool bIeeeStrict = false;
 };
+
 
 class FRT_CORE_API IUpscaler
 {
@@ -43,13 +46,23 @@ public:
 
 	virtual void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines) = 0;
 	virtual void Shutdown (rhi::CDevice& Device) = 0;
-	virtual void Resize (rhi::CDevice& Device, uint32 RenderWidth, uint32 RenderHeight, uint32 DisplayWidth, uint32 DisplayHeight) = 0;
+	virtual void Resize (
+		rhi::CDevice& Device,
+		uint32 RenderWidth,
+		uint32 RenderHeight,
+		uint32 DisplayWidth,
+		uint32 DisplayHeight) = 0;
 
 	// Writes the display-resolution HDR result into Output (RGBA16F, UAV-capable, DisplaySize).
 	virtual void Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output) = 0;
 
 	// Sub-pixel jitter sequence (render pixels in [-0.5, 0.5]) for frame Index.
-	virtual void GetJitter (uint64 FrameIndex, uint32 RenderWidth, uint32 DisplayWidth, float& OutX, float& OutY) const = 0;
+	virtual void GetJitter (
+		uint64 FrameIndex,
+		uint32 RenderWidth,
+		uint32 DisplayWidth,
+		float& OutX,
+		float& OutY) const = 0;
 
 	// Texture LOD bias the renderer should apply when rendering below display resolution.
 	virtual float GetMipBias (uint32 RenderWidth, uint32 DisplayWidth) const = 0;
@@ -59,21 +72,32 @@ public:
 	virtual void DrawSettingsUi (SRenderProfile& /*Profile*/) {}
 };
 
+
 class FRT_CORE_API CTemporalUpscaler final : public IUpscaler
 {
 public:
-	EUpscalerKind GetKind () const override { return EUpscalerKind::Temporal; }
-	FStringLiteral GetName () const override { return "TAAU (in-house)"; }
-	bool IsAvailable () const override { return true; }
+	virtual EUpscalerKind GetKind () const override { return EUpscalerKind::Temporal; }
+	virtual FStringLiteral GetName () const override { return "TAAU (in-house)"; }
+	virtual bool IsAvailable () const override { return true; }
 
-	void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines) override;
-	void Shutdown (rhi::CDevice& Device) override;
-	void Resize (rhi::CDevice& Device, uint32 RenderWidth, uint32 RenderHeight, uint32 DisplayWidth, uint32 DisplayHeight) override;
-	void Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output) override;
-	void GetJitter (uint64 FrameIndex, uint32 RenderWidth, uint32 DisplayWidth, float& OutX, float& OutY) const override;
-	float GetMipBias (uint32 RenderWidth, uint32 DisplayWidth) const override;
-	void ApplyProfile (const SRenderProfile& Profile) override { Settings = Profile.Taa; }
-	void DrawSettingsUi (SRenderProfile& Profile) override;
+	virtual void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines) override;
+	virtual void Shutdown (rhi::CDevice& Device) override;
+	virtual void Resize (
+		rhi::CDevice& Device,
+		uint32 RenderWidth,
+		uint32 RenderHeight,
+		uint32 DisplayWidth,
+		uint32 DisplayHeight) override;
+	virtual void Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output) override;
+	virtual void GetJitter (
+		uint64 FrameIndex,
+		uint32 RenderWidth,
+		uint32 DisplayWidth,
+		float& OutX,
+		float& OutY) const override;
+	virtual float GetMipBias (uint32 RenderWidth, uint32 DisplayWidth) const override;
+	virtual void ApplyProfile (const SRenderProfile& Profile) override { Settings = Profile.Taa; }
+	virtual void DrawSettingsUi (SRenderProfile& Profile) override;
 
 	STemporalUpscalerSettings Settings;
 
@@ -82,25 +106,46 @@ private:
 	SImpl* Impl = nullptr;
 };
 
+
 // No temporal accumulation: bilinear (or point at scale 1) resample to display size.
 class FRT_CORE_API CPassthroughUpscaler final : public IUpscaler
 {
 public:
-	EUpscalerKind GetKind () const override { return EUpscalerKind::None; }
-	FStringLiteral GetName () const override { return "Off (spatial resample)"; }
-	bool IsAvailable () const override { return true; }
+	virtual EUpscalerKind GetKind () const override { return EUpscalerKind::None; }
+	virtual FStringLiteral GetName () const override { return "Off (spatial resample)"; }
+	virtual bool IsAvailable () const override { return true; }
 
-	void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines) override;
-	void Shutdown (rhi::CDevice& /*Device*/) override {}
-	void Resize (rhi::CDevice& /*Device*/, uint32 /*RenderWidth*/, uint32 /*RenderHeight*/, uint32 /*DisplayWidth*/, uint32 /*DisplayHeight*/) override {}
-	void Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output) override;
-	void GetJitter (uint64 /*FrameIndex*/, uint32 /*RenderWidth*/, uint32 /*DisplayWidth*/, float& OutX, float& OutY) const override { OutX = 0.0f; OutY = 0.0f; }
-	float GetMipBias (uint32 /*RenderWidth*/, uint32 /*DisplayWidth*/) const override { return 0.0f; }
+	virtual void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines) override;
+	virtual void Shutdown (rhi::CDevice& /*Device*/) override {}
+
+	virtual void Resize (
+		rhi::CDevice& /*Device*/,
+		uint32 /*RenderWidth*/,
+		uint32 /*RenderHeight*/,
+		uint32 /*DisplayWidth*/,
+		uint32 /*DisplayHeight*/) override
+	{}
+
+	virtual void Execute (CRenderContext& Context, const SUpscalerInputs& Inputs, rhi::SGpuTexture& Output) override;
+
+	virtual void GetJitter (
+		uint64 /*FrameIndex*/,
+		uint32 /*RenderWidth*/,
+		uint32 /*DisplayWidth*/,
+		float& OutX,
+		float& OutY) const override
+	{
+		OutX = 0.0f;
+		OutY = 0.0f;
+	}
+
+	virtual float GetMipBias (uint32 /*RenderWidth*/, uint32 /*DisplayWidth*/) const override { return 0.0f; }
 
 private:
 	rhi::HPipeline Resample = rhi::InvalidPipelineHandle;
 	rhi::HPipeline ResampleIeeeStrict = rhi::InvalidPipelineHandle;   // SUpscalerInputs::bIeeeStrict
 };
+
 
 // Factory for the kinds above; returns nullptr for kinds without an implementation in this build.
 FRT_CORE_API std::unique_ptr<IUpscaler> CreateUpscaler (EUpscalerKind Kind);

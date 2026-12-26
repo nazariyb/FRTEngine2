@@ -52,6 +52,7 @@ struct SUnit
 	SDecodedCodePoint Decoded;
 };
 
+
 template <bool bWtf8>
 std::vector<SUnit> Segment (std::string_view Bytes)
 {
@@ -92,8 +93,7 @@ std::u32string DecodeAll (std::string_view Bytes)
 // continuation range, invalid bytes, and ASCII runs long enough for the 8-byte fast paths.
 std::string MakeRandomBytes (std::mt19937& Random)
 {
-	static constexpr unsigned char Palette[] =
-	{
+	static constexpr unsigned char Palette[] = {
 		0x00, 'a', 'Z', '~', 0x7F,
 		0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xAF, 0xB0, 0xBF,
 		0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xE1, 0xEC, 0xED, 0xEE, 0xEF,
@@ -124,8 +124,7 @@ std::string MakeRandomBytes (std::mt19937& Random)
 // UTF-16 built from ASCII, BMP, both surrogate halves and valid pairs: lone halves in every position.
 std::wstring MakeRandomUtf16 (std::mt19937& Random)
 {
-	static constexpr uint16 Palette[] =
-	{
+	static constexpr uint16 Palette[] = {
 		'a', 0x7F, 0x80, 0x7FF, 0x800, 0x0457, 0x6F22, 0xD7FF, 0xE000, 0xFFFD, 0xFFFF,
 		0xD800, 0xD83D, 0xDBFF, 0xDC00, 0xDE00, 0xDFFF,
 	};
@@ -182,7 +181,8 @@ TEST(AsciiTest, ClassesOfEveryByte)
 		EXPECT_EQ(ascii::IsAscii(c), value < 0x80u) << value;
 		EXPECT_EQ(ascii::IsWhitespace(c), value == ' ' || (value >= 0x09u && value <= 0x0Du)) << value;
 		EXPECT_EQ(ascii::IsDigit(c), bDigit) << value;
-		EXPECT_EQ(ascii::IsHexDigit(c), bDigit || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F')) << value;
+		EXPECT_EQ(ascii::IsHexDigit(c), bDigit || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F'))
+			<< value;
 		EXPECT_EQ(ascii::IsUpper(c), bUpper) << value;
 		EXPECT_EQ(ascii::IsLower(c), bLower) << value;
 		EXPECT_EQ(ascii::IsAlpha(c), bUpper || bLower) << value;
@@ -266,13 +266,17 @@ TEST(UnicodeTablesTest, AsciiBranchesMatchTheRecords)
 	{
 		const unicode::detail::SCharRecord& record = unicode::detail::GetCharRecord(c);
 		EXPECT_EQ(unicode::GetGeneralCategory(c), record.Category) << static_cast<uint32>(c);
-		EXPECT_EQ(unicode::IsWhitespace(c), (record.Flags & unicode::detail::WhiteSpace) != 0) << static_cast<uint32>(c);
+		EXPECT_EQ(unicode::IsWhitespace(c), (record.Flags & unicode::detail::WhiteSpace) != 0)
+			<< static_cast<uint32>(c);
 		EXPECT_EQ(unicode::IsAlpha(c), (record.Flags & unicode::detail::Alphabetic) != 0) << static_cast<uint32>(c);
 		EXPECT_EQ(unicode::IsUpper(c), (record.Flags & unicode::detail::Uppercase) != 0) << static_cast<uint32>(c);
 		EXPECT_EQ(unicode::IsLower(c), (record.Flags & unicode::detail::Lowercase) != 0) << static_cast<uint32>(c);
-		EXPECT_EQ(unicode::ToUpper(c), static_cast<char32_t>(c + static_cast<uint32>(record.UpperDelta))) << static_cast<uint32>(c);
-		EXPECT_EQ(unicode::ToLower(c), static_cast<char32_t>(c + static_cast<uint32>(record.LowerDelta))) << static_cast<uint32>(c);
-		EXPECT_EQ(unicode::FoldCase(c), static_cast<char32_t>(c + static_cast<uint32>(record.FoldDelta))) << static_cast<uint32>(c);
+		EXPECT_EQ(unicode::ToUpper(c), static_cast<char32_t>(c + static_cast<uint32>(record.UpperDelta)))
+			<< static_cast<uint32>(c);
+		EXPECT_EQ(unicode::ToLower(c), static_cast<char32_t>(c + static_cast<uint32>(record.LowerDelta)))
+			<< static_cast<uint32>(c);
+		EXPECT_EQ(unicode::FoldCase(c), static_cast<char32_t>(c + static_cast<uint32>(record.FoldDelta)))
+			<< static_cast<uint32>(c);
 	}
 }
 
@@ -369,11 +373,11 @@ TEST(UnicodePropertiesTest, ClassificationSpotChecks)
 	EXPECT_TRUE(unicode::IsAlnum(U'١'));
 	EXPECT_TRUE(unicode::IsAlnum(U'ї'));
 
-	EXPECT_TRUE(unicode::IsWhitespace(U' '));    // NO-BREAK SPACE
-	EXPECT_TRUE(unicode::IsWhitespace(U'　'));    // IDEOGRAPHIC SPACE
+	EXPECT_TRUE(unicode::IsWhitespace(U' '));         // NO-BREAK SPACE
+	EXPECT_TRUE(unicode::IsWhitespace(U'　'));        // IDEOGRAPHIC SPACE
 	EXPECT_TRUE(unicode::IsWhitespace(U'\u0085'));    // NEXT LINE
-	EXPECT_TRUE(unicode::IsWhitespace(U' '));    // LINE SEPARATOR
-	EXPECT_FALSE(unicode::IsWhitespace(U'​'));   // ZERO WIDTH SPACE is a format character
+	EXPECT_TRUE(unicode::IsWhitespace(U' '));       // LINE SEPARATOR
+	EXPECT_FALSE(unicode::IsWhitespace(U'​'));      // ZERO WIDTH SPACE is a format character
 	EXPECT_FALSE(unicode::IsWhitespace(U'\u001C'));   // FILE SEPARATOR: isspace-like in some libraries, not White_Space
 
 	uint32 whiteSpaceCount = 0;
@@ -383,29 +387,29 @@ TEST(UnicodePropertiesTest, ClassificationSpotChecks)
 	}
 	EXPECT_EQ(whiteSpaceCount, 25u);
 
-	EXPECT_EQ(unicode::GetGeneralCategory(U'漢'), EGeneralCategory::OtherLetter);         // CJK ideograph
-	EXPECT_EQ(unicode::GetGeneralCategory(U'\U0001F600'), EGeneralCategory::OtherSymbol);     // GRINNING FACE
+	EXPECT_EQ(unicode::GetGeneralCategory(U'漢'), EGeneralCategory::OtherLetter);           // CJK ideograph
+	EXPECT_EQ(unicode::GetGeneralCategory(U'\U0001F600'), EGeneralCategory::OtherSymbol);   // GRINNING FACE
 	EXPECT_EQ(unicode::GetGeneralCategory(0xD800u), EGeneralCategory::Surrogate);
 	EXPECT_EQ(unicode::GetGeneralCategory(0xDFFFu), EGeneralCategory::Surrogate);
 	EXPECT_EQ(unicode::GetGeneralCategory(0xE000u), EGeneralCategory::PrivateUse);
 	EXPECT_EQ(unicode::GetGeneralCategory(0x10FFFFu), EGeneralCategory::Unassigned);
 	EXPECT_EQ(unicode::GetGeneralCategory(0x110000u), EGeneralCategory::Unassigned);
 	EXPECT_EQ(unicode::GetGeneralCategory(U'́'), EGeneralCategory::NonspacingMark);
-	EXPECT_EQ(unicode::GetGeneralCategory(U'₴'), EGeneralCategory::CurrencySymbol);       // HRYVNIA SIGN
-	EXPECT_EQ(unicode::GetGeneralCategory(U'䶿'), EGeneralCategory::OtherLetter);          // inside a First/Last range
-	EXPECT_EQ(unicode::GetGeneralCategory(U'\U00033479'), EGeneralCategory::OtherLetter);      // end of CJK Ext. J (Unicode 17)
+	EXPECT_EQ(unicode::GetGeneralCategory(U'₴'), EGeneralCategory::CurrencySymbol);         // HRYVNIA SIGN
+	EXPECT_EQ(unicode::GetGeneralCategory(U'䶿'), EGeneralCategory::OtherLetter);           // inside a First/Last range
+	EXPECT_EQ(unicode::GetGeneralCategory(U'\U00033479'), EGeneralCategory::OtherLetter);   // end of CJK Ext. J (Unicode 17)
 
-	EXPECT_TRUE(unicode::ExtendsPrevious(U'́'));       // COMBINING ACUTE ACCENT
-	EXPECT_TRUE(unicode::ExtendsPrevious(U'ः'));       // DEVANAGARI SIGN VISARGA (Mc)
-	EXPECT_TRUE(unicode::ExtendsPrevious(U'⃝'));       // COMBINING ENCLOSING CIRCLE (Me)
-	EXPECT_TRUE(unicode::ExtendsPrevious(U'‍'));       // ZERO WIDTH JOINER
-	EXPECT_TRUE(unicode::ExtendsPrevious(U'️'));       // VARIATION SELECTOR-16
+	EXPECT_TRUE(unicode::ExtendsPrevious(U'́'));             // COMBINING ACUTE ACCENT
+	EXPECT_TRUE(unicode::ExtendsPrevious(U'ः'));            // DEVANAGARI SIGN VISARGA (Mc)
+	EXPECT_TRUE(unicode::ExtendsPrevious(U'⃝'));             // COMBINING ENCLOSING CIRCLE (Me)
+	EXPECT_TRUE(unicode::ExtendsPrevious(U'‍'));          // ZERO WIDTH JOINER
+	EXPECT_TRUE(unicode::ExtendsPrevious(U'️'));             // VARIATION SELECTOR-16
 	EXPECT_TRUE(unicode::ExtendsPrevious(U'\U0001F3FD'));   // EMOJI MODIFIER FITZPATRICK TYPE-4
 	EXPECT_TRUE(unicode::ExtendsPrevious(U'\U000E0067'));   // TAG LATIN SMALL LETTER G
 	EXPECT_TRUE(unicode::ExtendsPrevious(U'\U000E0100'));   // VARIATION SELECTOR-17
 	EXPECT_FALSE(unicode::ExtendsPrevious(U'a'));
-	EXPECT_FALSE(unicode::ExtendsPrevious(U'‌'));      // ZERO WIDTH NON-JOINER
-	EXPECT_FALSE(unicode::ExtendsPrevious(U'\U0001F1E6')); // a regional indicator pairs, it does not extend
+	EXPECT_FALSE(unicode::ExtendsPrevious(U'‌'));          // ZERO WIDTH NON-JOINER
+	EXPECT_FALSE(unicode::ExtendsPrevious(U'\U0001F1E6'));   // a regional indicator pairs, it does not extend
 
 	EXPECT_TRUE(unicode::IsUpper(U'Ⓐ'));    // CIRCLED LATIN CAPITAL LETTER A: Other_Uppercase, category So
 	EXPECT_TRUE(unicode::IsLower(U'ª'));    // FEMININE ORDINAL INDICATOR: Other_Lowercase, category Lo
@@ -417,18 +421,18 @@ TEST(UnicodePropertiesTest, ClassificationSpotChecks)
 
 	EXPECT_TRUE(unicode::IsPunctuation(U'!'));
 	EXPECT_TRUE(unicode::IsPunctuation(U'_'));
-	EXPECT_TRUE(unicode::IsPunctuation(U'«'));   // LEFT-POINTING DOUBLE ANGLE QUOTATION MARK (Pi)
-	EXPECT_FALSE(unicode::IsPunctuation(U'$'));       // Sc
-	EXPECT_FALSE(unicode::IsPunctuation(U'+'));       // Sm
+	EXPECT_TRUE(unicode::IsPunctuation(U'«'));    // LEFT-POINTING DOUBLE ANGLE QUOTATION MARK (Pi)
+	EXPECT_FALSE(unicode::IsPunctuation(U'$'));   // Sc
+	EXPECT_FALSE(unicode::IsPunctuation(U'+'));   // Sm
 
 	EXPECT_TRUE(unicode::IsControl(U'\u0085'));
 	EXPECT_FALSE(unicode::IsControl(U' '));
 	EXPECT_TRUE(unicode::IsPrintable(U' '));
 	EXPECT_TRUE(unicode::IsPrintable(U' '));
 	EXPECT_TRUE(unicode::IsPrintable(U'漢'));
-	EXPECT_FALSE(unicode::IsPrintable(U'​'));    // Cf
-	EXPECT_FALSE(unicode::IsPrintable(U' '));    // Zl
-	EXPECT_FALSE(unicode::IsPrintable(U''));    // Co
+	EXPECT_FALSE(unicode::IsPrintable(U'​'));   // Cf
+	EXPECT_FALSE(unicode::IsPrintable(U' '));   // Zl
+	EXPECT_FALSE(unicode::IsPrintable(U''));   // Co
 	EXPECT_FALSE(unicode::IsPrintable(U'͸'));    // Cn
 	EXPECT_FALSE(unicode::IsPrintable(U'\x7F'));
 }
@@ -459,7 +463,7 @@ TEST(UnicodePropertiesTest, ExactlyTwoNonAsciiCodePointsFoldToAscii)
 			foldsToAscii.push_back(c);
 		}
 	}
-	EXPECT_EQ(foldsToAscii, (std::vector<char32_t>{ U'ſ', U'K' }));
+	EXPECT_EQ(foldsToAscii, (std::vector<char32_t> { U'ſ', U'K' }));
 }
 
 TEST(UnicodePropertiesTest, CodePointPredicates)
@@ -515,7 +519,8 @@ static_assert([]
 	constexpr const char* Text = "ab";
 	return unicode::DecodeUtf8Backward(Text, Text + 2).CodePoint == U'b';
 }());
-static_assert(unicode::Utf8Length(U'ї') == 2 && unicode::Utf8Length(0xD800u) == 3 && unicode::Utf8Length(0x110000u) == 3);
+static_assert(
+	unicode::Utf8Length(U'ї') == 2 && unicode::Utf8Length(0xD800u) == 3 && unicode::Utf8Length(0x110000u) == 3);
 static_assert([]
 {
 	char bytes[4] = {};
@@ -550,11 +555,10 @@ TEST(UnicodeCodecTest, Utf8RoundTripsEveryScalarValue)
 		char wtf8Bytes[4] = {};
 		const uint32 wtf8Length = unicode::EncodeWtf8(c, wtf8Bytes);
 
-		const bool bOk = length == unicode::Utf8Length(c)
-			&& forward.CodePoint == c && forward.Length == length && forward.bWellFormed
-			&& backward.CodePoint == c && backward.Length == length && backward.bWellFormed
-			&& wtf8.CodePoint == c && wtf8.Length == length && wtf8.bWellFormed
-			&& wtf8Length == length && std::string_view(bytes, length) == std::string_view(wtf8Bytes, wtf8Length);
+		const bool bOk = length == unicode::Utf8Length(c) && forward.CodePoint == c && forward.Length == length
+			&& forward.bWellFormed && backward.CodePoint == c && backward.Length == length && backward.bWellFormed
+			&& wtf8.CodePoint == c && wtf8.Length == length && wtf8.bWellFormed && wtf8Length == length
+			&& std::string_view(bytes, length) == std::string_view(wtf8Bytes, wtf8Length);
 		if (!bOk && failures++ < 10u)
 		{
 			ADD_FAILURE() << "U+" << std::hex << static_cast<uint32>(c);
@@ -636,12 +640,12 @@ TEST(UnicodeCodecTest, MaximalSubparts)
 		return static_cast<uint32>(std::count(decoded.begin(), decoded.end(), unicode::ReplacementCharacter));
 	};
 
-	EXPECT_EQ(replacements("\x80", false), 1u);                 // stray continuation byte
-	EXPECT_EQ(replacements("\xE2\x82", false), 1u);             // truncated, one subpart
-	EXPECT_EQ(replacements("\xC0\xAF", false), 2u);             // C0 is never a lead
-	EXPECT_EQ(replacements("\xED\xA0\x80", false), 3u);         // a surrogate form is not UTF-8
-	EXPECT_EQ(replacements("\xF4\x90\x80\x80", false), 4u);     // above 10FFFF
-	EXPECT_EQ(replacements("\xF0\x80\x80", false), 3u);         // overlong
+	EXPECT_EQ(replacements("\x80", false), 1u);               // stray continuation byte
+	EXPECT_EQ(replacements("\xE2\x82", false), 1u);           // truncated, one subpart
+	EXPECT_EQ(replacements("\xC0\xAF", false), 2u);           // C0 is never a lead
+	EXPECT_EQ(replacements("\xED\xA0\x80", false), 3u);       // a surrogate form is not UTF-8
+	EXPECT_EQ(replacements("\xF4\x90\x80\x80", false), 4u);   // above 10FFFF
+	EXPECT_EQ(replacements("\xF0\x80\x80", false), 3u);       // overlong
 	EXPECT_EQ(replacements("\xFF", false), 1u);
 
 	// WTF-8: the same, except that the surrogate forms (and their truncations) are one unit.
@@ -656,8 +660,7 @@ TEST(UnicodeCodecTest, MaximalSubparts)
 	EXPECT_EQ(replacements("\xFF", true), 1u);
 
 	// The Unicode Standard's worked example: 61 F1 80 80 E1 80 C2 62 80 63 80 BF 64.
-	EXPECT_EQ(DecodeAll<false>("a\xF1\x80\x80\xE1\x80\xC2" "b\x80" "c\x80\xBF" "d"),
-		std::u32string(U"a���b�c��d"));
+	EXPECT_EQ(DecodeAll<false>("a\xF1\x80\x80\xE1\x80\xC2" "b\x80" "c\x80\xBF" "d"), std::u32string(U"a���b�c��d"));
 
 	const SDecodedCodePoint truncated = unicode::DecodeUtf8("\xF0\x9F\x98", 3);
 	EXPECT_EQ(truncated.CodePoint, unicode::ReplacementCharacter);
@@ -688,8 +691,10 @@ TEST(UnicodeCodecTest, CanonicalWtf8RejectsSplitPairs)
 	EXPECT_FALSE(unicode::IsValidUtf8(split.data(), static_cast<uint32>(split.size())));
 
 	// Lone halves that do not form a pair are canonical: trail then lead, or separated by anything.
-	for (const std::string_view canonical : { std::string_view("\xED\xA0\x80"), std::string_view("\xED\xB8\x80\xED\xA0\xBD"),
-		std::string_view("\xED\xA0\xBD" "a" "\xED\xB8\x80") })
+	for (const std::string_view canonical : {
+		std::string_view("\xED\xA0\x80"), std::string_view("\xED\xB8\x80\xED\xA0\xBD"),
+		std::string_view("\xED\xA0\xBD" "a" "\xED\xB8\x80")
+	})
 	{
 		EXPECT_TRUE(unicode::IsValidWtf8(canonical.data(), static_cast<uint32>(canonical.size())));
 		EXPECT_FALSE(unicode::IsValidUtf8(canonical.data(), static_cast<uint32>(canonical.size())));
@@ -781,7 +786,8 @@ TEST(UnicodeBulkTest, AgreesWithTheSingleCodePointDecoders)
 				break;
 			}
 		}
-		const bool bValidWtf8 = std::all_of(wtf8.begin(), wtf8.end(), [] (const SUnit& Unit) { return Unit.Decoded.bWellFormed; });
+		const bool bValidWtf8 =
+			std::all_of(wtf8.begin(), wtf8.end(), [] (const SUnit& Unit) { return Unit.Decoded.bWellFormed; });
 		const bool bAscii = std::all_of(bytes.begin(), bytes.end(), [] (char C) { return ascii::IsAscii(C); });
 
 		ASSERT_EQ(unicode::CountCodePoints(bytes.data(), len), static_cast<uint32>(utf8.size())) << iteration;
@@ -795,7 +801,8 @@ TEST(UnicodeBulkTest, AgreesWithTheSingleCodePointDecoders)
 		for (const SUnit& unit : wtf8)
 		{
 			wchar_t units[2] = {};
-			const uint32 count = unicode::EncodeUtf16(unit.Decoded.bWellFormed ? unit.Decoded.CodePoint : unicode::ReplacementCharacter, units);
+			const uint32 count = unicode::EncodeUtf16(
+				unit.Decoded.bWellFormed ? unit.Decoded.CodePoint : unicode::ReplacementCharacter, units);
 			expected.append(units, count);
 		}
 		ASSERT_EQ(ToUtf16(bytes), expected) << iteration;

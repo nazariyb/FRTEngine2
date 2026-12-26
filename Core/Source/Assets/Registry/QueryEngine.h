@@ -97,6 +97,7 @@ inline constexpr uint32 SystemColumnCount = 13u;
 // By name with its '$', ASCII case ignored; nullopt for anything else.
 [[nodiscard]] FRT_CORE_API std::optional<ESystemColumn> FindSystemColumn (FStringView Name) noexcept;
 
+
 /**
  * A query compiled against one view: the plan (immutable, shared between copies) and the view it is bound to - its
  * revision and its store. Store pins the view's mount table: every view of one store at one revision shares it,
@@ -114,6 +115,7 @@ struct SCompiledQuery
 	[[nodiscard]] bool IsValid () const noexcept { return Plan != nullptr; }
 };
 
+
 struct SQueryStats
 {
 	uint32 Candidates = 0u;          // records the filters looked at
@@ -125,15 +127,22 @@ struct SQueryStats
 	bool bWrongView = false;         // the query was compiled against another revision or store: nothing ran
 };
 
+
 /**
  * The values of one column of a record, as a result table shows them: a system column ("$Size"; $Type, $Name,
  * $Path, $Folder, $Labels, $PrimaryName, $ImportStatus and $CookRule as Name values, the counts as Int64) or a tag
  * key of the record's type (every value of a MultiValue key). Nothing for an invalid record or an unknown key.
  */
-FRT_CORE_API void ForEachColumnValue (const CRegistryView& View, SRecordId Record, FStringView Key, TFunctionRef<void (const STagValue&)> Visit);
+FRT_CORE_API void ForEachColumnValue (
+	const CRegistryView& View,
+	SRecordId Record,
+	FStringView Key,
+	TFunctionRef<void(const STagValue&)> Visit);
 // One value as a result table shows it: numbers in decimal (doubles in shortest round-trip form), true/false, names
 // and strings as their text, references as 16 hex digits, "-" for none.
 [[nodiscard]] FRT_CORE_API FString FormatColumnValue (const STagValue& Value);
+
+
 /**
  * How a tag key of a record's type is shown (M5): its unit (a field's meta::Unit, a computed tag's unit; "" for none)
  * after a number, and an enum value by its entry's name. EnumEntries point into the type registry: use them at once.
@@ -143,6 +152,8 @@ struct SColumnFormat
 	FStringView Unit;
 	std::span<const reflect::SEnumEntryInfo> EnumEntries;
 };
+
+
 [[nodiscard]] FRT_CORE_API SColumnFormat GetColumnFormat (const CRegistryView& View, SRecordId Record, FStringView Key);
 // FormatColumnValue with the key's format: "12.5 m", "Fire" (a value no entry has stays a number).
 [[nodiscard]] FRT_CORE_API FString FormatColumnValue (const STagValue& Value, const SColumnFormat& Format);
@@ -154,7 +165,10 @@ struct SColumnFormat
  * key of each record's type table that is not Hidden, in its type's column order, types in the order the records first
  * name them, each name once (the portable fold).
  */
-FRT_CORE_API void CollectColumnKeys (const CRegistryView& View, std::span<const SRecordId> Records, std::vector<FString>& Out);
+FRT_CORE_API void CollectColumnKeys (
+	const CRegistryView& View,
+	std::span<const SRecordId> Records,
+	std::vector<FString>& Out);
 
 /**
  * The records the graph terms of a compiled query resolved their targets to (ref:X, dep:X: X's record, a sub-entry

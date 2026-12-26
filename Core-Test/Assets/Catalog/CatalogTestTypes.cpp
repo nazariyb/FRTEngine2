@@ -12,8 +12,13 @@ double ComputeWorth (const SRelic& Relic)
 }
 }
 
+
 CCatalogTestTypes::CCatalogTestTypes ()
-	: Types({ TypeDescOf<SGear>(), TypeDescOf<SHelmet>(), TypeDescOf<SShield>(), TypeDescOf<SRelic>(), TypeDescOf<SStatRow>(), TypeDescOf<SPlainRow>() },
+	: Types(
+		{
+			TypeDescOf<SGear>(), TypeDescOf<SHelmet>(), TypeDescOf<SShield>(), TypeDescOf<SRelic>(),
+			TypeDescOf<SStatRow>(), TypeDescOf<SPlainRow>()
+		},
 		"Core-Test.CatalogTypes")
 {
 	Gear = CScopedTestTypes::Find<SGear>();
@@ -24,6 +29,7 @@ CCatalogTestTypes::CCatalogTestTypes ()
 	PlainRow = CScopedTestTypes::Find<SPlainRow>();
 }
 }
+
 
 FRT_REFLECT_STRUCT(frt::test::catalog::SGear, meta::DataAsset)
 	FRT_FIELD(Armor, meta::CookTag, meta::FormerNames("Defence"))
@@ -40,7 +46,9 @@ FRT_REFLECT_STRUCT(frt::test::catalog::SShield, meta::DataAsset)
 	FRT_FIELD(Element, meta::CookTag)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::catalog::SRelic, meta::Primary("TestRelic"),
+FRT_REFLECT_STRUCT(
+	frt::test::catalog::SRelic,
+	meta::Primary("TestRelic"),
 	meta::ComputedTag<&frt::test::catalog::ComputeWorth>("Worth", meta::CookTag))
 	FRT_FIELD(Title, meta::CookTag)
 	FRT_FIELD(Traits, meta::CookTag, meta::TagAsName)

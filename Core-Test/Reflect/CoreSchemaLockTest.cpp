@@ -63,12 +63,14 @@ TEST(CoreSchemaLockTest, TheCommittedCoreLockHoldsAgainstTheLiveCoreTypes)
 {
 	const std::filesystem::path file = GetEnginePath(GetSchemaLockPath(CoreModule));
 	const std::optional<FString> committed = ReadCommitted(file);
-	ASSERT_TRUE(committed.has_value()) << FString::FromPath(file).CStr()
+	ASSERT_TRUE(committed.has_value())
+		<< FString::FromPath(file).CStr()
 		<< " is missing: FRT.bat assets schema-lock --update --engine writes it (from a Development build)";
 
 	SSchemaLock locked;
 	SDiagnostic error;
-	ASSERT_TRUE(ParseSchemaLock(committed->View(), locked, &error)) << "line " << error.Line << ": " << error.Message.CStr();
+	ASSERT_TRUE(ParseSchemaLock(committed->View(), locked, &error))
+		<< "line " << error.Line << ": " << error.Message.CStr();
 	EXPECT_EQ(locked.Module, CoreModule);
 	ASSERT_FALSE(locked.Types.empty());
 
@@ -86,8 +88,8 @@ TEST(CoreSchemaLockTest, TheCommittedCoreLockHoldsAgainstTheLiveCoreTypes)
 
 	std::vector<SDiagnostic> problems;
 	CheckSchemaLock(locked, live, "/Engine", problems);
-	EXPECT_TRUE(problems.empty()) << "the Core code no longer matches " << FString::FromPath(file).CStr() << " (TYPE002):"
-		<< Describe(problems).CStr();
+	EXPECT_TRUE(problems.empty()) << "the Core code no longer matches " << FString::FromPath(file).CStr()
+		<< " (TYPE002):" << Describe(problems).CStr();
 	for (const SDiagnostic& problem : problems)
 	{
 		EXPECT_EQ(problem.Code, assets::Type002);
@@ -96,9 +98,11 @@ TEST(CoreSchemaLockTest, TheCommittedCoreLockHoldsAgainstTheLiveCoreTypes)
 	// committed file should not name it).
 	for (const SSchemaLockType& type : locked.Types)
 	{
-		const bool bLive = std::any_of(live.Types.begin(), live.Types.end(), [&] (const SSchemaLockType& Live) { return Live.Name == type.Name; });
-		EXPECT_TRUE(bLive) << type.Name.CStr() << " is in the committed lock and no longer a Core type: run FRT.bat assets schema-lock "
-			"--update --engine";
+		const bool bLive = std::any_of(
+			live.Types.begin(), live.Types.end(), [&] (const SSchemaLockType& Live) { return Live.Name == type.Name; });
+		EXPECT_TRUE(bLive) << type.Name.CStr()
+			<< " is in the committed lock and no longer a Core type: run FRT.bat assets schema-lock "
+				"--update --engine";
 	}
 }
 
@@ -106,23 +110,27 @@ TEST(CoreSchemaLockTest, TheCommittedCoreLockAndJsonSchemaAreWhatTheCodeWritesNo
 {
 	if constexpr (!FRT_WITH_EDITOR_DATA)
 	{
-		GTEST_SKIP() << "this build has no editor data: the committed lock and schema are written by a tool build, and checked there";
+		GTEST_SKIP()
+			<< "this build has no editor data: the committed lock and schema are written by a tool build, and checked there";
 	}
 	const std::filesystem::path lockFile = GetEnginePath(GetSchemaLockPath(CoreModule));
 	const std::optional<FString> lock = ReadCommitted(lockFile);
 	ASSERT_TRUE(lock.has_value()) << FString::FromPath(lockFile).CStr() << " is missing";
 	FString liveLock;
 	ASSERT_TRUE(EmitSchemaLock(BuildSchemaLock(CTypeRegistry::Get(), CoreModule), liveLock));
-	EXPECT_TRUE(*lock == liveLock) << FString::FromPath(lockFile).CStr() << " does not list Core's types as the code has them "
-		"now: FRT.bat assets schema-lock --update --engine records them";
+	EXPECT_TRUE(*lock == liveLock) << FString::FromPath(lockFile).CStr()
+		<< " does not list Core's types as the code has them "
+			"now: FRT.bat assets schema-lock --update --engine records them";
 
 	const std::filesystem::path schemaFile = GetEnginePath("Schemas/frt.schema.json");
 	const std::optional<FString> schema = ReadCommitted(schemaFile);
-	ASSERT_TRUE(schema.has_value()) << FString::FromPath(schemaFile).CStr() << " is missing: FRT.bat assets schemas --engine writes it";
+	ASSERT_TRUE(schema.has_value()) << FString::FromPath(schemaFile).CStr()
+		<< " is missing: FRT.bat assets schemas --engine writes it";
 	FString liveSchema;
 	FString schemaError;
 	// The engine's schema covers Core's types only, written by the one function `schemas` and the owner editor use.
 	ASSERT_TRUE(MakeProjectSchema(FStringView(), liveSchema, &schemaError)) << schemaError.CStr();
-	EXPECT_TRUE(*schema == liveSchema) << FString::FromPath(schemaFile).CStr() << " is out of date: FRT.bat assets schemas --engine "
-		"writes it";
+	EXPECT_TRUE(*schema == liveSchema) << FString::FromPath(schemaFile).CStr()
+		<< " is out of date: FRT.bat assets schemas --engine "
+			"writes it";
 }

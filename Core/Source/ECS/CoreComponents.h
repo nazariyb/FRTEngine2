@@ -37,5 +37,5 @@ namespace frt
  * Lazy registration still works for everything else, so game-specific components, tools,
  * and tests need no ceremony. This only fixes the engine's own types in place.
  */
-FRT_CORE_API void RegisterCoreComponents();
+FRT_CORE_API void RegisterCoreComponents ();
 }

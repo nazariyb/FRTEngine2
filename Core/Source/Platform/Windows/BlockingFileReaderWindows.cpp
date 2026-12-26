@@ -17,16 +17,12 @@ EFileFailure ToFileFailure (DWORD Error) noexcept
 {
 	switch (Error)
 	{
-	case ERROR_FILE_NOT_FOUND:
-	case ERROR_PATH_NOT_FOUND:
-		return EFileFailure::NotFound;
-	case ERROR_SHARING_VIOLATION:
-	case ERROR_LOCK_VIOLATION:
-		return EFileFailure::InUse;
-	case ERROR_DELETE_PENDING:
-		return EFileFailure::Denied;
-	default:
-		return EFileFailure::Other;
+		case ERROR_FILE_NOT_FOUND:
+		case ERROR_PATH_NOT_FOUND: return EFileFailure::NotFound;
+		case ERROR_SHARING_VIOLATION:
+		case ERROR_LOCK_VIOLATION: return EFileFailure::InUse;
+		case ERROR_DELETE_PENDING: return EFileFailure::Denied;
+		default: return EFileFailure::Other;
 	}
 }
 
@@ -40,7 +36,9 @@ EFileFailure ToOpenFailure (const std::filesystem::path& Path, DWORD Error) noex
 		return ToFileFailure(Error);
 	}
 	const DWORD attributes = GetFileAttributesW(windows::ToWin32Path(Path).c_str());
-	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ? EFileFailure::Other : EFileFailure::Denied;
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u
+		? EFileFailure::Other
+		: EFileFailure::Denied;
 }
 }
 
@@ -73,9 +71,9 @@ bool CBlockingFileReader::Open (const std::filesystem::path& Path, FString* OutE
 	Close();
 
 	// Sharing read, write and delete, like ReadFileText: never in a writer's way (see the header).
-	windows::CScopedHandle file(CreateFileW(windows::ToWin32Path(Path).c_str(), GENERIC_READ,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-		nullptr));
+	windows::CScopedHandle file(CreateFileW(
+		windows::ToWin32Path(Path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
 	if (!file.IsValid())
 	{
 		const DWORD error = GetLastError();
@@ -146,8 +144,9 @@ std::optional<uint64> CBlockingFileReader::ReadAt (uint64 Offset, std::span<uint
 			LastFailure = ToFileFailure(error);
 			if (OutError != nullptr)
 			{
-				*OutError = FString::Format("Reading {} bytes at offset {} failed: {} ({})", wanted, position,
-					GetSystemErrorMessage(error), error);
+				*OutError = FString::Format(
+					"Reading {} bytes at offset {} failed: {} ({})", wanted, position, GetSystemErrorMessage(error),
+					error);
 			}
 			return std::nullopt;
 		}
@@ -171,8 +170,9 @@ bool CBlockingFileReader::ReadExactAt (uint64 Offset, std::span<uint8> Destinati
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("Reading {} bytes at offset {} found only {} (end of file at {})", Destination.size(), Offset,
-				*read, Offset + *read);
+			*OutError = FString::Format(
+				"Reading {} bytes at offset {} found only {} (end of file at {})", Destination.size(), Offset, *read,
+				Offset + *read);
 		}
 		return false;
 	}

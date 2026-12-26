@@ -83,11 +83,16 @@ struct SCsvMapping
 	bool bThroughRedirect = false;
 };
 
+
 /**
  * Maps Csv (ReadCsv's result) to the fields of RowType (a bound TableRow type) as step 4 above says, writing number cells
  * with DecimalSeparator ('.' or ',') as YAML numbers. False only when the tree cannot be built (OutError says why).
  */
-[[nodiscard]] FRT_CORE_API bool MapCsvColumns (const reflect::SCsvReadResult& Csv, reflect::TypeId RowType, char DecimalSeparator, SCsvMapping& Out,
+[[nodiscard]] FRT_CORE_API bool MapCsvColumns (
+	const reflect::SCsvReadResult& Csv,
+	reflect::TypeId RowType,
+	char DecimalSeparator,
+	SCsvMapping& Out,
 	SDiagnostic* OutError = nullptr);
 
 /**
@@ -97,7 +102,9 @@ struct SCsvMapping
  * of the three under seeds 0, 1 and 2 fills the 20 bytes. The importer puts the tree under it at Analyze; the Data
  * Browser (CDataView) reads a CSV row's slow cells by it, from the record's stamp and the row's type.
  */
-[[nodiscard]] FRT_CORE_API hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64 AnalyzeStamp,
+[[nodiscard]] FRT_CORE_API hash::SContentHash MakeCsvTreeKey (
+	const hash::SContentHash& ContentHash,
+	uint64 AnalyzeStamp,
 	const hash::SContentHash& RowSchemaHash) noexcept;
 
 // The Assets/BuilderVersions.inl row whose version keys the Translate step (ImporterTable's TranslateBuilder column).
@@ -116,7 +123,11 @@ struct SBuildOutputs;
  * error the codec reports (a row without a key, a repeated or case-only key: ROW001; a ragged row: DATA008), a RowType that
  * names no bound row type. A builder source (the Translate:DataTable.Csv row of Assets/BuilderVersions.inl); any thread.
  */
-[[nodiscard]] FRT_CORE_API bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Settings, reflect::CDataTree& Out);
+[[nodiscard]] FRT_CORE_API bool TranslateCsvTable (
+	IBuildContext& Context,
+	const SResolvedSettings& Settings,
+	reflect::CDataTree& Out);
+
 
 namespace importers
 {

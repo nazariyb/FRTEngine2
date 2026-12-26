@@ -22,10 +22,14 @@ bool IsEitherKeyDown (const CInputSystem& Device, WindowId Window, KeyCode Left,
 
 bool AreModifiersDown (SFlags<EInputModifier> Required, const CInputSystem& Device, WindowId Window)
 {
-	return (!Required.HasFlag(EInputModifier::Shift) || IsEitherKeyDown(Device, Window, KeyCode::LeftShift, KeyCode::RightShift))
-		&& (!Required.HasFlag(EInputModifier::Ctrl) || IsEitherKeyDown(Device, Window, KeyCode::LeftCtrl, KeyCode::RightCtrl))
-		&& (!Required.HasFlag(EInputModifier::Alt) || IsEitherKeyDown(Device, Window, KeyCode::LeftAlt, KeyCode::RightAlt))
-		&& (!Required.HasFlag(EInputModifier::Super) || IsEitherKeyDown(Device, Window, KeyCode::LeftMeta, KeyCode::RightMeta))
+	return (!Required.HasFlag(EInputModifier::Shift)
+		|| IsEitherKeyDown(Device, Window, KeyCode::LeftShift, KeyCode::RightShift))
+		&& (!Required.HasFlag(EInputModifier::Ctrl)
+			|| IsEitherKeyDown(Device, Window, KeyCode::LeftCtrl, KeyCode::RightCtrl))
+		&& (!Required.HasFlag(EInputModifier::Alt)
+			|| IsEitherKeyDown(Device, Window, KeyCode::LeftAlt, KeyCode::RightAlt))
+		&& (!Required.HasFlag(EInputModifier::Super)
+			|| IsEitherKeyDown(Device, Window, KeyCode::LeftMeta, KeyCode::RightMeta))
 		&& (!Required.HasFlag(EInputModifier::CapsLock) || Device.IsKeyDown(KeyCode::CapsLock, Window))
 		&& (!Required.HasFlag(EInputModifier::NumLock) || Device.IsKeyDown(KeyCode::NumLock, Window));
 }
@@ -39,11 +43,10 @@ float EvaluateBinding (const SInputBinding& Binding, const CInputSystem& Device,
 	bool bDown = false;
 	switch (Binding.Type)
 	{
-		case EInputBindingType::Key: bDown = Device.IsKeyDown(Binding.Key, Window);
-			break;
-		case EInputBindingType::MouseButton: bDown = Device.IsMouseButtonDown(Binding.MouseButton, Window);
-			break;
-		case EInputBindingType::GamepadButton: bDown = Device.IsGamepadButtonDown(Binding.GamepadIndex, Binding.GamepadButton, Window);
+		case EInputBindingType::Key: bDown = Device.IsKeyDown(Binding.Key, Window); break;
+		case EInputBindingType::MouseButton: bDown = Device.IsMouseButtonDown(Binding.MouseButton, Window); break;
+		case EInputBindingType::GamepadButton:
+			bDown = Device.IsGamepadButtonDown(Binding.GamepadIndex, Binding.GamepadButton, Window);
 			break;
 		case EInputBindingType::GamepadAxis:
 		{
@@ -70,6 +73,8 @@ struct CInputMapEvaluator::SImpl
 		EInputActionKind Kind = EInputActionKind::Button;
 		std::vector<SInputBinding> Bindings;
 	};
+
+
 	// What an action asset looked like when the map was resolved: its slot (none while nothing loaded it) and its version.
 	struct SActionVersion
 	{
@@ -78,14 +83,15 @@ struct CInputMapEvaluator::SImpl
 		uint32 Version = 0u;
 	};
 
+
 	assets::TAssetPtr<SInputActionMapData> Map;
 	bool bResolved = false;
 	bool bMapReady = false;
 	bool bMapFailed = false;
 	uint32 MapVersion = 0u;
-	std::vector<SActionVersion> Versions;   // of the actions the map names, in its order
-	std::vector<SAction> Actions;           // by name
-	std::vector<SInputActionState> States;  // Actions' states
+	std::vector<SActionVersion> Versions;    // of the actions the map names, in its order
+	std::vector<SAction> Actions;            // by name
+	std::vector<SInputActionState> States;   // Actions' states
 	// The names that were down when the map went away, for as long as the next one has not loaded.
 	std::vector<FString> Held;
 
@@ -103,15 +109,16 @@ struct CInputMapEvaluator::SImpl
 		}
 		return bMapReady == Map.IsReady() && bMapFailed == Map.HasFailed() && MapVersion == Map.GetContentVersion()
 			&& std::all_of(Versions.begin(), Versions.end(), [] (const SActionVersion& Known)
-			{
-				const SActionVersion now = ReadVersion(Known.Id);
-				return now.Slot == Known.Slot && now.Version == Known.Version;
-			});
+		{
+			const SActionVersion now = ReadVersion(Known.Id);
+			return now.Slot == Known.Slot && now.Version == Known.Version;
+		});
 	}
 
 	[[nodiscard]] std::vector<SAction>::const_iterator Find (FStringView Name) const
 	{
-		const auto found = std::lower_bound(Actions.begin(), Actions.end(), Name,
+		const auto found = std::lower_bound(
+			Actions.begin(), Actions.end(), Name,
 			[] (const SAction& Action, FStringView Wanted) { return Action.Name.View() < Wanted; });
 		return found != Actions.end() && found->Name.View() == Name ? found : Actions.end();
 	}
@@ -146,7 +153,8 @@ struct CInputMapEvaluator::SImpl
 				const SInputActionData* const action = entry.Action.Get();
 				SAction& resolved = Actions.emplace_back();
 				resolved.Name = entry.Name;
-				resolved.Kind = entry.KindOverride.value_or(action != nullptr ? action->Kind : EInputActionKind::Button);
+				resolved.Kind =
+					entry.KindOverride.value_or(action != nullptr ? action->Kind : EInputActionKind::Button);
 				resolved.Bindings.reserve(entry.Bindings.Count());
 				for (const FString& text : entry.Bindings)
 				{
@@ -219,7 +227,8 @@ void CInputMapEvaluator::Evaluate (const CInputSystem* Device, WindowId Window)
 		state.Value = 0.0f;
 		if (Device != nullptr && action.Kind == EInputActionKind::Button)
 		{
-			state.bDown = std::any_of(action.Bindings.begin(), action.Bindings.end(),
+			state.bDown = std::any_of(
+				action.Bindings.begin(), action.Bindings.end(),
 				[&] (const SInputBinding& Binding) { return EvaluateBinding(Binding, *Device, Window) != 0.0f; });
 			state.Value = state.bDown ? 1.0f : 0.0f;
 		}

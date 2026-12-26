@@ -1,7 +1,7 @@
 #include "ECS/CoreComponents.h"
 
 
-void frt::RegisterCoreComponents()
+void frt::RegisterCoreComponents ()
 {
 	// This order IS the id order. Append only: inserting in the middle shifts every id
 	// below it, which silently changes the meaning of any query signature built from

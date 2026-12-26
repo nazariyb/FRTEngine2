@@ -12,7 +12,8 @@ namespace frt::assets
 namespace
 {
 constexpr FStringLiteral SystemPredicateNames[] = {
-	"broken-ref", "unused", "legacy-ref", "excluded", "problem", "stale-tags", "primary", "redirected", "unsaved", "pending-meta",
+	"broken-ref", "unused", "legacy-ref", "excluded", "problem", "stale-tags", "primary", "redirected", "unsaved",
+	"pending-meta",
 };
 static_assert(std::size(SystemPredicateNames) == SystemPredicateCount);
 }
@@ -202,6 +203,7 @@ bool SAssetQuery::IsUnrestricted () const noexcept
 
 // ---------------- Describe ----------------
 
+
 namespace
 {
 // A value as Describe prints it: quoted text in '...', typed values by type.
@@ -209,38 +211,30 @@ void AppendValue (FString& Out, const STagValue& Value)
 {
 	switch (Value.Type)
 	{
-	case ETagType::None:
-		if (Value.IsQuotedLiteral())
-		{
-			Out += '\'';
+		case ETagType::None:
+			if (Value.IsQuotedLiteral())
+			{
+				Out += '\'';
+				Out += Value.Text;
+				Out += '\'';
+			}
+			else
+			{
+				Out += Value.Text;
+			}
+			return;
+		case ETagType::Int64: Out.AppendNumber(Value.AsInt64()); return;
+		case ETagType::Double: Out.AppendNumber(Value.AsDouble()); return;
+		case ETagType::Bool: Out += Value.AsBool() ? "true" : "false"; return;
+		case ETagType::Name:
+		case ETagType::String:
+			Out += '"';
 			Out += Value.Text;
-			Out += '\'';
-		}
-		else
-		{
-			Out += Value.Text;
-		}
-		return;
-	case ETagType::Int64:
-		Out.AppendNumber(Value.AsInt64());
-		return;
-	case ETagType::Double:
-		Out.AppendNumber(Value.AsDouble());
-		return;
-	case ETagType::Bool:
-		Out += Value.AsBool() ? "true" : "false";
-		return;
-	case ETagType::Name:
-	case ETagType::String:
-		Out += '"';
-		Out += Value.Text;
-		Out += '"';
-		return;
-	case ETagType::Enum:
-	case ETagType::AssetRef:
-	case ETagType::RowRef:
-		Out.AppendFormat("{}#{}", enum_::ToString(Value.Type), Value.Bits);
-		return;
+			Out += '"';
+			return;
+		case ETagType::Enum:
+		case ETagType::AssetRef:
+		case ETagType::RowRef: Out.AppendFormat("{}#{}", enum_::ToString(Value.Type), Value.Bits); return;
 	}
 }
 
@@ -391,6 +385,7 @@ void DescribeInto (const SAssetQuery& Query, FString& Out)
 	}
 }
 }
+
 
 FString SAssetQuery::Describe () const
 {

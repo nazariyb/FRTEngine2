@@ -20,11 +20,13 @@ struct SDeclaredBundles
 	hash::SContentHash GatherHash;
 };
 
+
 struct SBundleCache
 {
 	std::mutex Mutex;
 	std::unordered_map<reflect::TypeId, SDeclaredBundles> Types;
 };
+
 
 SBundleCache& GetCache ()
 {
@@ -32,6 +34,7 @@ SBundleCache& GetCache ()
 	return cache;
 }
 }
+
 
 std::span<const FString> GetDeclaredBundles (reflect::TypeId Type)
 {
@@ -49,8 +52,9 @@ std::span<const FString> GetDeclaredBundles (reflect::TypeId Type)
 		const SStringEqualIgnoreCase equal;
 		for (const reflect::SReferenceInfo& reference : info->References)
 		{
-			const bool bKnown = reference.Bundle.IsEmpty() || std::any_of(entry.Names.begin(), entry.Names.end(),
-				[&] (const FString& Name) { return equal(Name.View(), reference.Bundle); });
+			const bool bKnown = reference.Bundle.IsEmpty()
+				|| std::any_of(entry.Names.begin(), entry.Names.end(),
+					[&] (const FString& Name) { return equal(Name.View(), reference.Bundle); });
 			if (!bKnown)
 			{
 				entry.Names.emplace_back(reference.Bundle);

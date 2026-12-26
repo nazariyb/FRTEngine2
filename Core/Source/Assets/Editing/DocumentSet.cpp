@@ -34,13 +34,18 @@ void CDocumentSet::ShutDown ()
 		(void)CheckOutPool->Cancel(CheckOutGroup);
 		(void)CheckOutPool->PumpUntil([this]
 		{
-			return std::all_of(CheckOuts.begin(), CheckOuts.end(), [] (const auto& Entry) { return Entry.second->bFinished.load(std::memory_order_acquire); });
+			return std::all_of(
+				CheckOuts.begin(), CheckOuts.end(),
+				[] (const auto& Entry) { return Entry.second->bFinished.load(std::memory_order_acquire); });
 		});
 	}
 	CheckOuts.clear();
 }
 
-CDocumentSet::ECheckOutWait CDocumentSet::StepCheckOut (jobs::CWorkerPool& Pool, CDataDocument& Document, const SAssetCommand& Command,
+CDocumentSet::ECheckOutWait CDocumentSet::StepCheckOut (
+	jobs::CWorkerPool& Pool,
+	CDataDocument& Document,
+	const SAssetCommand& Command,
 	FString& OutError)
 {
 	const SGuid guid = Document.GetId().Guid;
@@ -66,14 +71,10 @@ CDocumentSet::ECheckOutWait CDocumentSet::StepCheckOut (jobs::CWorkerPool& Pool,
 	CDataDocument::SCheckOutTask task;
 	switch (Document.PrepareCheckOut(task, &OutError))
 	{
-	case CDataDocument::ECheckOutStep::Done:
-		return ECheckOutWait::Ready;
-	case CDataDocument::ECheckOutStep::Busy:
-		return ECheckOutWait::Hold;
-	case CDataDocument::ECheckOutStep::Refused:
-		return ECheckOutWait::Refused;
-	case CDataDocument::ECheckOutStep::Run:
-		break;
+		case CDataDocument::ECheckOutStep::Done: return ECheckOutWait::Ready;
+		case CDataDocument::ECheckOutStep::Busy: return ECheckOutWait::Hold;
+		case CDataDocument::ECheckOutStep::Refused: return ECheckOutWait::Refused;
+		case CDataDocument::ECheckOutStep::Run: break;
 	}
 	if (CheckOutPool != &Pool)
 	{
@@ -85,10 +86,18 @@ CDocumentSet::ECheckOutWait CDocumentSet::StepCheckOut (jobs::CWorkerPool& Pool,
 	struct SFinishGuard
 	{
 		std::shared_ptr<SCheckOutJob> Job;
-		explicit SFinishGuard (std::shared_ptr<SCheckOutJob> InJob) : Job(std::move(InJob)) {}
+		explicit SFinishGuard (std::shared_ptr<SCheckOutJob> InJob)
+			: Job(std::move(InJob))
+		{}
 		SFinishGuard (SFinishGuard&& Other) noexcept = default;
 		SFinishGuard& operator= (SFinishGuard&&) = delete;
-		~SFinishGuard () { if (Job) { Job->bFinished.store(true, std::memory_order_release); } }
+		~SFinishGuard ()
+		{
+			if (Job)
+			{
+				Job->bFinished.store(true, std::memory_order_release);
+			}
+		}
 	};
 	auto job = std::make_shared<SCheckOutJob>();
 	CheckOuts.emplace(guid, job);
@@ -175,7 +184,7 @@ std::vector<CDataDocument*> CDocumentSet::GetDirtyDocuments () const
 	return out;
 }
 
-uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash (FStringView MountPath)> RegistryHash)
+uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringView MountPath)> RegistryHash)
 {
 	if (!Pending.empty())
 	{
@@ -208,7 +217,8 @@ uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash (FString
 		}
 		else
 		{
-			document->SetStatus("The file changed on disk: Revert takes that version (your edits go), Save is refused", true);
+			document->SetStatus(
+				"The file changed on disk: Revert takes that version (your edits go), Save is refused", true);
 			entry.bFlagged = true;
 		}
 	}
@@ -266,71 +276,72 @@ uint32 CDocumentSet::ApplyPending ()
 		bool bOk = false;
 		switch (request.Kind)
 		{
-		case ERequest::Edit:
-		{
-			// The first check-out on the host's pool, never on this thread: the edit (and what follows it) waits for it.
-			jobs::CWorkerPool* pool = Host != nullptr ? Host->GetWorkerPool() : nullptr;
-			if (pool != nullptr && document->NeedsCheckOut())
+			case ERequest::Edit:
 			{
-				const ECheckOutWait wait = StepCheckOut(*pool, *document, request.Command, error);
-				if (wait == ECheckOutWait::Hold)
+				// The first check-out on the host's pool, never on this thread: the edit (and what follows it) waits for it.
+				jobs::CWorkerPool* pool = Host != nullptr ? Host->GetWorkerPool() : nullptr;
+				if (pool != nullptr && document->NeedsCheckOut())
+				{
+					const ECheckOutWait wait = StepCheckOut(*pool, *document, request.Command, error);
+					if (wait == ECheckOutWait::Hold)
+					{
+						held.push_back(request.Document.Guid);
+						Pending.push_back(std::move(request));
+						continue;
+					}
+					if (wait == ECheckOutWait::Refused)
+					{
+						break;
+					}
+				}
+				bOk = document->Execute(request.Command, &error);
+				if (bOk)
+				{
+					document->SetStatus(DescribeAssetCommand(request.Command), false);
+				}
+				break;
+			}
+			case ERequest::Undo:
+			{
+				const FString what =
+					document->CanUndo() ? DescribeAssetCommand(document->GetUndoStack().back()) : FString();
+				bOk = document->Undo(&error);
+				if (bOk)
+				{
+					document->SetStatus(FString::Format("Undone ({})", what), false);
+				}
+				break;
+			}
+			case ERequest::Redo:
+				bOk = document->Redo(&error);
+				if (bOk)
+				{
+					document->SetStatus("Redone", false);
+				}
+				break;
+			case ERequest::Save:
+			{
+				bool bBusy = false;
+				bOk = document->Save(&error, &bBusy);
+				if (bBusy)
 				{
 					held.push_back(request.Document.Guid);
 					Pending.push_back(std::move(request));
 					continue;
 				}
-				if (wait == ECheckOutWait::Refused)
+				if (bOk)
 				{
-					break;
+					document->SetStatus("Saved", false);
 				}
+				break;
 			}
-			bOk = document->Execute(request.Command, &error);
-			if (bOk)
-			{
-				document->SetStatus(DescribeAssetCommand(request.Command), false);
-			}
-			break;
-		}
-		case ERequest::Undo:
-		{
-			const FString what = document->CanUndo() ? DescribeAssetCommand(document->GetUndoStack().back()) : FString();
-			bOk = document->Undo(&error);
-			if (bOk)
-			{
-				document->SetStatus(FString::Format("Undone ({})", what), false);
-			}
-			break;
-		}
-		case ERequest::Redo:
-			bOk = document->Redo(&error);
-			if (bOk)
-			{
-				document->SetStatus("Redone", false);
-			}
-			break;
-		case ERequest::Save:
-		{
-			bool bBusy = false;
-			bOk = document->Save(&error, &bBusy);
-			if (bBusy)
-			{
-				held.push_back(request.Document.Guid);
-				Pending.push_back(std::move(request));
-				continue;
-			}
-			if (bOk)
-			{
-				document->SetStatus("Saved", false);
-			}
-			break;
-		}
-		case ERequest::Revert:
-			bOk = document->Revert(&error);
-			if (bOk)
-			{
-				document->SetStatus("Reverted to the file", false);
-			}
-			break;
+			case ERequest::Revert:
+				bOk = document->Revert(&error);
+				if (bOk)
+				{
+					document->SetStatus("Reverted to the file", false);
+				}
+				break;
 		}
 		if (!bOk)
 		{
@@ -379,7 +390,7 @@ bool CDocumentAccess::EnsureCurrent () const
 	return Own.IsValid();
 }
 
-bool CDocumentAccess::ForEachField (FStringView Path, TFunctionRef<void (const reflect::SReflectedField&)> Visit) const
+bool CDocumentAccess::ForEachField (FStringView Path, TFunctionRef<void(const reflect::SReflectedField&)> Visit) const
 {
 	if (!EnsureCurrent())
 	{
@@ -410,7 +421,8 @@ reflect::HDataNode CDocumentAccess::Read (FStringView Path) const
 	{
 		const FStringView owner = Path == NoteKey.View() ? FStringView() : Path.LeftChop(NoteKey.Len() + 1u);
 		FString canonical;
-		if (!owner.IsEmpty() && !reflect::CanonicalReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, owner, canonical))
+		if (!owner.IsEmpty()
+			&& !reflect::CanonicalReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, owner, canonical))
 		{
 			return {};
 		}
@@ -425,12 +437,14 @@ reflect::HDataNode CDocumentAccess::Read (FStringView Path) const
 		return node.IsMap() ? node.FindChild(NoteKey) : reflect::HDataNode();
 	}
 	const reflect::HDataNode value = CTreeLayersAccess::Read(Path);
-	if (value.IsValid() || Path.IsEmpty() || !reflect::ResolveReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, Path).bValid)
+	if (value.IsValid() || Path.IsEmpty()
+		|| !reflect::ResolveReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, Path).bValid)
 	{
 		return value;
 	}
 	FString canonical;
-	return reflect::CanonicalReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, Path, canonical) ? FindLeftOutDefault(ObjectType, canonical)
+	return reflect::CanonicalReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, Path, canonical)
+		? FindLeftOutDefault(ObjectType, canonical)
 		: reflect::HDataNode();
 }
 

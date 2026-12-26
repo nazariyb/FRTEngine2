@@ -13,7 +13,10 @@ namespace frt::test
 {
 // One git command in Repository, with an identity of its own and the working files left as they are, whatever this
 // machine's user configuration says. Git is platform::FindOnPath("git"); tests skip without it.
-inline SProcessResult RunGit (const std::filesystem::path& Git, const std::filesystem::path& Repository, std::vector<FString> Arguments)
+inline SProcessResult RunGit (
+	const std::filesystem::path& Git,
+	const std::filesystem::path& Repository,
+	std::vector<FString> Arguments)
 {
 	const std::vector<FString> prefix = {
 		"-C", FString::FromPath(Repository),
@@ -26,6 +29,7 @@ inline SProcessResult RunGit (const std::filesystem::path& Git, const std::files
 	Arguments.insert(Arguments.begin(), prefix.begin(), prefix.end());
 	return RunProcess(Git, Arguments, Repository);
 }
+
 
 // One environment variable of this process set for a scope, and given back (or removed) when it ends, however it ends: an
 // ASSERT returns early, and every git a later test starts would inherit a GIT_INDEX_FILE or a FRT_HOOK_TOPLEVEL left set.
@@ -40,10 +44,7 @@ public:
 		platform::SetEnvironmentValue(Name, Value);
 	}
 
-	~CScopedEnvironment ()
-	{
-		platform::SetEnvironmentValue(Name, Saved.value_or(FString()));
-	}
+	~CScopedEnvironment () { platform::SetEnvironmentValue(Name, Saved.value_or(FString())); }
 
 	CScopedEnvironment (const CScopedEnvironment&) = delete;
 	CScopedEnvironment& operator= (const CScopedEnvironment&) = delete;

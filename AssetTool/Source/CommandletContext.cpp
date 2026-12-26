@@ -31,6 +31,7 @@ void WriteLine (std::FILE* Stream, FStringView Line)
 	std::fflush(Stream);
 }
 
+
 // An option the host reads for every verb (AssetTool.cpp), and whether it is written with a value.
 struct SHostOption
 {
@@ -38,8 +39,8 @@ struct SHostOption
 	bool bTakesValue = false;
 };
 
-constexpr SHostOption HostOptions[] =
-{
+
+constexpr SHostOption HostOptions[] = {
 	{ "Run", true },
 	{ "Project", true },
 	{ "json", false },
@@ -204,6 +205,7 @@ struct CCommandletContext::SBuildRun
 	}
 };
 
+
 CCommandletContext::CCommandletContext () = default;
 
 CCommandletContext::~CCommandletContext ()
@@ -257,11 +259,20 @@ void CCommandletContext::ConfigureTools ()
 CJsonObject& AddToolCounters (CJsonObject& Summary)
 {
 	const assets::SExternalToolCounters tools = assets::CExternalTools::Get().GetCounters();
-	return Summary.AddObject("tools", CJsonObject().AddUInt("located", tools.Locates)
-		.AddUInt("started", tools.Starts).AddUInt("exports", tools.Exports).AddUInt("retries", tools.Retries).AddUInt("kills", tools.Kills));
+	return Summary.AddObject(
+		"tools",
+		CJsonObject()
+			.AddUInt("located", tools.Locates)
+			.AddUInt("started", tools.Starts)
+			.AddUInt("exports", tools.Exports)
+			.AddUInt("retries", tools.Retries)
+			.AddUInt("kills", tools.Kills));
 }
 
-assets::CBuildService* CCommandletContext::GetBuildService (const assets::CAssetRegistry& Registry, assets::ETarget Target, FString* OutError)
+assets::CBuildService* CCommandletContext::GetBuildService (
+	const assets::CAssetRegistry& Registry,
+	assets::ETarget Target,
+	FString* OutError)
 {
 	if (BuildRun && BuildRun->Registry == &Registry && BuildRun->Target == Target && BuildRun->Service)
 	{
@@ -378,14 +389,24 @@ void PrintProblem (const CCommandletContext& Context, const SDiagnostic& Problem
 	FString where;
 	if (!Problem.File.IsEmpty())
 	{
-		where = Problem.Line > 0u ? FString::Format(" ({}:{})", Problem.File, Problem.Line) : FString::Format(" ({})", Problem.File);
+		where = Problem.Line > 0u
+			? FString::Format(" ({}:{})", Problem.File, Problem.Line)
+			: FString::Format(" ({})", Problem.File);
 	}
 	const FString field = Problem.FieldPath.IsEmpty() ? FString() : FString::Format(" {}", Problem.FieldPath);
-	Context.Print(FString::Format("  {:<8} {:<8} {}{}{}: {}", code, GetSeverityName(Problem.Severity), unicode::ToDisplayText(Problem.Subject),
+	Context.Print(FString::Format(
+		"  {:<8} {:<8} {}{}{}: {}", code, GetSeverityName(Problem.Severity), unicode::ToDisplayText(Problem.Subject),
 		field, where, Problem.Message));
-	Context.PrintJson(CJsonObject().AddString("kind", "problem").AddString("code", Problem.Code != 0u ? code.View() : FStringView())
-		.AddString("severity", GetSeverityName(Problem.Severity)).AddString("subject", Problem.Subject).AddString("file", Problem.File)
-		.AddUInt("line", Problem.Line).AddUInt("column", Problem.Column).AddString("field", Problem.FieldPath).AddString("message", Problem.Message));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "problem")
+		.AddString("code", Problem.Code != 0u ? code.View() : FStringView())
+		.AddString("severity", GetSeverityName(Problem.Severity))
+		.AddString("subject", Problem.Subject)
+		.AddString("file", Problem.File)
+		.AddUInt("line", Problem.Line)
+		.AddUInt("column", Problem.Column)
+		.AddString("field", Problem.FieldPath)
+		.AddString("message", Problem.Message));
 }
 
 int32 CCommandletContext::Fail (int32 ExitCode, FStringView Message) const

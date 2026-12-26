@@ -24,7 +24,9 @@ using graphics::SVertex;
 // The first texture of the slot's types that the material names, as Assimp reports it (glTF: the URI as written); empty
 // for none. Assimp's glTF importer reports the packed metallic-roughness texture as its own type since Assimp 6, as
 // UNKNOWN before, and also as METALNESS and DIFFUSE_ROUGHNESS: the candidates are tried in this order.
-FString FindTextureUri (const aiMaterial& Material, std::initializer_list<std::pair<aiTextureType, unsigned int>> Candidates)
+FString FindTextureUri (
+	const aiMaterial& Material,
+	std::initializer_list<std::pair<aiTextureType, unsigned int>> Candidates)
 {
 	for (const auto& [type, index] : Candidates)
 	{
@@ -41,6 +43,7 @@ FString FindTextureUri (const aiMaterial& Material, std::initializer_list<std::p
 	return {};
 }
 }
+
 
 bool ConvertModel (const aiScene& Scene, const SModelConvertOptions& Options, SModelStreams& Out, FString& Error)
 {
@@ -154,8 +157,10 @@ bool ConvertModel (const aiScene& Scene, const SModelConvertOptions& Options, SM
 					if (face.mIndices[i] >= srcMesh->mNumVertices)
 					{
 						const FString name(FStringView(srcMesh->mName.data, srcMesh->mName.length));
-						Error = FString::Format("mesh {}{}: face {} names vertex {}, past its {} vertices", sourceMeshes[s],
-							name.IsEmpty() ? FString() : FString::Format(" '{}'", name), f, face.mIndices[i], srcMesh->mNumVertices);
+						Error = FString::Format(
+							"mesh {}{}: face {} names vertex {}, past its {} vertices", sourceMeshes[s],
+							name.IsEmpty() ? FString() : FString::Format(" '{}'", name), f, face.mIndices[i],
+							srcMesh->mNumVertices);
 						Out = SModelStreams {};
 						return false;
 					}
@@ -166,7 +171,7 @@ bool ConvertModel (const aiScene& Scene, const SModelConvertOptions& Options, SM
 			}
 			else
 			{
-				indices[0] = indices[1] = indices[2] = 0u; // degenerate, invisible
+				indices[0] = indices[1] = indices[2] = 0u;   // degenerate, invisible
 			}
 		}
 	}
@@ -182,8 +187,8 @@ void ConvertMaterial (const aiMaterial& Material, SModelMaterial& Out)
 	Out.GltfIndex = gltfIndex;
 
 	aiColor4D baseColor(1.0f, 1.0f, 1.0f, 1.0f);
-	if (Material.Get(AI_MATKEY_BASE_COLOR, baseColor) == AI_SUCCESS ||
-		Material.Get(AI_MATKEY_COLOR_DIFFUSE, baseColor) == AI_SUCCESS)
+	if (Material.Get(AI_MATKEY_BASE_COLOR, baseColor) == AI_SUCCESS
+		|| Material.Get(AI_MATKEY_COLOR_DIFFUSE, baseColor) == AI_SUCCESS)
 	{
 		Out.BaseColor[0] = baseColor.r;
 		Out.BaseColor[1] = baseColor.g;
@@ -217,7 +222,9 @@ void ConvertMaterial (const aiMaterial& Material, SModelMaterial& Out)
 	if (Material.Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode) == AI_SUCCESS)
 	{
 		const FStringView mode(alphaMode.data, alphaMode.length);
-		Out.AlphaMode = mode == "MASK" ? EModelAlphaMode::Mask : (mode == "BLEND" ? EModelAlphaMode::Blend : EModelAlphaMode::Opaque);
+		Out.AlphaMode = mode == "MASK"
+			? EModelAlphaMode::Mask
+			: (mode == "BLEND" ? EModelAlphaMode::Blend : EModelAlphaMode::Opaque);
 	}
 	Material.Get(AI_MATKEY_GLTF_ALPHACUTOFF, Out.AlphaCutoff);
 
@@ -236,7 +243,8 @@ void ConvertMaterial (const aiMaterial& Material, SModelMaterial& Out)
 	Material.Get(AI_MATKEY_TRANSMISSION_FACTOR, Out.Transmission);
 
 	// Each slot's texture as Assimp reports it, and its URI escapes decoded (only a caller's probe tells which names a file).
-	const auto slot = [&] (EModelMaterialSlot Slot, std::initializer_list<std::pair<aiTextureType, unsigned int>> Candidates)
+	const auto slot =
+		[&] (EModelMaterialSlot Slot, std::initializer_list<std::pair<aiTextureType, unsigned int>> Candidates)
 	{
 		const uint32 index = static_cast<uint32>(Slot);
 		Out.SlotUris[index] = FindTextureUri(Material, Candidates);
@@ -247,8 +255,14 @@ void ConvertMaterial (const aiMaterial& Material, SModelMaterial& Out)
 	};
 	slot(EModelMaterialSlot::BaseColor, { { aiTextureType_BASE_COLOR, 0u }, { aiTextureType_DIFFUSE, 0u } });
 	slot(EModelMaterialSlot::Normal, { { aiTextureType_NORMALS, 0u } });
-	slot(EModelMaterialSlot::MetallicRoughness, { { aiTextureType_GLTF_METALLIC_ROUGHNESS, 0u }, { aiTextureType_UNKNOWN, 0u },
-		{ aiTextureType_METALNESS, 0u }, { aiTextureType_DIFFUSE_ROUGHNESS, 0u } });
+	slot(
+		EModelMaterialSlot::MetallicRoughness,
+		{
+			{ aiTextureType_GLTF_METALLIC_ROUGHNESS, 0u },
+			{ aiTextureType_UNKNOWN, 0u },
+			{ aiTextureType_METALNESS, 0u },
+			{ aiTextureType_DIFFUSE_ROUGHNESS, 0u }
+		});
 	slot(EModelMaterialSlot::Emissive, { { aiTextureType_EMISSIVE, 0u } });
 	slot(EModelMaterialSlot::Occlusion, { { aiTextureType_LIGHTMAP, 0u }, { aiTextureType_AMBIENT_OCCLUSION, 0u } });
 

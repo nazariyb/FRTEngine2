@@ -55,6 +55,7 @@ namespace frt::assets
 // The field of a key's "Discriminators" record that holds a local-only builder's source hash.
 inline constexpr FStringLiteral LocalSourceDiscriminator = "LocalSource";
 
+
 // What a builder's keys are written with (see above).
 struct SBuilderKeyVersion
 {
@@ -64,6 +65,7 @@ struct SBuilderKeyVersion
 
 	[[nodiscard]] bool operator== (const SBuilderKeyVersion&) const = default;
 };
+
 
 // One row of Assets/BuilderVersions.inl, with the source hash this build was made from.
 struct SBuilderInfo
@@ -77,6 +79,7 @@ struct SBuilderInfo
 	FStringLiteral Globs;   // "glob;glob", engine-relative
 };
 
+
 // Every row of the table, in its order.
 [[nodiscard]] FRT_CORE_API std::span<const SBuilderInfo> GetBuilders () noexcept;
 // The row named Name (exact, case-sensitive: names are key content), or nullptr.
@@ -87,8 +90,11 @@ struct SBuilderInfo
  * from the committed one, with the current hash as the discriminator; otherwise the committed version
  * alone. Hashes are compared as text, ignoring ASCII case.
  */
-[[nodiscard]] FRT_CORE_API SBuilderKeyVersion ResolveBuilderKeyVersion (const SGuid& Version, FStringView CommittedSourceHash,
-	FStringView CurrentSourceHash, bool bGuardEnabled);
+[[nodiscard]] FRT_CORE_API SBuilderKeyVersion ResolveBuilderKeyVersion (
+	const SGuid& Version,
+	FStringView CommittedSourceHash,
+	FStringView CurrentSourceHash,
+	bool bGuardEnabled);
 
 /**
  * The key version of the builder named Builder, for this build and the guard's current switch. The

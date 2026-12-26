@@ -337,8 +337,12 @@ bool ReadPath (FStringView& Rest, FString& Out, FString& Error)
 			}
 			if (byte < 0x20u || byte == 0x7Fu)
 			{
-				return Refuse(Error, FString::Format("a plain path holds the control character \\x{:02x}, which only a quoted one "
-					"spells", static_cast<uint32>(byte)));
+				return Refuse(
+					Error,
+					FString::Format(
+						"a plain path holds the control character \\x{:02x}, which only a quoted one "
+						"spells",
+						static_cast<uint32>(byte)));
 			}
 			++length;
 		}
@@ -417,11 +421,15 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 	}
 	if (guid.Left != "-")
 	{
-		const std::optional<assets::SGuid> parsed = guid.Left.Len() == assets::SGuid::TextLength && IsLowerHex(guid.Left)
-			? assets::SGuid::Parse(guid.Left) : std::nullopt;
+		const std::optional<assets::SGuid> parsed =
+			guid.Left.Len() == assets::SGuid::TextLength && IsLowerHex(guid.Left)
+				? assets::SGuid::Parse(guid.Left)
+				: std::nullopt;
 		if (!parsed || !parsed->IsValid())
 		{
-			return Refuse(Error, FString::Format("'{}' is neither a GUID of 32 lowercase hex digits nor -", guid.Left.Truncate(40u)));
+			return Refuse(
+				Error,
+				FString::Format("'{}' is neither a GUID of 32 lowercase hex digits nor -", guid.Left.Truncate(40u)));
 		}
 		Out.Guid = *parsed;
 	}
@@ -477,8 +485,10 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 		rest.RightChopInline(1u);
 		const SStringSplit index = rest.SplitFirst(' ');
 		const FStringView digits = index ? index.Left : rest;
-		const std::optional<uint32> parsed = !digits.IsEmpty() && !digits.StartsWith('+') && (digits == "0" || !digits.StartsWith('0'))
-			? digits.ToUInt32() : std::nullopt;
+		const std::optional<uint32> parsed =
+			!digits.IsEmpty() && !digits.StartsWith('+') && (digits == "0" || !digits.StartsWith('0'))
+				? digits.ToUInt32()
+				: std::nullopt;
 		if (!parsed)
 		{
 			return Refuse(Error, FString::Format("the Assimp index '{}' is no decimal number", digits.Truncate(20u)));
@@ -498,7 +508,8 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 	// The hash and the default.
 	const SStringSplit hashField = rest.SplitFirst(' ');
 	const std::optional<uint64> parsedHash = hashField && hashField.Left.Len() == 16u && IsLowerHex(hashField.Left)
-		? hashField.Left.ToUInt64(16u) : std::nullopt;
+		? hashField.Left.ToUInt64(16u)
+		: std::nullopt;
 	if (!parsedHash)
 	{
 		return Refuse(Error, FString("no default hash of 16 lowercase hex digits"));
@@ -511,8 +522,11 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 	}
 	if (hash::Xxh3_64(Out.Default.View()) != Out.DefaultHash)
 	{
-		return Refuse(Error, FString::Format("the hash {:016x} is not XXH3-64 of the default ({:016x})", Out.DefaultHash,
-			hash::Xxh3_64(Out.Default.View())));
+		return Refuse(
+			Error,
+			FString::Format(
+				"the hash {:016x} is not XXH3-64 of the default ({:016x})", Out.DefaultHash,
+				hash::Xxh3_64(Out.Default.View())));
 	}
 	SMaterialFields ignored;
 	FString defaultError;
@@ -559,7 +573,9 @@ bool ReadMaterialUses (FStringView Text, std::vector<SMaterialUse>& Out, FString
 	Error.Clear();
 	if (!Text.EndsWith('\n'))
 	{
-		Error = Text.IsEmpty() ? FString("line 1: no header (the text is empty)") : FString("the last line does not end in LF");
+		Error = Text.IsEmpty()
+			? FString("line 1: no header (the text is empty)")
+			: FString("the last line does not end in LF");
 		return false;
 	}
 	uint32 lineNumber = 0u;
@@ -587,7 +603,8 @@ bool ReadMaterialUses (FStringView Text, std::vector<SMaterialUse>& Out, FString
 		}
 		else if (bHasPrevious && !(previous < line))
 		{
-			lineError = previous == line ? FString("a use repeats the line before it") : FString("the lines are not sorted");
+			lineError =
+				previous == line ? FString("a use repeats the line before it") : FString("the lines are not sorted");
 		}
 		else
 		{

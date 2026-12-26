@@ -27,7 +27,8 @@ namespace
 // process's own: test runs of several configurations may share the temp directory (PlatformTest.cpp).
 std::filesystem::path GetTempDir ()
 {
-	return std::filesystem::temp_directory_path() / FString::Format("FrtIniFileTest Тест 😀 {}", GetCurrentProcessId()).ToPath();
+	return std::filesystem::temp_directory_path()
+		/ FString::Format("FrtIniFileTest Тест 😀 {}", GetCurrentProcessId()).ToPath();
 }
 
 std::filesystem::path MakeTempPath (FStringView Name)

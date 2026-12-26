@@ -51,30 +51,41 @@ class IAssetType;
 struct SAssetTypeRegistrar;
 
 // Primary: Alias:Name lookup, bundles, cook roots (§10).
-enum class EAssetRole : uint8 { Secondary, Primary };
-enum class EReloadPolicy : uint8 { SwapPayload, RefinalizeDependents };
+enum class EAssetRole : uint8
+{
+	Secondary,
+	Primary
+};
+
+enum class EReloadPolicy : uint8
+{
+	SwapPayload,
+	RefinalizeDependents
+};
+
 
 // §6.2, as a registrant writes it: copied into registry storage at registration.
 struct SAssetTypeInfo
 {
-	FStringView Name;                             // stable: "frt.Texture", "frt.DataAsset", "frt.DataTable"
-	std::span<const FStringView> FormerNames;     // old names still accepted (snapshots, journals, queries)
-	FStringView Parent;                           // optional supertype for recursive type queries
+	FStringView Name;                           // stable: "frt.Texture", "frt.DataAsset", "frt.DataTable"
+	std::span<const FStringView> FormerNames;   // old names still accepted (snapshots, journals, queries)
+	FStringView Parent;                         // optional supertype for recursive type queries
 	EAssetRole Role = EAssetRole::Secondary;
-	FStringView PrimaryAlias;                     // "DataTable" for frt.DataTable; data types take theirs from reflection
-	uint16 TypeVersion = 1u;                      // cooked layout version of hand-written payloads
-	const IAssetType* Runtime = nullptr;          // loader (§8.5); null for a type nothing loads at run time yet
+	FStringView PrimaryAlias;              // "DataTable" for frt.DataTable; data types take theirs from reflection
+	uint16 TypeVersion = 1u;               // cooked layout version of hand-written payloads
+	const IAssetType* Runtime = nullptr;   // loader (§8.5); null for a type nothing loads at run time yet
 	EReloadPolicy Reload = EReloadPolicy::SwapPayload;
-	FStringView DocumentType;                     // reflected type whose .frt documents are assets of this type; empty: none
-	FStringView DocumentBuilder;                  // builder the Document importer requests for them; empty = "DataAsset"
-	                                              // (IsDataAssetKind)
+	FStringView DocumentType;      // reflected type whose .frt documents are assets of this type; empty: none
+	FStringView DocumentBuilder;   // builder the Document importer requests for them; empty = "DataAsset"
+								   // (IsDataAssetKind)
 };
+
 
 // An asset type as the registry keeps it: every name a copy in registry storage, valid for the registry's lifetime.
 struct SAssetTypeEntry
 {
 	FStringView Name;
-	FStringView ShortName;                        // the segment after the last dot of Name (derived, never stored)
+	FStringView ShortName;   // the segment after the last dot of Name (derived, never stored)
 	std::span<const FStringView> FormerNames;
 	FStringView Parent;
 	EAssetRole Role = EAssetRole::Secondary;
@@ -86,6 +97,7 @@ struct SAssetTypeEntry
 	FStringView DocumentBuilder;
 	EAssetTypeIndex Index = EAssetTypeIndex::Invalid;
 };
+
 
 class FRT_CORE_API CAssetTypeRegistry
 {
@@ -178,6 +190,7 @@ public:
 private:
 	std::unique_ptr<SStorage> Storage;
 };
+
 
 /**
  * Registers Core's asset types into Registry (design §6.2, decision 9), in EAssetTypeIndex order and asserting each

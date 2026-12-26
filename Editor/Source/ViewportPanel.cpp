@@ -22,8 +22,7 @@ constexpr uint32 ResizeSettleFrames = 4u;
 // How long the "F11 exits fullscreen" hint stays.
 constexpr double FullscreenHintSeconds = 3.0;
 
-constexpr ImGuiWindowFlags ViewportWindowFlags =
-	ImGuiWindowFlags_MenuBar
+constexpr ImGuiWindowFlags ViewportWindowFlags = ImGuiWindowFlags_MenuBar
 	| ImGuiWindowFlags_NoScrollbar
 	| ImGuiWindowFlags_NoScrollWithMouse
 	| ImGuiWindowFlags_NoCollapse
@@ -39,11 +38,11 @@ float GetAspectValue (EViewportAspect Aspect)
 {
 	switch (Aspect)
 	{
-		case EViewportAspect::Aspect16x9:  return 16.0f / 9.0f;
+		case EViewportAspect::Aspect16x9: return 16.0f / 9.0f;
 		case EViewportAspect::Aspect16x10: return 16.0f / 10.0f;
-		case EViewportAspect::Aspect4x3:   return 4.0f / 3.0f;
-		case EViewportAspect::Aspect21x9:  return 21.0f / 9.0f;
-		default:                           return 0.0f;
+		case EViewportAspect::Aspect4x3: return 4.0f / 3.0f;
+		case EViewportAspect::Aspect21x9: return 21.0f / 9.0f;
+		default: return 0.0f;
 	}
 }
 
@@ -64,21 +63,24 @@ void DrawLabel (ImDrawList& DrawList, const ImVec2& Pos, const char* Text, ImU32
 	const ImVec2 size = ImGui::CalcTextSize(Text);
 	const ImVec2 pad = style.FramePadding;
 	const ImU32 background = ImGui::ColorConvertFloat4ToU32(ImVec4(0.0f, 0.0f, 0.0f, (150.0f / 255.0f) * Alpha));
-	const ImU32 text = (Color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(((Color >> IM_COL32_A_SHIFT) & 0xFF) * Alpha) << IM_COL32_A_SHIFT);
-	DrawList.AddRectFilled(Pos, ImVec2(Pos.x + size.x + pad.x * 2.0f, Pos.y + size.y + pad.y * 2.0f), background, style.FrameRounding);
+	const ImU32 text = (Color & ~IM_COL32_A_MASK)
+		| (static_cast<ImU32>(((Color >> IM_COL32_A_SHIFT) & 0xFF) * Alpha) << IM_COL32_A_SHIFT);
+	DrawList.AddRectFilled(
+		Pos, ImVec2(Pos.x + size.x + pad.x * 2.0f, Pos.y + size.y + pad.y * 2.0f), background, style.FrameRounding);
 	DrawList.AddText(ImVec2(Pos.x + pad.x, Pos.y + pad.y), text, Text);
 }
 }
+
 
 FStringLiteral GetAspectName (EViewportAspect Aspect)
 {
 	switch (Aspect)
 	{
-		case EViewportAspect::Aspect16x9:  return "16:9";
+		case EViewportAspect::Aspect16x9: return "16:9";
 		case EViewportAspect::Aspect16x10: return "16:10";
-		case EViewportAspect::Aspect4x3:   return "4:3";
-		case EViewportAspect::Aspect21x9:  return "21:9";
-		default:                           return "Free Aspect";
+		case EViewportAspect::Aspect4x3: return "4:3";
+		case EViewportAspect::Aspect21x9: return "21:9";
+		default: return "Free Aspect";
 	}
 }
 
@@ -86,8 +88,7 @@ CViewportPanel::CViewportPanel (EViewportKind InKind, FStringLiteral InName)
 	: Kind(InKind)
 	, Name(InName)
 	, OverlayName(FString::Format("##{}.Overlay", InName))
-{
-}
+{}
 
 void CViewportPanel::Create (graphics::CRenderer& Renderer)
 {
@@ -107,7 +108,9 @@ void CViewportPanel::Destroy (graphics::CRenderer& Renderer)
 
 float CViewportPanel::GetAspect () const
 {
-	return CommittedWidth > 0u && CommittedHeight > 0u ? static_cast<float>(CommittedWidth) / static_cast<float>(CommittedHeight) : 1.0f;
+	return CommittedWidth > 0u && CommittedHeight > 0u
+		? static_cast<float>(CommittedWidth) / static_cast<float>(CommittedHeight)
+		: 1.0f;
 }
 
 const SViewportFrame& CViewportPanel::Draw (graphics::CRenderer& Renderer, const SViewportDrawArgs& Args)
@@ -173,8 +176,9 @@ const SViewportFrame& CViewportPanel::Draw (graphics::CRenderer& Renderer, const
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-		const ImGuiWindowFlags flags = (ViewportWindowFlags & ~(bFullscreen ? ImGuiWindowFlags_MenuBar : 0)) |
-			ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
+		const ImGuiWindowFlags flags = (ViewportWindowFlags & ~(bFullscreen ? ImGuiWindowFlags_MenuBar : 0))
+			| ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove
+			| ImGuiWindowFlags_NoSavedSettings;
 		ImGui::Begin(OverlayName.CStr(), nullptr, flags);
 		ImGui::PopStyleVar(3);
 		DrawContents(Renderer, Args, !bFullscreen);
@@ -261,7 +265,8 @@ void CViewportPanel::DrawToolbar (graphics::CRenderer& Renderer, const SViewport
 	// Right-aligned: the stats toggle and maximize / restore.
 	const char* maximizeLabel = bMaximized ? "Restore" : "Maximize";
 	const ImGuiStyle& style = ImGui::GetStyle();
-	const float rightWidth = ImGui::CalcTextSize("Stats").x + ImGui::CalcTextSize(maximizeLabel).x + style.ItemSpacing.x * 4.0f;
+	const float rightWidth =
+		ImGui::CalcTextSize("Stats").x + ImGui::CalcTextSize(maximizeLabel).x + style.ItemSpacing.x * 4.0f;
 	const float rightX = ImGui::GetWindowContentRegionMax().x - rightWidth;
 	if (rightX > ImGui::GetCursorPosX())
 	{
@@ -325,13 +330,12 @@ void CViewportPanel::DrawSurface (graphics::CRenderer& Renderer, const SViewport
 	// Physical pixels: the Win32 backend keeps ImGui coordinates in pixels, so the view's
 	// resolution is the panel's, and the image is drawn 1:1.
 	const ImVec2 wanted = FitAspect(area, GetAspectValue(Kind == EViewportKind::Game ? Aspect : EViewportAspect::Free));
-	UpdateSize(Renderer,
-		(std::max)(1u, static_cast<uint32>(wanted.x)),
-		(std::max)(1u, static_cast<uint32>(wanted.y)));
+	UpdateSize(Renderer, (std::max)(1u, static_cast<uint32>(wanted.x)), (std::max)(1u, static_cast<uint32>(wanted.y)));
 
 	// The whole panel is one surface for every mouse button: a press anywhere on it - the
 	// letterbox included - belongs to the viewport, never to a window move or a dock drag.
-	ImGui::InvisibleButton("##Surface", area,
+	ImGui::InvisibleButton(
+		"##Surface", area,
 		ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
 	const ImGuiID surface = ImGui::GetItemID();
 	bSurfaceDrawn = true;
@@ -382,7 +386,8 @@ void CViewportPanel::DrawSurface (graphics::CRenderer& Renderer, const SViewport
 	const float height = static_cast<float>(CommittedHeight);
 	const float scale = (std::min)(1.0f, (std::min)(area.x / width, area.y / height));
 	const ImVec2 size(std::floor(width * scale), std::floor(height * scale));
-	const ImVec2 imageMin(std::floor(areaMin.x + (area.x - size.x) * 0.5f), std::floor(areaMin.y + (area.y - size.y) * 0.5f));
+	const ImVec2 imageMin(
+		std::floor(areaMin.x + (area.x - size.x) * 0.5f), std::floor(areaMin.y + (area.y - size.y) * 0.5f));
 	const ImVec2 imageMax(imageMin.x + size.x, imageMin.y + size.y);
 	Frame.ImageMin = imageMin;
 	Frame.ImageMax = imageMax;
@@ -393,7 +398,8 @@ void CViewportPanel::DrawSurface (graphics::CRenderer& Renderer, const SViewport
 	{
 		// 1:1 on whole pixels: point sampling reproduces the view exactly.
 		const ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
-		const bool bExact = scale >= 1.0f && platform.DrawCallback_SetSamplerNearest && platform.DrawCallback_SetSamplerLinear;
+		const bool bExact =
+			scale >= 1.0f && platform.DrawCallback_SetSamplerNearest && platform.DrawCallback_SetSamplerLinear;
 		if (bExact)
 		{
 			drawList->AddCallback(platform.DrawCallback_SetSamplerNearest, nullptr);
@@ -408,7 +414,11 @@ void CViewportPanel::DrawSurface (graphics::CRenderer& Renderer, const SViewport
 	DrawOverlays(Renderer, Args, imageMin, imageMax);
 }
 
-void CViewportPanel::DrawOverlays (graphics::CRenderer& Renderer, const SViewportDrawArgs& Args, const ImVec2& Min, const ImVec2& Max)
+void CViewportPanel::DrawOverlays (
+	graphics::CRenderer& Renderer,
+	const SViewportDrawArgs& Args,
+	const ImVec2& Min,
+	const ImVec2& Max)
 {
 	ImDrawList& drawList = *ImGui::GetWindowDrawList();
 	const ImGuiStyle& style = ImGui::GetStyle();
@@ -421,13 +431,14 @@ void CViewportPanel::DrawOverlays (graphics::CRenderer& Renderer, const SViewpor
 		const ImU32 color = Args.bPaused ? PausedColor : PlayFrameColor;
 		drawList.AddRect(
 			ImVec2(Min.x + thickness * 0.5f, Min.y + thickness * 0.5f),
-			ImVec2(Max.x - thickness * 0.5f, Max.y - thickness * 0.5f),
-			color, 0.0f, 0, thickness);
+			ImVec2(Max.x - thickness * 0.5f, Max.y - thickness * 0.5f), color, 0.0f, 0, thickness);
 		if (Args.bPaused)
 		{
 			const char* text = "PAUSED";
 			const float textWidth = ImGui::CalcTextSize(text).x + style.FramePadding.x * 2.0f;
-			DrawLabel(drawList, ImVec2(std::floor((Min.x + Max.x - textWidth) * 0.5f), Min.y + unit * 0.75f), text, PausedColor);
+			DrawLabel(
+				drawList, ImVec2(std::floor((Min.x + Max.x - textWidth) * 0.5f), Min.y + unit * 0.75f), text,
+				PausedColor);
 		}
 	}
 
@@ -436,9 +447,8 @@ void CViewportPanel::DrawOverlays (graphics::CRenderer& Renderer, const SViewpor
 		const bool bTracing = Renderer.IsTracing(*View);
 		// The size asked for this frame: the view itself only takes it when rendered, after the UI.
 		char text[160];
-		const FStringView stats = FormatToBuffer(text, "{} x {}  {}\n{:.2f} ms",
-			CommittedWidth, CommittedHeight,
-			bTracing ? "path traced" : "raster",
+		const FStringView stats = FormatToBuffer(
+			text, "{} x {}  {}\n{:.2f} ms", CommittedWidth, CommittedHeight, bTracing ? "path traced" : "raster",
 			Args.FrameMilliseconds);
 		if (bTracing && Renderer.Profile.Frame.Mode == graphics::EPathTracingMode::Reference)
 		{
@@ -455,7 +465,9 @@ void CViewportPanel::DrawOverlays (graphics::CRenderer& Renderer, const SViewpor
 			const char* text = Args.FullscreenExitHint;
 			const float fade = static_cast<float>((std::min)(1.0, (FullscreenHintSeconds - shown) / 0.5));
 			const float textWidth = ImGui::CalcTextSize(text).x + style.FramePadding.x * 2.0f;
-			DrawLabel(drawList, ImVec2(std::floor((Min.x + Max.x - textWidth) * 0.5f), Max.y - unit * 3.0f), text, OverlayText, fade);
+			DrawLabel(
+				drawList, ImVec2(std::floor((Min.x + Max.x - textWidth) * 0.5f), Max.y - unit * 3.0f), text,
+				OverlayText, fade);
 		}
 	}
 }

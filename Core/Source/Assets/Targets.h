@@ -41,6 +41,7 @@ enum class ETarget : uint8
 
 inline constexpr uint32 TargetCount = static_cast<uint32>(ETarget::Count);
 
+
 // One row of Targets.inl.
 struct STargetDesc
 {
@@ -50,12 +51,13 @@ struct STargetDesc
 	FStringLiteral Flavour;    // "Client" | "Headless"
 };
 
+
 #define FRT_TARGET(Enumerator, Name, Platform, Rhi, Flavour) STargetDesc { Name, Platform, Rhi, Flavour },
-inline constexpr STargetDesc TargetTable[TargetCount] =
-{
+inline constexpr STargetDesc TargetTable[TargetCount] = {
 #include "Assets/Targets.inl"
 };
 #undef FRT_TARGET
+
 
 // What a build step sees through IBuildContext::GetTarget: its declared facets only.
 struct STargetView
@@ -63,6 +65,7 @@ struct STargetView
 	FStringView Rhi;    // set for facets Rhi and Platform
 	FStringView Name;   // set for facet Platform only
 };
+
 
 // The row of Target (Target < Count).
 [[nodiscard]] FRT_CORE_API const STargetDesc& GetTargetDesc (ETarget Target) noexcept;

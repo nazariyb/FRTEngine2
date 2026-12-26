@@ -17,11 +17,7 @@ void CInputSystem::Update (float FrameTimeSeconds)
 
 	for (const SInputEvent& event : events)
 	{
-		std::visit(
-			[this] (const auto& data)
-			{
-				HandleEvent(data);
-			}, event.Data);
+		std::visit([this] (const auto& data) { HandleEvent(data); }, event.Data);
 	}
 }
 
@@ -365,7 +361,7 @@ float CInputSystem::GetGamepadAxis (uint8 GamepadIndex, EGamepadAxis Axis, Windo
 
 CInputSystem::SWindowInputState& CInputSystem::GetOrCreateState (WindowId Window)
 {
-	auto [it, inserted] = WindowStates.emplace(Window, SWindowInputState{});
+	auto [it, inserted] = WindowStates.emplace(Window, SWindowInputState {});
 	return it->second;
 }
 
@@ -435,16 +431,17 @@ void CInputSystem::HandleEvent (const SKeyboardEventData& Data)
 	SButtonState& keyState = state.Current.Keyboard.Keys[index];
 	switch (Data.Action)
 	{
-		case EInputAction::Pressed: if (!keyState.bDown)
+		case EInputAction::Pressed:
+			if (!keyState.bDown)
 			{
 				keyState.LastPressedTime = CurrentTimeSeconds;
 			}
 			keyState.bDown = true;
 			keyState.PressCount = static_cast<uint8>(std::min(keyState.PressCount + 1, 255));
 			break;
-		case EInputAction::Repeat: keyState.bDown = true;
-			break;
-		case EInputAction::Released: if (keyState.bDown)
+		case EInputAction::Repeat: keyState.bDown = true; break;
+		case EInputAction::Released:
+			if (keyState.bDown)
 			{
 				keyState.ReleaseCount = static_cast<uint8>(std::min(keyState.ReleaseCount + 1, 255));
 			}
@@ -480,16 +477,17 @@ void CInputSystem::HandleEvent (const SMouseButtonEventData& Data)
 	SButtonState& buttonState = state.Current.Mouse.Buttons[index];
 	switch (Data.Action)
 	{
-		case EInputAction::Pressed: if (!buttonState.bDown)
+		case EInputAction::Pressed:
+			if (!buttonState.bDown)
 			{
 				buttonState.LastPressedTime = CurrentTimeSeconds;
 			}
 			buttonState.bDown = true;
 			buttonState.PressCount = static_cast<uint8>(std::min(buttonState.PressCount + 1, 255));
 			break;
-		case EInputAction::Repeat: buttonState.bDown = true;
-			break;
-		case EInputAction::Released: if (buttonState.bDown)
+		case EInputAction::Repeat: buttonState.bDown = true; break;
+		case EInputAction::Released:
+			if (buttonState.bDown)
 			{
 				buttonState.ReleaseCount = static_cast<uint8>(std::min(buttonState.ReleaseCount + 1, 255));
 			}
@@ -577,15 +575,16 @@ void CInputSystem::HandleEvent (const SGamepadButtonEventData& Data)
 	SButtonState& buttonState = state.Current.Gamepads[gamepadIndex].Buttons[index];
 	switch (Data.Action)
 	{
-		case EInputAction::Pressed: if (!buttonState.bDown)
+		case EInputAction::Pressed:
+			if (!buttonState.bDown)
 			{
 				buttonState.LastPressedTime = CurrentTimeSeconds;
 			}
 			buttonState.bDown = true;
 			break;
-		case EInputAction::Repeat: buttonState.bDown = true;
-			break;
-		case EInputAction::Released: buttonState.bDown = false;
+		case EInputAction::Repeat: buttonState.bDown = true; break;
+		case EInputAction::Released:
+			buttonState.bDown = false;
 			buttonState.LastReleasedTime = CurrentTimeSeconds;
 			break;
 		default: break;

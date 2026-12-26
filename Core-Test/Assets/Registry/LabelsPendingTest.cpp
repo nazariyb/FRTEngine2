@@ -51,20 +51,22 @@ std::vector<uint8> BytesOf (FStringView Text)
 	return std::vector<uint8>(bytes.begin(), bytes.end());
 }
 
+
 class LabelsPendingTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		ASSERT_TRUE(Records.IsRegistered());
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
 		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Мітки 标签 {}", test->line()).View());
 		Tree->WriteEngineRules("FormatVersion: 1\n");
 		Tree->WriteProjectRules("FormatVersion: 1\n");
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT LabelsPending" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT LabelsPending" });
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Catalog.reset();
 		StopRegistry();
@@ -72,10 +74,7 @@ protected:
 		Tree.reset();
 	}
 
-	void Write (FStringView Text) const
-	{
-		Tree->WriteProjectContent(ShipRelative, Text);
-	}
+	void Write (FStringView Text) const { Tree->WriteProjectContent(ShipRelative, Text); }
 
 	void StartRegistry (bool bWriter = false, bool bLoadSnapshots = false)
 	{
@@ -101,7 +100,12 @@ protected:
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	void Rescan ()
@@ -155,7 +159,8 @@ protected:
 			{
 				if (Edge.FromSub != 0u)
 				{
-					edges.push_back(FString::Format("{} -> {}{}", Edge.FieldPath, Edge.TargetPath, Edge.To.IsValid() ? "" : " (unresolved)"));
+					edges.push_back(FString::Format(
+						"{} -> {}{}", Edge.FieldPath, Edge.TargetPath, Edge.To.IsValid() ? "" : " (unresolved)"));
 				}
 			});
 		}
@@ -174,7 +179,9 @@ protected:
 			{
 				if (Edge.FromSub == 0u)
 				{
-					edges.push_back(FString::Format("{} -> {}{}{}", Edge.FieldPath, Edge.TargetPath, HasAnyFlags(Edge.Flags, EDepFlags::Hard) ? " hard" : "",
+					edges.push_back(FString::Format(
+						"{} -> {}{}{}", Edge.FieldPath, Edge.TargetPath,
+						HasAnyFlags(Edge.Flags, EDepFlags::Hard) ? " hard" : "",
 						Edge.To.IsValid() ? "" : " (unresolved)"));
 				}
 			});
@@ -185,7 +192,8 @@ protected:
 
 	void WriteMeta (FStringView Relative, FStringView Guid) const
 	{
-		Tree->WriteProjectContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
+		Tree->WriteProjectContent(
+			FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
 	}
 
 	// The Analyze problems whose subject is a sub-asset of the ship.
@@ -194,7 +202,8 @@ protected:
 		std::vector<FString> problems;
 		Registry->Live().ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Diagnostic)
 		{
-			if (Source == EProblemSource::Analyze && Subject.StartsWith(ShipPath) && Subject.Len() > ShipPath.Len() && Subject[ShipPath.Len()] == '#')
+			if (Source == EProblemSource::Analyze && Subject.StartsWith(ShipPath) && Subject.Len() > ShipPath.Len()
+				&& Subject[ShipPath.Len()] == '#')
 			{
 				problems.push_back(FString::Format("{}: {}", Subject, Diagnostic.Message));
 			}
@@ -209,6 +218,7 @@ protected:
 	std::unique_ptr<CRegistryCatalog> Catalog;
 };
 }
+
 
 // A tool-backed file whose labels the index does not hold commits LabelsPending with no sub-entries, its status Analyzed and
 // its tool available.
@@ -252,7 +262,8 @@ TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsSubEntriesTheirEdgesAndPr
 	EXPECT_EQ(Labels(), labels) << "kept";
 	EXPECT_EQ(PartEdges(), edges) << "kept, still resolved";
 	EXPECT_EQ(PartProblems(), problems) << "kept";
-	EXPECT_TRUE(Registry->Live().Find(MakeAssetId64(hullId)).has_value()) << "a reference to a sub-asset keeps resolving";
+	EXPECT_TRUE(Registry->Live().Find(MakeAssetId64(hullId)).has_value())
+		<< "a reference to a sub-asset keeps resolving";
 
 	// The export of the new bytes found a renamed label: the hit replaces the sub-entries and clears the flag.
 	ToolLabels().Set(ShipPath, BytesOf(ShipV2), { FString("hull"), FString("sail") });
@@ -264,7 +275,8 @@ TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsSubEntriesTheirEdgesAndPr
 	EXPECT_EQ(PartEdges()[0], FString::Format("Parts.1 -> {}#part:hull", ShipPath));
 	const std::vector<FString> after = PartProblems();
 	ASSERT_EQ(after.size(), 1u);
-	EXPECT_EQ(after[0], FString::Format("{}#part:sail: {}", ShipPath, PartWarning)) << "the vanished part's problem went with it";
+	EXPECT_EQ(after[0], FString::Format("{}#part:sail: {}", ShipPath, PartWarning))
+		<< "the vanished part's problem went with it";
 	EXPECT_EQ(hit.Id.Guid, pending.Id.Guid);
 }
 
@@ -278,7 +290,8 @@ TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsOwnEdgesToItsKeptParts)
 	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
 	StartRegistry();
 	const std::vector<FString> own = {
-		FString::Format("Parts -> {}#part:hull hard", ShipPath), FString::Format("Parts -> {}#part:mast hard", ShipPath) };
+		FString::Format("Parts -> {}#part:hull hard", ShipPath), FString::Format("Parts -> {}#part:mast hard", ShipPath)
+	};
 	ASSERT_EQ(OwnEdges(ShipPath), own);
 
 	Write(ShipV2);
@@ -288,8 +301,12 @@ TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsOwnEdgesToItsKeptParts)
 
 	ToolLabels().Set(ShipPath, BytesOf(ShipV2), { FString("hull"), FString("sail") });
 	AnalyzeAgain();
-	EXPECT_EQ(OwnEdges(ShipPath), (std::vector<FString> {
-		FString::Format("Parts -> {}#part:hull hard", ShipPath), FString::Format("Parts -> {}#part:sail hard", ShipPath) }));
+	EXPECT_EQ(
+		OwnEdges(ShipPath),
+		(std::vector<FString> {
+			FString::Format("Parts -> {}#part:hull hard", ShipPath),
+			FString::Format("Parts -> {}#part:sail hard", ShipPath)
+		}));
 }
 
 // Another asset placed at the path in one pass (the file and its meta replaced by ones with another GUID) is a first import:
@@ -334,7 +351,9 @@ TEST_F(LabelsPendingTest, AMoveWithItsMetaAndASaveInOnePassKeepsThePartsAtTheNew
 	std::filesystem::create_directories((content / movedRelative.ToPath()).parent_path(), ec);
 	std::filesystem::rename(content / ShipRelative.ToPath(), content / movedRelative.ToPath(), ec);
 	ASSERT_FALSE(ec) << ec.message();
-	std::filesystem::rename(content / FString::Format("{}.meta", ShipRelative).ToPath(), content / FString::Format("{}.meta", movedRelative).ToPath(), ec);
+	std::filesystem::rename(
+		content / FString::Format("{}.meta", ShipRelative).ToPath(),
+		content / FString::Format("{}.meta", movedRelative).ToPath(), ec);
 	ASSERT_FALSE(ec) << ec.message();
 	Tree->WriteProjectContent(movedRelative, ShipV2);
 	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 60.0));
@@ -362,13 +381,18 @@ TEST_F(LabelsPendingTest, AMoveWithItsMetaAndASaveInOnePassKeepsThePartsAtTheNew
 	{
 		if (Edge.FromSub != 0u)
 		{
-			partEdges.push_back(FString::Format("{} -> {}{}", Edge.FieldPath, Edge.TargetPath, Edge.To.IsValid() ? "" : " (unresolved)"));
+			partEdges.push_back(FString::Format(
+				"{} -> {}{}", Edge.FieldPath, Edge.TargetPath, Edge.To.IsValid() ? "" : " (unresolved)"));
 		}
 	});
 	EXPECT_EQ(labels, (std::vector<FString> { FString("part:hull"), FString("part:mast") }));
 	EXPECT_EQ(partEdges, std::vector<FString> { FString::Format("Parts.1 -> {}#part:hull", movedPath) });
-	EXPECT_EQ(OwnEdges(movedPath), (std::vector<FString> {
-		FString::Format("Parts -> {}#part:hull hard", movedPath), FString::Format("Parts -> {}#part:mast hard", movedPath) }));
+	EXPECT_EQ(
+		OwnEdges(movedPath),
+		(std::vector<FString> {
+			FString::Format("Parts -> {}#part:hull hard", movedPath),
+			FString::Format("Parts -> {}#part:mast hard", movedPath)
+		}));
 	std::vector<FString> problems;
 	view.ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
@@ -452,7 +476,8 @@ TEST_F(LabelsPendingTest, ClearingTheFlagAloneChangesNothingALoaderFollows)
 	ASSERT_FALSE(HasAnyFlags(Ship().Flags, ERecordFlags::LabelsPending));
 	std::vector<uint64> changed;
 	Catalog->DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id.Value); });
-	EXPECT_TRUE(std::find(changed.begin(), changed.end(), ship.Id64.Value) == changed.end()) << "the flag alone is volatile";
+	EXPECT_TRUE(std::find(changed.begin(), changed.end(), ship.Id64.Value) == changed.end())
+		<< "the flag alone is volatile";
 	EXPECT_TRUE(std::find(changed.begin(), changed.end(), hull.Value) == changed.end());
 
 	// A hit that renames a part is told of.

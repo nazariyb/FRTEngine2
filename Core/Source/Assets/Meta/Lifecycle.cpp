@@ -69,10 +69,12 @@ constexpr int32 NoIndex = -1;
 	return GetMetaSource(MetaPath).value_or(MetaPath);
 }
 
-constexpr FStringLiteral NotWritableReason = "this process does not write here (a read-only run, a guest, a mount it does not own, "
+constexpr FStringLiteral NotWritableReason =
+	"this process does not write here (a read-only run, a guest, a mount it does not own, "
 	"or a read-only file)";
 constexpr FStringLiteral AutoRepairOffReason = "Safety.AutoRepairMetas is off";
 constexpr FStringLiteral AutoResolveOffReason = "Safety.AutoResolveDuplicates is off";
+
 
 /**
  * One RunLifecycle. The phases run in a fixed order, sources and metas each in folded path order, because derived GUIDs
@@ -108,6 +110,7 @@ private:
 		uint64 HeldUntilMs = 0u;                          // a new file still in its delay matches it by FileId until then
 	};
 
+
 	// A new file past its creation delay, and the orphans (indices into Orphans) whose tombstone it matches.
 	struct SNewFile
 	{
@@ -123,6 +126,7 @@ private:
 		}
 	};
 
+
 	// What this run knows of a meta path: its source here and its entry in Metas, either may be absent.
 	struct SRunMember
 	{
@@ -130,20 +134,21 @@ private:
 		int32 Meta = NoIndex;
 	};
 
+
 	const SLifecycleFacts& Facts;
 	const bool bHeld;
 	SLifecycleResult Result;
 
-	std::vector<uint32> SourceOrder;                                   // the sources that get a meta, in folded path order
-	std::unordered_map<FString, std::vector<uint32>> SourcesByFold;    // folded mount path -> sources, in SourceOrder
-	std::unordered_set<FString> OtherSourcesByFold;                    // folded mount paths of the sources that get no meta
-	std::vector<uint32> MetaOrder;                                     // Metas in folded path order
-	std::vector<int32> MetaOfSource;                                   // per source: its meta in Metas, or NoIndex
-	std::vector<SOrphan> Orphans;                                      // in folded path order
-	std::map<SGuid, std::vector<uint32>> LiveByGuid;                   // GUID -> indices in LiveGuids
+	std::vector<uint32> SourceOrder;                                  // the sources that get a meta, in folded path order
+	std::unordered_map<FString, std::vector<uint32>> SourcesByFold;   // folded mount path -> sources, in SourceOrder
+	std::unordered_set<FString> OtherSourcesByFold;                   // folded mount paths of the sources that get no meta
+	std::vector<uint32> MetaOrder;                                    // Metas in folded path order
+	std::vector<int32> MetaOfSource;                                  // per source: its meta in Metas, or NoIndex
+	std::vector<SOrphan> Orphans;                                     // in folded path order
+	std::map<SGuid, std::vector<uint32>> LiveByGuid;                  // GUID -> indices in LiveGuids
 	std::map<SGuid, const SLifecycleTombstone*> TombstoneByGuid;
 	std::set<SGuid> Verified;
-	std::set<SGuid> Taken;                                             // live, plus what this run's repairs propose
+	std::set<SGuid> Taken;   // live, plus what this run's repairs propose
 	std::unordered_set<FString> HashRequested;
 
 	// ---- Output ----
@@ -190,7 +195,11 @@ private:
 		}
 	}
 
-	[[nodiscard]] static SLifecycleAction MakeAction (ELifecycleAction Kind, FStringView Path, FStringView ToPath, const SGuid& Guid)
+	[[nodiscard]] static SLifecycleAction MakeAction (
+		ELifecycleAction Kind,
+		FStringView Path,
+		FStringView ToPath,
+		const SGuid& Guid)
 	{
 		SLifecycleAction action;
 		action.Kind = Kind;
@@ -205,10 +214,7 @@ private:
 		return [this] (const SGuid& Guid) { return Taken.contains(Guid); };
 	}
 
-	[[nodiscard]] bool MayRepairMetas () const noexcept
-	{
-		return Facts.bCommand || Facts.Safety.bAutoRepairMetas;
-	}
+	[[nodiscard]] bool MayRepairMetas () const noexcept { return Facts.bCommand || Facts.Safety.bAutoRepairMetas; }
 
 	[[nodiscard]] static FStringView GetCreateRefusal (const SLifecycleSource& Source) noexcept
 	{
@@ -247,10 +253,9 @@ private:
 				OtherSourcesByFold.insert(Fold(Facts.Sources[i].MountPath));
 			}
 		}
-		std::sort(SourceOrder.begin(), SourceOrder.end(), [this] (uint32 A, uint32 B)
-		{
-			return PathLess(Facts.Sources[A].MountPath, Facts.Sources[B].MountPath);
-		});
+		std::sort(
+			SourceOrder.begin(), SourceOrder.end(),
+			[this] (uint32 A, uint32 B) { return PathLess(Facts.Sources[A].MountPath, Facts.Sources[B].MountPath); });
 		for (const uint32 index : SourceOrder)
 		{
 			SourcesByFold[Fold(Facts.Sources[index].MountPath)].push_back(index);
@@ -277,10 +282,9 @@ private:
 		{
 			MetaOrder[i] = i;
 		}
-		std::sort(MetaOrder.begin(), MetaOrder.end(), [this] (uint32 A, uint32 B)
-		{
-			return PathLess(Facts.Metas[A].MountPath, Facts.Metas[B].MountPath);
-		});
+		std::sort(
+			MetaOrder.begin(), MetaOrder.end(),
+			[this] (uint32 A, uint32 B) { return PathLess(Facts.Metas[A].MountPath, Facts.Metas[B].MountPath); });
 
 		MetaOfSource.assign(Facts.Sources.size(), NoIndex);
 		for (const uint32 index : MetaOrder)
@@ -290,7 +294,8 @@ private:
 			{
 				continue;
 			}
-			const FStringView sourcePath = meta.SourcePath.IsEmpty() ? GetSourceOf(meta.MountPath) : meta.SourcePath.View();
+			const FStringView sourcePath =
+				meta.SourcePath.IsEmpty() ? GetSourceOf(meta.MountPath) : meta.SourcePath.View();
 			const int32 source = FindSource(sourcePath);
 			if (source == NoIndex && OtherSourcesByFold.contains(Fold(sourcePath)))
 			{
@@ -310,7 +315,8 @@ private:
 			}
 			// Two spellings of one meta (a case-sensitive folder): the exact one is the source's.
 			int32& paired = MetaOfSource[static_cast<uint32>(source)];
-			if (paired == NoIndex || meta.MountPath == GetMetaPath(Facts.Sources[static_cast<uint32>(source)].MountPath))
+			if (paired == NoIndex
+				|| meta.MountPath == GetMetaPath(Facts.Sources[static_cast<uint32>(source)].MountPath))
 			{
 				paired = static_cast<int32>(index);
 			}
@@ -339,13 +345,17 @@ private:
 			const int32 meta = MetaOfSource[index];
 			if (source.bLfsPointer)
 			{
-				AddProblem(ESeverity::Error, Vcs004, source.MountPath, FString("a Git LFS pointer, not the file's content: run `git lfs pull`. "
-					"It is never imported, and gets no meta while it is a pointer"));
+				AddProblem(
+					ESeverity::Error, Vcs004, source.MountPath,
+					FString("a Git LFS pointer, not the file's content: run `git lfs pull`. "
+						"It is never imported, and gets no meta while it is a pointer"));
 			}
 			if (meta != NoIndex)
 			{
 				const SLifecycleMeta& metaFacts = Facts.Metas[static_cast<uint32>(meta)];
-				AddState(metaFacts.MountPath, metaFacts.Parse == EMetaParseState::Broken ? EMetaState::Broken : EMetaState::Paired);
+				AddState(
+					metaFacts.MountPath,
+					metaFacts.Parse == EMetaParseState::Broken ? EMetaState::Broken : EMetaState::Paired);
 			}
 			if (source.bMetaOnDisk || meta != NoIndex)
 			{
@@ -392,8 +402,10 @@ private:
 			}
 			return;
 		}
-		AddProblem(ESeverity::Error, Meta006, source.MountPath, FString::Format("its meta is spelled {}; renaming it to {}: {}",
-			source.MetaSpelling, target, NotWritableReason));
+		AddProblem(
+			ESeverity::Error, Meta006, source.MountPath,
+			FString::Format(
+				"its meta is spelled {}; renaming it to {}: {}", source.MetaSpelling, target, NotWritableReason));
 		Result.FixIts.push_back(fix);
 	}
 
@@ -402,11 +414,14 @@ private:
 	void ReportBroken (const SLifecycleMeta& Meta, const SGuid& RecordGuid)
 	{
 		const size_t salvaged = Meta.SalvagedGuids.size();
-		AddProblem(ESeverity::Error, Meta004, Meta.MountPath, FString(salvaged >= 2u
-			? "two Guid: lines (a merge conflict?): keep one GUID and alias the other. A broken meta is never overwritten"
-			: salvaged == 1u
-				? "it does not parse; its Guid: line still resolves references. A broken meta is never overwritten: fix it by hand"
-				: "it does not parse and no Guid: line survives. A broken meta is never overwritten: fix it by hand"));
+		AddProblem(
+			ESeverity::Error, Meta004, Meta.MountPath,
+			FString(
+				salvaged >= 2u
+						? "two Guid: lines (a merge conflict?): keep one GUID and alias the other. A broken meta is never overwritten"
+					: salvaged == 1u
+						? "it does not parse; its Guid: line still resolves references. A broken meta is never overwritten: fix it by hand"
+					: "it does not parse and no Guid: line survives. A broken meta is never overwritten: fix it by hand"));
 		if (salvaged < 2u)
 		{
 			return;
@@ -466,23 +481,28 @@ private:
 		}
 		if (!elsewhere.empty())
 		{
-			AddProblem(ESeverity::Error, Meta008, source.MountPath, FString::Format("its meta is gone and its GUID {} is now in {}: the meta "
-				"moved on purpose (an identity transfer), so it is not restored. Give this file a new GUID, or move the meta back",
-				source.RecordGuid.ToString(), Facts.LiveGuids[elsewhere.front()].MetaPath));
+			AddProblem(
+				ESeverity::Error, Meta008, source.MountPath,
+				FString::Format(
+					"its meta is gone and its GUID {} is now in {}: the meta "
+					"moved on purpose (an identity transfer), so it is not restored. Give this file a new GUID, or move the meta back",
+					source.RecordGuid.ToString(), Facts.LiveGuids[elsewhere.front()].MetaPath));
 			for (const uint32 index : elsewhere)
 			{
 				const int32 orphan = FindOrphan(Facts.LiveGuids[index].MetaPath);
 				if (orphan != NoIndex)
 				{
 					const SLifecycleMeta& meta = Facts.Metas[Orphans[static_cast<uint32>(orphan)].Meta];
-					Result.FixIts.push_back(MakeAction(ELifecycleAction::MoveMeta, meta.MountPath, metaPath, meta.Guid));
+					Result.FixIts.push_back(
+						MakeAction(ELifecycleAction::MoveMeta, meta.MountPath, metaPath, meta.Guid));
 				}
 			}
 			OfferNewGuid(source);
 			return;
 		}
 
-		const SLifecycleAction restore = MakeAction(ELifecycleAction::RestoreMeta, source.MountPath, FStringView(), source.RecordGuid);
+		const SLifecycleAction restore =
+			MakeAction(ELifecycleAction::RestoreMeta, source.MountPath, FStringView(), source.RecordGuid);
 		if (Verified.contains(source.RecordGuid))
 		{
 			if (source.bWritable && MayRepairMetas())
@@ -494,14 +514,18 @@ private:
 				}
 				return;
 			}
-			AddProblem(ESeverity::Error, Meta008, source.MountPath, FString::Format("its meta is gone; a verified copy can restore it: {}",
-				GetCreateRefusal(source)));
+			AddProblem(
+				ESeverity::Error, Meta008, source.MountPath,
+				FString::Format("its meta is gone; a verified copy can restore it: {}", GetCreateRefusal(source)));
 			Result.FixIts.push_back(restore);
 			return;
 		}
-		AddProblem(ESeverity::Error, Meta008, source.MountPath, FString("its meta is gone and no verified copy is left: restore it from "
-			"version control, or create it from the registry (its settings are lost)"));
-		Result.FixIts.push_back(MakeAction(ELifecycleAction::CreateMeta, source.MountPath, FStringView(), source.RecordGuid));
+		AddProblem(
+			ESeverity::Error, Meta008, source.MountPath,
+			FString("its meta is gone and no verified copy is left: restore it from "
+				"version control, or create it from the registry (its settings are lost)"));
+		Result.FixIts.push_back(
+			MakeAction(ELifecycleAction::CreateMeta, source.MountPath, FStringView(), source.RecordGuid));
 	}
 
 	// The "new GUID" fix-it of a meta swap's old source: the derivation of CreateMeta, so it needs the content.
@@ -509,7 +533,8 @@ private:
 	{
 		if (!Facts.Safety.bDerivedAutoGuids)
 		{
-			Result.FixIts.push_back(MakeAction(ELifecycleAction::CreateMeta, Source.MountPath, FStringView(), SGuid {}));
+			Result.FixIts.push_back(
+				MakeAction(ELifecycleAction::CreateMeta, Source.MountPath, FStringView(), SGuid {}));
 			return;
 		}
 		if (!Source.Content.has_value())
@@ -539,9 +564,11 @@ private:
 				// matches by FileId is not reported meanwhile, since this file will most likely take it.
 				for (SOrphan& orphan : Orphans)
 				{
-					if (orphan.Tombstone != nullptr && source.Identity.IsValid() && orphan.Tombstone->Identity == source.Identity)
+					if (orphan.Tombstone != nullptr && source.Identity.IsValid()
+						&& orphan.Tombstone->Identity == source.Identity)
 					{
-						orphan.HeldUntilMs = std::max(orphan.HeldUntilMs, source.LastEventMs + Facts.Times.MetaCreationDelayMs);
+						orphan.HeldUntilMs =
+							std::max(orphan.HeldUntilMs, source.LastEventMs + Facts.Times.MetaCreationDelayMs);
 					}
 				}
 				continue;
@@ -562,7 +589,8 @@ private:
 				}
 				else if (source.Content.has_value() && tombstone->Hash.IsValid() && tombstone->Hash == *source.Content)
 				{
-					const bool bInWindow = GetDistanceMs(arrivalMs, tombstone->RemovedMs) <= Facts.Times.OrphanPairWindowMs;
+					const bool bInWindow =
+						GetDistanceMs(arrivalMs, tombstone->RemovedMs) <= Facts.Times.OrphanPairWindowMs;
 					(bInWindow ? file.ContentInWindow : file.ContentOutsideWindow).push_back(k);
 				}
 			}
@@ -606,7 +634,8 @@ private:
 		bool bAnyHashCandidate = false;
 		for (uint32 k = 0u; k < Orphans.size(); ++k)
 		{
-			bAnyHashCandidate = bAnyHashCandidate || (Orphans[k].Tombstone != nullptr && Orphans[k].Tombstone->Hash.IsValid() && !claimedByFileId[k]);
+			bAnyHashCandidate = bAnyHashCandidate
+				|| (Orphans[k].Tombstone != nullptr && Orphans[k].Tombstone->Hash.IsValid() && !claimedByFileId[k]);
 		}
 		bool bClaimPending = false;
 		for (const SNewFile& file : ready)
@@ -628,12 +657,20 @@ private:
 	}
 
 	// Whether a ready new file waits for its own content hash.
-	[[nodiscard]] bool NeedsOwnHash (const SLifecycleSource& Source, const SNewFile& File, bool bAnyHashCandidate) const noexcept
+	[[nodiscard]] bool NeedsOwnHash (
+		const SLifecycleSource& Source,
+		const SNewFile& File,
+		bool bAnyHashCandidate) const noexcept
 	{
-		return !Source.Content.has_value() && File.FileIdMatches.empty() && (bAnyHashCandidate || Facts.Safety.bDerivedAutoGuids);
+		return !Source.Content.has_value() && File.FileIdMatches.empty()
+			&& (bAnyHashCandidate || Facts.Safety.bDerivedAutoGuids);
 	}
 
-	void DecideNewFile (const SNewFile& File, const std::vector<uint32>& Claims, bool bAnyHashCandidate, bool bClaimPending)
+	void DecideNewFile (
+		const SNewFile& File,
+		const std::vector<uint32>& Claims,
+		bool bAnyHashCandidate,
+		bool bClaimPending)
 	{
 		const SLifecycleSource& source = Facts.Sources[File.Source];
 		if (NeedsOwnHash(source, File, bAnyHashCandidate))
@@ -642,13 +679,17 @@ private:
 			if (source.bHashFailed)
 			{
 				// Never a guess: the file might have matched an orphan, so it waits for a read, and says why it waits.
-				AddProblem(ESeverity::Error, Meta001, source.MountPath, FString("no meta: its content cannot be read (in use by another "
-					"program, or access denied), so its GUID cannot be derived; it gets its meta once it can be read"));
+				AddProblem(
+					ESeverity::Error, Meta001, source.MountPath,
+					FString(
+						"no meta: its content cannot be read (in use by another "
+						"program, or access denied), so its GUID cannot be derived; it gets its meta once it can be read"));
 			}
 			else if (!source.bWritable)
 			{
 				// Every outcome is an error here (META001, or META008 for a match): say so even to a caller that never hashes.
-				AddProblem(ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", NotWritableReason));
+				AddProblem(
+					ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", NotWritableReason));
 			}
 			return;
 		}
@@ -677,7 +718,8 @@ private:
 				AddState(source.MountPath, EMetaState::PendingMeta);
 				if (!bHeld)
 				{
-					Result.Repairs.push_back(MakeAction(ELifecycleAction::MoveMeta, meta.MountPath, GetMetaPath(source.MountPath), meta.Guid));
+					Result.Repairs.push_back(MakeAction(
+						ELifecycleAction::MoveMeta, meta.MountPath, GetMetaPath(source.MountPath), meta.Guid));
 				}
 				return;
 			}
@@ -686,7 +728,8 @@ private:
 		}
 		if (!pairing.empty())
 		{
-			ReportMatched(source, pairing, "more than one orphan meta or new file matches, so which one moved is yours to say");
+			ReportMatched(
+				source, pairing, "more than one orphan meta or new file matches, so which one moved is yours to say");
 			return;
 		}
 
@@ -718,7 +761,8 @@ private:
 			}
 			return;
 		}
-		AddProblem(ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", GetCreateRefusal(source)));
+		AddProblem(
+			ESeverity::Error, Meta001, source.MountPath, FString::Format("no meta: {}", GetCreateRefusal(source)));
 		Result.FixIts.push_back(create);
 	}
 
@@ -727,8 +771,12 @@ private:
 	void ReportMatched (const SLifecycleSource& Source, const std::vector<uint32>& Matches, FStringView Reason)
 	{
 		AddState(Source.MountPath, EMetaState::MissingMeta);
-		AddProblem(ESeverity::Error, Meta008, Source.MountPath, FString::Format("no meta, and the orphan meta {} matches it: relink it "
-			"rather than mint a second identity ({})", Facts.Metas[Orphans[Matches.front()].Meta].MountPath, Reason));
+		AddProblem(
+			ESeverity::Error, Meta008, Source.MountPath,
+			FString::Format(
+				"no meta, and the orphan meta {} matches it: relink it "
+				"rather than mint a second identity ({})",
+				Facts.Metas[Orphans[Matches.front()].Meta].MountPath, Reason));
 		for (const uint32 k : Matches)
 		{
 			Suggest(Source, k);
@@ -739,9 +787,11 @@ private:
 	{
 		const SLifecycleMeta& meta = Facts.Metas[Orphans[Orphan].Meta];
 		const bool bByFileId = Source.Identity.IsValid() && Orphans[Orphan].Tombstone->Identity == Source.Identity;
-		AddProblem(ESeverity::Info, Meta009, meta.MountPath, FString::Format("matches {} by {}: relink?", Source.MountPath,
-			bByFileId ? "file id" : "content"));
-		Result.FixIts.push_back(MakeAction(ELifecycleAction::MoveMeta, meta.MountPath, GetMetaPath(Source.MountPath), meta.Guid));
+		AddProblem(
+			ESeverity::Info, Meta009, meta.MountPath,
+			FString::Format("matches {} by {}: relink?", Source.MountPath, bByFileId ? "file id" : "content"));
+		Result.FixIts.push_back(
+			MakeAction(ELifecycleAction::MoveMeta, meta.MountPath, GetMetaPath(Source.MountPath), meta.Guid));
 	}
 
 	// ---- Orphans ----
@@ -767,18 +817,26 @@ private:
 				continue;
 			}
 			// A VCS sync may bring the source back: wait as for any removal.
-			if (IsWaiting(orphan.Tombstone != nullptr ? orphan.Tombstone->RemovedMs : meta.FirstSeenMs, Facts.Times.RemoveGraceMs))
+			if (IsWaiting(
+				orphan.Tombstone != nullptr ? orphan.Tombstone->RemovedMs : meta.FirstSeenMs,
+				Facts.Times.RemoveGraceMs))
 			{
 				continue;
 			}
 			AddState(meta.MountPath, EMetaState::Orphan);
-			const FStringView sourcePath = meta.SourcePath.IsEmpty() ? GetSourceOf(meta.MountPath) : meta.SourcePath.View();
-			AddProblem(ESeverity::Warning, Meta002, meta.MountPath, FString::Format("orphan meta: {} is gone. The meta is kept, never "
-				"deleted automatically", sourcePath));
+			const FStringView sourcePath =
+				meta.SourcePath.IsEmpty() ? GetSourceOf(meta.MountPath) : meta.SourcePath.View();
+			AddProblem(
+				ESeverity::Warning, Meta002, meta.MountPath,
+				FString::Format(
+					"orphan meta: {} is gone. The meta is kept, never "
+					"deleted automatically",
+					sourcePath));
 		}
 	}
 
 	// ---- Duplicates ----
+
 
 	struct SMember
 	{
@@ -789,6 +847,7 @@ private:
 		std::optional<SRunMember> Run;   // nullopt: another mount's
 	};
 
+
 	struct SGroup
 	{
 		SGuid Guid;
@@ -796,8 +855,15 @@ private:
 		uint32 Winner = 0u;
 	};
 
+
 	// What becomes of a loser: rewritten now, offered to a person, or never rewritten.
-	enum class EOutcome : uint8 { Repair, FixIt, Broken };
+	enum class EOutcome : uint8
+	{
+		Repair,
+		FixIt,
+		Broken
+	};
+
 
 	struct SLoser
 	{
@@ -807,6 +873,7 @@ private:
 		EOutcome Outcome = EOutcome::Repair;
 	};
 
+
 	[[nodiscard]] std::unordered_map<FString, SRunMember> CollectRunMembers () const
 	{
 		std::unordered_map<FString, SRunMember> members;
@@ -815,7 +882,8 @@ private:
 			const SLifecycleSource& source = Facts.Sources[index];
 			if (source.bMetaOnDisk || MetaOfSource[index] != NoIndex)
 			{
-				members[Fold(GetMetaPath(source.MountPath))] = SRunMember { static_cast<int32>(index), MetaOfSource[index] };
+				members[Fold(GetMetaPath(source.MountPath))] =
+					SRunMember { static_cast<int32>(index), MetaOfSource[index] };
 			}
 		}
 		for (const uint32 index : MetaOrder)
@@ -895,7 +963,8 @@ private:
 		{
 			return Meta != NoIndex && Facts.Metas[static_cast<uint32>(Meta)].Parse == EMetaParseState::Broken;
 		};
-		return isBroken(Member.Meta) || (Member.Source != NoIndex && isBroken(MetaOfSource[static_cast<uint32>(Member.Source)]));
+		return isBroken(Member.Meta)
+			|| (Member.Source != NoIndex && isBroken(MetaOfSource[static_cast<uint32>(Member.Source)]));
 	}
 
 	[[nodiscard]] bool IsWritableMember (const SRunMember& Member) const noexcept
@@ -920,7 +989,8 @@ private:
 	[[nodiscard]] FStringView GetMemberSubject (const SMember& Member) const noexcept
 	{
 		const SRunMember& run = *Member.Run;
-		return run.Source != NoIndex ? Facts.Sources[static_cast<uint32>(run.Source)].MountPath.View()
+		return run.Source != NoIndex
+			? Facts.Sources[static_cast<uint32>(run.Source)].MountPath.View()
 			: Facts.LiveGuids[Member.Live].MetaPath.View();
 	}
 
@@ -946,9 +1016,12 @@ private:
 			for (const SMember* member : stuck)
 			{
 				const SMember* other = member == stuck.front() ? stuck[1] : stuck.front();
-				AddProblem(ESeverity::Error, Meta003, GetMemberSubject(*member), FString::Format("duplicate GUID {}, also in {}: whichever "
-					"keeps it, a copy here that cannot be rewritten automatically needs a new GUID", group.Guid.ToString(),
-					Facts.LiveGuids[other->Live].MetaPath));
+				AddProblem(
+					ESeverity::Error, Meta003, GetMemberSubject(*member),
+					FString::Format(
+						"duplicate GUID {}, also in {}: whichever "
+						"keeps it, a copy here that cannot be rewritten automatically needs a new GUID",
+						group.Guid.ToString(), Facts.LiveGuids[other->Live].MetaPath));
 			}
 		}
 	}
@@ -1003,7 +1076,9 @@ private:
 				SMember& member = group.Members[i];
 				member.bCommitted = committed.contains(Fold(Facts.LiveGuids[member.Live].MetaPath));
 				const SMember& winner = group.Members[group.Winner];
-				if (member.bCommitted != winner.bCommitted ? member.bCommitted : PathLess(member.SourcePath, winner.SourcePath))
+				if (member.bCommitted != winner.bCommitted
+					? member.bCommitted
+					: PathLess(member.SourcePath, winner.SourcePath))
 				{
 					group.Winner = i;
 				}
@@ -1016,14 +1091,18 @@ private:
 				if (i != group.Winner && group.Members[i].Run.has_value())
 				{
 					const SRunMember& run = *group.Members[i].Run;
-					const EOutcome outcome = IsBrokenMember(run) ? EOutcome::Broken : IsRepairableMember(run) ? EOutcome::Repair : EOutcome::FixIt;
+					const EOutcome outcome = IsBrokenMember(run) ? EOutcome::Broken
+						: IsRepairableMember(run) ? EOutcome::Repair
+						: EOutcome::FixIt;
 					losers.push_back(SLoser { &group, &group.Members[i], SGuid {}, outcome });
 				}
 			}
 		}
 		std::sort(losers.begin(), losers.end(), [] (const SLoser& A, const SLoser& B)
 		{
-			return A.Member->SourcePath != B.Member->SourcePath ? PathLess(A.Member->SourcePath, B.Member->SourcePath) : A.Group->Guid < B.Group->Guid;
+			return A.Member->SourcePath != B.Member->SourcePath
+				? PathLess(A.Member->SourcePath, B.Member->SourcePath)
+				: A.Group->Guid < B.Group->Guid;
 		});
 		// Stand-ins too when DerivedAutoGuids is off: the Remaps need distinct values the planner can replace.
 		for (SLoser& loser : losers)
@@ -1039,12 +1118,17 @@ private:
 			const FString& winnerPath = Facts.LiveGuids[winner.Live].MetaPath;
 			if (loser.Outcome == EOutcome::Broken)
 			{
-				AddProblem(ESeverity::Error, Meta003, subject, FString::Format("duplicate GUID {}: {} keeps it. This meta is broken, so it "
-					"is never rewritten: fix it by hand", loser.Group->Guid.ToString(), winnerPath));
+				AddProblem(
+					ESeverity::Error, Meta003, subject,
+					FString::Format(
+						"duplicate GUID {}: {} keeps it. This meta is broken, so it "
+						"is never rewritten: fix it by hand",
+						loser.Group->Guid.ToString(), winnerPath));
 				continue;
 			}
 
-			SLifecycleAction reGuid = MakeAction(ELifecycleAction::ReGuid, Facts.LiveGuids[loser.Member->Live].MetaPath, FStringView(),
+			SLifecycleAction reGuid = MakeAction(
+				ELifecycleAction::ReGuid, Facts.LiveGuids[loser.Member->Live].MetaPath, FStringView(),
 				Facts.Safety.bDerivedAutoGuids ? loser.NewGuid : SGuid {});
 			reGuid.Remap.emplace_back(loser.Group->Guid, loser.NewGuid);
 			// Only losers rewritten together (the repairs as one SAssetOp, or the fix-its applied as a set) map to each other: a
@@ -1077,8 +1161,11 @@ private:
 				continue;
 			}
 			const bool bWritable = IsWritableMember(*loser.Member->Run);
-			AddProblem(ESeverity::Error, Meta003, subject, FString::Format("duplicate GUID {}: {} keeps it, this one needs a new GUID: {}",
-				loser.Group->Guid.ToString(), winnerPath, bWritable ? FStringView(AutoResolveOffReason) : FStringView(NotWritableReason)));
+			AddProblem(
+				ESeverity::Error, Meta003, subject,
+				FString::Format(
+					"duplicate GUID {}: {} keeps it, this one needs a new GUID: {}", loser.Group->Guid.ToString(),
+					winnerPath, bWritable ? FStringView(AutoResolveOffReason) : FStringView(NotWritableReason)));
 			Result.FixIts.push_back(std::move(reGuid));
 		}
 	}

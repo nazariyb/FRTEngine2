@@ -120,8 +120,10 @@ TEST(MountsTest, PluginsMountInFoldedNameOrderOnlyWithAContentFolder)
 	CDiscoveryTree tree("Plugins");
 	MakeStandardLayout(tree);
 	const std::filesystem::path plugins = tree.ProjectDir() / "Plugins";
-	for (const FStringView name : { FStringView("Zebra"), FStringView("ägypten"), FStringView("alpha"), FStringView("Beta 测试"),
-		FStringView(".hidden") })
+	for (const FStringView name : {
+		FStringView("Zebra"), FStringView("ägypten"), FStringView("alpha"), FStringView("Beta 测试"),
+		FStringView(".hidden")
+	})
 	{
 		MakeDirectories(plugins / name.ToPath() / "Content");
 	}
@@ -132,7 +134,9 @@ TEST(MountsTest, PluginsMountInFoldedNameOrderOnlyWithAContentFolder)
 	const CMountTable table = CMountTable::Resolve(MakeRoots(tree), &diagnostics);
 	EXPECT_TRUE(diagnostics.empty());
 	ASSERT_EQ(table.GetMounts().size(), 6u);
-	const char* expected[] = { "Engine", "Project", "Plugin.alpha", "Plugin.Beta 测试", "Plugin.Zebra", "Plugin.ägypten" };
+	const char* expected[] = {
+		"Engine", "Project", "Plugin.alpha", "Plugin.Beta 测试", "Plugin.Zebra", "Plugin.ägypten"
+	};
 	for (uint32 i = 0u; i < 6u; ++i)
 	{
 		const SMount& mount = table.GetMounts()[i];
@@ -142,7 +146,8 @@ TEST(MountsTest, PluginsMountInFoldedNameOrderOnlyWithAContentFolder)
 	const SMount& beta = table.GetMounts()[3];
 	EXPECT_EQ(beta.Kind, EMountKind::Plugin);
 	EXPECT_EQ(beta.ContentDir, platform::NormalizePath(plugins / FStringView("Beta 测试").ToPath() / "Content"));
-	EXPECT_EQ(beta.RulesFile, platform::NormalizePath(plugins / FStringView("Beta 测试").ToPath() / "Config" / "Assets.yml"));
+	EXPECT_EQ(
+		beta.RulesFile, platform::NormalizePath(plugins / FStringView("Beta 测试").ToPath() / "Config" / "Assets.yml"));
 	EXPECT_EQ(beta.OwnerRoot, platform::NormalizePath(tree.ProjectDir()));
 	EXPECT_EQ(beta.GetRootMountPath(), "/Plugin.Beta 测试");
 	EXPECT_EQ(table.Find("plugin.BETA 测试"), &beta);
@@ -165,7 +170,7 @@ TEST(MountsTest, APluginFolderWithAnIllFormedNameIsNotMounted)
 	EXPECT_EQ(table.GetMounts().size(), 2u);
 	ASSERT_EQ(diagnostics.size(), 1u);
 	EXPECT_EQ(diagnostics[0].Code, Path002);
-	EXPECT_EQ(diagnostics[0].Subject, "/Plugin.Bad\xED\xA0\x80");   // the on-disk spelling, as every Subject
+	EXPECT_EQ(diagnostics[0].Subject, "/Plugin.Bad\xED\xA0\x80");                                         // the on-disk spelling, as every Subject
 	EXPECT_TRUE(diagnostics[0].Message.Contains("'Bad\xEF\xBF\xBD'")) << diagnostics[0].Message.CStr();   // shown as text
 }
 
@@ -178,7 +183,8 @@ TEST(MountsTest, ToMountPathKeepsTheSpellingBelowTheRootAndMatchesTheRootByTheVo
 	const std::filesystem::path file = tree.ProjectContent() / FStringView("Текстури/Камінь 漢字.png").ToPath();
 	EXPECT_EQ(table.ToMountPath(file), std::optional<FString>("/Project/Текстури/Камінь 漢字.png"));
 	EXPECT_EQ(table.ToMountPath(tree.ProjectContent()), std::optional<FString>("/Project"));
-	EXPECT_EQ(table.ToMountPath(tree.EngineContent() / "Fonts" / "a.ttf"), std::optional<FString>("/Engine/Fonts/a.ttf"));
+	EXPECT_EQ(
+		table.ToMountPath(tree.EngineContent() / "Fonts" / "a.ttf"), std::optional<FString>("/Engine/Fonts/a.ttf"));
 
 	// The root prefix in another case still matches on a case-insensitive volume; the rest keeps its own.
 	const FString upperRoot = FString::FromPath(tree.ProjectContent()).ToUpper();
@@ -186,7 +192,9 @@ TEST(MountsTest, ToMountPathKeepsTheSpellingBelowTheRootAndMatchesTheRootByTheVo
 	EXPECT_EQ(table.ToMountPath(upper), std::optional<FString>("/Project/Текстури/камінь.PNG"));
 
 	// Lexically normalized first.
-	EXPECT_EQ(table.ToMountPath(tree.ProjectContent() / "A" / ".." / "B" / "." / "c.png"), std::optional<FString>("/Project/B/c.png"));
+	EXPECT_EQ(
+		table.ToMountPath(tree.ProjectContent() / "A" / ".." / "B" / "." / "c.png"),
+		std::optional<FString>("/Project/B/c.png"));
 
 	// Outside every mount, or beside one.
 	EXPECT_FALSE(table.ToMountPath(tree.ProjectDir() / "Config" / "Assets.yml").has_value());
@@ -207,15 +215,19 @@ TEST(MountsTest, FromMountPathRejectsEverythingThatCouldLeaveTheMount)
 	ASSERT_TRUE(file.has_value());
 	EXPECT_EQ(*file, platform::NormalizePath(tree.ProjectContent() / FStringView("Текстури/Камінь 漢字.png").ToPath()));
 	EXPECT_EQ(table.FromMountPath("/Engine"), std::optional(platform::NormalizePath(tree.EngineContent())));
-	EXPECT_EQ(table.FromMountPath("/project/a.png"), std::optional(platform::NormalizePath(tree.ProjectContent() / "a.png")));
+	EXPECT_EQ(
+		table.FromMountPath("/project/a.png"), std::optional(platform::NormalizePath(tree.ProjectContent() / "a.png")));
 
 	// Round trip.
 	EXPECT_EQ(table.ToMountPath(*file), std::optional<FString>("/Project/Текстури/Камінь 漢字.png"));
 
-	for (const FStringView bad : { FStringView(""), FStringView("/"), FStringView("Project/a.png"), FStringView("/Project/"),
+	for (const FStringView bad : {
+		FStringView(""), FStringView("/"), FStringView("Project/a.png"), FStringView("/Project/"),
 		FStringView("/Project//a.png"), FStringView("/Project/./a.png"), FStringView("/Project/../Engine/a.png"),
-		FStringView("/Project/a/.."), FStringView("/Project/..\\..\\x"), FStringView("/Project/C:x"), FStringView("/Project/a\\b"),
-		FStringView("/Plugin.None/a.png"), FStringView("/Project/\xED\xA0\x80\xED\xB0\x80") })
+		FStringView("/Project/a/.."), FStringView("/Project/..\\..\\x"), FStringView("/Project/C:x"),
+		FStringView("/Project/a\\b"), FStringView("/Plugin.None/a.png"),
+		FStringView("/Project/\xED\xA0\x80\xED\xB0\x80")
+	})
 	{
 		EXPECT_FALSE(table.FromMountPath(bad).has_value()) << FString::FromUtf8Lossy(bad).CStr();
 	}
@@ -308,7 +320,11 @@ TEST(MountsTest, NonPortablePluginFolderNamesAreReported)
 	const bool bKelvinApart = names.size() == 5u;
 	if (bKelvinApart)
 	{
-		EXPECT_EQ(names, (std::vector<FString> { "Engine", "Project", "Plugin.Foo", "Plugin.Kelvin", FString::Format("Plugin.{}", kelvinSign) }));
+		EXPECT_EQ(
+			names,
+			(std::vector<FString> {
+				"Engine", "Project", "Plugin.Foo", "Plugin.Kelvin", FString::Format("Plugin.{}", kelvinSign)
+			}));
 	}
 	else
 	{
@@ -338,15 +354,18 @@ TEST(MountsTest, TheEngineOwnerRootFollowsTheEngineDirectories)
 {
 	CDiscoveryTree tree("Engine owner root");
 	MakeStandardLayout(tree);
-	const CMountTable generated = CMountTable::Resolve(tree.EngineContent(), tree.EngineConfig(), tree.ProjectDir(), nullptr);
+	const CMountTable generated =
+		CMountTable::Resolve(tree.EngineContent(), tree.EngineConfig(), tree.ProjectDir(), nullptr);
 	EXPECT_EQ(generated.GetMounts()[0].OwnerRoot, platform::NormalizePath(tree.EngineDir()));
 	EXPECT_EQ(generated.GetMounts().size(), 2u);
 
 	const std::filesystem::path engineDir = paths::GetEngineDir();
-	const CMountTable checkout = CMountTable::Resolve(paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
-		std::filesystem::path(), nullptr);
+	const CMountTable checkout = CMountTable::Resolve(
+		paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(), std::filesystem::path(), nullptr);
 	EXPECT_EQ(checkout.GetMounts()[0].OwnerRoot, platform::NormalizePath(engineDir));
-	EXPECT_EQ(checkout.GetMounts()[0].RulesFile, platform::NormalizePath(paths::GetEngineConfigPath().parent_path() / "Assets.yml"));
+	EXPECT_EQ(
+		checkout.GetMounts()[0].RulesFile,
+		platform::NormalizePath(paths::GetEngineConfigPath().parent_path() / "Assets.yml"));
 }
 
 // A package's table (M7 decision 7, what Release installs): /Engine (0) at <package>/Engine/Content and /Project (1) at

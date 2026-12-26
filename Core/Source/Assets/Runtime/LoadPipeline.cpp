@@ -17,12 +17,15 @@ void RunDecode (SDecodeJob& Job)
 	for (size_t i = 0u; i < Job.Chunks.size(); ++i)
 	{
 		SReadChunk& chunk = Job.Chunks[i];
-		const std::span<const uint8> stored(static_cast<const uint8*>(chunk.Block.GetData()),
+		const std::span<const uint8> stored(
+			static_cast<const uint8*>(chunk.Block.GetData()),
 			std::min<size_t>(static_cast<size_t>(chunk.Block.GetSize()), chunk.StoredSize));
 		if (stored.size() != chunk.StoredSize)
 		{
 			Job.bReadFailure = true;
-			Job.ReadError = FString::Format("chunk {} of asset {:016x} holds {} of its {} stored bytes", i, Job.Id.Value, stored.size(), chunk.StoredSize);
+			Job.ReadError = FString::Format(
+				"chunk {} of asset {:016x} holds {} of its {} stored bytes", i, Job.Id.Value, stored.size(),
+				chunk.StoredSize);
 			return;
 		}
 		SAssetHeapBlock block;
@@ -33,16 +36,20 @@ void RunDecode (SDecodeJob& Job)
 			if (!bytes)
 			{
 				Job.bReadFailure = true;
-				Job.ReadError = FString::Format("chunk {} of asset {:016x} is not one zstd frame of {} bytes", i, Job.Id.Value, chunk.RawSize);
+				Job.ReadError = FString::Format(
+					"chunk {} of asset {:016x} is not one zstd frame of {} bytes", i, Job.Id.Value, chunk.RawSize);
 				return;
 			}
 			if (!bytes->empty())
 			{
-				block = Job.Heap->Allocate(bytes->size(), 16u, SAssetHeapTag { EAssetHeapClass::Decode, Job.Tag.AssetType, Job.Tag.LoadSet });
+				block = Job.Heap->Allocate(
+					bytes->size(), 16u, SAssetHeapTag { EAssetHeapClass::Decode, Job.Tag.AssetType, Job.Tag.LoadSet });
 				if (!block)
 				{
 					Job.bReadFailure = true;
-					Job.ReadError = FString::Format("chunk {} of asset {:016x}: {} bytes could not be had for its raw bytes", i, Job.Id.Value, bytes->size());
+					Job.ReadError = FString::Format(
+						"chunk {} of asset {:016x}: {} bytes could not be had for its raw bytes", i, Job.Id.Value,
+						bytes->size());
 					return;
 				}
 				std::memcpy(block.GetData(), bytes->data(), bytes->size());
@@ -53,7 +60,8 @@ void RunDecode (SDecodeJob& Job)
 			if (chunk.RawSize != chunk.StoredSize)
 			{
 				Job.bReadFailure = true;
-				Job.ReadError = FString::Format("chunk {} of asset {:016x} is stored as it is but its raw size {} is not its stored size {}", i,
+				Job.ReadError = FString::Format(
+					"chunk {} of asset {:016x} is stored as it is but its raw size {} is not its stored size {}", i,
 					Job.Id.Value, chunk.RawSize, chunk.StoredSize);
 				return;
 			}
@@ -61,11 +69,13 @@ void RunDecode (SDecodeJob& Job)
 		}
 		if (Job.bVerifyRawHashes && !chunk.bFromMemory && chunk.RawHash.IsValid())
 		{
-			const std::span<const uint8> bytes(static_cast<const uint8*>(block.GetData()), static_cast<size_t>(block.GetSize()));
+			const std::span<const uint8> bytes(
+				static_cast<const uint8*>(block.GetData()), static_cast<size_t>(block.GetSize()));
 			if (hash::HashContent(bytes) != chunk.RawHash)
 			{
 				Job.bReadFailure = true;
-				Job.ReadError = FString::Format("chunk {} of asset {:016x}: its raw bytes do not match their hash", i, Job.Id.Value);
+				Job.ReadError = FString::Format(
+					"chunk {} of asset {:016x}: its raw bytes do not match their hash", i, Job.Id.Value);
 				return;
 			}
 		}

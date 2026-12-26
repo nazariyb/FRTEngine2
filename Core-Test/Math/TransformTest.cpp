@@ -13,6 +13,7 @@
 using namespace frt;
 using namespace DirectX;
 
+
 namespace
 {
 constexpr double Tolerance = 1e-5;
@@ -53,8 +54,7 @@ static void ExpectEulerMatchesDirectX (float InPitch, float InYaw, float InRoll)
 	{
 		for (int col = 0; col < 3; ++col)
 		{
-			EXPECT_NEAR(ours.M[row][col], theirs.m[col][row], Tolerance)
-				<< "element [" << row << "][" << col << "]";
+			EXPECT_NEAR(ours.M[row][col], theirs.m[col][row], Tolerance) << "element [" << row << "][" << col << "]";
 		}
 	}
 }
@@ -67,13 +67,12 @@ TEST(Matrix3x3, FromEulerMatchesDirectXMath)
 	ExpectEulerMatchesDirectX(0.0f, 0.0f, 1.1f);
 	ExpectEulerMatchesDirectX(0.3f, 0.7f, 1.1f);
 	ExpectEulerMatchesDirectX(-1.2f, 2.4f, -0.6f);
-	ExpectEulerMatchesDirectX(math::PI_OVER_TWO, 0.0f, 0.0f); // the Ceiling / Portal case
+	ExpectEulerMatchesDirectX(math::PI_OVER_TWO, 0.0f, 0.0f);   // the Ceiling / Portal case
 }
 
 TEST(Matrix3x3, InverseUndoesRotationAndNonUniformScale)
 {
-	const Matrix3x3f m = Matrix3x3f::FromRotationScale(
-		Vector3f(0.3f, 0.7f, 1.1f), Vector3f(2.0f, 3.0f, 0.5f));
+	const Matrix3x3f m = Matrix3x3f::FromRotationScale(Vector3f(0.3f, 0.7f, 1.1f), Vector3f(2.0f, 3.0f, 0.5f));
 
 	const Matrix3x3f roundTrip = m * m.Inverse();
 
@@ -109,7 +108,8 @@ TEST(Matrix3x3, MixedPrecisionMultiplyPromotesToWider)
 
 	const auto result = basis * point;
 
-	static_assert(std::is_same_v<std::remove_cvref_t<decltype(result)>, Vector3d>,
+	static_assert(
+		std::is_same_v<std::remove_cvref_t<decltype(result)>, Vector3d>,
 		"float basis * double vector must produce a double vector");
 
 	EXPECT_NEAR(result.x, 1e9 + 0.5, 1e-6);
@@ -122,11 +122,13 @@ TEST(Matrix3x3, MixedPrecisionMultiplyPromotesToWider)
 
 /** The full local -> world -> instance path must agree with STransform's output. */
 static void ExpectInstanceMatchesSTransform (
-	const Vector3f& InTranslation, const Vector3f& InRotation, const Vector3f& InScale)
+	const Vector3f& InTranslation,
+	const Vector3f& InRotation,
+	const Vector3f& InScale)
 {
-	SCOPED_TRACE(testing::Message()
-		<< "T(" << InTranslation.x << "," << InTranslation.y << "," << InTranslation.z << ") "
-		<< "S(" << InScale.x << "," << InScale.y << "," << InScale.z << ")");
+	SCOPED_TRACE(
+		testing::Message() << "T(" << InTranslation.x << "," << InTranslation.y << "," << InTranslation.z << ") "
+			<< "S(" << InScale.x << "," << InScale.y << "," << InScale.z << ")");
 
 	Comp_LocalTransformF local;
 	local.SetTranslation(InTranslation);
@@ -134,8 +136,7 @@ static void ExpectInstanceMatchesSTransform (
 	local.SetScale(InScale);
 
 	const Comp_WorldTransformF world = Comp_WorldTransformF::FromLocal(local);
-	const math::TMatrix3x4<float> ours =
-		math::ToDirectXHandedness(world.ToInstanceTransform(Vector3f::ZeroVector));
+	const math::TMatrix3x4<float> ours = math::ToDirectXHandedness(world.ToInstanceTransform(Vector3f::ZeroVector));
 
 	math::STransform reference;
 	reference.SetTranslation(InTranslation);
@@ -147,8 +148,7 @@ static void ExpectInstanceMatchesSTransform (
 	{
 		for (int col = 0; col < 4; ++col)
 		{
-			EXPECT_NEAR(ours.M[row][col], theirs.m[row][col], Tolerance)
-				<< "element [" << row << "][" << col << "]";
+			EXPECT_NEAR(ours.M[row][col], theirs.m[row][col], Tolerance) << "element [" << row << "][" << col << "]";
 		}
 	}
 }
@@ -157,10 +157,8 @@ TEST(WorldTransform, InstanceTransformMatchesSTransform)
 {
 	// Uniform scale: the two scale-composition conventions agree, so these must match
 	// exactly.
-	ExpectInstanceMatchesSTransform(
-		Vector3f(1.0f, 2.0f, 3.0f), Vector3f(0.3f, 0.7f, 1.1f), Vector3f(2.0f));
-	ExpectInstanceMatchesSTransform(
-		Vector3f(-5.0f, 0.5f, 9.0f), Vector3f(-1.2f, 2.4f, -0.6f), Vector3f(1.0f));
+	ExpectInstanceMatchesSTransform(Vector3f(1.0f, 2.0f, 3.0f), Vector3f(0.3f, 0.7f, 1.1f), Vector3f(2.0f));
+	ExpectInstanceMatchesSTransform(Vector3f(-5.0f, 0.5f, 9.0f), Vector3f(-1.2f, 2.4f, -0.6f), Vector3f(1.0f));
 
 	// The real Ceiling entity: non-uniform scale about the same axis it rotates around,
 	// so R*S and S*R commute and this matches despite the differing convention.
@@ -223,9 +221,14 @@ TEST(WorldTransform, HandednessFlipNegatesTheWorldXRowIncludingThePosition)
 	// included, which is exactly how camera, light and portal positions are converted
 	// (ToDirectXCoordinates). Columns 1..2 of row 0 flip too; rows 1..2 are untouched.
 	math::TMatrix3x4<float> m;
-	m.M[0][0] = 1.0f; m.M[0][1] = 4.0f; m.M[0][2] = 5.0f;
-	m.M[1][0] = 2.0f; m.M[2][0] = 3.0f;
-	m.M[0][3] = 7.0f; m.M[1][3] = 8.0f; m.M[2][3] = 9.0f;
+	m.M[0][0] = 1.0f;
+	m.M[0][1] = 4.0f;
+	m.M[0][2] = 5.0f;
+	m.M[1][0] = 2.0f;
+	m.M[2][0] = 3.0f;
+	m.M[0][3] = 7.0f;
+	m.M[1][3] = 8.0f;
+	m.M[2][3] = 9.0f;
 
 	const math::TMatrix3x4<float> flipped = math::ToDirectXHandedness(m);
 
@@ -276,7 +279,7 @@ TEST(LocalTransform, NarrowingSettersStillConvertCorrectly)
 	// a compile-time behaviour the test binary cannot observe. What IS testable is that
 	// they convert correctly when deliberately used.
 #pragma warning(push)
-#pragma warning(disable: 4996)
+#pragma warning(disable : 4996)
 	Comp_LocalTransformF local;
 	local.SetTranslation(1.5, 2.5, 3.5);
 	local.SetScale(Vector3d(2.0, 2.0, 2.0));

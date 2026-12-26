@@ -36,7 +36,7 @@ public:
 	// inside Allocate or ReAllocate. A reallocation counts by its net change, the count before the
 	// call against the count after it, so growing, shrinking or keeping a block while the pool is
 	// already over the threshold never calls it. It may allocate, and may set a new threshold.
-	using HighWaterFunction = void (*) (CMemoryPool& Pool, uint64 AllocatedBytes, void* Context);
+	using HighWaterFunction = void (*)(CMemoryPool& Pool, uint64 AllocatedBytes, void* Context);
 
 	FRT_DELETE_COPY_OPS(CMemoryPool);
 	// Moves the arena with its owner thread, counters and high-water callback.
@@ -122,7 +122,7 @@ T* CMemoryPool::NewUnmanaged (Args&&... InArgs)
 {
 	constexpr uint64 size = sizeof(T);
 	void* memory = Allocate(size);
-	T* object = new(memory) T(std::forward<Args>(InArgs)...);
+	T* object = new (memory) T(std::forward<Args>(InArgs)...);
 	return object;
 }
 
@@ -132,7 +132,7 @@ TRefControlBlock<T>* CMemoryPool::NewManaged (Args&&... InArgs)
 	constexpr uint64 size = TRefControlBlock<T>::GetFullSize();
 	void* memory = Allocate(size);
 
-	auto* control = new(memory) TRefControlBlock<T>(std::forward<Args>(InArgs)...);
+	auto* control = new (memory) TRefControlBlock<T>(std::forward<Args>(InArgs)...);
 	control->Allocator = PrimaryInstance;
 	return control;
 }

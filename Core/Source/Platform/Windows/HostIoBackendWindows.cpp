@@ -13,7 +13,9 @@ namespace frt::platform
 // DirectStorage type leaves it): a backend over RuntimeDirectory/dstorage.dll, or null with the reason - the file or
 // an entry point missing, the configuration or a queue refused - in OutError. DirectStorageIoBackendTest declares it
 // too, for a runtime directory of its own.
-FRT_CORE_API std::unique_ptr<IIoBackend> CreateDirectStorageIoBackend (const SIoBackendDesc& Desc, const std::filesystem::path& RuntimeDirectory,
+FRT_CORE_API std::unique_ptr<IIoBackend> CreateDirectStorageIoBackend (
+	const SIoBackendDesc& Desc,
+	const std::filesystem::path& RuntimeDirectory,
 	FString* OutError);
 
 /**

@@ -113,7 +113,8 @@ void ExpectGoldenDump (const CCheckoutCopy& Copy, FStringView Name, std::span<co
 	SAssetRegistryDesc desc;
 	desc.Mounts = Copy.Mounts;
 	desc.Pool = &pool;
-	desc.Owner = MountNames.size() == 1u && MountNames[0] == "Engine" && Copy.Mounts->Find("Project") == nullptr ? EAssetRegistryOwner::Engine
+	desc.Owner = MountNames.size() == 1u && MountNames[0] == "Engine" && Copy.Mounts->Find("Project") == nullptr
+		? EAssetRegistryOwner::Engine
 		: EAssetRegistryOwner::Project;
 	desc.bLoadSnapshots = false;
 	// The lifecycle, reporting only, with no provider (None), as AssetTool's dump has it.
@@ -142,23 +143,28 @@ void ExpectGoldenDump (const CCheckoutCopy& Copy, FStringView Name, std::span<co
 	// G11: the engine and the templates are clean of portable-path and rule problems, and of errors.
 	registry.Live().ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic& Diagnostic)
 	{
-		const bool bPortability = Diagnostic.Code == Path001 || Diagnostic.Code == Path002 || Diagnostic.Code == Path003;
+		const bool bPortability =
+			Diagnostic.Code == Path001 || Diagnostic.Code == Path002 || Diagnostic.Code == Path003;
 		const bool bRules = Diagnostic.Code == Rule001 || Diagnostic.Code == Rule002;
-		EXPECT_FALSE(bPortability || bRules || Diagnostic.Severity == ESeverity::Error) << FString(Subject).CStr() << ": "
-			<< FormatDiagnosticCode(Diagnostic.Code).CStr() << " " << Diagnostic.Message.CStr();
+		EXPECT_FALSE(bPortability || bRules || Diagnostic.Severity == ESeverity::Error)
+			<< FString(Subject).CStr() << ": " << FormatDiagnosticCode(Diagnostic.Code).CStr() << " "
+			<< Diagnostic.Message.CStr();
 	});
 	registry.ShutDown();
 
 	const std::filesystem::path goldenPath = GetGoldenPath(Name);
 	const FString golden = NormalizeLineEndings(platform::ReadFileText(goldenPath).value_or(FString()));
-	ASSERT_FALSE(golden.IsEmpty()) << "no golden file " << FString::FromPath(goldenPath).CStr() << ": FRT.bat verify --update-goldens writes it";
+	ASSERT_FALSE(golden.IsEmpty()) << "no golden file " << FString::FromPath(goldenPath).CStr()
+		<< ": FRT.bat verify --update-goldens writes it";
 	if (golden != dump)
 	{
 		const std::filesystem::path actual = std::filesystem::temp_directory_path()
 			/ FString::Format("FRT Registry-{}.dumped.{}.txt", Name, platform::GetCurrentProcessId()).ToPath();
 		(void)platform::WriteFileText(actual, dump);
-		ADD_FAILURE() << "the registry dump differs from " << FString::FromPath(goldenPath).CStr() << " (" << DescribeFirstDifference(golden, dump).CStr()
-			<< "); the dump is in " << FString::FromPath(actual).CStr() << ". Content changed on purpose: FRT.bat verify --update-goldens";
+		ADD_FAILURE() << "the registry dump differs from " << FString::FromPath(goldenPath).CStr() << " ("
+			<< DescribeFirstDifference(golden, dump).CStr() << "); the dump is in "
+			<< FString::FromPath(actual).CStr()
+			<< ". Content changed on purpose: FRT.bat verify --update-goldens";
 	}
 }
 }
@@ -184,7 +190,8 @@ TEST(RegistryGoldenTest, TheBlankTemplatesDumpMatchesItsGoldenFile)
 {
 	FRT_TEST_MEMORY_POOL();
 	// Its documents' types, under the module name its lock and its game module give them (M6 piece L6).
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
 	ASSERT_TRUE(types.IsRegistered());
 	const CCheckoutCopy copy("Golden Blank", "Blank");
 	ASSERT_FALSE(HasFailure());
@@ -199,7 +206,8 @@ TEST(RegistryGoldenTest, TheDemoTemplateInACaseSensitiveDirectoryDumpsTheSameTex
 	const CCheckoutCopy copy("Golden Demo Case", "Demo", true);
 	if (!copy.bIsCaseSensitive)
 	{
-		GTEST_SKIP() << "this volume cannot make a directory case-sensitive (NTFS, and on some Windows versions WSL, is needed)";
+		GTEST_SKIP()
+			<< "this volume cannot make a directory case-sensitive (NTFS, and on some Windows versions WSL, is needed)";
 	}
 	ASSERT_FALSE(HasFailure());
 	const SMount* project = copy.Mounts->Find("Project");

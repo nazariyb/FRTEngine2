@@ -11,12 +11,9 @@ log::ELevel ToLogLevel (ESeverity Severity) noexcept
 {
 	switch (Severity)
 	{
-	case ESeverity::Info:
-		return log::ELevel::Info;
-	case ESeverity::Warning:
-		return log::ELevel::Warning;
-	case ESeverity::Error:
-		return log::ELevel::Error;
+		case ESeverity::Info: return log::ELevel::Info;
+		case ESeverity::Warning: return log::ELevel::Warning;
+		case ESeverity::Error: return log::ELevel::Error;
 	}
 	return log::ELevel::Error;
 }
@@ -55,8 +52,8 @@ uint64 Fingerprint (const SDiagnostic& Diagnostic) noexcept
 // operator== for two diagnostics of the same subject: the numbers first, the strings last.
 bool SameWithinSubject (const SDiagnostic& A, const SDiagnostic& B) noexcept
 {
-	return A.Code == B.Code && A.Line == B.Line && A.Column == B.Column && A.Severity == B.Severity
-		&& A.File == B.File && A.FieldPath == B.FieldPath && A.Message == B.Message;
+	return A.Code == B.Code && A.Line == B.Line && A.Column == B.Column && A.Severity == B.Severity && A.File == B.File
+		&& A.FieldPath == B.FieldPath && A.Message == B.Message;
 }
 }
 
@@ -65,12 +62,9 @@ FStringLiteral GetSeverityName (ESeverity Severity) noexcept
 {
 	switch (Severity)
 	{
-	case ESeverity::Info:
-		return "info";
-	case ESeverity::Warning:
-		return "warning";
-	case ESeverity::Error:
-		return "error";
+		case ESeverity::Info: return "info";
+		case ESeverity::Warning: return "warning";
+		case ESeverity::Error: return "error";
 	}
 	return "unknown";
 }
@@ -218,7 +212,7 @@ std::vector<FString> CDiagnosticStore::GetSubjects () const
 	return subjects;
 }
 
-void CDiagnosticStore::ForEach (TFunctionRef<void (const SDiagnostic&)> Visit) const
+void CDiagnosticStore::ForEach (TFunctionRef<void(const SDiagnostic&)> Visit) const
 {
 	const std::scoped_lock lock(Mutex);
 	for (const auto& entry : BySubject)

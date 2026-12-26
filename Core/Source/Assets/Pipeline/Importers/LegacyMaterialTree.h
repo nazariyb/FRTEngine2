@@ -44,31 +44,36 @@ struct SLegacyTextureRef
 {
 	FString FieldPath;   // "albedo.texture"
 	FString MountPath;   // resolved against the material's directory ("/Project/Textures/Rock.png"); empty when the
-	                     // path names no file under a mount (a drive, a rooted path, a '..' above the mount root)
+						 // path names no file under a mount (a drive, a rooted path, a '..' above the mount root)
 	FString Text;        // the path as written ("Textures\Rock.png")
 	uint32 Line = 0u;    // the value's position in the legacy tree (0: unknown)
 	uint32 Column = 0u;
 };
 
+
 struct SLegacyMaterialRead
 {
-	reflect::CDataTree Tree;                    // the v4 tree; empty when refused
-	FString Name;                               // the legacy `name:`, for the migration's report (empty: none)
-	int32 Version = 0;                          // the legacy version read (1-4)
-	std::vector<SLegacyTextureRef> LegacyRefs;  // for the importer's Build|Path edges and REF007, the migration's refusals
-	std::vector<FString> CompletedColours;      // field paths of the colours a missing component was completed in
-	bool bBlendEnabled = false;                 // a dropped `blend.enable` (v1 `alpha_blend`) was true
-	bool bHasComments = false;                  // the source has a comment (HasLegacyMaterialComments of its bytes)
-	std::optional<SDiagnostic> Error;           // refused: why (Subject the material's mount path, FieldPath when a field)
+	reflect::CDataTree Tree;                     // the v4 tree; empty when refused
+	FString Name;                                // the legacy `name:`, for the migration's report (empty: none)
+	int32 Version = 0;                           // the legacy version read (1-4)
+	std::vector<SLegacyTextureRef> LegacyRefs;   // for the importer's Build|Path edges and REF007, the migration's refusals
+	std::vector<FString> CompletedColours;       // field paths of the colours a missing component was completed in
+	bool bBlendEnabled = false;                  // a dropped `blend.enable` (v1 `alpha_blend`) was true
+	bool bHasComments = false;                   // the source has a comment (HasLegacyMaterialComments of its bytes)
+	std::optional<SDiagnostic> Error;            // refused: why (Subject the material's mount path, FieldPath when a field)
 };
 
+
 // Analyze's form: no resolver, every non-empty texture path returned as a legacy reference and left out of the tree.
-[[nodiscard]] FRT_CORE_API SLegacyMaterialRead ConvertLegacyMaterialTree (const reflect::CDataTree& Legacy,
+[[nodiscard]] FRT_CORE_API SLegacyMaterialRead ConvertLegacyMaterialTree (
+	const reflect::CDataTree& Legacy,
 	FStringView MaterialMountPath);
 
 // The builder's and the migrations' form: Resolver maps a texture's mount path to its GUID (nullopt: nothing there).
-[[nodiscard]] FRT_CORE_API SLegacyMaterialRead ConvertLegacyMaterialTree (const reflect::CDataTree& Legacy,
-	FStringView MaterialMountPath, TFunctionRef<std::optional<SGuid> (FStringView MountPath)> Resolver);
+[[nodiscard]] FRT_CORE_API SLegacyMaterialRead ConvertLegacyMaterialTree (
+	const reflect::CDataTree& Legacy,
+	FStringView MaterialMountPath,
+	TFunctionRef<std::optional<SGuid>(FStringView MountPath)> Resolver);
 
 // The raw bytes' comment scan the conversion cannot do over a tree: a `#` outside a quoted scalar that starts a comment.
 // Callers set SLegacyMaterialRead::bHasComments from it (the migrations refuse a file with comments).

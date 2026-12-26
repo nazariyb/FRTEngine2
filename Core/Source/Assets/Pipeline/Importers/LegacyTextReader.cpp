@@ -46,7 +46,9 @@ bool ReadLegacyLine (FStringView Line, uint32 LineNumber, SLegacyLine& Out)
 	if (Out.ValueColumn > 1u)
 	{
 		const char before = Line[Out.ValueColumn - 2u];
-		Out.Style = before == '"' ? EScalarStyle::DoubleQuoted : before == '\'' ? EScalarStyle::SingleQuoted : EScalarStyle::Plain;
+		Out.Style = before == '"' ? EScalarStyle::DoubleQuoted
+			: before == '\'' ? EScalarStyle::SingleQuoted
+			: EScalarStyle::Plain;
 	}
 	return true;
 }
@@ -81,7 +83,8 @@ reflect::CDataTree ReadKeyValueTree (FStringView Text)
 	}
 
 	CDataTreeBuilder builder;
-	const auto first = std::find_if(entries.begin(), entries.end(), [] (const SLegacyLine& Entry) { return Entry.Line != 0u; });
+	const auto first =
+		std::find_if(entries.begin(), entries.end(), [] (const SLegacyLine& Entry) { return Entry.Line != 0u; });
 	builder.BeginMap(first == entries.end() ? 1u : first->Line, 1u);
 	for (const SLegacyLine& entry : entries)
 	{

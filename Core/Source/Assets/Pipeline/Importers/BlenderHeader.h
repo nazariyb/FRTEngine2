@@ -43,18 +43,20 @@ enum class EBlenderCompression : uint8
 	Gzip,   // the file is a gzip member: the header is not read
 };
 
+
 // A .blend file's header. For Gzip only Compression is known; every other field is 0.
 struct SBlenderHeader
 {
 	EBlenderCompression Compression = EBlenderCompression::None;
-	uint8 HeaderSize = 0u;      // 12 or 17
-	uint8 PointerSize = 0u;     // 4 or 8
+	uint8 HeaderSize = 0u;    // 12 or 17
+	uint8 PointerSize = 0u;   // 4 or 8
 	bool bBigEndian = false;
 	uint8 FormatVersion = 0u;   // the 17-byte header's file format version ("01": 1); 0 in the 12-byte header
 	uint16 Version = 0u;        // major * 100 + minor, as Blender writes it (279, 501); 0: unknown (Gzip)
 
 	bool operator== (const SBlenderHeader&) const = default;
 };
+
 
 // Why bytes are not a .blend header. Every value is a "not a .blend file" of decision 28 (AnalyzeFailed).
 enum class EBlenderHeaderError : uint8
@@ -70,7 +72,9 @@ enum class EBlenderHeaderError : uint8
  * it is shorter (fewer can make a zstd file Truncated). nullopt for anything that is no header of the forms above, with the
  * reason in OutError when given.
  */
-[[nodiscard]] FRT_CORE_API std::optional<SBlenderHeader> ReadBlenderHeader (std::span<const uint8> FileStart, EBlenderHeaderError* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SBlenderHeader> ReadBlenderHeader (
+	std::span<const uint8> FileStart,
+	EBlenderHeaderError* OutError = nullptr);
 
 // AnalyzeFailed's text for Error: "not a .blend file: ..." (decision 28).
 [[nodiscard]] FRT_CORE_API FStringView DescribeBlenderHeaderError (EBlenderHeaderError Error) noexcept;

@@ -45,13 +45,14 @@ struct SFieldInfo;
 // The one edit-op vocabulary (M6 decision 44).
 enum class EReflectedEditOp : uint8
 {
-	Set,        // FieldPath's value becomes Value: an own key, an override even when it equals the inherited value (§6.5)
-	Reset,      // FieldPath's own key is deleted, so the value falls back to the layers below ("reset deletes the key")
-	AddKey,     // a new entry named by FieldPath's last segment: a keyed array's or string map's key, or a plain array's
-	            // index to insert at (its count appends), holding Value (empty: the element type's C++ default)
-	RemoveKey,  // the entry FieldPath names goes: an own entry is deleted, an inherited one is tombstoned (`~`)
-	MoveItem,   // a plain array's element (FieldPath's last segment its index) moves to index ToIndex
+	Set,         // FieldPath's value becomes Value: an own key, an override even when it equals the inherited value (§6.5)
+	Reset,       // FieldPath's own key is deleted, so the value falls back to the layers below ("reset deletes the key")
+	AddKey,      // a new entry named by FieldPath's last segment: a keyed array's or string map's key, or a plain array's
+				 // index to insert at (its count appends), holding Value (empty: the element type's C++ default)
+	RemoveKey,   // the entry FieldPath names goes: an own entry is deleted, an inherited one is tombstoned (`~`)
+	MoveItem,    // a plain array's element (FieldPath's last segment its index) moves to index ToIndex
 };
+
 
 /**
  * One edit of a reflected value. Value is a tree whose root is the value (Set, AddKey; empty otherwise); a document
@@ -68,15 +69,17 @@ struct SReflectedEdit
 	[[nodiscard]] bool operator== (const SReflectedEdit&) const = default;
 };
 
+
 // One field of a struct value as an accessor shows it (IReflectedAccess::ForEachField).
 struct SReflectedField
 {
-	const SFieldInfo* Field = nullptr;  // the registry's copy: name, TypeId, flags (SFieldMeta: the bound descriptor's)
-	FString Path;                       // its field path from the value's root, in current names
-	HDataNode Value;                    // its effective value; invalid when nothing gives one (and for bKeyField)
-	bool bPresent = false;              // the override marker: the source holds the key itself
-	bool bKeyField = false;             // a keyed array element's key field: its value is the entry's key, Path's last segment
+	const SFieldInfo* Field = nullptr;   // the registry's copy: name, TypeId, flags (SFieldMeta: the bound descriptor's)
+	FString Path;                        // its field path from the value's root, in current names
+	HDataNode Value;                     // its effective value; invalid when nothing gives one (and for bKeyField)
+	bool bPresent = false;               // the override marker: the source holds the key itself
+	bool bKeyField = false;              // a keyed array element's key field: its value is the entry's key, Path's last segment
 };
+
 
 class FRT_CORE_API IReflectedAccess
 {
@@ -88,7 +91,7 @@ public:
 	// The fields of the struct value at Path ("" for the root; a nested struct, a keyed array's entry, a struct element),
 	// in descriptor order with a base's first, FRT_TRANSIENT members left out. False, visiting nothing, when Path names no
 	// struct value.
-	virtual bool ForEachField (FStringView Path, TFunctionRef<void (const SReflectedField&)> Visit) const = 0;
+	virtual bool ForEachField (FStringView Path, TFunctionRef<void(const SReflectedField&)> Visit) const = 0;
 	// The effective value at Path as a tree node (the root for ""); invalid when Path names nothing.
 	[[nodiscard]] virtual HDataNode Read (FStringView Path) const = 0;
 	// Whether the source holds Path's key itself (the override marker); false for the root and for a path naming nothing.
@@ -98,20 +101,26 @@ public:
 	virtual bool RequestEdit (const SReflectedEdit& Edit) = 0;
 };
 
+
 // What a field path names in a type (ResolveReflectedPath).
 struct SReflectedPath
 {
-	TypeId Type = InvalidTypeId;        // the value's type there (an optional's own type when the path ends on one)
-	const SFieldInfo* Field = nullptr;  // the struct field the last segment named; null for the root and for an entry
-	FStringView KeyField;               // a keyed array's element: its key field (the entry's key is the last segment)
+	TypeId Type = InvalidTypeId;         // the value's type there (an optional's own type when the path ends on one)
+	const SFieldInfo* Field = nullptr;   // the struct field the last segment named; null for the root and for an entry
+	FStringView KeyField;                // a keyed array's element: its key field (the entry's key is the last segment)
 	bool bValid = false;
 };
 
+
 // Field path -> what it names in Type, by the rules above, through the registry's STypeInfo alone (any thread).
-[[nodiscard]] FRT_CORE_API SReflectedPath ResolveReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path) noexcept;
+[[nodiscard]] FRT_CORE_API SReflectedPath ResolveReflectedPath (
+	const CTypeRegistry& Registry,
+	TypeId Type,
+	FStringView Path) noexcept;
 // Path with every struct segment spelled by its field's current name (a former name replaced; entries and indices as
 // given) into Out, the key a tree written by today's writers holds it under; false, Out empty, when Path names nothing.
 FRT_CORE_API bool CanonicalReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FString& Out);
+
 
 /**
  * IReflectedAccess over two trees of one value: Own, the source's own keys (presence), and Effective, the merged value
@@ -131,12 +140,12 @@ public:
 	CTreeLayersAccess& operator= (const CTreeLayersAccess&) = delete;
 	CTreeLayersAccess& operator= (CTreeLayersAccess&&) = delete;
 
-	[[nodiscard]] TypeId GetType () const override { return Type; }
-	bool ForEachField (FStringView Path, TFunctionRef<void (const SReflectedField&)> Visit) const override;
-	[[nodiscard]] HDataNode Read (FStringView Path) const override;
-	[[nodiscard]] bool IsPresent (FStringView Path) const override;
-	[[nodiscard]] bool IsReadOnly () const override { return true; }
-	bool RequestEdit (const SReflectedEdit& /*Edit*/) override { return false; }
+	[[nodiscard]] virtual TypeId GetType () const override { return Type; }
+	virtual bool ForEachField (FStringView Path, TFunctionRef<void(const SReflectedField&)> Visit) const override;
+	[[nodiscard]] virtual HDataNode Read (FStringView Path) const override;
+	[[nodiscard]] virtual bool IsPresent (FStringView Path) const override;
+	[[nodiscard]] virtual bool IsReadOnly () const override { return true; }
+	virtual bool RequestEdit (const SReflectedEdit& /*Edit*/) override { return false; }
 
 protected:
 	CTreeLayersAccess (TypeId InType, const SWalkOptions& InOptions) noexcept;
@@ -152,6 +161,7 @@ private:
 	HDataNode Own;
 	HDataNode Effective;
 };
+
 
 /**
  * A typed instance (Object, of struct Type) read-only (M6 decisions 12 and 45; [G6]): written to a full tree once, on the

@@ -44,8 +44,12 @@ uint32 PackSnorm2x16 (float U, float V)
 }
 }
 
-void ComputeMeshDerived (std::span<const graphics::SVertex> Vertices, std::span<const uint32> Indices,
-	std::span<graphics::SMeshSection> InOutSections, SMeshDerived& Out)
+
+void ComputeMeshDerived (
+	std::span<const graphics::SVertex> Vertices,
+	std::span<const uint32> Indices,
+	std::span<graphics::SMeshSection> InOutSections,
+	SMeshDerived& Out)
 {
 	using graphics::SVertex;
 	static_assert(sizeof(SVertex) == SVertexBytes, "the RT records' sources are the 72-byte vertex records");
@@ -79,8 +83,8 @@ void ComputeMeshDerived (std::span<const graphics::SVertex> Vertices, std::span<
 		std::memcpy(rt.data() + i * SRtVertexBytes, dst, SRtVertexBytes);
 	}
 	Out.RtVertices = std::move(rt);
-	Out.BoundsMin = vertexCount ? bmin : DirectX::XMFLOAT3{};
-	Out.BoundsMax = vertexCount ? bmax : DirectX::XMFLOAT3{};
+	Out.BoundsMin = vertexCount ? bmin : DirectX::XMFLOAT3 {};
+	Out.BoundsMax = vertexCount ? bmax : DirectX::XMFLOAT3 {};
 
 	// Per-section surface area and centroid (the raster preview's energy balance and emitter stand-ins) and bounds.
 	for (graphics::SMeshSection& section : InOutSections)
@@ -113,7 +117,8 @@ void ComputeMeshDerived (std::span<const graphics::SVertex> Vertices, std::span<
 			const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
 			const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
 			const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-			const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
+			const double triArea = 0.5
+				* std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
 			for (const Vector3f* v : { &a, &b, &c })
 			{
 				smin = { (std::min)(smin.x, v->x), (std::min)(smin.y, v->y), (std::min)(smin.z, v->z) };
@@ -128,7 +133,9 @@ void ComputeMeshDerived (std::span<const graphics::SVertex> Vertices, std::span<
 		section.BoundsMin = smax.x >= smin.x ? smin : Out.BoundsMin;
 		section.BoundsMax = smax.x >= smin.x ? smax : Out.BoundsMax;
 		section.Centroid = area > 0.0
-			? DirectX::XMFLOAT3 { static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area) }
+			? DirectX::XMFLOAT3 {
+				static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area)
+			}
 			: DirectX::XMFLOAT3 {};
 	}
 }

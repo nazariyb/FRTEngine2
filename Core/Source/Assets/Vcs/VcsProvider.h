@@ -25,24 +25,64 @@
  */
 namespace frt::assets
 {
-enum class EVcsError : uint8 { None, Busy, ReadOnly, LockedByOther, NotLatest, Offline, Failed };
+enum class EVcsError : uint8
+{
+	None,
+	Busy,
+	ReadOnly,
+	LockedByOther,
+	NotLatest,
+	Offline,
+	Failed
+};
+
+
 // The message names files and owners.
-struct SVcsResult { EVcsError Error = EVcsError::None; FString Message; };
+struct SVcsResult
+{
+	EVcsError Error = EVcsError::None;
+	FString Message;
+};
 
-enum class EVcsState : uint8 { Untracked, Clean, Modified, Added, Deleted, Conflicted, OpenedByOther, LockedByOther, OutOfDate };
+
+enum class EVcsState : uint8
+{
+	Untracked,
+	Clean,
+	Modified,
+	Added,
+	Deleted,
+	Conflicted,
+	OpenedByOther,
+	LockedByOther,
+	OutOfDate
+};
+
+
 // Owner: who holds the lock or the open file.
-struct SVcsStatus { EVcsState State = EVcsState::Untracked; FString Owner; };
-struct SVcsMove   { FString From; FString To; };
+struct SVcsStatus
+{
+	EVcsState State = EVcsState::Untracked;
+	FString Owner;
+};
 
-class IVcsProvider                                  // one instance per mount; every call takes a batch of absolute paths
+
+struct SVcsMove
+{
+	FString From;
+	FString To;
+};
+
+
+class IVcsProvider   // one instance per mount; every call takes a batch of absolute paths
 {
 public:
 	virtual ~IVcsProvider () = default;
-	virtual bool Detect (const FString& MountRoot) = 0;                    // claims the mount, once at start-up
-	virtual bool IsBusy () const = 0;                                      // the VCS is rewriting the tree right now
-	virtual SVcsResult CheckOut (std::span<const FString> Files) = 0;      // writable and opened for edit
+	virtual bool Detect (const FString& MountRoot) = 0;                 // claims the mount, once at start-up
+	virtual bool IsBusy () const = 0;                                   // the VCS is rewriting the tree right now
+	virtual SVcsResult CheckOut (std::span<const FString> Files) = 0;   // writable and opened for edit
 	virtual SVcsResult Add (std::span<const FString> Files) = 0;
-	virtual SVcsResult Move (std::span<const SVcsMove> Moves) = 0;         // case-only renames included
+	virtual SVcsResult Move (std::span<const SVcsMove> Moves) = 0;   // case-only renames included
 	virtual SVcsResult Delete (std::span<const FString> Files) = 0;
 	virtual SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) = 0;
 	virtual SVcsResult StatusOf (std::span<const FString> Files, std::vector<SVcsStatus>& Out) = 0;
@@ -58,16 +98,29 @@ public:
 	// FRT neither reverts nor stages: restoring File from the VCS (Git: `git checkout -- <file>`) and adding File to it (Git:
 	// `git add <file>`, VCS003's hint). Empty: this provider has no such command, so the fix-it is absent, as under None.
 	[[nodiscard]] virtual FStringView GetName () const = 0;
-	[[nodiscard]] virtual FString GetRestoreCommand (const FString& File) const { (void)File; return {}; }
-	[[nodiscard]] virtual FString GetAddCommand (const FString& File) const { (void)File; return {}; }
+
+	[[nodiscard]] virtual FString GetRestoreCommand (const FString& File) const
+	{
+		(void)File;
+		return {};
+	}
+
+	[[nodiscard]] virtual FString GetAddCommand (const FString& File) const
+	{
+		(void)File;
+		return {};
+	}
 };
+
 
 /**
  * The provider of one mount. Setting is [AssetsEditor] VcsProvider: "None", "Git", or "Auto", which tries each provider's
  * Detect and falls back to None. Spawns a process when it detects: call it on a worker. The object exists only once that
  * has returned, so a live host hands it over with CAssetRepairs::SetProvider (SLifecycleDesc::bProvidersPending).
  */
-[[nodiscard]] FRT_CORE_API std::unique_ptr<IVcsProvider> MakeVcsProvider (FStringView Setting, const FString& MountRoot);
+[[nodiscard]] FRT_CORE_API std::unique_ptr<IVcsProvider> MakeVcsProvider (
+	FStringView Setting,
+	const FString& MountRoot);
 }
 
 

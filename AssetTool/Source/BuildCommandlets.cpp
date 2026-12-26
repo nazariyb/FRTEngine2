@@ -53,6 +53,7 @@ struct SReleaseBuildService
 	~SReleaseBuildService () { Context.ReleaseBuildService(); }
 };
 
+
 /**
  * Why the (sub)asset Record of a tool importer has no build on this machine (M9c decisions 37 and 41): the plan of the record
  * it belongs to (GetAssetBuildPlan, as the build service plans it: a sub-asset's IMP010 is its file record's, log decision
@@ -82,6 +83,7 @@ FString JoinTargetNames ()
 }
 }
 
+
 int32 RunBuild (CCommandletContext& Context)
 {
 	assets::ETarget target = assets::GetCurrentTarget();
@@ -90,7 +92,9 @@ int32 RunBuild (CCommandletContext& Context)
 		const std::optional<assets::ETarget> found = assets::FindTarget(option->View());
 		if (!found)
 		{
-			return Context.Fail(ExitUsage, FString::Format("build: --target={} names no target (the targets: {})", *option, JoinTargetNames()));
+			return Context.Fail(
+				ExitUsage,
+				FString::Format("build: --target={} names no target (the targets: {})", *option, JoinTargetNames()));
 		}
 		target = *found;
 	}
@@ -130,8 +134,10 @@ int32 RunBuild (CCommandletContext& Context)
 	};
 	if (!listRecords())
 	{
-		return Context.Fail(ExitUsage, FString::Format("build: the query \"{}\" does not parse: {} (column {})", text, queryError.Message,
-			queryError.Column));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"build: the query \"{}\" does not parse: {} (column {})", text, queryError.Message, queryError.Column));
 	}
 	// --retry first (decision 54), so the resolution below retries a pending record's failed export (CBuildService::Retry
 	// reaches a LabelsPending record's Translate step, S0-11) and the resolver's hook asks its re-analysis; the other steps'
@@ -157,8 +163,10 @@ int32 RunBuild (CCommandletContext& Context)
 	const assets::CRegistryView& view = run.View();
 	if (!listRecords())
 	{
-		return Context.Fail(ExitUsage, FString::Format("build: the query \"{}\" does not parse: {} (column {})", text, queryError.Message,
-			queryError.Column));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"build: the query \"{}\" does not parse: {} (column {})", text, queryError.Message, queryError.Column));
 	}
 
 	// Every matching (sub)asset that builds, requested at once so the workers build them side by side.
@@ -216,7 +224,11 @@ int32 RunBuild (CCommandletContext& Context)
 	{
 		++failed;
 		Context.Print(FString::Format("  FAILED {}: {}", path, why));
-		Context.PrintJson(CJsonObject().AddString("kind", "build").AddString("asset", path).AddString("result", "failed").AddString("message", why));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "build")
+			.AddString("asset", path)
+			.AddString("result", "failed")
+			.AddString("message", why));
 	}
 	for (const SItem& item : items)
 	{
@@ -228,15 +240,20 @@ int32 RunBuild (CCommandletContext& Context)
 			++failed;
 			if (!service->GetFailure(item.Id, why))
 			{
-				why = item.Result == assets::EEnsureResult::Building ? FString("it did not finish") : FString("it failed");
+				why = item.Result == assets::EEnsureResult::Building
+					? FString("it did not finish")
+					: FString("it failed");
 			}
 		}
 		if (bFailed || bWarned)
 		{
 			// A failure, or a step that failed again while its last good output stays in service (decision 54).
 			Context.Print(FString::Format("  {} {}: {}", bFailed ? "FAILED" : "KEPT LAST GOOD", item.MountPath, why));
-			Context.PrintJson(CJsonObject().AddString("kind", "build").AddString("asset", item.MountPath)
-				.AddString("result", bFailed ? "failed" : "failed-kept-last-good").AddString("message", why));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "build")
+				.AddString("asset", item.MountPath)
+				.AddString("result", bFailed ? "failed" : "failed-kept-last-good")
+				.AddString("message", why));
 			failed += bWarned ? 1u : 0u;
 		}
 	}
@@ -246,25 +263,39 @@ int32 RunBuild (CCommandletContext& Context)
 	const FStringView targetName = assets::GetTargetDesc(target).Name;
 	if (bCheck)
 	{
-		Context.Print(FString::Format("{} asset(s) checked for {}: {} built twice, {} differed (BUILD002), {} failed, {} skipped (no build)",
-			items.size() + unavailable.size(), targetName, counters.DeterminismChecks, counters.DeterminismMismatches, failed, skipped));
+		Context.Print(FString::Format(
+			"{} asset(s) checked for {}: {} built twice, {} differed (BUILD002), {} failed, {} skipped (no build)",
+			items.size() + unavailable.size(), targetName, counters.DeterminismChecks, counters.DeterminismMismatches,
+			failed, skipped));
 	}
 	else
 	{
-		Context.Print(FString::Format("{} asset(s) for {}: built {}, hit {} (DDC {}, BuildState {}), failed {}, skipped {} (no build){}", items.size() + unavailable.size(),
-			targetName, counters.Builds, hit, counters.DdcHits, counters.StateHits + counters.WorkerStateHits, failed, skipped,
+		Context.Print(FString::Format(
+			"{} asset(s) for {}: built {}, hit {} (DDC {}, BuildState {}), failed {}, skipped {} (no build){}",
+			items.size() + unavailable.size(), targetName, counters.Builds, hit, counters.DdcHits,
+			counters.StateHits + counters.WorkerStateHits, failed, skipped,
 			service->IsWriter() ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
 	if (counters.VerifyMismatches > 0u)
 	{
-		Context.Print(FString::Format("  BUILD002: {} DDC hit(s) differ from a fresh build (-Ddc:Verify)", counters.VerifyMismatches));
+		Context.Print(FString::Format(
+			"  BUILD002: {} DDC hit(s) differ from a fresh build (-Ddc:Verify)", counters.VerifyMismatches));
 	}
 	CJsonObject summary;
-	summary.AddString("kind", "summary").AddString("target", targetName).AddUInt("assets", items.size() + unavailable.size())
-		.AddUInt("built", counters.Builds).AddUInt("hit", hit).AddUInt("ddcHits", counters.DdcHits)
-		.AddUInt("stateHits", counters.StateHits + counters.WorkerStateHits).AddUInt("failed", failed).AddUInt("skipped", skipped)
-		.AddUInt("checked", counters.DeterminismChecks).AddUInt("differed", counters.DeterminismMismatches)
-		.AddUInt("verifyMismatches", counters.VerifyMismatches).AddBool("writer", service->IsWriter()).AddUInt("translated", counters.Translated);
+	summary.AddString("kind", "summary")
+		.AddString("target", targetName)
+		.AddUInt("assets", items.size() + unavailable.size())
+		.AddUInt("built", counters.Builds)
+		.AddUInt("hit", hit)
+		.AddUInt("ddcHits", counters.DdcHits)
+		.AddUInt("stateHits", counters.StateHits + counters.WorkerStateHits)
+		.AddUInt("failed", failed)
+		.AddUInt("skipped", skipped)
+		.AddUInt("checked", counters.DeterminismChecks)
+		.AddUInt("differed", counters.DeterminismMismatches)
+		.AddUInt("verifyMismatches", counters.VerifyMismatches)
+		.AddBool("writer", service->IsWriter())
+		.AddUInt("translated", counters.Translated);
 	Context.PrintJson(AddToolCounters(summary));
 	return failed > 0u || counters.VerifyMismatches > 0u ? ExitProblems : ExitSuccess;
 }

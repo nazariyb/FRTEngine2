@@ -22,8 +22,5 @@ FRT_CORE_API bool WriteConfigTxt (
 	const SProfileConfig& Config,
 	const SSceneDescriptor& Scene);
 
-FRT_CORE_API bool WriteConfigFramesCsv (
-	const std::filesystem::path& Dir,
-	uint32 Index,
-	const SProfileResult& Result);
+FRT_CORE_API bool WriteConfigFramesCsv (const std::filesystem::path& Dir, uint32 Index, const SProfileResult& Result);
 }

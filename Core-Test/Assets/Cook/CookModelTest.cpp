@@ -113,10 +113,21 @@ namespace cookmodeltest
 {
 // Core's asset types as reference targets (declared, never described: Core registers them), as CookMaterialTest names
 // frt.InputActionMap.
-struct SModelTarget {};
-struct SMeshTarget {};
-struct STextureTarget {};
-struct SMaterialTarget {};
+struct SModelTarget
+{};
+
+
+struct SMeshTarget
+{};
+
+
+struct STextureTarget
+{};
+
+
+struct SMaterialTarget
+{};
+
 
 // A data asset that references a model and pieces of one.
 struct SModelParts
@@ -127,6 +138,7 @@ struct SModelParts
 	assets::TSoftAssetRef<SMaterialTarget> Material;
 };
 
+
 // A data asset that holds pieces of a model: its hard dependencies.
 struct SModelPieces
 {
@@ -134,6 +146,7 @@ struct SModelPieces
 	assets::TAssetRef<SMaterialTarget> Material;
 };
 }
+
 
 FRT_DECLARE_TYPE(cookmodeltest::SModelTarget, "frt.Model");
 FRT_DECLARE_TYPE(cookmodeltest::SMeshTarget, "frt.Mesh");
@@ -171,8 +184,10 @@ constexpr FStringLiteral DuckDocumentGuid = "a5737728d59f41aa91114cc08654f84b";
 constexpr FStringLiteral DuckDefaultDocumentGuid = "835eb0dbdb1045eb90a47e76cbc6a92f";
 constexpr FStringLiteral DuckGoldenPath = "/Project/Models/Duck/Duck.gltf";   // its MeshKernel-Demo.txt line
 // The files of Demo's Models/Duck folder, every one copied.
-constexpr FStringView DuckFiles[] = { "Duck.gltf", "Duck.gltf.meta", "Duck0.bin", "DuckCM.png", "DuckCM.png.meta", "Duck_mat0.frt",
-	"Duck_mat0.frt.meta", "Duck_mat1.frt", "Duck_mat1.frt.meta" };
+constexpr FStringView DuckFiles[] = {
+	"Duck.gltf", "Duck.gltf.meta", "Duck0.bin", "DuckCM.png", "DuckCM.png.meta", "Duck_mat0.frt", "Duck_mat0.frt.meta",
+	"Duck_mat1.frt", "Duck_mat1.frt.meta"
+};
 
 // A synthetic model: materials A and B, B drawn first (Assimp's order [B, A], then its default), A with a base colour texture
 // (an image beside it, a texture record of its own), C drawn by nothing (Assimp does not import it: NoBuild).
@@ -206,7 +221,9 @@ constexpr FStringLiteral BareRelative = "Замкнення/Голий.gltf";
 constexpr FStringLiteral BarePath = "/Project/Замкнення/Голий.gltf";
 constexpr FStringLiteral BareGuid = "04edafd95e0240c88472b00efe612c2e";
 // Every label the G1 model has, for the test Model's "import-own <label>" lines (TestAssetTypes.h).
-constexpr FStringView ClosureLabels[] = { FlatMeshLabel, "material:A", "material:B", "material:C", DefaultMaterialLabel };
+constexpr FStringView ClosureLabels[] = {
+	FlatMeshLabel, "material:A", "material:B", "material:C", DefaultMaterialLabel
+};
 
 constexpr uint32 ChunkAlignment = 4096u;
 
@@ -238,19 +255,23 @@ SGltfDesc MakeModelDesc ()
 // A 2x2 uncompressed 32-bit TGA (BGRA, top-left origin), which the Texture builder decodes.
 std::vector<uint8> MakeTga ()
 {
-	return { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28, 0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70, 0x80, 0x90, 0xFF,
-		0xA0, 0xB0, 0xC0, 0xFF };
+	return {
+		0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28, 0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70,
+		0x80, 0x90, 0xFF, 0xA0, 0xB0, 0xC0, 0xFF
+	};
 }
 
 // A material of Desc whose base colour is an embedded image named Image (none when empty), drawn by a quad of its own or by
 // nothing. The writer has no field for an image's name: it goes behind the URI.
 void AddMaterial (SGltfDesc& Desc, FStringView Name, FStringView Image, bool bDrawn)
 {
-	constexpr FStringLiteral png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	constexpr FStringLiteral png =
+		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 	if (bDrawn)
 	{
 		std::vector<SGltfPrimitive>& mesh = Desc.Meshes.empty() ? Desc.Meshes.emplace_back() : Desc.Meshes.front();
-		mesh.push_back(MakeQuad(static_cast<float>(mesh.size()) * 2.0f, 1.0f, static_cast<int32>(Desc.Materials.size())));
+		mesh.push_back(
+			MakeQuad(static_cast<float>(mesh.size()) * 2.0f, 1.0f, static_cast<int32>(Desc.Materials.size())));
 	}
 	SGltfMaterialDesc& material = Desc.Materials.emplace_back();
 	material.Name = FString(Name);
@@ -291,14 +312,18 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	FString text;
 	for (const SDiagnostic& problem : Problems)
 	{
-		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+		text.AppendFormat(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath,
+			problem.Message);
 	}
 	return text;
 }
 
 const SCookReportAsset* FindAsset (const SCookResult& Result, FStringView Path)
 {
-	const auto it = std::find_if(Result.Report.Assets.begin(), Result.Report.Assets.end(), [&] (const SCookReportAsset& Asset) { return Asset.Path == Path; });
+	const auto it = std::find_if(
+		Result.Report.Assets.begin(), Result.Report.Assets.end(),
+		[&] (const SCookReportAsset& Asset) { return Asset.Path == Path; });
 	return it != Result.Report.Assets.end() ? &*it : nullptr;
 }
 
@@ -330,10 +355,13 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	{
 		if (it->is_regular_file(ec))
 		{
-			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+			files.push_back(
+				FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
 		}
 	}
-	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		files.begin(), files.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	return files;
 }
 
@@ -343,7 +371,8 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	const std::vector<FString> files = ListFiles(A);
 	if (files != ListFiles(B) || files.empty())
 	{
-		return ::testing::AssertionFailure() << "the file lists differ or are empty: " << files.size() << " and " << ListFiles(B).size() << " files";
+		return ::testing::AssertionFailure()
+			<< "the file lists differ or are empty: " << files.size() << " and " << ListFiles(B).size() << " files";
 	}
 	for (const FString& file : files)
 	{
@@ -360,7 +389,10 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
  * raw bytes and checked against its raw hash; the Header at offset 0 and every bulk chunk at a 4 KiB boundary (§11.3). Empty,
  * with a failure recorded, when anything does not hold.
  */
-std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registry, const std::filesystem::path& Content, SAssetId64 Id)
+std::vector<std::vector<uint8>> ReadCookedChunks (
+	const CCookedRegistry& Registry,
+	const std::filesystem::path& Content,
+	SAssetId64 Id)
 {
 	std::vector<std::vector<uint8>> chunks;
 	const std::optional<uint32> record = Registry.FindRecord(Id);
@@ -377,11 +409,13 @@ std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registr
 		const bool bPlaced = c == first ? chunk.Offset == 0u : chunk.Offset % ChunkAlignment == 0u;
 		if (!bPlaced || chunk.Offset + chunk.StoredSize > file.size())
 		{
-			ADD_FAILURE() << "chunk " << chunk.Id.Index << " at " << chunk.Offset << " is misplaced in its file of " << file.size() << " bytes";
+			ADD_FAILURE() << "chunk " << chunk.Id.Index << " at " << chunk.Offset << " is misplaced in its file of "
+				<< file.size() << " bytes";
 			return {};
 		}
 		const std::span<const uint8> stored(file.data() + chunk.Offset, chunk.StoredSize);
-		std::optional<std::vector<uint8>> raw = chunk.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, chunk.RawSize)
+		std::optional<std::vector<uint8>> raw = chunk.Codec == EChunkCodec::Zstd
+			? compression::DecompressZstd(stored, chunk.RawSize)
 			: std::optional<std::vector<uint8>>(std::vector<uint8>(stored.begin(), stored.end()));
 		if (!raw || raw->size() != chunk.RawSize || hash::HashContent(*raw) != chunk.RawHash)
 		{
@@ -437,13 +471,17 @@ std::vector<SAssetId64> ClosureOf (const ICatalog& Catalog, SAssetId64 Id)
 
 // A model's imports as a catalog's canonical ids: a zero GUID the model's own (§4.5), every id through the alias index, as
 // the manager resolves a Finalize's imports.
-std::vector<SAssetId64> ResolveImports (const ICatalog& Catalog, FStringView OwnerGuid, std::span<const SCookedImport> Imports)
+std::vector<SAssetId64> ResolveImports (
+	const ICatalog& Catalog,
+	FStringView OwnerGuid,
+	std::span<const SCookedImport> Imports)
 {
 	const SGuid owner = SGuid::Parse(OwnerGuid).value_or(SGuid {});
 	std::vector<SAssetId64> ids;
 	for (const SCookedImport& import : Imports)
 	{
-		ids.push_back(Catalog.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })));
+		ids.push_back(Catalog.ResolveAlias(
+			MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })));
 	}
 	return ids;
 }
@@ -461,12 +499,15 @@ FString TestModelText (std::span<const SCookedImport> Imports)
 			text.AppendFormat("\nhard {}", import.Guid.ToString());
 			continue;
 		}
-		const FStringView* label = std::find_if(std::begin(ClosureLabels), std::end(ClosureLabels), [&] (FStringView Label) { return MakeSubId(Label) == import.SubId; });
+		const FStringView* label = std::find_if(
+			std::begin(ClosureLabels), std::end(ClosureLabels),
+			[&] (FStringView Label) { return MakeSubId(Label) == import.SubId; });
 		EXPECT_NE(label, std::end(ClosureLabels)) << import.SubId;
 		text.AppendFormat("\nimport-own {}", label != std::end(ClosureLabels) ? *label : FStringView("?"));
 	}
 	return text;
 }
+
 
 // The test types at the indices a cooked glTF's records load as (EAssetTypeIndex::Texture, Model, Mesh, Material: a material
 // document too), as ModelClosureTest puts them over the dev catalog; 0 and 1 load nothing.
@@ -494,10 +535,13 @@ struct SCookedGltfTestTypes
 
 	[[nodiscard]] bool IsRegistered () const noexcept
 	{
-		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture && Registry.Get(EAssetTypeIndex::Model).Runtime == &Model
-			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh && Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
+		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture
+			&& Registry.Get(EAssetTypeIndex::Model).Runtime == &Model
+			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh
+			&& Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
 	}
 };
+
 
 class CookModelTest : public CModelProjectTest
 {
@@ -593,18 +637,27 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	expectAsset(DuckDocumentPath, "frt.Material", 1u);
 	expectAsset(DuckDefaultDocumentPath, "frt.Material", 1u);
 	EXPECT_NE(FindAsset(result, DuckImagePath), nullptr) << "its image's texture";
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(DuckPath), FString(DuckBinPath), FString(DuckImagePath), FString(DuckDocumentPath),
-		FString(DuckDefaultDocumentPath) })) << "the .gltf, its .bin companion, its image and the two documents: the packager drops all five";
-	const std::optional<FString> sources = platform::ReadFileText(OutputOf("Кук", ETarget::Win64_D3D12) / "Metadata" / CookedSourcesFileName.ToPath(),
-		ETextFileEncoding::Raw);
-	EXPECT_EQ(sources, std::optional<FString>(FString::Format("{}\n{}\n{}\n{}\n{}\n", DuckPath, DuckBinPath, DuckImagePath, DuckDocumentPath,
-		DuckDefaultDocumentPath)));
+	EXPECT_EQ(
+		result.CookedSources,
+		(std::vector<FString> {
+			FString(DuckPath), FString(DuckBinPath), FString(DuckImagePath), FString(DuckDocumentPath),
+			FString(DuckDefaultDocumentPath)
+		}))
+		<< "the .gltf, its .bin companion, its image and the two documents: the packager drops all five";
+	const std::optional<FString> sources = platform::ReadFileText(
+		OutputOf("Кук", ETarget::Win64_D3D12) / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
+	EXPECT_EQ(
+		sources,
+		std::optional<FString>(FString::Format(
+			"{}\n{}\n{}\n{}\n{}\n", DuckPath, DuckBinPath, DuckImagePath, DuckDocumentPath, DuckDefaultDocumentPath)));
 
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 	const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_D3D12) / "Content";
-	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath),
-		FStringView(DuckDefaultDocumentPath) })
+	for (const FStringView path : {
+		FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath),
+		FStringView(DuckDefaultDocumentPath)
+	})
 	{
 		const std::optional<SAssetId64> id = registry.ResolvePath(path);
 		ASSERT_TRUE(id.has_value()) << FString(path).CStr() << " resolves in the cook";
@@ -634,7 +687,8 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	EXPECT_EQ(meshChunks[2].size(), size_t(view.IndexCount) * 4u);
 	EXPECT_EQ(meshChunks[3].size(), size_t(view.VertexCount) * SRtVertexBytes);
 	FString counts;
-	EXPECT_EQ(MeshContentsOf(meshChunks, &counts), golden->Contents) << "the cooked streams are the runtime's bytes (MeshKernel-Demo.txt)";
+	EXPECT_EQ(MeshContentsOf(meshChunks, &counts), golden->Contents)
+		<< "the cooked streams are the runtime's bytes (MeshKernel-Demo.txt)";
 	EXPECT_TRUE(golden->Counts.View().StartsWith(counts.View())) << golden->Counts.CStr() << " / " << counts.CStr();
 
 	// The model: a Header importing its mesh (this asset), then its materials in Assimp's order, each remapped label's document
@@ -643,11 +697,18 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	ASSERT_EQ(modelChunks.size(), 1u);
 	SCookedModel model;
 	ASSERT_TRUE(ReadCookedModel(modelChunks[0], model, error)) << error.CStr();
-	EXPECT_EQ(model.Imports, (std::vector<SCookedImport> { Self(FlatMeshLabel), SCookedImport { *SGuid::Parse(DuckDocumentGuid), 0u },
-		SCookedImport { *SGuid::Parse(DuckDefaultDocumentGuid), 0u } }));
+	EXPECT_EQ(
+		model.Imports,
+		(std::vector<SCookedImport> {
+			Self(FlatMeshLabel),
+			SCookedImport { *SGuid::Parse(DuckDocumentGuid), 0u },
+			SCookedImport { *SGuid::Parse(DuckDefaultDocumentGuid), 0u }
+		}));
 	EXPECT_EQ(model.MaterialImports, (std::vector<uint32> { 1u, 2u }));
 	// Each material and each document a Header of its own (a container of frt.Material).
-	for (const FStringView path : { material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath), FStringView(DuckDefaultDocumentPath) })
+	for (const FStringView path : {
+		material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath), FStringView(DuckDefaultDocumentPath)
+	})
 	{
 		const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, content, IdOf(path));
 		ASSERT_EQ(chunks.size(), 1u) << FString(path).CStr();
@@ -668,11 +729,14 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	// bytes.
 	EndServices();
 	CBuildService& checker = MakeService();
-	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath),
-		FStringView(DuckDefaultDocumentPath) })
+	for (const FStringView path : {
+		FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath),
+		FStringView(DuckDefaultDocumentPath)
+	})
 	{
 		FString failure;
-		EXPECT_EQ(Build(checker, IdOf(path), &failure, EBuildCheck::Determinism), EEnsureResult::Ready) << FString(path).CStr() << ": " << failure.CStr();
+		EXPECT_EQ(Build(checker, IdOf(path), &failure, EBuildCheck::Determinism), EEnsureResult::Ready)
+			<< FString(path).CStr() << ": " << failure.CStr();
 	}
 	const SBuildServiceCounters counters = checker.GetCounters();
 	EXPECT_GE(counters.DeterminismChecks, 6u);
@@ -707,8 +771,12 @@ TEST_F(CookModelTest, ADataAssetsReferencesToAModelAndItsMeshResolveToTheirCooke
 	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelParts>() }, "Core-Test.CookModel");
 	ASSERT_TRUE(types.IsRegistered());
 	WriteModel();
-	WriteContent("Дані/Частини.frt", FString::Format("$type: CookModelTest.Parts\nModel: {{ $asset: {}, path: {} }}\nMesh: {{ $asset: {}, sub: \"{}\", "
-		"path: {} }}\n", ModelGuid, ModelPath, ModelGuid, FlatMeshLabel, ModelPath).View());
+	WriteContent(
+		"Дані/Частини.frt",
+		FString::Format(
+			"$type: CookModelTest.Parts\nModel: {{ $asset: {}, path: {} }}\nMesh: {{ $asset: {}, sub: \"{}\", "
+			"path: {} }}\n",
+			ModelGuid, ModelPath, ModelGuid, FlatMeshLabel, ModelPath).View());
 	WriteMeta("Дані/Частини.frt", PartsGuid);
 	StartRegistry();
 	const SCookResult result = Cook(MakeService(), "Кук");
@@ -732,18 +800,23 @@ TEST_F(CookModelTest, AHardReferenceByALabelInAnotherCaseHoldsTheSubAssetInDevAn
 	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelPieces>() }, "Core-Test.CookModel");
 	ASSERT_TRUE(types.IsRegistered());
 	WriteModel();
-	WriteContent("Дані/Частини.frt", FString::Format("$type: CookModelTest.Pieces\nMesh: \"{}#Mesh:#FLAT\"\nMaterial: \"{}#material:b\"\n", ModelPath,
-		ModelPath).View());
+	WriteContent(
+		"Дані/Частини.frt",
+		FString::Format(
+			"$type: CookModelTest.Pieces\nMesh: \"{}#Mesh:#FLAT\"\nMaterial: \"{}#material:b\"\n", ModelPath, ModelPath)
+			.View());
 	WriteMeta("Дані/Частини.frt", PartsGuid);
 	StartRegistry();
-	const std::vector<SAssetId64> held = SortedIds({ IdOfGuid(ModelGuid, FlatMeshLabel), IdOfGuid(ModelGuid, "material:B") });
+	const std::vector<SAssetId64> held =
+		SortedIds({ IdOfGuid(ModelGuid, FlatMeshLabel), IdOfGuid(ModelGuid, "material:B") });
 	EXPECT_EQ(ClosureOf(CRegistryCatalog(*Registry), IdOfGuid(PartsGuid)), held) << "dev";
 	const SCookResult result = Cook(MakeService(), "Кук");
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 	EXPECT_EQ(ClosureOf(registry, IdOfGuid(PartsGuid)), held) << "the package";
-	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", IdOfGuid(PartsGuid));
+	const std::vector<std::vector<uint8>> chunks =
+		ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", IdOfGuid(PartsGuid));
 	ASSERT_EQ(chunks.size(), 1u);
 	SCookedContainerView header;
 	FString error;
@@ -771,7 +844,8 @@ TEST_F(CookModelTest, ARemappedMaterialsModelImportsTheDocumentsCookedAssetAndAn
 		const SCookResult result = Cook(MakeService(), "Кук");
 		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 		EXPECT_NE(FindAsset(result, DocumentPath), nullptr) << "the Remap target is cooked";
-		EXPECT_NE(FindAsset(result, SubPath(ModelPath, "material:A").View()), nullptr) << "and so is the remapped sub-asset (decision 38)";
+		EXPECT_NE(FindAsset(result, SubPath(ModelPath, "material:A").View()), nullptr)
+			<< "and so is the remapped sub-asset (decision 38)";
 		CCookedRegistry registry;
 		ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 		const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_D3D12) / "Content";
@@ -780,18 +854,26 @@ TEST_F(CookModelTest, ARemappedMaterialsModelImportsTheDocumentsCookedAssetAndAn
 		SCookedModel model;
 		FString error;
 		ASSERT_TRUE(ReadCookedModel(chunks[0], model, error)) << error.CStr();
-		const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), SCookedImport { *SGuid::Parse(DocumentGuid), 0u },
-			Self(DefaultMaterialLabel) };
+		const std::vector<SCookedImport> expected {
+			Self(FlatMeshLabel),
+			Self("material:B"),
+			SCookedImport { *SGuid::Parse(DocumentGuid), 0u },
+			Self(DefaultMaterialLabel)
+		};
 		EXPECT_EQ(model.Imports, expected) << "the mesh, B, the document for A, the default";
-		EXPECT_TRUE(registry.FindRecord(IdOfGuid(DocumentGuid)).has_value()) << "the import names a record of the package";
+		EXPECT_TRUE(registry.FindRecord(IdOfGuid(DocumentGuid)).has_value())
+			<< "the import names a record of the package";
 		bool bHard = false;
-		registry.ForEachHardDependency(IdOfGuid(ModelGuid), [&] (SAssetId64 Target, bool) { bHard = bHard || Target == IdOfGuid(DocumentGuid); });
+		registry.ForEachHardDependency(
+			IdOfGuid(ModelGuid), [&] (SAssetId64 Target, bool) { bHard = bHard || Target == IdOfGuid(DocumentGuid); });
 		EXPECT_TRUE(bHard) << "the model's record holds the document among its hard dependencies";
 		EndServices();
 	}
 
 	// The Remap re-pointed at a document the cook leaves out (`Cook: Never`).
-	WriteMeta(ModelRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {} }}\n", NeverDocumentGuid).View());
+	WriteMeta(
+		ModelRelative, ModelGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {} }}\n", NeverDocumentGuid).View());
 	Rescan({ "/Project/Моделі" });
 	const SCookResult result = Cook(MakeService(), "Кук без документа", true);
 	EXPECT_FALSE(result.bSucceeded);
@@ -799,7 +881,8 @@ TEST_F(CookModelTest, ARemappedMaterialsModelImportsTheDocumentsCookedAssetAndAn
 	ASSERT_EQ(cook001.size(), 1u) << "one COOK001 for one edge:" << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001[0]->Subject, SubPath(ModelPath, "material:A"));
 	EXPECT_EQ(cook001[0]->FieldPath, "SubAssets.Remap.material:A");
-	EXPECT_TRUE(cook001[0]->Message.Contains(FString::Format("{}: Cook: Never", NeverDocumentPath).View())) << cook001[0]->Message.CStr();
+	EXPECT_TRUE(cook001[0]->Message.Contains(FString::Format("{}: Cook: Never", NeverDocumentPath).View()))
+		<< cook001[0]->Message.CStr();
 }
 
 // A Win64-Headless cook after a Win64-D3D12 one into the same DDC: the mesh is cooked without RtVertices (two bulk chunks, RT
@@ -827,11 +910,11 @@ TEST_F(CookModelTest, AWin64HeadlessCookAfterAWin64D3D12OneCooksTheMeshWithoutRt
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Builds.Translated, 0u) << "the intermediate has no target facet: the D3D12 cook's serves";
 	EXPECT_EQ(result.Imports, 0u);
-	const auto excluded = std::find_if(result.Report.Excluded.begin(), result.Report.Excluded.end(), [] (const SCookReportExcluded& Entry)
-	{
-		return Entry.Path == TilePath;
-	});
-	EXPECT_NE(excluded, result.Report.Excluded.end()) << "the texture is target-excluded, and the materials' imports of it pass";
+	const auto excluded = std::find_if(
+		result.Report.Excluded.begin(), result.Report.Excluded.end(),
+		[] (const SCookReportExcluded& Entry) { return Entry.Path == TilePath; });
+	EXPECT_NE(excluded, result.Report.Excluded.end())
+		<< "the texture is target-excluded, and the materials' imports of it pass";
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_Headless));
 	const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_Headless) / "Content";
@@ -845,8 +928,10 @@ TEST_F(CookModelTest, AWin64HeadlessCookAfterAWin64D3D12OneCooksTheMeshWithoutRt
 	EXPECT_EQ(view.GetBulkCount(), 2u);
 	EXPECT_EQ(headless[1], d3d12Mesh[1]) << "the same vertices";
 	EXPECT_EQ(headless[2], d3d12Mesh[2]) << "the same indices";
-	EXPECT_EQ(ReadCookedChunks(registry, content, IdOf(ModelPath)), d3d12Model) << "the model's Header has no target facet";
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(ModelBinPath), FString(TilePath), FString(ModelPath) }))
+	EXPECT_EQ(ReadCookedChunks(registry, content, IdOf(ModelPath)), d3d12Model)
+		<< "the model's Header has no target facet";
+	EXPECT_EQ(
+		result.CookedSources, (std::vector<FString> { FString(ModelBinPath), FString(TilePath), FString(ModelPath) }))
 		<< "the model and its companion, and the image a headless package ships in no form";
 }
 
@@ -859,16 +944,20 @@ TEST_F(CookModelTest, AReferenceToAnImageAGltfNativeMeshOrAnUnimportedMaterialIs
 	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelParts>() }, "Core-Test.CookModel");
 	ASSERT_TRUE(types.IsRegistered());
 	WriteModel();
-	WriteContent("Дані/Частини.frt", FString::Format("$type: CookModelTest.Parts\nModel: {{ $asset: {}, path: {} }}\n"
-		"Mesh: {{ $asset: {}, sub: \"mesh:#0\", path: {} }}\nImage: {{ $asset: {}, sub: \"image:#0\", path: {} }}\n"
-		"Material: {{ $asset: {}, sub: \"material:C\", path: {} }}\n", ModelGuid, ModelPath, ModelGuid, ModelPath, ModelGuid, ModelPath, ModelGuid,
-		ModelPath).View());
+	WriteContent(
+		"Дані/Частини.frt",
+		FString::Format(
+			"$type: CookModelTest.Parts\nModel: {{ $asset: {}, path: {} }}\n"
+			"Mesh: {{ $asset: {}, sub: \"mesh:#0\", path: {} }}\nImage: {{ $asset: {}, sub: \"image:#0\", path: {} }}\n"
+			"Material: {{ $asset: {}, sub: \"material:C\", path: {} }}\n",
+			ModelGuid, ModelPath, ModelGuid, ModelPath, ModelGuid, ModelPath, ModelGuid, ModelPath).View());
 	WriteMeta("Дані/Частини.frt", PartsGuid);
 	StartRegistry();
 	const CRegistryView& view = Registry->Live();
 	for (const FStringView label : { FStringView("mesh:#0"), FStringView("image:#0"), FStringView("material:C") })
 	{
-		ASSERT_TRUE(view.FindByPath(SubPath(ModelPath, label).View()).has_value()) << "the premise: the sub-entry " << FString(label).CStr();
+		ASSERT_TRUE(view.FindByPath(SubPath(ModelPath, label).View()).has_value())
+			<< "the premise: the sub-entry " << FString(label).CStr();
 	}
 	const SCookResult result = Cook(MakeService(), "Кук", true);
 	EXPECT_FALSE(result.bSucceeded);
@@ -876,20 +965,30 @@ TEST_F(CookModelTest, AReferenceToAnImageAGltfNativeMeshOrAnUnimportedMaterialIs
 	ASSERT_EQ(cook001.size(), 3u) << DescribeProblems(result.Problems).CStr();
 	const auto expect = [&] (FStringView Field, FStringView Text)
 	{
-		const auto it = std::find_if(cook001.begin(), cook001.end(), [&] (const SDiagnostic* Problem) { return Problem->FieldPath == Field; });
+		const auto it = std::find_if(
+			cook001.begin(), cook001.end(), [&] (const SDiagnostic* Problem) { return Problem->FieldPath == Field; });
 		ASSERT_NE(it, cook001.end()) << FString(Field).CStr();
 		EXPECT_EQ((*it)->Subject, PartsPath);
 		EXPECT_TRUE((*it)->Message.Contains(Text)) << (*it)->Message.CStr();
 	};
-	expect("Image", FString::Format("{}: reference the image file {} (its texture record)", SubPath(ModelPath, "image:#0"), TilePath).View());
-	expect("Mesh", FString::Format("{}: mesh:#0 is built only under Hierarchy: Preserve", SubPath(ModelPath, "mesh:#0")).View());
-	expect("Material", FString::Format("{}: material:C is used by no mesh Assimp imports", SubPath(ModelPath, "material:C")).View());
+	expect(
+		"Image",
+		FString::Format(
+			"{}: reference the image file {} (its texture record)", SubPath(ModelPath, "image:#0"), TilePath).View());
+	expect(
+		"Mesh",
+		FString::Format("{}: mesh:#0 is built only under Hierarchy: Preserve", SubPath(ModelPath, "mesh:#0")).View());
+	expect(
+		"Material",
+		FString::Format("{}: material:C is used by no mesh Assimp imports", SubPath(ModelPath, "material:C")).View());
 	for (const FStringView label : { FStringView("mesh:#0"), FStringView("image:#0"), FStringView("material:C") })
 	{
-		EXPECT_EQ(FindAsset(result, SubPath(ModelPath, label).View()), nullptr) << "no member of the cook set: " << FString(label).CStr();
+		EXPECT_EQ(FindAsset(result, SubPath(ModelPath, label).View()), nullptr)
+			<< "no member of the cook set: " << FString(label).CStr();
 	}
 	EXPECT_NE(FindAsset(result, ModelPath), nullptr) << "the model itself is a member, its reference satisfied";
-	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)))
+		<< "a failed cook moves nothing into place";
 }
 
 // A model whose Translate fails - its buffer is missing - fails the cook with BUILD001 and the step's text naming the buffer;
@@ -904,12 +1003,13 @@ TEST_F(CookModelTest, AModelWhoseTranslateFailsFailsTheCookWithBuild001)
 	StartRegistry();
 	const SCookResult result = Cook(MakeService(), "Кук");
 	EXPECT_FALSE(result.bSucceeded);
-	ASSERT_EQ(result.Problems.size(), 1u) << "the first failure alone, without --keep-going:" << DescribeProblems(result.Problems).CStr();
+	ASSERT_EQ(result.Problems.size(), 1u)
+		<< "the first failure alone, without --keep-going:" << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Code, Build001) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Subject, ModelPath) << "the model, first in path order";
 	EXPECT_TRUE(result.Problems[0].Message.Contains("its build failed: ")) << result.Problems[0].Message.CStr();
-	EXPECT_TRUE(result.Problems[0].Message.Contains("buffer.bin")) << "the Translate step's text names the missing buffer: "
-		<< result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("buffer.bin"))
+		<< "the Translate step's text names the missing buffer: " << result.Problems[0].Message.CStr();
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
 }
 
@@ -921,17 +1021,24 @@ TEST_F(CookModelTest, AModelWhoseOwnMeshATypesRuleExcludesIsCook001)
 	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.Mesh ]\n");
 	WriteModel();
 	StartRegistry();
-	ASSERT_FALSE(Registry->Live().FindByPath(SubPath(ModelPath, FlatMeshLabel).View()).has_value()) << "the premise: the registry drops the mesh";
+	ASSERT_FALSE(Registry->Live().FindByPath(SubPath(ModelPath, FlatMeshLabel).View()).has_value())
+		<< "the premise: the registry drops the mesh";
 	ASSERT_TRUE(Registry->Live().FindByPath(SubPath(ModelPath, "material:A").View()).has_value());
 	const SCookResult result = Cook(MakeService(), "Кук", true);
 	EXPECT_FALSE(result.bSucceeded);
 	const std::vector<const SDiagnostic*> cook001 = FindProblems(result, Cook001);
 	ASSERT_EQ(cook001.size(), 1u) << "one COOK001, for the mesh alone:" << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001[0]->Subject, ModelPath);
-	EXPECT_TRUE(cook001[0]->Message.Contains(FString::Format("{}#{:016x}: its Header imports a sub-asset of its own file that the registry does "
-		"not hold", ModelPath, MakeSubId(FlatMeshLabel)).View())) << cook001[0]->Message.CStr();
-	EXPECT_TRUE(FindProblems(result, Build001).empty()) << "the model builds: only the cook knows its mesh is not there" << DescribeProblems(result.Problems).CStr();
-	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
+	EXPECT_TRUE(cook001[0]->Message.Contains(
+		FString::Format(
+			"{}#{:016x}: its Header imports a sub-asset of its own file that the registry does "
+			"not hold",
+			ModelPath, MakeSubId(FlatMeshLabel)).View()))
+		<< cook001[0]->Message.CStr();
+	EXPECT_TRUE(FindProblems(result, Build001).empty())
+		<< "the model builds: only the cook knows its mesh is not there" << DescribeProblems(result.Problems).CStr();
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)))
+		<< "a failed cook moves nothing into place";
 }
 
 // Two byte-identical .gltf files in two folders, each beside a buffer of its own (the same length and positions, other
@@ -986,7 +1093,8 @@ TEST_F(CookModelTest, ACookWhoseBuildsOutlastItsWaitFailsWithBuild001)
 	EXPECT_FALSE(result.bSucceeded);
 	ASSERT_EQ(result.Problems.size(), 1u) << "the first failure alone:" << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Code, Build001);
-	EXPECT_TRUE(result.Problems[0].Message.Contains("its build failed: it did not finish")) << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("its build failed: it did not finish"))
+		<< result.Problems[0].Message.CStr();
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
 }
 
@@ -999,11 +1107,13 @@ TEST_F(CookModelTest, ABufferAScanRuleExcludesIsListedWithItsModel)
 	StartRegistry();
 	SFileData file;
 	const std::optional<uint32> row = Registry->Live().FindFile(ModelBinPath);
-	ASSERT_FALSE(row && Registry->Live().GetFile(*row, file) && file.Class == EFileClass::Companion) << "the premise: the scan keeps it out";
+	ASSERT_FALSE(row && Registry->Live().GetFile(*row, file) && file.Class == EFileClass::Companion)
+		<< "the premise: the scan keeps it out";
 	const SCookResult result = Cook(MakeService(), "Кук");
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Builds.Translated, 1u) << "Translate read the buffer from its mount";
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(ModelBinPath), FString(TilePath), FString(ModelPath) }))
+	EXPECT_EQ(
+		result.CookedSources, (std::vector<FString> { FString(ModelBinPath), FString(TilePath), FString(ModelPath) }))
 		<< "the model, its excluded buffer and its texture's image";
 }
 
@@ -1013,8 +1123,10 @@ TEST_F(CookModelTest, ABufferAScanRuleExcludesIsListedWithItsModel)
 // COOK001 (the reference is a type error, not a sub-asset left out).
 TEST_F(CookModelTest, ARemapToAnImageOrAMeshOfItsOwnFileFailsTheModelsBuild)
 {
-	WriteModel(FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"image:#0\" }}\n"
-		"    \"material:B\": {{ $asset: {}, sub: \"mesh:#0\" }}\n", ModelGuid, ModelGuid).View());
+	WriteModel(FString::Format(
+		"SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"image:#0\" }}\n"
+		"    \"material:B\": {{ $asset: {}, sub: \"mesh:#0\" }}\n",
+		ModelGuid, ModelGuid).View());
 	StartRegistry();
 	const SCookResult result = Cook(MakeService(), "Кук", true);
 	EXPECT_FALSE(result.bSucceeded);
@@ -1022,7 +1134,8 @@ TEST_F(CookModelTest, ARemapToAnImageOrAMeshOfItsOwnFileFailsTheModelsBuild)
 	const std::vector<const SDiagnostic*> build001 = FindProblems(result, Build001);
 	ASSERT_EQ(build001.size(), 1u) << "the model's step alone:" << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(build001[0]->Subject, ModelPath);
-	EXPECT_TRUE(build001[0]->Message.Contains("the Remap target of material:A is no frt.Material (the registry holds it as frt.Texture)"))
+	EXPECT_TRUE(build001[0]->Message.Contains(
+		"the Remap target of material:A is no frt.Material (the registry holds it as frt.Texture)"))
 		<< build001[0]->Message.CStr();
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
 }
@@ -1035,7 +1148,9 @@ TEST_F(CookModelTest, ARemapToAnImageOrAMeshOfItsOwnFileFailsTheModelsBuild)
 TEST_F(CookModelTest, ACookedModelsHardDependenciesAreItsDevClosureAndItsHeadersImports)
 {
 	WriteGltf(ClosureRelative, MakeClosureDesc());
-	WriteMeta(ClosureRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", DocumentGuid).View());
+	WriteMeta(
+		ClosureRelative, ModelGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", DocumentGuid).View());
 	WriteMaterialDocument(DocumentRelative, DocumentGuid);
 	StartRegistry();
 	const SAssetId64 model = IdOf(ClosurePath);
@@ -1044,36 +1159,46 @@ TEST_F(CookModelTest, ACookedModelsHardDependenciesAreItsDevClosureAndItsHeaders
 	{
 		SAssetData data;
 		const std::optional<SRecordId> record = Registry->Live().FindByPath(SubPath(ClosurePath, "material:B").View());
-		ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data) && HasAnyFlags(data.Flags, ERecordFlags::NoBuild))
+		ASSERT_TRUE(
+			record && Registry->Live().GetRecord(*record, data) && HasAnyFlags(data.Flags, ERecordFlags::NoBuild))
 			<< "the premise: Assimp does not import B";
 	}
 	const SCookResult result = Cook(MakeService(), "Кук");
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
-	EXPECT_NE(FindAsset(result, SubPath(ClosurePath, "material:C").View()), nullptr) << "the remapped C is cooked (decision 38)";
+	EXPECT_NE(FindAsset(result, SubPath(ClosurePath, "material:C").View()), nullptr)
+		<< "the remapped C is cooked (decision 38)";
 	EXPECT_EQ(FindAsset(result, SubPath(ClosurePath, "material:B").View()), nullptr) << "B has no build";
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 	const CRegistryCatalog catalog(*Registry);
 
 	const std::vector<SAssetId64> closure = ClosureOf(registry, model);
-	EXPECT_EQ(closure, SortedIds({ IdOf(SubPath(ClosurePath, FlatMeshLabel).View()), IdOf(SubPath(ClosurePath, "material:A").View()),
-		IdOf(SubPath(ClosurePath, DefaultMaterialLabel).View()), IdOfGuid(DocumentGuid) })) << "its mesh, A, the default and the document in C's place";
+	EXPECT_EQ(
+		closure,
+		SortedIds({
+			IdOf(SubPath(ClosurePath, FlatMeshLabel).View()), IdOf(SubPath(ClosurePath, "material:A").View()),
+			IdOf(SubPath(ClosurePath, DefaultMaterialLabel).View()), IdOfGuid(DocumentGuid)
+		}))
+		<< "its mesh, A, the default and the document in C's place";
 	EXPECT_EQ(std::count(closure.begin(), closure.end(), c), 0) << "the remapped material is not loaded with the model";
 	EXPECT_EQ(std::count(closure.begin(), closure.end(), b), 0) << "nor the one Assimp does not import";
 	EXPECT_EQ(closure, ClosureOf(catalog, model)) << "the dev catalog's closure (ModelClosure's first case)";
 
-	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	const std::vector<std::vector<uint8>> chunks =
+		ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
 	ASSERT_EQ(chunks.size(), 1u);
 	SCookedModel header;
 	FString error;
 	ASSERT_TRUE(ReadCookedModel(chunks[0], header, error)) << error.CStr();
 	ASSERT_EQ(header.Imports.size(), 4u) << "the mesh, the document in C's place, A, the default";
-	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure) << "the closure is the Header's import table";
+	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure)
+		<< "the closure is the Header's import table";
 
 	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
 	{
 		const SAssetId64 id { registry.GetIds()[record] };
-		EXPECT_EQ(ClosureOf(registry, id), ClosureOf(catalog, id)) << FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
+		EXPECT_EQ(ClosureOf(registry, id), ClosureOf(catalog, id))
+			<< FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
 	}
 	std::vector<SAssetId64> fromC;
 	registry.ForEachHardDependency(c, [&] (SAssetId64 Target, bool) { fromC.push_back(Target); });
@@ -1087,7 +1212,9 @@ TEST_F(CookModelTest, ACookedModelsHardDependenciesAreItsDevClosureAndItsHeaders
 TEST_F(CookModelTest, AManagerRequestOfACookedModelPinsItsMeshAndMaterialsBeforeItsFinalize)
 {
 	WriteGltf(ClosureRelative, MakeClosureDesc());
-	WriteMeta(ClosureRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", DocumentGuid).View());
+	WriteMeta(
+		ClosureRelative, ModelGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", DocumentGuid).View());
 	WriteMaterialDocument(DocumentRelative, DocumentGuid);
 	StartRegistry();
 	{
@@ -1098,7 +1225,8 @@ TEST_F(CookModelTest, AManagerRequestOfACookedModelPinsItsMeshAndMaterialsBefore
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 	const SAssetId64 model = IdOf(ClosurePath);
-	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	const std::vector<std::vector<uint8>> chunks =
+		ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
 	ASSERT_EQ(chunks.size(), 1u);
 	SCookedModel header;
 	FString error;
@@ -1145,8 +1273,10 @@ TEST_F(CookModelTest, AManagerRequestOfACookedModelPinsItsMeshAndMaterialsBefore
 	EXPECT_EQ(SortedIds(std::move(deps)), expected) << "its mesh, A, the default and the document";
 	EXPECT_EQ(types.Mesh.Finalizes, 1u);
 	EXPECT_EQ(types.Material.Finalizes, 3u) << "A, the default and the document";
-	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ClosurePath, "material:C").View())).IsValid()) << "the remapped material is never loaded";
-	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ClosurePath, "material:B").View())).IsValid()) << "nor the one Assimp does not import";
+	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ClosurePath, "material:C").View())).IsValid())
+		<< "the remapped material is never loaded";
+	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ClosurePath, "material:B").View())).IsValid())
+		<< "nor the one Assimp does not import";
 	handle.Release();
 	world.ShutDown();
 	EXPECT_EQ(world.LeakedSlots, 0u);
@@ -1160,8 +1290,12 @@ TEST_F(CookModelTest, AManagerRequestOfACookedModelPinsItsMeshAndMaterialsBefore
 TEST_F(CookModelTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportPinsNothingInThePackageEither)
 {
 	WriteGltf(ClosureRelative, MakeClosureDesc());
-	WriteMeta(ClosureRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"mesh:#flat\": {{ $asset: {}, sub: \"material:A\" }}\n"
-		"    \"material:B\": {{ $asset: {} }}\n", ModelGuid, OtherDocumentGuid).View());
+	WriteMeta(
+		ClosureRelative, ModelGuid,
+		FString::Format(
+			"SubAssets:\n  Remap:\n    \"mesh:#flat\": {{ $asset: {}, sub: \"material:A\" }}\n"
+			"    \"material:B\": {{ $asset: {} }}\n",
+			ModelGuid, OtherDocumentGuid).View());
 	WriteMaterialDocument(OtherDocumentRelative, OtherDocumentGuid);
 	SGltfDesc bare;
 	bare.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
@@ -1172,7 +1306,8 @@ TEST_F(CookModelTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportPinsNothing
 	const SCookResult result = Cook(MakeService(), "Кук");
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_NE(FindAsset(result, SubPath(ClosurePath, FlatMeshLabel).View()), nullptr);
-	EXPECT_NE(FindAsset(result, OtherDocumentPath), nullptr) << "the document is cooked (AllIncluded), only nothing pins it";
+	EXPECT_NE(FindAsset(result, OtherDocumentPath), nullptr)
+		<< "the document is cooked (AllIncluded), only nothing pins it";
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 	const CRegistryCatalog catalog(*Registry);
@@ -1180,32 +1315,46 @@ TEST_F(CookModelTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportPinsNothing
 	const SAssetId64 mesh = IdOf(SubPath(ClosurePath, FlatMeshLabel).View());
 	const SAssetId64 a = IdOf(SubPath(ClosurePath, "material:A").View());
 	const std::vector<SAssetId64> closure = ClosureOf(registry, model);
-	EXPECT_EQ(closure, SortedIds({ mesh, IdOf(SubPath(ClosurePath, "material:C").View()), a, IdOf(SubPath(ClosurePath, DefaultMaterialLabel).View()) }))
+	EXPECT_EQ(
+		closure,
+		SortedIds({
+			mesh, IdOf(SubPath(ClosurePath, "material:C").View()), a,
+			IdOf(SubPath(ClosurePath, DefaultMaterialLabel).View())
+		}))
 		<< "its mesh and the three materials it imports; never a Remap's target";
-	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	const std::vector<std::vector<uint8>> chunks =
+		ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
 	ASSERT_EQ(chunks.size(), 1u);
 	SCookedModel header;
 	FString error;
 	ASSERT_TRUE(ReadCookedModel(chunks[0], header, error)) << error.CStr();
 	ASSERT_EQ(header.Imports.size(), 4u) << "the mesh, C, A, the default: neither Remap is applied";
-	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure) << "the closure is the Header's import table";
+	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure)
+		<< "the closure is the Header's import table";
 	EXPECT_TRUE(ClosureOf(registry, mesh).empty()) << "the mesh's Remap to A is Declared alone";
 
 	const SAssetId64 bareModel = IdOf(BarePath);
 	const std::vector<SAssetId64> bareClosure = ClosureOf(registry, bareModel);
-	EXPECT_EQ(bareClosure, SortedIds({ IdOf(SubPath(BarePath, FlatMeshLabel).View()), IdOf(SubPath(BarePath, DefaultMaterialLabel).View()) }));
-	const std::vector<std::vector<uint8>> bareChunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", bareModel);
+	EXPECT_EQ(
+		bareClosure,
+		SortedIds(
+			{ IdOf(SubPath(BarePath, FlatMeshLabel).View()), IdOf(SubPath(BarePath, DefaultMaterialLabel).View()) }));
+	const std::vector<std::vector<uint8>> bareChunks =
+		ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", bareModel);
 	ASSERT_EQ(bareChunks.size(), 1u);
 	SCookedModel bareHeader;
 	ASSERT_TRUE(ReadCookedModel(bareChunks[0], bareHeader, error)) << error.CStr();
-	EXPECT_EQ(SortedIds(ResolveImports(registry, BareGuid, bareHeader.Imports)), bareClosure) << "the mesh and Assimp's default";
+	EXPECT_EQ(SortedIds(ResolveImports(registry, BareGuid, bareHeader.Imports)), bareClosure)
+		<< "the mesh and Assimp's default";
 
 	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
 	{
 		const SAssetId64 id { registry.GetIds()[record] };
 		const std::vector<SAssetId64> cooked = ClosureOf(registry, id);
-		EXPECT_EQ(cooked, ClosureOf(catalog, id)) << FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
-		EXPECT_EQ(std::count(cooked.begin(), cooked.end(), IdOfGuid(OtherDocumentGuid)), 0) << "nothing pins the Remap's target";
+		EXPECT_EQ(cooked, ClosureOf(catalog, id))
+			<< FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
+		EXPECT_EQ(std::count(cooked.begin(), cooked.end(), IdOfGuid(OtherDocumentGuid)), 0)
+			<< "nothing pins the Remap's target";
 	}
 }
 
@@ -1223,7 +1372,9 @@ TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatD
 	AddMaterial(desc, "Скло#1", {}, true);
 	AddMaterial(desc, "КОРА", {}, false);
 	WriteGltf(ModelRelative, desc);
-	WriteMeta(ModelRelative, ModelGuid, "FormerPaths:\n  - /Project/Старі/Скеля.gltf\nSubAssets:\n  Renamed:\n    \"image:Body\": \"image:Skin\"\n"
+	WriteMeta(
+		ModelRelative, ModelGuid,
+		"FormerPaths:\n  - /Project/Старі/Скеля.gltf\nSubAssets:\n  Renamed:\n    \"image:Body\": \"image:Skin\"\n"
 		"    \"image:Eyes\": \"image:Iris\"\n");
 	StartRegistry();
 	SCookResult result;
@@ -1234,23 +1385,36 @@ TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatD
 		said = GetLabelLines(capture);
 	}
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
-	EXPECT_EQ(said, std::vector<FString> { FString::Format("the cook of {}: the package resolves image:eyes, material:Metal, material:metal, material:Кора only as "
-		"written, and the renamed image:Eyes only by the label each had before, as other sub-assets of the file have or had these labels too, but for "
-		"the case", ModelPath) }) << "one line for the file";
+	EXPECT_EQ(
+		said,
+		std::vector<FString> {
+			FString::Format(
+				"the cook of {}: the package resolves image:eyes, material:Metal, material:metal, material:Кора only as "
+				"written, and the renamed image:Eyes only by the label each had before, as other sub-assets of the file have or had these labels too, but for "
+				"the case",
+				ModelPath)
+		})
+		<< "one line for the file";
 
 	CCookedRegistry package;
 	ASSERT_TRUE(Mount(package, "Кук", ETarget::Win64_D3D12));
 	const CRegistryCatalog dev(*Registry);
 	uint32 answered = 0u;
 	uint32 inDevAlone = 0u;
-	for (const FStringView file : { FStringView(ModelPath), FStringView("/PROJECT/моделі/СКЕЛЯ 岩石.GLTF"), FStringView("/Project/Старі/Скеля.gltf") })
+	for (const FStringView file : {
+		FStringView(ModelPath), FStringView("/PROJECT/моделі/СКЕЛЯ 岩石.GLTF"), FStringView("/Project/Старі/Скеля.gltf")
+	})
 	{
 		EXPECT_EQ(package.ResolvePath(file), std::optional<SAssetId64>(IdOfGuid(ModelGuid))) << FString(file).CStr();
-		for (const FStringView label : { FStringView("material:Metal"), FStringView("material:metal"), FStringView("material:METAL"), FStringView("material:Кора"),
-			FStringView("material:КОРА"), FStringView("material:кора"), FStringView("material:Скло#1"), FStringView("material:скло#1"), FStringView("material:Скло"),
-			FStringView("material:#default"), FStringView("material:Нема"), FStringView("mesh:#flat"), FStringView("mesh:#FLAT"), FStringView("image:Body"),
-			FStringView("image:body"), FStringView("image:Skin"), FStringView("image:skin"), FStringView("image:Eyes"), FStringView("image:eyes"),
-			FStringView("image:EYES"), FStringView("image:Iris"), FStringView("Metal") })
+		for (const FStringView label : {
+			FStringView("material:Metal"), FStringView("material:metal"), FStringView("material:METAL"),
+			FStringView("material:Кора"), FStringView("material:КОРА"), FStringView("material:кора"),
+			FStringView("material:Скло#1"), FStringView("material:скло#1"), FStringView("material:Скло"),
+			FStringView("material:#default"), FStringView("material:Нема"), FStringView("mesh:#flat"),
+			FStringView("mesh:#FLAT"), FStringView("image:Body"), FStringView("image:body"), FStringView("image:Skin"),
+			FStringView("image:skin"), FStringView("image:Eyes"), FStringView("image:eyes"), FStringView("image:EYES"),
+			FStringView("image:Iris"), FStringView("Metal")
+		})
 		{
 			const FString path = SubPath(file, label);
 			const std::optional<SAssetId64> inDev = dev.ResolvePath(path);
@@ -1268,11 +1432,16 @@ TEST_F(CookModelTest, EachLabelOfAModelResolvesInThePackageAsInDevAndLabelsThatD
 			inDevAlone += inDev && !bShips ? 1u : 0u;
 		}
 	}
-	EXPECT_EQ(answered, 3u * 13u) << "Metal, metal, Кора, Скло#1 twice, the default material, the mesh twice, Body twice, Skin, eyes, Iris: each in three paths";
+	EXPECT_EQ(answered, 3u * 13u)
+		<< "Metal, metal, Кора, Скло#1 twice, the default material, the mesh twice, Body twice, Skin, eyes, Iris: each in three paths";
 	EXPECT_EQ(inDevAlone, 3u * 2u) << "КОРА, which nothing draws, and Eyes";
 	// What dev finds, so that the comparison compares something.
-	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "material:Metal")), std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:Metal")));
-	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "material:metal")), std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:metal")));
+	EXPECT_EQ(
+		dev.ResolvePath(SubPath(ModelPath, "material:Metal")),
+		std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:Metal")));
+	EXPECT_EQ(
+		dev.ResolvePath(SubPath(ModelPath, "material:metal")),
+		std::optional<SAssetId64>(IdOfGuid(ModelGuid, "material:metal")));
 	EXPECT_FALSE(dev.ResolvePath(SubPath(ModelPath, "material:METAL")).has_value()) << "two match it";
 	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "image:Skin")), dev.ResolvePath(SubPath(ModelPath, "image:Body")));
 }
@@ -1288,7 +1457,9 @@ TEST_F(CookModelTest, AnImageThatHasTheIdOfAnothersLabelStopsNoCookAndEachLabelA
 	AddMaterial(desc, "В", "Тин", true);
 	AddMaterial(desc, "Г", "Лук", false);
 	WriteGltf(ModelRelative, desc);
-	WriteMeta(ModelRelative, ModelGuid, "SubAssets:\n  Renamed:\n    \"image:Щит\": \"image:Старий\"\n    \"image:Меч\": \"image:Щит\"\n"
+	WriteMeta(
+		ModelRelative, ModelGuid,
+		"SubAssets:\n  Renamed:\n    \"image:Щит\": \"image:Старий\"\n    \"image:Меч\": \"image:Щит\"\n"
 		"    \"image:Лук\": \"image:Стріла\"\n    \"image:Тин\": \"image:Лук\"\n");
 	StartRegistry();
 	const SCookResult result = Cook(MakeService(), "Кук");
@@ -1298,20 +1469,36 @@ TEST_F(CookModelTest, AnImageThatHasTheIdOfAnothersLabelStopsNoCookAndEachLabelA
 	const CRegistryCatalog dev(*Registry);
 	// Each label, and the label whose id it leads to: as a path, and as the id it gives. No asset has the id that another spelling
 	// of a label gives (bHasId false).
-	struct SCase { FStringView Label; FStringView Id; bool bShips; bool bHasId; };
-	for (const SCase& test : { SCase { "image:Щит", "image:Щит", true, true }, { "image:щит", "image:Старий", true, false },
-		{ "image:Меч", "image:Щит", true, true }, { "image:МЕЧ", "image:Щит", true, false }, { "image:Старий", "image:Старий", true, true },
-		{ "image:Тин", "image:Лук", true, true }, { "image:Лук", "image:Лук", true, true }, { "image:лук", "image:Стріла", false, false },
-		{ "image:Стріла", "image:Стріла", false, true } })
+	struct SCase
+	{
+		FStringView Label;
+		FStringView Id;
+		bool bShips;
+		bool bHasId;
+	};
+	for (const SCase& test : {
+		SCase { "image:Щит", "image:Щит", true, true },
+		{ "image:щит", "image:Старий", true, false },
+		{ "image:Меч", "image:Щит", true, true },
+		{ "image:МЕЧ", "image:Щит", true, false },
+		{ "image:Старий", "image:Старий", true, true },
+		{ "image:Тин", "image:Лук", true, true },
+		{ "image:Лук", "image:Лук", true, true },
+		{ "image:лук", "image:Стріла", false, false },
+		{ "image:Стріла", "image:Стріла", false, true }
+	})
 	{
 		const FString label(test.Label);
 		const SAssetId64 id = IdOfGuid(ModelGuid, test.Id);
 		const FString path = SubPath(ModelPath, test.Label);
 		EXPECT_EQ(package.FindRecord(id).has_value(), test.bShips) << label.CStr();
 		EXPECT_EQ(dev.ResolvePath(path), std::optional<SAssetId64>(id)) << label.CStr();
-		EXPECT_EQ(package.ResolvePath(path), test.bShips ? std::optional<SAssetId64>(id) : std::nullopt) << label.CStr();
+		EXPECT_EQ(package.ResolvePath(path), test.bShips ? std::optional<SAssetId64>(id) : std::nullopt)
+			<< label.CStr();
 		EXPECT_EQ(dev.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId ? id : SAssetId64 {}) << label.CStr();
-		EXPECT_EQ(package.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId && test.bShips ? id : SAssetId64 {}) << label.CStr();
+		EXPECT_EQ(
+			package.ResolveAlias(IdOfGuid(ModelGuid, test.Label)), test.bHasId && test.bShips ? id : SAssetId64 {})
+			<< label.CStr();
 	}
 }
 
@@ -1353,8 +1540,14 @@ TEST_F(CookModelTest, WhatLeadsToARenamedImageThatDoesNotShipLeadsNowhereInThePa
 	// The package keeps no text that differs only in case from one that is Дах's, so it does not tell this one from that.
 	EXPECT_EQ(dev.ResolvePath(SubPath(ModelPath, "image:КУТ")), std::optional<SAssetId64>(corner));
 	EXPECT_FALSE(package.ResolvePath(SubPath(ModelPath, "image:КУТ")).has_value());
-	EXPECT_EQ(said, std::vector<FString> { FString::Format("the cook of {}: the package resolves image:Кут only as written, as other sub-assets of the "
-		"file have or had these labels too, but for the case", ModelPath) });
+	EXPECT_EQ(
+		said,
+		std::vector<FString> {
+			FString::Format(
+				"the cook of {}: the package resolves image:Кут only as written, as other sub-assets of the "
+				"file have or had these labels too, but for the case",
+				ModelPath)
+		});
 }
 
 
@@ -1383,7 +1576,8 @@ public:
 
 	[[nodiscard]] bool Set (const std::filesystem::path& UserData, const std::filesystem::path& Ddc) const
 	{
-		return platform::SetEnvironmentPath("FRT_USER_DATA_DIR", UserData) && platform::SetEnvironmentPath("FRT_DDC_DIR", Ddc);
+		return platform::SetEnvironmentPath("FRT_USER_DATA_DIR", UserData)
+			&& platform::SetEnvironmentPath("FRT_DDC_DIR", Ddc);
 	}
 
 private:
@@ -1406,7 +1600,8 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
 	constexpr FStringLiteral prefix = "Core-Test";
 	const FString suffix(stem.View().RightChop(stem.StartsWith(prefix) ? prefix.Len() : stem.Len()));
-	const std::filesystem::path exe = platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
+	const std::filesystem::path exe =
+		platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
 	ASSERT_TRUE(std::filesystem::exists(exe)) << FString::FromPath(exe).CStr();
 	const std::optional<SKernelGoldenLine> golden = FindDuckGolden();
 	ASSERT_TRUE(golden.has_value());
@@ -1417,13 +1612,15 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	const CScopedCookModelEnvironment environment(dir);
 	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
 	const std::filesystem::path projectFile = project / "CookModel.frtproject";
-	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=CookModel\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+	ASSERT_TRUE(platform::WriteFileText(
+		projectFile,
+		FString::Format("[Project]\nName=CookModel\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
 	test::meta::WriteCurrentMigrations(project);
 	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\n"));
 	for (const FStringView file : DuckFiles)
 	{
-		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck"
-			/ file.ToPath());
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(
+			paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck" / file.ToPath());
 		ASSERT_TRUE(bytes.has_value()) << FString(file).CStr();
 		ASSERT_TRUE(platform::WriteFileBytes(project / "Content" / DuckFolder.ToPath() / file.ToPath(), *bytes));
 	}
@@ -1442,8 +1639,11 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	// cook from the empty DDC: Duck translated and imported once; then warm: nothing.
 	const test::SProcessResult cook = run({ "cook" });
 	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("; translated 1, imports 1; 0 excluded; ")
-		: FStringView("; translated 1, imports 1; 1 excluded; "))) << "without an RHI its image is excluded: " << cook.Output.CStr();
+	EXPECT_TRUE(cook.Output.Contains(
+		bRhi
+			? FStringView("; translated 1, imports 1; 0 excluded; ")
+			: FStringView("; translated 1, imports 1; 1 excluded; ")))
+		<< "without an RHI its image is excluded: " << cook.Output.CStr();
 	const test::SProcessResult warm = run({ "cook", "--json" });
 	ASSERT_EQ(warm.ExitCode, 0) << warm.Output.CStr() << warm.Errors.CStr();
 	EXPECT_TRUE(warm.Output.Contains("\"built\":0,")) << warm.Output.CStr();
@@ -1453,56 +1653,87 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	const FString meshPath = SubPath(DuckPath, FlatMeshLabel);
 	const test::SProcessResult mesh = run({ "dump", "asset", meshPath });
 	EXPECT_EQ(mesh.ExitCode, 0) << mesh.Output.CStr() << mesh.Errors.CStr();
-	EXPECT_TRUE(mesh.Output.Contains(bRhi ? FStringView("\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout Rt28, flags 00000001\n")
-		: FStringView("\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout None, flags 00000000\n"))) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(
+		bRhi
+			? FStringView(
+				"\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout Rt28, flags 00000001\n")
+			: FStringView(
+				"\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout None, flags 00000000\n")))
+		<< mesh.Output.CStr();
 	// Duck's bounds and its one section (area, centroid, bounds) whole, as the runtime's code computes them (the in-process
 	// Duck case proves the Header's section bytes are MeshKernel-Demo.txt's sec and stats); the floats' shortest text, the
 	// bounds' bits too. No target facet: a Win64-Headless cook's are the same.
-	EXPECT_TRUE(mesh.Output.Contains("\n    mesh bounds: min -0.692985 0.099293694 -0.61328197, max 0.96179897 1.6396999 0.539252 (bits bf316777 "
-		"3dcb5a7e bf1d000c 3f763875 3fd1e1b0 3f0a0c6b)\n")) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains("\n    mesh section 0: indices 0 +12636, vertices 0 +2399, material 0, area 7.023517, centroid 0.17203863 "
-		"0.7268048 -0.044209536, bounds -0.692985 0.099293694 -0.61328197 .. 0.96179897 1.6396999 0.539252\n")) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Vertices: chunk 1, 172728 raw bytes (2399 x 72)\n")) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Indices: chunk 2, 50544 raw bytes (12636 x 4)\n")) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains(bRhi ? FStringView("\n    mesh stream RtVertices: chunk 3, 67172 raw bytes (2399 x 28)\n")
-		: FStringView("\n    mesh stream RtVertices: none (no RT stream: its target has no RHI)\n"))) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains(FString::Format(" 172728 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "vb")).View()))
+	EXPECT_TRUE(mesh.Output.Contains(
+		"\n    mesh bounds: min -0.692985 0.099293694 -0.61328197, max 0.96179897 1.6396999 0.539252 (bits bf316777 "
+		"3dcb5a7e bf1d000c 3f763875 3fd1e1b0 3f0a0c6b)\n"))
+		<< mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(
+		"\n    mesh section 0: indices 0 +12636, vertices 0 +2399, material 0, area 7.023517, centroid 0.17203863 "
+		"0.7268048 -0.044209536, bounds -0.692985 0.099293694 -0.61328197 .. 0.96179897 1.6396999 0.539252\n"))
+		<< mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Vertices: chunk 1, 172728 raw bytes (2399 x 72)\n"))
+		<< mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Indices: chunk 2, 50544 raw bytes (12636 x 4)\n"))
+		<< mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(
+		bRhi
+			? FStringView("\n    mesh stream RtVertices: chunk 3, 67172 raw bytes (2399 x 28)\n")
+			: FStringView("\n    mesh stream RtVertices: none (no RT stream: its target has no RHI)\n")))
+		<< mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(
+		FString::Format(" 172728 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "vb")).View()))
 		<< "the Vertices chunk is the golden's vb: " << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains(FString::Format(" 50544 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "ib")).View()))
+	EXPECT_TRUE(mesh.Output.Contains(
+		FString::Format(" 50544 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "ib")).View()))
 		<< "the Indices chunk is the golden's ib: " << mesh.Output.CStr();
-	EXPECT_EQ(mesh.Output.Contains(FString::Format(" 67172 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "rt")).View()), bRhi)
+	EXPECT_EQ(
+		mesh.Output.Contains(
+			FString::Format(" 67172 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "rt")).View()),
+		bRhi)
 		<< "the RtVertices chunk is the golden's rt: " << mesh.Output.CStr();
 
 	// dump asset of the model: its imports in order (one block: the mesh, then the materials in Assimp's order, since C9 each
 	// remapped label's document in its place), each named by the registry.
 	const test::SProcessResult model = run({ "dump", "asset", FString(DuckPath) });
 	EXPECT_EQ(model.ExitCode, 0) << model.Output.CStr() << model.Errors.CStr();
-	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model: mesh import 0, 2 material(s), 0 node(s)\n    model mesh: import 0 = {}\n"
-		"    model material 0: import 1 = {}\n    model material 1: import 2 = {}\n", meshPath, DuckDocumentPath, DuckDefaultDocumentPath).View()))
+	EXPECT_TRUE(model.Output.Contains(
+		FString::Format(
+			"\n    model: mesh import 0, 2 material(s), 0 node(s)\n    model mesh: import 0 = {}\n"
+			"    model material 0: import 1 = {}\n    model material 1: import 2 = {}\n",
+			meshPath, DuckDocumentPath, DuckDefaultDocumentPath).View()))
 		<< model.Output.CStr();
 
 	// size: the cook report's per-type totals hold the model and its mesh.
 	const FStringView targetName = GetTargetDesc(target).Name;
 	const test::SProcessResult size = run({ "size", "--json" });
 	EXPECT_EQ(size.ExitCode, 0) << size.Output.CStr() << size.Errors.CStr();
-	EXPECT_TRUE(size.Output.Contains(FString::Format("{{\"kind\":\"type\",\"target\":\"{}\",\"assetType\":\"frt.Mesh\",\"assets\":1,", targetName).View()))
+	EXPECT_TRUE(size.Output.Contains(
+		FString::Format("{{\"kind\":\"type\",\"target\":\"{}\",\"assetType\":\"frt.Mesh\",\"assets\":1,", targetName)
+			.View()))
 		<< size.Output.CStr();
-	EXPECT_TRUE(size.Output.Contains(FString::Format("{{\"kind\":\"type\",\"target\":\"{}\",\"assetType\":\"frt.Model\",\"assets\":1,", targetName).View()))
+	EXPECT_TRUE(size.Output.Contains(
+		FString::Format("{{\"kind\":\"type\",\"target\":\"{}\",\"assetType\":\"frt.Model\",\"assets\":1,", targetName)
+			.View()))
 		<< size.Output.CStr();
 
 	// size --ddc: the mesh's values (Header and its streams), the model's Header, and the Translate step's intermediate in
 	// the Intermediate bucket, each once.
 	const test::SProcessResult ddc = run({ "size", "--ddc", "--json" });
 	EXPECT_EQ(ddc.ExitCode, 0) << ddc.Output.CStr() << ddc.Errors.CStr();
-	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"Intermediate\",\"values\":1,")) << ddc.Output.CStr();
-	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Model\",\"values\":1,")) << ddc.Output.CStr();
-	EXPECT_TRUE(ddc.Output.Contains(bRhi ? FStringView("{\"kind\":\"ddcType\",\"assetType\":\"frt.Mesh\",\"values\":4,")
-		: FStringView("{\"kind\":\"ddcType\",\"assetType\":\"frt.Mesh\",\"values\":3,"))) << ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"Intermediate\",\"values\":1,"))
+		<< ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Model\",\"values\":1,"))
+		<< ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains(
+		bRhi
+			? FStringView("{\"kind\":\"ddcType\",\"assetType\":\"frt.Mesh\",\"values\":4,")
+			: FStringView("{\"kind\":\"ddcType\",\"assetType\":\"frt.Mesh\",\"values\":3,")))
+		<< ddc.Output.CStr();
 
 	// cook --verify: byte-identical cooks, and every chunk of every cooked asset of the first - the mesh's streams among them -
 	// is its DDC value's bytes; the counts are the cook report's exactly.
-	const std::optional<FString> reportText = platform::ReadFileText(GetCookedDir(project, target) / "Metadata" / CookReportFileName.ToPath(),
-		ETextFileEncoding::Raw);
+	const std::optional<FString> reportText = platform::ReadFileText(
+		GetCookedDir(project, target) / "Metadata" / CookReportFileName.ToPath(), ETextFileEncoding::Raw);
 	ASSERT_TRUE(reportText.has_value());
 	SCookReport report;
 	ASSERT_TRUE(ReadCookReport(reportText->View(), report));
@@ -1517,19 +1748,24 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	}
 	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });
 	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
-	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
-	EXPECT_TRUE(verify.Output.Contains(FString::Format("\"assetsChecked\":{},\"chunksChecked\":{},", report.Assets.size(), chunks).View()))
+	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0"))
+		<< verify.Output.CStr();
+	EXPECT_TRUE(verify.Output.Contains(
+		FString::Format("\"assetsChecked\":{},\"chunksChecked\":{},", report.Assets.size(), chunks).View()))
 		<< verify.Output.CStr();
 	// Each of its two cooks from an empty DDC translated and imported Duck exactly once (decision 38; what V9's nightly
 	// checks per cook).
-	EXPECT_TRUE(verify.Output.Contains("\"cooks\":[{\"translated\":1,\"imports\":1},{\"translated\":1,\"imports\":1}],")) << verify.Output.CStr();
+	EXPECT_TRUE(
+		verify.Output.Contains("\"cooks\":[{\"translated\":1,\"imports\":1},{\"translated\":1,\"imports\":1}],"))
+		<< verify.Output.CStr();
 
 	// build --determinism-check from the command line reaches the model's sub-assets through a query (the default, every
 	// asset record, holds no sub-asset): type:Mesh names Duck's mesh:#flat, built twice with its Translate step (2 checks), and
 	// its glTF-native mesh, which nothing builds (skipped).
 	const test::SProcessResult determinism = run({ "build", "--determinism-check", "--json", "type:Mesh" });
 	EXPECT_EQ(determinism.ExitCode, 0) << determinism.Output.CStr() << determinism.Errors.CStr();
-	EXPECT_TRUE(determinism.Output.Contains("\"failed\":0,\"skipped\":1,\"checked\":2,\"differed\":0,")) << determinism.Output.CStr();
+	EXPECT_TRUE(determinism.Output.Contains("\"failed\":0,\"skipped\":1,\"checked\":2,\"differed\":0,"))
+		<< determinism.Output.CStr();
 
 	// size --ddc after the model's file is gone: its Translate step's value, which BuildState still points at, stays under
 	// Intermediate (known by the step's builder, though the registry has no record of the model any more), and the model's
@@ -1538,7 +1774,8 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	std::filesystem::remove(project / "Content" / DuckFolder.ToPath() / "Duck.gltf.meta", ec);
 	const test::SProcessResult gone = run({ "size", "--ddc", "--json" });
 	EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
-	EXPECT_TRUE(gone.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"Intermediate\",\"values\":1,")) << gone.Output.CStr();
+	EXPECT_TRUE(gone.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"Intermediate\",\"values\":1,"))
+		<< gone.Output.CStr();
 	EXPECT_TRUE(gone.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"(no record)\",")) << gone.Output.CStr();
 	EXPECT_FALSE(gone.Output.Contains("\"assetType\":\"frt.Model\"")) << gone.Output.CStr();
 #endif

@@ -67,14 +67,19 @@
 using namespace frt;
 using namespace frt::graphics;
 
+
 namespace frt::graphics::rhi::gputest
 {
 // GpuTestSupport.cpp's placement helpers (H9; not in the S0 header): a backend on WARP or the hardware adapter, with the
 // D3D12 debug layer and GPU-based validation when asked (only in a process of its own), and its debug-layer messages.
-FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (bool bHardware, bool bDebugLayer, bool bGpuBasedValidation,
+FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (
+	bool bHardware,
+	bool bDebugLayer,
+	bool bGpuBasedValidation,
 	FString* OutError);
 FRT_CORE_API std::vector<FString> TakePlacementTestBackendMessages (IGpuBackend& Backend);
 }
+
 
 namespace frt::graphics::rhi
 {
@@ -113,7 +118,10 @@ constexpr uint8 Stale = 0xCDu;
 [[nodiscard]] nvrhi::BufferDesc AssetBufferDesc (uint64 Bytes, const char* Name)
 {
 	nvrhi::BufferDesc desc;
-	desc.setByteSize(Bytes).setCanHaveRawViews(true).setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false)
+	desc.setByteSize(Bytes)
+		.setCanHaveRawViews(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
 		.setDebugName(Name);
 	return desc;
 }
@@ -122,11 +130,18 @@ constexpr uint8 Stale = 0xCDu;
 [[nodiscard]] nvrhi::TextureDesc AssetTextureDesc (uint32 Width, uint32 Height, uint32 Mips, const char* Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setMipLevels(Mips).setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
-		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName(Name);
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setMipLevels(Mips)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setIsTypeless(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
+		.setDebugName(Name);
 	desc.isShaderResource = true;
 	return desc;
 }
+
 
 /**
  * A CDevice over a backend, driven as the renderer drives it: frames with a fence value each (BeginFrame, the frame's list,
@@ -144,10 +159,7 @@ public:
 		Device.BeginFrame(NextValue);
 	}
 
-	~CPlacementRig ()
-	{
-		Shutdown();
-	}
+	~CPlacementRig () { Shutdown(); }
 
 	CPlacementRig (const CPlacementRig&) = delete;
 	CPlacementRig& operator= (const CPlacementRig&) = delete;
@@ -172,11 +184,16 @@ public:
 		return Device.CreateBuffer(AssetBufferDesc(Bytes, Name), views, rhi::SGpuPlacement { Allocator });
 	}
 
-	[[nodiscard]] rhi::SGpuTexture Texture (uint32 Width, uint32 Height, uint32 Mips, const char* Name = "PlacementTest texture")
+	[[nodiscard]] rhi::SGpuTexture Texture (
+		uint32 Width,
+		uint32 Height,
+		uint32 Mips,
+		const char* Name = "PlacementTest texture")
 	{
 		rhi::STextureViews views;
 		views.SrvFormat = nvrhi::Format::RGBA8_UNORM;
-		return Device.CreateTexture(AssetTextureDesc(Width, Height, Mips, Name), views,
+		return Device.CreateTexture(
+			AssetTextureDesc(Width, Height, Mips, Name), views,
 			rhi::SGpuPlacement { TextureAllocator != nullptr ? TextureAllocator : Allocator });
 	}
 
@@ -220,8 +237,11 @@ public:
 	[[nodiscard]] std::vector<uint8> ReadBack (rhi::SGpuBuffer& Buffer, uint64 Bytes)
 	{
 		nvrhi::BufferDesc desc;
-		desc.setByteSize(Bytes).setCpuAccess(nvrhi::CpuAccessMode::Read).setInitialState(nvrhi::ResourceStates::CopyDest)
-			.setKeepInitialState(false).setDebugName("PlacementTest readback");
+		desc.setByteSize(Bytes)
+			.setCpuAccess(nvrhi::CpuAccessMode::Read)
+			.setInitialState(nvrhi::ResourceStates::CopyDest)
+			.setKeepInitialState(false)
+			.setDebugName("PlacementTest readback");
 		rhi::SGpuBuffer readback = Device.CreateBuffer(desc);
 		(void)Frame([&] (nvrhi::ICommandList& List)
 		{
@@ -264,7 +284,8 @@ public:
 			barriers.Flush(&List);
 		});
 		size_t rowPitch = 0u;
-		const auto* const base = static_cast<const uint8*>(nvrhiDevice.mapStagingTexture(staging, slice, nvrhi::CpuAccessMode::Read, &rowPitch));
+		const auto* const base = static_cast<const uint8*>(
+			nvrhiDevice.mapStagingTexture(staging, slice, nvrhi::CpuAccessMode::Read, &rowPitch));
 		std::vector<uint8> tight;
 		if (base != nullptr)
 		{
@@ -272,7 +293,9 @@ public:
 			const uint32 height = std::max(Texture.Height >> Mip, 1u);
 			for (uint32 row = 0u; row < height; ++row)
 			{
-				tight.insert(tight.end(), base + static_cast<size_t>(row) * rowPitch, base + static_cast<size_t>(row) * rowPitch + width * 4u);
+				tight.insert(
+					tight.end(), base + static_cast<size_t>(row) * rowPitch,
+					base + static_cast<size_t>(row) * rowPitch + width * 4u);
 			}
 			nvrhiDevice.unmapStagingTexture(staging);
 		}
@@ -288,6 +311,7 @@ public:
 	bool bShutDown = false;
 };
 
+
 // Records an upload of Bytes into Buffer through the device's upload path, ending in ShaderResource.
 void Upload (CPlacementRig& Rig, rhi::SGpuBuffer& Buffer, std::span<const uint8> Bytes)
 {
@@ -297,11 +321,14 @@ void Upload (CPlacementRig& Rig, rhi::SGpuBuffer& Buffer, std::span<const uint8>
 	});
 }
 
+
 // Where DirectStorage's reports land (the I/O thread posts, the test waits, bounded).
 class CReportSink final : public platform::IIoCompletionSink
 {
 public:
-	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (
+		platform::HIoBatch /*Batch*/,
+		std::span<const platform::SIoGroupStatus> Groups) override
 	{
 		{
 			const std::scoped_lock lock(Mutex);
@@ -327,6 +354,7 @@ private:
 	std::condition_variable Reported;
 	std::vector<platform::SIoGroupStatus> Statuses;
 };
+
 
 // The host's DirectStorage backend attached to Backend's device: what the renderer attaches at AttachAssets. Detached and
 // destroyed before the device goes.
@@ -358,6 +386,7 @@ public:
 	CDirectStorageWriter (const CDirectStorageWriter&) = delete;
 	CDirectStorageWriter& operator= (const CDirectStorageWriter&) = delete;
 
+
 	struct SResult
 	{
 		bool bReported = false;
@@ -365,6 +394,7 @@ public:
 		bool bRefused = false;
 		platform::SNativeFence Fence;
 	};
+
 
 	// Writes, one group, at Normal; waits for the report (30 s) and returns the batch's fence.
 	SResult Write (std::span<const platform::SIoRead> Writes)
@@ -395,18 +425,25 @@ public:
 	CReportSink Sink;
 };
 
+
 // Mip Mip of Texture as one memory-source write of its GetCopyableFootprints layout (what the cooked chunk holds), its tight
 // rows from Tight; Source keeps the bytes until the group is reported.
-platform::SIoRead MipWrite (rhi::IGpuBackend& Backend, rhi::SGpuTexture& Texture, uint32 Mip, std::span<const uint8> Tight,
+platform::SIoRead MipWrite (
+	rhi::IGpuBackend& Backend,
+	rhi::SGpuTexture& Texture,
+	uint32 Mip,
+	std::span<const uint8> Tight,
 	std::vector<uint8>& Source)
 {
 	assets::STextureFootprint footprint;
-	const uint64 total = assets::ComputeTextureFootprints(Texture.Width, Texture.Height, Mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
+	const uint64 total = assets::ComputeTextureFootprints(
+		Texture.Width, Texture.Height, Mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
 	Source.assign(static_cast<size_t>(total), uint8 { 0u });
 	for (uint32 row = 0u; row < footprint.RowCount; ++row)
 	{
-		std::memcpy(Source.data() + footprint.Offset + static_cast<size_t>(row) * footprint.RowPitch, Tight.data() + static_cast<size_t>(row) * footprint.RowBytes,
-			footprint.RowBytes);
+		std::memcpy(
+			Source.data() + footprint.Offset + static_cast<size_t>(row) * footprint.RowPitch,
+			Tight.data() + static_cast<size_t>(row) * footprint.RowBytes, footprint.RowBytes);
 	}
 	platform::SIoRead write;
 	write.SourceMemory = Source.data();
@@ -420,7 +457,11 @@ platform::SIoRead MipWrite (rhi::IGpuBackend& Backend, rhi::SGpuTexture& Texture
 
 // Bytes as consecutive buffer writes into Buffer of at most Split bytes each, Skip (if any) left out: the GpuGeometry pool's
 // split of a stream (decision 27), each at its offset.
-std::vector<platform::SIoRead> SplitBufferWrites (rhi::IGpuBackend& Backend, rhi::SGpuBuffer& Buffer, std::span<const uint8> Bytes, uint64 Split,
+std::vector<platform::SIoRead> SplitBufferWrites (
+	rhi::IGpuBackend& Backend,
+	rhi::SGpuBuffer& Buffer,
+	std::span<const uint8> Bytes,
+	uint64 Split,
 	std::optional<size_t> Skip = std::nullopt)
 {
 	std::vector<platform::SIoRead> writes;
@@ -453,7 +494,9 @@ void Publish (CPlacementRig& Rig, TResource& Resource, const platform::SNativeFe
 		rhi::CBarrierBatch barriers;
 		barriers.Transition(Resource, State);
 		barriers.Flush(&List);
-	}, Fence.Fence != nullptr ? std::span<const platform::SNativeFence>(waits) : std::span<const platform::SNativeFence>());
+	}, Fence.Fence != nullptr
+		? std::span<const platform::SNativeFence>(waits)
+		: std::span<const platform::SNativeFence>());
 }
 
 std::unique_ptr<rhi::IGpuBackend> MakeWarpBackend ()
@@ -476,6 +519,7 @@ std::unique_ptr<rhi::IGpuBackend> MakeWarpBackend ()
 	return buffer.IsValid();
 }
 
+
 // The device's placement faults for one scope (Device.cpp's dev seam), none again when it ends.
 class CPlacementFaults
 {
@@ -485,14 +529,12 @@ public:
 		rhi::SetPlacementFaultsForTest(Binds, bProbe, AfterBind);
 	}
 
-	~CPlacementFaults ()
-	{
-		rhi::SetPlacementFaultsForTest(0u, false, 0u);
-	}
+	~CPlacementFaults () { rhi::SetPlacementFaultsForTest(0u, false, 0u); }
 
 	CPlacementFaults (const CPlacementFaults&) = delete;
 	CPlacementFaults& operator= (const CPlacementFaults&) = delete;
 };
+
 
 // The captured warning and error lines.
 [[nodiscard]] size_t CountWarningsAndErrors (const test::CLogCapture& Capture)
@@ -516,6 +558,7 @@ public:
 	return count;
 }
 
+
 /**
  * The stale-bytes case on Backend: buffer A (Bytes bytes) placed, filled with 0xCD by the upload path, destroyed and its
  * fence passed; buffer B placed in the same range and written through DirectStorage's split buffer writes (Skip left out:
@@ -529,7 +572,12 @@ struct SStaleBytes
 	uint64 Split = 0u;
 };
 
-std::optional<SStaleBytes> RunStaleBytes (rhi::IGpuBackend& Backend, uint64 Bytes, std::optional<size_t> Skip, FString& OutSkip)
+
+std::optional<SStaleBytes> RunStaleBytes (
+	rhi::IGpuBackend& Backend,
+	uint64 Bytes,
+	std::optional<size_t> Skip,
+	FString& OutSkip)
 {
 	CPlacementRig rig(Backend);
 	CDirectStorageWriter writer(Backend);
@@ -560,8 +608,8 @@ std::optional<SStaleBytes> RunStaleBytes (rhi::IGpuBackend& Backend, uint64 Byte
 	{
 		if (DirectStorageTakesBufferDestinations())
 		{
-			ADD_FAILURE() << "DirectStorage refused the split buffer writes of " << Bytes << " bytes (at most " << result.Split
-				<< " each), although this tree's backend takes buffer destinations";
+			ADD_FAILURE() << "DirectStorage refused the split buffer writes of " << Bytes << " bytes (at most "
+				<< result.Split << " each), although this tree's backend takes buffer destinations";
 		}
 		else
 		{
@@ -603,7 +651,8 @@ TEST(GpuPlacementWarpTest, APlacedBufferAndTextureWrittenByTheUploadPathReadBack
 	std::vector<const void*> mipData;
 	for (uint32 mip = 0u; mip < 4u; ++mip)
 	{
-		mips.push_back(SeededBytes(static_cast<size_t>(std::max(64u >> mip, 1u)) * std::max(48u >> mip, 1u) * 4u, 10u + mip));
+		mips.push_back(
+			SeededBytes(static_cast<size_t>(std::max(64u >> mip, 1u)) * std::max(48u >> mip, 1u) * 4u, 10u + mip));
 	}
 	for (const std::vector<uint8>& mip : mips)
 	{
@@ -684,9 +733,11 @@ TEST(GpuPlacementWarpTest, TwoResourcesAtAdjacentRangesDoNotOverlap)
 	rhi::SGpuBuffer second = rig.Buffer(bytes, "PlacementTest second");
 	rhi::SGpuTexture third = rig.Texture(128u, 128u, 1u, "PlacementTest third");
 	ASSERT_EQ(second.Placed.Heap, first.Placed.Heap);
-	EXPECT_EQ(second.Placed.Offset, first.Placed.Offset + first.Placed.Bytes) << "adjacent: the second starts where the first ends";
+	EXPECT_EQ(second.Placed.Offset, first.Placed.Offset + first.Placed.Bytes)
+		<< "adjacent: the second starts where the first ends";
 	ASSERT_EQ(third.Placed.Heap, first.Placed.Heap);
-	EXPECT_EQ(third.Placed.Offset, second.Placed.Offset + second.Placed.Bytes) << "the texture right after the second buffer";
+	EXPECT_EQ(third.Placed.Offset, second.Placed.Offset + second.Placed.Bytes)
+		<< "the texture right after the second buffer";
 	const std::vector<uint8> one = SeededBytes(static_cast<size_t>(bytes), 21u);
 	const std::vector<uint8> two = SeededBytes(static_cast<size_t>(bytes), 22u);
 	const std::vector<uint8> texels = SeededBytes(128u * 128u * 4u, 23u);
@@ -768,7 +819,8 @@ TEST(GpuPlacementWarpTest, AReleasePendingAfterItsCreatorWentFreesItsRangeIntoTh
 }
 
 
-TEST(GpuPlacementWarpTest, APlacedBufferReleasedThroughDeferReleaseStillReturnsItsRangeWithItsFenceAndOneLineSaysDestroy)
+TEST(
+	GpuPlacementWarpTest, APlacedBufferReleasedThroughDeferReleaseStillReturnsItsRangeWithItsFenceAndOneLineSaysDestroy)
 {
 	const std::unique_ptr<rhi::IGpuBackend> backend = MakeWarpBackend();
 	ASSERT_TRUE(backend);
@@ -812,7 +864,8 @@ TEST(GpuPlacementWarpTest, ACreationThatThrowsAfterItsBindReturnsItsRangeAtOnce)
 	EXPECT_EQ(rig.Allocator->GetStats().Ranges, 1u) << "a texture creation that threw kept its range";
 	rhi::SGpuBuffer next = rig.Buffer(2u * Unit);
 	EXPECT_EQ(next.Placed.Heap, keep.Placed.Heap);
-	EXPECT_EQ(next.Placed.Offset, keep.Placed.Offset + keep.Placed.Bytes) << "the next buffer takes the range the thrown ones had";
+	EXPECT_EQ(next.Placed.Offset, keep.Placed.Offset + keep.Placed.Bytes)
+		<< "the next buffer takes the range the thrown ones had";
 	rig.Device.Destroy(next);
 	rig.Device.Destroy(keep);
 }
@@ -913,7 +966,8 @@ TEST(GpuPlacementWarpTest, AStaleRangeReusedByABufferWrittenThroughSplitDirectSt
 		stale += byte == Stale ? 1u : 0u;
 	}
 	EXPECT_EQ(stale, 0u) << "bytes of the destroyed buffer showed through";
-	EXPECT_TRUE(result->Read == result->Expected) << "the new buffer does not read back as its bytes over its whole size";
+	EXPECT_TRUE(result->Read == result->Expected)
+		<< "the new buffer does not read back as its bytes over its whole size";
 }
 
 TEST(GpuPlacementWarpTest, TheStaleBytesControlWithOneSplitWriteSkippedShowsTheOldBytesInThatRange)
@@ -936,7 +990,8 @@ TEST(GpuPlacementWarpTest, TheStaleBytesControlWithOneSplitWriteSkippedShowsTheO
 		const bool bSkipped = i >= begin && i < end;
 		if (bSkipped ? result->Read[i] != Stale : result->Read[i] != result->Expected[i])
 		{
-			ADD_FAILURE() << "byte " << i << (bSkipped ? " of the skipped write is not the old buffer's" : " of a written range is wrong");
+			ADD_FAILURE() << "byte " << i
+				<< (bSkipped ? " of the skipped write is not the old buffer's" : " of a written range is wrong");
 			break;
 		}
 	}
@@ -944,6 +999,7 @@ TEST(GpuPlacementWarpTest, TheStaleBytesControlWithOneSplitWriteSkippedShowsTheO
 
 
 // ---- The reuse case under the D3D12 debug layer (a child process; GpuPlacementGpuTest runs it on the hardware adapter) ----
+
 
 namespace
 {
@@ -986,8 +1042,9 @@ std::vector<FString> RunAliasingControl (CPlacementRig& Rig)
 		rhi::SGpuBuffer secondBuffer;
 		firstBuffer.Buffer = device.createBuffer(bufferDesc);
 		secondBuffer.Buffer = device.createBuffer(bufferDesc);
-		const auto [bBuffers, bufferRange] = bindPair(firstBuffer.Buffer.Get(), secondBuffer.Buffer.Get(),
-			device.getBufferMemoryRequirements(firstBuffer.Buffer), [&] (nvrhi::IBuffer* Buffer, const rhi::CGpuHeapAllocator::SPlacement& At)
+		const auto [bBuffers, bufferRange] = bindPair(
+			firstBuffer.Buffer.Get(), secondBuffer.Buffer.Get(), device.getBufferMemoryRequirements(firstBuffer.Buffer),
+			[&] (nvrhi::IBuffer* Buffer, const rhi::CGpuHeapAllocator::SPlacement& At)
 		{
 			return device.bindBufferMemory(Buffer, At.Heap, At.Offset);
 		});
@@ -997,8 +1054,10 @@ std::vector<FString> RunAliasingControl (CPlacementRig& Rig)
 		rhi::SGpuTexture secondTexture;
 		firstTexture.Texture = device.createTexture(textureDesc);
 		secondTexture.Texture = device.createTexture(textureDesc);
-		const auto [bTextures, textureRange] = bindPair(firstTexture.Texture.Get(), secondTexture.Texture.Get(),
-			device.getTextureMemoryRequirements(firstTexture.Texture), [&] (nvrhi::ITexture* Texture, const rhi::CGpuHeapAllocator::SPlacement& At)
+		const auto [bTextures, textureRange] = bindPair(
+			firstTexture.Texture.Get(), secondTexture.Texture.Get(),
+			device.getTextureMemoryRequirements(firstTexture.Texture),
+			[&] (nvrhi::ITexture* Texture, const rhi::CGpuHeapAllocator::SPlacement& At)
 		{
 			return device.bindTextureMemory(Texture, At.Heap, At.Offset);
 		});
@@ -1022,8 +1081,10 @@ std::vector<FString> RunAliasingControl (CPlacementRig& Rig)
 			const void* const texelsTwo = two.data();
 			(void)rig.Frame([&] (nvrhi::ICommandList& List)
 			{
-				rig.Device.UploadBuffer(&List, firstBuffer, one.data(), Unit, 0u, nvrhi::ResourceStates::ShaderResource);
-				rig.Device.UploadBuffer(&List, secondBuffer, two.data(), Unit, 0u, nvrhi::ResourceStates::ShaderResource);
+				rig.Device.UploadBuffer(
+					&List, firstBuffer, one.data(), Unit, 0u, nvrhi::ResourceStates::ShaderResource);
+				rig.Device.UploadBuffer(
+					&List, secondBuffer, two.data(), Unit, 0u, nvrhi::ResourceStates::ShaderResource);
 				rig.Device.UploadTexture(&List, firstTexture, &texelsOne, 1u, nvrhi::ResourceStates::ShaderResource);
 				rig.Device.UploadTexture(&List, secondTexture, &texelsTwo, 1u, nvrhi::ResourceStates::ShaderResource);
 			});
@@ -1103,7 +1164,8 @@ bool RunReuseCase (rhi::IGpuBackend& Backend)
 		Publish(rig, textureB, writtenB.Fence, nvrhi::ResourceStates::ShaderResource);
 		const bool bTextureEqual = rig.ReadBack(textureB, 0u) == texels;
 		rig.Device.Destroy(textureB);
-		line += FString::Format(" texture_range={} texture={}", bTextureSame ? "same" : "other", bTextureEqual ? "equal" : "differ");
+		line += FString::Format(
+			" texture_range={} texture={}", bTextureSame ? "same" : "other", bTextureEqual ? "equal" : "differ");
 		bOk = bOk && bTextureSame && bTextureEqual;
 
 		// Buffers: the same, through split DirectStorage writes, or the upload path where they are refused.
@@ -1143,7 +1205,8 @@ bool RunReuseCase (rhi::IGpuBackend& Backend)
 		rig.Device.Destroy(bufferB);
 		rig.Device.Destroy(bufferKeeper);
 		rig.Device.Destroy(textureKeeper);
-		line += FString::Format(" buffer_writes={} buffer_range={} buffer={}", bDirectStorage ? "directstorage" : "upload",
+		line += FString::Format(
+			" buffer_writes={} buffer_range={} buffer={}", bDirectStorage ? "directstorage" : "upload",
 			bBufferSame ? "same" : "other", bBufferEqual ? "equal" : "differ");
 		bOk = bOk && bBufferSame && bBufferEqual;
 		// The case's messages, then the control's on the same device (a backend's shader-visible heap takes one CDevice's
@@ -1178,7 +1241,8 @@ int RunReuseChild (std::span<const FString> Arguments)
 		return 2;
 	}
 	FString error;
-	std::unique_ptr<rhi::IGpuBackend> backend = rhi::gputest::CreatePlacementTestBackend(Arguments[0] == "hardware", true, true, &error);
+	std::unique_ptr<rhi::IGpuBackend> backend =
+		rhi::gputest::CreatePlacementTestBackend(Arguments[0] == "hardware", true, true, &error);
 	if (backend == nullptr)
 	{
 		WriteOutput(FString::Format("error={}\n", error));
@@ -1191,6 +1255,7 @@ int RunReuseChild (std::span<const FString> Arguments)
 
 const bool bReuseChildRegistered = test::RegisterChildMode(ReuseChildMode, &RunReuseChild);
 }
+
 
 namespace frt::test
 {
@@ -1216,8 +1281,10 @@ void ExpectPlacementReuseWithoutDebugLayerMessages (FStringView Adapter)
 	if (DirectStorageTakesBufferDestinations())
 	{
 		// The buffer half of the question is decided only by DirectStorage writes into the reused range.
-		EXPECT_TRUE(line.Contains(" buffer_writes=directstorage ")) << "this tree's DirectStorage takes buffer destinations, so "
-			"the case writes its buffers through it: " << line.CStr();
+		EXPECT_TRUE(line.Contains(" buffer_writes=directstorage "))
+			<< "this tree's DirectStorage takes buffer destinations, so "
+				"the case writes its buffers through it: "
+			<< line.CStr();
 	}
 	EXPECT_TRUE(line.Contains(" aliasing_control_messages=")) << line.CStr();
 	// The control's count says something only when its pairs were bound and written.
@@ -1225,6 +1292,7 @@ void ExpectPlacementReuseWithoutDebugLayerMessages (FStringView Adapter)
 	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
 }
 }
+
 
 TEST(GpuPlacementWarpTest, OnWarpWithTheDebugLayerAndGpuBasedValidationTheReuseCaseRaisesNoMessage)
 {

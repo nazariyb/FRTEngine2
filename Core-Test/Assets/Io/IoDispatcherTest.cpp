@@ -67,7 +67,8 @@ std::vector<uint8> ChunkBytes (SAssetId64 Asset, uint32 Index, size_t Size)
 
 std::filesystem::path SourceRoot ()
 {
-	return std::filesystem::temp_directory_path() / FString::Format("FRT Диспетчер 调度 😀 {}", platform::GetCurrentProcessId()).ToPath();
+	return std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Диспетчер 调度 😀 {}", platform::GetCurrentProcessId()).ToPath();
 }
 
 jobs::SWorkerPoolDesc MakePoolDesc ()
@@ -77,6 +78,7 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	desc.Name = "FRT IoTest";
 	return desc;
 }
+
 
 /**
  * The test world: chunk files the fake serves from memory, by the absolute paths CDdcChunkSource gives their
@@ -88,15 +90,17 @@ class CIoWorld
 public:
 	struct SChunk
 	{
-		FString File;                 // DDC-relative; empty for a memory chunk
+		FString File;   // DDC-relative; empty for a memory chunk
 		uint64 Offset = 0u;
 		std::vector<uint8> Bytes;
 		EChunkCodec Codec = EChunkCodec::None;
-		SAssetHeapBlock Memory;       // a memory chunk's block
+		SAssetHeapBlock Memory;   // a memory chunk's block
 	};
 
+
 	CIoWorld (CDdcChunkSource& InSource, CAssetHeap& InHeap)
-		: Source(InSource), Heap(InHeap)
+		: Source(InSource)
+		, Heap(InHeap)
 	{}
 
 	// Appends a chunk of Size bytes to File (at a 16-byte-aligned offset, after what is there).
@@ -190,7 +194,9 @@ public:
 		const uint32 count = (it != Chunks.end() ? static_cast<uint32>(it->second.size()) : 0u) + ExtraChunks;
 		for (uint32 i = 0u; i < count; ++i)
 		{
-			Batch.Add(SIoChunkId::Make(Asset, static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk), {}, Slot, LoadEpoch);
+			Batch.Add(
+				SIoChunkId::Make(Asset, static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk),
+				{}, Slot, LoadEpoch);
 		}
 	}
 
@@ -203,8 +209,10 @@ public:
 		{
 			const SChunk& chunk = chunks[i];
 			// A memory location carries no raw hash: its bytes never left memory (SIoChunkLocation).
-			const hash::SContentHash rawHash = chunk.File.IsEmpty() ? hash::SContentHash {} : hash::HashContent(chunk.Bytes);
-			text += FString::Format("|{}:{}:{}:{}:{}:{}", i, chunk.Bytes.size(), static_cast<uint32>(chunk.Codec), rawHash.ToString(),
+			const hash::SContentHash rawHash =
+				chunk.File.IsEmpty() ? hash::SContentHash {} : hash::HashContent(chunk.Bytes);
+			text += FString::Format(
+				"|{}:{}:{}:{}:{}:{}", i, chunk.Bytes.size(), static_cast<uint32>(chunk.Codec), rawHash.ToString(),
 				chunk.File.IsEmpty() ? 1 : 0, hash::HashContent(chunk.Bytes).ToString());
 		}
 		return text;
@@ -218,6 +226,7 @@ private:
 	std::map<FString, std::vector<uint8>> Files;
 	std::map<uint64, std::vector<SChunk>> Chunks;
 };
+
 
 // A result in the form CIoWorld::Expected writes, or "failed[,cancelled]: <error>" for a failed one.
 FString Describe (const SIoGroupResult& Result)
@@ -235,11 +244,13 @@ FString Describe (const SIoGroupResult& Result)
 		{
 			return FString::Format("chunk {} out of order or short", i);
 		}
-		text += FString::Format("|{}:{}:{}:{}:{}:{}", chunk.Chunk.Index, chunk.StoredSize, static_cast<uint32>(chunk.Codec),
+		text += FString::Format(
+			"|{}:{}:{}:{}:{}:{}", chunk.Chunk.Index, chunk.StoredSize, static_cast<uint32>(chunk.Codec),
 			chunk.RawHash.ToString(), chunk.bFromMemory ? 1 : 0, hash::HashContent(bytes).ToString());
 	}
 	return text;
 }
+
 
 // Declared right after a dispatcher: when a test returns early with groups still held by the ManualStep fake, the fake
 // reports them before the dispatcher's destructor drains, so a failing test fails instead of hanging in that drain.
@@ -250,10 +261,7 @@ public:
 		: Fake(InFake)
 	{}
 
-	~CReportPendingOnExit ()
-	{
-		Fake.CompleteAll();
-	}
+	~CReportPendingOnExit () { Fake.CompleteAll(); }
 
 	CReportPendingOnExit (const CReportPendingOnExit&) = delete;
 	CReportPendingOnExit& operator= (const CReportPendingOnExit&) = delete;
@@ -261,6 +269,7 @@ public:
 private:
 	CFakeIoBackend& Fake;
 };
+
 
 HAsset SlotOf (uint32 Index, uint32 Generation = 1u)
 {
@@ -281,10 +290,7 @@ protected:
 		CAssetHeap::EnableLiveTracking();   // before any destination exists, so the fake checks every one
 	}
 
-	void TearDown () override
-	{
-		Results.clear();
-	}
+	virtual void TearDown () override { Results.clear(); }
 
 	// Pumps the pool and drains the dispatcher into Results until Done(); false after TimeoutSeconds.
 	template <typename F>
@@ -343,7 +349,11 @@ protected:
 
 	// Opens every file of Assets' first chunks through one batch, completes it and forgets the results: the files stay in
 	// the LRU, so a later batch of them reaches the backend as one batch at Issue.
-	void WarmUp (CIoDispatcher& Dispatcher, CFakeIoBackend& Fake, const CIoWorld& Files, std::initializer_list<SAssetId64> Assets)
+	void WarmUp (
+		CIoDispatcher& Dispatcher,
+		CFakeIoBackend& Fake,
+		const CIoWorld& Files,
+		std::initializer_list<SAssetId64> Assets)
 	{
 		CIoBatch batch = Dispatcher.NewBatch(ELoadPriority::Normal);
 		uint32 slot = 1000u;
@@ -376,7 +386,8 @@ protected:
 // each; every slot's result must equal what the world says, whatever the order.
 TEST_F(IoDispatcherTest, AResultNeverDependsOnTheOrderTheGroupsOfItsBatchComplete)
 {
-	const SAssetId64 a1 = AssetOf(1u), a2 = AssetOf(2u), a3 = AssetOf(3u), a4 = AssetOf(4u), a5 = AssetOf(5u), a6 = AssetOf(6u);
+	const SAssetId64 a1 = AssetOf(1u), a2 = AssetOf(2u), a3 = AssetOf(3u), a4 = AssetOf(4u), a5 = AssetOf(5u),
+		a6 = AssetOf(6u);
 	const SAssetId64 faulty = AssetOf(7u), missing = AssetOf(8u), memory = AssetOf(9u), unresolved = AssetOf(10u);
 	const SAssetId64 empty = AssetOf(11u), cancelled = AssetOf(12u);
 	World.AddFileChunk(a1, "Records/T/00/a.rec", 300u);
@@ -399,7 +410,9 @@ TEST_F(IoDispatcherTest, AResultNeverDependsOnTheOrderTheGroupsOfItsBatchComplet
 	World.AddFileChunk(cancelled, "Records/T/02/c.rec", 500u);
 	ASSERT_NO_FATAL_FAILURE(World.Publish());
 
-	const std::vector<SAssetId64> assets = { a1, a2, a3, a4, a5, a6, faulty, missing, memory, unresolved, empty, cancelled };
+	const std::vector<SAssetId64> assets = {
+		a1, a2, a3, a4, a5, a6, faulty, missing, memory, unresolved, empty, cancelled
+	};
 	std::map<uint32, FString> expected;
 	for (uint32 i = 0u; i < assets.size(); ++i)
 	{
@@ -461,15 +474,18 @@ TEST_F(IoDispatcherTest, AResultNeverDependsOnTheOrderTheGroupsOfItsBatchComplet
 			}
 			else if (assets[i] == faulty)
 			{
-				EXPECT_TRUE(actual.StartsWith("failed: reading chunk 0") && actual.Contains("Faulty.rec")) << actual.CStr();
+				EXPECT_TRUE(actual.StartsWith("failed: reading chunk 0") && actual.Contains("Faulty.rec"))
+					<< actual.CStr();
 			}
 			else if (assets[i] == missing)
 			{
-				EXPECT_TRUE(actual.StartsWith("failed: cannot open") && actual.Contains("Missing.rec")) << actual.CStr();
+				EXPECT_TRUE(actual.StartsWith("failed: cannot open") && actual.Contains("Missing.rec"))
+					<< actual.CStr();
 			}
 			else if (assets[i] == unresolved)
 			{
-				EXPECT_TRUE(actual.StartsWith("failed: chunk 1 of asset") && actual.Contains("does not resolve")) << actual.CStr();
+				EXPECT_TRUE(actual.StartsWith("failed: chunk 1 of asset") && actual.Contains("does not resolve"))
+					<< actual.CStr();
 			}
 			else
 			{
@@ -506,7 +522,8 @@ TEST_F(IoDispatcherTest, CancellingOneSlotFailsThatSlotsGroupAloneBeforeOrAfterI
 
 	for (const bool bAtOnce : { false, true })
 	{
-		SCOPED_TRACE(bAtOnce ? "the backend reports a cancelled group at once" : "the backend reports in its own order");
+		SCOPED_TRACE(
+			bAtOnce ? "the backend reports a cancelled group at once" : "the backend reports in its own order");
 		CFakeIoBackend::SDesc desc;
 		desc.Seed = 0x0CA9CE1ull;
 		desc.Mode = CFakeIoBackend::EMode::ManualStep;
@@ -595,13 +612,14 @@ TEST_F(IoDispatcherTest, AResultWhoseTagsNoLongerMatchIsHandedBackForTheOwnerToD
 	}
 	std::sort(discarded.begin(), discarded.end());
 	EXPECT_EQ(kept, std::vector<uint32> { 3u });
-	EXPECT_EQ(discarded, (std::vector<uint32> { 1u, 2u }));   // every load handed back, tags intact
+	EXPECT_EQ(discarded, (std::vector<uint32> { 1u, 2u }));              // every load handed back, tags intact
 	EXPECT_EQ(Describe(*FindResult(slot, 2u)), World.Expected(asset));   // overtaken, yet read: the owner decides
 	EXPECT_EQ(Describe(*FindResult(slot, 3u)), World.Expected(asset));
 	EXPECT_EQ(dispatcher.GetStats().StaleResults, 1u);   // the cancelled one
 
 	// The owner drops the two it discards: their blocks go, the kept one's stay.
-	std::erase_if(Results, [&] (const SIoGroupResult& Result) { return Result.LoadEpoch != currentEpoch[Result.Slot.Index]; });
+	std::erase_if(
+		Results, [&] (const SIoGroupResult& Result) { return Result.LoadEpoch != currentEpoch[Result.Slot.Index]; });
 	EXPECT_EQ(Heap.GetClassCounters(EAssetHeapClass::Io).Blocks, 2u);
 	Results.clear();
 	EXPECT_EQ(Heap.GetClassCounters(EAssetHeapClass::Io).Blocks, 0u);
@@ -735,11 +753,18 @@ TEST_F(IoDispatcherTest, AnOpenResultThePoolDiscardsClosesItsFileAndTheOpenIsMad
 	World.AddFileChunk(asset, "Records/T/50/o.rec", 900u);
 	ASSERT_NO_FATAL_FAILURE(World.Publish());
 
-	enum class EDiscard { EpochBump, CancelAllAndDrain, DispatcherFirst };
+	enum class EDiscard
+	{
+		EpochBump,
+		CancelAllAndDrain,
+		DispatcherFirst
+	};
 	for (const EDiscard discard : { EDiscard::EpochBump, EDiscard::CancelAllAndDrain, EDiscard::DispatcherFirst })
 	{
-		SCOPED_TRACE(discard == EDiscard::EpochBump ? "an epoch bump" : discard == EDiscard::CancelAllAndDrain ? "CancelAllAndDrain"
-			: "the dispatcher destroyed first");
+		SCOPED_TRACE(
+			discard == EDiscard::EpochBump ? "an epoch bump"
+				: discard == EDiscard::CancelAllAndDrain ? "CancelAllAndDrain"
+				: "the dispatcher destroyed first");
 		CFakeIoBackend::SDesc desc;
 		desc.Seed = 51u;
 		desc.Mode = CFakeIoBackend::EMode::ManualStep;
@@ -818,7 +843,8 @@ TEST_F(IoDispatcherTest, AMemoryLocationCompletesAtOnceWithoutTheBackendAndWitho
 	EXPECT_FALSE(dispatcher.IsIdle());   // the result waits for DrainCompletions
 
 	// No pump needed: it finished at Issue.
-	EXPECT_EQ(dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); }), 1u);
+	EXPECT_EQ(
+		dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); }), 1u);
 	EXPECT_TRUE(dispatcher.IsIdle());
 	ASSERT_EQ(Results.size(), 1u);
 	EXPECT_EQ(Describe(Results[0]), World.Expected(asset));
@@ -827,7 +853,7 @@ TEST_F(IoDispatcherTest, AMemoryLocationCompletesAtOnceWithoutTheBackendAndWitho
 	{
 		EXPECT_TRUE(Results[0].Chunks[i].bFromMemory);
 		EXPECT_TRUE(Results[0].Chunks[i].Block == chunks[i].Memory);   // the block itself
-		EXPECT_EQ(chunks[i].Memory.GetRefCount(), 3u);                  // the world's, the source's and the result's
+		EXPECT_EQ(chunks[i].Memory.GetRefCount(), 3u);                 // the world's, the source's and the result's
 		EXPECT_FALSE(Results[0].Chunks[i].RawHash.IsValid());
 	}
 	const platform::SIoBackendStats backend = fake.GetStats();
@@ -867,7 +893,8 @@ TEST_F(IoDispatcherTest, AGroupThatCannotBeReadFailsAloneAndAGivenDestinationIsT
 	batch.Add(SIoChunkId::Make(AssetOf(99u), 0u, EIoChunkKind::Header), {}, SlotOf(3u), 1u);
 	batch.Add(SIoChunkId::Make(later, 0u, EIoChunkKind::Header), {}, SlotOf(4u), 1u);
 	ASSERT_EQ(batch.Issue(), 4u);
-	ASSERT_TRUE(Pump(dispatcher, [&] { return FindResult(SlotOf(4u)) != nullptr && fake.GetPendingGroupCount() == 1u; }));
+	ASSERT_TRUE(
+		Pump(dispatcher, [&] { return FindResult(SlotOf(4u)) != nullptr && fake.GetPendingGroupCount() == 1u; }));
 	fake.CompleteAll();
 	ASSERT_TRUE(Pump(dispatcher, [&] { return dispatcher.IsIdle(); }));
 
@@ -877,7 +904,8 @@ TEST_F(IoDispatcherTest, AGroupThatCannotBeReadFailsAloneAndAGivenDestinationIsT
 	EXPECT_TRUE(goodResult->Chunks[0].Block == given);
 	EXPECT_TRUE(Describe(*FindResult(SlotOf(2u))).Contains("the destination holds 499 bytes, the chunk stores 500"))
 		<< Describe(*FindResult(SlotOf(2u))).CStr();
-	EXPECT_TRUE(Describe(*FindResult(SlotOf(3u))).Contains("does not resolve")) << Describe(*FindResult(SlotOf(3u))).CStr();
+	EXPECT_TRUE(Describe(*FindResult(SlotOf(3u))).Contains("does not resolve"))
+		<< Describe(*FindResult(SlotOf(3u))).CStr();
 	EXPECT_TRUE(Describe(*FindResult(SlotOf(4u))).Contains("cannot open")) << Describe(*FindResult(SlotOf(4u))).CStr();
 	EXPECT_EQ(fake.GetIssuedGroupCount(), 1u);
 
@@ -902,7 +930,8 @@ TEST_F(IoDispatcherTest, AGroupThatCannotBeReadFailsAloneAndAGivenDestinationIsT
 TEST_F(IoDispatcherTest, AChunkLongerThanTheBackendsLargestReadIsReadInPiecesWithinItsGroup)
 {
 	constexpr uint32 MaxRead = 4096u;
-	const SAssetId64 exact = AssetOf(81u), oneOver = AssetOf(82u), several = AssetOf(83u), mixed = AssetOf(84u), faulty = AssetOf(85u);
+	const SAssetId64 exact = AssetOf(81u), oneOver = AssetOf(82u), several = AssetOf(83u), mixed = AssetOf(84u),
+		faulty = AssetOf(85u);
 	World.AddFileChunk(exact, "Values/80/00/exact.val", MaxRead);
 	World.AddFileChunk(oneOver, "Values/80/01/over.val", MaxRead + 1u);
 	World.AddFileChunk(several, "Values/80/02/several.val", 5u * MaxRead + 123u, EChunkCodec::Zstd);
@@ -949,8 +978,10 @@ TEST_F(IoDispatcherTest, AChunkLongerThanTheBackendsLargestReadIsReadInPiecesWit
 	const SIoGroupResult* faultyResult = FindResult(SlotOf(5u));
 	ASSERT_NE(faultyResult, nullptr);
 	EXPECT_TRUE(faultyResult->bFailed && !faultyResult->bCancelled);
-	EXPECT_TRUE(faultyResult->Error.StartsWith("reading chunk 0 of asset") && faultyResult->Error.Contains("faulty.val")
-		&& faultyResult->Error.Contains("read 2 of 4")) << faultyResult->Error.CStr();
+	EXPECT_TRUE(
+		faultyResult->Error.StartsWith("reading chunk 0 of asset") && faultyResult->Error.Contains("faulty.val")
+		&& faultyResult->Error.Contains("read 2 of 4"))
+		<< faultyResult->Error.CStr();
 	EXPECT_EQ(reads, 1u + 2u + 6u + (1u + 3u) + 4u);
 	EXPECT_EQ(largest, MaxRead);
 	EXPECT_EQ(fake.ViolationCount(), 0u);
@@ -1108,9 +1139,11 @@ TEST_F(IoDispatcherTest, AGroupReadingMoreFilesThanTheOpenFileLruHoldsFailsAtIss
 	World.AddAsset(batch, other, SlotOf(3u), 1u);
 	ASSERT_EQ(batch.Issue(), 3u);
 	// The wide group failed at Issue, before any open; the full one's 64 opens take every place.
-	EXPECT_EQ(dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); }), 1u);
+	EXPECT_EQ(
+		dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); }), 1u);
 	ASSERT_NE(FindResult(SlotOf(1u)), nullptr);
-	EXPECT_TRUE(Describe(*FindResult(SlotOf(1u))).Contains("65 files, more than the 64")) << Describe(*FindResult(SlotOf(1u))).CStr();
+	EXPECT_TRUE(Describe(*FindResult(SlotOf(1u))).Contains("65 files, more than the 64"))
+		<< Describe(*FindResult(SlotOf(1u))).CStr();
 	ASSERT_TRUE(Pump(dispatcher, [&] { return fake.GetPendingGroupCount() == 1u; }));
 	EXPECT_EQ(fake.GetStats().FilesOpened, CIoDispatcher::MaxOpenFiles);   // other.rec waits for a place
 
@@ -1162,7 +1195,8 @@ TEST_F(IoDispatcherTest, GroupsThatShareFilesNeverHoldEveryOpenFilePlaceWhileEac
 	}
 	ASSERT_EQ(batch.Issue(), 2u * PairCount);
 
-	ASSERT_TRUE(Settle(dispatcher, fake, 5.0)) << "seed 64: " << Results.size() << " of " << 2u * PairCount << " groups read";
+	ASSERT_TRUE(Settle(dispatcher, fake, 5.0))
+		<< "seed 64: " << Results.size() << " of " << 2u * PairCount << " groups read";
 	ASSERT_EQ(Results.size(), 2u * PairCount);
 	for (uint32 i = 0u; i < PairCount; ++i)
 	{
@@ -1175,6 +1209,7 @@ TEST_F(IoDispatcherTest, GroupsThatShareFilesNeverHoldEveryOpenFilePlaceWhileEac
 
 
 // ---------------- The barrier's drain and the sink's exit, in child processes ----------------
+
 
 namespace
 {
@@ -1220,7 +1255,11 @@ int RunBarrierDrainChild (std::span<const FString> /*Arguments*/)
 		std::vector<SIoGroupResult> results;
 		{
 			CIoDispatcher dispatcher(fake, source, pool, &heap);
-			const auto drain = [&] () { pool.PumpCompletions(); dispatcher.DrainCompletions([&] (SIoGroupResult& R) { results.push_back(std::move(R)); }); };
+			const auto drain = [&] ()
+			{
+				pool.PumpCompletions();
+				dispatcher.DrainCompletions([&] (SIoGroupResult& R) { results.push_back(std::move(R)); });
+			};
 
 			// Open p.rec and q.rec, so the measured groups reach the backend at Issue.
 			{
@@ -1277,7 +1316,8 @@ int RunBarrierDrainChild (std::span<const FString> /*Arguments*/)
 			}
 			if (pending != 0u)
 			{
-				return ChildFailure(BarrierDrainMode, 4, "DrainForBarrier returned while the backend still had groups to report");
+				return ChildFailure(
+					BarrierDrainMode, 4, "DrainForBarrier returned while the backend still had groups to report");
 			}
 			if (!bScheduled && returnedAt < reportAt.load())
 			{
@@ -1286,7 +1326,8 @@ int RunBarrierDrainChild (std::span<const FString> /*Arguments*/)
 			drain();
 			if (results.size() != 5u)
 			{
-				return ChildFailure(BarrierDrainMode, 6, "the drained groups' results did not all wait for DrainCompletions");
+				return ChildFailure(
+					BarrierDrainMode, 6, "the drained groups' results did not all wait for DrainCompletions");
 			}
 			for (const SIoGroupResult& result : results)
 			{
@@ -1332,7 +1373,8 @@ int RunSinkExitChild (std::span<const FString> /*Arguments*/)
 	// break, and a helper on a second processor would run on beside the owner and close the window again.
 	const DWORD processor = std::min<DWORD>(GetCurrentProcessorNumber(), 63u);
 	const DWORD_PTR mask = DWORD_PTR(1) << processor;
-	if (SetThreadAffinityMask(GetCurrentThread(), mask) == 0 || !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
+	if (SetThreadAffinityMask(GetCurrentThread(), mask) == 0
+		|| !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
 	{
 		return ChildFailure(SinkExitMode, 2, "cannot pin the owner thread");
 	}
@@ -1357,7 +1399,11 @@ int RunSinkExitChild (std::span<const FString> /*Arguments*/)
 		{
 			CIoDispatcher dispatcher(fake, source, pool, &heap);
 			std::vector<SIoGroupResult> results;
-			const auto drain = [&] () { pool.PumpCompletions(); dispatcher.DrainCompletions([&] (SIoGroupResult& R) { results.push_back(std::move(R)); }); };
+			const auto drain = [&] ()
+			{
+				pool.PumpCompletions();
+				dispatcher.DrainCompletions([&] (SIoGroupResult& R) { results.push_back(std::move(R)); });
+			};
 
 			// Open the file, so the measured group reaches the backend at Issue.
 			{
@@ -1407,7 +1453,9 @@ int RunSinkExitChild (std::span<const FString> /*Arguments*/)
 		if (bWokenLate)
 		{
 			std::fprintf(stderr, "%s: seed %llu\n", SinkExitMode, static_cast<unsigned long long>(seed));
-			return ChildFailure(SinkExitMode, 6, "the sink woke the pool after the owner had seen its report, so an owner that "
+			return ChildFailure(
+				SinkExitMode, 6,
+				"the sink woke the pool after the owner had seen its report, so an owner that "
 				"destroys the dispatcher then frees what the sink still touches");
 		}
 		if (fake.ViolationCount() != 0u)
@@ -1423,11 +1471,13 @@ const bool bBarrierDrainRegistered = test::RegisterChildMode(BarrierDrainMode, &
 const bool bSinkExitRegistered = test::RegisterChildMode(SinkExitMode, &RunSinkExitChild);
 }
 
+
 TEST(IoDispatcherBarrier, DrainForBarrierReturnsOnlyAfterEveryIssuedGroupReported)
 {
 	ASSERT_TRUE(bBarrierDrainRegistered);
 	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + BarrierDrainMode };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_TRUE(child.Output.Contains("io-barrier-drain: ok")) << child.Output.CStr();
 }
@@ -1439,7 +1489,8 @@ TEST(IoDispatcherSink, TheSinkMakesBothWakesBeforeTheOwnerCanSeeItsReport)
 {
 	ASSERT_TRUE(bSinkExitRegistered);
 	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + SinkExitMode };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_TRUE(child.Output.Contains("io-sink-exit: ok")) << child.Output.CStr();
 }

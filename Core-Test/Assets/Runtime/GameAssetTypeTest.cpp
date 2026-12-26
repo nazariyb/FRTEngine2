@@ -87,6 +87,7 @@ reflect::SRegisterContext ContextOf (uint8 (&Bytes)[16], FStringView ModuleName,
 	return context;
 }
 
+
 // The core release listener's step for asset types: CAssetTypeRegistry::ReleaseModule in the barrier's ReleaseModule
 // phase, after every listener's ReleaseImage (the engine's listener calls it from R9b on).
 class CAssetTypeReleaseListener final : public platform::IModuleReleaseListener
@@ -97,12 +98,10 @@ public:
 	{
 		bAdded = platform::AddModuleReleaseListener(*this);
 	}
-	~CAssetTypeReleaseListener () override
-	{
-		(void)platform::RemoveModuleReleaseListener(*this);
-	}
 
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	virtual ~CAssetTypeReleaseListener () override { (void)platform::RemoveModuleReleaseListener(*this); }
+
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
 	{
 		if (Phase == platform::EModuleReleasePhase::ReleaseModule)
 		{
@@ -116,24 +115,27 @@ private:
 	CAssetTypeRegistry& Registry;
 };
 
+
 // A pool a type may name (never ticked here): what a GPU pool answers from GetPool().
 class CNamedPool final : public IResidencyPool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "Test.GpuLike"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return 0u; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "Test.GpuLike"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return 0u; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 };
+
 
 // A type that loads nothing and counts its GetPool() calls: what the refusals register.
 class CCountingType final : public IAssetType
 {
 public:
 	CCountingType (FStringView InName, IResidencyPool* InPool, bool bWithRuntime = true)
-		: Name(InName), Pool(InPool)
+		: Name(InName)
+		, Pool(InPool)
 	{
 		Info.Name = Name;
 		Info.Runtime = bWithRuntime ? this : nullptr;
@@ -142,18 +144,32 @@ public:
 	mutable uint32 PoolAsked = 0u;
 	SAssetTypeInfo Info;
 
-	[[nodiscard]] const SAssetTypeInfo& GetInfo () const override { return Info; }
-	EDecodeResult Decode (const SDecodeInput& /*In*/, SDecodeOutput& /*Out*/) const override { return EDecodeResult::Failed; }
-	EFinalizeResult Finalize (SFinalizeContext& /*Ctx*/, SDecodeOutput&& /*In*/, void*& /*InOutPayload*/) const override
+	[[nodiscard]] virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
+
+	virtual EDecodeResult Decode (const SDecodeInput& /*In*/, SDecodeOutput& /*Out*/) const override
+	{
+		return EDecodeResult::Failed;
+	}
+
+	virtual EFinalizeResult Finalize (
+		SFinalizeContext& /*Ctx*/,
+		SDecodeOutput&& /*In*/,
+		void*& /*InOutPayload*/) const override
 	{
 		return EFinalizeResult::Failed;
 	}
-	void Unload (void* /*Payload*/, SUnloadContext& /*Ctx*/) const override {}
-	[[nodiscard]] const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+
+	virtual void Unload (void* /*Payload*/, SUnloadContext& /*Ctx*/) const override {}
+
+	[[nodiscard]] virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		return &Name;
 	}
-	[[nodiscard]] IResidencyPool* GetPool () const override
+
+	[[nodiscard]] virtual IResidencyPool* GetPool () const override
 	{
 		++PoolAsked;
 		return Pool;
@@ -163,6 +179,7 @@ private:
 	FString Name;
 	IResidencyPool* Pool = nullptr;
 };
+
 
 uint32 CountWarnings (const test::CLogCapture& Capture, FStringView Needle)
 {
@@ -196,7 +213,7 @@ uint32 CountChanges (std::span<const SStreamableChange> Changes, HAsset Slot, EA
 
 // A module barrier over Image as CGameModule::Unload runs it - the engine's drain, AtUnload in place of the unload - then
 // the epoch bump.
-void RunBarrier (CStreamableTestWorld& World, const platform::SModuleImage& Image, std::function<void ()> AtUnload = {})
+void RunBarrier (CStreamableTestWorld& World, const platform::SModuleImage& Image, std::function<void()> AtUnload = {})
 {
 	platform::SModuleReleaseSteps steps;
 	steps.DrainPool = [&] { World.Pool.CancelAllAndDrain(); };
@@ -225,6 +242,7 @@ HAsset LoadHeld (CStreamableTestWorld& World, SAssetId64 Id, EAssetTypeIndex Ass
 	return World.Handles.back().GetSlot();
 }
 
+
 // Releases Image's types in Registry when it goes, whatever the test's exit: the process registry never keeps an entry
 // bound to a test's object after it died (entries are never removed).
 struct SReleaseOnExit
@@ -252,7 +270,8 @@ TEST(GameAssetTypeTest, ATypeRegisteredAfterTheStageExistsGetsAnIndexOfItsModule
 	EXPECT_TRUE(registry.IsBound(index));
 	EXPECT_EQ(registry.Get(index).Runtime, &weapon);
 	EXPECT_EQ(registry.Get(index).Name, "GameTest.Weapon");
-	EXPECT_NE(registry.Get(index).Name.GetData(), weapon.GetInfoRef().Name.GetData()) << "its strings copied into the registry";
+	EXPECT_NE(registry.Get(index).Name.GetData(), weapon.GetInfoRef().Name.GetData())
+		<< "its strings copied into the registry";
 	EXPECT_TRUE(registry.IsOfImage(index, module.Image));
 	EXPECT_FALSE(registry.IsOfImage(index, ImageOf(GModuleB)));
 	EXPECT_FALSE(registry.IsOfImage(index, platform::SModuleImage {}));
@@ -272,7 +291,9 @@ TEST(GameAssetTypeTest, ATypeRegisteredAfterTheStageExistsGetsAnIndexOfItsModule
 // goes; the held slot is Unbound on the sentinel, its ContentVersion kept, Unbound listed; ReleaseModule keeps the index
 // under its name but released, its Runtime the Unbound sentinel type. The module loaded again without the type: the slot
 // stays Unbound - one LOAD001 says its type is gone - and nothing is read, decoded or failed for it.
-TEST(GameAssetTypeTest, ItsModulesBarrierUnloadsItsPayloadOnceWithTheImageMappedAndKeepsTheIndexUnboundUntilRegisteredAgain)
+TEST(
+	GameAssetTypeTest,
+	ItsModulesBarrierUnloadsItsPayloadOnceWithTheImageMappedAndKeepsTheIndexUnboundUntilRegisteredAgain)
 {
 	test::CTestAssetType weapon { test::CTestAssetType::EKind::Blob, "GameTest.Weapon" };
 	CStreamableTestWorld world;
@@ -308,14 +329,17 @@ TEST(GameAssetTypeTest, ItsModulesBarrierUnloadsItsPayloadOnceWithTheImageMapped
 	EXPECT_EQ(world.Table.GetPayload(slot), CSlotTable::GetUnboundSentinel());
 	EXPECT_EQ(world.Table.GetContentVersion(slot), 1u);
 
-	EXPECT_EQ(registry.FindExact("GameTest.Weapon"), std::optional<EAssetTypeIndex>(index)) << "the index keeps its name";
+	EXPECT_EQ(registry.FindExact("GameTest.Weapon"), std::optional<EAssetTypeIndex>(index))
+		<< "the index keeps its name";
 	EXPECT_EQ(registry.GetCount(), 6u);
 	EXPECT_FALSE(registry.IsBound(index));
 	EXPECT_FALSE(registry.IsOfImage(index, module.Image)) << "released: of no image";
 	const IAssetType* const sentinel = registry.Get(index).Runtime;
 	ASSERT_NE(sentinel, nullptr) << "the Unbound sentinel type, never a dangling or null loader";
 	EXPECT_NE(sentinel, &weapon);
-	EXPECT_EQ(sentinel->GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId), CSlotTable::GetUnboundSentinel());
+	EXPECT_EQ(
+		sentinel->GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId),
+		CSlotTable::GetUnboundSentinel());
 	EXPECT_EQ(sentinel->GetPool(), nullptr);
 
 	// The module loads again without the type.
@@ -457,7 +481,8 @@ TEST(GameAssetTypeTest, ATypeRenamedThroughItsFormerNamesTakesTheReleasedIndexAn
 		}
 		world.Pump();
 		const std::span<const SStreamableChange> changes = world.Get().GetChanges();
-		return CountChanges(changes, slot, EAssetChange::Reloaded) == 1u && CountChanges(changes, slot, EAssetChange::Failed) == 0u
+		return CountChanges(changes, slot, EAssetChange::Reloaded) == 1u
+			&& CountChanges(changes, slot, EAssetChange::Failed) == 0u
 			&& world.Table.GetContentVersion(slot) == ContentVersion && world.TextOf(slot) == "sword";
 	};
 
@@ -481,7 +506,8 @@ TEST(GameAssetTypeTest, ATypeRenamedThroughItsFormerNamesTakesTheReleasedIndexAn
 	ASSERT_EQ(registry.Get(index).FormerNames.size(), 1u);
 	EXPECT_EQ(registry.Get(index).FormerNames[0], "GameTest.Weapon");
 	EXPECT_EQ(registry.FindExact("GameTest.Blade"), std::optional<EAssetTypeIndex>(index));
-	EXPECT_EQ(registry.FindExact("GameTest.Weapon"), std::optional<EAssetTypeIndex>(index)) << "the old name resolves to it";
+	EXPECT_EQ(registry.FindExact("GameTest.Weapon"), std::optional<EAssetTypeIndex>(index))
+		<< "the old name resolves to it";
 	EXPECT_EQ(registry.Find("gametest.weapon"), std::optional<EAssetTypeIndex>(index));
 	EXPECT_TRUE(reloadsThrough(second.Image, 2u));
 	EXPECT_EQ(blade.Decodes, 1u);
@@ -547,27 +573,39 @@ TEST(GameAssetTypeTest, ARenameWhoseNamesMeetTwoTypesOrABoundOneIsRefusedAndOneT
 	const FStringView both[] = { "GameTest.Weapon", "GameTest.Shield" };
 	merged.Info.FormerNames = both;
 	EXPECT_EQ(registry.RegisterModuleType(merged.Info, reloaded), EAssetTypeIndex::Invalid);
-	EXPECT_EQ(CountWarnings(capture, "'GameTest.Gear' refused: its former name 'GameTest.Shield' is GameTest.Shield's, and its name "
-		"or another former name GameTest.Weapon's: a type takes one index"), 1u);
+	EXPECT_EQ(
+		CountWarnings(
+			capture,
+			"'GameTest.Gear' refused: its former name 'GameTest.Shield' is GameTest.Shield's, and its name "
+			"or another former name GameTest.Weapon's: a type takes one index"),
+		1u);
 
 	CCountingType weaponAndShield { "GameTest.Weapon", nullptr };
 	const FStringView shieldOnly[] = { "GameTest.Shield" };
 	weaponAndShield.Info.FormerNames = shieldOnly;
 	EXPECT_EQ(registry.RegisterModuleType(weaponAndShield.Info, reloaded), EAssetTypeIndex::Invalid);
-	EXPECT_EQ(CountWarnings(capture, "'GameTest.Weapon' refused: its former name 'GameTest.Shield' is GameTest.Shield's, and its "
-		"name or another former name GameTest.Weapon's: a type takes one index"), 1u);
+	EXPECT_EQ(
+		CountWarnings(
+			capture,
+			"'GameTest.Weapon' refused: its former name 'GameTest.Shield' is GameTest.Shield's, and its "
+			"name or another former name GameTest.Weapon's: a type takes one index"),
+		1u);
 
 	CCountingType borrowed { "GameTest.Borrowed", nullptr };
 	const FStringView bound[] = { "GameTestB.Thing" };
 	borrowed.Info.FormerNames = bound;
 	EXPECT_EQ(registry.RegisterModuleType(borrowed.Info, reloaded), EAssetTypeIndex::Invalid);
-	EXPECT_EQ(CountWarnings(capture, "'GameTest.Borrowed' refused: its former name 'GameTestB.Thing' is malformed or taken"), 1u);
+	EXPECT_EQ(
+		CountWarnings(capture, "'GameTest.Borrowed' refused: its former name 'GameTestB.Thing' is malformed or taken"),
+		1u);
 
 	CCountingType hatchet { "GameTest.Hatchet", nullptr };
 	const FStringView axeOnly[] = { "GameTest.Axe" };
 	hatchet.Info.FormerNames = axeOnly;
-	EXPECT_EQ(registry.RegisterModuleType(hatchet.Info, reloaded), EAssetTypeIndex::Invalid) << "the same load registered GameTest.Axe";
-	EXPECT_EQ(CountWarnings(capture, "'GameTest.Hatchet' refused: its former name 'GameTest.Axe' is malformed or taken"), 1u);
+	EXPECT_EQ(registry.RegisterModuleType(hatchet.Info, reloaded), EAssetTypeIndex::Invalid)
+		<< "the same load registered GameTest.Axe";
+	EXPECT_EQ(
+		CountWarnings(capture, "'GameTest.Hatchet' refused: its former name 'GameTest.Axe' is malformed or taken"), 1u);
 
 	EXPECT_EQ(capture.GetEntries().size(), 4u) << "one warning per refusal";
 	EXPECT_EQ(registry.GetCount(), count) << "nothing appended";
@@ -659,8 +697,12 @@ TEST(GameAssetTypeTest, ASecondObjectUnderANameOfTheSameLoadIsRefusedWhileAnothe
 	{
 		test::CLogCapture capture;
 		EXPECT_EQ(registry.RegisterModuleType(second.Info, load), EAssetTypeIndex::Invalid);
-		EXPECT_EQ(CountWarnings(capture, "ModuleA: game asset type 'GameTest.Twice' refused: this load of the module registered "
-			"another object under that name already"), 1u);
+		EXPECT_EQ(
+			CountWarnings(
+				capture,
+				"ModuleA: game asset type 'GameTest.Twice' refused: this load of the module registered "
+				"another object under that name already"),
+			1u);
 		EXPECT_TRUE(registry.GetLastErrorText().Contains("registered another object under that name already"));
 		EXPECT_EQ(registry.Get(index).Runtime, &first) << "the first object stays bound";
 		EXPECT_EQ(registry.RegisterModuleType(first.Info, load), index) << "the first object again";
@@ -706,7 +748,8 @@ TEST(GameAssetTypeTest, ACoreNameNoDecoderAPoolOrAMalformedNameIsRefusedWithOneW
 	const FStringView formers[] = { "frt.Texture" };
 	former.Info.FormerNames = formers;
 	EXPECT_EQ(registry.RegisterModuleType(former.Info, module), EAssetTypeIndex::Invalid);
-	EXPECT_EQ(CountWarnings(capture, "'GameTest.Former' refused: its former name 'frt.Texture' is malformed or taken"), 1u);
+	EXPECT_EQ(
+		CountWarnings(capture, "'GameTest.Former' refused: its former name 'frt.Texture' is malformed or taken"), 1u);
 
 	CCountingType noDecoder { "GameTest.NoDecoder", nullptr, false };
 	EXPECT_EQ(registry.RegisterModuleType(noDecoder.Info, module), EAssetTypeIndex::Invalid);
@@ -732,7 +775,8 @@ TEST(GameAssetTypeTest, ACoreNameNoDecoderAPoolOrAMalformedNameIsRefusedWithOneW
 	EXPECT_EQ(capture.GetEntries().size(), 6u) << "one warning per refusal";
 
 	CCountingType accepted { "GameTest.Accepted", nullptr };
-	EXPECT_NE(registry.RegisterModuleType(accepted.Info, module), EAssetTypeIndex::Invalid) << "the same registry accepts a valid one";
+	EXPECT_NE(registry.RegisterModuleType(accepted.Info, module), EAssetTypeIndex::Invalid)
+		<< "the same registry accepts a valid one";
 	EXPECT_EQ(accepted.PoolAsked, 1u);
 }
 
@@ -766,7 +810,9 @@ TEST(GameAssetTypeTest, TheModuleRegistrarRegistersIntoTheProcessRegistryAndRefu
 	CCountingType borrower { "GameAssetTypeTest.Borrower", nullptr };
 	borrower.Info.Runtime = &other;
 	EXPECT_FALSE(registrar.Add(borrower));
-	EXPECT_EQ(CountWarnings(capture, "'GameAssetTypeTest.Borrower' refused: its GetInfo().Runtime is not the object offered"), 1u);
+	EXPECT_EQ(
+		CountWarnings(capture, "'GameAssetTypeTest.Borrower' refused: its GetInfo().Runtime is not the object offered"),
+		1u);
 	CCountingType texture { "frt.Texture", nullptr };
 	EXPECT_FALSE(registrar.Add(texture));
 	EXPECT_EQ(CountWarnings(capture, "'frt.Texture' refused: frt.Texture is Core's asset type"), 1u);

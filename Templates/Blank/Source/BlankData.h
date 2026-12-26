@@ -27,6 +27,7 @@ enum class EBlankShapeMesh : uint8
 inline constexpr uint32 MinShapeDivisions = 2u;
 inline constexpr uint32 MaxShapeDivisions = 1024u;
 
+
 // A shape of the world: a row of BlankShapes.frt, whose key names the entity. Each generator reads its own parameters and
 // none of the others'. Every default is one its generator takes, so a row may leave any of them out.
 struct SBlankShapeRow
@@ -53,22 +54,24 @@ struct SBlankShapeRow
 	bool bRayTraced = true;
 };
 
+
 // Whether Row's own generator takes Row's divisions (MinShapeDivisions to MaxShapeDivisions); the other generators' fields
 // are not read. False for a mesh kind this build does not know.
 [[nodiscard]] constexpr bool CanGenerateShape (const SBlankShapeRow& Row) noexcept
 {
-	const auto takes = [] (uint32 Divisions) { return Divisions >= MinShapeDivisions && Divisions <= MaxShapeDivisions; };
+	const auto takes = [] (uint32 Divisions)
+	{
+		return Divisions >= MinShapeDivisions && Divisions <= MaxShapeDivisions;
+	};
 	switch (Row.Mesh)
 	{
-	case EBlankShapeMesh::Grid:
-		return takes(Row.CellsWide) && takes(Row.CellsDeep);
-	case EBlankShapeMesh::Cube:
-		return true;   // mesh::GenerateCube takes any extent, and reads no subdivisions yet
-	case EBlankShapeMesh::Sphere:
-		return takes(Row.Slices) && takes(Row.Stacks);
+		case EBlankShapeMesh::Grid: return takes(Row.CellsWide) && takes(Row.CellsDeep);
+		case EBlankShapeMesh::Cube: return true;   // mesh::GenerateCube takes any extent, and reads no subdivisions yet
+		case EBlankShapeMesh::Sphere: return takes(Row.Slices) && takes(Row.Stacks);
 	}
 	return false;
 }
+
 
 // The world BuildWorld builds (BlankScene.frt): where the camera stands, and the shapes to spawn, in that order. A shape is
 // a hard row reference: the table loads with the scene.
@@ -78,7 +81,9 @@ struct SBlankSceneData
 	frt::TArray<frt::assets::TRowRef<SBlankShapeRow>> Shapes;
 };
 
-FRT_DECLARE_ENUM_REFLECTION(EBlankShapeMesh,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	EBlankShapeMesh,
 	FRT_ENUM_ENTRY(EBlankShapeMesh, Grid),
 	FRT_ENUM_ENTRY(EBlankShapeMesh, Cube),
 	FRT_ENUM_ENTRY(EBlankShapeMesh, Sphere));

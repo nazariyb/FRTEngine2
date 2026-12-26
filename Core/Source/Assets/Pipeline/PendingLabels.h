@@ -68,19 +68,21 @@ class CAssetRegistry;
 class CBuildService;
 struct SAssetChangeSet;
 
+
 // What a resolver did since it was made.
 struct SPendingLabelsCounters
 {
-	uint64 Asked = 0u;        // records asked under a stat they were not asked under before (Tick's asks again not counted)
-	uint64 Ready = 0u;        // translate-ready hook calls with Ready (any asker's)
-	uint64 Failed = 0u;       // ... with Failed, and asks EnsureTranslate failed at once
-	uint64 Reanalyzed = 0u;   // RequestAnalyze calls the Ready ones made
-	uint64 Reconciled = 0u;   // RequestAnalyze calls for records committed with the other availability's status
+	uint64 Asked = 0u;            // records asked under a stat they were not asked under before (Tick's asks again not counted)
+	uint64 Ready = 0u;            // translate-ready hook calls with Ready (any asker's)
+	uint64 Failed = 0u;           // ... with Failed, and asks EnsureTranslate failed at once
+	uint64 Reanalyzed = 0u;       // RequestAnalyze calls the Ready ones made
+	uint64 Reconciled = 0u;       // RequestAnalyze calls for records committed with the other availability's status
 	uint64 InputsChanged = 0u;    // RequestAnalyze calls for tool records whose input's or companion's file changed or went
-	                              // (labels-2), and for every tool record after a window the registry's rings could not list
+								  // (labels-2), and for every tool record after a window the registry's rings could not list
 	uint64 Rechecked = 0u;        // records ResolveNow asked to analyze again before it resolved (labels-2)
 	uint64 LabelsNotFound = 0u;   // exports whose re-analysis still found no labels for the stat (N1), each warned of once
 };
+
 
 class FRT_CORE_API CPendingLabels
 {
@@ -114,7 +116,7 @@ public:
 	 * resolver (decision 40's `[assets] tools:` line: printed when such a file made the tool locate, which its record's
 	 * stamp did - MakeRecordAnalyzeStamp - so the tool's status answers without locating again).
 	 */
-	void DrainToolsMet (TFunctionRef<void (FStringView Tool)> Visit);
+	void DrainToolsMet (TFunctionRef<void(FStringView Tool)> Visit);
 	// The importers that run Tool whose records the commits brought, by name (FindImporter's), each once: what the host's
 	// availability watch asks the registry to analyze again when Tool's availability changed (decision 38).
 	[[nodiscard]] std::vector<FString> GetImportersOf (FStringView Tool) const;
@@ -125,7 +127,7 @@ public:
 	// The tools whose availability or unavailable reason the resolver saw change since the last call (at a commit, or in
 	// ObserveTools), each once, with their availability now: the records of their importers are to be analyzed again
 	// (decision 38; unavailable-2).
-	void DrainToolsChanged (TFunctionRef<void (FStringView Tool, bool bAvailable)> Visit);
+	void DrainToolsChanged (TFunctionRef<void(FStringView Tool, bool bAvailable)> Visit);
 
 	struct SImpl;
 

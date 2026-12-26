@@ -37,7 +37,10 @@ SRegistryDelta MakeEveryMember ()
 	delta.FileRemoves = { "/Project/T/old.png" };
 	delta.RecordRemoves = { "/Project/T/older.png" };
 	delta.RuleFileRemoves = { SRuleFileUpsert { "Project", "/Project/Old", 5u } };
-	delta.ProblemClears = { SProblemsClear { "/Project/T", EProblemSource::Rules }, SProblemsClear { "/Project/U", EProblemSource::Unclaimed } };
+	delta.ProblemClears = {
+		SProblemsClear { "/Project/T", EProblemSource::Rules },
+		SProblemsClear { "/Project/U", EProblemSource::Unclaimed }
+	};
 	delta.FileUpserts[0].ContentHash.reset();
 	delta.FileUpserts[1].MTime = -42;
 	SDiagnostic full = MakeWarning("/Project/T/Rock.png", "every field", DiagnosticCode("REF007"));
@@ -46,7 +49,9 @@ SRegistryDelta MakeEveryMember ()
 	full.Column = 9u;
 	full.FieldPath = "Rules[0].Match";
 	delta.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Analyze, { full } });
-	delta.Problems.push_back(SProblemsSet { "/Project/T", EProblemSource::Unclaimed, { MakeWarning("/Project/T", "unclaimed", DiagnosticCode("RULE002")) } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T", EProblemSource::Unclaimed, { MakeWarning("/Project/T", "unclaimed", DiagnosticCode("RULE002")) }
+	});
 	delta.RecordUpserts[0].Tags.push_back(STagDecl { "Channels", STagValue::FromInt64(-3) });
 	delta.MetaCopyRemoves = { MakeTestGuid("gone copy") };
 	delta.TombstoneRemoves = { MakeTestGuid("gone tombstone"), MakeTestGuid("another") };
@@ -78,10 +83,11 @@ void CommitJournaled (CRegistryStore& Store, CRegistryJournal& Journal, SRegistr
 	Store.Commit(std::move(Delta));
 }
 
+
 class JournalTest : public SnapshotTest
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		SnapshotTest::SetUp();
 		Snapshot = Dir / "AssetRegistry.snapshot";
@@ -113,7 +119,9 @@ TEST(JournalEncodingTest, TheLastValuesOfTheStoredEnumsSurviveEncoding)
 	delta.FileUpserts.push_back(MakeStatFile("/Project/T/Rock.png.meta", 90u, 1u, EFileClass::Meta));
 	delta.FileUpserts[0].Meta = SFileMetaState { EMetaState::MissingMeta, 0x5EEDu };
 	delta.ProblemClears = { SProblemsClear { "/Project/T", EProblemSource::Lifecycle } };
-	delta.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Lifecycle, { MakeWarning("/Project/T/Rock.png", "no meta", Meta001) } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T/Rock.png", EProblemSource::Lifecycle, { MakeWarning("/Project/T/Rock.png", "no meta", Meta001) }
+	});
 
 	const std::optional<SRegistryDelta> decoded = DecodeRegistryDelta(Encode(delta));
 	ASSERT_TRUE(decoded.has_value());
@@ -158,7 +166,8 @@ TEST(JournalEncodingTest, EveryMemberOfADeltaSurvivesItsEncoding)
 	EXPECT_EQ(decoded->Problems.back().Diagnostics, delta.Problems.back().Diagnostics);
 	EXPECT_EQ(decoded->RecordUpserts[0].Tags.back().Value, STagValue::FromInt64(-3));
 	// M4's identity members (journal format 4).
-	const SRecordUpsert& moved = *std::find_if(decoded->RecordUpserts.begin(), decoded->RecordUpserts.end(),
+	const SRecordUpsert& moved = *std::find_if(
+		decoded->RecordUpserts.begin(), decoded->RecordUpserts.end(),
 		[] (const SRecordUpsert& Record) { return Record.FileMountPath == "/Project/T/Moved.png"; });
 	EXPECT_EQ(moved.Aliases, (std::vector<SAssetId> { SAssetId { MakeTestGuid("absorbed"), 0u } }));
 	EXPECT_EQ(moved.FormerPaths, std::vector<FString> { "/Project/T/Stone.png" });
@@ -192,6 +201,7 @@ TEST(JournalEncodingTest, EveryMemberOfADeltaSurvivesItsEncoding)
 	}
 }
 
+
 namespace
 {
 // Replaces a length-prefixed text in encoded bytes by another of the same length.
@@ -203,19 +213,20 @@ void ReplaceText (std::vector<uint8>& Bytes, FStringView From, FStringView To)
 	const auto found = std::search(Bytes.begin(), Bytes.end(), needle.begin(), needle.end());
 	ASSERT_NE(found, Bytes.end());
 	std::copy(To.AsBytes().begin(), To.AsBytes().end(), found + 1);
-	EXPECT_EQ(std::search(found + 1, Bytes.end(), needle.begin(), needle.end()), Bytes.end()) << "stored once per delta";
+	EXPECT_EQ(std::search(found + 1, Bytes.end(), needle.begin(), needle.end()), Bytes.end())
+		<< "stored once per delta";
 }
 
 const SRecordUpsert& FindUpsert (const SRegistryDelta& Delta, FStringView Path)
 {
-	const auto found = std::find_if(Delta.RecordUpserts.begin(), Delta.RecordUpserts.end(), [&] (const SRecordUpsert& Record)
-	{
-		return Record.FileMountPath.View() == Path;
-	});
+	const auto found = std::find_if(
+		Delta.RecordUpserts.begin(), Delta.RecordUpserts.end(),
+		[&] (const SRecordUpsert& Record) { return Record.FileMountPath.View() == Path; });
 	EXPECT_NE(found, Delta.RecordUpserts.end());
 	return found != Delta.RecordUpserts.end() ? *found : Delta.RecordUpserts.front();
 }
 }
+
 
 TEST(JournalEncodingTest, TypesAreStoredByNameAndAnUnknownNameWaitsSchemalessWithItsTags)
 {
@@ -291,7 +302,8 @@ TEST(JournalEncodingTest, ADeltaSplitByMountKeepsEachPartWhole)
 		EXPECT_FALSE(record.FileMountPath.StartsWith("/Project/")) << record.FileMountPath.CStr();
 	}
 	// A part keeps its records whole: the model's edge into another mount stays with it.
-	const auto model = std::find_if(project.RecordUpserts.begin(), project.RecordUpserts.end(),
+	const auto model = std::find_if(
+		project.RecordUpserts.begin(), project.RecordUpserts.end(),
 		[] (const SRecordUpsert& Record) { return Record.FileMountPath == "/Project/Hero.gltf"; });
 	ASSERT_NE(model, project.RecordUpserts.end());
 	EXPECT_EQ(model->Edges.size(), 4u);
@@ -346,8 +358,11 @@ TEST_F(JournalTest, AReplayFlagsTheRecordAValidatorCheckedAgainstAViewBeforeAnEa
 	CommitJournaled(Store, journal, std::move(texture));
 	SRegistryDelta material;
 	AddMaterial(material, "/Project/M/v.frtmat.yml", { "/Project/T/Rock.png" });
-	material.Problems.push_back(SProblemsSet { "/Project/M/v.frtmat.yml", EProblemSource::Analyze,
-		{ MakeWarning("/Project/M/v.frtmat.yml", "a validator failed", Data007) } });
+	material.Problems.push_back(SProblemsSet {
+		"/Project/M/v.frtmat.yml",
+		EProblemSource::Analyze,
+		{ MakeWarning("/Project/M/v.frtmat.yml", "a validator failed", Data007) }
+	});
 	material.ValidatedAtRevision = viewRevision;
 	CommitJournaled(Store, journal, std::move(material));
 	ASSERT_TRUE(HasAnyFlags(GetData(Store.Live(), "/Project/M/v.frtmat.yml").Flags, ERecordFlags::StaleTags))
@@ -358,7 +373,8 @@ TEST_F(JournalTest, AReplayFlagsTheRecordAValidatorCheckedAgainstAViewBeforeAnEa
 	ASSERT_EQ(contents.Deltas.size(), 2u);
 	EXPECT_EQ(contents.Deltas[0].ValidatedAtRevision, 0u);
 	EXPECT_EQ(contents.Deltas[1].ValidatedAtRevision, ValidatedBeforeAnEarlierCommit);
-	EXPECT_EQ(contents.ValidatedAfter, (std::vector<uint32> { 0u, 0u })) << "neither the texture nor, in the material's view, its commit";
+	EXPECT_EQ(contents.ValidatedAfter, (std::vector<uint32> { 0u, 0u }))
+		<< "neither the texture nor, in the material's view, its commit";
 	CRegistryStore loaded;
 	const SSnapshotLoadResult result = Load(loaded);
 	ASSERT_TRUE(result.Files[0].bJournalUsed) << result.Files[0].JournalMessage.CStr();
@@ -366,6 +382,7 @@ TEST_F(JournalTest, AReplayFlagsTheRecordAValidatorCheckedAgainstAViewBeforeAnEa
 		<< "replayed: analyzed again at the next start, as live";
 	ExpectSameContent(Store.Live(), loaded.Live());
 }
+
 
 namespace
 {
@@ -377,8 +394,10 @@ SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringVie
 	SRecordUpsert table = MakeRecord(Path, reflect::core_types::Get().DataTable, "Document");
 	for (const auto& [key, idOf] : Rows)
 	{
-		table.SubEntries.push_back(SSubEntryDecl { FString(key), MakeRowId(idOf), test::CScopedTestTypes::Find<test::documents::SAmmoRow>(),
-			key == idOf ? ERecordFlags::None : ERecordFlags::PinnedId, {} });
+		table.SubEntries.push_back(SSubEntryDecl {
+			FString(key), MakeRowId(idOf), test::CScopedTestTypes::Find<test::documents::SAmmoRow>(),
+			key == idOf ? ERecordFlags::None : ERecordFlags::PinnedId, {}
+		});
 	}
 	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
 	SRegistryDelta delta;
@@ -388,7 +407,12 @@ SRegistryDelta MakeAmmo (std::initializer_list<std::pair<FStringView, FStringVie
 }
 
 // A weapon at Path whose validators passed in View, with a reference to the row of that key in Table.
-void AddWeapon (SRegistryDelta& Delta, FStringView Path, FStringView Key, const std::shared_ptr<const CRegistryView>& View, FStringView Table = AmmoPath)
+void AddWeapon (
+	SRegistryDelta& Delta,
+	FStringView Path,
+	FStringView Key,
+	const std::shared_ptr<const CRegistryView>& View,
+	FStringView Table = AmmoPath)
 {
 	SEdgeDecl edge;
 	edge.Target = SAssetId { MakeProvisionalGuid(Table), MakeRowId(Key) };
@@ -409,12 +433,15 @@ bool IsStale (const CRegistryStore& Store, FStringView Path)
 }
 }
 
+
 // Several files analyzed under one view commit one after another, and the next start replays them in that order: it analyzes
 // again what the process that wrote them would have, no more (a reference that leads nowhere yet, or for good, is nothing a
 // passed validator missed) and no less (one that leads to another row than in that view, though it leads somewhere).
 TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordsThatPassedAsTheirProcessDid)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	Store.Commit(MakeAmmo({ { "Money", "Money" }, { "Tin", "Tin" } }));
 	ASSERT_TRUE(WriteSnapshot(Store.Live(), {}, Snapshot, ProjectId, 0u));
@@ -423,8 +450,12 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordsThatPassedAsTheirProcessDid)
 
 	const std::shared_ptr<const CRegistryView> view = Store.Acquire();
 	CommitJournaled(Store, journal, MakeAmmo({ { "Money", "Gold" }, { "Tin", "Tin" } }));   // the id of the key Money is an alias's now
-	for (const auto& [path, key] : { std::pair<FStringView, FStringView>("/Project/ByMoney.frt", "Money"), std::pair<FStringView, FStringView>("/Project/ByTin.frt", "Tin"),
-		std::pair<FStringView, FStringView>("/Project/ByCoin.frt", "Coin"), std::pair<FStringView, FStringView>("/Project/ByGhost.frt", "Ghost") })
+	for (const auto& [path, key] : {
+		std::pair<FStringView, FStringView>("/Project/ByMoney.frt", "Money"),
+		std::pair<FStringView, FStringView>("/Project/ByTin.frt", "Tin"),
+		std::pair<FStringView, FStringView>("/Project/ByCoin.frt", "Coin"),
+		std::pair<FStringView, FStringView>("/Project/ByGhost.frt", "Ghost")
+	})
 	{
 		SRegistryDelta weapon;
 		AddWeapon(weapon, path, key, view);
@@ -433,11 +464,16 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordsThatPassedAsTheirProcessDid)
 	CommitJournaled(Store, journal, MakeAmmo({ { "Money", "Gold" }, { "Tin", "Tin" }, { "Coin", "Coin" } }));
 	journal.Close();
 	EXPECT_TRUE(IsStale(Store, "/Project/ByMoney.frt"));
-	EXPECT_FALSE(IsStale(Store, "/Project/ByTin.frt") || IsStale(Store, "/Project/ByCoin.frt") || IsStale(Store, "/Project/ByGhost.frt"));
+	EXPECT_FALSE(
+		IsStale(Store, "/Project/ByTin.frt") || IsStale(Store, "/Project/ByCoin.frt")
+		|| IsStale(Store, "/Project/ByGhost.frt"));
 
 	CRegistryStore loaded;
 	ASSERT_TRUE(Load(loaded).Files[0].bJournalUsed);
-	for (const FStringView path : { FStringView("/Project/ByMoney.frt"), FStringView("/Project/ByTin.frt"), FStringView("/Project/ByCoin.frt"), FStringView("/Project/ByGhost.frt") })
+	for (const FStringView path : {
+		FStringView("/Project/ByMoney.frt"), FStringView("/Project/ByTin.frt"), FStringView("/Project/ByCoin.frt"),
+		FStringView("/Project/ByGhost.frt")
+	})
 	{
 		EXPECT_EQ(IsStale(loaded, path), IsStale(Store, path)) << path.ToStdString();
 	}
@@ -448,7 +484,9 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordsThatPassedAsTheirProcessDid)
 // tells what that one changed. The record is analyzed once more.
 TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordWhoseViewIsOlderThanTheSnapshot)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	Store.Commit(MakeAmmo({ { "Money", "Money" } }));
 	const std::shared_ptr<const CRegistryView> view = Store.Acquire();
@@ -460,7 +498,8 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordWhoseViewIsOlderThanTheSnapshot
 	AddWeapon(weapon, "/Project/ByMoney.frt", "Money", view);
 	CommitJournaled(Store, journal, std::move(weapon));
 	journal.Close();
-	EXPECT_TRUE(IsStale(Store, "/Project/ByMoney.frt")) << "it passed on a row that its reference does not lead to any more";
+	EXPECT_TRUE(IsStale(Store, "/Project/ByMoney.frt"))
+		<< "it passed on a row that its reference does not lead to any more";
 
 	CRegistryStore loaded;
 	ASSERT_TRUE(Load(loaded).Files[0].bJournalUsed);
@@ -475,7 +514,9 @@ TEST_F(JournalTest, AReplayAnalyzesAgainTheRecordWhoseViewIsOlderThanTheSnapshot
  */
 TEST_F(JournalTest, AReplayLooksForAViewAmongTheCommitsOfTheProcessThatHadIt)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const uint64 base = Store.GetRevision();
 	const auto start = [&] (CRegistryStore& Process, CRegistryJournal& Of)   // as CAssetRegistry does
@@ -512,7 +553,9 @@ TEST_F(JournalTest, AReplayLooksForAViewAmongTheCommitsOfTheProcessThatHadIt)
 	EXPECT_TRUE(IsStale(second, "/Project/ByMoney.frt")) << "it passed on a row that went before its commit";
 
 	const SJournalContents contents = ReadJournal(Journal);
-	EXPECT_EQ(contents.Revisions, (std::vector<uint64> { base + 1u, base + 2u, base + 4u, base + 5u, base + 4u, base + 5u, base + 6u }));
+	EXPECT_EQ(
+		contents.Revisions,
+		(std::vector<uint64> { base + 1u, base + 2u, base + 4u, base + 5u, base + 4u, base + 5u, base + 6u }));
 	EXPECT_EQ(contents.ValidatedAfter, (std::vector<uint32> { 0u, 1u, 2u, 3u, 4u, 5u, 5u }));
 	CRegistryStore third;
 	ASSERT_TRUE(Load(third).Files[0].bJournalUsed);
@@ -540,7 +583,8 @@ TEST_F(JournalTest, AViewIsSoughtAmongTheCommitsOfItsOwnProcessAndNotNamedWhereT
 		{ 200u, 0u, true, 10u }, { 201u, 0u, false, 11u }, { 203u, 200u, false, 11u }, { 204u, 150u, false, 10u },
 		{ 205u, 105u, false, ViewBeforeJournal }, { 206u, 99u, false, ViewBeforeJournal },
 		{ 150u, 0u, false, 16u }, { 152u, 150u, false, 17u }, { 153u, 149u, false, 16u },
-		{ 153u, 0u, true, 19u }, { 155u, 153u, false, 20u }, { 156u, 152u, false, 19u } };
+		{ 153u, 0u, true, 19u }, { 155u, 153u, false, 20u }, { 156u, 152u, false, 19u }
+	};
 	CRegistryJournal journal;
 	ASSERT_TRUE(journal.Open(Journal, ProjectId, 100u, {}));
 	std::vector<uint32> wanted;
@@ -563,7 +607,9 @@ TEST_F(JournalTest, AViewIsSoughtAmongTheCommitsOfItsOwnProcessAndNotNamedWhereT
  */
 TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	constexpr FStringLiteral treesAmmo = "/Plugin.Trees/Ammo.frt";
 	constexpr FStringLiteral rocksAmmo = "/Plugin.Rocks/Ammo.frt";
@@ -580,7 +626,12 @@ TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
 	rocks.push_back(MakeMount("Plugin.Rocks", FirstPluginMountId + 1u));
 	// A process with these mounts, which ends without a full write: a weapon's Analyze, and its evaluation again by the rules alone.
 	// bWriter: the one that wrote the snapshot, whose start is not in the journal.
-	const auto run = [&] (const std::vector<SMountUpsert>& Mounts, FStringView Path, FStringView Table, bool bFailed, bool bWriter = false)
+	const auto run = [&] (
+		const std::vector<SMountUpsert>& Mounts,
+		FStringView Path,
+		FStringView Table,
+		bool bFailed,
+		bool bWriter = false)
 	{
 		CRegistryStore process;
 		ASSERT_TRUE(LoadSnapshots(process, sources, Mounts).AnyLoaded());
@@ -600,7 +651,9 @@ TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
 		AddWeapon(weapon, Path, "Money", process.Acquire(), Table);
 		if (bFailed)
 		{
-			weapon.Problems.push_back(SProblemsSet { FString(Path), EProblemSource::Analyze, { MakeWarning(Path, "no such ammo", Data007) } });
+			weapon.Problems.push_back(SProblemsSet {
+				FString(Path), EProblemSource::Analyze, { MakeWarning(Path, "no such ammo", Data007) }
+			});
 		}
 		SRegistryDelta again = weapon;
 		again.ValidatedAtRevision = 0u;
@@ -623,13 +676,20 @@ TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
 	};
 	const SCase cases[] = {
 		{ "failed while the plugin was away", bare, trees, treesAmmo, true, true },
-		{ "failed while the plugin's volume had another case rule, so that nothing of the snapshot's was taken", folded, trees, treesAmmo, true, true },
+		{
+			"failed while the plugin's volume had another case rule, so that nothing of the snapshot's was taken",
+			folded, trees, treesAmmo, true, true
+		},
 		{ "passed before the plugin went", trees, bare, treesAmmo, false, true },
-		{ "passed in the process that wrote the snapshot, before the plugin went", trees, bare, treesAmmo, false, true, true },
+		{
+			"passed in the process that wrote the snapshot, before the plugin went", trees, bare, treesAmmo, false,
+			true, true
+		},
 		{ "passed on a plugin the snapshot does not hold", rocks, rocks, rocksAmmo, false, true },
 		{ "passed, the plugin there then and now", trees, trees, treesAmmo, false, false },
 		{ "passed in the process that wrote the snapshot", trees, trees, treesAmmo, false, false, true },
-		{ "failed, the plugin away then and now", bare, bare, treesAmmo, true, false } };
+		{ "failed, the plugin away then and now", bare, bare, treesAmmo, true, false }
+	};
 	for (const SCase& test : cases)
 	{
 		SCOPED_TRACE(test.Name.ToStdString());
@@ -640,14 +700,17 @@ TEST_F(JournalTest, AReplayAnalyzesAgainWhatAProcessWithOtherMountsBrought)
 		const SSnapshotFileReport report = LoadSnapshots(next, sources, test.Now).Files[0];
 		ASSERT_TRUE(report.bJournalUsed) << report.JournalMessage.CStr();
 		EXPECT_EQ(IsStale(next, "/Project/First.frt"), test.bAgain);
-		EXPECT_EQ(IsStale(next, "/Project/Second.frt"), &test.Now == &bare) << "of a process that had Plugin.Trees, as the snapshot has";
+		EXPECT_EQ(IsStale(next, "/Project/Second.frt"), &test.Now == &bare)
+			<< "of a process that had Plugin.Trees, as the snapshot has";
 	}
 }
 
 // The views a replay makes again hold the pages that later commits copied: each goes with the last delta that names it.
 TEST_F(JournalTest, AReplayedDeltaIsGoneWithItsViewOnceItIsCommitted)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	CRegistryJournal journal;
 	ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}));
@@ -1114,7 +1177,9 @@ TEST_F(JournalTest, ASnapshotOfAnotherRulesBasisLoadsWithoutItsRuleHashes)
 	EXPECT_EQ(report.State, ESnapshotFileState::Loaded);
 	EXPECT_TRUE(report.bRuleFilesDropped);
 	EXPECT_TRUE(report.bRulesBasisChanged);
-	EXPECT_NE(std::find(report.DroppedSections.begin(), report.DroppedSections.end(), ESnapshotSection::RuleFiles), report.DroppedSections.end());
+	EXPECT_NE(
+		std::find(report.DroppedSections.begin(), report.DroppedSections.end(), ESnapshotSection::RuleFiles),
+		report.DroppedSections.end());
 	EXPECT_TRUE(report.bJournalUsed);
 	uint32 ruleFiles = 0u;
 	other.Live().ForEachRuleFile([&] (uint32) { ++ruleFiles; });
@@ -1138,7 +1203,8 @@ TEST_F(JournalTest, ADeltaLargerThanAFrameIsSplitAndJoined)
 	message.Reserve(17u * 1024u * 1024u + 10u);
 	for (uint32 i = 0u; i < 17u * 1024u; ++i)
 	{
-		message += FStringView("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		message += FStringView(
+			"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -1150,7 +1216,9 @@ TEST_F(JournalTest, ADeltaLargerThanAFrameIsSplitAndJoined)
 			"0123456789abcdef");
 	}
 	ASSERT_GT(message.Len(), 16u * 1024u * 1024u);
-	big.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Analyze, { MakeWarning("/Project/T/Rock.png", message) } });
+	big.Problems.push_back(SProblemsSet {
+		"/Project/T/Rock.png", EProblemSource::Analyze, { MakeWarning("/Project/T/Rock.png", message) }
+	});
 	CommitJournaled(Store, journal, std::move(big));
 	CommitJournaled(Store, journal, MakeEdit(1u));
 	journal.Close();

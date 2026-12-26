@@ -129,7 +129,7 @@ SDdcRecord MakeRecord (std::vector<SDdcValue> Values)
 
 SDdcInput MakeInput (FStringView Kind, FStringView Name, uint8 HashByte, uint64 Size)
 {
-	return SDdcInput{ FString(Kind), FString(Name), FilledHash(HashByte), Size };
+	return SDdcInput { FString(Kind), FString(Name), FilledHash(HashByte), Size };
 }
 
 std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
@@ -175,6 +175,7 @@ int64 GetWriteTime (const std::filesystem::path& Path)
 
 constexpr int64 HourFileTicks = 3600ll * 10'000'000ll;
 
+
 // A file another program (a virus scanner, a backup) holds open for reading while sharing only
 // ShareMode: without FILE_SHARE_READ nobody else can read it until it lets go.
 class CHeldFile
@@ -200,6 +201,7 @@ public:
 private:
 	HANDLE Handle;
 };
+
 
 void ExpectSameValues (const SDdcRecord& Actual, const SDdcRecord& Expected)
 {
@@ -233,7 +235,9 @@ std::vector<SDdcInput> SharedInputs (uint32 I)
 
 SDdcRecord SharedRecord (uint32 I)
 {
-	return MakeRecord({ MakeValue("Small", RandomBytes(100u + I, I)), MakeValue("Large", RandomBytes(200u * 1024u + I * 7u, 500u + I)) });
+	return MakeRecord({
+		MakeValue("Small", RandomBytes(100u + I, I)), MakeValue("Large", RandomBytes(200u * 1024u + I * 7u, 500u + I))
+	});
 }
 
 // "Core-Test --frt-test-child=ddc-writer <root> <rounds>": writes the shared keys again and again, from
@@ -245,8 +249,7 @@ int RunDdcWriter (std::span<const FString> Arguments)
 		return 2;
 	}
 	while (std::fgetc(stdin) != EOF)
-	{
-	}
+	{}
 	CDerivedDataCache ddc;
 	FString error;
 	if (!ddc.Open(Arguments[0].ToPath(), &error))
@@ -276,7 +279,8 @@ constexpr uint32 SharedValueCount = 8u;
 
 SDdcRecord SharedValueRecord (uint32 Round, uint32 I)
 {
-	return MakeRecord({ MakeValue("Large", RandomBytes(128u * 1024u + I * 13u, 7000u + Round * SharedValueCount + I)) });
+	return MakeRecord(
+		{ MakeValue("Large", RandomBytes(128u * 1024u + I * 13u, 7000u + Round * SharedValueCount + I)) });
 }
 
 hash::SContentHash ChildRecordKey (uint32 Child, uint32 Round, uint32 I)
@@ -293,8 +297,7 @@ int RunDdcValueWriter (std::span<const FString> Arguments)
 		return 2;
 	}
 	while (std::fgetc(stdin) != EOF)
-	{
-	}
+	{}
 	CDerivedDataCache ddc;
 	FString error;
 	if (!ddc.Open(Arguments[0].ToPath(), &error))
@@ -325,10 +328,11 @@ const bool bDdcValueWriterRegistered = test::RegisterChildMode("ddc-value-writer
 class DerivedDataCacheTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Кеш 缓存 😀 {}", GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Кеш 缓存 😀 {}", GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -343,7 +347,7 @@ protected:
 		ASSERT_TRUE(Ddc.Open(Root, &error)) << error.CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Ddc.Close();
 		platform::SetEnvironmentPath("FRT_USER_DATA_DIR", SavedUserDataDir);
@@ -367,23 +371,23 @@ protected:
 // The key material, encoded by hand from the format in DerivedDataCache.h, and the key it gives.
 TEST(DerivedDataCacheKeyTest, ComputeKeyMatchesTheGoldenBytes)
 {
-	const std::vector<SDdcInput> inputs =
-	{
+	const std::vector<SDdcInput> inputs = {
 		MakeInput("File", "/Shaders/b.hlsli", 0x11u, 300u),
 		MakeInput("Config", "/Config/Engine.ini", 0x22u, 5u),
 	};
-	std::vector<uint8> golden =
-	{
+	std::vector<uint8> golden = {
 		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,   // StaticKey
 		0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14,
 		0x02,                                                                                       // two inputs, sorted by name
 		0x12, '/', 'C', 'o', 'n', 'f', 'i', 'g', '/', 'E', 'n', 'g', 'i', 'n', 'e', '.', 'i', 'n', 'i',   // Name
 		0x06, 'C', 'o', 'n', 'f', 'i', 'g',                                                         // Kind
 	};
-	golden.insert(golden.end(), 20u, uint8(0x22u));                                                 // Hash
-	const uint8 size5[] = { 0x05, 0, 0, 0, 0, 0, 0, 0 };                                            // Size
+	golden.insert(golden.end(), 20u, uint8(0x22u));        // Hash
+	const uint8 size5[] = { 0x05, 0, 0, 0, 0, 0, 0, 0 };   // Size
 	golden.insert(golden.end(), std::begin(size5), std::end(size5));
-	const uint8 second[] = { 0x10, '/', 'S', 'h', 'a', 'd', 'e', 'r', 's', '/', 'b', '.', 'h', 'l', 's', 'l', 'i', 0x04, 'F', 'i', 'l', 'e' };
+	const uint8 second[] = {
+		0x10, '/', 'S', 'h', 'a', 'd', 'e', 'r', 's', '/', 'b', '.', 'h', 'l', 's', 'l', 'i', 0x04, 'F', 'i', 'l', 'e'
+	};
 	golden.insert(golden.end(), std::begin(second), std::end(second));
 	golden.insert(golden.end(), 20u, uint8(0x11u));
 	const uint8 size300[] = { 0x2C, 0x01, 0, 0, 0, 0, 0, 0 };
@@ -410,15 +414,18 @@ TEST(DerivedDataCacheKeyTest, InputOrderAndDuplicatesDoNotChangeTheKey)
 	const std::vector<SDdcInput> forward = { a, b, c };
 	const std::vector<SDdcInput> backward = { c, b, a, b };
 	EXPECT_EQ(CDerivedDataCache::ComputeKey(staticKey, forward), CDerivedDataCache::ComputeKey(staticKey, backward));
-	EXPECT_EQ(CDerivedDataCache::NormalizeInputs(backward), (std::vector<SDdcInput>{ a, c, b }));   // name, then kind
+	EXPECT_EQ(CDerivedDataCache::NormalizeInputs(backward), (std::vector<SDdcInput> { a, c, b }));   // name, then kind
 
 	// Every field counts, and the length prefixes keep ("ab", "c") apart from ("a", "bc").
 	const hash::SContentHash base = CDerivedDataCache::ComputeKey(staticKey, forward);
 	EXPECT_NE(CDerivedDataCache::ComputeKey(MakeStaticKey(2u), forward), base);
-	EXPECT_NE(CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput>{ a, b }), base);
-	EXPECT_NE(CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput>{ a, b, MakeInput("Config", "/B.h", 3u, 31u) }), base);
-	EXPECT_NE(CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput>{ MakeInput("ab", "c", 1u, 1u) }),
-		CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput>{ MakeInput("a", "bc", 1u, 1u) }));
+	EXPECT_NE(CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput> { a, b }), base);
+	EXPECT_NE(
+		CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput> { a, b, MakeInput("Config", "/B.h", 3u, 31u) }),
+		base);
+	EXPECT_NE(
+		CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput> { MakeInput("ab", "c", 1u, 1u) }),
+		CDerivedDataCache::ComputeKey(staticKey, std::vector<SDdcInput> { MakeInput("a", "bc", 1u, 1u) }));
 	// Not a plain content hash of the material: domain-separated by the context.
 	EXPECT_NE(base, hash::HashContent(CDerivedDataCache::EncodeKeyMaterial(staticKey, forward)));
 }
@@ -474,7 +481,8 @@ TEST_F(DerivedDataCacheTest, ManifestsAndRecordsCarryTheFormatRevision)
 {
 	const hash::SContentHash staticKey = MakeStaticKey(1u);
 	FString error;
-	const std::optional<hash::SContentHash> key = Ddc.Put("Test", staticKey, std::vector<SDdcInput>{ MakeInput("File", "/A.h", 1u, 1u) },
+	const std::optional<hash::SContentHash> key = Ddc.Put(
+		"Test", staticKey, std::vector<SDdcInput> { MakeInput("File", "/A.h", 1u, 1u) },
 		MakeRecord({ MakeValue("Small", RandomBytes(100u, 1u)) }), &error);
 	ASSERT_TRUE(key.has_value()) << error.CStr();
 	EXPECT_EQ(platform::ReadFileText(Root / "FORMAT").value_or("<missing>"), "FRT-DDC 1\n");
@@ -482,7 +490,7 @@ TEST_F(DerivedDataCacheTest, ManifestsAndRecordsCarryTheFormatRevision)
 	{
 		const std::vector<uint8> bytes = ReadBytes(path);
 		ASSERT_GE(bytes.size(), 8u);
-		EXPECT_EQ(std::vector<uint8>(bytes.begin() + 4, bytes.begin() + 8), (std::vector<uint8>{ 1u, 0u, 0u, 0u }))
+		EXPECT_EQ(std::vector<uint8>(bytes.begin() + 4, bytes.begin() + 8), (std::vector<uint8> { 1u, 0u, 0u, 0u }))
 			<< FString::FromPath(path).CStr();
 	}
 
@@ -563,11 +571,15 @@ TEST_F(DerivedDataCacheTest, RecordsRoundTripWithTheirValues)
 
 	// The layout: the record under its bucket, the one large value under its raw hash.
 	EXPECT_TRUE(std::filesystem::exists(Ddc.GetRecordPath("Test", key)));
-	EXPECT_EQ(Ddc.GetRecordPath("Test", key), Root / "Records" / "Test" / key.ToString().Left(2u).ToPath() / (key.ToString() + ".rec").ToPath());
+	EXPECT_EQ(
+		Ddc.GetRecordPath("Test", key),
+		Root / "Records" / "Test" / key.ToString().Left(2u).ToPath() / (key.ToString() + ".rec").ToPath());
 	const hash::SContentHash largeHash = hash::HashContent(record.Values[3].Bytes);
-	EXPECT_EQ(Ddc.GetValuePath(largeHash), Root / "Values" / largeHash.ToString().Left(2u).ToPath() / largeHash.ToString().Mid(2u, 2u).ToPath()
-		/ (largeHash.ToString() + ".val").ToPath());
-	EXPECT_EQ(ListFiles(Root / "Values"), std::vector<std::filesystem::path>{ Ddc.GetValuePath(largeHash) });
+	EXPECT_EQ(
+		Ddc.GetValuePath(largeHash),
+		Root / "Values" / largeHash.ToString().Left(2u).ToPath() / largeHash.ToString().Mid(2u, 2u).ToPath()
+			/ (largeHash.ToString() + ".val").ToPath());
+	EXPECT_EQ(ListFiles(Root / "Values"), std::vector<std::filesystem::path> { Ddc.GetValuePath(largeHash) });
 	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);   // every write moved into place
 
 	// A miss is a miss, in any bucket.
@@ -592,10 +604,13 @@ TEST_F(DerivedDataCacheTest, InliningFollowsTheValueAndRecordLimits)
 	FString error;
 	// Exactly 64 KiB stored (incompressible) is inline; one byte more is not.
 	const hash::SContentHash atLimit = MakeStaticKey(1u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", atLimit, MakeRecord({ MakeValue("V", RandomBytes(64u * 1024u, 1u)) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", atLimit, MakeRecord({ MakeValue("V", RandomBytes(64u * 1024u, 1u)) }), &error))
+		<< error.CStr();
 	EXPECT_TRUE(Ddc.GetRecord("Test", atLimit, EDdcRead::MetadataOnly).value_or(SDdcRecord()).Values.at(0).bInline);
 	const hash::SContentHash overLimit = MakeStaticKey(2u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", overLimit, MakeRecord({ MakeValue("V", RandomBytes(64u * 1024u + 1u, 2u)) }), &error)) << error.CStr();
+	ASSERT_TRUE(
+		Ddc.PutRecord("Test", overLimit, MakeRecord({ MakeValue("V", RandomBytes(64u * 1024u + 1u, 2u)) }), &error))
+		<< error.CStr();
 	EXPECT_FALSE(Ddc.GetRecord("Test", overLimit, EDdcRead::MetadataOnly).value_or(SDdcRecord()).Values.at(0).bInline);
 	EXPECT_EQ(CountFiles(Root / "Values"), 1u);
 
@@ -618,7 +633,7 @@ TEST_F(DerivedDataCacheTest, InliningFollowsTheValueAndRecordLimits)
 	{
 		inlined.push_back(value.bInline);
 	}
-	EXPECT_EQ(inlined, (std::vector<bool>{ true, true, true, false, true }));
+	EXPECT_EQ(inlined, (std::vector<bool> { true, true, true, false, true }));
 	const uint64 recordSize = std::filesystem::file_size(Ddc.GetRecordPath("Test", many));
 	EXPECT_LE(recordSize, DdcMaxRecordBytes);
 	EXPECT_GT(recordSize, 233u * 1024u);
@@ -630,7 +645,8 @@ TEST_F(DerivedDataCacheTest, ValuesAreCompressedOnlyWhenThatSavesFivePercent)
 	FString error;
 	const std::vector<uint8> repetitive = RepetitiveBytes(512u * 1024u, 1u);
 	const std::vector<uint8> random = RandomBytes(512u * 1024u, 2u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("R", repetitive), MakeValue("N", random) }), &error))
+	ASSERT_TRUE(Ddc.PutRecord(
+		"Test", MakeStaticKey(1u), MakeRecord({ MakeValue("R", repetitive), MakeValue("N", random) }), &error))
 		<< error.CStr();
 
 	// Both too large to inline as raw bytes; the repetitive one compresses to a small inline frame,
@@ -653,12 +669,14 @@ TEST_F(DerivedDataCacheTest, ValuesAreCompressedOnlyWhenThatSavesFivePercent)
 		bytes.insert(bytes.end(), zeros.begin(), zeros.end());
 		return bytes;
 	}();
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("M", mixed) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("M", mixed) }), &error))
+		<< error.CStr();
 	const std::vector<uint8> mixedFile = ReadBytes(Ddc.GetValuePath(hash::HashContent(mixed)));
 	ASSERT_GT(mixedFile.size(), 36u);
 	EXPECT_EQ(mixedFile[4], 1u);
 	EXPECT_LT(mixedFile.size(), mixed.size() * 95u / 100u);
-	ExpectSameValues(Ddc.GetRecord("Test", MakeStaticKey(2u)).value_or(SDdcRecord()), MakeRecord({ MakeValue("M", mixed) }));
+	ExpectSameValues(
+		Ddc.GetRecord("Test", MakeStaticKey(2u)).value_or(SDdcRecord()), MakeRecord({ MakeValue("M", mixed) }));
 }
 
 TEST_F(DerivedDataCacheTest, PutRefusesInvalidBucketsAndValueNames)
@@ -669,7 +687,8 @@ TEST_F(DerivedDataCacheTest, PutRefusesInvalidBucketsAndValueNames)
 	EXPECT_FALSE(Ddc.PutRecord("..", MakeStaticKey(1u), MakeRecord({}), &error));
 	EXPECT_FALSE(Ddc.PutRecord("", MakeStaticKey(1u), MakeRecord({}), &error));
 	EXPECT_FALSE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("", { 1u }) }), &error));
-	EXPECT_FALSE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("A", { 1u }), MakeValue("A", { 2u }) }), &error));
+	EXPECT_FALSE(Ddc.PutRecord(
+		"Test", MakeStaticKey(1u), MakeRecord({ MakeValue("A", { 1u }), MakeValue("A", { 2u }) }), &error));
 	EXPECT_TRUE(error.Contains("'A'")) << error.CStr();
 	EXPECT_EQ(CountFiles(Root / "Records"), 0u);
 
@@ -691,8 +710,12 @@ TEST_F(DerivedDataCacheTest, PutRefusesInvalidBucketsAndValueNames)
 TEST_F(DerivedDataCacheTest, TheManifestGivesTheKeyOfTheCurrentInputSet)
 {
 	const hash::SContentHash staticKey = MakeStaticKey(42u);
-	const std::vector<SDdcInput> inputsV1 = { MakeInput("File", "/Shaders/Common/Math.hlsli", 1u, 100u), MakeInput("File", "/Shaders/A.hlsli", 2u, 50u) };
-	const std::vector<SDdcInput> inputsV2 = { MakeInput("File", "/Shaders/Common/Math.hlsli", 3u, 120u), MakeInput("File", "/Shaders/A.hlsli", 2u, 50u) };
+	const std::vector<SDdcInput> inputsV1 = {
+		MakeInput("File", "/Shaders/Common/Math.hlsli", 1u, 100u), MakeInput("File", "/Shaders/A.hlsli", 2u, 50u)
+	};
+	const std::vector<SDdcInput> inputsV2 = {
+		MakeInput("File", "/Shaders/Common/Math.hlsli", 3u, 120u), MakeInput("File", "/Shaders/A.hlsli", 2u, 50u)
+	};
 	const SDdcRecord recordV1 = MakeRecord({ MakeValue("Dxil", RandomBytes(5000u, 1u)) });
 	const SDdcRecord recordV2 = MakeRecord({ MakeValue("Dxil", RandomBytes(6000u, 2u)) });
 
@@ -770,11 +793,12 @@ TEST_F(DerivedDataCacheTest, TheManifestKeepsTheFourMostRecentDistinctInputSets)
 		}
 		return found;
 	};
-	EXPECT_EQ(manifestKeys(), (std::vector<hash::SContentHash>{ keys[5], keys[4], keys[3], keys[2] }));
+	EXPECT_EQ(manifestKeys(), (std::vector<hash::SContentHash> { keys[5], keys[4], keys[3], keys[2] }));
 
 	// Building version 4 again moves its set to the front without duplicating it.
-	ASSERT_TRUE(Ddc.AddToManifest(staticKey, keys[3], std::vector<SDdcInput>{ MakeInput("File", "/Include.h", 4u, 4u) }, &error));
-	EXPECT_EQ(manifestKeys(), (std::vector<hash::SContentHash>{ keys[3], keys[5], keys[4], keys[2] }));
+	ASSERT_TRUE(Ddc.AddToManifest(
+		staticKey, keys[3], std::vector<SDdcInput> { MakeInput("File", "/Include.h", 4u, 4u) }, &error));
+	EXPECT_EQ(manifestKeys(), (std::vector<hash::SContentHash> { keys[3], keys[5], keys[4], keys[2] }));
 	// A version older than the four is gone: a miss, rebuilt and remembered again.
 	const auto isVersion1 = [] (const SDdcInput& Recorded) { return Recorded.Hash == FilledHash(1u); };
 	EXPECT_FALSE(Ddc.FindKey(staticKey, isVersion1).has_value());
@@ -790,7 +814,7 @@ TEST_F(DerivedDataCacheTest, ManifestUpdatesFromManyThreadsLoseNothing)
 	const auto inputsOf = [] (uint32 Thread, uint32 Round)
 	{
 		const uint8 hashByte = static_cast<uint8>(Thread * Rounds + Round);
-		return std::vector<SDdcInput>{ MakeInput("File", FString::Format("/Include{}.h", Thread), hashByte, Round) };
+		return std::vector<SDdcInput> { MakeInput("File", FString::Format("/Include{}.h", Thread), hashByte, Round) };
 	};
 
 	std::atomic<uint32> failures = 0u;
@@ -807,7 +831,8 @@ TEST_F(DerivedDataCacheTest, ManifestUpdatesFromManyThreadsLoseNothing)
 				{
 					++failures;
 				}
-				if (round == Rounds / 2u && !Ddc.AddToManifest(shared, CDerivedDataCache::ComputeKey(shared, inputs), inputs))
+				if (round == Rounds / 2u
+					&& !Ddc.AddToManifest(shared, CDerivedDataCache::ComputeKey(shared, inputs), inputs))
 				{
 					++failures;
 				}
@@ -908,7 +933,8 @@ TEST_F(DerivedDataCacheTest, ATruncatedValueIsAMissAndIsDeleted)
 	// A zero-filled value of the right size is caught by its header.
 	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
 	ASSERT_TRUE(std::filesystem::exists(value));
-	ASSERT_TRUE(platform::WriteFileBytes(value, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(value)), 0u)));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		value, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(value)), 0u)));
 	EXPECT_FALSE(Ddc.GetRecord("Test", key).has_value());
 	EXPECT_FALSE(std::filesystem::exists(value));
 
@@ -950,7 +976,8 @@ TEST_F(DerivedDataCacheTest, ABitFlipInAValueIsDetected)
 	EXPECT_FALSE(std::filesystem::exists(Ddc.GetRecordPath("Test", key)));
 
 	// A flipped bit in a record is its checksum's business, verified or not.
-	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Small", RandomBytes(2000u, 2u)) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Small", RandomBytes(2000u, 2u)) }), &error))
+		<< error.CStr();
 	std::vector<uint8> bytes = ReadBytes(Ddc.GetRecordPath("Test", key));
 	bytes[bytes.size() / 2u] ^= 0x01u;
 	ASSERT_TRUE(platform::WriteFileBytes(Ddc.GetRecordPath("Test", key), bytes));
@@ -965,8 +992,11 @@ TEST_F(DerivedDataCacheTest, ADamagedManifestIsAMissAndIsDeleted)
 	FString error;
 	ASSERT_TRUE(Ddc.Put("Test", staticKey, inputs, MakeRecord({}), &error).has_value()) << error.CStr();
 	const std::filesystem::path manifest = Ddc.GetManifestPath(staticKey);
-	EXPECT_EQ(manifest, Root / "Manifests" / staticKey.ToString().Left(2u).ToPath() / (staticKey.ToString() + ".man").ToPath());
-	ASSERT_TRUE(platform::WriteFileBytes(manifest, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(manifest)), 0u)));
+	EXPECT_EQ(
+		manifest,
+		Root / "Manifests" / staticKey.ToString().Left(2u).ToPath() / (staticKey.ToString() + ".man").ToPath());
+	ASSERT_TRUE(platform::WriteFileBytes(
+		manifest, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(manifest)), 0u)));
 
 	EXPECT_FALSE(Ddc.FindKey(staticKey, [] (const SDdcInput&) { return true; }).has_value());
 	EXPECT_FALSE(std::filesystem::exists(manifest));
@@ -992,11 +1022,15 @@ TEST_F(DerivedDataCacheTest, AZeroFilledValueBehindAValidRecordIsAMissAndItsRebu
 	const hash::SContentHash staticKey = MakeStaticKey(1u);
 	const std::vector<SDdcInput> inputs = { MakeInput("File", "/A.h", 1u, 1u) };
 	const SDdcRecord record = MakeRecord({ MakeValue("Large", RandomBytes(300u * 1024u, 3u)) });
-	const auto isCurrent = [&inputs] (const SDdcInput& Recorded) { return std::find(inputs.begin(), inputs.end(), Recorded) != inputs.end(); };
+	const auto isCurrent = [&inputs] (const SDdcInput& Recorded)
+	{
+		return std::find(inputs.begin(), inputs.end(), Recorded) != inputs.end();
+	};
 	FString error;
 	ASSERT_TRUE(Ddc.Put("Test", staticKey, inputs, record, &error).has_value()) << error.CStr();
 	const std::filesystem::path value = Ddc.GetValuePath(hash::HashContent(record.Values[0].Bytes));
-	ASSERT_TRUE(platform::WriteFileBytes(value, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(value)), 0u)));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		value, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(value)), 0u)));
 
 	EXPECT_TRUE(Ddc.Get("Test", staticKey, isCurrent, EDdcRead::MetadataOnly).has_value()) << "the record is intact";
 	EXPECT_FALSE(Ddc.Get("Test", staticKey, isCurrent).has_value());
@@ -1057,13 +1091,17 @@ TEST_F(DerivedDataCacheTest, OverwriteRewritesAValueFileOfTheExpectedSize)
 TEST_F(DerivedDataCacheTest, APutOfAKeyThatIsThereLeavesItsFilesInPlaceWhileReadersHoldThem)
 {
 	const hash::SContentHash key = MakeStaticKey(7u);
-	SDdcRecord record = MakeRecord({ MakeValue("Small", RandomBytes(500u, 71u)), MakeValue("Large", RandomBytes(300u * 1024u, 72u)) });
+	SDdcRecord record =
+		MakeRecord({ MakeValue("Small", RandomBytes(500u, 71u)), MakeValue("Large", RandomBytes(300u * 1024u, 72u)) });
 	FString error;
 	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
 	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
 	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(record.Values[1].Bytes));
 	const std::vector<uint8> recordBytes = ReadBytes(recordPath);
-	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const auto identity = [] (const std::filesystem::path& Path)
+	{
+		return platform::Stat(Path).value_or(platform::SFileStat {}).Identity;
+	};
 	const platform::SFileIdentity recordIdentity = identity(recordPath);
 	const platform::SFileIdentity valueIdentity = identity(valuePath);
 	ASSERT_TRUE(recordIdentity.IsValid() && valueIdentity.IsValid());
@@ -1072,7 +1110,9 @@ TEST_F(DerivedDataCacheTest, APutOfAKeyThatIsThereLeavesItsFilesInPlaceWhileRead
 	{
 		for (const EPutValues values : { EPutValues::SkipExisting, EPutValues::Overwrite })
 		{
-			SCOPED_TRACE(::testing::Message() << (share == FILE_SHARE_READ ? "readers sharing reading only" : "readers sharing delete")
+			SCOPED_TRACE(
+				::testing::Message()
+				<< (share == FILE_SHARE_READ ? "readers sharing reading only" : "readers sharing delete")
 				<< (values == EPutValues::Overwrite ? ", Overwrite" : ", SkipExisting"));
 			const CHeldFile heldRecord(recordPath, share);
 			const CHeldFile heldValue(valuePath, share);
@@ -1108,10 +1148,14 @@ TEST_F(DerivedDataCacheTest, ARecordWithOtherBytesIsReplacedOnceItsReaderLetsGoA
 	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
 
 	{
-		const HANDLE holder = CreateFileW(recordPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-			nullptr);
+		const HANDLE holder = CreateFileW(
+			recordPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
-		std::thread release([holder] { std::this_thread::sleep_for(50ms); CloseHandle(holder); });
+		std::thread release([holder]
+		{
+			std::this_thread::sleep_for(50ms);
+			CloseHandle(holder);
+		});
 		EXPECT_TRUE(Ddc.PutRecord("Test", key, second, &error)) << error.CStr();
 		release.join();
 		ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), second);
@@ -1138,7 +1182,8 @@ TEST_F(DerivedDataCacheTest, ARecordWithOtherBytesIsReplacedOnceItsReaderLetsGoA
 TEST_F(DerivedDataCacheTest, AFileAPutWouldKeepThatVanishesBeforeItsTouchIsWrittenAfterAll)
 {
 	const hash::SContentHash key = MakeStaticKey(10u);
-	const SDdcRecord record = MakeRecord({ MakeValue("Small", RandomBytes(500u, 101u)), MakeValue("Large", RandomBytes(300u * 1024u, 102u)) });
+	const SDdcRecord record = MakeRecord(
+		{ MakeValue("Small", RandomBytes(500u, 101u)), MakeValue("Large", RandomBytes(300u * 1024u, 102u)) });
 	FString error;
 	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
 	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
@@ -1173,7 +1218,9 @@ TEST_F(DerivedDataCacheTest, AFileAPutWouldKeepThatVanishesBeforeItsTouchIsWritt
 TEST_F(DerivedDataCacheTest, TwoProcessesWritingTheSameKeysEndWithOneValidRecord)
 {
 	Ddc.Close();
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "ddc-writer", FString::FromPath(Root), "6" };
+	const std::vector<FString> arguments = {
+		FString(test::ChildModeSwitch) + "ddc-writer", FString::FromPath(Root), "6"
+	};
 
 	// Both wait for their input to end, so they start writing at the same moment.
 	test::CTestProcess processes[2];
@@ -1202,7 +1249,8 @@ TEST_F(DerivedDataCacheTest, TwoProcessesWritingTheSameKeysEndWithOneValidRecord
 	for (uint32 i = 0u; i < SharedKeyCount; ++i)
 	{
 		const std::vector<SDdcInput> inputs = SharedInputs(i);
-		const std::optional<SDdcRecord> record = Ddc.Get("Shared", SharedStaticKey(i), [&inputs] (const SDdcInput& Recorded)
+		const std::optional<SDdcRecord> record = Ddc.Get(
+			"Shared", SharedStaticKey(i), [&inputs] (const SDdcInput& Recorded)
 		{
 			return std::find(inputs.begin(), inputs.end(), Recorded) != inputs.end();
 		});
@@ -1229,8 +1277,10 @@ TEST_F(DerivedDataCacheTest, TwoProcessesStoringTheSameContentAddressedValueBoth
 	test::CTestProcess processes[2];
 	for (uint32 child = 0u; child < 2u; ++child)
 	{
-		const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "ddc-value-writer", FString::FromPath(Root),
-			FString::Format("{}", child), FString::Format("{}", Rounds) };
+		const std::vector<FString> arguments = {
+			FString(test::ChildModeSwitch) + "ddc-value-writer", FString::FromPath(Root), FString::Format("{}", child),
+			FString::Format("{}", Rounds)
+		};
 		FString error;
 		ASSERT_TRUE(processes[child].Start(platform::GetExecutablePath(), arguments, true, {}, &error)) << error.CStr();
 	}
@@ -1294,7 +1344,8 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionKeepsPinnedRecordsAndEvictsTheLeas
 	}
 
 	const uint64 recordBytes = std::filesystem::file_size(Ddc.GetRecordPath("Test", keys[0]));
-	const uint64 valueBytes = std::filesystem::file_size(Ddc.GetValuePath(hash::HashContent(records[0].Values[0].Bytes)));
+	const uint64 valueBytes =
+		std::filesystem::file_size(Ddc.GetValuePath(hash::HashContent(records[0].Values[0].Bytes)));
 	const uint64 each = recordBytes + valueBytes;
 
 	// Room for two and a half: record 2 is the oldest but pinned, so 3 and then 4 go.
@@ -1325,9 +1376,11 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionKeepsValuesOtherRecordsStillUse)
 {
 	FString error;
 	const std::vector<uint8> shared = RandomBytes(100u * 1024u, 9u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("V", shared) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("V", shared) }), &error))
+		<< error.CStr();
 	std::this_thread::sleep_for(2ms);
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("Same", shared) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("Same", shared) }), &error))
+		<< error.CStr();
 	EXPECT_EQ(CountFiles(Root / "Values"), 1u);
 
 	// Room for one record and the value: the older record goes, the value it shares stays.
@@ -1340,7 +1393,9 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionKeepsValuesOtherRecordsStillUse)
 	EXPECT_TRUE(Ddc.GetRecord("Test", MakeStaticKey(2u)).has_value());
 
 	// A manifest whose only key lost its record goes with it.
-	ASSERT_TRUE(Ddc.Put("Test", MakeStaticKey(3u), std::vector<SDdcInput>{ MakeInput("File", "/A.h", 1u, 1u) }, MakeRecord({}), &error))
+	ASSERT_TRUE(Ddc.Put(
+		"Test", MakeStaticKey(3u), std::vector<SDdcInput> { MakeInput("File", "/A.h", 1u, 1u) }, MakeRecord({}),
+		&error))
 		<< error.CStr();
 	const SDdcGcResult manifests = Ddc.CollectGarbage(0u);
 	EXPECT_EQ(manifests.ManifestsEvicted, 1u);
@@ -1358,8 +1413,10 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionDeletesOnlyOldLeftovers)
 
 	const std::vector<uint8> oldValue = RandomBytes(100u * 1024u, 3u);
 	const std::vector<uint8> newValue = RandomBytes(100u * 1024u, 4u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("V", oldValue) }), &error)) << error.CStr();
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("V", newValue) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("V", oldValue) }), &error))
+		<< error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("V", newValue) }), &error))
+		<< error.CStr();
 	ASSERT_TRUE(std::filesystem::remove(Ddc.GetRecordPath("Test", MakeStaticKey(1u))));
 	ASSERT_TRUE(std::filesystem::remove(Ddc.GetRecordPath("Test", MakeStaticKey(2u))));
 	AgeFile(Ddc.GetValuePath(hash::HashContent(oldValue)), 2h);
@@ -1396,8 +1453,10 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionRemovesTheEmptyTmpDirectoriesItsLe
 	ASSERT_TRUE(std::filesystem::create_directories(emptyYoung, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	AgeFile(old, 2h);
 	// Directories' times last, deepest first: making what is in them changed them.
-	for (const std::filesystem::path& directory : { old.parent_path(), old.parent_path().parent_path(), young.parent_path(),
-		young.parent_path().parent_path(), emptyOld, host / "p1", host, emptyYoung.parent_path(), emptyYoung.parent_path().parent_path() })
+	for (const std::filesystem::path& directory : {
+		old.parent_path(), old.parent_path().parent_path(), young.parent_path(), young.parent_path().parent_path(),
+		emptyOld, host / "p1", host, emptyYoung.parent_path(), emptyYoung.parent_path().parent_path()
+	})
 	{
 		AgeFile(directory, 2h);
 	}
@@ -1411,7 +1470,8 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionRemovesTheEmptyTmpDirectoriesItsLe
 	const SDdcGcResult result = Ddc.CollectGarbage(1ull << 40u);
 	EXPECT_EQ(result.TmpFilesDeleted, 1u);
 	EXPECT_EQ(result.TmpDirectoriesDeleted, 3u);
-	EXPECT_FALSE(std::filesystem::exists(old.parent_path().parent_path())) << "the export directory the old file left empty";
+	EXPECT_FALSE(std::filesystem::exists(old.parent_path().parent_path()))
+		<< "the export directory the old file left empty";
 	EXPECT_FALSE(std::filesystem::exists(emptyOld));
 	EXPECT_TRUE(std::filesystem::exists(young)) << "a file younger than an hour";
 	EXPECT_TRUE(std::filesystem::exists(host / "p1")) << "a directory above a young file";
@@ -1426,15 +1486,16 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionRemovesTheEmptyTmpDirectoriesItsLe
 TEST_F(DerivedDataCacheTest, GarbageCollectionNeverEntersALiveHostsToolDirectory)
 {
 	const std::filesystem::path tools = Ddc.GetTmpDir() / "Tools";
-	const std::filesystem::path live = tools / FString::Format("{}-{:x}", platform::GetCurrentProcessId(),
-		static_cast<uint64>(platform::GetProcessStartTime())).ToPath();
+	const std::filesystem::path live = tools / FString::Format(
+		"{}-{:x}", platform::GetCurrentProcessId(), static_cast<uint64>(platform::GetProcessStartTime())).ToPath();
 	const std::filesystem::path gone = tools / "4294967284-3f1e4d5c6b7a8092";
 	std::error_code ec;
 	for (const std::filesystem::path& host : { live, gone })
 	{
 		for (const char* directory : { "temp", "user", "export" })
 		{
-			ASSERT_TRUE(std::filesystem::create_directories(host / "p1" / directory, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+			ASSERT_TRUE(std::filesystem::create_directories(host / "p1" / directory, ec))
+				<< FString::FromUtf8Lossy(ec.message()).CStr();
 		}
 	}
 	for (const std::filesystem::path& host : { live, gone })
@@ -1479,7 +1540,9 @@ TEST_F(DerivedDataCacheTest, AToolVerdictIsAppendedAsOneWholeLineOnceAndADuplica
 	ASSERT_TRUE(platform::WriteFileText(path, "# by hand\nBlender 4.2.3\nBlender 4.2.3\nFakeTool 1.0"));
 	EXPECT_EQ(Ddc.ReadToolVerdicts(), (std::vector<FString> { FString("Blender 4.2.3"), FString("FakeTool 1.0") }));
 	ASSERT_TRUE(Ddc.AppendToolVerdict(blender, &error)) << error.CStr();
-	EXPECT_EQ(Ddc.ReadToolVerdicts(), (std::vector<FString> { FString("Blender 4.2.3"), FString("FakeTool 1.0"), FString(blender) }))
+	EXPECT_EQ(
+		Ddc.ReadToolVerdicts(),
+		(std::vector<FString> { FString("Blender 4.2.3"), FString("FakeTool 1.0"), FString(blender) }))
 		<< "the hand-edited last line kept its own";
 
 	EXPECT_FALSE(Ddc.AppendToolVerdict("", &error));
@@ -1547,7 +1610,8 @@ TEST_F(DerivedDataCacheTest, ADryRunReportsWhatACollectionWouldDeleteAndDeletesN
 	FString error;
 	for (uint32 i = 1u; i <= 3u; ++i)
 	{
-		ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(i), MakeRecord({ MakeValue("V", RandomBytes(100u * 1024u, i)) }), &error))
+		ASSERT_TRUE(Ddc.PutRecord(
+			"Test", MakeStaticKey(i), MakeRecord({ MakeValue("V", RandomBytes(100u * 1024u, i)) }), &error))
 			<< error.CStr();
 		std::this_thread::sleep_for(2ms);
 	}
@@ -1595,14 +1659,16 @@ TEST_F(DerivedDataCacheTest, AReusedValueCountsAsJustWritten)
 {
 	FString error;
 	const std::vector<uint8> bytes = RandomBytes(100u * 1024u, 7u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("V", bytes) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(1u), MakeRecord({ MakeValue("V", bytes) }), &error))
+		<< error.CStr();
 	ASSERT_TRUE(std::filesystem::remove(Ddc.GetRecordPath("Test", MakeStaticKey(1u))));
 	const std::filesystem::path value = Ddc.GetValuePath(hash::HashContent(bytes));
 	AgeFile(value, 2h);
 	const int64 aged = GetWriteTime(value);
 
 	Ddc.ResetCounters();
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("Same", bytes) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("Same", bytes) }), &error))
+		<< error.CStr();
 	EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 1u);
 	EXPECT_EQ(Ddc.GetCounters().ValueWrites, 0u);
 	EXPECT_GT(GetWriteTime(value), aged + HourFileTicks);
@@ -1628,7 +1694,8 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionThatCannotReadEveryRecordDeletesNo
 	const SDdcRecord otherRecord = MakeRecord({ MakeValue("V", RandomBytes(100u * 1024u, 2u)) });
 	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), otherRecord, &error)) << error.CStr();
 	const std::vector<uint8> orphan = RandomBytes(100u * 1024u, 3u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(3u), MakeRecord({ MakeValue("V", orphan) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(3u), MakeRecord({ MakeValue("V", orphan) }), &error))
+		<< error.CStr();
 	ASSERT_TRUE(std::filesystem::remove(Ddc.GetRecordPath("Test", MakeStaticKey(3u))));
 	const std::filesystem::path pinnedValue = Ddc.GetValuePath(hash::HashContent(pinnedRecord.Values[0].Bytes));
 	const std::filesystem::path orphanValue = Ddc.GetValuePath(hash::HashContent(orphan));
@@ -1665,12 +1732,16 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionThatCannotReadEveryRecordDeletesNo
 TEST_F(DerivedDataCacheTest, VerifyDeletesCorruptFilesAndDanglingRecords)
 {
 	FString error;
-	const SDdcRecord good = MakeRecord({ MakeValue("Small", RandomBytes(100u, 1u)), MakeValue("Large", RandomBytes(100u * 1024u, 2u)) });
-	ASSERT_TRUE(Ddc.Put("Test", MakeStaticKey(1u), std::vector<SDdcInput>{ MakeInput("File", "/A.h", 1u, 1u) }, good, &error)) << error.CStr();
+	const SDdcRecord good =
+		MakeRecord({ MakeValue("Small", RandomBytes(100u, 1u)), MakeValue("Large", RandomBytes(100u * 1024u, 2u)) });
+	ASSERT_TRUE(
+		Ddc.Put("Test", MakeStaticKey(1u), std::vector<SDdcInput> { MakeInput("File", "/A.h", 1u, 1u) }, good, &error))
+		<< error.CStr();
 
 	// A record with a flipped bit, a record whose value is gone, a zero-filled manifest, a value
 	// with a flipped bit (whose record dangles then).
-	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("S", RandomBytes(300u, 3u)) }), &error));
+	ASSERT_TRUE(
+		Ddc.PutRecord("Test", MakeStaticKey(2u), MakeRecord({ MakeValue("S", RandomBytes(300u, 3u)) }), &error));
 	std::vector<uint8> bytes = ReadBytes(Ddc.GetRecordPath("Test", MakeStaticKey(2u)));
 	bytes[20] ^= 0x04u;
 	ASSERT_TRUE(platform::WriteFileBytes(Ddc.GetRecordPath("Test", MakeStaticKey(2u)), bytes));
@@ -1679,9 +1750,10 @@ TEST_F(DerivedDataCacheTest, VerifyDeletesCorruptFilesAndDanglingRecords)
 	ASSERT_TRUE(Ddc.PutRecord("Other", MakeStaticKey(3u), MakeRecord({ MakeValue("Lost", lost) }), &error));
 	ASSERT_TRUE(std::filesystem::remove(Ddc.GetValuePath(hash::HashContent(lost))));
 
-	ASSERT_TRUE(Ddc.Put("Test", MakeStaticKey(4u), std::vector<SDdcInput>{}, MakeRecord({}), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.Put("Test", MakeStaticKey(4u), std::vector<SDdcInput> {}, MakeRecord({}), &error)) << error.CStr();
 	const std::filesystem::path manifest = Ddc.GetManifestPath(MakeStaticKey(4u));
-	ASSERT_TRUE(platform::WriteFileBytes(manifest, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(manifest)), 0u)));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		manifest, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(manifest)), 0u)));
 
 	const std::vector<uint8> flipped = RandomBytes(100u * 1024u, 5u);
 	ASSERT_TRUE(Ddc.PutRecord("Test", MakeStaticKey(5u), MakeRecord({ MakeValue("F", flipped) }), &error));
@@ -1701,8 +1773,13 @@ TEST_F(DerivedDataCacheTest, VerifyDeletesCorruptFilesAndDanglingRecords)
 	EXPECT_GT(result.BytesDeleted, 100u * 1024u);
 
 	// What was sound is untouched, and a second pass finds nothing.
-	ExpectSameValues(Ddc.GetRecord("Test", CDerivedDataCache::ComputeKey(MakeStaticKey(1u), std::vector<SDdcInput>{ MakeInput("File", "/A.h", 1u, 1u) }))
-		.value_or(SDdcRecord()), good);
+	ExpectSameValues(
+		Ddc.GetRecord(
+			"Test",
+			CDerivedDataCache::ComputeKey(
+				MakeStaticKey(1u), std::vector<SDdcInput> { MakeInput("File", "/A.h", 1u, 1u) }))
+			.value_or(SDdcRecord()),
+		good);
 	EXPECT_EQ(Ddc.Verify().GetProblemCount(), 0u);
 	EXPECT_EQ(CountFiles(Root / "Records"), 2u);
 }
@@ -1732,10 +1809,13 @@ TEST_F(DerivedDataCacheTest, VerifyLeavesAValueThatCannotBeReadNowAndItsRecord)
 TEST_F(DerivedDataCacheTest, StatsCountFilesAndBytesPerKind)
 {
 	FString error;
-	ASSERT_TRUE(Ddc.Put("Test", MakeStaticKey(1u), std::vector<SDdcInput>{ MakeInput("File", "/A.h", 1u, 1u) },
-		MakeRecord({ MakeValue("Large", RandomBytes(100u * 1024u, 1u)) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.Put(
+		"Test", MakeStaticKey(1u), std::vector<SDdcInput> { MakeInput("File", "/A.h", 1u, 1u) },
+		MakeRecord({ MakeValue("Large", RandomBytes(100u * 1024u, 1u)) }), &error))
+		<< error.CStr();
 	ASSERT_TRUE(platform::WriteFileBytes(Ddc.GetTmpDir() / "left.tmp", RandomBytes(7u, 1u)));
-	ASSERT_TRUE(platform::WriteFileText(Root / "ToolVerdicts.txt", "# tools that failed a determinism check\nBlender 4.2.3\n\n"));
+	ASSERT_TRUE(platform::WriteFileText(
+		Root / "ToolVerdicts.txt", "# tools that failed a determinism check\nBlender 4.2.3\n\n"));
 
 	const SDdcStats stats = Ddc.GetStats();
 	EXPECT_EQ(stats.Manifests.Files, 1u);
@@ -1747,7 +1827,7 @@ TEST_F(DerivedDataCacheTest, StatsCountFilesAndBytesPerKind)
 	EXPECT_EQ(stats.Access.Files, 1u);
 	EXPECT_EQ(stats.Other.Files, 2u);   // FORMAT and ToolVerdicts.txt
 	EXPECT_EQ(stats.GetContentBytes(), stats.Manifests.Bytes + stats.Records.Bytes + stats.Values.Bytes);
-	EXPECT_EQ(Ddc.ReadToolVerdicts(), std::vector<FString>{ FString("Blender 4.2.3") });
+	EXPECT_EQ(Ddc.ReadToolVerdicts(), std::vector<FString> { FString("Blender 4.2.3") });
 }
 
 // The access log is the collector's only record of use (NTFS last-access times are unreliable): one
@@ -1784,6 +1864,7 @@ TEST_F(DerivedDataCacheTest, TheAccessLogNotesEachRecordOncePerInstanceAndDay)
 
 // ---------------- Value locations and record deletion (M6 decision 36) ----------------
 
+
 namespace
 {
 // The bytes a location names, decoded as its codec says: what the runtime's dispatcher and decoder will do.
@@ -1811,13 +1892,15 @@ std::vector<uint8> HalfZeroBytes (size_t Size, uint32 Seed)
 }
 }
 
+
 TEST_F(DerivedDataCacheTest, LocateValueNamesTheInlineBytesInsideTheRecordFile)
 {
 	FString error;
-	const std::vector<uint8> stored = RandomBytes(3000u, 1u);           // incompressible: inline, raw
-	const std::vector<uint8> compressed = RepetitiveBytes(40000u, 2u);  // compressible: inline, one zstd frame
+	const std::vector<uint8> stored = RandomBytes(3000u, 1u);            // incompressible: inline, raw
+	const std::vector<uint8> compressed = RepetitiveBytes(40000u, 2u);   // compressible: inline, one zstd frame
 	const hash::SContentHash key = MakeStaticKey(1u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Header", stored), MakeValue("Data", compressed) }), &error))
+	ASSERT_TRUE(
+		Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Header", stored), MakeValue("Data", compressed) }), &error))
 		<< error.CStr();
 
 	for (const EDdcRead read : { EDdcRead::MetadataOnly, EDdcRead::Values })
@@ -1853,10 +1936,11 @@ TEST_F(DerivedDataCacheTest, LocateValueNamesTheInlineBytesInsideTheRecordFile)
 TEST_F(DerivedDataCacheTest, LocateValueNamesAnExternalValuesFilePastItsHeader)
 {
 	FString error;
-	const std::vector<uint8> stored = RandomBytes(300u * 1024u, 3u);        // a raw .val file (codec 0)
-	const std::vector<uint8> compressed = HalfZeroBytes(800u * 1024u, 4u);  // a zstd .val file (codec 1)
+	const std::vector<uint8> stored = RandomBytes(300u * 1024u, 3u);         // a raw .val file (codec 0)
+	const std::vector<uint8> compressed = HalfZeroBytes(800u * 1024u, 4u);   // a zstd .val file (codec 1)
 	const hash::SContentHash key = MakeStaticKey(2u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Raw", stored), MakeValue("Packed", compressed) }), &error))
+	ASSERT_TRUE(
+		Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Raw", stored), MakeValue("Packed", compressed) }), &error))
 		<< error.CStr();
 	const std::optional<SDdcRecord> record = Ddc.GetRecord("Test", key, EDdcRead::MetadataOnly);
 	ASSERT_TRUE(record.has_value());
@@ -1866,7 +1950,8 @@ TEST_F(DerivedDataCacheTest, LocateValueNamesAnExternalValuesFilePastItsHeader)
 
 	const std::optional<SDdcValueLocation> raw = Ddc.LocateValue(view, "Raw");
 	ASSERT_TRUE(raw.has_value());
-	EXPECT_EQ((Root / raw->File.ToPath()).lexically_normal(), Ddc.GetValuePath(hash::HashContent(stored)).lexically_normal());
+	EXPECT_EQ(
+		(Root / raw->File.ToPath()).lexically_normal(), Ddc.GetValuePath(hash::HashContent(stored)).lexically_normal());
 	EXPECT_EQ(raw->Offset, 36u);
 	EXPECT_EQ(raw->Codec, EChunkCodec::None);
 	EXPECT_EQ(raw->StoredSize, stored.size());
@@ -1936,7 +2021,8 @@ TEST_F(DerivedDataCacheTest, DeleteRecordKeepsTheRecordWhileAValueFileItNamesCan
 
 	// Held open without FILE_SHARE_DELETE, as another program may: the value file cannot go, so the record stays and
 	// the call says so - with the record gone, the next Put would skip the file (its size is right) and name it again.
-	const HANDLE holder = CreateFileW(valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	const bool bDeletedWhileHeld = Ddc.DeleteRecord("Test", key);
 	CloseHandle(holder);
@@ -1959,12 +2045,16 @@ TEST_F(DerivedDataCacheTest, DeleteRecordIfDamagedLeavesWhatIsWholeAndDeletesWha
 {
 	FString error;
 	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 92u);
-	const SDdcRecord record = MakeRecord({ MakeValue("Header", RandomBytes(500u, 91u)), MakeValue("Data", largeValue) });
+	const SDdcRecord record =
+		MakeRecord({ MakeValue("Header", RandomBytes(500u, 91u)), MakeValue("Data", largeValue) });
 	const hash::SContentHash key = MakeStaticKey(9u);
 	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
 	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
 	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
-	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const auto identity = [] (const std::filesystem::path& Path)
+	{
+		return platform::Stat(Path).value_or(platform::SFileStat {}).Identity;
+	};
 	const platform::SFileIdentity recordIdentity = identity(recordPath);
 	const platform::SFileIdentity valueIdentity = identity(valuePath);
 	const std::vector<uint8> zeros(static_cast<size_t>(std::filesystem::file_size(valuePath)), 0u);
@@ -2026,12 +2116,16 @@ TEST_F(DerivedDataCacheTest, DeleteRecordIfDamagedAnswersFalseWhileAHandleRefuse
 {
 	FString error;
 	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 122u);
-	const SDdcRecord record = MakeRecord({ MakeValue("Header", RandomBytes(500u, 121u)), MakeValue("Data", largeValue) });
+	const SDdcRecord record =
+		MakeRecord({ MakeValue("Header", RandomBytes(500u, 121u)), MakeValue("Data", largeValue) });
 	const hash::SContentHash key = MakeStaticKey(12u);
 	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
 	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
 	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
-	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const auto identity = [] (const std::filesystem::path& Path)
+	{
+		return platform::Stat(Path).value_or(platform::SFileStat {}).Identity;
+	};
 	const platform::SFileIdentity recordIdentity = identity(recordPath);
 	const platform::SFileIdentity valueIdentity = identity(valuePath);
 	constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -2053,7 +2147,8 @@ TEST_F(DerivedDataCacheTest, DeleteRecordIfDamagedAnswersFalseWhileAHandleRefuse
 	{
 		for (const SHolder& holder : holders)
 		{
-			SCOPED_TRACE(::testing::Message() << holder.What << " on the " << (held == recordPath ? "record" : "value file"));
+			SCOPED_TRACE(
+				::testing::Message() << holder.What << " on the " << (held == recordPath ? "record" : "value file"));
 			const CHeldFile file(held, holder.Share, holder.Access);
 			ASSERT_TRUE(file.IsValid());
 			EXPECT_EQ(Ddc.DeleteRecordIfDamaged("Test", key), !holder.bRefusesTheLoads);
@@ -2075,14 +2170,15 @@ TEST_F(DerivedDataCacheTest, ADamagedFileThatAnotherPutReplacesBeforeItsDeleteSt
 {
 	FString error;
 	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 112u);
-	const SDdcRecord record = MakeRecord({ MakeValue("Header", RandomBytes(500u, 111u)), MakeValue("Data", largeValue) });
+	const SDdcRecord record =
+		MakeRecord({ MakeValue("Header", RandomBytes(500u, 111u)), MakeValue("Data", largeValue) });
 	const hash::SContentHash key = MakeStaticKey(11u);
 	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
 	struct SReplace
 	{
 		std::filesystem::path ValuePath;
 		std::filesystem::path RecordPath;
-		std::vector<uint8> Value;    // the whole files another put stores
+		std::vector<uint8> Value;   // the whole files another put stores
 		std::vector<uint8> Record;
 		uint32 Replaced = 0u;
 	};
@@ -2093,12 +2189,15 @@ TEST_F(DerivedDataCacheTest, ADamagedFileThatAnotherPutReplacesBeforeItsDeleteSt
 	const std::vector<uint8> zeros(replace.Value.size(), 0u);
 	const std::optional<SDdcRecord> metadata = Ddc.GetRecord("Test", key, EDdcRead::MetadataOnly);
 	ASSERT_TRUE(metadata.has_value());
-	const std::optional<SDdcValueLocation> location = Ddc.LocateValue(SDdcRecordView { "Test", key, &*metadata }, "Data");
+	const std::optional<SDdcValueLocation> location =
+		Ddc.LocateValue(SDdcRecordView { "Test", key, &*metadata }, "Data");
 	ASSERT_TRUE(location.has_value());
 	Ddc.SetRaceHookForTest([] (EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context)
 	{
 		SReplace& replace = *static_cast<SReplace*>(Context);
-		const std::vector<uint8>* whole = Path == replace.ValuePath ? &replace.Value : Path == replace.RecordPath ? &replace.Record : nullptr;
+		const std::vector<uint8>* whole = Path == replace.ValuePath ? &replace.Value
+			: Path == replace.RecordPath ? &replace.Record
+			: nullptr;
 		if (Window == EDdcRaceWindow::BeforeDelete && whole != nullptr && platform::WriteFileAtomic(Path, *whole))
 		{
 			++replace.Replaced;
@@ -2110,7 +2209,8 @@ TEST_F(DerivedDataCacheTest, ADamagedFileThatAnotherPutReplacesBeforeItsDeleteSt
 	// stored whole by the other before their deletes.
 	ASSERT_TRUE(platform::WriteFileBytes(replace.ValuePath, zeros));
 	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
-	EXPECT_EQ(replace.Replaced, 2u) << "the value file and the record, each replaced between its judgement and its delete";
+	EXPECT_EQ(replace.Replaced, 2u)
+		<< "the value file and the record, each replaced between its judgement and its delete";
 	EXPECT_TRUE(ReadBytes(replace.ValuePath) == replace.Value) << "the value file the other put stored was deleted";
 	EXPECT_TRUE(ReadBytes(replace.RecordPath) == replace.Record) << "the record the other put stored was deleted";
 	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
@@ -2144,8 +2244,12 @@ TEST_F(DerivedDataCacheTest, DeleteValueFileIfDamagedDeletesOnlyADamagedExternal
 	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 9u);
 	const std::vector<uint8> packedValue = HalfZeroBytes(800u * 1024u, 10u);
 	const hash::SContentHash key = MakeStaticKey(5u);
-	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Header", smallValue), MakeValue("Data", largeValue),
-		MakeValue("Packed", packedValue) }), &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.PutRecord(
+		"Test", key,
+		MakeRecord(
+			{ MakeValue("Header", smallValue), MakeValue("Data", largeValue), MakeValue("Packed", packedValue) }),
+		&error))
+		<< error.CStr();
 	const std::optional<SDdcRecord> record = Ddc.GetRecord("Test", key, EDdcRead::MetadataOnly);
 	ASSERT_TRUE(record.has_value());
 	const SDdcRecordView view { "Test", key, &*record };
@@ -2195,7 +2299,8 @@ TEST_F(DerivedDataCacheTest, DeleteValueFileIfDamagedDeletesOnlyADamagedExternal
 
 	// A damaged file held open without FILE_SHARE_DELETE stays, and the call says so; once let go, it goes.
 	rewrite(valuePath, std::vector<uint8>(whole.size(), 0u));
-	const HANDLE holder = CreateFileW(valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	const bool bGoneWhileHeld = Ddc.DeleteValueFileIfDamaged(*external);
 	CloseHandle(holder);
@@ -2221,7 +2326,8 @@ TEST(DerivedDataCacheDeathTest, ClosingWhileACallIsRunningAsserts)
 		CDerivedDataCache* ddc = new CDerivedDataCache();   // never deleted: the process dies in Close
 		const hash::SContentHash staticKey = MakeStaticKey(1u);
 		const std::vector<SDdcInput> inputs = { MakeInput("File", "/A.h", 1u, 1u) };
-		if (!ddc->Open(root) || !ddc->AddToManifest(staticKey, CDerivedDataCache::ComputeKey(staticKey, inputs), inputs))
+		if (!ddc->Open(root)
+			|| !ddc->AddToManifest(staticKey, CDerivedDataCache::ComputeKey(staticKey, inputs), inputs))
 		{
 			std::fputs("the store could not be set up\n", stderr);
 			return;

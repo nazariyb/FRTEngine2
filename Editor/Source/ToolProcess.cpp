@@ -49,7 +49,8 @@ bool CToolProcess::Start (FStringView CommandLine, const std::filesystem::path& 
 		return fail("cannot create a pipe");
 	}
 	SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0u);
-	HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING, 0u, nullptr);
+	HANDLE input =
+		CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING, 0u, nullptr);
 
 	STARTUPINFOEXW startup {};
 	startup.StartupInfo.cb = sizeof(startup.StartupInfo);
@@ -66,9 +67,11 @@ bool CToolProcess::Start (FStringView CommandLine, const std::filesystem::path& 
 	InitializeProcThreadAttributeList(nullptr, 1u, 0u, &attributeBytes);
 	std::vector<uint8> attributeStorage(attributeBytes);
 	const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
-	const bool bAttributes = input != INVALID_HANDLE_VALUE && InitializeProcThreadAttributeList(attributes, 1u, 0u, &attributeBytes);
-	if (bAttributes && UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
-		nullptr, nullptr))
+	const bool bAttributes =
+		input != INVALID_HANDLE_VALUE && InitializeProcThreadAttributeList(attributes, 1u, 0u, &attributeBytes);
+	if (bAttributes
+		&& UpdateProcThreadAttribute(
+			attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited), nullptr, nullptr))
 	{
 		startup.StartupInfo.cb = sizeof(startup);
 		startup.lpAttributeList = attributes;
@@ -82,9 +85,10 @@ bool CToolProcess::Start (FStringView CommandLine, const std::filesystem::path& 
 	// (MSBuild, the compiler) write UTF-8; a line in anything else is decoded as it arrives (ReadOutput).
 	FWideString command = ToWide(FString::Format("cmd.exe /d /s /c \"chcp 65001>nul & {}\"", CommandLine));
 	PROCESS_INFORMATION process {};
-	const BOOL started = CreateProcessW(nullptr, command.GetData(), nullptr, nullptr, TRUE,
-		CREATE_NO_WINDOW | CREATE_SUSPENDED | (startup.lpAttributeList != nullptr ? EXTENDED_STARTUPINFO_PRESENT : 0u), nullptr,
-		WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup.StartupInfo, &process);
+	const BOOL started = CreateProcessW(
+		nullptr, command.GetData(), nullptr, nullptr, TRUE,
+		CREATE_NO_WINDOW | CREATE_SUSPENDED | (startup.lpAttributeList != nullptr ? EXTENDED_STARTUPINFO_PRESENT : 0u),
+		nullptr, WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup.StartupInfo, &process);
 	if (bAttributes)
 	{
 		DeleteProcThreadAttributeList(attributes);
@@ -125,8 +129,8 @@ void CToolProcess::ReadOutput ()
 	{
 		DWORD available = 0u;
 		DWORD count = 0u;
-		if (!PeekNamedPipe(OutputRead, nullptr, 0u, nullptr, &available, nullptr) || available == 0u ||
-			!ReadFile(OutputRead, buffer, available < sizeof(buffer) ? available : sizeof(buffer), &count, nullptr))
+		if (!PeekNamedPipe(OutputRead, nullptr, 0u, nullptr, &available, nullptr) || available == 0u
+			|| !ReadFile(OutputRead, buffer, available < sizeof(buffer) ? available : sizeof(buffer), &count, nullptr))
 		{
 			return false;
 		}
@@ -159,8 +163,7 @@ void CToolProcess::ReadOutput ()
 		if (WaitForSingleObject(Process, 20u) != WAIT_TIMEOUT)
 		{
 			while (readAvailable())
-			{
-			}
+			{}
 			break;
 		}
 	}
@@ -225,7 +228,10 @@ FString CToolProcess::GetOutput () const
 	return Output + PendingLine.View();
 }
 
-bool StartDetached (const std::filesystem::path& Executable, FStringView Arguments, const std::filesystem::path& WorkingDir)
+bool StartDetached (
+	const std::filesystem::path& Executable,
+	FStringView Arguments,
+	const std::filesystem::path& WorkingDir)
 {
 	FString commandLine = QuoteArgument(Executable);
 	if (!Arguments.IsEmpty())
@@ -236,7 +242,8 @@ bool StartDetached (const std::filesystem::path& Executable, FStringView Argumen
 	STARTUPINFOW startup {};
 	startup.cb = sizeof(startup);
 	PROCESS_INFORMATION process {};
-	if (!CreateProcessW(Executable.c_str(), command.GetData(), nullptr, nullptr, FALSE, 0u, nullptr,
+	if (!CreateProcessW(
+		Executable.c_str(), command.GetData(), nullptr, nullptr, FALSE, 0u, nullptr,
 		WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup, &process))
 	{
 		return false;
@@ -252,7 +259,8 @@ int RunAndWait (const std::filesystem::path& Executable, FStringView Arguments, 
 	STARTUPINFOW startup {};
 	startup.cb = sizeof(startup);
 	PROCESS_INFORMATION process {};
-	if (!CreateProcessW(Executable.c_str(), command.GetData(), nullptr, nullptr, FALSE, 0u, nullptr,
+	if (!CreateProcessW(
+		Executable.c_str(), command.GetData(), nullptr, nullptr, FALSE, 0u, nullptr,
 		WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup, &process))
 	{
 		return -1;
@@ -271,7 +279,8 @@ bool StartCommand (FStringView CommandLine, const std::filesystem::path& Working
 	STARTUPINFOW startup {};
 	startup.cb = sizeof(startup);
 	PROCESS_INFORMATION process {};
-	if (!CreateProcessW(nullptr, command.GetData(), nullptr, nullptr, FALSE, bConsole ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW,
+	if (!CreateProcessW(
+		nullptr, command.GetData(), nullptr, nullptr, FALSE, bConsole ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW,
 		nullptr, WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup, &process))
 	{
 		return false;
@@ -283,7 +292,8 @@ bool StartCommand (FStringView CommandLine, const std::filesystem::path& Working
 
 bool StartEngineTool (FStringView Arguments)
 {
-	return StartCommand(QuoteArgument(paths::GetEngineDir() / "FRT.bat") + " " + Arguments, paths::GetEngineDir(), false);
+	return StartCommand(
+		QuoteArgument(paths::GetEngineDir() / "FRT.bat") + " " + Arguments, paths::GetEngineDir(), false);
 }
 
 FString QuoteArgument (const std::filesystem::path& Path)

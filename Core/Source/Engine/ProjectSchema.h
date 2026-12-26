@@ -43,23 +43,27 @@ enum class EProjectSchemaWrite : uint8
 };
 
 // MakeProjectSchema, then platform::WriteFileAtomic of <project>/Local/Schemas/frt.schema.json when its bytes differ.
-[[nodiscard]] FRT_CORE_API EProjectSchemaWrite WriteProjectSchema (const std::filesystem::path& ProjectRoot, FStringView Module,
+[[nodiscard]] FRT_CORE_API EProjectSchemaWrite WriteProjectSchema (
+	const std::filesystem::path& ProjectRoot,
+	FStringView Module,
 	FString* OutError = nullptr);
+
 
 struct SProjectSchemaHookDesc
 {
 	std::filesystem::path ProjectRoot;
-	const CGameModule* Module = nullptr;                        // the engine's (CEngine::GetGameModule); its types while IsLoaded
-	assets::EOwnerRole Role = assets::EOwnerRole::ReadOnly;     // how the host stands to the project (ClaimAssetOwnership)
-	bool bScripted = false;                                     // CAutomation::IsScriptedRun
+	const CGameModule* Module = nullptr;                      // the engine's (CEngine::GetGameModule); its types while IsLoaded
+	assets::EOwnerRole Role = assets::EOwnerRole::ReadOnly;   // how the host stands to the project (ClaimAssetOwnership)
+	bool bScripted = false;                                   // CAutomation::IsScriptedRun
 };
+
 
 class FRT_CORE_API CProjectSchemaHook final : private platform::IModuleReleaseListener
 {
 public:
 	// Adds itself as a module-release listener when it writes at all (IsEnabled); main thread.
 	explicit CProjectSchemaHook (SProjectSchemaHookDesc Desc);
-	~CProjectSchemaHook () override;
+	virtual ~CProjectSchemaHook () override;
 	CProjectSchemaHook (const CProjectSchemaHook&) = delete;
 	CProjectSchemaHook& operator= (const CProjectSchemaHook&) = delete;
 
@@ -68,6 +72,7 @@ public:
 	{
 		return Role == assets::EOwnerRole::Writer && !bScripted;
 	}
+
 	[[nodiscard]] bool IsEnabled () const noexcept { return bEnabled; }
 
 	// Writes the schema now if its bytes differ (the editor's start: the first load happened before the hook existed).
@@ -79,8 +84,12 @@ public:
 	[[nodiscard]] const FString& GetLastErrorText () const noexcept { return LastError; }
 
 private:
-	void OnModuleRelease (platform::EModuleReleasePhase /*Phase*/, const platform::SModuleImage& /*Image*/) override {}
-	void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override;
+	virtual void OnModuleRelease (
+		platform::EModuleReleasePhase /*Phase*/,
+		const platform::SModuleImage& /*Image*/) override
+	{}
+
+	virtual void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override;
 
 	SProjectSchemaHookDesc Desc;
 	bool bEnabled = false;

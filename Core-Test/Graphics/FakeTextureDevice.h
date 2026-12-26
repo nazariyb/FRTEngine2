@@ -66,12 +66,17 @@ struct SSyntheticTexture
 	}
 };
 
+
 /**
  * A Width x Height texture of MipCount mips (0: its full chain) in Space, its texels a pure function of Seed, its mean colour
  * (Seed / 256, 0.25, 0.5, 1). Fails the calling test (and returns no chunk) when the size plans no texture.
  */
-[[nodiscard]] inline SSyntheticTexture MakeSyntheticTexture (uint32 Width, uint32 Height, uint32 MipCount = 0u,
-	assets::ETextureColorSpace Space = assets::ETextureColorSpace::Srgb, uint32 Seed = 1u)
+[[nodiscard]] inline SSyntheticTexture MakeSyntheticTexture (
+	uint32 Width,
+	uint32 Height,
+	uint32 MipCount = 0u,
+	assets::ETextureColorSpace Space = assets::ETextureColorSpace::Srgb,
+	uint32 Seed = 1u)
 {
 	SSyntheticTexture texture;
 	FString error;
@@ -84,7 +89,8 @@ struct SSyntheticTexture
 	uint64 state = 0x9E3779B97F4A7C15ull * (Seed + 1u);
 	for (const assets::SCookedTextureMip& mip : texture.Plan.Mips)
 	{
-		std::vector<uint8>& tight = texture.TightMips.emplace_back(static_cast<size_t>(mip.Width) * mip.Height * assets::TextureBytesPerTexel);
+		std::vector<uint8>& tight =
+			texture.TightMips.emplace_back(static_cast<size_t>(mip.Width) * mip.Height * assets::TextureBytesPerTexel);
 		for (uint8& byte : tight)
 		{
 			state = state * 6364136223846793005ull + 1442695040888963407ull;
@@ -139,6 +145,7 @@ public:
 		Release,
 	};
 
+
 	struct SOp
 	{
 		EOp Op = EOp::Create;
@@ -147,6 +154,7 @@ public:
 		FString Name;
 		platform::SNativeFence Fence;
 	};
+
 
 	struct STexture
 	{
@@ -159,9 +167,10 @@ public:
 		uint32 WritesAtRelease = 0u;
 	};
 
+
 	// ---- graphics::ITextureDeviceOps ----
 
-	graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
+	virtual graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
 	{
 		const uint32 index = static_cast<uint32>(Textures.size());
 		Ops.push_back(SOp { EOp::Create, index, ~0u, FString(Desc.DebugName), {} });
@@ -180,10 +189,14 @@ public:
 		return graphics::STextureGpu { index, texture.Srv, texture.Gpu->GetNative() };
 	}
 
-	void Publish (graphics::STextureGpu Texture, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+	virtual void Publish (
+		graphics::STextureGpu Texture,
+		const platform::SNativeFence& Fence,
+		graphics::CRenderContext& Render) override
 	{
 		STexture* const texture = Find(Texture);
-		Ops.push_back(SOp { EOp::Publish, Texture.Index, Texture.Srv, texture != nullptr ? texture->Name : FString(), Fence });
+		Ops.push_back(
+			SOp { EOp::Publish, Texture.Index, Texture.Srv, texture != nullptr ? texture->Name : FString(), Fence });
 		if (texture == nullptr || texture->bReleased || texture->bPublished)
 		{
 			++Violations;
@@ -200,10 +213,11 @@ public:
 		}
 	}
 
-	void Release (graphics::STextureGpu Texture) override
+	virtual void Release (graphics::STextureGpu Texture) override
 	{
 		STexture* const texture = Find(Texture);
-		Ops.push_back(SOp { EOp::Release, Texture.Index, Texture.Srv, texture != nullptr ? texture->Name : FString(), {} });
+		Ops.push_back(
+			SOp { EOp::Release, Texture.Index, Texture.Srv, texture != nullptr ? texture->Name : FString(), {} });
 		if (texture == nullptr || texture->bReleased)
 		{
 			++Violations;
@@ -277,7 +291,9 @@ public:
 private:
 	[[nodiscard]] STexture* Find (graphics::STextureGpu Texture)
 	{
-		return Texture.Index < Textures.size() && Textures[Texture.Index].Srv == Texture.Srv ? &Textures[Texture.Index] : nullptr;
+		return Texture.Index < Textures.size() && Textures[Texture.Index].Srv == Texture.Srv
+			? &Textures[Texture.Index]
+			: nullptr;
 	}
 };
 }

@@ -138,7 +138,7 @@ SPrimaryAssetId Weapon (FStringView Name)
 
 // The barrier of a module replaced by itself, up to its resume: Inside runs while every request waits. With an empty image no
 // type goes; the assets of a type registered from Image are unloaded, and load again after the resume.
-void ReplaceModule (CStreamableTestWorld& World, TFunctionRef<void ()> Inside, const platform::SModuleImage& Image = {})
+void ReplaceModule (CStreamableTestWorld& World, TFunctionRef<void()> Inside, const platform::SModuleImage& Image = {})
 {
 	platform::SModuleReleaseSteps steps;
 	steps.DrainPool = [&World] { World.Pool.CancelAllAndDrain(); };
@@ -147,6 +147,7 @@ void ReplaceModule (CStreamableTestWorld& World, TFunctionRef<void ()> Inside, c
 	Inside();
 	World.Engine().OnModuleLoaded();
 }
+
 
 // The manager over the test world, its assets named by their numbers.
 class CBundleWorld
@@ -205,16 +206,19 @@ public:
 	}
 
 	[[nodiscard]] HAsset SlotOf (uint32 Number) const { return World.Table.Find(TestId(Number)); }
+
 	[[nodiscard]] EAssetState StateOf (uint32 Number) const
 	{
 		const HAsset slot = SlotOf(Number);
 		return World.Table.IsLive(slot) ? World.StateOf(slot) : EAssetState::Registered;
 	}
+
 	[[nodiscard]] uint32 PublicOf (uint32 Number) const
 	{
 		const HAsset slot = SlotOf(Number);
 		return World.Table.IsLive(slot) ? World.CountOf(slot, ESlotCount::Public) : 0u;
 	}
+
 	[[nodiscard]] uint32 ReadsOf (uint32 Number)
 	{
 		const auto it = Reads.find(World.FileOf(TestId(Number)));
@@ -249,7 +253,8 @@ public:
 		uint32 refs = 0u;
 		World.Table.ForEachLive([&] (HAsset Slot)
 		{
-			refs += World.CountOf(Slot, ESlotCount::Public) + World.CountOf(Slot, ESlotCount::Private) + World.CountOf(Slot, ESlotCount::InFlight);
+			refs += World.CountOf(Slot, ESlotCount::Public) + World.CountOf(Slot, ESlotCount::Private)
+				+ World.CountOf(Slot, ESlotCount::InFlight);
 		});
 		return refs;
 	}
@@ -259,17 +264,18 @@ public:
 	std::map<FString, uint32> Reads;   // per file
 };
 
+
 // A second residency pool, as a GPU pool is to the manager: it charges each slot of the type it is attached to the same few
 // bytes, from Finalize to Unload.
 class CFakePool final : public IResidencyPool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "Test.Gpu"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "Test.Gpu"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return Resident; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 
 	void Attach (CStreamableTestWorld& World, test::CTestAssetType& Type)
 	{
@@ -281,7 +287,8 @@ public:
 		};
 		Type.UnloadHook = [this] (const SUnloadContext& Ctx)
 		{
-			if (!Ctx.bSwapped && Charges.erase((static_cast<uint64>(Ctx.Owner.Generation) << 32u) | Ctx.Owner.Index) != 0u)
+			if (!Ctx.bSwapped
+				&& Charges.erase((static_cast<uint64>(Ctx.Owner.Generation) << 32u) | Ctx.Owner.Index) != 0u)
 			{
 				Resident -= ChargePerSlot;
 			}
@@ -320,7 +327,10 @@ TEST(BundleRequest, TwoHandlesOnOneWeaponHoldAndReleaseTheirOwnMembers)
 	EXPECT_EQ(NumbersOf(ui), Join({ { 1u }, ById({ 2u, 3u }) }));
 	EXPECT_EQ(NumbersOf(play), Join({ { 1u }, ById({ 3u, 4u }) }));
 	EXPECT_EQ(world.World.TextOf(ui.GetSlot(0u)), "asset 1");
-	const auto counts = [&] { return std::vector<uint32> { world.PublicOf(1u), world.PublicOf(2u), world.PublicOf(3u), world.PublicOf(4u) }; };
+	const auto counts = [&]
+	{
+		return std::vector<uint32> { world.PublicOf(1u), world.PublicOf(2u), world.PublicOf(3u), world.PublicOf(4u) };
+	};
 	EXPECT_EQ(counts(), (std::vector<uint32> { 2u, 1u, 2u, 1u }));
 
 	ui.Release();
@@ -347,7 +357,7 @@ TEST(BundleRequest, TheExpansionIsBreadthFirstUnderEachNameAndListsAnAssetOnce)
 	for (const bool bReversed : { false, true })
 	{
 		CBundleWorld world;
-		std::vector<std::function<void ()>> records {
+		std::vector<std::function<void()>> records {
 			[&] { world.AddBlobs(10u, 12u); },
 			[&] { world.AddBlobs(14u, 15u); },
 			[&] { world.AddModel(13u, { 4u }); },
@@ -361,12 +371,13 @@ TEST(BundleRequest, TheExpansionIsBreadthFirstUnderEachNameAndListsAnAssetOnce)
 			[&] { world.SetBundle(2u, "UI", { 15u }); },
 			[&] { world.SetBundle(3u, "World", { 1u, 11u }); },
 			[&] { world.SetBundle(3u, "UI", { 12u }); },
-			[&] { world.SetBundle(4u, "World", { 14u }); } };
+			[&] { world.SetBundle(4u, "World", { 14u }); }
+		};
 		if (bReversed)
 		{
 			std::reverse(records.begin(), records.end());
 		}
-		for (const std::function<void ()>& add : records)
+		for (const std::function<void()>& add : records)
 		{
 			add();
 		}
@@ -395,7 +406,8 @@ TEST(BundleRequest, WhatIsLeftOutIsSaidOncePerRequest)
 	world.AddBlobs(2u, 9u);
 	for (const uint32 weapon : { 1u, 5u })
 	{
-		world.World.AddAsset(TestId(weapon), test::STestAssetTypes::BlobIndex, { "a weapon" }, EChunkCodec::None, types.Weapon);
+		world.World.AddAsset(
+			TestId(weapon), test::STestAssetTypes::BlobIndex, { "a weapon" }, EChunkCodec::None, types.Weapon);
 		world.AddWeapon(weapon, weapon == 1u ? "Rifle" : "Bow");
 		world.SetBundle(weapon, "UI", { 2u });
 		world.World.Catalog.SetOmittedBundleMembers(TestId(weapon), "UI", { TestId(8u), TestId(100u) });
@@ -410,7 +422,8 @@ TEST(BundleRequest, WhatIsLeftOutIsSaidOncePerRequest)
 	const FString unknown = FString::Format("{:016x}, which names no asset", TestId(100u).Value);
 	const auto check = [&] (uint32 Requests)
 	{
-		EXPECT_EQ(CountLines(capture, "declares the bundle Typo", log::ELevel::Warning), Requests) << Describe(capture).CStr();
+		EXPECT_EQ(CountLines(capture, "declares the bundle Typo", log::ELevel::Warning), Requests)
+			<< Describe(capture).CStr();
 		EXPECT_EQ(CountLines(capture, shipped, log::ELevel::Info), Requests) << Describe(capture).CStr();
 		EXPECT_EQ(CountLines(capture, unknown, log::ELevel::Warning), Requests) << Describe(capture).CStr();
 		EXPECT_EQ(CountLines(capture, "the bundle World"), 0u) << "declared, without members";
@@ -553,7 +566,8 @@ TEST(BundleRequest, AdmissionDecidesForTheWholeExpansion)
 	}
 	EXPECT_FALSE(handle.IsComplete());
 	EXPECT_EQ(world.World.Get().GetStats().AdmissionWaiting, 1u);
-	EXPECT_EQ(world.World.Fake.GetIssuedGroupCount(), issued) << "the primary asset's own pool has room: held with its members";
+	EXPECT_EQ(world.World.Fake.GetIssuedGroupCount(), issued)
+		<< "the primary asset's own pool has room: held with its members";
 	EXPECT_EQ(world.CountRefs(), 4u) << "5's, and the held request's on the slots kept for its three";
 
 	world.SetBundle(1u, "UI", { 3u, 4u });
@@ -581,7 +595,13 @@ TEST(BundleRequest, AdmissionDecidesForTheWholeExpansion)
 // again, or a raised priority without it - admits what the bundle lists now.
 TEST(BundleRequest, WhatAdmissionHoldsIsReadAgainOnceAModuleIsBack)
 {
-	enum class EFirst : uint8 { Resume, Priority, Wait, Frame };
+	enum class EFirst : uint8
+	{
+		Resume,
+		Priority,
+		Wait,
+		Frame
+	};
 	for (const EFirst first : { EFirst::Resume, EFirst::Priority, EFirst::Wait, EFirst::Frame })
 	{
 		SCOPED_TRACE(static_cast<uint32>(first));
@@ -664,6 +684,7 @@ TEST(BundleRequest, AnExpansionWithItsClosuresIsOneBatch)
 	EXPECT_FALSE(handle.HasFailures());
 }
 
+
 namespace
 {
 struct SDeterministicRun
@@ -672,6 +693,7 @@ struct SDeterministicRun
 	std::vector<uint64> Orders;      // the order the reads completed in
 	uint64 Waits = 0u;
 };
+
 
 // LoadPrimaries with bundles in frame 1, its bundles changed while it loads (2), a second request (3), the bundles changed
 // back in part (4), a transition between two sets (5), a member added to a live bundle (6), until frame 14.
@@ -706,7 +728,8 @@ SDeterministicRun RunBundleScript (uint64 Seed)
 		world.World.Pump();
 		for (const SStreamableChange& change : world.World.Get().GetChanges())
 		{
-			result.Sequence.push_back(FString::Format("{}:{}:{}", world.World.Frame, NumberOf(change.Id), static_cast<int>(change.Change)));
+			result.Sequence.push_back(
+				FString::Format("{}:{}:{}", world.World.Frame, NumberOf(change.Id), static_cast<int>(change.Change)));
 		}
 	};
 	CLoadSet before("Before");
@@ -752,6 +775,7 @@ SDeterministicRun RunBundleScript (uint64 Seed)
 }
 }
 
+
 TEST(BundleRequest, FiftySeedsPublishARequestItsChangesAndATransitionInOneOrder)
 {
 	const SDeterministicRun first = RunBundleScript(1u);
@@ -774,7 +798,11 @@ TEST(BundleRequest, FiftySeedsPublishARequestItsChangesAndATransitionInOneOrder)
 TEST(BundleRequest, TryGetFindsAPrimaryAssetWhileARequestKeepsItLoaded)
 {
 	// A budget of one byte: what nothing holds is evicted in the next Pump.
-	CBundleWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep, .CpuDataBudgetBytes = 1u, .SoftCacheMinFrames = 0u });
+	CBundleWorld world(SStreamableWorldDesc {
+		.Mode = CFakeIoBackend::EMode::ManualStep,
+		.CpuDataBudgetBytes = 1u,
+		.SoftCacheMinFrames = 0u
+	});
 	world.AddWeapon(1u, "Rifle");
 	world.World.Catalog.AddFormerPrimary(Alias, "Musket", TestId(1u));
 	EXPECT_FALSE(world.Manager.TryGetSlot(Weapon("Rifle")).IsValid());
@@ -857,7 +885,8 @@ TEST(BundleRequest, LoadPrimaryOfSomethingElseIsACompletedFailedHandle)
 		EXPECT_TRUE(unknown.HasFailures());
 		EXPECT_TRUE(again.HasFailures());
 		EXPECT_EQ(world.World.StateOf(unknown.GetSlot(0u)), EAssetState::Failed);
-		EXPECT_EQ(CountLines(capture, bDev ? "LOAD001" : "LOAD003"), 2u) << "one per spelling: " << Describe(capture).CStr();
+		EXPECT_EQ(CountLines(capture, bDev ? "LOAD001" : "LOAD003"), 2u)
+			<< "one per spelling: " << Describe(capture).CStr();
 		EXPECT_EQ(CountLines(capture, "the name BundleTest.Weapon:Sword names no asset"), 1u);
 		CStreamableHandle third = world.Manager.LoadPrimary(Weapon("Sword"));
 		EXPECT_EQ(CountLines(capture, "the name BundleTest.Weapon:Sword names no asset"), 1u) << "asked again: silent";
@@ -1066,7 +1095,12 @@ TEST(BundleRequest, LoadRowsReadsATableOnce)
 {
 	CBundleWorld world;
 	world.AddBlobs(1u, 2u);
-	const SRowKey rows[] = { SRowKey { TestId(2u), 5u }, SRowKey { TestId(1u), 1u }, SRowKey {}, SRowKey { TestId(2u), 9u } };
+	const SRowKey rows[] = {
+		SRowKey { TestId(2u), 5u },
+		SRowKey { TestId(1u), 1u },
+		SRowKey {},
+		SRowKey { TestId(2u), 9u }
+	};
 	CStreamableHandle handle = world.Manager.LoadRows(rows);
 	ASSERT_TRUE(world.Finish(handle));
 	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 2u, 1u })) << "the tables, as the rows first name them";
@@ -1076,6 +1110,7 @@ TEST(BundleRequest, LoadRowsReadsATableOnce)
 }
 
 // ---------------- ChangeBundles ----------------
+
 
 namespace
 {
@@ -1093,6 +1128,7 @@ void AddRifle (CBundleWorld& World)
 	World.SetBundle(1u, "Empty", {});
 }
 }
+
 
 // UI to World: 3, which both have, keeps its slot, its ref and its payload throughout; 2 stays until 4 is there; 4 alone is
 // read. The callback registered while it was complete runs in the next Pump, the one registered during the change after it.
@@ -1208,10 +1244,8 @@ TEST(BundleRequest, TwoChangesBeforeItIsCompleteCompleteItOnce)
 	world.Manager.ChangeBundles(handle, { "Extra" }, {});
 	ASSERT_TRUE(world.WaitForReads(2u));
 	ASSERT_TRUE(world.World.Fake.CompleteNext());
-	ASSERT_TRUE(world.World.Get().PumpUntil([&]
-	{
-		return (world.StateOf(4u) == EAssetState::Ready) != (world.StateOf(5u) == EAssetState::Ready);
-	}, 10.0));
+	ASSERT_TRUE(world.World.Get().PumpUntil(
+		[&] { return (world.StateOf(4u) == EAssetState::Ready) != (world.StateOf(5u) == EAssetState::Ready); }, 10.0));
 	world.World.Pump();
 	EXPECT_FALSE(handle.IsComplete());
 	EXPECT_EQ(world.PublicOf(2u), 1u);
@@ -1331,7 +1365,8 @@ TEST(BundleRequest, AChangeThatChangesNothingIsNone)
 	handle.OnComplete([&] (CStreamableHandle&) { ++runs; });
 	world.World.Pump();
 	EXPECT_EQ(runs, 1u);
-	EXPECT_LE(world.World.Fake.GetIssuedGroupCount(), issued + 1u) << "at most the weapon's own reload, which its record's change asks for";
+	EXPECT_LE(world.World.Fake.GetIssuedGroupCount(), issued + 1u)
+		<< "at most the weapon's own reload, which its record's change asks for";
 }
 
 // The same for requests that admission holds: neither goes behind the one asked for after it, though the held one of the two
@@ -1383,7 +1418,8 @@ TEST(BundleRequest, AChangeWhileAModuleIsReplacedTakesEffectWhenItIsBack)
 		EXPECT_EQ(world.StateOf(4u), EAssetState::Registered);
 		FString explained;
 		world.World.Get().ExplainResidency(TestId(2u), explained);
-		EXPECT_TRUE(explained.Contains("a bundle of BundleTest.Weapon:Rifle it no longer asks for")) << explained.CStr();
+		EXPECT_TRUE(explained.Contains("a bundle of BundleTest.Weapon:Rifle it no longer asks for"))
+			<< explained.CStr();
 	});
 	ASSERT_TRUE(world.Finish(handle));
 	EXPECT_EQ(NumbersOf(handle), Join({ { 1u }, ById({ 3u, 4u }) }));
@@ -1433,9 +1469,16 @@ TEST(BundleRequest, AHandleWithoutBundlesOfItsOwnIsRefused)
 	{
 		ASSERT_TRUE(world.Finish(*handle));
 	}
-	const std::pair<CStreamableHandle*, FStringView> refused[] = { { &plain, "plain assets" }, { &query, "a query's request" }, { &rows, "plain assets" },
-		{ &combined, "plain assets" }, { &combinedEarly, "a combined request" }, { &released, "empty, released or cancelled" },
-		{ &cancelled, "empty, released or cancelled" }, { &empty, "empty, released or cancelled" } };
+	const std::pair<CStreamableHandle*, FStringView> refused[] = {
+		{ &plain, "plain assets" },
+		{ &query, "a query's request" },
+		{ &rows, "plain assets" },
+		{ &combined, "plain assets" },
+		{ &combinedEarly, "a combined request" },
+		{ &released, "empty, released or cancelled" },
+		{ &cancelled, "empty, released or cancelled" },
+		{ &empty, "empty, released or cancelled" }
+	};
 	for (const auto& [handle, why] : refused)
 	{
 		test::CLogCapture capture;
@@ -1579,7 +1622,8 @@ TEST(BundleRequest, EndingARequestDuringAChangeLetsEverythingGo)
 		{
 			EXPECT_EQ(world.PublicOf(number), 0u) << way << " " << number;
 		}
-		EXPECT_EQ(world.CountRefs(), way == 1u ? 0u : 1u) << way << ": what is left is the stopped load's own ref on what it needs";
+		EXPECT_EQ(world.CountRefs(), way == 1u ? 0u : 1u)
+			<< way << ": what is left is the stopped load's own ref on what it needs";
 		world.World.Pump();
 		EXPECT_EQ(world.CountRefs(), 0u) << way;
 		EXPECT_EQ(world.StateOf(4u), EAssetState::Registered);
@@ -1682,8 +1726,9 @@ TEST(BundleRequest, CombineHoldsATransientsSlot)
 	SAssetHeapBlock bytes = world.World.Heap.Allocate(4u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 	std::memcpy(bytes.GetData(), "made", 4u);
 	std::vector<CStreamableHandle> sources;
-	sources.push_back(world.World.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", 1u }, test::STestAssetTypes::BlobIndex,
-		reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u), {}, ETransientPublish::Now));
+	sources.push_back(world.World.Engine().RegisterTransient(
+		SDerivedIdentity { "Test.Transient", 1u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId,
+		std::span<const SAssetHeapBlock>(&bytes, 1u), {}, ETransientPublish::Now));
 	sources.push_back(world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) }));
 	const HAsset transient = sources[0].GetSlot(0u);
 	ASSERT_TRUE(transient.IsValid());
@@ -1757,7 +1802,8 @@ TEST(BundleRequest, CombinePinsWhatItsSourcesStillLoad)
 	for (uint32 number = 1u; number <= 4u; ++number)
 	{
 		EXPECT_EQ(world.StateOf(number), EAssetState::Reading) << number;
-		EXPECT_EQ(world.World.CountOf(world.SlotOf(number), ESlotCount::InFlight), 1u) << number << ": pinned, as a closure is while it loads";
+		EXPECT_EQ(world.World.CountOf(world.SlotOf(number), ESlotCount::InFlight), 1u)
+			<< number << ": pinned, as a closure is while it loads";
 	}
 	ASSERT_TRUE(world.FinishByHand(all));
 	EXPECT_FALSE(all.HasFailures());
@@ -1799,7 +1845,8 @@ TEST(BundleRequest, AnUnknownIdFailsAfterTheLoadsAskedForBeforeIt)
 	CBundleWorld world;
 	world.AddBlobs(1u, 3u);
 	world.World.Engine().SetDeterministic(true, 0u);
-	CStreamableHandle handle = world.World.Get().Request(std::vector<SAssetId64> { TestId(1u), TestId(2u), TestId(99u), TestId(3u) });
+	CStreamableHandle handle =
+		world.World.Get().Request(std::vector<SAssetId64> { TestId(1u), TestId(2u), TestId(99u), TestId(3u) });
 	std::vector<uint32> order;
 	for (uint32 frame = 0u; frame < 5u; ++frame)
 	{
@@ -1854,8 +1901,8 @@ TEST(BundleRequest, AWaitForAHeldRequestTakesWhatALaterOneLoadsToItsPlace)
 	{
 		UnknownName,   // no primary asset is called that
 		UnknownId,
-		Reserved,      // known only while a later request, held too, reserved its slot
-		Loading,       // known only until the later one loaded it, with what it needs
+		Reserved,   // known only while a later request, held too, reserved its slot
+		Loading,    // known only until the later one loaded it, with what it needs
 	};
 	for (const EAsset asset : { EAsset::UnknownName, EAsset::UnknownId, EAsset::Reserved, EAsset::Loading })
 	{
@@ -1868,7 +1915,8 @@ TEST(BundleRequest, AWaitForAHeldRequestTakesWhatALaterOneLoadsToItsPlace)
 
 		const auto ask = [&] (ELoadPriority Priority)
 		{
-			return asset == EAsset::UnknownName ? world.Manager.LoadPrimary(Weapon("Sword"), { "UI" }, Priority)
+			return asset == EAsset::UnknownName
+				? world.Manager.LoadPrimary(Weapon("Sword"), { "UI" }, Priority)
 				: world.World.Get().Request(std::vector<SAssetId64> { TestId(4u) }, Priority);
 		};
 		CStreamableHandle first = ask(ELoadPriority::Normal);
@@ -1893,24 +1941,30 @@ TEST(BundleRequest, AWaitForAHeldRequestTakesWhatALaterOneLoadsToItsPlace)
 		}
 		world.World.Catalog.Remove(TestId(4u));
 		std::vector<uint32> finalized;
-		world.World.Types.Model.FinalizeHook = [&] (const SFinalizeContext& Ctx) { finalized.push_back(NumberOf(Ctx.Id)); };
+		world.World.Types.Model.FinalizeHook = [&] (const SFinalizeContext& Ctx)
+		{
+			finalized.push_back(NumberOf(Ctx.Id));
+		};
 		world.World.Types.Blob.FinalizeHook = world.World.Types.Model.FinalizeHook;
 
 		EXPECT_TRUE(first.WaitUntilComplete(10.0));
 		world.World.Types.Model.FinalizeHook = nullptr;
 		world.World.Types.Blob.FinalizeHook = nullptr;
 		EXPECT_EQ(first.HasFailures(), asset != EAsset::Loading);
-		EXPECT_EQ(finalized, asset == EAsset::Loading ? std::vector<uint32>({ 5u, 4u }) : std::vector<uint32>()) << "what it needs, then itself";
+		EXPECT_EQ(finalized, asset == EAsset::Loading ? std::vector<uint32>({ 5u, 4u }) : std::vector<uint32>())
+			<< "what it needs, then itself";
 		later.Cancel();
 	}
 }
 
 // ---------------- Loads that start again ----------------
 
+
 namespace
 {
 uint8 GModuleBytes[16];   // a module's image: a type is the module's because it was registered from it
 }
+
 
 // What a module's release unloaded loads again when the module is back. The requests that wait for it were made before that: one
 // combined while the module was away, one that was loading when it went, and one whose bundles changed meanwhile to ones that
@@ -1918,15 +1972,20 @@ uint8 GModuleBytes[16];   // a module's image: a type is the module's because it
 // load in that request's place.
 TEST(BundleRequest, ADeterministicWaitEndsForWhatLoadsAgainOnceAModuleIsBack)
 {
-	enum class ERequest : uint8 { Combined, Loading, Changed };
+	enum class ERequest : uint8
+	{
+		Combined,
+		Loading,
+		Changed
+	};
 	for (const ERequest which : { ERequest::Combined, ERequest::Loading, ERequest::Changed })
 	{
 		SCOPED_TRACE(static_cast<uint32>(which));
 		test::CTestAssetType gadget { test::CTestAssetType::EKind::Model, "BundleTest.Gadget" };
 		const platform::SModuleImage image { GModuleBytes, GModuleBytes + sizeof(GModuleBytes) };
 		CBundleWorld world;
-		const EAssetTypeIndex type = world.World.Types.Registry.RegisterModuleType(gadget.GetInfoRef(),
-			reflect::SRegisterContext { image, platform::SCodeStamp {}, "BundleTest" });
+		const EAssetTypeIndex type = world.World.Types.Registry.RegisterModuleType(
+			gadget.GetInfoRef(), reflect::SRegisterContext { image, platform::SCodeStamp {}, "BundleTest" });
 		ASSERT_NE(type, EAssetTypeIndex::Invalid);
 		world.World.AddAsset(TestId(2u), type, { "a part" });
 		world.World.AddAsset(TestId(1u), type, { FString::Format("a gadget hard {}", TestGuid(2u).ToString()) });
@@ -1965,7 +2024,8 @@ TEST(BundleRequest, ADeterministicWaitEndsForWhatLoadsAgainOnceAModuleIsBack)
 		{
 			continue;
 		}
-		EXPECT_TRUE(static_cast<const test::STestModel*>(assets::detail::GetPayload(waited.GetSlot(0u)))->bDepsSettled) << "what it needs came first";
+		EXPECT_TRUE(static_cast<const test::STestModel*>(assets::detail::GetPayload(waited.GetSlot(0u)))->bDepsSettled)
+			<< "what it needs came first";
 	}
 }
 
@@ -1979,10 +2039,12 @@ TEST(BundleRequest, ADeterministicWaitEndsForAFailedAssetThatLoadsAgain)
 		world.AddBlobs(1u, 2u);
 		world.World.Provider.SetFailed(TestId(1u), "the test builder refuses it");
 		world.World.Engine().SetDeterministic(true, 2u);
-		CStreamableHandle failed = world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) }, ELoadPriority::High);
+		CStreamableHandle failed =
+			world.World.Get().Request(std::vector<SAssetId64> { TestId(1u) }, ELoadPriority::High);
 		ASSERT_TRUE(world.Finish(failed));
 		ASSERT_EQ(world.StateOf(1u), EAssetState::Failed);
-		CStreamableHandle both = world.World.Get().Request(std::vector<SAssetId64> { TestId(2u), TestId(1u) }, ELoadPriority::High);
+		CStreamableHandle both =
+			world.World.Get().Request(std::vector<SAssetId64> { TestId(2u), TestId(1u) }, ELoadPriority::High);
 		world.World.Provider.SetReady(TestId(1u));
 		CStreamableHandle again;
 		if (bChanged)
@@ -2019,7 +2081,8 @@ TEST(BundleRequest, AWaitOnAnUnfinishedRequestIsOneSynchronousLoad)
 	CStreamableHandle handle = world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" });
 	EXPECT_TRUE(handle.WaitUntilComplete(10.0));
 	EXPECT_EQ(loads(), 1u);
-	EXPECT_EQ(CountLines(capture, FString::Format("BundleRequestTest.cpp:{}", line), log::ELevel::Warning), 1u) << Describe(capture).CStr();
+	EXPECT_EQ(CountLines(capture, FString::Format("BundleRequestTest.cpp:{}", line), log::ELevel::Warning), 1u)
+		<< Describe(capture).CStr();
 	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u);
 	EXPECT_TRUE(handle.WaitUntilComplete(10.0));
 	EXPECT_EQ(loads(), 1u) << "nothing to wait for";
@@ -2064,7 +2127,8 @@ TEST(BundleRequest, OneLoadNowIsOneSynchronousLoad)
 	CBundleWorld world;
 	world.AddBlobs(1u, 2u);
 	world.AddWeapon(3u, "Rifle");
-	world.World.Catalog.Add(TestId(2u), test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Data/B.bin");
+	world.World.Catalog.Add(
+		TestId(2u), test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Data/B.bin");
 	const auto loads = [&] { return world.World.Get().GetStats().SyncLoadsInGameplay; };
 	constexpr SAssetRefConst byGuid = FRT_ASSET("a56c0000010000000000000000000001", "/Project/Test/hint");   // TestGuid(1)
 	constexpr SAssetRefConst byPath = FRT_ASSET("/Project/Data/B.bin");
@@ -2099,7 +2163,8 @@ TEST(BundleRequest, TheDiagnosticsNameTheBundleAndThePrimaryAssetARequestHoldsAn
 	FString dump;
 	world.World.Get().DumpLoaded(dump);
 	uint32 named = 0u;
-	for (uint32 at = dump.Find("as bundle UI of BundleTest.Weapon:Rifle"); at != FStringView::NotFound; at = dump.Find("as bundle UI of BundleTest.Weapon:Rifle", at + 1u))
+	for (uint32 at = dump.Find("as bundle UI of BundleTest.Weapon:Rifle"); at != FStringView::NotFound;
+		at = dump.Find("as bundle UI of BundleTest.Weapon:Rifle", at + 1u))
 	{
 		++named;
 	}

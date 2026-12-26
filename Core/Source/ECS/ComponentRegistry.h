@@ -26,23 +26,23 @@ inline constexpr ComponentId InvalidComponentId = (std::numeric_limits<Component
 struct SComponentInfo
 {
 	/** Compact, runtime-assigned. Storage and queries only - never serialized. */
-	ComponentId  Id = InvalidComponentId;
+	ComponentId Id = InvalidComponentId;
 
 	/**
 	 * Stable across builds and runs. This is what a saved scene references. Once registered, it
 	 * views the registry's own NUL-terminated copy, which outlives the module that registered it.
 	 */
-	FStringView  Name;
+	FStringView Name;
 
-	uint32       Size = 0u;
-	uint32       Alignment = 0u;
+	uint32 Size = 0u;
+	uint32 Alignment = 0u;
 
 	/**
 	 * Whether the type can be relocated with a raw copy. Pools currently require this
 	 * (see TComponentPool's static_assert); the flag is recorded so the check can move
 	 * to runtime once non-trivial components are supported through MoveRange.
 	 */
-	bool         bTriviallyRelocatable = false;
+	bool bTriviallyRelocatable = false;
 
 	/** Null until a component needs non-trivial construction / relocation / teardown. */
 	void (*Construct)(void* InDest, uint32 InCount) = nullptr;
@@ -97,13 +97,13 @@ public:
 	/** Names are copied into fixed storage; a longer one asserts. */
 	static constexpr uint32 MaxNameLength = 63u;
 
-	static CComponentRegistry& Get();
+	static CComponentRegistry& Get ();
 
 	/**
 	 * Returns the existing id if Name is already registered. A type released with its
 	 * module takes InInfo's layout and functions: none of its pools outlived the module.
 	 */
-	ComponentId Register(const SComponentInfo& InInfo);
+	ComponentId Register (const SComponentInfo& InInfo);
 
 	/**
 	 * A module whose image is InImage (platform::GetModuleImage) is about to unload. Every type it
@@ -111,44 +111,45 @@ public:
 	 * binds it again. Every pool of such a type must already be gone - a world the module
 	 * populated is destroyed before the module unloads (CGameModule).
 	 */
-	void ReleaseModule(const platform::SModuleImage& InImage);
+	void ReleaseModule (const platform::SModuleImage& InImage);
 
-	const SComponentInfo* Find(ComponentId InId) const;
-	const SComponentInfo* FindByName(FStringView InName) const;
+	const SComponentInfo* Find (ComponentId InId) const;
+	const SComponentInfo* FindByName (FStringView InName) const;
 
 	/** False for a type whose registrant was released and that nothing registered since. */
-	bool IsBound(ComponentId InId) const { return InId < Count && Registrants[InId] != nullptr; }
+	bool IsBound (ComponentId InId) const { return InId < Count && Registrants[InId] != nullptr; }
 
-	uint32 GetCount() const { return Count; }
+	uint32 GetCount () const { return Count; }
 
 private:
-	CComponentRegistry() = default;
+	CComponentRegistry () = default;
 
 	SComponentInfo Components[MaxComponentTypes] = {};
-	char           Names[MaxComponentTypes][MaxNameLength + 1u] = {};
+	char Names[MaxComponentTypes][MaxNameLength + 1u] = {};
 	/** The name literal the binding registrant passed: an address in its image. Null once released. */
-	const void*    Registrants[MaxComponentTypes] = {};
-	uint32         Count = 0u;
+	const void* Registrants[MaxComponentTypes] = {};
+	uint32 Count = 0u;
 };
 
 
 namespace detail
 {
 template <class T>
-SComponentInfo MakeComponentInfo()
+SComponentInfo MakeComponentInfo ()
 {
-	static_assert(TComponentTraits<T>::bDefined,
+	static_assert(
+		TComponentTraits<T>::bDefined,
 		"Component type is missing FRT_DECLARE_COMPONENT - it needs a stable name for serialization");
 
 	SComponentInfo info;
-	info.Name                  = TComponentTraits<T>::Name;
-	info.Size                  = static_cast<uint32>(sizeof(T));
-	info.Alignment             = static_cast<uint32>(alignof(T));
+	info.Name = TComponentTraits<T>::Name;
+	info.Size = static_cast<uint32>(sizeof(T));
+	info.Alignment = static_cast<uint32>(alignof(T));
 	info.bTriviallyRelocatable = std::is_trivially_copyable_v<T>;
 
 	if constexpr (!std::is_trivially_default_constructible_v<T>)
 	{
-		info.Construct = [](void* InDest, uint32 InCount)
+		info.Construct = [] (void* InDest, uint32 InCount)
 		{
 			T* dest = static_cast<T*>(InDest);
 			for (uint32 i = 0u; i < InCount; ++i)
@@ -160,7 +161,7 @@ SComponentInfo MakeComponentInfo()
 
 	if constexpr (!std::is_trivially_copyable_v<T>)
 	{
-		info.MoveRange = [](void* InDest, void* InSource, uint32 InCount)
+		info.MoveRange = [] (void* InDest, void* InSource, uint32 InCount)
 		{
 			T* dest = static_cast<T*>(InDest);
 			T* source = static_cast<T*>(InSource);
@@ -174,7 +175,7 @@ SComponentInfo MakeComponentInfo()
 
 	if constexpr (!std::is_trivially_destructible_v<T>)
 	{
-		info.Destruct = [](void* InDest, uint32 InCount)
+		info.Destruct = [] (void* InDest, uint32 InCount)
 		{
 			T* dest = static_cast<T*>(InDest);
 			for (uint32 i = 0u; i < InCount; ++i)
@@ -194,7 +195,7 @@ SComponentInfo MakeComponentInfo()
  * but both route through the one registry, so both end up holding the same id.
  */
 template <class T>
-ComponentId GetComponentId()
+ComponentId GetComponentId ()
 {
 	static const ComponentId id = CComponentRegistry::Get().Register(detail::MakeComponentInfo<T>());
 	return id;

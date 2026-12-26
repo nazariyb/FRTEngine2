@@ -3,43 +3,43 @@
 
 namespace frt
 {
-bool CHierarchy::HasParent(EntityId InEntity) const
+bool CHierarchy::HasParent (EntityId InEntity) const
 {
 	const Comp_Parent* parent = ParentPool.TryGet(InEntity);
 	return parent != nullptr && parent->Parent != InvalidEntity;
 }
 
-EntityId CHierarchy::GetParent(EntityId InEntity) const
+EntityId CHierarchy::GetParent (EntityId InEntity) const
 {
 	const Comp_Parent* parent = ParentPool.TryGet(InEntity);
 	return parent != nullptr ? parent->Parent : InvalidEntity;
 }
 
-uint16 CHierarchy::GetDepth(EntityId InEntity) const
+uint16 CHierarchy::GetDepth (EntityId InEntity) const
 {
 	const Comp_Parent* parent = ParentPool.TryGet(InEntity);
 	return parent != nullptr ? parent->Depth : 0u;
 }
 
-EntityId CHierarchy::GetFirstChild(EntityId InEntity) const
+EntityId CHierarchy::GetFirstChild (EntityId InEntity) const
 {
 	const Comp_Children* children = ChildrenPool.TryGet(InEntity);
 	return children != nullptr ? children->FirstChild : InvalidEntity;
 }
 
-EntityId CHierarchy::GetNextSibling(EntityId InEntity) const
+EntityId CHierarchy::GetNextSibling (EntityId InEntity) const
 {
 	const Comp_Parent* parent = ParentPool.TryGet(InEntity);
 	return parent != nullptr ? parent->NextSibling : InvalidEntity;
 }
 
-uint32 CHierarchy::GetChildCount(EntityId InEntity) const
+uint32 CHierarchy::GetChildCount (EntityId InEntity) const
 {
 	const Comp_Children* children = ChildrenPool.TryGet(InEntity);
 	return children != nullptr ? children->Count : 0u;
 }
 
-bool CHierarchy::IsAncestorOf(EntityId InAncestor, EntityId InDescendant) const
+bool CHierarchy::IsAncestorOf (EntityId InAncestor, EntityId InDescendant) const
 {
 	if (InAncestor == InvalidEntity || InDescendant == InvalidEntity)
 	{
@@ -66,7 +66,7 @@ bool CHierarchy::IsAncestorOf(EntityId InAncestor, EntityId InDescendant) const
 }
 
 
-bool CHierarchy::SetParent(EntityId InChild, EntityId InParent)
+bool CHierarchy::SetParent (EntityId InChild, EntityId InParent)
 {
 	if (!InChild.IsValid())
 	{
@@ -115,7 +115,7 @@ bool CHierarchy::SetParent(EntityId InChild, EntityId InParent)
 	return true;
 }
 
-void CHierarchy::DetachFromParent(EntityId InChild)
+void CHierarchy::DetachFromParent (EntityId InChild)
 {
 	if (!ParentPool.Contains(InChild))
 	{
@@ -129,7 +129,7 @@ void CHierarchy::DetachFromParent(EntityId InChild)
 	++TopologyVersion;
 }
 
-void CHierarchy::OnEntityDestroyed(EntityId InEntity)
+void CHierarchy::OnEntityDestroyed (EntityId InEntity)
 {
 	UnlinkFromParent(InEntity);
 	ParentPool.Remove(InEntity);
@@ -137,7 +137,7 @@ void CHierarchy::OnEntityDestroyed(EntityId InEntity)
 	// Promote children to roots. Collect first: making a child a root unlinks it, which
 	// mutates the very list being walked.
 	TArray<EntityId> orphans;
-	ForEachChild(InEntity, [&](EntityId InChild) { orphans.Add(InChild); });
+	ForEachChild(InEntity, [&] (EntityId InChild) { orphans.Add(InChild); });
 
 	for (uint32 i = 0u; i < orphans.Count(); ++i)
 	{
@@ -152,20 +152,17 @@ void CHierarchy::OnEntityDestroyed(EntityId InEntity)
 }
 
 
-void CHierarchy::LinkToParent(EntityId InChild, EntityId InParent)
+void CHierarchy::LinkToParent (EntityId InChild, EntityId InParent)
 {
-	Comp_Parent& childLink = ParentPool.Contains(InChild)
-		? ParentPool.Get(InChild)
-		: ParentPool.Add(InChild);
+	Comp_Parent& childLink = ParentPool.Contains(InChild) ? ParentPool.Get(InChild) : ParentPool.Add(InChild);
 
-	Comp_Children& parentLink = ChildrenPool.Contains(InParent)
-		? ChildrenPool.Get(InParent)
-		: ChildrenPool.Add(InParent);
+	Comp_Children& parentLink =
+		ChildrenPool.Contains(InParent) ? ChildrenPool.Get(InParent) : ChildrenPool.Add(InParent);
 
 	// Insert at the head: O(1), and child order within a parent is not meaningful.
 	const EntityId oldFirst = parentLink.FirstChild;
 
-	childLink.Parent      = InParent;
+	childLink.Parent = InParent;
 	childLink.PrevSibling = InvalidEntity;
 	childLink.NextSibling = oldFirst;
 
@@ -178,7 +175,7 @@ void CHierarchy::LinkToParent(EntityId InChild, EntityId InParent)
 	++parentLink.Count;
 }
 
-void CHierarchy::UnlinkFromParent(EntityId InChild)
+void CHierarchy::UnlinkFromParent (EntityId InChild)
 {
 	Comp_Parent* childLink = ParentPool.TryGet(InChild);
 	if (childLink == nullptr || childLink->Parent == InvalidEntity)
@@ -187,8 +184,8 @@ void CHierarchy::UnlinkFromParent(EntityId InChild)
 	}
 
 	const EntityId parent = childLink->Parent;
-	const EntityId prev   = childLink->PrevSibling;
-	const EntityId next   = childLink->NextSibling;
+	const EntityId prev = childLink->PrevSibling;
+	const EntityId next = childLink->NextSibling;
 
 	if (prev != InvalidEntity)
 	{
@@ -219,12 +216,12 @@ void CHierarchy::UnlinkFromParent(EntityId InChild)
 		}
 	}
 
-	childLink->Parent      = InvalidEntity;
+	childLink->Parent = InvalidEntity;
 	childLink->PrevSibling = InvalidEntity;
 	childLink->NextSibling = InvalidEntity;
 }
 
-void CHierarchy::PropagateDepth(EntityId InRoot, uint16 InDepth)
+void CHierarchy::PropagateDepth (EntityId InRoot, uint16 InDepth)
 {
 	// Iterative rather than recursive: a deep chain would otherwise put its whole length
 	// on the call stack, and nothing bounds how deep a user-built hierarchy goes.
@@ -240,10 +237,7 @@ void CHierarchy::PropagateDepth(EntityId InRoot, uint16 InDepth)
 	}
 
 	const uint16 childDepth = static_cast<uint16>(InDepth + 1u);
-	ForEachChild(InRoot, [&](EntityId InChild)
-	{
-		ScratchStack.Add(SDepthEntry{ InChild, childDepth });
-	});
+	ForEachChild(InRoot, [&] (EntityId InChild) { ScratchStack.Add(SDepthEntry { InChild, childDepth }); });
 
 	while (!ScratchStack.IsEmpty())
 	{
@@ -256,15 +250,12 @@ void CHierarchy::PropagateDepth(EntityId InRoot, uint16 InDepth)
 		}
 
 		const uint16 nextDepth = static_cast<uint16>(current.Depth + 1u);
-		ForEachChild(current.Entity, [&](EntityId InChild)
-		{
-			ScratchStack.Add(SDepthEntry{ InChild, nextDepth });
-		});
+		ForEachChild(current.Entity, [&] (EntityId InChild) { ScratchStack.Add(SDepthEntry { InChild, nextDepth }); });
 	}
 }
 
 
-void CHierarchy::RefreshDepthOrder()
+void CHierarchy::RefreshDepthOrder ()
 {
 	if (DepthOrderBuiltAt == TopologyVersion)
 	{
@@ -327,7 +318,7 @@ void CHierarchy::RefreshDepthOrder()
 	DepthOrderBuiltAt = TopologyVersion;
 }
 
-void CHierarchy::GetLevelRange(uint16 InDepth, uint32& OutStart, uint32& OutEnd) const
+void CHierarchy::GetLevelRange (uint16 InDepth, uint32& OutStart, uint32& OutEnd) const
 {
 	if (InDepth + 1u >= LevelStarts.Count())
 	{

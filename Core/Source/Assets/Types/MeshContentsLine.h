@@ -51,6 +51,7 @@ struct SMeshContents
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 };
 
+
 // The line's words, in order: "vb", "ib", "rt", "sec", "stats", each followed by its hash (MeshContentsTokens tokens).
 inline constexpr uint32 MeshContentsTokens = 10u;
 
@@ -68,8 +69,15 @@ inline constexpr uint32 MeshContentsTokens = 10u;
  */
 [[nodiscard]] FRT_CORE_API FString FormatCubeCall (const Vector3f& Extent, uint32 SubdivisionsCount);
 [[nodiscard]] FRT_CORE_API FString FormatSphereCall (float Radius, uint32 SliceCount, uint32 StackCount);
-[[nodiscard]] FRT_CORE_API FString FormatGridCall (float Width, float Depth, uint32 CellCountWidth, uint32 CellCountDepth);
+[[nodiscard]] FRT_CORE_API FString FormatGridCall (
+	float Width,
+	float Depth,
+	uint32 CellCountWidth,
+	uint32 CellCountDepth);
 [[nodiscard]] FRT_CORE_API FString FormatQuadCall (float Width, float Depth);
 [[nodiscard]] FRT_CORE_API FString FormatScriptCall (const graphics::SGeometryScript& Script);
-[[nodiscard]] FRT_CORE_API FString FormatPortalQuadCall (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal);
+[[nodiscard]] FRT_CORE_API FString FormatPortalQuadCall (
+	const Vector3f& Edge1,
+	const Vector3f& Edge2,
+	const Vector3f& Normal);
 }

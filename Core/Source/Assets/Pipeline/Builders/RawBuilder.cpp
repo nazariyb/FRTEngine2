@@ -17,6 +17,7 @@ namespace
 constexpr uint32 RawPayloadBytes = 8u;
 constexpr uint16 RawDataChunkIndex = 1u;
 
+
 class CRawBuilder final : public IAssetBuilder
 {
 public:
@@ -30,12 +31,19 @@ public:
 		Info.Facet = ETargetFacet::None;
 	}
 
-	const SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const SAssetBuilderInfo& GetInfo () const override { return Info; }
 
 	// Raw has no settings: nothing but the source enters its key.
-	void WriteKeySettings (const SResolvedSettings& /*Settings*/, const STargetView& /*Target*/, CKeyWriter& /*Writer*/) const override {}
+	virtual void WriteKeySettings (
+		const SResolvedSettings& /*Settings*/,
+		const STargetView& /*Target*/,
+		CKeyWriter& /*Writer*/) const override
+	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
 		{
@@ -87,8 +95,9 @@ std::optional<uint64> ReadRawHeader (std::span<const uint8> Header) noexcept
 		return std::nullopt;
 	}
 	// One bulk entry and an 8-byte payload in 76 bytes leave the payload one place, 68.
-	const bool bHeaderOk = view.TypeVersion == RawTypeVersion && view.TypeId == GetCookedTypeId(RawTypeName) && view.SchemaHash == 0u
-		&& view.LayoutHash == 0u && view.ImportCount == 0u && view.BulkCount == 1u && view.Payload.size() == RawPayloadBytes;
+	const bool bHeaderOk = view.TypeVersion == RawTypeVersion && view.TypeId == GetCookedTypeId(RawTypeName)
+		&& view.SchemaHash == 0u && view.LayoutHash == 0u && view.ImportCount == 0u && view.BulkCount == 1u
+		&& view.Payload.size() == RawPayloadBytes;
 	if (!bHeaderOk)
 	{
 		return std::nullopt;

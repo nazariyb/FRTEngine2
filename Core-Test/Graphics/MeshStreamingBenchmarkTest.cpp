@@ -119,43 +119,62 @@ constexpr double WaitSeconds = 20.0;
 	return Values.empty() ? 0.0 : Values[Values.size() / 2u];
 }
 
+
 // The fake device, timed: the CPU time its calls take (Create allocates and zeroes each buffer's bytes). Main thread.
 class CTimedGeometryDevice final : public graphics::IGeometryDeviceOps
 {
 public:
-	graphics::SGeometryGpu Create (const graphics::SGeometryCreateDesc& Desc) override
+	virtual graphics::SGeometryGpu Create (const graphics::SGeometryCreateDesc& Desc) override
 	{
 		const double start = ThreadSeconds();
 		const graphics::SGeometryGpu gpu = Device.Create(Desc);
 		Seconds += ThreadSeconds() - start;
 		return gpu;
 	}
-	void Publish (const graphics::SGeometryGpu& Geometry, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+
+	virtual void Publish (
+		const graphics::SGeometryGpu& Geometry,
+		const platform::SNativeFence& Fence,
+		graphics::CRenderContext& Render) override
 	{
 		const double start = ThreadSeconds();
 		Device.Publish(Geometry, Fence, Render);
 		Seconds += ThreadSeconds() - start;
 	}
-	void Release (const graphics::SGeometryGpu& Geometry) override
+
+	virtual void Release (const graphics::SGeometryGpu& Geometry) override
 	{
 		const double start = ThreadSeconds();
 		Device.Release(Geometry);
 		Seconds += ThreadSeconds() - start;
 	}
-	graphics::SBlasGpu BuildBlas (const graphics::SBlasBuildDesc& Desc, graphics::CRenderContext& Render) override
+
+	virtual graphics::SBlasGpu BuildBlas (
+		const graphics::SBlasBuildDesc& Desc,
+		graphics::CRenderContext& Render) override
 	{
 		return Device.BuildBlas(Desc, Render);
 	}
-	uint64 RequestCompaction (const graphics::SBlasGpu& Blas) override { return Device.RequestCompaction(Blas); }
-	graphics::SBlasGpu Compact (const graphics::SBlasGpu& Blas, uint64 CompactedBytes, graphics::CRenderContext& Render) override
+
+	virtual uint64 RequestCompaction (const graphics::SBlasGpu& Blas) override
+	{
+		return Device.RequestCompaction(Blas);
+	}
+
+	virtual graphics::SBlasGpu Compact (
+		const graphics::SBlasGpu& Blas,
+		uint64 CompactedBytes,
+		graphics::CRenderContext& Render) override
 	{
 		return Device.Compact(Blas, CompactedBytes, Render);
 	}
-	void ReleaseBlas (const graphics::SBlasGpu& Blas) override { Device.ReleaseBlas(Blas); }
+
+	virtual void ReleaseBlas (const graphics::SBlasGpu& Blas) override { Device.ReleaseBlas(Blas); }
 
 	test::CFakeGeometryDevice Device;
 	double Seconds = 0.0;   // CPU time
 };
+
 
 /**
  * One run of the renderer's geometry set-up: the test's streamable world (a manager over the fake I/O backend, its
@@ -278,12 +297,14 @@ private:
 	}
 };
 
+
 // A loose cook shared by the warm-up and measured passes.
 class CCookedMeshes
 {
 public:
 	CCookedMeshes (uint32 Count, uint32 Vertices, uint32 Indices)
-		: Root(std::filesystem::temp_directory_path()
+		: Root(
+			std::filesystem::temp_directory_path()
 			/ FString::Format("FRT Меші {} {}", platform::GetCurrentProcessId(), NextRoot.fetch_add(1u)).ToPath())
 	{
 		std::error_code ec;
@@ -302,7 +323,8 @@ public:
 			return;
 		}
 		desc.Types.push_back(*assetType);
-		const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Mesh));
+		const std::optional<SCookedTypeDesc> reflected =
+			DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Mesh));
 		if (reflected.has_value())
 		{
 			desc.Types.push_back(*reflected);
@@ -310,7 +332,8 @@ public:
 		CAssetHeap syntheticHeap;
 		for (uint32 i = 0u; i < Count; ++i)
 		{
-			SSyntheticMesh& mesh = Meshes.emplace_back(MakeSyntheticMesh(Vertices, Indices, 1u, i + 1u, true, &syntheticHeap));
+			SSyntheticMesh& mesh =
+				Meshes.emplace_back(MakeSyntheticMesh(Vertices, Indices, 1u, i + 1u, true, &syntheticHeap));
 			const SAssetId id { MakeGuid(i), 0u };
 			Ids.push_back(MakeAssetId64(id));
 
@@ -339,7 +362,9 @@ public:
 			}
 
 			const std::filesystem::path values = Root / "Values" / FString::Format("{}.bin", i).ToPath();
-			const std::array<std::span<const uint8>, 4> chunks { header, mesh.VertexBytes, mesh.IndexBytes, mesh.RtVertexBytes };
+			const std::array<std::span<const uint8>, 4> chunks {
+				header, mesh.VertexBytes, mesh.IndexBytes, mesh.RtVertexBytes
+			};
 			std::array<SChunkCopy, chunks.size()> copies;
 			std::vector<uint8> bytes;
 			for (size_t c = 0u; c < chunks.size(); ++c)
@@ -360,7 +385,8 @@ public:
 				ADD_FAILURE() << "could not write the value file for mesh " << i;
 				return;
 			}
-			const SChunkFileResult written = WriteLooseChunkFile(GetContent() / GetLooseChunkPath(Ids.back()).ToPath(), copies);
+			const SChunkFileResult written =
+				WriteLooseChunkFile(GetContent() / GetLooseChunkPath(Ids.back()).ToPath(), copies);
 			if (!written.bWritten)
 			{
 				ADD_FAILURE() << written.Error.CStr();
@@ -419,6 +445,7 @@ private:
 	static inline std::atomic<uint32> NextRoot { 0u };
 };
 
+
 class CTimedMeshType final : public IAssetType
 {
 public:
@@ -429,9 +456,14 @@ public:
 		Info.Runtime = this;
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override { return Inner.Decode(In, Out); }
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
+
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	{
+		return Inner.Decode(In, Out);
+	}
+
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		const double start = ThreadSeconds();
 		const EFinalizeResult result = Inner.Finalize(Context, std::move(In), InOutPayload);
@@ -439,13 +471,16 @@ public:
 		++Finalizes;
 		return result;
 	}
-	void Unload (void* Payload, SUnloadContext& Context) const override { Inner.Unload(Payload, Context); }
-	const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const override
+
+	virtual void Unload (void* Payload, SUnloadContext& Context) const override { Inner.Unload(Payload, Context); }
+
+	virtual const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const override
 	{
 		return Inner.GetPlaceholder(Kind, Type, RowType);
 	}
-	IResidencyPool* GetPool () const override { return Inner.GetPool(); }
-	uint64 GetReloadCost (const void* Payload) const override { return Inner.GetReloadCost(Payload); }
+
+	virtual IResidencyPool* GetPool () const override { return Inner.GetPool(); }
+	virtual uint64 GetReloadCost (const void* Payload) const override { return Inner.GetReloadCost(Payload); }
 
 	mutable double FinalizeSeconds = 0.0;
 	mutable uint32 Finalizes = 0u;
@@ -454,6 +489,7 @@ private:
 	const IAssetType& Inner;
 	SAssetTypeInfo Info;
 };
+
 
 class CCookedMeshRun
 {
@@ -544,7 +580,8 @@ public:
 			return false;
 		}
 		const test::CFakeGeometryDevice::SBufferSet& set = Device.Device.Sets[buffers->Gpu.Index];
-		return set.Read(EGeometryStream::Vertices) == Mesh.VertexBytes && set.Read(EGeometryStream::Indices) == Mesh.IndexBytes
+		return set.Read(EGeometryStream::Vertices) == Mesh.VertexBytes
+			&& set.Read(EGeometryStream::Indices) == Mesh.IndexBytes
 			&& set.Read(EGeometryStream::RtVertices) == Mesh.RtVertexBytes;
 	}
 
@@ -606,7 +643,8 @@ TEST(MeshStreamingBenchmarkTest, SixtyFourCookedMeshesFinalizeThroughThePool)
 		EXPECT_EQ(stats.Published, Count);
 		EXPECT_EQ(stats.BuffersCreated, 3u * Count);
 		EXPECT_EQ(stats.Failed, 0u);
-		EXPECT_EQ(run.Device.Device.CountOps(test::CFakeGeometryDevice::EOp::Publish), Count) << "every mesh published once";
+		EXPECT_EQ(run.Device.Device.CountOps(test::CFakeGeometryDevice::EOp::Publish), Count)
+			<< "every mesh published once";
 		EXPECT_EQ(run.FrameNumber, 1u) << "one frame: the tick waited for its one batch and published it";
 		EXPECT_EQ(run.Fake.GetStats().BatchesIssued - batchesBefore, 1u);
 		for (uint32 i = 0u; i < Count; ++i)
@@ -623,11 +661,14 @@ TEST(MeshStreamingBenchmarkTest, SixtyFourCookedMeshesFinalizeThroughThePool)
 	}
 	// Guards (decision 59, the merge's runs on ae450903; the formula's value in Development, then Release): Finalize 1.48
 	// and 1.31 us -> 2 us; Issue 3.26 and 3.09 us -> 4 us.
-	CheckBudget(Prefix, "FinalizeUsPerMesh", Median(finalizeUs), SBudget { 200.0, -1.0, 2.0, 2.0 }, "us",
+	CheckBudget(
+		Prefix, "FinalizeUsPerMesh", Median(finalizeUs), SBudget { 200.0, -1.0, 2.0, 2.0 }, "us",
 		"(median of 5 passes: frt.Mesh's Finalize per mesh, including the pool's Admit)");
-	CheckBudget(Prefix, "IssueUsPerMesh", Median(issueUs), SBudget { -1.0, -1.0, 4.0, 4.0 }, "us",
+	CheckBudget(
+		Prefix, "IssueUsPerMesh", Median(issueUs), SBudget { -1.0, -1.0, 4.0, 4.0 }, "us",
 		"(median of 5 passes: the GPU ticks' CPU time per mesh, less the fake device's calls; 64 meshes of 256 vertices)");
-	CheckBudget(Prefix, "DeviceUsPerMesh", Median(deviceUs), SBudget {}, "us",
+	CheckBudget(
+		Prefix, "DeviceUsPerMesh", Median(deviceUs), SBudget {}, "us",
 		"(median of 5 passes: the fake device's calls' CPU time inside those ticks, not the pool's cost)", false);
 }
 
@@ -661,9 +702,11 @@ TEST(MeshStreamingBenchmarkTest, OneLargeCookedMeshFinalizesWithoutACopy)
 		}
 	}
 	// Guard (decision 59, the merge's runs on ae450903): the formula gives 10.6 us in both builds -> 12 us.
-	CheckBudget(Prefix, "FinalizeUsLargeMesh", Median(finalizeUs), SBudget { 200.0, -1.0, 12.0, 12.0 }, "us",
+	CheckBudget(
+		Prefix, "FinalizeUsLargeMesh", Median(finalizeUs), SBudget { 200.0, -1.0, 12.0, 12.0 }, "us",
 		"(median of 5 passes: frt.Mesh's Finalize for one mesh of 192000 vertices, including the pool's Admit)");
 }
+
 
 namespace
 {
@@ -720,6 +763,7 @@ void MeasureIdlePump (const SGpuResidencyDesc& Gpu, bool bOverBudget, double& Ou
 }
 }
 
+
 TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -727,7 +771,8 @@ TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
 	// the timer's 0.1 us steps -> 3 us in both builds.
 	double idlePumpUs = 0.0;
 	MeasureIdlePump(SGpuResidencyDesc {}, false, idlePumpUs);
-	CheckBudget(Prefix, "IdlePumpUs", idlePumpUs, SBudget { -1.0, -1.0, 3.0, 3.0 }, "us",
+	CheckBudget(
+		Prefix, "IdlePumpUs", idlePumpUs, SBudget { -1.0, -1.0, 3.0, 3.0 }, "us",
 		"(median of 1000 frames: the full Pump and the GPU tick, 200 meshes published with their BLASes, nothing to do)");
 }
 
@@ -745,9 +790,13 @@ TEST(MeshStreamingBenchmarkTest, DISABLED_IdlePumpWithTwoHundredResidentMeshesOv
 	double pressured = 0.0;
 	MeasureIdlePump(SGpuResidencyDesc {}, false, unpressured);
 	MeasureIdlePump(gpu, true, pressured);
-	CheckBudget(Prefix, "IdlePumpUsUnpressured", unpressured, SBudget {}, "us", "(median of 1000 frames, the defaults' budget)", false);
-	CheckBudget(Prefix, "IdlePumpUsOverBudget", pressured, SBudget {}, "us",
-		"(median of 1000 frames, the pool over a 16 MiB geometry budget with every mesh used: the LRU's comparison, nothing kept)", false);
+	CheckBudget(
+		Prefix, "IdlePumpUsUnpressured", unpressured, SBudget {}, "us", "(median of 1000 frames, the defaults' budget)",
+		false);
+	CheckBudget(
+		Prefix, "IdlePumpUsOverBudget", pressured, SBudget {}, "us",
+		"(median of 1000 frames, the pool over a 16 MiB geometry budget with every mesh used: the LRU's comparison, nothing kept)",
+		false);
 }
 
 #endif

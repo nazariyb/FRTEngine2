@@ -17,7 +17,9 @@ namespace
 {
 // A map's own `$`-keys in their fixed order (§3.7; `$id` is a row's pin or a nested object's id, §4.3). Any other `$`-key
 // follows them, before every key without one, wherever the map sits in the document (a `$prefab` or `$instance` later).
-constexpr FStringLiteral DocumentLeadKeys[] = { "$type", "$version", "$rowType", "$rowVersion", "$rowIdMode", "$id", "$note" };
+constexpr FStringLiteral DocumentLeadKeys[] = {
+	"$type", "$version", "$rowType", "$rowVersion", "$rowIdMode", "$id", "$note"
+};
 constexpr FStringLiteral ReferenceLeadKeys[] = { "$asset", "sub", "row", "id", "path" };
 constexpr FStringLiteral ReferenceKey = "$asset";
 constexpr uint32 IndentWidth = 2u;
@@ -26,14 +28,18 @@ constexpr uint32 IndentWidth = 2u;
 // to read as a number.
 [[nodiscard]] bool IsTextKey (FStringView Key) noexcept
 {
-	return Key == "$type" || Key == "$rowType" || Key == "$rowIdMode" || Key == "$id" || Key == "$note" || Key == ReferenceKey;
+	return Key == "$type" || Key == "$rowType" || Key == "$rowIdMode" || Key == "$id" || Key == "$note"
+		|| Key == ReferenceKey;
 }
 
 // Whether what a key of a map holds is text, given whether that map is a reference: an id stays its digits, and the other
 // keys a reference happens to carry are data like any other.
 [[nodiscard]] bool IsTextChild (FStringView Key, bool bInReference) noexcept
 {
-	return IsTextKey(Key) || (bInReference && std::find(std::begin(ReferenceLeadKeys), std::end(ReferenceLeadKeys), Key) != std::end(ReferenceLeadKeys));
+	return IsTextKey(Key)
+		|| (bInReference
+			&& std::find(std::begin(ReferenceLeadKeys), std::end(ReferenceLeadKeys), Key)
+				!= std::end(ReferenceLeadKeys));
 }
 
 [[nodiscard]] bool IsDigit (char Ch) noexcept
@@ -127,7 +133,9 @@ template <typename TIsSetDigit>
 	}
 	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'x' || body[1] == 'X'))
 	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return IsDigit(Ch) || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
+		return IsRadixTail(
+			body.RightChop(2u),
+			[] (char Ch) { return IsDigit(Ch) || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
 	}
 	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'o' || body[1] == 'O'))
 	{
@@ -156,27 +164,43 @@ template <typename TIsSetDigit>
 // A code point that a YAML text may not hold as it is (c-printable), or that a reader may break a line at: escaped.
 [[nodiscard]] bool MustEscape (char32_t CodePoint) noexcept
 {
-	return CodePoint < 0x20u || (CodePoint >= 0x7Fu && CodePoint <= 0x9Fu) || CodePoint == 0x2028u || CodePoint == 0x2029u
-		|| CodePoint == 0xFEFFu || unicode::IsNoncharacter(CodePoint);
+	return CodePoint < 0x20u || (CodePoint >= 0x7Fu && CodePoint <= 0x9Fu) || CodePoint == 0x2028u
+		|| CodePoint == 0x2029u || CodePoint == 0xFEFFu || unicode::IsNoncharacter(CodePoint);
 }
 
 [[nodiscard]] bool IsLeadingIndicator (char Ch) noexcept
 {
 	switch (Ch)
 	{
-	case '-': case '?': case ':': case ',': case '[': case ']': case '{': case '}': case '#': case '&': case '*':
-	case '!': case '|': case '>': case '\'': case '"': case '%': case '@': case '`': case ' ':
-		return true;
-	default:
-		return false;
+		case '-':
+		case '?':
+		case ':':
+		case ',':
+		case '[':
+		case ']':
+		case '{':
+		case '}':
+		case '#':
+		case '&':
+		case '*':
+		case '!':
+		case '|':
+		case '>':
+		case '\'':
+		case '"':
+		case '%':
+		case '@':
+		case '`':
+		case ' ': return true;
+		default: return false;
 	}
 }
 
 // Valid UTF-8 only: the caller refused anything else.
 [[nodiscard]] bool NeedsQuotes (FStringView Text, bool bInFlow) noexcept
 {
-	if (Text.IsEmpty() || IsLeadingIndicator(Text[0]) || Text.EndsWith(' ') || SpellsBoolOrNull(Text) || SpellsNumber(Text)
-		|| Text == "<<" || Text == "=" || Text == "...")
+	if (Text.IsEmpty() || IsLeadingIndicator(Text[0]) || Text.EndsWith(' ') || SpellsBoolOrNull(Text)
+		|| SpellsNumber(Text) || Text == "<<" || Text == "=" || Text == "...")
 	{
 		return true;
 	}
@@ -248,22 +272,22 @@ void AppendQuoted (FString& Out, FStringView Text) noexcept
 		}
 		switch (ch)
 		{
-		case '"':  Out.Append("\\\""); break;
-		case '\\': Out.Append("\\\\"); break;
-		case '\n': Out.Append("\\n"); break;
-		case '\r': Out.Append("\\r"); break;
-		case '\t': Out.Append("\\t"); break;
-		default:
-			if (MustEscape(static_cast<char32_t>(ch)))
-			{
-				Out.Append("\\x");
-				AppendHex(Out, static_cast<uint32>(ch), 2u);
-			}
-			else
-			{
-				Out.AppendChar(ch);
-			}
-			break;
+			case '"': Out.Append("\\\""); break;
+			case '\\': Out.Append("\\\\"); break;
+			case '\n': Out.Append("\\n"); break;
+			case '\r': Out.Append("\\r"); break;
+			case '\t': Out.Append("\\t"); break;
+			default:
+				if (MustEscape(static_cast<char32_t>(ch)))
+				{
+					Out.Append("\\x");
+					AppendHex(Out, static_cast<uint32>(ch), 2u);
+				}
+				else
+				{
+					Out.AppendChar(ch);
+				}
+				break;
 		}
 		++i;
 	}
@@ -288,12 +312,14 @@ void AppendShortest (FString& Out, T Value) noexcept
 	Out.Append(FStringView(buffer, static_cast<size_t>(result.ptr - buffer)));
 }
 
+
 // One scalar as it will be written, and what it must read back as.
 struct SCanonicalScalar
 {
 	FString Text;
 	bool bQuoted = false;
 };
+
 
 /**
  * Whether a plain scalar says a typed value (a boolean, an integer of any size or spelling, a float), so it is written
@@ -323,6 +349,7 @@ struct SCanonicalScalar
 	scalar.bQuoted = NeedsQuotes(scalar.Text.View(), bInFlow);
 	return scalar;
 }
+
 
 // The tree -> bytes, and the same walk's check that bytes read back as what this tree says. Recursion is bounded by the
 // depth limit every CDataTreeBuilder holds a tree to.
@@ -486,10 +513,9 @@ private:
 				// A map keyed by `$`-ids (entities by id, G4) merges per key, so a rule that sorts it sorts those too.
 				if (rule != nullptr && rule->bSortKeys)
 				{
-					std::sort(order.begin() + static_cast<std::ptrdiff_t>(firstOtherDollar), order.end(), [&Map] (uint32 A, uint32 B)
-					{
-						return Map.GetKey(A) < Map.GetKey(B);
-					});
+					std::sort(
+						order.begin() + static_cast<std::ptrdiff_t>(firstOtherDollar), order.end(),
+						[&Map] (uint32 A, uint32 B) { return Map.GetKey(A) < Map.GetKey(B); });
 				}
 			}
 		}
@@ -507,10 +533,9 @@ private:
 		}
 		if (rule != nullptr && rule->bSortKeys)
 		{
-			std::sort(order.begin() + static_cast<std::ptrdiff_t>(firstRemaining), order.end(), [&Map] (uint32 A, uint32 B)
-			{
-				return Map.GetKey(A) < Map.GetKey(B);
-			});
+			std::sort(
+				order.begin() + static_cast<std::ptrdiff_t>(firstRemaining), order.end(),
+				[&Map] (uint32 A, uint32 B) { return Map.GetKey(A) < Map.GetKey(B); });
 		}
 		return order;
 	}
@@ -678,9 +703,12 @@ private:
 		{
 			const SCanonicalScalar scalar = MakeCanonicalScalar(Node, bText, bInFlow);
 			const EScalarStyle written = scalar.bQuoted ? EScalarStyle::DoubleQuoted : EScalarStyle::Plain;
-			if (Read.GetKind() != EDataNodeKind::Scalar || Read.GetText() != scalar.Text.View() || Read.GetScalarStyle() != written)
+			if (Read.GetKind() != EDataNodeKind::Scalar || Read.GetText() != scalar.Text.View()
+				|| Read.GetScalarStyle() != written)
 			{
-				return Fail(Node, FString::Format("the text {} would not read back as written", scalar.Text.View().Truncate(40u)));
+				return Fail(
+					Node,
+					FString::Format("the text {} would not read back as written", scalar.Text.View().Truncate(40u)));
 			}
 			return true;
 		}
@@ -712,7 +740,8 @@ private:
 			const SDataChild read = Read.GetChild(i);
 			if (child.Key != read.Key)
 			{
-				return Fail(child.Value, FString::Format("the key {} would not read back as written", child.Key.Truncate(40u)));
+				return Fail(
+					child.Value, FString::Format("the key {} would not read back as written", child.Key.Truncate(40u)));
 			}
 			Path.push_back(child.Key);
 			const bool bOk = CheckNode(child.Value, read.Value, bText || IsTextChild(child.Key, bReference), bFlow);
@@ -752,7 +781,8 @@ bool EmitCanonical (const CDataTree& Tree, const SEmitPolicy& Policy, FString& O
 			OutError->Severity = ESeverity::Error;
 			OutError->Line = 0u;
 			OutError->Column = 0u;
-			OutError->Message = FString::Format("the canonical text would not parse back: line {}: {}", parseError.Line, parseError.Message);
+			OutError->Message = FString::Format(
+				"the canonical text would not parse back: line {}: {}", parseError.Line, parseError.Message);
 		}
 		Out.Clear();
 		return false;

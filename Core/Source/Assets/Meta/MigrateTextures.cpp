@@ -21,7 +21,7 @@ static_assert([] ()
 		}
 	}
 	return true;
-} (), "a texture slot's path is its material leaf's");
+}(), "a texture slot's path is its material leaf's");
 
 std::optional<ETextureColorSpace> FindTextureVariantOfSubId (uint64 SubId) noexcept
 {
@@ -36,7 +36,10 @@ std::optional<ETextureColorSpace> FindTextureVariantOfSubId (uint64 SubId) noexc
 	return std::nullopt;
 }
 
-std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, FStringView TextureMountPath, reflect::TypeId Type,
+std::optional<STextureSpaces> ResolveTextureSpaces (
+	const CRulesEngine& Rules,
+	FStringView TextureMountPath,
+	reflect::TypeId Type,
 	const SAssetMeta* Meta)
 {
 	const SImporterDesc* texture = FindImporter("Texture");
@@ -46,7 +49,8 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 		return std::nullopt;
 	}
 	std::vector<SDiagnostic> ignored;
-	const std::shared_ptr<const SScanScope> scope = Rules.OpenFolderScope(GetMountPathParent(TextureMountPath), ignored);
+	const std::shared_ptr<const SScanScope> scope =
+		Rules.OpenFolderScope(GetMountPathParent(TextureMountPath), ignored);
 	if (!scope)
 	{
 		return std::nullopt;
@@ -60,8 +64,10 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 		return std::nullopt;
 	}
 	STextureSpaces out;
-	out.Main = ParseTextureColorSpaceName(FindSettingValue(effective.Settings, "ColorSpace")).value_or(ETextureColorSpace::Srgb);
-	if (!ParseTextureVariants(FindSettingValue(effective.Settings, "Variants"), out.Main, out.Variants, out.VariantsError))
+	out.Main = ParseTextureColorSpaceName(FindSettingValue(effective.Settings, "ColorSpace"))
+		.value_or(ETextureColorSpace::Srgb);
+	if (!ParseTextureVariants(
+		FindSettingValue(effective.Settings, "Variants"), out.Main, out.Variants, out.VariantsError))
 	{
 		out.Variants.clear();
 	}
@@ -157,18 +163,22 @@ constexpr uint32 MaxBaseDepth = 32u;
 // The slots (MaterialTextureSlots, EnsureMaterial's order) and, for each, the member of the migrations' record
 // (SMaterialFields, decision 61) a recorded default holds its string in.
 constexpr std::span<const SMaterialTextureSlot> Slots = MaterialTextureSlots;
-constexpr FString graphics::SMaterialFields::* DefaultFields[std::size(MaterialTextureSlots)] =
-{
+constexpr FString graphics::SMaterialFields::* DefaultFields[std::size(MaterialTextureSlots)] = {
 	&graphics::SMaterialFields::BaseColorTexturePath,
 	&graphics::SMaterialFields::NormalTexturePath,
 	&graphics::SMaterialFields::MetallicRoughnessTexturePath,
 	&graphics::SMaterialFields::EmissiveTexturePath,
 };
-static_assert(MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTexture && MaterialTextureSlots[1].Leaf == EMaterialLeaf::NormalTexture
-	&& MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture && MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
+static_assert(
+	MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTexture
+		&& MaterialTextureSlots[1].Leaf == EMaterialLeaf::NormalTexture
+		&& MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture
+		&& MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
 	"DefaultFields follows MaterialTextureSlots");
 
-constexpr ETextureColorSpace AllSpaces[TextureColorSpaceCount] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
+constexpr ETextureColorSpace AllSpaces[TextureColorSpaceCount] = {
+	ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal
+};
 
 // The plan check's seam (SetTextureColorSpaceMismatchForTest): the texture whose claims it takes as built in another space.
 FString MismatchForTest;
@@ -214,13 +224,16 @@ FString MismatchForTest;
 		return FString("the main asset");
 	}
 	const std::optional<ETextureColorSpace> variant = FindTextureVariantOfSubId(SubId);
-	return variant.has_value() ? FString(TextureVariantLabel(*variant)) : FString::Format("the sub-asset ${:016x}", SubId);
+	return variant.has_value()
+		? FString(TextureVariantLabel(*variant))
+		: FString::Format("the sub-asset ${:016x}", SubId);
 }
 
 [[nodiscard]] bool IsLegacyMaterialPath (FStringView MountPath) noexcept
 {
 	const FStringView leaf = GetMountPathLeaf(MountPath);
-	return leaf.Len() > LegacyMaterialExtension.Len() && leaf.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension);
+	return leaf.Len() > LegacyMaterialExtension.Len()
+		&& leaf.EndsWith<ESearchCase::IgnoreCase>(LegacyMaterialExtension);
 }
 
 // A file's bytes from one unchanged version of it; nullopt when it cannot be read or changed meanwhile.
@@ -247,7 +260,12 @@ FString MismatchForTest;
 }
 
 // A problem about Subject (a mount path), its File relative to the owner root when Mounts knows the mount.
-[[nodiscard]] SDiagnostic MakeProblem (const CMountTable& Mounts, ESeverity Severity, uint32 Code, FStringView Subject, FString Message)
+[[nodiscard]] SDiagnostic MakeProblem (
+	const CMountTable& Mounts,
+	ESeverity Severity,
+	uint32 Code,
+	FStringView Subject,
+	FString Message)
 {
 	SDiagnostic problem;
 	problem.Severity = Severity;
@@ -310,12 +328,15 @@ bool SetMetaSetting (SAssetMeta& Meta, const SSettingsSchema& Schema, FStringVie
 	}
 	else
 	{
-		if (edit.IsValid(existing) && edit.GetKind(existing) == reflect::EDataNodeKind::Scalar && !edit.IsNull(existing) && edit.GetText(existing) == *Text)
+		if (edit.IsValid(existing) && edit.GetKind(existing) == reflect::EDataNodeKind::Scalar && !edit.IsNull(existing)
+			&& edit.GetText(existing) == *Text)
 		{
 			return false;
 		}
 		// An empty plain scalar reads back as null: "" is written quoted.
-		(void)edit.SetScalar(root, spelling, *Text, Text->IsEmpty() ? reflect::EScalarStyle::DoubleQuoted : reflect::EScalarStyle::Plain);
+		(void)edit.SetScalar(
+			root, spelling, *Text,
+			Text->IsEmpty() ? reflect::EScalarStyle::DoubleQuoted : reflect::EScalarStyle::Plain);
 		if (!edit.IsValid(existing))
 		{
 			const int32 declared = FindSettingsField(Schema, Key);
@@ -381,7 +402,8 @@ bool SetMetaSetting (SAssetMeta& Meta, const SSettingsSchema& Schema, FStringVie
 		}
 		for (const reflect::SDataChild& setting : target.Value.GetChildren())
 		{
-			if (setting.Key.Equals<ESearchCase::IgnoreCase>(FStringView(ColorSpaceSetting)) || setting.Key.Equals<ESearchCase::IgnoreCase>(FStringView(VariantsSetting)))
+			if (setting.Key.Equals<ESearchCase::IgnoreCase>(FStringView(ColorSpaceSetting))
+				|| setting.Key.Equals<ESearchCase::IgnoreCase>(FStringView(VariantsSetting)))
 			{
 				return true;
 			}
@@ -399,18 +421,20 @@ enum class EUseKind : uint8
 	Model,
 };
 
+
 // One use: a texture at a slot's space, from a document's field, a recorded default or a glTF slot.
 struct SUse
 {
-	uint32 Texture = 0u;                       // Textures index
-	uint32 Slot = 0u;                          // Slots index
-	uint32 Document = ~0u;                     // a field's: Documents index; ~0u for a recorded default or glTF slot
-	uint64 SubId = 0u;                         // a field's: the reference's sub-id as read
-	FString Label;                             // how a person names it
+	uint32 Texture = 0u;     // Textures index
+	uint32 Slot = 0u;        // Slots index
+	uint32 Document = ~0u;   // a field's: Documents index; ~0u for a recorded default or glTF slot
+	uint64 SubId = 0u;       // a field's: the reference's sub-id as read
+	FString Label;           // how a person names it
 	EUseKind Kind = EUseKind::Field;
 	[[nodiscard]] bool IsField () const noexcept { return Kind == EUseKind::Field; }
 	[[nodiscard]] ETextureColorSpace Space () const noexcept { return Slots[Slot].Space; }
 };
+
 
 // One used texture of the root.
 struct STextureEntry
@@ -419,7 +443,7 @@ struct STextureEntry
 	SGuid Guid;
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	bool bRefused = false;
-	std::vector<uint32> Uses;                  // Uses indices
+	std::vector<uint32> Uses;                                 // Uses indices
 	std::array<uint32, TextureColorSpaceCount> Fields {};     // uses per space, by documents' fields
 	std::array<uint32, TextureColorSpaceCount> Defaults {};   // ... by recorded defaults
 	std::array<uint32, TextureColorSpaceCount> Models {};     // ... by glTF slots
@@ -441,28 +465,29 @@ struct STextureEntry
 	}
 };
 
+
 // One frt.Material document of the root (or a `base:` of one, read for its mask alone).
 struct SDocumentEntry
 {
 	FString MountPath;
 	SGuid Guid;
-	bool bOwn = false;                         // of the root's mounts: its fields are uses
-	bool bLegacy = false;                      // a `.frtmat.yml` at the legacy header's version 4: read, never rewritten
+	bool bOwn = false;      // of the root's mounts: its fields are uses
+	bool bLegacy = false;   // a `.frtmat.yml` at the legacy header's version 4: read, never rewritten
 	bool bReadable = false;
-	SDocumentRead Read;                        // Tree always; Bytes, Hash and Type for a `.frt`
-	uint64 Mask = 0u;                          // the leaves its own keys decide (ComputeMaterialPresentMask), once readable
+	SDocumentRead Read;                                // Tree always; Bytes, Hash and Type for a `.frt`
+	uint64 Mask = 0u;                                  // the leaves its own keys decide (ComputeMaterialPresentMask), once readable
 	std::vector<std::pair<uint32, uint64>> Rewrites;   // (slot, the sub-id its field must claim)
 	FString NewText;
-	CDataTree NewTree;                         // NewText parsed back: what the plan check reads
+	CDataTree NewTree;   // NewText parsed back: what the plan check reads
 };
+
 
 class CTextureMigration
 {
 public:
 	explicit CTextureMigration (const SMigrateContext& InContext)
 		: Context(InContext)
-	{
-	}
+	{}
 
 	// False, with Out.Error, when the step cannot run at all (no registry, recordings that do not read).
 	bool Open ()
@@ -486,17 +511,20 @@ public:
 			FString error;
 			if (!text.has_value() || !graphics::ReadMaterialUses(text->View(), uses, error))
 			{
-				Out.Error = FString::Format("migrate {}: --material-uses: {}: {}", Step, FString::FromPath(file, EPathStyle::Generic),
+				Out.Error = FString::Format(
+					"migrate {}: --material-uses: {}: {}", Step, FString::FromPath(file, EPathStyle::Generic),
 					text.has_value() ? error.View() : FStringView("cannot be read"));
 				return false;
 			}
 			for (graphics::SMaterialUse& use : uses)
 			{
 				// The same use recorded by two runs is one use.
-				const bool bSeen = std::any_of(Recorded.begin(), Recorded.end(), [&] (const graphics::SMaterialUse& Other)
+				const bool bSeen = std::any_of(
+					Recorded.begin(), Recorded.end(), [&] (const graphics::SMaterialUse& Other)
 				{
-					return Other.DefaultHash == use.DefaultHash && Other.Guid == use.Guid && Other.MaterialPath == use.MaterialPath
-						&& Other.ModelPath == use.ModelPath && Other.AssimpIndex == use.AssimpIndex;
+					return Other.DefaultHash == use.DefaultHash && Other.Guid == use.Guid
+						&& Other.MaterialPath == use.MaterialPath && Other.ModelPath == use.ModelPath
+						&& Other.AssimpIndex == use.AssimpIndex;
 				});
 				if (!bSeen)
 				{
@@ -512,7 +540,8 @@ public:
 	[[nodiscard]] bool IsOwnMountPath (FStringView MountPath) const noexcept
 	{
 		const SMount* mount = Context.Mounts->Find(GetMountNameOf(MountPath));
-		return mount != nullptr && std::find(Context.OwnMounts.begin(), Context.OwnMounts.end(), mount->Id) != Context.OwnMounts.end();
+		return mount != nullptr
+			&& std::find(Context.OwnMounts.begin(), Context.OwnMounts.end(), mount->Id) != Context.OwnMounts.end();
 	}
 
 	[[nodiscard]] FStringView EngineSwitch () const noexcept
@@ -523,7 +552,8 @@ public:
 	// A frt.Material record: a `.frt` document of that type (the Document importer) or a legacy material.
 	[[nodiscard]] bool IsMaterial (const SAssetData& Data) const noexcept
 	{
-		return Data.AssetType == EAssetTypeIndex::Material || View().IsOfType(Data.Record, reflect::TTypeTraits<graphics::SMaterialData>::Name);
+		return Data.AssetType == EAssetTypeIndex::Material
+			|| View().IsOfType(Data.Record, reflect::TTypeTraits<graphics::SMaterialData>::Name);
 	}
 
 	// The asset record (main asset) a GUID names, through the alias index, copied out; nullopt when the view has none.
@@ -531,7 +561,9 @@ public:
 	{
 		SAssetData data;
 		const std::optional<SRecordId> record = Guid.IsValid() ? View().Find(SAssetId { Guid, 0u }) : std::nullopt;
-		return record.has_value() && View().GetRecord(View().GetOwner(*record), data) ? std::optional<SAssetData>(std::move(data)) : std::nullopt;
+		return record.has_value() && View().GetRecord(View().GetOwner(*record), data)
+			? std::optional<SAssetData>(std::move(data))
+			: std::nullopt;
 	}
 
 	// ---- 1. The root's refusals ----
@@ -548,15 +580,22 @@ public:
 		}
 		// Recorded in the file, or, in a dry run, by an earlier step of it that would record it (SMigrateContext::DryRunRecorded):
 		// `migrate --all` records material-refs before this step runs, so its preview must not refuse what the run does not.
-		const auto isRefs = [] (FStringView Name) { return Name.Equals<ESearchCase::IgnoreCaseAscii>(FStringView(MaterialRefsStep)); };
-		const bool bRefs = std::any_of(ledger.Applied.begin(), ledger.Applied.end(), [&] (const FString& Name) { return isRefs(Name.View()); })
-			|| (Context.bDryRun && std::any_of(Context.DryRunRecorded.begin(), Context.DryRunRecorded.end(),
-				[&] (FStringLiteral Name) { return isRefs(Name); }));
+		const auto isRefs = [] (FStringView Name)
+		{
+			return Name.Equals<ESearchCase::IgnoreCaseAscii>(FStringView(MaterialRefsStep));
+		};
+		const bool bRefs = std::any_of(
+			ledger.Applied.begin(), ledger.Applied.end(), [&] (const FString& Name) { return isRefs(Name.View()); })
+			|| (Context.bDryRun
+				&& std::any_of(
+					Context.DryRunRecorded.begin(), Context.DryRunRecorded.end(),
+					[&] (FStringLiteral Name) { return isRefs(Name); }));
 		if (!bRefs)
 		{
-			Out.Error = FString::Format("migrate {}: {} does not record {}: run FRT.bat assets migrate {}{} first (the materials' legacy texture "
-				"references become $asset references); nothing in {} was written", Step, MigrationsFile, MaterialRefsStep, MaterialRefsStep,
-				EngineSwitch(), Context.RootMountPath);
+			Out.Error = FString::Format(
+				"migrate {}: {} does not record {}: run FRT.bat assets migrate {}{} first (the materials' legacy texture "
+				"references become $asset references); nothing in {} was written",
+				Step, MigrationsFile, MaterialRefsStep, MaterialRefsStep, EngineSwitch(), Context.RootMountPath);
 			return false;
 		}
 
@@ -564,7 +603,8 @@ public:
 		View().ForEachProblem([&] (FStringView Subject, EProblemSource, const SDiagnostic& Diagnostic)
 		{
 			const FStringView subject = Diagnostic.Subject.IsEmpty() ? Subject : Diagnostic.Subject.View();
-			if (Diagnostic.Code == Ref007 && IsOwnMountPath(subject) && std::find(legacy.begin(), legacy.end(), subject) == legacy.end())
+			if (Diagnostic.Code == Ref007 && IsOwnMountPath(subject)
+				&& std::find(legacy.begin(), legacy.end(), subject) == legacy.end())
 			{
 				legacy.emplace_back(subject);
 			}
@@ -573,10 +613,12 @@ public:
 		{
 			return RefuseRoot(legacy, Ref007, [&] (FStringView Path)
 			{
-				return FString::Format("{} holds a legacy texture reference (REF007): run FRT.bat assets migrate {}{} first", ToDisplayText(Path),
-					MaterialRefsStep, EngineSwitch());
-			}, FString::Format("{} file(s) hold legacy texture references (REF007): run FRT.bat assets migrate {}{} first", legacy.size(),
-				MaterialRefsStep, EngineSwitch()));
+				return FString::Format(
+					"{} holds a legacy texture reference (REF007): run FRT.bat assets migrate {}{} first",
+					ToDisplayText(Path), MaterialRefsStep, EngineSwitch());
+			}, FString::Format(
+				"{} file(s) hold legacy texture references (REF007): run FRT.bat assets migrate {}{} first",
+				legacy.size(), MaterialRefsStep, EngineSwitch()));
 		}
 
 		return true;
@@ -601,7 +643,9 @@ public:
 				paths.emplace_back(file.MountPath);
 			}
 		});
-		std::sort(paths.begin(), paths.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+		std::sort(
+			paths.begin(), paths.end(),
+			[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 		for (const FString& path : paths)
 		{
 			(void)LoadDocument(path, true);
@@ -626,7 +670,8 @@ public:
 		entry.MountPath = FString(MountPath);
 		entry.bOwn = bOwn;
 		entry.bLegacy = IsLegacyMaterialPath(MountPath);
-		if (const std::optional<SStoredFile> stored = FindStoredFile(View(), MountPath); stored.has_value() && stored->MetaState == EMetaState::Paired)
+		if (const std::optional<SStoredFile> stored = FindStoredFile(View(), MountPath);
+			stored.has_value() && stored->MetaState == EMetaState::Paired)
 		{
 			entry.Guid = stored->Guid;
 		}
@@ -642,8 +687,9 @@ public:
 			}
 			if (!text.has_value() || !reflect::ParseYaml(*text, entry.Read.Tree, &problem))
 			{
-				problem.Message = FString::Format("{} cannot be read: {}", ToDisplayText(MountPath), text.has_value() ? problem.Message
-					: FString("gone, changing while read, or not text"));
+				problem.Message = FString::Format(
+					"{} cannot be read: {}", ToDisplayText(MountPath),
+					text.has_value() ? problem.Message : FString("gone, changing while read, or not text"));
 				problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, MountPath, std::move(problem.Message));
 			}
 			else
@@ -692,14 +738,20 @@ public:
 			if (!GetBaseChain(Documents[index].MountPath, chain, bModelBase, why))
 			{
 				const FString document = Documents[index].MountPath;
-				Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, document, FString::Format("{}: {}, so the texture fields it "
-					"would inherit decide no colour space (its build reports the chain)", ToDisplayText(document), why)));
+				Out.Problems.push_back(MakeProblem(
+					*Context.Mounts, ESeverity::Warning, 0u, document,
+					FString::Format(
+						"{}: {}, so the texture fields it "
+						"would inherit decide no colour space (its build reports the chain)",
+						ToDisplayText(document), why)));
 				chain.assign(1u, index);
 			}
 			for (uint32 slot = 0u; slot < Slots.size(); ++slot)
 			{
 				const uint64 bit = graphics::GetMaterialLeafBit(Slots[slot].Leaf);
-				const auto holder = std::find_if(chain.begin(), chain.end(), [&] (const uint32 Document) { return (Documents[Document].Mask & bit) != 0u; });
+				const auto holder = std::find_if(
+					chain.begin(), chain.end(),
+					[&] (const uint32 Document) { return (Documents[Document].Mask & bit) != 0u; });
 				if (holder != chain.end())
 				{
 					CollectFieldUse(index, *holder, slot);
@@ -727,8 +779,13 @@ public:
 		{
 			if (bOwnField)
 			{
-				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document, FString::Format("{}: {} is no texture reference "
-					"({}): fix it by hand", ToDisplayText(document), Slots[Slot].Path, reference.IsRow() ? FStringView("a row") : error.Message.View()));
+				SDiagnostic problem = MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, document,
+					FString::Format(
+						"{}: {} is no texture reference "
+						"({}): fix it by hand",
+						ToDisplayText(document), Slots[Slot].Path,
+						reference.IsRow() ? FStringView("a row") : error.Message.View()));
 				problem.FieldPath = FString(Slots[Slot].Path);
 				problem.Line = field.GetLine();
 				problem.Column = field.GetColumn();
@@ -744,9 +801,16 @@ public:
 		{
 			if (bOwnField)
 			{
-				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document, FString::Format("{}: {} names {} of {}, which is no "
-					"colour-space variant: settle it by hand", ToDisplayText(document), Slots[Slot].Path, reference.Sub.IsEmpty()
-					? DescribeClaim(reference.Id.SubId) : FString::Format("the sub-asset {}", reference.Sub), reference.Id.Guid.ToString()));
+				SDiagnostic problem = MakeProblem(
+					*Context.Mounts, ESeverity::Error, 0u, document,
+					FString::Format(
+						"{}: {} names {} of {}, which is no "
+						"colour-space variant: settle it by hand",
+						ToDisplayText(document), Slots[Slot].Path,
+						reference.Sub.IsEmpty()
+							? DescribeClaim(reference.Id.SubId)
+							: FString::Format("the sub-asset {}", reference.Sub),
+						reference.Id.Guid.ToString()));
 				problem.FieldPath = FString(Slots[Slot].Path);
 				problem.Line = field.GetLine();
 				problem.Column = field.GetColumn();
@@ -760,8 +824,12 @@ public:
 			// The material's own build reports a dangling or mistyped reference; no texture's space is decided by it.
 			if (bOwnField)
 			{
-				Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, document, FString::Format("{}: {} names {}, which is no "
-					"texture of the registry: it decides no colour space", ToDisplayText(document), Slots[Slot].Path, reference.Id.Guid.ToString())));
+				Out.Problems.push_back(MakeProblem(
+					*Context.Mounts, ESeverity::Warning, 0u, document,
+					FString::Format(
+						"{}: {} names {}, which is no "
+						"texture of the registry: it decides no colour space",
+						ToDisplayText(document), Slots[Slot].Path, reference.Id.Guid.ToString())));
 			}
 			return;
 		}
@@ -770,8 +838,11 @@ public:
 			++Foreign;
 			return;
 		}
-		AddUse(*data, Slot, Holder, reference.Id.SubId, bOwnField ? FString::Format("{} {}", document, Slots[Slot].Path)
-			: FString::Format("{} {} (from its base {})", Documents[Index].MountPath, Slots[Slot].Path, document));
+		AddUse(
+			*data, Slot, Holder, reference.Id.SubId,
+			bOwnField
+				? FString::Format("{} {}", document, Slots[Slot].Path)
+				: FString::Format("{} {} (from its base {})", Documents[Index].MountPath, Slots[Slot].Path, document));
 	}
 
 	/**
@@ -819,7 +890,9 @@ public:
 					const std::optional<SRecordId> record = View().Find(reference.Id);
 					SAssetData sub;
 					if (record.has_value() && record->IsSubEntry() && View().GetRecord(*record, sub) && IsMaterial(sub)
-						&& View().GetImporterName(View().GetOwner(*record)).Equals<ESearchCase::IgnoreCaseAscii>(FStringView("Model.Gltf")))
+						&& View()
+							.GetImporterName(View().GetOwner(*record))
+							.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("Model.Gltf")))
 					{
 						bOutModelBase = true;
 						return true;
@@ -863,7 +936,8 @@ public:
 		for (const graphics::SMaterialUse& use : Recorded)
 		{
 			uint64 decided = 0u;
-			if (const std::optional<SAssetData> material = FindAsset(use.Guid); material.has_value() && IsMaterial(*material))
+			if (const std::optional<SAssetData> material = FindAsset(use.Guid);
+				material.has_value() && IsMaterial(*material))
 			{
 				if (!IsOwnMountPath(material->MountPath))
 				{
@@ -873,15 +947,23 @@ public:
 				const std::optional<uint64> mask = GetDecidedMask(material->MountPath, why);
 				if (!mask.has_value())
 				{
-					RefuseWith(material->MountPath, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, material->MountPath, FString::Format("{}: {}, so the "
-						"leaves it leaves to its callers' defaults are unknown: settle it by hand", ToDisplayText(material->MountPath), why)));
+					RefuseWith(
+						material->MountPath,
+						MakeProblem(
+							*Context.Mounts, ESeverity::Error, 0u, material->MountPath,
+							FString::Format(
+								"{}: {}, so the "
+								"leaves it leaves to its callers' defaults are unknown: settle it by hand",
+								ToDisplayText(material->MountPath), why)));
 					continue;
 				}
 				decided = *mask;
 			}
 			// Missing (`-`, or a GUID no record has now): the runtime then handed out the caller's default, every leaf undecided.
 			const graphics::SMaterialFields defaults = graphics::MakeRecordedDefault(use);
-			const FString caller = use.IsStandalone() ? FString("standalone") : FString::Format("model:{}#{}", use.ModelPath, use.AssimpIndex);
+			const FString caller = use.IsStandalone()
+				? FString("standalone")
+				: FString::Format("model:{}#{}", use.ModelPath, use.AssimpIndex);
 			for (uint32 slot = 0u; slot < Slots.size(); ++slot)
 			{
 				const FString& text = defaults.*(DefaultFields[slot]);
@@ -890,9 +972,11 @@ public:
 					continue;
 				}
 				const std::optional<FString> anchored = AnchorTextureMountPath(use.MaterialPath, text, Context.Mounts);
-				const std::optional<SRecordId> texture = anchored.has_value() ? View().FindByPath(*anchored) : std::nullopt;
+				const std::optional<SRecordId> texture =
+					anchored.has_value() ? View().FindByPath(*anchored) : std::nullopt;
 				SAssetData data;
-				if (!texture.has_value() || !View().GetRecord(View().GetOwner(*texture), data) || data.AssetType != EAssetTypeIndex::Texture)
+				if (!texture.has_value() || !View().GetRecord(View().GetOwner(*texture), data)
+					|| data.AssetType != EAssetTypeIndex::Texture)
 				{
 					continue;   // no claim at run time either (an Info line there)
 				}
@@ -901,7 +985,10 @@ public:
 					++Foreign;
 					continue;
 				}
-				AddUse(data, slot, ~0u, 0u, FString::Format("the default recorded for {} ({}) {}", use.MaterialPath, caller, Slots[slot].Path), EUseKind::Default);
+				AddUse(
+					data, slot, ~0u, 0u,
+					FString::Format("the default recorded for {} ({}) {}", use.MaterialPath, caller, Slots[slot].Path),
+					EUseKind::Default);
 			}
 		}
 	}
@@ -912,14 +999,20 @@ public:
 		const std::optional<FString> path = importers::ResolveRelativeReference(Model, Uri);
 		const std::optional<SRecordId> record = path.has_value() ? View().FindByPath(*path) : std::nullopt;
 		SAssetData data;
-		if (record.has_value() && View().GetRecord(View().GetOwner(*record), data) && data.AssetType == EAssetTypeIndex::Texture)
+		if (record.has_value() && View().GetRecord(View().GetOwner(*record), data)
+			&& data.AssetType == EAssetTypeIndex::Texture)
 		{
 			return data;
 		}
 		return std::nullopt;
 	}
 
-	void CollectModelSlot (FStringView Model, FStringView Label, uint32 Slot, const cgltf_texture_view& TextureView, bool bUsesBasisu)
+	void CollectModelSlot (
+		FStringView Model,
+		FStringView Label,
+		uint32 Slot,
+		const cgltf_texture_view& TextureView,
+		bool bUsesBasisu)
 	{
 		if (TextureView.texture == nullptr)
 		{
@@ -929,7 +1022,8 @@ public:
 		// Assimp's Texture::Read (glTF2Asset.inl) uses the Basis Universal source when the document lists the extension
 		// and the texture supplies that source, so the slot must claim that same image.
 		const cgltf_image* image = bUsesBasisu && gltfTexture.has_basisu && gltfTexture.basisu_image != nullptr
-			? gltfTexture.basisu_image : gltfTexture.image;
+			? gltfTexture.basisu_image
+			: gltfTexture.image;
 		if (image == nullptr || image->uri == nullptr)
 		{
 			return;
@@ -975,7 +1069,9 @@ public:
 				models.emplace_back(file.MountPath);
 			}
 		});
-		std::sort(models.begin(), models.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+		std::sort(
+			models.begin(), models.end(),
+			[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 		ModelCount = static_cast<uint32>(models.size());
 		for (const FString& model : models)
 		{
@@ -997,9 +1093,15 @@ public:
 			}
 			if (!data)
 			{
-				RefuseWith(model, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, model, FString::Format("{}: its glTF cannot "
-					"be read or parsed (its own Analyze reports why), so its material slots are uses this step cannot see. It is left "
-					"for a person, and the step stays unrecorded until it can be read", ToDisplayText(model))));
+				RefuseWith(
+					model,
+					MakeProblem(
+						*Context.Mounts, ESeverity::Error, 0u, model,
+						FString::Format(
+							"{}: its glTF cannot "
+							"be read or parsed (its own Analyze reports why), so its material slots are uses this step cannot see. It is left "
+							"for a person, and the step stays unrecorded until it can be read",
+							ToDisplayText(model))));
 				continue;
 			}
 			bool bUsesBasisu = false;
@@ -1022,9 +1124,10 @@ public:
 				const cgltf_material& material = data->materials[index];
 				const cgltf_texture_view& base = material.pbr_metallic_roughness.base_color_texture;
 				// The views follow MaterialTextureSlots so each use claims the same space as the built material.
-				const cgltf_texture_view* views[] =
-				{
-					base.texture == nullptr && material.has_pbr_specular_glossiness ? &material.pbr_specular_glossiness.diffuse_texture : &base,
+				const cgltf_texture_view* views[] = {
+					base.texture == nullptr && material.has_pbr_specular_glossiness
+						? &material.pbr_specular_glossiness.diffuse_texture
+						: &base,
 					&material.normal_texture,
 					&material.pbr_metallic_roughness.metallic_roughness_texture,
 					&material.emissive_texture,
@@ -1038,7 +1141,13 @@ public:
 		}
 	}
 
-	void AddUse (const SAssetData& Texture, uint32 Slot, uint32 Document, uint64 SubId, FString Label, EUseKind Kind = EUseKind::Field)
+	void AddUse (
+		const SAssetData& Texture,
+		uint32 Slot,
+		uint32 Document,
+		uint64 SubId,
+		FString Label,
+		EUseKind Kind = EUseKind::Field)
 	{
 		uint32 texture = 0u;
 		while (texture < Textures.size() && Textures[texture].Guid != Texture.Id.Guid)
@@ -1069,7 +1178,10 @@ public:
 
 	void Decide ()
 	{
-		std::sort(Textures.begin(), Textures.end(), [] (const STextureEntry& A, const STextureEntry& B) { return LessPortableThenBytes(A.MountPath, B.MountPath); });
+		std::sort(Textures.begin(), Textures.end(), [] (const STextureEntry& A, const STextureEntry& B)
+		{
+			return LessPortableThenBytes(A.MountPath, B.MountPath);
+		});
 		// Sorting moved the entries: each use names its texture again.
 		for (uint32 texture = 0u; texture < Textures.size(); ++texture)
 		{
@@ -1104,8 +1216,12 @@ public:
 		const std::optional<SStoredFile> stored = FindStoredFile(View(), Texture.MountPath);
 		if (!stored.has_value() || stored->MetaState != EMetaState::Paired)
 		{
-			RefuseTexture(Texture, Meta001, FString::Format("{} is used and has no meta, so it has no colour space to keep: run FRT.bat assets migrate metas{} "
-				"(META001) first", ToDisplayText(Texture.MountPath), EngineSwitch()));
+			RefuseTexture(
+				Texture, Meta001,
+				FString::Format(
+					"{} is used and has no meta, so it has no colour space to keep: run FRT.bat assets migrate metas{} "
+					"(META001) first",
+					ToDisplayText(Texture.MountPath), EngineSwitch()));
 			return;
 		}
 		// The meta as spelled on disk (its case may differ from the source's: META006, the lifecycle's).
@@ -1127,14 +1243,23 @@ public:
 		}
 		if (!bytes.has_value() || parsed.State != EMetaParseState::Ok || parsed.bNewerFormat)
 		{
-			RefuseTexture(Texture, 0u, FString::Format("{}'s meta {}: its colour space cannot be written", ToDisplayText(Texture.MountPath), !bytes.has_value()
-				? FStringView("cannot be read") : parsed.bNewerFormat ? FStringView("is a newer engine's") : FStringView("is broken (META004)")));
+			RefuseTexture(
+				Texture, 0u,
+				FString::Format(
+					"{}'s meta {}: its colour space cannot be written", ToDisplayText(Texture.MountPath),
+					!bytes.has_value() ? FStringView("cannot be read")
+						: parsed.bNewerFormat ? FStringView("is a newer engine's")
+						: FStringView("is broken (META004)")));
 			return;
 		}
 		if (HasTargetColorSpaces(parsed.Meta))
 		{
-			RefuseTexture(Texture, 0u, FString::Format("{}'s meta sets a colour space per target, which one decision per texture cannot keep: settle it "
-				"by hand", ToDisplayText(Texture.MountPath)));
+			RefuseTexture(
+				Texture, 0u,
+				FString::Format(
+					"{}'s meta sets a colour space per target, which one decision per texture cannot keep: settle it "
+					"by hand",
+					ToDisplayText(Texture.MountPath)));
 			return;
 		}
 		Texture.MetaHash = hash::HashContent(bytes->View().AsBytes());
@@ -1142,7 +1267,10 @@ public:
 		const std::optional<STextureSpaces> current = Resolve(Texture, Texture.Meta);
 		if (!current.has_value())
 		{
-			RefuseTexture(Texture, 0u, FString::Format("{} is no texture under its rules now: settle its use by hand", ToDisplayText(Texture.MountPath)));
+			RefuseTexture(
+				Texture, 0u,
+				FString::Format(
+					"{} is no texture under its rules now: settle its use by hand", ToDisplayText(Texture.MountPath)));
 			return;
 		}
 		Texture.Current = *current;
@@ -1164,7 +1292,8 @@ public:
 		// The variants: the other used spaces, and any the texture has already (a person's), never the main one.
 		for (const ETextureColorSpace space : AllSpaces)
 		{
-			const bool bHad = std::find(Texture.Current.Variants.begin(), Texture.Current.Variants.end(), space) != Texture.Current.Variants.end();
+			const bool bHad = std::find(Texture.Current.Variants.begin(), Texture.Current.Variants.end(), space)
+				!= Texture.Current.Variants.end();
 			if (space != Texture.Main && (Texture.Count(space) > 0u || bHad))
 			{
 				Texture.Variants.push_back(space);
@@ -1180,8 +1309,12 @@ public:
 			bChanged |= SetMetaSetting(Texture.Planned, *Schema, ColorSpaceSetting, SpaceName(Texture.Main));
 		}
 		std::optional<STextureSpaces> planned = Resolve(Texture, Texture.Planned);
-		const auto variantsDiffer = [&] { return !planned.has_value() || planned->Variants != Texture.Variants || !planned->VariantsError.IsEmpty(); };
-		if (variantsDiffer() && Texture.Variants.empty() && SetMetaSetting(Texture.Planned, *Schema, VariantsSetting, std::nullopt))
+		const auto variantsDiffer = [&]
+		{
+			return !planned.has_value() || planned->Variants != Texture.Variants || !planned->VariantsError.IsEmpty();
+		};
+		if (variantsDiffer() && Texture.Variants.empty()
+			&& SetMetaSetting(Texture.Planned, *Schema, VariantsSetting, std::nullopt))
 		{
 			bChanged = true;
 			planned = Resolve(Texture, Texture.Planned);
@@ -1197,7 +1330,9 @@ public:
 		SDiagnostic error;
 		if (!EmitMeta(Texture.Planned, Texture.NewMetaText, &error))
 		{
-			RefuseTexture(Texture, 0u, FString::Format("{}'s meta cannot be written: {}", ToDisplayText(Texture.MetaPath), error.Message));
+			RefuseTexture(
+				Texture, 0u,
+				FString::Format("{}'s meta cannot be written: {}", ToDisplayText(Texture.MetaPath), error.Message));
 			return;
 		}
 		Texture.bWrite = Texture.NewMetaText != *bytes;
@@ -1211,7 +1346,9 @@ public:
 	void RefuseTexture (STextureEntry& Texture, uint32 Code, FString Message)
 	{
 		Texture.bRefused = true;
-		RefuseWith(Texture.MountPath, MakeProblem(*Context.Mounts, ESeverity::Error, Code, Texture.MountPath, std::move(Message)));
+		RefuseWith(
+			Texture.MountPath,
+			MakeProblem(*Context.Mounts, ESeverity::Error, Code, Texture.MountPath, std::move(Message)));
 	}
 
 	// ---- The documents' rewrites ----
@@ -1229,24 +1366,39 @@ public:
 			std::sort(document.Rewrites.begin(), document.Rewrites.end());
 			if (!document.bOwn)
 			{
-				return Abort(document.MountPath, FString::Format("{} is another repository root's document, and {} of its fields, which documents of {} "
-					"inherit through base:, must claim another asset of a texture of {}", ToDisplayText(document.MountPath), document.Rewrites.size(),
-					Context.RootMountPath, Context.RootMountPath));
+				return Abort(
+					document.MountPath,
+					FString::Format(
+						"{} is another repository root's document, and {} of its fields, which documents of {} "
+						"inherit through base:, must claim another asset of a texture of {}",
+						ToDisplayText(document.MountPath), document.Rewrites.size(), Context.RootMountPath,
+						Context.RootMountPath));
 			}
 			if (std::find(Out.Refused.begin(), Out.Refused.end(), document.MountPath) != Out.Refused.end())
 			{
-				return Abort(document.MountPath, FString::Format("{} is left for a person (its problem says why), and {} of its fields must claim "
-					"another asset of a texture whose meta this step would write", ToDisplayText(document.MountPath), document.Rewrites.size()));
+				return Abort(
+					document.MountPath,
+					FString::Format(
+						"{} is left for a person (its problem says why), and {} of its fields must claim "
+						"another asset of a texture whose meta this step would write",
+						ToDisplayText(document.MountPath), document.Rewrites.size()));
 			}
 			if (document.bLegacy)
 			{
-				return Abort(document.MountPath, FString::Format("{} is a legacy material document, which this step does not rewrite: run FRT.bat assets "
-					"migrate documents{} first", ToDisplayText(document.MountPath), EngineSwitch()));
+				return Abort(
+					document.MountPath,
+					FString::Format(
+						"{} is a legacy material document, which this step does not rewrite: run FRT.bat assets "
+						"migrate documents{} first",
+						ToDisplayText(document.MountPath), EngineSwitch()));
 			}
 			if (IsNewerDocument(document.Read.Type, document.Read.Tree.GetRoot()))
 			{
-				return Abort(document.MountPath, FString::Format("{} was written by a newer build (TYPE005), so its fields cannot be rewritten",
-					ToDisplayText(document.MountPath)));
+				return Abort(
+					document.MountPath,
+					FString::Format(
+						"{} was written by a newer build (TYPE005), so its fields cannot be rewritten",
+						ToDisplayText(document.MountPath)));
 			}
 			CDataTreeEdit edit(document.Read.Tree);
 			for (const auto& [slot, claim] : document.Rewrites)
@@ -1254,14 +1406,20 @@ public:
 				const uint32 reference = edit.Find(edit.GetRoot(), Slots[slot].Path);
 				if (!edit.IsValid(reference) || edit.GetKind(reference) != reflect::EDataNodeKind::Map)
 				{
-					return Abort(document.MountPath, FString::Format("{}: {} is no reference map to rewrite", ToDisplayText(document.MountPath), Slots[slot].Path));
+					return Abort(
+						document.MountPath,
+						FString::Format(
+							"{}: {} is no reference map to rewrite", ToDisplayText(document.MountPath),
+							Slots[slot].Path));
 				}
 				if (claim == 0u)
 				{
 					(void)edit.Remove(reference, SubKey);
 					continue;
 				}
-				(void)edit.SetScalar(reference, SubKey, TextureVariantLabel(*FindTextureVariantOfSubId(claim)), reflect::EScalarStyle::DoubleQuoted);
+				(void)edit.SetScalar(
+					reference, SubKey, TextureVariantLabel(*FindTextureVariantOfSubId(claim)),
+					reflect::EScalarStyle::DoubleQuoted);
 				// §4.4's order: `$asset`, then `sub`, then the rest as they were.
 				std::vector<uint32> order;
 				const uint32 count = edit.GetCount(reference);
@@ -1284,18 +1442,29 @@ public:
 			}
 			CDataTree tree;
 			SDiagnostic error;
-			if (!edit.Finish(tree, &error) || !reflect::EmitDocument(tree, document.Read.Type, document.NewText, &error))
+			if (!edit.Finish(tree, &error)
+				|| !reflect::EmitDocument(tree, document.Read.Type, document.NewText, &error))
 			{
-				return Abort(document.MountPath, FString::Format("{} cannot be written: {}", ToDisplayText(document.MountPath), error.Message));
+				return Abort(
+					document.MountPath,
+					FString::Format("{} cannot be written: {}", ToDisplayText(document.MountPath), error.Message));
 			}
-			if (const SAssetOpStep step = MakeWrite(document.MountPath, document.NewText, document.Read.Hash); !FitsOpJournalFrame(step))
+			if (const SAssetOpStep step = MakeWrite(document.MountPath, document.NewText, document.Read.Hash);
+				!FitsOpJournalFrame(step))
 			{
-				return Abort(document.MountPath, FString::Format("{} would be {} MiB written, past the {} MiB the operation journal holds in one step",
-					ToDisplayText(document.MountPath), (step.Bytes.size() + (1u << 20u) - 1u) >> 20u, record_frames::MaxPayloadBytes >> 20u));
+				return Abort(
+					document.MountPath,
+					FString::Format(
+						"{} would be {} MiB written, past the {} MiB the operation journal holds in one step",
+						ToDisplayText(document.MountPath), (step.Bytes.size() + (1u << 20u) - 1u) >> 20u,
+						record_frames::MaxPayloadBytes >> 20u));
 			}
 			if (!reflect::ParseYaml(document.NewText, document.NewTree, &error))
 			{
-				return Abort(document.MountPath, FString::Format("{}'s rewrite does not parse back: {}", ToDisplayText(document.MountPath), error.Message));
+				return Abort(
+					document.MountPath,
+					FString::Format(
+						"{}'s rewrite does not parse back: {}", ToDisplayText(document.MountPath), error.Message));
 			}
 		}
 		return true;
@@ -1315,8 +1484,11 @@ public:
 			std::optional<STextureSpaces> after = Resolve(texture, texture.Planned);
 			if (!after.has_value() || !after->VariantsError.IsEmpty())
 			{
-				return Abort(texture.MountPath, FString::Format("the plan check: {}'s planned meta gives it {}", ToDisplayText(texture.MountPath),
-					after.has_value() ? after->VariantsError : FString("no texture settings")));
+				return Abort(
+					texture.MountPath,
+					FString::Format(
+						"the plan check: {}'s planned meta gives it {}", ToDisplayText(texture.MountPath),
+						after.has_value() ? after->VariantsError : FString("no texture settings")));
 			}
 			const bool bSeam = !MismatchForTest.IsEmpty() && MismatchForTest == texture.MountPath;
 			for (const uint32 index : texture.Uses)
@@ -1328,30 +1500,44 @@ public:
 					const SDocumentEntry& document = Documents[use.Document];
 					const CDataTree& tree = document.NewText.IsEmpty() ? document.Read.Tree : document.NewTree;
 					SArchiveRef reference;
-					if (!reflect::ReadAssetRefNode(tree.GetRoot().Find(Slots[use.Slot].Path), reference) || reference.Id.Guid != texture.Guid)
+					if (!reflect::ReadAssetRefNode(tree.GetRoot().Find(Slots[use.Slot].Path), reference)
+						|| reference.Id.Guid != texture.Guid)
 					{
-						return Abort(document.MountPath, FString::Format("the plan check: {} no longer names {}", use.Label, ToDisplayText(texture.MountPath)));
+						return Abort(
+							document.MountPath,
+							FString::Format(
+								"the plan check: {} no longer names {}", use.Label, ToDisplayText(texture.MountPath)));
 					}
 					claim = reference.Id.SubId;
 				}
-				else if (std::find(after->Variants.begin(), after->Variants.end(), use.Space()) == after->Variants.end())
+				else if (std::find(after->Variants.begin(), after->Variants.end(), use.Space())
+					== after->Variants.end())
 				{
 					claim = 0u;   // Default strings and glTF slots fall back to the main asset when their variant is absent.
 				}
-				std::optional<ETextureColorSpace> built = claim == 0u ? std::optional<ETextureColorSpace>(after->Main) : FindTextureVariantOfSubId(claim);
-				if (built.has_value() && claim != 0u && std::find(after->Variants.begin(), after->Variants.end(), *built) == after->Variants.end())
+				std::optional<ETextureColorSpace> built =
+					claim == 0u ? std::optional<ETextureColorSpace>(after->Main) : FindTextureVariantOfSubId(claim);
+				if (built.has_value() && claim != 0u
+					&& std::find(after->Variants.begin(), after->Variants.end(), *built) == after->Variants.end())
 				{
 					built.reset();   // a variant the planned meta does not declare: the claim resolves to nothing
 				}
 				if (built.has_value() && bSeam)
 				{
-					built = static_cast<ETextureColorSpace>((static_cast<uint32>(*built) + 1u) % TextureColorSpaceCount);
+					built =
+						static_cast<ETextureColorSpace>((static_cast<uint32>(*built) + 1u) % TextureColorSpaceCount);
 				}
 				if (built != use.Space())
 				{
-					return Abort(texture.MountPath, FString::Format("the plan check: {} claims {} of {}, which would be built {}, not {}", use.Label,
-						DescribeClaim(claim), ToDisplayText(texture.MountPath), built.has_value() ? FString::Format("as {}", SpaceName(*built))
-						: FString("in no space (it would not exist)"), SpaceName(use.Space())));
+					return Abort(
+						texture.MountPath,
+						FString::Format(
+							"the plan check: {} claims {} of {}, which would be built {}, not {}", use.Label,
+							DescribeClaim(claim), ToDisplayText(texture.MountPath),
+							built.has_value()
+								? FString::Format("as {}", SpaceName(*built))
+								: FString("in no space (it would not exist)"),
+							SpaceName(use.Space())));
 				}
 			}
 		}
@@ -1391,7 +1577,8 @@ public:
 		}
 		if (Context.Writer == nullptr)
 		{
-			Out.Error = FString::Format("migrate {}: no writer for {} (a read-only run cannot migrate)", Step, Context.RootMountPath);
+			Out.Error = FString::Format(
+				"migrate {}: no writer for {} (a read-only run cannot migrate)", Step, Context.RootMountPath);
 			Out.Changed = 0u;
 			return false;
 		}
@@ -1439,16 +1626,26 @@ public:
 				if (texture.Count(space) > 0u)
 				{
 					uses += uses.IsEmpty() ? "" : "; ";
-					uses += FString::Format("{} by {} field(s), {} default(s) and {} glTF slot(s)", SpaceName(space), texture.Fields[index],
+					uses += FString::Format(
+						"{} by {} field(s), {} default(s) and {} glTF slot(s)", SpaceName(space), texture.Fields[index],
 						texture.Defaults[index], texture.Models[index]);
 				}
 			}
-			Print(FString::Format("  {}  {} (ColorSpace {} -> {}{}; used as {})", verb, ToDisplayText(texture.MetaPath), SpaceName(texture.Current.Main),
-				SpaceName(texture.Main), texture.Variants.empty() ? FString() : FString::Format(", Variants: {}", JoinSpaces(texture.Variants)), uses));
+			Print(FString::Format(
+				"  {}  {} (ColorSpace {} -> {}{}; used as {})", verb, ToDisplayText(texture.MetaPath),
+				SpaceName(texture.Current.Main), SpaceName(texture.Main),
+				texture.Variants.empty() ? FString() : FString::Format(", Variants: {}", JoinSpaces(texture.Variants)),
+				uses));
 			const std::vector<FString> variants = SpaceNames(texture.Variants);
-			PrintJson(json::CJsonObject().AddString("kind", "texture").AddString("step", Step).AddString("path", texture.MountPath)
-				.AddString("meta", texture.MetaPath).AddString("from", SpaceName(texture.Current.Main)).AddString("colorSpace", SpaceName(texture.Main))
-				.AddStringArray("variants", variants).AddBool("dryRun", Context.bDryRun));
+			PrintJson(json::CJsonObject()
+				.AddString("kind", "texture")
+				.AddString("step", Step)
+				.AddString("path", texture.MountPath)
+				.AddString("meta", texture.MetaPath)
+				.AddString("from", SpaceName(texture.Current.Main))
+				.AddString("colorSpace", SpaceName(texture.Main))
+				.AddStringArray("variants", variants)
+				.AddBool("dryRun", Context.bDryRun));
 		}
 		for (const SDocumentEntry& document : Documents)
 		{
@@ -1466,12 +1663,19 @@ public:
 				names.emplace_back(Slots[slot].Path);
 			}
 			Print(FString::Format("  {}  {} ({})", verb, ToDisplayText(document.MountPath), fields));
-			PrintJson(json::CJsonObject().AddString("kind", "document").AddString("step", Step).AddString("path", document.MountPath)
-				.AddStringArray("fields", names).AddBool("dryRun", Context.bDryRun));
+			PrintJson(json::CJsonObject()
+				.AddString("kind", "document")
+				.AddString("step", Step)
+				.AddString("path", document.MountPath)
+				.AddStringArray("fields", names)
+				.AddBool("dryRun", Context.bDryRun));
 		}
-		Print(FString::Format("  {} used texture(s): {} meta(s) and {} document(s) {}, {} already as their uses need{}", Textures.size(), metas, documents,
-			Context.bDryRun ? FStringView("to write") : FStringView("written"), settled, Foreign == 0u ? FString()
-			: FString::Format("; {} use(s) of other roots' textures left to those roots", Foreign)));
+		Print(FString::Format(
+			"  {} used texture(s): {} meta(s) and {} document(s) {}, {} already as their uses need{}", Textures.size(),
+			metas, documents, Context.bDryRun ? FStringView("to write") : FStringView("written"), settled,
+			Foreign == 0u
+				? FString()
+				: FString::Format("; {} use(s) of other roots' textures left to those roots", Foreign)));
 	}
 
 	// The scope, printed before anything else of the step.
@@ -1482,10 +1686,14 @@ public:
 		{
 			own += document.bOwn ? 1u : 0u;
 		}
-		Print(Context.MaterialUseFiles.empty()
-			? FString::Format("  uses from {} material document(s) and the material slots of {} glTF model(s) (no --material-uses: no recorded default)", own, ModelCount)
-			: FString::Format("  uses from {} material document(s) and the material slots of {} glTF model(s) and the {} use(s) recorded in {} file(s) (--material-uses)",
-				own, ModelCount, Recorded.size(), Context.MaterialUseFiles.size()));
+		Print(
+			Context.MaterialUseFiles.empty()
+				? FString::Format(
+					"  uses from {} material document(s) and the material slots of {} glTF model(s) (no --material-uses: no recorded default)",
+					own, ModelCount)
+				: FString::Format(
+					"  uses from {} material document(s) and the material slots of {} glTF model(s) and the {} use(s) recorded in {} file(s) (--material-uses)",
+					own, ModelCount, Recorded.size(), Context.MaterialUseFiles.size()));
 	}
 
 	void Print (FStringView Line) const
@@ -1533,7 +1741,8 @@ public:
 	// The plan cannot be carried out as one: the root is aborted before anything is written.
 	bool Abort (FStringView Subject, FString Why)
 	{
-		Out.Error = FString::Format("{}; nothing in {} was written (settle it by hand, then run FRT.bat assets migrate {}{} again)", Why,
+		Out.Error = FString::Format(
+			"{}; nothing in {} was written (settle it by hand, then run FRT.bat assets migrate {}{} again)", Why,
 			Context.RootMountPath, Step, EngineSwitch());
 		(void)Subject;
 		return false;
@@ -1557,7 +1766,7 @@ public:
 	std::vector<STextureEntry> Textures;
 	std::vector<SUse> Uses;
 	uint32 ModelCount = 0u;   // the root's Model.Gltf records checked for slot uses (c)
-	uint32 Foreign = 0u;   // uses of textures of other roots
+	uint32 Foreign = 0u;      // uses of textures of other roots
 };
 }
 

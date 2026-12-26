@@ -47,6 +47,7 @@ bool HasReferenceText (reflect::HDataNode Node, uint32 Depth)
 	return false;
 }
 
+
 // The typed copy of ResolveTextReferences: Node, a value of Type, into Builder (a value is due), text references resolved.
 class CReferenceResolver
 {
@@ -58,7 +59,12 @@ public:
 
 	bool bOk = true;
 
-	void CopyValue (reflect::TypeId Type, reflect::HDataNode Node, reflect::CDataTreeBuilder& Builder, FStringView Path, uint32 Depth)
+	void CopyValue (
+		reflect::TypeId Type,
+		reflect::HDataNode Node,
+		reflect::CDataTreeBuilder& Builder,
+		FStringView Path,
+		uint32 Depth)
 	{
 		const reflect::STypeInfo* info = Type != reflect::InvalidTypeId ? Types.Get(Type) : nullptr;
 		while (info != nullptr && info->Kind == reflect::EKind::Optional)
@@ -72,64 +78,72 @@ public:
 		}
 		switch (info->Kind)
 		{
-		case reflect::EKind::Struct:
-			if (Node.IsMap())
-			{
-				CopyMap(Node, Builder, Path, Depth, [&] (FStringView Key) -> reflect::TypeId
+			case reflect::EKind::Struct:
+				if (Node.IsMap())
 				{
-					if (Key.StartsWith('$'))
+					CopyMap(Node, Builder, Path, Depth, [&] (FStringView Key) -> reflect::TypeId
 					{
-						return reflect::InvalidTypeId;
-					}
-					const reflect::SFieldInfo* const field = reflect::FindSerializedField(Types, info->Id, Key);
-					return field != nullptr ? field->Type : reflect::InvalidTypeId;
-				});
-				return;
-			}
-			break;
-		case reflect::EKind::Array:
-			if (Node.IsSequence())
-			{
-				Builder.BeginSequence(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
-				for (uint32 i = 0u; i < Node.GetCount(); ++i)
-				{
-					CopyValue(info->Element, Node.GetValue(i), Builder, FString::Format("{}[{}]", Path, i).View(), Depth + 1u);
+						if (Key.StartsWith('$'))
+						{
+							return reflect::InvalidTypeId;
+						}
+						const reflect::SFieldInfo* const field = reflect::FindSerializedField(Types, info->Id, Key);
+						return field != nullptr ? field->Type : reflect::InvalidTypeId;
+					});
+					return;
 				}
-				Builder.End();
-				return;
-			}
-			if (Node.IsMap())   // a keyed array: a mapping keyed by its key field
-			{
-				CopyMap(Node, Builder, Path, Depth, [&] (FStringView) { return info->Element; });
-				return;
-			}
-			break;
-		case reflect::EKind::StringMap:
-			if (Node.IsMap())
-			{
-				CopyMap(Node, Builder, Path, Depth, [&] (FStringView) { return info->Element; });
-				return;
-			}
-			break;
-		case reflect::EKind::AssetRef:
-		case reflect::EKind::SoftAssetRef:
-		case reflect::EKind::RowRef:
-		case reflect::EKind::SoftRowRef:
-			if (Node.IsScalar() && !Node.IsNull())
-			{
-				ResolveText(info->Kind == reflect::EKind::RowRef || info->Kind == reflect::EKind::SoftRowRef, Node, Builder, Path);
-				return;
-			}
-			break;
-		default:
-			break;
+				break;
+			case reflect::EKind::Array:
+				if (Node.IsSequence())
+				{
+					Builder.BeginSequence(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
+					for (uint32 i = 0u; i < Node.GetCount(); ++i)
+					{
+						CopyValue(
+							info->Element, Node.GetValue(i), Builder, FString::Format("{}[{}]", Path, i).View(),
+							Depth + 1u);
+					}
+					Builder.End();
+					return;
+				}
+				if (Node.IsMap())   // a keyed array: a mapping keyed by its key field
+				{
+					CopyMap(Node, Builder, Path, Depth, [&] (FStringView) { return info->Element; });
+					return;
+				}
+				break;
+			case reflect::EKind::StringMap:
+				if (Node.IsMap())
+				{
+					CopyMap(Node, Builder, Path, Depth, [&] (FStringView) { return info->Element; });
+					return;
+				}
+				break;
+			case reflect::EKind::AssetRef:
+			case reflect::EKind::SoftAssetRef:
+			case reflect::EKind::RowRef:
+			case reflect::EKind::SoftRowRef:
+				if (Node.IsScalar() && !Node.IsNull())
+				{
+					ResolveText(
+						info->Kind == reflect::EKind::RowRef || info->Kind == reflect::EKind::SoftRowRef, Node, Builder,
+						Path);
+					return;
+				}
+				break;
+			default: break;
 		}
 		(void)Builder.Subtree(Node);
 	}
 
 private:
 	template <typename TTypeOf>
-	void CopyMap (reflect::HDataNode Node, reflect::CDataTreeBuilder& Builder, FStringView Path, uint32 Depth, TTypeOf&& TypeOf)
+	void CopyMap (
+		reflect::HDataNode Node,
+		reflect::CDataTreeBuilder& Builder,
+		FStringView Path,
+		uint32 Depth,
+		TTypeOf&& TypeOf)
 	{
 		Builder.BeginMap(Node.GetLine(), Node.GetColumn(), Node.GetCollectionStyle());
 		for (uint32 i = 0u; i < Node.GetCount(); ++i)
@@ -197,6 +211,7 @@ private:
 	const reflect::CTypeRegistry& Types;
 };
 
+
 class CDataAssetBuilder final : public IAssetBuilder
 {
 public:
@@ -210,12 +225,19 @@ public:
 		Info.Facet = ETargetFacet::None;
 	}
 
-	const SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const SAssetBuilderInfo& GetInfo () const override { return Info; }
 
 	// A document has no importer settings: nothing but its inputs enters its key.
-	void WriteKeySettings (const SResolvedSettings& /*Settings*/, const STargetView& /*Target*/, CKeyWriter& /*Writer*/) const override {}
+	virtual void WriteKeySettings (
+		const SResolvedSettings& /*Settings*/,
+		const STargetView& /*Target*/,
+		CKeyWriter& /*Writer*/) const override
+	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
 		{
@@ -227,8 +249,11 @@ public:
 		if (info == nullptr || info->Kind != reflect::EKind::Struct || !info->bFinalized || info->bRefused
 			|| asset.Type == reflect::core_types::Get().DataTable)
 		{
-			Report(Context, ESeverity::Error, Type001, FString::Format("{} is no data-asset type this build can cook",
-				info != nullptr ? info->Name : FStringView("the record's type")));
+			Report(
+				Context, ESeverity::Error, Type001,
+				FString::Format(
+					"{} is no data-asset type this build can cook",
+					info != nullptr ? info->Name : FStringView("the record's type")));
 			return EBuildResult::Failed;
 		}
 		reflect::CDataTree document;
@@ -239,7 +264,9 @@ public:
 		const reflect::HDataNode typeNode = document.GetRoot().FindChild("$type");
 		if (!typeNode.IsScalar() || types.Find(typeNode.GetText()).Type != asset.Type)
 		{
-			Report(Context, ESeverity::Error, Type001, FString::Format("the document's $type is not {}", info->Name), "$type", typeNode);
+			Report(
+				Context, ESeverity::Error, Type001, FString::Format("the document's $type is not {}", info->Name),
+				"$type", typeNode);
 			return EBuildResult::Failed;
 		}
 		reflect::CDataTree resolved;
@@ -258,7 +285,8 @@ public:
 		options.Subject = asset.MountPath;
 		reflect::SWalkReport walk;
 		const reflect::HDataNode layers[] = { resolved.GetRoot() };
-		const bool bCooked = reflect::WriteCookedFromTree(asset.Type, layers, imports, payload, reflect::cooked::EVariant::Cook, options, &walk);
+		const bool bCooked = reflect::WriteCookedFromTree(
+			asset.Type, layers, imports, payload, reflect::cooked::EVariant::Cook, options, &walk);
 		if (!ReportWalk(Context, walk) || !bCooked || imports.HasErrors())
 		{
 			if (!walk.HasErrors() && !imports.HasErrors())
@@ -267,8 +295,9 @@ public:
 			}
 			return EBuildResult::Failed;
 		}
-		WriteHeaderChunk(DataAssetTypeVersion, info->Name, GetCookedHashPrefix(info->Schema.SchemaHashCook), 0u, imports.GetImports(), payload,
-			Out.Add("Header"));
+		WriteHeaderChunk(
+			DataAssetTypeVersion, info->Name, GetCookedHashPrefix(info->Schema.SchemaHashCook), 0u,
+			imports.GetImports(), payload, Out.Add("Header"));
 		return EBuildResult::Ok;
 	}
 
@@ -278,7 +307,13 @@ private:
 }
 
 
-void Report (IBuildContext& Context, ESeverity Severity, uint32 Code, FString Message, FStringView FieldPath, reflect::HDataNode At)
+void Report (
+	IBuildContext& Context,
+	ESeverity Severity,
+	uint32 Code,
+	FString Message,
+	FStringView FieldPath,
+	reflect::HDataNode At)
 {
 	SDiagnostic diagnostic;
 	diagnostic.Severity = Severity;
@@ -313,8 +348,8 @@ bool ReadDocumentTree (IBuildContext& Context, reflect::TypeId DocumentType, ref
 		Report(Context, ESeverity::Error, 0u, FString("the document is larger than 4 GiB"));
 		return false;
 	}
-	std::optional<FString> text = platform::DecodeTextFile(FString(FStringView(reinterpret_cast<const char*>(bytes.data()),
-		static_cast<uint32>(bytes.size()))));
+	std::optional<FString> text = platform::DecodeTextFile(
+		FString(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size()))));
 	if (!text.has_value() || !text->IsValidUtf8())
 	{
 		Report(Context, ESeverity::Error, 0u, FString("the document is not UTF-8 text"));
@@ -353,14 +388,20 @@ bool ReadDocumentTree (IBuildContext& Context, reflect::TypeId DocumentType, ref
 	reflect::CDataTree upgraded;
 	if (!edit.Finish(upgraded, &error))
 	{
-		Report(Context, ESeverity::Error, 0u, FString::Format("the upgraded document could not be finished: {}", error.Message));
+		Report(
+			Context, ESeverity::Error, 0u,
+			FString::Format("the upgraded document could not be finished: {}", error.Message));
 		return false;
 	}
 	Out = std::move(upgraded);
 	return true;
 }
 
-bool ResolveTextReferences (IBuildContext& Context, const reflect::CDataTree& Tree, std::span<const STypedNode> Nodes, reflect::CDataTree& Out)
+bool ResolveTextReferences (
+	IBuildContext& Context,
+	const reflect::CDataTree& Tree,
+	std::span<const STypedNode> Nodes,
+	reflect::CDataTree& Out)
 {
 	bool bAny = false;
 	for (const STypedNode& node : Nodes)
@@ -413,7 +454,9 @@ bool ResolveTextReferences (IBuildContext& Context, const reflect::CDataTree& Tr
 	SDiagnostic error;
 	if (!builder.Finish(Out, &error))
 	{
-		Report(Context, ESeverity::Error, 0u, FString::Format("the document with its references resolved could not be built: {}", error.Message));
+		Report(
+			Context, ESeverity::Error, 0u,
+			FString::Format("the document with its references resolved could not be built: {}", error.Message));
 		return false;
 	}
 	return resolver.bOk;
@@ -459,8 +502,9 @@ uint32 CImportTable::ImportIndex (SAssetId64 Target, EDepFlags Flags)
 	const auto authored = Authored.find(Target.Value);
 	if (authored == Authored.end())
 	{
-		Report(Context, ESeverity::Error, 0u, FString::Format("a reference to {:016x} has no text in the document to take its GUID from",
-			Target.Value));
+		Report(
+			Context, ESeverity::Error, 0u,
+			FString::Format("a reference to {:016x} has no text in the document to take its GUID from", Target.Value));
 		bErrors = true;
 		return reflect::cooked::NullImportIndex;
 	}
@@ -476,8 +520,14 @@ uint32 CImportTable::ImportIndex (SAssetId64 Target, EDepFlags Flags)
 	return index;
 }
 
-void WriteHeaderChunk (uint16 TypeVersion, FStringView TypeName, uint64 SchemaHash, uint64 LayoutHash, std::span<const SCookedImport> Imports,
-	std::span<const uint8> Payload, std::vector<uint8>& Out)
+void WriteHeaderChunk (
+	uint16 TypeVersion,
+	FStringView TypeName,
+	uint64 SchemaHash,
+	uint64 LayoutHash,
+	std::span<const SCookedImport> Imports,
+	std::span<const uint8> Payload,
+	std::vector<uint8>& Out)
 {
 	SCookedDataHeader header;
 	header.TypeVersion = TypeVersion;

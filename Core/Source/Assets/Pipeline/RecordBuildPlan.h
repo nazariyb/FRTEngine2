@@ -35,17 +35,19 @@ namespace frt::assets
 class CRegistryView;
 struct SAssetData;
 
+
 struct SRecordBuildPlan
 {
-	const SImporterDesc* Importer = nullptr;     // the record's importer, set whenever it has an implementation in this build
-	SAnalyzeResult Analysis;                     // the record as Analyze described it, rebuilt from the registry
-	std::vector<SBuildRequest> Builds;           // GetImporterBuilds over Analysis: one per (sub)asset it builds
+	const SImporterDesc* Importer = nullptr;   // the record's importer, set whenever it has an implementation in this build
+	SAnalyzeResult Analysis;                   // the record as Analyze described it, rebuilt from the registry
+	std::vector<SBuildRequest> Builds;         // GetImporterBuilds over Analysis: one per (sub)asset it builds
 	// Why there is no build now (GetRecordBuildPlan false): not prefixed with an asset's path, which the caller adds.
 	FString Failure;
 	bool bNoBuild = false;   // never built here: no implementation in this build, or an ImporterUnavailable record (IMP010)
 	bool bNotYet = false;    // not planned yet: a LabelsPending record without sub-entries waits for its labels (Building)
-	                         // (not one whose broken meta blocks its re-analysis: that one fails, see the file comment)
+							 // (not one whose broken meta blocks its re-analysis: that one fails, see the file comment)
 };
+
 
 /**
  * The plan of the asset record Record (a file's record, not a sub-entry) as View holds it, Data its own data (View's
@@ -53,7 +55,11 @@ struct SRecordBuildPlan
  * file comment). A (sub)asset's build is the request among Builds whose SubId is its own; none: its importer names no build
  * for it.
  */
-[[nodiscard]] FRT_CORE_API bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAssetData& Data, SRecordBuildPlan& Out);
+[[nodiscard]] FRT_CORE_API bool GetRecordBuildPlan (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SAssetData& Data,
+	SRecordBuildPlan& Out);
 
 /**
  * The plan of the (sub)asset Asset as the build service plans it (MakePlan): GetRecordBuildPlan over the asset record it

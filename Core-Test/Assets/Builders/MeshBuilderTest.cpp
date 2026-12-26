@@ -55,7 +55,9 @@ FString GoldenContents (FStringView Model)
 	{
 		return {};
 	}
-	const FString text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))).Replace("\r\n", "\n");
+	const FString text =
+		FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			.Replace("\r\n", "\n");
 	const FString prefix = FString::Format("{} vertices ", Model);
 	for (FStringView rest = text.View(); !rest.IsEmpty();)
 	{
@@ -73,6 +75,7 @@ bool Contains (std::span<const uint8> Bytes, std::span<const uint8> Needle)
 {
 	return std::search(Bytes.begin(), Bytes.end(), Needle.begin(), Needle.end()) != Bytes.end();
 }
+
 
 class MeshBuilderTest : public CModelProjectTest
 {
@@ -128,7 +131,10 @@ TEST_F(MeshBuilderTest, TheContainerHoldsTheHeaderThenTheThreeStreamsWithTheirSi
 	const SCookedBulkEntry expected[] = {
 		{ 1u, CookedBulkKindBulk, CookedDestinationCpu, 0u, static_cast<uint64>(view.VertexCount) * SVertexBytes },
 		{ 2u, CookedBulkKindBulk, CookedDestinationCpu, 0u, static_cast<uint64>(view.IndexCount) * 4u },
-		{ 3u, CookedBulkKindBulk, CookedDestinationGpuBuffer, 0u, static_cast<uint64>(view.VertexCount) * SRtVertexBytes },
+		{
+			3u, CookedBulkKindBulk, CookedDestinationGpuBuffer, 0u,
+			static_cast<uint64>(view.VertexCount) * SRtVertexBytes
+		},
 	};
 	for (uint32 i = 0u; i < 3u; ++i)
 	{
@@ -141,11 +147,13 @@ TEST_F(MeshBuilderTest, TheContainerHoldsTheHeaderThenTheThreeStreamsWithTheirSi
 	context.Intermediate = IntermediateOf(ModelPath);
 	ASSERT_FALSE(context.Intermediate.empty());
 	SBuildOutputs outputs;
-	ASSERT_EQ(GetMeshBuilder().Build(context, SResolvedSettings {}, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	ASSERT_EQ(GetMeshBuilder().Build(context, SResolvedSettings {}, outputs), EBuildResult::Ok)
+		<< context.DescribeDiagnostics().CStr();
 	ASSERT_EQ(outputs.Values.size(), 4u);
 	const FStringView names[] = { "Header", MeshVerticesValue, MeshIndicesValue, MeshRtVerticesValue };
-	const EOutputDestination destinations[] = { EOutputDestination::Cpu, EOutputDestination::Cpu, EOutputDestination::Cpu,
-		EOutputDestination::GpuBuffer };
+	const EOutputDestination destinations[] = {
+		EOutputDestination::Cpu, EOutputDestination::Cpu, EOutputDestination::Cpu, EOutputDestination::GpuBuffer
+	};
 	for (uint32 i = 0u; i < 4u; ++i)
 	{
 		EXPECT_EQ(outputs.Values[i].Name, names[i]);
@@ -182,7 +190,8 @@ TEST_F(MeshBuilderTest, ATargetWithoutAnRhiGetsTheCpuSectionAlone)
 	EXPECT_EQ(values[2], full[2]);
 	SCookedMeshView fullView;
 	ASSERT_TRUE(ReadCookedMesh(full[0], fullView, error)) << error.CStr();
-	EXPECT_EQ(std::vector<uint8>(view.SectionBytes.begin(), view.SectionBytes.end()),
+	EXPECT_EQ(
+		std::vector<uint8>(view.SectionBytes.begin(), view.SectionBytes.end()),
 		std::vector<uint8>(fullView.SectionBytes.begin(), fullView.SectionBytes.end()));
 }
 
@@ -196,7 +205,8 @@ TEST_F(MeshBuilderTest, DucksChunksAreItsKernelGoldenLine)
 	ASSERT_EQ(Build(service, mesh, &failure), EEnsureResult::Ready) << failure.CStr();
 	const FString golden = GoldenContents("/Project/Models/Duck/Duck.gltf");
 	ASSERT_FALSE(golden.IsEmpty()) << "MeshKernel-Demo.txt has no Duck line";
-	EXPECT_EQ(MeshContentsOf(ValuesOf(service, mesh)), golden) << "the cooked mesh's bytes are not the golden's (today's)";
+	EXPECT_EQ(MeshContentsOf(ValuesOf(service, mesh)), golden)
+		<< "the cooked mesh's bytes are not the golden's (today's)";
 }
 
 TEST_F(MeshBuilderTest, TheKeyFollowsTheBuilderVersionAndTheIntermediateNotAnUnrelatedFile)
@@ -216,13 +226,17 @@ TEST_F(MeshBuilderTest, TheKeyFollowsTheBuilderVersionAndTheIntermediateNotAnUnr
 	ASSERT_TRUE(entry.has_value());
 	const SBuilderInfo* const row = FindBuilder(MeshBuilderName);
 	ASSERT_NE(row, nullptr) << "the Mesh row";
-	EXPECT_TRUE(Contains(entry->KeyBlob, std::span<const uint8>(row->Version.Bytes, SGuid::Size))) << "the key holds the Mesh row's GUID";
+	EXPECT_TRUE(Contains(entry->KeyBlob, std::span<const uint8>(row->Version.Bytes, SGuid::Size)))
+		<< "the key holds the Mesh row's GUID";
 	const std::vector<uint8> intermediate = IntermediateOf(ModelPath);
 	const hash::SContentHash intermediateHash = hash::HashContent(intermediate);
-	EXPECT_TRUE(Contains(entry->KeyBlob, std::span<const uint8>(intermediateHash.Bytes, hash::SContentHash::Size))) << "the key holds the intermediate's hash";
-	const std::vector<uint8> source = platform::ReadFileBytes(ContentPath("Качка/Duck.gltf")).value_or(std::vector<uint8>());
+	EXPECT_TRUE(Contains(entry->KeyBlob, std::span<const uint8>(intermediateHash.Bytes, hash::SContentHash::Size)))
+		<< "the key holds the intermediate's hash";
+	const std::vector<uint8> source =
+		platform::ReadFileBytes(ContentPath("Качка/Duck.gltf")).value_or(std::vector<uint8>());
 	const hash::SContentHash sourceHash = hash::HashContent(source);
-	EXPECT_FALSE(Contains(entry->KeyBlob, std::span<const uint8>(sourceHash.Bytes, hash::SContentHash::Size))) << "the key holds no source";
+	EXPECT_FALSE(Contains(entry->KeyBlob, std::span<const uint8>(sourceHash.Bytes, hash::SContentHash::Size)))
+		<< "the key holds no source";
 
 	// A file added beside the model: nothing builds, nothing translates.
 	WriteContent("Качка/Нотатки.txt", "an unrelated file");
@@ -279,7 +293,8 @@ TEST_F(MeshBuilderTest, ADeterminismCheckAndDdcVerifyReportNoMismatch)
 		const SBuildServiceCounters counters = service.GetCounters();
 		EXPECT_GE(counters.DeterminismChecks, 2u) << "the Mesh step and its Translate step";
 		EXPECT_EQ(counters.DeterminismMismatches, 0u);
-		EXPECT_EQ(counters.Translated, 3u) << "the Translate step (the checked step's input) once, and its own check twice";
+		EXPECT_EQ(counters.Translated, 3u)
+			<< "the Translate step (the checked step's input) once, and its own check twice";
 		ASSERT_EQ(Build(service, mesh, &failure), EEnsureResult::Ready) << failure.CStr();
 		EndServices();
 	}
@@ -313,7 +328,8 @@ TEST(MeshBuilderDirectTest, AnotherSubAssetOrABadIntermediateIsBuild001AndOneNot
 	{
 		CDirectContext context({}, "/Project/M.gltf#mesh:#flat", SAssetId { SGuid {}, MakeSubId(FlatMeshLabel) });
 		SBuildOutputs outputs;
-		EXPECT_EQ(builder.Build(context, SResolvedSettings {}, outputs), EBuildResult::NeedInputs) << "no intermediate yet";
+		EXPECT_EQ(builder.Build(context, SResolvedSettings {}, outputs), EBuildResult::NeedInputs)
+			<< "no intermediate yet";
 		EXPECT_TRUE(outputs.Values.empty());
 		EXPECT_TRUE(context.Diagnostics.empty());
 	}

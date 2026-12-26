@@ -14,7 +14,7 @@ struct FRT_CORE_API STransform
 
 private:
 #pragma warning(push)
-#pragma warning(disable: 4251)
+#pragma warning(disable : 4251)
 	mutable DirectX::XMFLOAT4X4 Matrix4x4;
 	mutable DirectX::XMMATRIX MatrixIntr;
 #pragma warning(pop)

@@ -63,6 +63,7 @@ FRT_CORE_API void ExitOnCrash (int32 ExitCode) noexcept;
 // True once ExitOnCrash was called: the process runs for a script, and no one is there to answer a dialog.
 [[nodiscard]] FRT_CORE_API bool IsUnattended () noexcept;
 
+
 /**
  * How a tool process starts: RunToolProcess's (run to its end) and SpawnToolProcess's (long-lived), one descriptor for both
  * (M9c decision 19). The environment is this process's, minus UnsetEnvironment, plus SetEnvironment, plus the OS's
@@ -73,14 +74,15 @@ struct SToolProcessDesc
 	std::filesystem::path Executable;   // absolute: FindOnPath, never a bare name
 	std::vector<FString> Arguments;
 	std::filesystem::path WorkingDir;
-	uint32 TimeoutMs = 30000u;          // RunToolProcess only
+	uint32 TimeoutMs = 30000u;   // RunToolProcess only
 	// It inherits this process's environment without these variables, named in any case; an entry ending in '*' is a
 	// prefix ("PYTHON*"). Git's exact "GIT_INDEX_FILE" is unchanged.
 	std::vector<FString> UnsetEnvironment;
 	std::vector<std::pair<FString, FString>> SetEnvironment;   // a tool's own variables (PYTHONHASHSEED, ...)
-	std::filesystem::path TempDir;      // empty: inherited; else the OS's temporary-directory variables point here
-	uint32 OutputLines = 2000u;         // SpawnToolProcess only: each stream's ring of the last lines kept
+	std::filesystem::path TempDir;                             // empty: inherited; else the OS's temporary-directory variables point here
+	uint32 OutputLines = 2000u;                                // SpawnToolProcess only: each stream's ring of the last lines kept
 };
+
 
 struct SToolProcessResult
 {
@@ -90,6 +92,7 @@ struct SToolProcessResult
 	std::vector<uint8> Stdout;
 	FString Stderr;
 };
+
 
 /**
  * Runs Executable to its end, or until TimeoutMs, when it is killed. No shell and no window. Both streams are drained
@@ -107,12 +110,14 @@ struct SToolProcessResult
 
 // ---- Long-lived tool processes (design §8.15; M9c decisions 15, 19 and 20) ----
 
+
 // An executable's version resource (Windows: VS_FIXEDFILEINFO's file version): "5.3" is { 5, 3, 0, 0 }. It orders a
 // tool's candidates (M9c decision 15); it is never a tool's identity.
 struct SFileVersion
 {
 	uint16 Major = 0u, Minor = 0u, Build = 0u, Revision = 0u;
 };
+
 
 // A tool process's output stream.
 enum class EToolStream : uint8
@@ -131,6 +136,7 @@ enum class EPipeRead : uint8
 	Error,
 };
 
+
 /**
  * A long-lived child process (SpawnToolProcess): started suspended and assigned to a job that kills it when this process
  * goes and ends it at once on an unhandled exception (never a crash dialog), then resumed, with no window. Both streams are
@@ -138,10 +144,10 @@ enum class EPipeRead : uint8
  * pipe; stdin is the null device. Any thread, and its members from several threads at once (the tool bridge's exit
  * watcher waits in WaitExit while the request's thread reads lines and an Abort kills it).
  */
-class IToolProcess          // a long-lived child in a kill-on-close, die-on-unhandled-exception job; both streams drained
+class IToolProcess   // a long-lived child in a kill-on-close, die-on-unhandled-exception job; both streams drained
 {
 public:
-	virtual ~IToolProcess () = default;          // kills it if it still runs
+	virtual ~IToolProcess () = default;   // kills it if it still runs
 	// The process's OS id: what IToolPipe::WaitForClient expects, and what a test that kills it names.
 	[[nodiscard]] virtual uint32 GetId () const = 0;
 	[[nodiscard]] virtual bool IsRunning () const = 0;
@@ -159,12 +165,13 @@ public:
 	virtual void TakeLines (EToolStream Stream, std::vector<FString>& Out) = 0;
 };
 
+
 /**
  * A local duplex byte pipe this process creates and one child connects to (CreateToolPipe): the external-tool protocol's
  * channel (M9c decision 20). Windows: a byte-mode named pipe, one instance, created first (FILE_FLAG_FIRST_PIPE_INSTANCE),
  * remote clients refused, the default DACL. Any thread; one reader and one writer at a time.
  */
-class IToolPipe             // a local duplex byte pipe this process creates and one child connects to
+class IToolPipe   // a local duplex byte pipe this process creates and one child connects to
 {
 public:
 	virtual ~IToolPipe () = default;
@@ -183,13 +190,16 @@ public:
 	virtual void Close () = 0;
 };
 
+
 // A new pipe of that name (Windows: Name is the whole "\\.\pipe\..." path); null, with the reason, when it cannot be made
 // (one of that name exists).
 [[nodiscard]] FRT_CORE_API std::unique_ptr<IToolPipe> CreateToolPipe (FStringView Name, FString* OutError = nullptr);
 // Starts Desc's executable as a long-lived tool process (see IToolProcess); null, with the reason, when it cannot start, or
 // when its job cannot be made or it cannot be created in it (a long-lived tool never exists outside one). Desc's
 // TimeoutMs is RunToolProcess's alone.
-[[nodiscard]] FRT_CORE_API std::unique_ptr<IToolProcess> SpawnToolProcess (const SToolProcessDesc& Desc, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::unique_ptr<IToolProcess> SpawnToolProcess (
+	const SToolProcessDesc& Desc,
+	FString* OutError = nullptr);
 
 // Steam's install folder (Windows: HKCU\Software\Valve\Steam\SteamPath), whose steamapps/libraryfolders.vdf lists its
 // libraries; nullopt when Steam is not installed.

@@ -35,9 +35,10 @@ namespace
 class LogTest : public ::testing::Test
 {
 protected:
-	void SetUp () override { log::ResetAllMinLevels(); }
-	void TearDown () override { log::ResetAllMinLevels(); }
+	virtual void SetUp () override { log::ResetAllMinLevels(); }
+	virtual void TearDown () override { log::ResetAllMinLevels(); }
 };
+
 
 // Points the process's stderr (file descriptor 2, what std::fwrite(..., stderr) reaches) at a file
 // for as long as it exists, then back at what it was. The file is opened in binary mode and _dup2
@@ -48,8 +49,8 @@ public:
 	explicit CStderrRedirect (const std::filesystem::path& Path)
 	{
 		std::fflush(stderr);
-		if (_wsopen_s(&File, Path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _SH_DENYNO,
-			_S_IREAD | _S_IWRITE) != 0)
+		if (_wsopen_s(
+			&File, Path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _SH_DENYNO, _S_IREAD | _S_IWRITE) != 0)
 		{
 			File = -1;
 			return;
@@ -62,10 +63,7 @@ public:
 		}
 	}
 
-	~CStderrRedirect ()
-	{
-		Restore();
-	}
+	~CStderrRedirect () { Restore(); }
 
 	CStderrRedirect (const CStderrRedirect&) = delete;
 	CStderrRedirect& operator= (const CStderrRedirect&) = delete;
@@ -92,6 +90,7 @@ private:
 	int File = -1;
 	int Saved = -1;
 };
+
 
 // Records the text OutputDebugStringW passes to the system while no debugger is attached. It raises
 // DBG_PRINTEXCEPTION_WIDE_C and, when nobody handles that, DBG_PRINTEXCEPTION_C with the text in the
@@ -148,6 +147,7 @@ private:
 	mutable std::mutex Mutex;
 	std::vector<FString> Texts;
 };
+
 
 // Checks lines "[assets] thread T message I" from Threads threads, PerThread each: every line whole
 // and each thread's lines in its own order. Lines carry their '\n'.
@@ -211,13 +211,17 @@ TEST_F(LogTest, EachCategoryHasItsOwnMinimumLevel)
 	ASSERT_TRUE(log::SetMinLevel(log::Platform, log::ELevel::Error));
 
 	log::Verbose(log::Assets, "verbose assets");
-	log::Verbose(log::Memory, "verbose memory");        // the default: Info
+	log::Verbose(log::Memory, "verbose memory");         // the default: Info
 	log::Warning(log::Platform, "a platform warning");   // below Error
 	log::Error(log::Platform, "a platform error");
 	log::Info(log::Memory, "memory info");
 
 	const std::vector<FString> lines = capture.GetLines();
-	EXPECT_EQ(lines, (std::vector<FString>{ "[assets] verbose assets\n", "[platform] a platform error\n", "[memory] memory info\n" }));
+	EXPECT_EQ(
+		lines,
+		(std::vector<FString> {
+			"[assets] verbose assets\n", "[platform] a platform error\n", "[memory] memory info\n"
+		}));
 
 	// A category named at run time (from a config value) is the same category as the literal.
 	EXPECT_EQ(log::GetMinLevel(FString("assets")), log::ELevel::Verbose);
@@ -271,7 +275,8 @@ TEST_F(LogTest, LongCategoryNamesAreCutForLevelsButPrintedInFull)
 
 TEST_F(LogTest, LevelNamesRoundTrip)
 {
-	for (const log::ELevel level : { log::ELevel::Error, log::ELevel::Warning, log::ELevel::Info, log::ELevel::Verbose })
+	for (const log::ELevel level :
+		{ log::ELevel::Error, log::ELevel::Warning, log::ELevel::Info, log::ELevel::Verbose })
 	{
 		EXPECT_EQ(log::ParseLevel(log::GetLevelName(level)), level);
 	}

@@ -72,7 +72,8 @@ using test::dataset::SWarmLoadBudgets;
 TEST(StreamableBenchmarkTest, ThousandSmallDataAssetsLoadFromAWarmDdc)
 {
 #if !FRT_WITH_DEV_TOOLS
-	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
+	GTEST_SKIP()
+		<< "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 #else
 	FRT_TEST_MEMORY_POOL();
 	// Development guards only (Release has no warm-DDC path), from the orchestrator's runs at M6's end (1bb1aa1, the
@@ -94,7 +95,8 @@ TEST(StreamableBenchmarkTest, ThousandSmallDataAssetsLoadFromAWarmDdc)
 TEST(StreamableBenchmarkTest, DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc)
 {
 #if !FRT_WITH_DEV_TOOLS
-	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
+	GTEST_SKIP()
+		<< "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 #else
 	FRT_TEST_MEMORY_POOL();
 	SWarmLoadBudgets budgets;
@@ -162,9 +164,11 @@ TEST(StreamableBenchmarkTest, IdlePumpAndAPumpWithAHundredChangesOverTenThousand
 
 	// Guards from the orchestrator's runs at M6's end: 0.3-0.4 us inside whole Core-Test runs and 0.3-0.5 us alone
 	// (unpinned and on CCD1) in both builds, so 1 us is 2x the largest alone reading, ten of the timer's 0.1 us steps.
-	CheckBudget(Prefix, "IdlePumpUsAt10k", Median(idle), SBudget { -1.0, -1.0, 1.0, 1.0 }, "us",
+	CheckBudget(
+		Prefix, "IdlePumpUsAt10k", Median(idle), SBudget { -1.0, -1.0, 1.0, 1.0 }, "us",
 		"(median of 1000 calls: Ready slots held, nothing queued, loading or cached)");
-	CheckBudget(Prefix, "PumpWithChangesUs", Median(withChanges), SBudget {}, "us", "(median of 11: 100 loads to publish)");
+	CheckBudget(
+		Prefix, "PumpWithChangesUs", Median(withChanges), SBudget {}, "us", "(median of 11: 100 loads to publish)");
 }
 
 #if FRT_WITH_DEV_TOOLS
@@ -203,7 +207,8 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 		return FString::Format("cannot read {}: {}", FString::FromPath(type), error);
 	}
 	if (!platform::WriteFileBytes(source / "N6SmallData.h", std::span<const uint8>(*bytes))
-		|| !platform::WriteFileText(source / "N6SmallData.cpp",
+		|| !platform::WriteFileText(
+			source / "N6SmallData.cpp",
 			"// N6Test.SmallData's descriptor (Core-Test's StreamableBenchmarkTest laid this project out).\n"
 			"#define FRT_DATA_ASSET_FIXTURE_DESCRIPTOR\n#include \"N6SmallData.h\"\n"))
 	{
@@ -212,7 +217,8 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 	std::error_code ec;
 	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(source, ec))
 	{
-		if (!entry.is_regular_file(ec) || entry.path().extension() != ".h" || entry.path().filename() == "N6SmallData.h")
+		if (!entry.is_regular_file(ec) || entry.path().extension() != ".h"
+			|| entry.path().filename() == "N6SmallData.h")
 		{
 			continue;
 		}
@@ -252,9 +258,11 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 		}
 		return {};
 	}
-	return FString::Format("no header under {} includes GameInstance.h and declares the template's RegisterTypes (Demo's empty one, "
+	return FString::Format(
+		"no header under {} includes GameInstance.h and declares the template's RegisterTypes (Demo's empty one, "
 		"or one with a single FRT_REGISTER_TYPES call): include N6SmallData.h in the game's header and register "
-		"frt::test::dataset::SSmallData in its RegisterTypes by hand", FString::FromPath(source));
+		"frt::test::dataset::SSmallData in its RegisterTypes by hand",
+		FString::FromPath(source));
 }
 }
 #endif
@@ -262,21 +270,25 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 TEST(StreamableBenchmarkTest, DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure)
 {
 #if !FRT_WITH_DEV_TOOLS
-	GTEST_SKIP() << "a tool for the editor-start figure, a dev host's: the registry, metas and the editor are dev tools";
+	GTEST_SKIP()
+		<< "a tool for the editor-start figure, a dev host's: the registry, metas and the editor are dev tools";
 #else
 	const std::filesystem::path project = platform::GetEnvironmentPath("FRT_N6_PROJECT_DIR");
 	if (project.empty())
 	{
-		GTEST_SKIP() << "FRT_N6_PROJECT_DIR names the project to lay the 10k set out in (FRT.bat new --template=Blank makes one)";
+		GTEST_SKIP()
+			<< "FRT_N6_PROJECT_DIR names the project to lay the 10k set out in (FRT.bat new --template=Blank makes one)";
 	}
-	ASSERT_TRUE(std::filesystem::is_directory(project / "Source")) << "not a project with a game module: " << FString::FromPath(project).CStr();
+	ASSERT_TRUE(std::filesystem::is_directory(project / "Source"))
+		<< "not a project with a game module: " << FString::FromPath(project).CStr();
 	const FString registration = RegisterSmallDataInProject(project);
 	ASSERT_TRUE(registration.IsEmpty()) << registration.CStr();
 	const uint32 written = test::dataset::WriteDataAssetDocuments(project / "Content", 10000u);
 	EXPECT_EQ(written, 20000u);
-	std::printf("%s laid out 10000 N6Test.SmallData documents and their metas under %s, and N6Test.SmallData in the game module "
+	std::printf(
+		"%s laid out 10000 N6Test.SmallData documents and their metas under %s, and N6Test.SmallData in the game module "
 		"(Source/N6SmallData.h and .cpp, registered in its RegisterTypes): generate and build the project (FRT.bat generate and build "
-		"--project=<its .frtproject>, the new .cpp needs the generate) before the editor-start figure\n", Prefix,
-		FString::FromPath(project / "Content" / "N6Data").CStr());
+		"--project=<its .frtproject>, the new .cpp needs the generate) before the editor-start figure\n",
+		Prefix, FString::FromPath(project / "Content" / "N6Data").CStr());
 #endif
 }

@@ -87,8 +87,10 @@ void CRenderContext::SetGraphicsState (nvrhi::GraphicsState& State)
 	// (d3d12-graphics.cpp:356, 384, 425; d3d12-resource-bindings.cpp:1172-1175), and the push, the draws and the volatile
 	// writes record no barrier.
 	FlushBarriers();
-	State.bindings = nvrhi::BindingSetVector{ Device->GetBindings().GetGlobalSet(rhi::EPipelineKind::Graphics, SceneTlas),
-		Device->GetBindless().GetTable() };
+	State.bindings = nvrhi::BindingSetVector {
+		Device->GetBindings().GetGlobalSet(rhi::EPipelineKind::Graphics, SceneTlas),
+		Device->GetBindless().GetTable()
+	};
 	CommandList->setGraphicsState(State);
 	// The whole 64 bytes after every state set (R8), the sky's and the final pass's too, though they read no b0: nvrhi's
 	// validation drops a draw that no push followed (validation-commandlist.cpp:678, 705, 2196-2210).

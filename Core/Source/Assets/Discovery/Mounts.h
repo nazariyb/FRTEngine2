@@ -38,7 +38,13 @@ namespace frt::assets
 // Unicode/DisplayText.h: for text people read (Message, dumps, CLI output), never for a key or a Subject.
 using unicode::ToDisplayText;
 
-enum class EMountKind : uint8 { Engine, Project, Plugin };
+enum class EMountKind : uint8
+{
+	Engine,
+	Project,
+	Plugin
+};
+
 
 /**
  * One mount. RulesFile is its rule file, which may not exist: <engine config dir>/Assets.yml for /Engine,
@@ -50,13 +56,13 @@ enum class EMountKind : uint8 { Engine, Project, Plugin };
  */
 struct SMount
 {
-	FString Name;                       // "Engine", "Project", "Plugin.<Name>" (the plugin folder's spelling)
+	FString Name;   // "Engine", "Project", "Plugin.<Name>" (the plugin folder's spelling)
 	MountId Id = InvalidMountId;
 	EMountKind Kind = EMountKind::Engine;
 	std::filesystem::path ContentDir;   // the mount root
 	std::filesystem::path RulesFile;
 	std::filesystem::path OwnerRoot;
-	platform::SVolumeInfo Volume;       // of ContentDir (defaults when it does not exist)
+	platform::SVolumeInfo Volume;   // of ContentDir (defaults when it does not exist)
 	// ContentDir relative to OwnerRoot, '/' separated ("Core/Content", "Content", "Plugins/X/Content"; ContentDir's
 	// own name when it does not lie below OwnerRoot): the head of a diagnostic's File for anything in the mount.
 	FString ContentPrefix;
@@ -75,6 +81,7 @@ struct SMount
 	[[nodiscard]] FRT_CORE_API FString GetSourceFile (FStringView Relative) const;
 };
 
+
 // Where the mounts come from. EngineDir is /Engine's OwnerRoot (the checkout, or a package's Engine/).
 struct SMountRoots
 {
@@ -83,6 +90,7 @@ struct SMountRoots
 	std::filesystem::path EngineConfigDir;    // paths::GetEngineConfigPath().parent_path()
 	std::filesystem::path ProjectDir;         // paths::GetProjectDir(); empty: no project, so no /Project and no plugins
 };
+
 
 class FRT_CORE_API CMountTable
 {
@@ -108,15 +116,20 @@ public:
 	 * both lie at or below it (every checkout and package of this engine), else their deepest common
 	 * directory (a generated tree: <root>/Content and <root>/Config give <root>).
 	 */
-	[[nodiscard]] static CMountTable Resolve (const std::filesystem::path& EngineContentDir, const std::filesystem::path& EngineConfigDir,
-		const std::filesystem::path& ProjectDir, std::vector<SDiagnostic>* Out);
+	[[nodiscard]] static CMountTable Resolve (
+		const std::filesystem::path& EngineContentDir,
+		const std::filesystem::path& EngineConfigDir,
+		const std::filesystem::path& ProjectDir,
+		std::vector<SDiagnostic>* Out);
 	/**
 	 * A package's mounts (M7 decision 7): /Engine (0) at EngineContent, `<package>/Engine/Content`, and /Project (1) at
 	 * ProjectContent, `<package>/Content`. No rule files, no plugin discovery, no disk access and no diagnostics: a package
 	 * holds what its cook wrote. CEngine::StartUp installs it in Release at start-up step 6 (paths::SetMountTable), so
 	 * paths::ToMountPath and FromMountPath map one way in every host. Piece R7b defines it (Mounts.cpp).
 	 */
-	[[nodiscard]] static CMountTable ForPackage (const std::filesystem::path& EngineContent, const std::filesystem::path& ProjectContent);
+	[[nodiscard]] static CMountTable ForPackage (
+		const std::filesystem::path& EngineContent,
+		const std::filesystem::path& ProjectContent);
 
 	// Every mount, in id order: GetMounts()[Id].Id == Id.
 	[[nodiscard]] std::span<const SMount> GetMounts () const noexcept { return Mounts; }

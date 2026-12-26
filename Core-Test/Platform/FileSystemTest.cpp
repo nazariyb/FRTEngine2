@@ -57,16 +57,28 @@ namespace
 {
 // Narrow text never becomes a path: the deleted twins catch every narrow spelling (Platform.h).
 template <typename T>
-concept CanStat = requires (const T& Path) { { platform::Stat(Path) }; };
+concept CanStat = requires (const T& Path)
+{
+	{ platform::Stat(Path) };
+};
 
 template <typename T>
-concept CanWriteAtomic = requires (const T& Path) { { platform::WriteFileAtomic(Path, FStringView("x")) }; };
+concept CanWriteAtomic = requires (const T& Path)
+{
+	{ platform::WriteFileAtomic(Path, FStringView("x")) };
+};
 
 template <typename T>
-concept CanEnumerate = requires (const T& Path) { { platform::EnumerateDirectory(Path, [] (const platform::SDirectoryEntry&) {}) }; };
+concept CanEnumerate = requires (const T& Path)
+{
+	{ platform::EnumerateDirectory(Path, [] (const platform::SDirectoryEntry&) {}) };
+};
 
 template <typename T>
-concept CanReadStable = requires (const T& Path) { { platform::ReadFileChunksStable(Path, [] (std::span<const uint8>) {}) }; };
+concept CanReadStable = requires (const T& Path)
+{
+	{ platform::ReadFileChunksStable(Path, [] (std::span<const uint8>) {}) };
+};
 
 static_assert(CanStat<std::filesystem::path>);
 static_assert(!CanStat<const char*>);
@@ -115,16 +127,22 @@ std::span<const uint8> AsBytes (FStringView Text)
 std::vector<FString> ListNames (const std::filesystem::path& Directory)
 {
 	std::vector<FString> names;
-	platform::EnumerateDirectory(Directory, [&names] (const platform::SDirectoryEntry& Entry) { names.emplace_back(Entry.Name); });
+	platform::EnumerateDirectory(
+		Directory, [&names] (const platform::SDirectoryEntry& Entry) { names.emplace_back(Entry.Name); });
 	std::sort(names.begin(), names.end());
 	return names;
 }
 
+
 // Identities as keys of a hash set, the way the scan's pairing tables use them.
 struct SIdentityHash
 {
-	size_t operator() (const platform::SFileIdentity& Identity) const noexcept { return static_cast<size_t>(Identity.GetHash()); }
+	size_t operator() (const platform::SFileIdentity& Identity) const noexcept
+	{
+		return static_cast<size_t>(Identity.GetHash());
+	}
 };
+
 
 // What WriteFileAtomic's temporary files are called (FileSystem.h): ".<name>.<pid>-<n>.tmp".
 bool IsTemporaryName (FStringView Name)
@@ -146,7 +164,9 @@ void AgeFile (const std::filesystem::path& Path)
 
 // Where the Recycle Bin says an item came from (its "Original Location" column: PSGUID_DISPLACED
 // and PID_DISPLACED_FROM of shlguid.h).
-constexpr PROPERTYKEY RecycledFromKey = { { 0x9B174B33u, 0x40FFu, 0x11D2u, { 0xA2u, 0x7Eu, 0x00u, 0xC0u, 0x4Fu, 0xC3u, 0x08u, 0x71u } }, 2u };
+constexpr PROPERTYKEY RecycledFromKey = {
+	{ 0x9B174B33u, 0x40FFu, 0x11D2u, { 0xA2u, 0x7Eu, 0x00u, 0xC0u, 0x4Fu, 0xC3u, 0x08u, 0x71u } }, 2u
+};
 }
 
 
@@ -191,7 +211,8 @@ uint32 PurgeFromRecycleBin (FStringView NamePrefix, const std::filesystem::path&
 
 		// Deleting an item that is in the Recycle Bin deletes it for good (no FOFX_RECYCLEONDELETE).
 		ComPtr<IFileOperation> operation;
-		if (!matches.empty() && SUCCEEDED(CoCreateInstance(__uuidof(FileOperation), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation)))
+		if (!matches.empty()
+			&& SUCCEEDED(CoCreateInstance(__uuidof(FileOperation), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation)))
 			&& SUCCEEDED(operation->SetOperationFlags(FOF_NO_UI)))
 		{
 			bool bQueued = true;
@@ -200,7 +221,8 @@ uint32 PurgeFromRecycleBin (FStringView NamePrefix, const std::filesystem::path&
 				bQueued = bQueued && SUCCEEDED(operation->DeleteItem(match.Get(), nullptr));
 			}
 			BOOL bAborted = FALSE;
-			if (bQueued && SUCCEEDED(operation->PerformOperations()) && SUCCEEDED(operation->GetAnyOperationsAborted(&bAborted)) && !bAborted)
+			if (bQueued && SUCCEEDED(operation->PerformOperations())
+				&& SUCCEEDED(operation->GetAnyOperationsAborted(&bAborted)) && !bAborted)
 			{
 				purged = static_cast<uint32>(matches.size());
 			}
@@ -236,7 +258,8 @@ std::vector<uint8> MakeAtomicVersion (uint32 Version)
 // The version Bytes are, when they are exactly one.
 std::optional<uint32> ParseAtomicVersion (std::span<const uint8> Bytes)
 {
-	const FStringView text(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size() < 32u ? Bytes.size() : 32u));
+	const FStringView text(
+		reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size() < 32u ? Bytes.size() : 32u));
 	constexpr FStringLiteral Prefix = "FRT atomic v";
 	const uint32 end = text.Find('\n');
 	if (!text.StartsWith(Prefix) || end == FStringView::NotFound)
@@ -258,7 +281,11 @@ std::optional<uint32> ParseAtomicVersion (std::span<const uint8> Bytes)
 
 // The derived-data cache's write (M8 decision 2): WriteFileAtomicVia without any flush, through a
 // temporary file in a directory of its own, named "<pid>-<n>.tmp" there.
-bool WriteFast (const std::filesystem::path& Target, const std::filesystem::path& TempDir, std::span<const uint8> Bytes, uint32 Number,
+bool WriteFast (
+	const std::filesystem::path& Target,
+	const std::filesystem::path& TempDir,
+	std::span<const uint8> Bytes,
+	uint32 Number,
 	FString* OutError = nullptr)
 {
 	const std::filesystem::path temp = TempDir / FString::Format("{}-{}.tmp", GetCurrentProcessId(), Number).ToPath();
@@ -345,26 +372,23 @@ private:
 class FileSystemTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Файли 文件 😀 {}", GetCurrentProcessId()).ToPath()
-			/ "FileSystem";
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Файли 文件 😀 {}", GetCurrentProcessId()).ToPath() / "FileSystem";
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		std::filesystem::remove(Dir.parent_path(), ec);
 	}
 
-	[[nodiscard]] std::filesystem::path File (FStringView Name) const
-	{
-		return Dir / Name.ToPath();
-	}
+	[[nodiscard]] std::filesystem::path File (FStringView Name) const { return Dir / Name.ToPath(); }
 
 	std::filesystem::path Dir;
 };
@@ -427,18 +451,27 @@ TEST_F(FileSystemTest, AtomicWritesGiveANewIdentityInPlaceWritesKeepIt)
 TEST(PathContainment, NamesBelowADirectoryCompareAsNtfsDoesAndKeepTheirSpelling)
 {
 	const std::filesystem::path root = std::filesystem::temp_directory_path() / FStringView("Корінь 根").ToPath();
-	EXPECT_EQ(platform::NormalizePath(root / "a" / ".." / "b" / ""), root / "b") << "absolute, normal, no trailing separator";
+	EXPECT_EQ(platform::NormalizePath(root / "a" / ".." / "b" / ""), root / "b")
+		<< "absolute, normal, no trailing separator";
 	EXPECT_EQ(platform::NormalizePath(L"C:\\"), std::filesystem::path(L"C:\\")) << "a volume root keeps its own";
 
-	EXPECT_EQ(platform::GetRelativePath(root / FStringView("Під/Файл.txt").ToPath(), root), std::optional<FString>("Під/Файл.txt"));
-	EXPECT_EQ(platform::GetRelativePath(root / FStringView("ПІД/файл.TXT").ToPath(), root / FStringView("під").ToPath()),
-		std::optional<FString>("файл.TXT")) << "ignoring case, in the path's own spelling";
+	EXPECT_EQ(
+		platform::GetRelativePath(root / FStringView("Під/Файл.txt").ToPath(), root),
+		std::optional<FString>("Під/Файл.txt"));
+	EXPECT_EQ(
+		platform::GetRelativePath(root / FStringView("ПІД/файл.TXT").ToPath(), root / FStringView("під").ToPath()),
+		std::optional<FString>("файл.TXT"))
+		<< "ignoring case, in the path's own spelling";
 	EXPECT_EQ(platform::GetRelativePath(root, root / ""), std::optional<FString>(""));
-	EXPECT_FALSE(platform::GetRelativePath(root / FStringView("Під").ToPath(), root / FStringView("Пі").ToPath()).has_value())
+	EXPECT_FALSE(
+		platform::GetRelativePath(root / FStringView("Під").ToPath(), root / FStringView("Пі").ToPath()).has_value())
 		<< "a name that starts like the directory's is not below it";
-	EXPECT_FALSE(platform::GetRelativePath(root / FStringView("s/x").ToPath(), root / FStringView("\u017f").ToPath()).has_value())
+	EXPECT_FALSE(platform::GetRelativePath(root / FStringView("s/x").ToPath(), root / FStringView("\u017f").ToPath())
+		.has_value())
 		<< "'s' and U+017F are two names on NTFS";
-	EXPECT_FALSE(platform::GetRelativePath(root / FStringView("Під/x").ToPath(), root / FStringView("під").ToPath(), true).has_value())
+	EXPECT_FALSE(
+		platform::GetRelativePath(root / FStringView("Під/x").ToPath(), root / FStringView("під").ToPath(), true)
+			.has_value())
 		<< "case-sensitive when asked";
 	EXPECT_EQ(platform::GetRelativePath(L"C:\\x\\y", L"C:\\"), std::optional<FString>("x/y"));
 	EXPECT_TRUE(platform::IsAtOrBelow(root / "a", root));
@@ -486,7 +519,8 @@ TEST_F(FileSystemTest, StatIsNotRefusedByAnExclusiveOpen)
 	ASSERT_TRUE(platform::WriteFileBytes(file, MakeBytes(10u, 1u)));
 
 	// Another process holding the file with no sharing at all (a writer that locks it).
-	const HANDLE exclusive = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE exclusive = CreateFileW(
+		file.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(exclusive, INVALID_HANDLE_VALUE);
 	const std::optional<platform::SFileStat> stat = platform::Stat(file);
 	CloseHandle(exclusive);
@@ -501,8 +535,7 @@ TEST_F(FileSystemTest, ListingMatchesStat)
 {
 	// Cyrillic, CJK, an emoji (a surrogate pair), an unpaired surrogate (allowed by NTFS, WTF-8 in
 	// the listing), an empty file, a file over 2 MB, a directory.
-	std::vector<std::filesystem::path> files =
-	{
+	std::vector<std::filesystem::path> files = {
 		File("Звичайний.txt"), File("漢字 😀.bin"), File("порожній"), File("Великий файл.bin"),
 		Dir / std::filesystem::path(L"Lone \xD800 surrogate.txt"),
 	};
@@ -546,7 +579,8 @@ TEST_F(FileSystemTest, ListingOfALargeDirectoryIsComplete)
 	constexpr uint32 Count = 1200u;
 	for (uint32 i = 0u; i < Count; ++i)
 	{
-		ASSERT_TRUE(platform::WriteFileBytes(File(FString::Format("Файл з досить довгою назвою, номер {:05}.txt", i)), {}, false));
+		ASSERT_TRUE(platform::WriteFileBytes(
+			File(FString::Format("Файл з досить довгою назвою, номер {:05}.txt", i)), {}, false));
 	}
 
 	uint32 listed = 0u;
@@ -571,7 +605,8 @@ TEST_F(FileSystemTest, ListingStopsWhenTheCallbackSaysSoAndReportsErrors)
 		ASSERT_TRUE(platform::WriteFileBytes(File(FString::Format("{}.txt", i)), {}));
 	}
 	uint32 calls = 0u;
-	EXPECT_TRUE(platform::EnumerateDirectory(Dir, [&calls] (const platform::SDirectoryEntry&) { return ++calls < 2u; }));
+	EXPECT_TRUE(
+		platform::EnumerateDirectory(Dir, [&calls] (const platform::SDirectoryEntry&) { return ++calls < 2u; }));
 	EXPECT_EQ(calls, 2u);
 
 	FString error;
@@ -647,7 +682,7 @@ TEST_F(FileSystemTest, WriteFileAtomicReplacesAndLeavesNoTemporaryFile)
 	EXPECT_TRUE(ReadBytes(file).empty());
 
 	// Only the file itself: every temporary file was renamed into place.
-	EXPECT_EQ(ListNames(subdirectory), std::vector<FString>{ FString("Мета 😀.meta") });
+	EXPECT_EQ(ListNames(subdirectory), std::vector<FString> { FString("Мета 😀.meta") });
 
 	// A name longer than the part of it the temporary file's name keeps (64 UTF-16 units), cut where
 	// a surrogate pair would be split ("a" puts every emoji's high surrogate at an odd unit). Short
@@ -669,7 +704,8 @@ TEST_F(FileSystemTest, WriteFileAtomicWorksWhereverWriteFileBytesDoes)
 	const std::filesystem::path parentStart = Dir / FStringView("Довгий шлях ").ToPath();
 	const size_t fill = TargetUnits - NameUnits - 1u - parentStart.native().size();
 	ASSERT_LT(fill, 255u);
-	const std::filesystem::path parent = Dir / (FStringView("Довгий шлях ").ToPath().native() + std::wstring(fill, L'ш'));
+	const std::filesystem::path parent =
+		Dir / (FStringView("Довгий шлях ").ToPath().native() + std::wstring(fill, L'ш'));
 	const std::filesystem::path target = parent / FStringView("Ціль 目标 файл.b").ToPath();
 	ASSERT_EQ(target.filename().native().size(), NameUnits);
 	ASSERT_EQ(target.native().size(), TargetUnits);
@@ -685,7 +721,7 @@ TEST_F(FileSystemTest, WriteFileAtomicWorksWhereverWriteFileBytesDoes)
 	const std::vector<uint8> second = MakeBytes(100u, 22u);
 	ASSERT_TRUE(platform::WriteFileAtomic(target, second, false, &error)) << error.CStr();
 	EXPECT_EQ(ReadBytes(target), second);
-	EXPECT_EQ(ListNames(parent), std::vector<FString>{ FString::FromPath(target.filename()) });
+	EXPECT_EQ(ListNames(parent), std::vector<FString> { FString::FromPath(target.filename()) });
 }
 
 // Past MAX_PATH every call of the file layer runs on extended-length paths, so what it writes there
@@ -720,7 +756,7 @@ TEST_F(FileSystemTest, EveryFileCallTakesAPathPastMaxPath)
 		names.emplace_back(Entry.Name);
 		EXPECT_EQ(Entry.Stat.Identity, stat->Identity);
 	}, &error)) << error.CStr();
-	EXPECT_EQ(names, std::vector<FString>{ FString::FromPath(target.filename()) });
+	EXPECT_EQ(names, std::vector<FString> { FString::FromPath(target.filename()) });
 
 	FString read;
 	EXPECT_EQ(platform::ReadFileChunksStable(target, [&read] (std::span<const uint8> Bytes)
@@ -738,7 +774,8 @@ TEST_F(FileSystemTest, EveryFileCallTakesAPathPastMaxPath)
 
 	EXPECT_TRUE(DeleteFileW((prefix + target.native()).c_str()));
 	EXPECT_TRUE(DeleteFileW((prefix + text.native()).c_str()));
-	EXPECT_TRUE(RemoveDirectoryW((prefix + parent.native()).c_str())) << platform::GetSystemErrorMessage(GetLastError()).CStr();
+	EXPECT_TRUE(RemoveDirectoryW((prefix + parent.native()).c_str()))
+		<< platform::GetSystemErrorMessage(GetLastError()).CStr();
 	EXPECT_TRUE(RemoveDirectoryW((prefix + outer.native()).c_str()))
 		<< platform::GetSystemErrorMessage(GetLastError()).CStr();
 }
@@ -754,9 +791,11 @@ TEST_F(FileSystemTest, AWriterCreatesItsParentDirectoriesAtEveryLengthBelowMaxPa
 	for (const size_t units : { 247u, 248u, 255u, 259u })
 	{
 		SCOPED_TRACE(FString::Format("a directory of {} UTF-16 units", units).CStr());
-		const std::filesystem::path outer = std::filesystem::absolute(Dir / FString::Format("Тека {} 目录", units).ToPath());
+		const std::filesystem::path outer =
+			std::filesystem::absolute(Dir / FString::Format("Тека {} 目录", units).ToPath());
 		ASSERT_LT(outer.native().size() + 2u, units);
-		const std::filesystem::path inner = outer / std::filesystem::path(std::wstring(units - outer.native().size() - 1u, L'ш'));
+		const std::filesystem::path inner =
+			outer / std::filesystem::path(std::wstring(units - outer.native().size() - 1u, L'ш'));
 		ASSERT_EQ(inner.native().size(), units);
 		const std::filesystem::path file = inner / FStringView("Файл 文件.bin").ToPath();
 
@@ -769,8 +808,10 @@ TEST_F(FileSystemTest, AWriterCreatesItsParentDirectoriesAtEveryLengthBelowMaxPa
 
 		// The file's path is past MAX_PATH from 248 units on: removed through "\\?\" paths by hand, since the engine
 		// deletes nothing outright.
-		EXPECT_TRUE(DeleteFileW((prefix + file.native()).c_str())) << platform::GetSystemErrorMessage(GetLastError()).CStr();
-		EXPECT_TRUE(RemoveDirectoryW((prefix + inner.native()).c_str())) << platform::GetSystemErrorMessage(GetLastError()).CStr();
+		EXPECT_TRUE(DeleteFileW((prefix + file.native()).c_str()))
+			<< platform::GetSystemErrorMessage(GetLastError()).CStr();
+		EXPECT_TRUE(RemoveDirectoryW((prefix + inner.native()).c_str()))
+			<< platform::GetSystemErrorMessage(GetLastError()).CStr();
 	}
 }
 
@@ -791,7 +832,7 @@ TEST_F(FileSystemTest, WriteFileAtomicRefusesAReadOnlyFileAndKeepsIt)
 	EXPECT_FALSE(error.IsEmpty());
 	EXPECT_LT(elapsed, 500ms);   // no retrying: it will not clear by itself
 	EXPECT_EQ(platform::ReadFileText(file).value_or("<unreadable>"), "old");
-	EXPECT_EQ(ListNames(Dir), std::vector<FString>{ FString("Тільки читання.txt") });
+	EXPECT_EQ(ListNames(Dir), std::vector<FString> { FString("Тільки читання.txt") });
 }
 
 TEST_F(FileSystemTest, ReplaceFileAtomicWaitsForAHolderToLetGo)
@@ -803,9 +844,14 @@ TEST_F(FileSystemTest, ReplaceFileAtomicWaitsForAHolderToLetGo)
 
 	// Held open without FILE_SHARE_DELETE, as an indexer or a viewer may: the replace fails until the
 	// handle is closed, 150 ms later.
-	const HANDLE holder = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
-	std::thread release([holder] { std::this_thread::sleep_for(150ms); CloseHandle(holder); });
+	std::thread release([holder]
+	{
+		std::this_thread::sleep_for(150ms);
+		CloseHandle(holder);
+	});
 
 	FString error;
 	const bool bReplaced = platform::ReplaceFileAtomic(temp, target, &error);
@@ -822,7 +868,8 @@ TEST_F(FileSystemTest, ReplaceFileAtomicGivesUpOnAFileThatStaysHeld)
 	ASSERT_TRUE(platform::WriteFileBytes(target, AsBytes("old")));
 	ASSERT_TRUE(platform::WriteFileBytes(temp, AsBytes("new")));
 
-	const HANDLE holder = CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		target.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	FString error;
 	const bool bReplaced = platform::ReplaceFileAtomic(temp, target, &error);
@@ -835,6 +882,7 @@ TEST_F(FileSystemTest, ReplaceFileAtomicGivesUpOnAFileThatStaysHeld)
 	EXPECT_EQ(platform::ReadFileText(temp).value_or("<unreadable>"), "new");
 }
 
+
 namespace
 {
 // The test I3 asks for: a writer killed at random moments, as a crash would stop it, never leaves the
@@ -844,7 +892,9 @@ namespace
 // complete version, newer than before; temporary files of the killed writes may be left behind in
 // TempDir (they show the kills landed mid-write), nothing else. TempDir is the target's own directory
 // for WriteFileAtomic, the given directory for a fast write (ChildArguments "fast <TempDir>").
-void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Target, const std::filesystem::path& TempDir,
+void ExpectKilledWritersLeaveOneCompleteVersion (
+	const std::filesystem::path& Target,
+	const std::filesystem::path& TempDir,
 	FStringView ChildArguments)
 {
 	const std::filesystem::path& target = Target;
@@ -864,7 +914,10 @@ void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Ta
 	const FString targetName = FString::FromPath(target.filename());
 	const bool bOwnTempDir = TempDir != target.parent_path();
 	// WriteFileAtomic's ".<name>.<pid>-<n>.tmp" beside the target, or anything ending ".tmp" in a directory of its own.
-	const auto isTemporary = [&] (const FString& Name) { return Name != targetName && (bOwnTempDir ? Name.EndsWith(".tmp") : IsTemporaryName(Name)); };
+	const auto isTemporary = [&] (const FString& Name)
+	{
+		return Name != targetName && (bOwnTempDir ? Name.EndsWith(".tmp") : IsTemporaryName(Name));
+	};
 	const auto countTemporaryFiles = [&] ()
 	{
 		uint32 count = 0u;
@@ -880,20 +933,25 @@ void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Ta
 		const std::optional<platform::SFileIdentity> identityBefore = platform::GetFileIdentity(target);
 		ASSERT_TRUE(identityBefore.has_value());
 
-		FWideString commandLine(FString::Format("\"{}\" {}atomic-writer \"{}\"{}{}", FString::FromPath(platform::GetExecutablePath()),
-			test::ChildModeSwitch, FString::FromPath(target), ChildArguments.IsEmpty() ? "" : " ", ChildArguments).View());
+		FWideString commandLine(FString::Format(
+			"\"{}\" {}atomic-writer \"{}\"{}{}",
+			FString::FromPath(platform::GetExecutablePath()), test::ChildModeSwitch,
+			FString::FromPath(target), ChildArguments.IsEmpty() ? "" : " ", ChildArguments).View());
 		STARTUPINFOW startup = {};
 		startup.cb = sizeof(startup);
 		PROCESS_INFORMATION process = {};
-		ASSERT_TRUE(CreateProcessW(nullptr, commandLine.GetData(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
-			nullptr, &startup, &process)) << platform::GetSystemErrorMessage(GetLastError()).CStr();
+		ASSERT_TRUE(CreateProcessW(
+			nullptr, commandLine.GetData(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+			nullptr, &startup, &process))
+			<< platform::GetSystemErrorMessage(GetLastError()).CStr();
 		const bool bInJob = AssignProcessToJobObject(job.Get(), process.hProcess) != 0;
 		ResumeThread(process.hThread);
 
 		// Writing: its first replace gave the file a new identity.
 		const auto deadline = std::chrono::steady_clock::now() + 20s;
 		bool bWriting = false;
-		while (!bWriting && std::chrono::steady_clock::now() < deadline && WaitForSingleObject(process.hProcess, 0u) == WAIT_TIMEOUT)
+		while (!bWriting && std::chrono::steady_clock::now() < deadline
+			&& WaitForSingleObject(process.hProcess, 0u) == WAIT_TIMEOUT)
 		{
 			const std::optional<platform::SFileIdentity> identity = platform::GetFileIdentity(target);
 			bWriting = identity.has_value() && *identity != *identityBefore;
@@ -913,7 +971,8 @@ void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Ta
 
 		const std::vector<uint8> bytes = ReadBytes(target);
 		const std::optional<uint32> found = ParseAtomicVersion(bytes);
-		ASSERT_TRUE(found.has_value()) << "round " << round << ": the file holds no complete version (" << bytes.size() << " bytes)";
+		ASSERT_TRUE(found.has_value()) << "round " << round << ": the file holds no complete version (" << bytes.size()
+			<< " bytes)";
 		EXPECT_GT(*found, version) << "round " << round;
 		version = *found;
 	}
@@ -931,7 +990,7 @@ void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Ta
 	if (bOwnTempDir)
 	{
 		// The target's directory holds the target only: every unfinished write stayed in its own directory.
-		EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString>{ targetName });
+		EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString> { targetName });
 	}
 	// At least one kill landed between creating a temporary file and renaming it: the test killed
 	// writes in progress, not only a writer between writes.
@@ -940,6 +999,7 @@ void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Ta
 	::testing::Test::RecordProperty("TemporaryFilesLeft", static_cast<int>(temporaryFiles));
 }
 }
+
 
 TEST_F(FileSystemTest, WriteFileAtomicSurvivesAKilledWriter)
 {
@@ -957,7 +1017,8 @@ TEST_F(FileSystemTest, AFastWriteSurvivesAKilledWriter)
 	const std::filesystem::path tempDir = File("Тимчасові 临时");
 	FString error;
 	ASSERT_TRUE(WriteFast(target, tempDir, MakeAtomicVersion(0u), 0u, &error)) << error.CStr();
-	ExpectKilledWritersLeaveOneCompleteVersion(target, tempDir, FString::Format("fast \"{}\"", FString::FromPath(tempDir)).View());
+	ExpectKilledWritersLeaveOneCompleteVersion(
+		target, tempDir, FString::Format("fast \"{}\"", FString::FromPath(tempDir)).View());
 }
 
 // A fast write is the same atomic replace without the flushes: it creates and replaces the file with
@@ -969,17 +1030,19 @@ TEST_F(FileSystemTest, AFastWriteReplacesAtomicallyAndLeavesNoTemporaryFile)
 	const std::filesystem::path tempDir = File("Тимчасові 临时");
 	FString error;
 	uint32 number = 0u;
-	for (const std::vector<uint8>& bytes : { MakeBytes(5000u, 41u), MakeBytes(300000u, 42u), MakeBytes(100u, 43u), std::vector<uint8>() })
+	for (const std::vector<uint8>& bytes :
+		{ MakeBytes(5000u, 41u), MakeBytes(300000u, 42u), MakeBytes(100u, 43u), std::vector<uint8>() })
 	{
 		ASSERT_TRUE(WriteFast(target, tempDir, bytes, ++number, &error)) << error.CStr();   // the first creates both directories
 		EXPECT_EQ(ReadBytes(target), bytes) << bytes.size();
 		EXPECT_TRUE(ListNames(tempDir).empty()) << "renamed into place";
-		EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString>{ FString("Значення 😀.val") });
+		EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString> { FString("Значення 😀.val") });
 	}
 
 	const std::filesystem::path taken = tempDir / FStringView("зайнятий.tmp").ToPath();
 	ASSERT_TRUE(platform::WriteFileBytes(taken, AsBytes("someone else's")));
-	EXPECT_FALSE(platform::WriteFileAtomicVia(target, taken, MakeBytes(10u, 44u), true, &error, platform::EWriteDurability::Fast));
+	EXPECT_FALSE(platform::WriteFileAtomicVia(
+		target, taken, MakeBytes(10u, 44u), true, &error, platform::EWriteDurability::Fast));
 	EXPECT_TRUE(error.Contains("зайнятий.tmp")) << error.CStr();
 	EXPECT_TRUE(ReadBytes(target).empty()) << "the last version stays";
 	EXPECT_EQ(platform::ReadFileText(taken).value_or("<unreadable>"), "someone else's");
@@ -992,7 +1055,8 @@ TEST_F(FileSystemTest, AFastWriteReplacesAtomicallyAndLeavesNoTemporaryFile)
 	EXPECT_FALSE(WriteFast(readOnly, tempDir, AsBytes("new"), ++number, &error));
 	SetFileAttributesW(wideReadOnly.CStr(), FILE_ATTRIBUTE_NORMAL);
 	EXPECT_EQ(platform::ReadFileText(readOnly).value_or("<unreadable>"), "old");
-	EXPECT_TRUE(ListNames(tempDir) == std::vector<FString>{ FString("зайнятий.tmp") }) << "no temporary file of a refused write";
+	EXPECT_TRUE(ListNames(tempDir) == std::vector<FString> { FString("зайнятий.tmp") })
+		<< "no temporary file of a refused write";
 }
 
 // Readers of a file that fast writes keep replacing see one whole version or the next, never a mix or
@@ -1071,13 +1135,15 @@ TEST_F(FileSystemTest, WriteFileAtomicViaWritesThroughTheGivenTemporaryFile)
 	const std::filesystem::path tmpDir = File("Тимчасові");
 	const std::vector<uint8> first = MakeBytes(5000u, 31u);
 	FString error;
-	ASSERT_TRUE(platform::WriteFileAtomicVia(target, tmpDir / FStringView("один.tmp").ToPath(), first, true, &error)) << error.CStr();
+	ASSERT_TRUE(platform::WriteFileAtomicVia(target, tmpDir / FStringView("один.tmp").ToPath(), first, true, &error))
+		<< error.CStr();
 	EXPECT_EQ(ReadBytes(target), first);
 	EXPECT_TRUE(ListNames(tmpDir).empty());   // renamed into place
-	EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString>{ FString("Запис.bin") });
+	EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString> { FString("Запис.bin") });
 
 	const std::vector<uint8> second = MakeBytes(100u, 32u);
-	ASSERT_TRUE(platform::WriteFileAtomicVia(target, tmpDir / FStringView("два.tmp").ToPath(), second, true, &error)) << error.CStr();
+	ASSERT_TRUE(platform::WriteFileAtomicVia(target, tmpDir / FStringView("два.tmp").ToPath(), second, true, &error))
+		<< error.CStr();
 	EXPECT_EQ(ReadBytes(target), second);
 
 	// A temporary name that is taken (another writer's, or a crashed one's) is refused, never shared:
@@ -1150,7 +1216,8 @@ TEST_F(FileSystemTest, ConcurrentAppendsNeverInterleave)
 			for (uint32 i = 0u; i < RecordsPerWriter; ++i)
 			{
 				// Records of different lengths, up to 3 KB: "<writer> <i> <filler>\n".
-				FString record = FString::Format("{} {} ", writer, i) + FString::Repeat("x", (writer * 997u + i * 31u) % 3000u) + "\n";
+				FString record = FString::Format("{} {} ", writer, i)
+					+ FString::Repeat("x", (writer * 997u + i * 31u) % 3000u) + "\n";
 				log.Append(record.AsBytes());
 			}
 		});
@@ -1245,7 +1312,8 @@ TEST_F(FileSystemTest, RemoveFileIfSameDeletesOnlyTheFileItsIdentityNames)
 	ASSERT_TRUE(platform::WriteFileBytes(file, MakeBytes(100u, 45u)));
 	const platform::SFileIdentity third = platform::GetFileIdentity(file).value_or(platform::SFileIdentity {});
 	{
-		const HANDLE holder = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE holder = CreateFileW(
+			file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 		EXPECT_FALSE(platform::RemoveFileIfSame(file, third, &error));
 		EXPECT_TRUE(error.Contains("(32)")) << error.CStr();
@@ -1285,7 +1353,8 @@ TEST_F(FileSystemTest, ProbeOpenSharingReadOnlyNamesWhatRefusesAReaderThatShares
 	for (const SHolder& holder : holders)
 	{
 		SCOPED_TRACE(holder.What);
-		const HANDLE handle = CreateFileW(file.c_str(), holder.Access, holder.Share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE handle = CreateFileW(
+			file.c_str(), holder.Access, holder.Share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(handle, INVALID_HANDLE_VALUE);
 		EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), holder.Expected);
 		CloseHandle(handle);
@@ -1293,7 +1362,8 @@ TEST_F(FileSystemTest, ProbeOpenSharingReadOnlyNamesWhatRefusesAReaderThatShares
 	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), platform::EFileFailure::None);
 	EXPECT_EQ(platform::ReadFileBytes(file).value_or(std::vector<uint8>()), bytes);
 
-	const HANDLE deleter = CreateFileW(file.c_str(), DELETE, ShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	const HANDLE deleter =
+		CreateFileW(file.c_str(), DELETE, ShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 	ASSERT_NE(deleter, INVALID_HANDLE_VALUE);
 	FILE_DISPOSITION_INFO_EX posix = {};
 	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
@@ -1312,7 +1382,8 @@ TEST_F(FileSystemTest, ProbeOpenSharingReadOnlyNamesWhatRefusesAReaderThatShares
 TEST_F(FileSystemTest, RemoveTreeDeletesATreePastMaxPathAndAJunctionInItAsALink)
 {
 	const std::filesystem::path tree = File("Дерево 树");
-	const std::filesystem::path deep = tree / std::filesystem::path(std::wstring(200u, L'д')) / std::filesystem::path(std::wstring(40u, L'ш'));
+	const std::filesystem::path deep =
+		tree / std::filesystem::path(std::wstring(200u, L'д')) / std::filesystem::path(std::wstring(40u, L'ш'));
 	const std::filesystem::path deepFile = deep / FStringView("Далеко 远.bin").ToPath();
 	ASSERT_GE(deep.native().size(), static_cast<size_t>(MAX_PATH)) << "the premise: past MAX_PATH";
 	ASSERT_TRUE(platform::WriteFileBytes(deepFile, MakeBytes(300u, 51u)));
@@ -1331,7 +1402,8 @@ TEST_F(FileSystemTest, RemoveTreeDeletesATreePastMaxPathAndAJunctionInItAsALink)
 
 	FString error;
 	{
-		const HANDLE holder = CreateFileW(held.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE holder = CreateFileW(
+			held.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 		EXPECT_FALSE(platform::RemoveTree(tree, &error));
 		CloseHandle(holder);
@@ -1339,10 +1411,12 @@ TEST_F(FileSystemTest, RemoveTreeDeletesATreePastMaxPathAndAJunctionInItAsALink)
 	EXPECT_TRUE(error.Contains("Тримаю.bin")) << error.CStr();
 	EXPECT_TRUE(platform::Stat(held).has_value()) << "the held file stays";
 	EXPECT_FALSE(platform::Stat(deepFile).has_value()) << "what lies past MAX_PATH went";
-	EXPECT_FALSE(platform::Stat(deep.parent_path()).has_value()) << "and so did its directories, which hold nothing held";
+	EXPECT_FALSE(platform::Stat(deep.parent_path()).has_value())
+		<< "and so did its directories, which hold nothing held";
 	EXPECT_FALSE(platform::Stat(readOnly).has_value()) << "a read-only file goes too";
 	EXPECT_FALSE(platform::Stat(link).has_value()) << "the junction went";
-	EXPECT_EQ(platform::ReadFileText(target / "Лишається.bin").value_or("<unreadable>"), "stays") << "but not what it pointed to";
+	EXPECT_EQ(platform::ReadFileText(target / "Лишається.bin").value_or("<unreadable>"), "stays")
+		<< "but not what it pointed to";
 
 	EXPECT_TRUE(platform::RemoveTree(tree, &error)) << error.CStr();
 	EXPECT_FALSE(platform::Stat(tree).has_value());
@@ -1406,20 +1480,25 @@ TEST_F(FileSystemTest, StableReadDeliversEveryByteOfAnUnchangedFile)
 	});
 	EXPECT_EQ(result, platform::EStableRead::Stable);
 	EXPECT_EQ(delivered, bytes);
-	EXPECT_EQ(chunks, (std::vector<size_t>{ 1048576u, 1048576u, 1048576u, 524288u }));
+	EXPECT_EQ(chunks, (std::vector<size_t> { 1048576u, 1048576u, 1048576u, 524288u }));
 
 	// Smaller chunks on request.
 	chunks.clear();
-	EXPECT_EQ(platform::ReadFileChunksStable(file, [&] (std::span<const uint8> Chunk) { chunks.push_back(Chunk.size()); }, 1500000u),
+	EXPECT_EQ(
+		platform::ReadFileChunksStable(
+			file, [&] (std::span<const uint8> Chunk) { chunks.push_back(Chunk.size()); }, 1500000u),
 		platform::EStableRead::Stable);
-	EXPECT_EQ(chunks, (std::vector<size_t>{ 1500000u, 1500000u, 670016u }));
+	EXPECT_EQ(chunks, (std::vector<size_t> { 1500000u, 1500000u, 670016u }));
 
 	// An empty file is stable and delivers nothing.
 	const std::filesystem::path empty = File("Порожній");
 	ASSERT_TRUE(platform::WriteFileBytes(empty, {}));
-	EXPECT_EQ(platform::ReadFileChunksStable(empty, [] (std::span<const uint8>) { ADD_FAILURE(); }), platform::EStableRead::Stable);
+	EXPECT_EQ(
+		platform::ReadFileChunksStable(empty, [] (std::span<const uint8>) { ADD_FAILURE(); }),
+		platform::EStableRead::Stable);
 
-	EXPECT_EQ(platform::ReadFileChunksStable(File("Немає"), [] (std::span<const uint8>) {}), platform::EStableRead::Failed);
+	EXPECT_EQ(
+		platform::ReadFileChunksStable(File("Немає"), [] (std::span<const uint8>) {}), platform::EStableRead::Failed);
 	EXPECT_EQ(platform::ReadFileChunksStable(Dir, [] (std::span<const uint8>) {}), platform::EStableRead::Failed);
 }
 
@@ -1495,7 +1574,8 @@ TEST_F(FileSystemTest, StableReadRetriesAFileAWriterHoldsExclusively)
 	const std::filesystem::path file = File("Зайнятий 占用.bin");
 	ASSERT_TRUE(platform::WriteFileBytes(file, MakeBytes(1000u, 12u)));
 
-	const HANDLE writer = CreateFileW(file.c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE writer =
+		CreateFileW(file.c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(writer, INVALID_HANDLE_VALUE);
 	const platform::EStableRead held = platform::ReadFileChunksStable(file, [] (std::span<const uint8>) {});
 	CloseHandle(writer);
@@ -1511,8 +1591,9 @@ TEST_F(FileSystemTest, StableReadRetriesARangeAWriterLocked)
 	const std::filesystem::path file = File("Замкнений діапазон.bin");
 	ASSERT_TRUE(platform::WriteFileBytes(file, MakeBytes(100000u, 13u)));
 
-	const HANDLE writer = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE writer = CreateFileW(
+		file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(writer, INVALID_HANDLE_VALUE);
 	OVERLAPPED range = {};
 	range.Offset = 50000u;
@@ -1522,7 +1603,8 @@ TEST_F(FileSystemTest, StableReadRetriesARangeAWriterLocked)
 	CloseHandle(writer);
 	EXPECT_EQ(locked, platform::EStableRead::Changed);
 
-	EXPECT_EQ(platform::ReadFileChunksStable(file, [] (std::span<const uint8>) {}, 4096u), platform::EStableRead::Stable);
+	EXPECT_EQ(
+		platform::ReadFileChunksStable(file, [] (std::span<const uint8>) {}, 4096u), platform::EStableRead::Stable);
 }
 
 // Many reads while a writer keeps replacing the file, pausing a random few milliseconds between
@@ -1555,10 +1637,9 @@ TEST_F(FileSystemTest, StableReadNeverCallsAMixedReadStable)
 	while (std::chrono::steady_clock::now() < deadline)
 	{
 		std::vector<uint8> delivered;
-		const platform::EStableRead result = platform::ReadFileChunksStable(file, [&] (std::span<const uint8> Chunk)
-		{
-			delivered.insert(delivered.end(), Chunk.begin(), Chunk.end());
-		}, 64u * 1024u);
+		const platform::EStableRead result = platform::ReadFileChunksStable(
+			file, [&] (std::span<const uint8> Chunk) { delivered.insert(delivered.end(), Chunk.begin(), Chunk.end()); },
+			64u * 1024u);
 		if (result == platform::EStableRead::Stable)
 		{
 			++stable;
@@ -1643,7 +1724,9 @@ TEST_F(FileSystemTest, MoveFileNoReplaceWaitsForAHolderToFlush)
 	const std::filesystem::path from = File("Тримають.txt");
 	const std::filesystem::path to = File("Відпустили.txt");
 	ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("вміст")));
-	const HANDLE holder = CreateFileW(from.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		from.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 
 	std::atomic<bool> bReleased = false;
@@ -1673,7 +1756,8 @@ TEST_F(FileSystemTest, MoveFolderNoReplaceWaitsForAFileInItToBeLetGo)
 	std::filesystem::create_directories(from / "Inner", ec);
 	const std::filesystem::path inside = from / "Inner" / FStringView("Щойно записаний.txt").ToPath();
 	ASSERT_TRUE(platform::WriteFileBytes(inside, AsBytes("вміст")));
-	const HANDLE holder = CreateFileW(inside.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+	const HANDLE holder = CreateFileW(
+		inside.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 		FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 
@@ -1692,7 +1776,9 @@ TEST_F(FileSystemTest, MoveFolderNoReplaceWaitsForAFileInItToBeLetGo)
 	EXPECT_TRUE(bMoved) << error.CStr();
 	EXPECT_TRUE(bReleasedOnReturn) << "the premise: an open file in a folder keeps it where it is";
 	EXPECT_FALSE(std::filesystem::exists(from));
-	EXPECT_EQ(platform::ReadFileText(to / "Inner" / FStringView("Щойно записаний.txt").ToPath()).value_or(FString()), "вміст");
+	EXPECT_EQ(
+		platform::ReadFileText(to / "Inner" / FStringView("Щойно записаний.txt").ToPath()).value_or(FString()),
+		"вміст");
 }
 
 TEST_F(FileSystemTest, MoveFolderNoReplaceNeverReplacesAndDoesNotWaitForWhatWillNotChange)
@@ -1722,7 +1808,9 @@ TEST_F(FileSystemTest, MoveFileNoReplaceThatCannotFlushHasStillMovedAndSaysSo)
 	const std::filesystem::path from = File("Не відпускають.txt");
 	const std::filesystem::path to = File("Перейшов.txt");
 	ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("вміст")));
-	const HANDLE holder = CreateFileW(from.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder = CreateFileW(
+		from.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 
 	FString error;
@@ -1784,7 +1872,10 @@ TEST_F(FileSystemTest, MoveFileNoReplaceMovesAReadOnlyFile)
 	const std::filesystem::path from = File("Лише читання.txt");
 	const std::filesystem::path to = File("Перейменований.txt");
 	ASSERT_TRUE(platform::WriteFileBytes(from, AsBytes("x")));
-	std::filesystem::permissions(from, std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write,
+	std::filesystem::permissions(
+		from,
+		std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+			| std::filesystem::perms::others_write,
 		std::filesystem::perm_options::remove);
 
 	FString error;
@@ -1862,8 +1953,9 @@ TEST_F(FileSystemTest, VolumeInfoSeesACaseSensitiveDirectory)
 	std::error_code ec;
 	ASSERT_TRUE(std::filesystem::create_directory(directory, ec));
 
-	const HANDLE handle = CreateFileW(directory.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	const HANDLE handle = CreateFileW(
+		directory.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 	ASSERT_NE(handle, INVALID_HANDLE_VALUE);
 	FILE_CASE_SENSITIVE_INFO caseInfo = {};
 	caseInfo.Flags = FILE_CS_FLAG_CASE_SENSITIVE_DIR;
@@ -1872,7 +1964,8 @@ TEST_F(FileSystemTest, VolumeInfoSeesACaseSensitiveDirectory)
 	CloseHandle(handle);
 	if (!bSet)
 	{
-		GTEST_SKIP() << "cannot make a directory case-sensitive here: " << platform::GetSystemErrorMessage(setError).CStr();
+		GTEST_SKIP() << "cannot make a directory case-sensitive here: "
+			<< platform::GetSystemErrorMessage(setError).CStr();
 	}
 
 	const std::optional<platform::SVolumeInfo> volume = platform::QueryVolumeInfo(directory);

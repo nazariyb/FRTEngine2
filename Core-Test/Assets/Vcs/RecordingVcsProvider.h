@@ -35,13 +35,24 @@ public:
 		std::vector<FString> Files;   // Move: From, To, From, To...
 	};
 
-	bool Detect (const FString&) override { return true; }
-	bool IsBusy () const override { const std::lock_guard lock(Mutex); return bBusy; }
-	bool IsRewritingTree () const override { const std::lock_guard lock(Mutex); return bRewriting; }
 
-	assets::SVcsResult CheckOut (std::span<const FString> Files) override
+	virtual bool Detect (const FString&) override { return true; }
+
+	virtual bool IsBusy () const override
 	{
-		std::function<void ()> during;
+		const std::lock_guard lock(Mutex);
+		return bBusy;
+	}
+
+	virtual bool IsRewritingTree () const override
+	{
+		const std::lock_guard lock(Mutex);
+		return bRewriting;
+	}
+
+	virtual assets::SVcsResult CheckOut (std::span<const FString> Files) override
+	{
+		std::function<void()> during;
 		{
 			const std::lock_guard lock(Mutex);
 			during = std::move(DuringNextCheckOut);
@@ -72,12 +83,9 @@ public:
 		return result;
 	}
 
-	assets::SVcsResult Add (std::span<const FString> Files) override
-	{
-		return Record("Add", Files);
-	}
+	virtual assets::SVcsResult Add (std::span<const FString> Files) override { return Record("Add", Files); }
 
-	assets::SVcsResult Move (std::span<const assets::SVcsMove> Moves) override
+	virtual assets::SVcsResult Move (std::span<const assets::SVcsMove> Moves) override
 	{
 		std::vector<FString> files;
 		for (const assets::SVcsMove& move : Moves)
@@ -103,7 +111,7 @@ public:
 		return {};
 	}
 
-	assets::SVcsResult Delete (std::span<const FString> Files) override
+	virtual assets::SVcsResult Delete (std::span<const FString> Files) override
 	{
 		assets::SVcsResult result = Record("Delete", Files);
 		if (result.Error == assets::EVcsError::None)
@@ -117,7 +125,9 @@ public:
 		return result;
 	}
 
-	assets::SVcsResult GetCommittedFacts (std::span<const FString> Files, std::vector<bool>& OutCommitted) override
+	virtual assets::SVcsResult GetCommittedFacts (
+		std::span<const FString> Files,
+		std::vector<bool>& OutCommitted) override
 	{
 		assets::SVcsResult result = Record("GetCommittedFacts", Files);
 		const std::lock_guard lock(Mutex);
@@ -129,7 +139,7 @@ public:
 		return result;
 	}
 
-	assets::SVcsResult StatusOf (std::span<const FString> Files, std::vector<assets::SVcsStatus>& Out) override
+	virtual assets::SVcsResult StatusOf (std::span<const FString> Files, std::vector<assets::SVcsStatus>& Out) override
 	{
 		assets::SVcsResult result = Record("StatusOf", Files);
 		const std::lock_guard lock(Mutex);
@@ -142,14 +152,14 @@ public:
 		return result;
 	}
 
-	assets::SVcsResult GetStaged (std::vector<FString>& OutFiles) override
+	virtual assets::SVcsResult GetStaged (std::vector<FString>& OutFiles) override
 	{
 		const std::lock_guard lock(Mutex);
 		OutFiles = Staged;
 		return {};
 	}
 
-	[[nodiscard]] FStringView GetName () const override { return "Recording"; }
+	[[nodiscard]] virtual FStringView GetName () const override { return "Recording"; }
 
 	// The next and every later call named Name fails with Error; EVcsError::None takes the refusal back.
 	void Refuse (FStringView Name, assets::EVcsError Error, FStringView Message = "refused by the test")
@@ -173,7 +183,7 @@ public:
 	}
 
 	// Runs once, inside the next CheckOut, outside the provider's lock.
-	void SetDuringNextCheckOut (std::function<void ()> During)
+	void SetDuringNextCheckOut (std::function<void()> During)
 	{
 		const std::lock_guard lock(Mutex);
 		DuringNextCheckOut = std::move(During);
@@ -239,7 +249,7 @@ private:
 	FStringSet Committed;
 	TStringMap<assets::SVcsStatus> Statuses;
 	std::vector<FString> Staged;
-	std::function<void ()> DuringNextCheckOut;
+	std::function<void()> DuringNextCheckOut;
 	bool bBusy = false;
 	bool bRewriting = false;
 	bool bRefuseReadOnly = true;

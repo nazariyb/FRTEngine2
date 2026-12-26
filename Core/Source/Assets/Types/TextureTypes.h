@@ -62,8 +62,10 @@ enum class ETextureColorSpace : uint8
 	Linear = 1,   // data (metallic-roughness, occlusion)
 	Normal = 2,   // a tangent-space normal map: mips renormalised
 };
-static_assert(static_cast<uint8>(ETextureColorSpace::Srgb) == 0u && static_cast<uint8>(ETextureColorSpace::Linear) == 1u
-	&& static_cast<uint8>(ETextureColorSpace::Normal) == 2u, "cooked texture headers store these values");
+static_assert(
+	static_cast<uint8>(ETextureColorSpace::Srgb) == 0u && static_cast<uint8>(ETextureColorSpace::Linear) == 1u
+		&& static_cast<uint8>(ETextureColorSpace::Normal) == 2u,
+	"cooked texture headers store these values");
 inline constexpr uint32 TextureColorSpaceCount = 3u;
 
 // A cooked texture's texel format: FRT's own numbering, never a DXGI value (§16.5: no cooked format assumes D3D12's).
@@ -99,6 +101,7 @@ inline constexpr uint32 CookedTextureMipBytes = 32u;       // one SCookedTexture
 // The full mip chain of a Width x Height texture: floor(log2(max(Width, Height))) + 1 (each mip max(1, size >> k)).
 [[nodiscard]] FRT_CORE_API uint32 ComputeTextureMipCount (uint32 Width, uint32 Height) noexcept;
 
+
 // One subresource of a range as GetCopyableFootprints lays out RGBA8 (decision 24).
 struct STextureFootprint
 {
@@ -112,13 +115,18 @@ struct STextureFootprint
 	constexpr bool operator== (const STextureFootprint&) const noexcept = default;
 };
 
+
 /**
  * The footprints of mips [FirstMip, FirstMip + Count) of a Width x Height RGBA8 texture laid out as one range from offset 0,
  * and their total: the last one's offset plus its rows at RowPitch with the last row unpadded (GetCopyableFootprints'
  * TotalBytes). Out receives Count entries, or is empty when only the total is wanted. 0 for an empty range, a zero size or
  * a range past the full chain (ComputeTextureMipCount).
  */
-FRT_CORE_API uint64 ComputeTextureFootprints (uint32 Width, uint32 Height, uint32 FirstMip, uint32 Count,
+FRT_CORE_API uint64 ComputeTextureFootprints (
+	uint32 Width,
+	uint32 Height,
+	uint32 FirstMip,
+	uint32 Count,
 	std::span<STextureFootprint> Out) noexcept;
 
 // The footprint total of Rows rows of RowBytes tight bytes at RowPitch: a band's size, or a whole mip's (Rows >= 1).
@@ -127,6 +135,7 @@ FRT_CORE_API uint64 ComputeTextureFootprints (uint32 Width, uint32 Height, uint3
 	return Rows == 0u ? 0u : static_cast<uint64>(RowPitch) * (Rows - 1u) + RowBytes;
 }
 
+
 // One mip in a cooked header (see the layout above).
 struct SCookedTextureMip
 {
@@ -134,13 +143,14 @@ struct SCookedTextureMip
 	uint32 Height = 0u;
 	uint32 RowPitch = 0u;
 	uint32 RowCount = 0u;
-	uint16 FirstBulk = 0u;       // the bulk table's index of its first chunk (its chunk index is FirstBulk + 1)
-	uint16 BulkCount = 0u;       // 1, or its bands
-	uint32 RowsPerBand = 0u;     // RowCount unless banded: band b holds rows [b * RowsPerBand, min((b + 1) * RowsPerBand, RowCount))
-	uint64 OffsetInBulk = 0u;    // its offset in its first chunk: 0, or its footprint offset in the Tail
+	uint16 FirstBulk = 0u;      // the bulk table's index of its first chunk (its chunk index is FirstBulk + 1)
+	uint16 BulkCount = 0u;      // 1, or its bands
+	uint32 RowsPerBand = 0u;    // RowCount unless banded: band b holds rows [b * RowsPerBand, min((b + 1) * RowsPerBand, RowCount))
+	uint64 OffsetInBulk = 0u;   // its offset in its first chunk: 0, or its footprint offset in the Tail
 
 	constexpr bool operator== (const SCookedTextureMip&) const noexcept = default;
 };
+
 
 enum class ETextureChunkKind : uint8
 {
@@ -148,6 +158,7 @@ enum class ETextureChunkKind : uint8
 	Band,   // rows of a mip too large for one chunk
 	Tail,   // the smallest mips, one subresource range
 };
+
 
 // One bulk chunk of a planned texture, in chunk order (its place in the plan is its place in the bulk table).
 struct STextureChunk
@@ -163,6 +174,7 @@ struct STextureChunk
 	constexpr bool operator== (const STextureChunk&) const noexcept = default;
 };
 
+
 // A texture's layout (PlanTextureChunks): its mips' table entries and its chunks, with the charges its header records.
 struct STexturePlan
 {
@@ -175,12 +187,17 @@ struct STexturePlan
 	uint64 FootprintBytes = 0u;
 };
 
+
 /**
  * The chunks of a Width x Height texture of MipCount mips (its mip 0 is Width x Height) by decision 23's rules (see the
  * layout above). False with OutError for a zero size, a side past MaxTextureDimension, or a MipCount of 0, past
  * MaxTextureMips or past the full chain.
  */
-[[nodiscard]] FRT_CORE_API bool PlanTextureChunks (uint32 Width, uint32 Height, uint32 MipCount, STexturePlan& Out,
+[[nodiscard]] FRT_CORE_API bool PlanTextureChunks (
+	uint32 Width,
+	uint32 Height,
+	uint32 MipCount,
+	STexturePlan& Out,
 	FString* OutError = nullptr);
 
 // The builder's value name of a chunk: "Mip<k>", "Mip<k>Band<b>" or "Tail".
@@ -191,15 +208,21 @@ struct STexturePlan
  * padding, Plan.MipCount of them), in the footprint layout with every padding byte zero. Out is replaced by Chunk.RawSize
  * bytes. False when a mip's size is not its tight size.
  */
-[[nodiscard]] FRT_CORE_API bool WriteTextureChunk (const STexturePlan& Plan, const STextureChunk& Chunk,
-	std::span<const std::vector<uint8>> TightMips, std::vector<uint8>& Out);
+[[nodiscard]] FRT_CORE_API bool WriteTextureChunk (
+	const STexturePlan& Plan,
+	const STextureChunk& Chunk,
+	std::span<const std::vector<uint8>> TightMips,
+	std::vector<uint8>& Out);
 
 /**
  * The inverse: mip Mip's tight rows, gathered from its chunks (Bulk[i]: the raw bytes of bulk chunk i, in chunk order) as
  * Plan lays them out. Out is replaced by width * height * 4 bytes. False when a chunk Plan names is missing or of another
  * size.
  */
-[[nodiscard]] FRT_CORE_API bool ReadTextureMipTight (const STexturePlan& Plan, uint32 Mip, std::span<const std::span<const uint8>> Bulk,
+[[nodiscard]] FRT_CORE_API bool ReadTextureMipTight (
+	const STexturePlan& Plan,
+	uint32 Mip,
+	std::span<const std::span<const uint8>> Bulk,
 	std::vector<uint8>& Out);
 
 
@@ -222,6 +245,7 @@ struct SCookedTexture
 	FRT_CORE_API void SetMeanColor (const float (&Color)[4]) noexcept;
 };
 
+
 // The cooked texture of a plan, in ColorSpace, with no mean colour yet: what a builder fills and writes.
 [[nodiscard]] FRT_CORE_API SCookedTexture MakeCookedTexture (const STexturePlan& Plan, ETextureColorSpace ColorSpace);
 
@@ -238,16 +262,25 @@ FRT_CORE_API void WriteCookedTexturePayload (const SCookedTexture& Texture, std:
  * Bulk, Destination GpuTexture, no flag, RawSize) are exactly what PlanTextureChunks gives for its size and mip count.
  * False with Error naming the first field that is not.
  */
-[[nodiscard]] FRT_CORE_API bool ReadCookedTexturePayload (const SCookedContainerView& Container, SCookedTexture& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ReadCookedTexturePayload (
+	const SCookedContainerView& Container,
+	SCookedTexture& Out,
+	FString& Error);
 
 /**
  * Appends Texture's whole Header chunk through WriteCookedContainer: the container (one bulk entry per chunk of its plan)
  * and the payload. False with OutError, appending nothing, when its size and mip count plan no texture or its mip table is
  * not the plan's.
  */
-[[nodiscard]] FRT_CORE_API bool WriteCookedTextureHeader (const SCookedTexture& Texture, std::vector<uint8>& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool WriteCookedTextureHeader (
+	const SCookedTexture& Texture,
+	std::vector<uint8>& Out,
+	FString* OutError = nullptr);
 // ReadCookedContainer, then ReadCookedTexturePayload.
-[[nodiscard]] FRT_CORE_API bool ReadCookedTextureHeader (std::span<const uint8> Header, SCookedTexture& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ReadCookedTextureHeader (
+	std::span<const uint8> Header,
+	SCookedTexture& Out,
+	FString& Error);
 
 
 /**
@@ -257,7 +290,10 @@ FRT_CORE_API void WriteCookedTexturePayload (const SCookedTexture& Texture, std:
  * that is no colour space (names are matched byte for byte, as enum settings are), a name listed twice, or Main itself.
  * Empty text: no variant. Separators are spaces and tabs.
  */
-[[nodiscard]] FRT_CORE_API bool ParseTextureVariants (FStringView Text, ETextureColorSpace Main, std::vector<ETextureColorSpace>& Out,
+[[nodiscard]] FRT_CORE_API bool ParseTextureVariants (
+	FStringView Text,
+	ETextureColorSpace Main,
+	std::vector<ETextureColorSpace>& Out,
 	FString& Error);
 // A variant's sub-asset label: "variant:Srgb", "variant:Linear", "variant:Normal".
 [[nodiscard]] FRT_CORE_API FStringView TextureVariantLabel (ETextureColorSpace Space) noexcept;

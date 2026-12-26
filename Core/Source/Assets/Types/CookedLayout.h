@@ -52,17 +52,19 @@ inline constexpr uint8 CookedDestinationCpu = 0u;
 inline constexpr uint8 CookedDestinationGpuBuffer = 1u;
 inline constexpr uint8 CookedDestinationGpuTexture = 2u;
 
+
 // One bulk table entry (§11.3's SCookedBulk): the chunk index of a bulk value, what it holds, where it goes, its raw size.
 struct SCookedBulkEntry
 {
-	uint16 Index = 0u;        // the chunk index (the Header is 0)
+	uint16 Index = 0u;   // the chunk index (the Header is 0)
 	uint8 Kind = CookedBulkKindBulk;
 	uint8 Destination = CookedDestinationCpu;
-	uint32 Flags = 0u;        // §11.3's Optional, M13
+	uint32 Flags = 0u;   // §11.3's Optional, M13
 	uint64 RawSize = 0u;
 
 	constexpr bool operator== (const SCookedBulkEntry&) const noexcept = default;
 };
+
 
 // What WriteCookedContainer writes.
 struct SCookedContainerDesc
@@ -79,6 +81,7 @@ struct SCookedContainerDesc
 	uint32 PayloadAlignment = CookedPayloadAlignment;
 };
 
+
 // The fixed header's fields as they stand in the bytes: nothing of the tables or the payload checked against the chunk.
 struct SCookedHeaderFields
 {
@@ -91,6 +94,7 @@ struct SCookedHeaderFields
 	uint32 PayloadOffset = 0u;
 	uint32 PayloadSize = 0u;
 };
+
 
 // A Header chunk as ReadCookedContainer read it: its fields, and views into the chunk's bytes.
 struct SCookedContainerView
@@ -112,6 +116,7 @@ struct SCookedContainerView
 	[[nodiscard]] FRT_CORE_API SCookedBulkEntry GetBulk (uint32 Index) const noexcept;
 };
 
+
 // Appends one Header chunk: the header, the import table, the bulk table, zero padding to Desc.PayloadAlignment, the payload.
 FRT_CORE_API void WriteCookedContainer (const SCookedContainerDesc& Desc, std::vector<uint8>& Out);
 
@@ -129,5 +134,8 @@ FRT_CORE_API void WriteCookedContainer (const SCookedContainerDesc& Desc, std::v
  * header says). False with Error saying what is wrong; the caller checks TypeVersion, TypeId, the hashes and the entries
  * against what its type expects.
  */
-[[nodiscard]] FRT_CORE_API bool ReadCookedContainer (std::span<const uint8> Chunk, SCookedContainerView& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ReadCookedContainer (
+	std::span<const uint8> Chunk,
+	SCookedContainerView& Out,
+	FString& Error);
 }

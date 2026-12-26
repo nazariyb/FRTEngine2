@@ -11,6 +11,7 @@ namespace
 // phase that destroys an object listener and constructs its replacement must not find the list full.
 constexpr uint32 EntryCapacity = 2u * MaxModuleReleaseListeners;
 
+
 struct SListenerList
 {
 	// Registration order. A listener removed during a release or a notification leaves a null entry, so the indices a
@@ -22,6 +23,7 @@ struct SListenerList
 	uint32 Iterating = 0u;   // phases or notifications running
 	bool bReleasing = false;
 };
+
 
 // Constant-initialized, so it is usable from any static initializer and outlives every listener's destructor.
 constinit SListenerList gListeners;
@@ -88,6 +90,7 @@ void RunPhase (EModuleReleasePhase Phase, const SModuleImage& Image, uint32 Coun
 }
 }
 
+
 IModuleReleaseListener::~IModuleReleaseListener ()
 {
 #if FRT_BUILD_DEBUG
@@ -107,7 +110,9 @@ bool AddModuleReleaseListener (IModuleReleaseListener& Listener)
 	// Live listeners count, not the entries removals left null during a running release.
 	if (GetModuleReleaseListenerCount() >= MaxModuleReleaseListeners)
 	{
-		std::fprintf(stderr, "[module] the module-release listener list is full (%u listeners): a listener was refused, "
+		std::fprintf(
+			stderr,
+			"[module] the module-release listener list is full (%u listeners): a listener was refused, "
 			"and nothing it keeps from a game module will be released with it (raise MaxModuleReleaseListeners)\n",
 			MaxModuleReleaseListeners);
 		return false;
@@ -123,7 +128,9 @@ bool AddModuleReleaseListener (IModuleReleaseListener& Listener)
 	if (gListeners.Count == EntryCapacity)
 	{
 		// Only when nested walks keep more than MaxModuleReleaseListeners entries in place.
-		std::fprintf(stderr, "[module] the module-release listener list has no free entry while a release runs: a "
+		std::fprintf(
+			stderr,
+			"[module] the module-release listener list has no free entry while a release runs: a "
 			"listener was refused, and nothing it keeps from a game module will be released with it\n");
 		return false;
 	}

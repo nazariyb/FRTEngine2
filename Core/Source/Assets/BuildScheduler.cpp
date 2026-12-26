@@ -18,24 +18,26 @@ jobs::EWorkPriority ToWorkPriority (EBuildPriority Priority) noexcept
 {
 	switch (Priority)
 	{
-		case EBuildPriority::Escalated:
-			return jobs::EWorkPriority::High;
-		case EBuildPriority::Visible:
-			return jobs::EWorkPriority::Normal;
+		case EBuildPriority::Escalated: return jobs::EWorkPriority::High;
+		case EBuildPriority::Visible: return jobs::EWorkPriority::Normal;
 		case EBuildPriority::Background:
-		case EBuildPriority::Cook:
-			break;
+		case EBuildPriority::Cook: break;
 	}
 	return jobs::EWorkPriority::Low;
 }
 
 bool IsFinal (EBuildStepState State) noexcept
 {
-	return State == EBuildStepState::Succeeded || State == EBuildStepState::Failed || State == EBuildStepState::Cancelled;
+	return State == EBuildStepState::Succeeded || State == EBuildStepState::Failed
+		|| State == EBuildStepState::Cancelled;
 }
 
 // (Priority, Sequence) is more urgent than (OtherPriority, OtherSequence).
-bool IsMoreUrgent (EBuildPriority Priority, uint64 Sequence, EBuildPriority OtherPriority, uint64 OtherSequence) noexcept
+bool IsMoreUrgent (
+	EBuildPriority Priority,
+	uint64 Sequence,
+	EBuildPriority OtherPriority,
+	uint64 OtherSequence) noexcept
 {
 	return Priority != OtherPriority ? Priority < OtherPriority : Sequence < OtherSequence;
 }
@@ -46,13 +48,17 @@ uint64 OlderStamp (uint64 Stamp, uint64 Other) noexcept
 	return Stamp == 0u ? Other : (Other == 0u ? Stamp : std::min(Stamp, Other));
 }
 
+
 // Raises Flag when destroyed (not when moved from). A run's work callable holds one: the pool destroys
 // that callable once it has returned, or unrun when it drops the task, so the flag says the run no longer
 // uses the step's callable, whichever way the pool ended it - also when its completion is discarded.
 class CReleaseFlag
 {
 public:
-	explicit CReleaseFlag (std::shared_ptr<std::atomic<bool>> InFlag) noexcept : Flag(std::move(InFlag)) {}
+	explicit CReleaseFlag (std::shared_ptr<std::atomic<bool>> InFlag) noexcept
+		: Flag(std::move(InFlag))
+	{}
+
 	CReleaseFlag (CReleaseFlag&&) noexcept = default;
 	CReleaseFlag& operator= (CReleaseFlag&&) = delete;
 	CReleaseFlag (const CReleaseFlag&) = delete;
@@ -69,6 +75,7 @@ public:
 private:
 	std::shared_ptr<std::atomic<bool>> Flag;
 };
+
 
 // Settles who has a run: the worker about to call the step's callable, or the owner thread, which cancels it or takes it
 // back. True for the first to ask, and only for it: the callable runs when that was the worker, and never otherwise.
@@ -133,7 +140,10 @@ const std::vector<uint8>* CBuildStepContext::FindInput (FStringView StepKey) con
 }
 
 
-CBuildScheduler::CBuildScheduler (jobs::CWorkerPool& InPool, FBuildStepResolver InResolver, const SBuildSchedulerDesc& Desc)
+CBuildScheduler::CBuildScheduler (
+	jobs::CWorkerPool& InPool,
+	FBuildStepResolver InResolver,
+	const SBuildSchedulerDesc& Desc)
 	: Pool(InPool)
 	, Resolver(std::move(InResolver))
 	, MaxInFlight(Desc.MaxInFlight != 0u ? Desc.MaxInFlight : std::max(InPool.GetThreadCount(), 1u))
@@ -209,7 +219,7 @@ uint64 CBuildScheduler::Request (FStringView Key, EBuildPriority Priority, FBuil
 	{
 		if (!HasStoppedAnswering(Nodes.at(existing->second), Stamp))
 		{
-			return Request(SBuildStep{ FString(Key), nullptr, Stamp }, Priority, std::move(OnComplete));
+			return Request(SBuildStep { FString(Key), nullptr, Stamp }, Priority, std::move(OnComplete));
 		}
 		// Finished, and older than what the asker's plan read (see Stamps), or failed on what a repair brings back (see
 		// Repairs): it stops answering the key, and the asker gets the resolver's step - its own plan, when it offered one.
@@ -337,7 +347,7 @@ uint32 CBuildScheduler::CancelUnstarted (std::span<const uint64> RequestIds)
 	return cancelled;
 }
 
-void CBuildScheduler::SetModuleBarrierHook (TUniqueFunction<void (platform::EModuleReleasePhase Phase)> Hook)
+void CBuildScheduler::SetModuleBarrierHook (TUniqueFunction<void(platform::EModuleReleasePhase Phase)> Hook)
 {
 	CheckOwnerThread();
 	BarrierHook = std::move(Hook);
@@ -360,7 +370,8 @@ bool CBuildScheduler::DetachFinished (FStringView Key)
 void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
 {
 	CheckOwnerThread();
-	if (BarrierHook && (Phase == platform::EModuleReleasePhase::Gate || Phase == platform::EModuleReleasePhase::AfterUnload))
+	if (BarrierHook
+		&& (Phase == platform::EModuleReleasePhase::Gate || Phase == platform::EModuleReleasePhase::AfterUnload))
 	{
 		BarrierHook(Phase);   // the build service's hold of its tools' requests, an empty image's barrier included
 	}
@@ -407,8 +418,7 @@ void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, cons
 		case platform::EModuleReleasePhase::ReleaseTypes:
 		case platform::EModuleReleasePhase::ReleaseModule:
 		case platform::EModuleReleasePhase::Verify:
-		case platform::EModuleReleasePhase::AfterUnload:
-			break;
+		case platform::EModuleReleasePhase::AfterUnload: break;
 	}
 }
 
@@ -526,8 +536,9 @@ void CBuildScheduler::Raise (uint64 Id, EBuildPriority Priority, uint64 Sequence
 	{
 		Enqueue(*node);
 	}
-	else if (node->State == EBuildStepState::Running && node->Run != nullptr && ToWorkPriority(Priority) < node->Run->WorkPriority
-		&& CommitOrder == jobs::ECommitOrder::Completion && TakeBack(*node))
+	else if (node->State == EBuildStepState::Running && node->Run != nullptr
+		&& ToWorkPriority(Priority) < node->Run->WorkPriority && CommitOrder == jobs::ECommitOrder::Completion
+		&& TakeBack(*node))
 	{
 		// Its run still waited in the pool, in the queue of the priority it had (see The limit in the class comment). A step
 		// with no run has just returned: the resolver, asked for a step it needs, may raise it (HandleNeed).
@@ -592,7 +603,8 @@ void CBuildScheduler::DropRun (SNode& Node)
 		return;
 	}
 	// It may go on to its end (it sees IsCancelled when it polls; a tool's export does not).
-	DrainingRuns.push_back(SDrainingRun { Node.Key, Node.bAdmitted ? Node.Admission.Class : FString(), Node.Run->ReleasedFlag });
+	DrainingRuns.push_back(
+		SDrainingRun { Node.Key, Node.bAdmitted ? Node.Admission.Class : FString(), Node.Run->ReleasedFlag });
 	Node.bAdmitted = false;
 }
 
@@ -615,7 +627,9 @@ void CBuildScheduler::ReleaseDrainedAdmissions ()
 
 bool CBuildScheduler::IsDraining (const FString& Key) const
 {
-	return std::any_of(DrainingRuns.begin(), DrainingRuns.end(), [&Key] (const SDrainingRun& Draining) { return Draining.Key == Key; });
+	return std::any_of(
+		DrainingRuns.begin(), DrainingRuns.end(),
+		[&Key] (const SDrainingRun& Draining) { return Draining.Key == Key; });
 }
 
 uint32 CBuildScheduler::GetAdmitted (FStringView Class) const
@@ -724,22 +738,21 @@ void CBuildScheduler::HandOver (SNode& Node)
 	{
 		if (HandedRuns.size() >= 2u * static_cast<size_t>(MaxInFlight))
 		{
-			std::erase_if(HandedRuns, [] (const SHandedRun& Handed) { return Handed.ClaimedFlag->load(std::memory_order_relaxed); });
+			std::erase_if(
+				HandedRuns,
+				[] (const SHandedRun& Handed) { return Handed.ClaimedFlag->load(std::memory_order_relaxed); });
 		}
 		HandedRuns.push_back(SHandedRun { Node.Id, run->ClaimedFlag });
 	}
-	const uint64 submitted = Pool.Submit(run->WorkPriority, Node.CancelGroup,
+	const uint64 submitted = Pool.Submit(
+		run->WorkPriority, Node.CancelGroup,
 		[definition = Node.Definition, context = std::move(context), run, release = std::move(release)] () mutable
+	{
+		if (Claim(*run->ClaimedFlag))
 		{
-			if (Claim(*run->ClaimedFlag))
-			{
-				run->Result = definition->Run(context);
-			}
-		},
-		[this, id = Node.Id, group = Node.CancelGroup, run] ()
-		{
-			OnRunFinished(id, group, std::move(run->Result));
-		});
+			run->Result = definition->Run(context);
+		}
+	}, [this, id = Node.Id, group = Node.CancelGroup, run] () { OnRunFinished(id, group, std::move(run->Result)); });
 	if (submitted == 0u)
 	{
 		// The pool drains and takes nothing (CancelAllAndDrain: what it drops may ask for a step as it dies). The run is gone,
@@ -817,7 +830,7 @@ void CBuildScheduler::RequeueStaleRuns ()
 			continue;
 		}
 		--InFlight;
-		ReleaseAdmission(node);   // the stale run let go: its class's place is free for whichever step admits next
+		ReleaseAdmission(node);                // the stale run let go: its class's place is free for whichever step admits next
 		(void)Claim(*node.Run->ClaimedFlag);   // the pool may have dropped it unstarted: it is nobody's to take back now
 		node.CancelGroup = 0u;
 		node.Run.reset();
@@ -876,7 +889,9 @@ void CBuildScheduler::HandleNeed (SNode& Node, std::vector<FString>&& Keys)
 		{
 			names.AppendFormat("{}'{}'", names.IsEmpty() ? "" : ", ", key);
 		}
-		Fail(Node, FString::Format("cycle: the step still needs inputs ({}) after {} restarts", names, MaxBuildStepRestarts));
+		Fail(
+			Node,
+			FString::Format("cycle: the step still needs inputs ({}) after {} restarts", names, MaxBuildStepRestarts));
 		return;
 	}
 
@@ -1025,10 +1040,17 @@ void CBuildScheduler::Fail (SNode& Node, FString Message)
 	Finish(Node, EBuildStepState::Failed);
 }
 
-void CBuildScheduler::FailOnNeed (SNode& Waiter, const FString& NeedKey, EBuildStepState NeedState, bool bNeedRepairable)
+void CBuildScheduler::FailOnNeed (
+	SNode& Waiter,
+	const FString& NeedKey,
+	EBuildStepState NeedState,
+	bool bNeedRepairable)
 {
 	Waiter.bRepairable = bNeedRepairable;
-	Fail(Waiter, FString::Format("its input '{}' {}", NeedKey, NeedState == EBuildStepState::Failed ? "failed" : "was cancelled"));
+	Fail(
+		Waiter,
+		FString::Format(
+			"its input '{}' {}", NeedKey, NeedState == EBuildStepState::Failed ? "failed" : "was cancelled"));
 }
 
 void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
@@ -1050,7 +1072,9 @@ void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 	// A final step never runs again, and a run still on a worker holds its own reference: its callable - possibly a
 	// module's code, which a barrier after this may unload while the request waits to commit - goes now.
 	Node.Definition.reset();
-	++(State == EBuildStepState::Succeeded ? Totals.Succeeded : (State == EBuildStepState::Failed ? Totals.Failed : Totals.Cancelled));
+	++(State == EBuildStepState::Succeeded
+		? Totals.Succeeded
+		: (State == EBuildStepState::Failed ? Totals.Failed : Totals.Cancelled));
 	const uint64 id = Node.Id;
 	const FString key = Node.Key;
 	const bool bRepairable = Node.bRepairable;
@@ -1129,7 +1153,8 @@ SBuildOutcome CBuildScheduler::MakeOutcome (uint64 RequestId, const SRequestReco
 		outcome.Outcome = EBuildOutcome::Cancelled;
 		return outcome;
 	}
-	outcome.Outcome = node->State == EBuildStepState::Succeeded ? EBuildOutcome::Succeeded
+	outcome.Outcome = node->State == EBuildStepState::Succeeded
+		? EBuildOutcome::Succeeded
 		: (node->State == EBuildStepState::Failed ? EBuildOutcome::Failed : EBuildOutcome::Cancelled);
 	if (outcome.Outcome == EBuildOutcome::Succeeded)
 	{
@@ -1196,7 +1221,7 @@ uint32 CBuildScheduler::Tick ()
 	return static_cast<uint32>(callbacks.size());
 }
 
-bool CBuildScheduler::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
+bool CBuildScheduler::PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds)
 {
 	CheckOwnerThread();
 	using clock = std::chrono::steady_clock;
@@ -1226,7 +1251,8 @@ bool CBuildScheduler::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSecon
 		{
 			return false;
 		}
-		const double remaining = deadline == clock::time_point::max() ? -1.0 : std::chrono::duration<double>(deadline - now).count();
+		const double remaining =
+			deadline == clock::time_point::max() ? -1.0 : std::chrono::duration<double>(deadline - now).count();
 		Pool.WaitForCompletions(remaining >= 0.0 ? std::min(remaining, 1.0) : 1.0);
 	}
 }

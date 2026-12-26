@@ -108,6 +108,7 @@ enum class ECommitOrder : uint8
 	Sequence,     // strictly in sequence order: each waits for everything submitted or requested before it
 };
 
+
 struct SWorkerPoolDesc
 {
 	// 0: GetDefaultThreadCount(). Tests ask for an exact count.
@@ -117,17 +118,19 @@ struct SWorkerPoolDesc
 	platform::EThreadPriority ThreadPriority = platform::EThreadPriority::Normal;
 };
 
+
 // Counts at the moment of the call. The totals count since construction.
 struct SWorkerPoolStats
 {
-	uint32 Queued = 0u;              // waiting for a worker, every priority
-	uint32 Running = 0u;             // on a worker
-	uint32 CompletionsWaiting = 0u;  // finished, their completion not yet pumped
+	uint32 Queued = 0u;               // waiting for a worker, every priority
+	uint32 Running = 0u;              // on a worker
+	uint32 CompletionsWaiting = 0u;   // finished, their completion not yet pumped
 	uint64 Submitted = 0u;
 	uint64 CompletionsRun = 0u;
-	uint64 Dropped = 0u;             // cancelled before they started: neither callable ran
-	uint64 Discarded = 0u;           // completions destroyed unrun: cancelled, an older epoch, drained
+	uint64 Dropped = 0u;     // cancelled before they started: neither callable ran
+	uint64 Discarded = 0u;   // completions destroyed unrun: cancelled, an older epoch, drained
 };
+
 
 class FRT_CORE_API CWorkerPool
 {
@@ -154,8 +157,11 @@ public:
 	// Queues Work at Priority; Completion, when set, runs on the owner thread after Work has finished,
 	// in a later PumpCompletions. Returns the task's sequence number (from 1, in submission order),
 	// or 0 when the task was dropped at once because CancelAllAndDrain is running.
-	uint64 Submit (EWorkPriority Priority, uint64 CancelGroup, TUniqueFunction<void ()> Work,
-		TUniqueFunction<void ()> Completion = nullptr);
+	uint64 Submit (
+		EWorkPriority Priority,
+		uint64 CancelGroup,
+		TUniqueFunction<void()> Work,
+		TUniqueFunction<void()> Completion = nullptr);
 
 	// Cancels the group's tasks now in the pool (see the class comment). Returns how many were
 	// dropped before they started. NoCancelGroup reaches nothing.
@@ -183,7 +189,7 @@ public:
 	// TimeoutSeconds (negative: no limit) runs out, or at once when Done() is false and the pool
 	// holds nothing that could still change that - no task queued, running or waiting for the pump:
 	// such a wait could never end.
-	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
+	bool PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds = -1.0);
 
 	/**
 	 * Any thread: something outside the pool happened that the owner may be waiting for (an I/O group
@@ -220,12 +226,14 @@ private:
 		uint64 CancelGroup = NoCancelGroup;
 		uint64 Epoch = 0u;
 		EWorkPriority Priority = EWorkPriority::Normal;
-		TUniqueFunction<void ()> Work;
-		TUniqueFunction<void ()> Completion;
+		TUniqueFunction<void()> Work;
+		TUniqueFunction<void()> Completion;
 		// Set under QueueMutex (and read by the finishing worker under both mutexes), polled
 		// without a lock by the work through IsCancelled.
 		std::atomic<bool> bCancelled = false;
 	};
+
+
 	using TaskPtr = std::unique_ptr<STask>;
 
 	void WorkerMain (uint32 Index);
@@ -258,24 +266,24 @@ private:
 
 	// Lock order: QueueMutex before CompletionMutex, wherever both are held.
 	mutable std::mutex QueueMutex;
-	std::condition_variable WorkAvailable;      // workers: a task was queued, or the pool stops
-	std::condition_variable WorkersIdle;        // CancelAllAndDrain: RunningCount reached 0
+	std::condition_variable WorkAvailable;   // workers: a task was queued, or the pool stops
+	std::condition_variable WorkersIdle;     // CancelAllAndDrain: RunningCount reached 0
 	std::deque<TaskPtr> Queues[WorkPriorityCount];
-	std::vector<STask*> RunningTasks;           // per worker: its task until it finishes, for Cancel
-	uint32 RunningCount = 0u;                   // workers busy with a task, its clean-up included
+	std::vector<STask*> RunningTasks;   // per worker: its task until it finishes, for Cancel
+	uint32 RunningCount = 0u;           // workers busy with a task, its clean-up included
 	uint64 NextSequence = 1u;
 	bool bDraining = false;
 	bool bStopping = false;
 
 	mutable std::mutex CompletionMutex;
-	std::condition_variable CompletionEvent;    // the owner: WakeCount changed
-	std::vector<TaskPtr> Ready;                 // finished tasks with a completion: a heap, lowest sequence on top
-	std::deque<TaskPtr> Batch;                  // Completion order: the arrivals the current pump runs, by sequence
-	std::vector<TaskPtr> Graveyard;             // discarded off the owner thread: destroyed by its next pump or drain
-	std::vector<uint64> RetiredAhead;           // retired sequences above NextToRetire: a heap, lowest on top
-	uint64 NextToRetire = 1u;                   // every sequence below it has retired
-	uint64 WakeCount = 0u;                      // bumped for every finish, drop, arrival and NotifyExternal
-	uint64 WakeCountAtPump = 0u;                // WakeCount when PumpCompletions last looked
+	std::condition_variable CompletionEvent;   // the owner: WakeCount changed
+	std::vector<TaskPtr> Ready;                // finished tasks with a completion: a heap, lowest sequence on top
+	std::deque<TaskPtr> Batch;                 // Completion order: the arrivals the current pump runs, by sequence
+	std::vector<TaskPtr> Graveyard;            // discarded off the owner thread: destroyed by its next pump or drain
+	std::vector<uint64> RetiredAhead;          // retired sequences above NextToRetire: a heap, lowest on top
+	uint64 NextToRetire = 1u;                  // every sequence below it has retired
+	uint64 WakeCount = 0u;                     // bumped for every finish, drop, arrival and NotifyExternal
+	uint64 WakeCountAtPump = 0u;               // WakeCount when PumpCompletions last looked
 
 	// The totals of SWorkerPoolStats.
 	std::atomic<uint64> SubmittedCount = 0u;

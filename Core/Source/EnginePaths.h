@@ -13,6 +13,7 @@ namespace frt::project
 struct SProjectDescriptor;
 }
 
+
 namespace frt::assets
 {
 class CMountTable;
@@ -59,7 +60,7 @@ FRT_CORE_API const project::SProjectDescriptor& GetProject ();
 FRT_CORE_API std::filesystem::path GetProjectDir ();
 
 // ---- engine ----
-FRT_CORE_API std::filesystem::path GetEngineContentDir ();           // <engine>/Core/Content
+FRT_CORE_API std::filesystem::path GetEngineContentDir ();   // <engine>/Core/Content
 // Root of every HLSL source and of Shared/*.h: <engine>/Core/Content/Shaders, unless overridden.
 FRT_CORE_API std::filesystem::path GetShaderRootDir ();
 // Dev builds: where the renderer reads its shaders from instead ([Render] ShaderRoot, which
@@ -69,21 +70,21 @@ FRT_CORE_API std::filesystem::path GetShaderRootDir ();
 FRT_CORE_API void SetShaderRootOverride (const std::filesystem::path& Directory);
 
 // ---- project ----
-FRT_CORE_API std::filesystem::path GetProjectContentDir ();          // <project>/Content
+FRT_CORE_API std::filesystem::path GetProjectContentDir ();   // <project>/Content
 // The game module's directory: <project>/Binaries/<platform>; a package's own.
 FRT_CORE_API std::filesystem::path GetProjectBinariesDir ();
 // What a running game or editor writes, untracked: <project>/Local, or <engine>/Local without a
 // project; a packaged game's GetGameUserDataDir(<Name>).
 FRT_CORE_API std::filesystem::path GetLocalDir ();
-FRT_CORE_API std::filesystem::path GetCaptureDir ();                 // <local>/Captures
-FRT_CORE_API std::filesystem::path GetProfilingDir ();               // <local>/Profiling
+FRT_CORE_API std::filesystem::path GetCaptureDir ();     // <local>/Captures
+FRT_CORE_API std::filesystem::path GetProfilingDir ();   // <local>/Profiling
 
 // ---- config layers, weakest to strongest ----
 // Config is not Content: it is read before any asset system exists and must not depend on it.
 // See Config/IniFile.h for why that separation matters.
-FRT_CORE_API std::filesystem::path GetEngineConfigPath ();           // <engine>/Core/Config/Engine.ini
-FRT_CORE_API std::filesystem::path GetProjectConfigPath ();          // <project>/Config/Game.ini; empty without a project
-FRT_CORE_API std::filesystem::path GetUserConfigPath ();             // <local>/UserSettings.ini
+FRT_CORE_API std::filesystem::path GetEngineConfigPath ();    // <engine>/Core/Config/Engine.ini
+FRT_CORE_API std::filesystem::path GetProjectConfigPath ();   // <project>/Config/Game.ini; empty without a project
+FRT_CORE_API std::filesystem::path GetUserConfigPath ();      // <local>/UserSettings.ini
 
 // ---- the editor's ----
 // Its own files, whatever the project (layout, input overrides, project manager): <engine>/Local/Editor.

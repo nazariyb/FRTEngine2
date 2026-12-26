@@ -10,10 +10,12 @@ namespace frt
 class CWorldScene;
 }
 
+
 namespace frt::config
 {
 class CConfig;
 }
+
 
 namespace frt::graphics
 {

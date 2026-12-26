@@ -3,14 +3,20 @@
 #include "TestCommon.h"
 #include "Memory/Ref.h"
 
+
 namespace
 {
 struct SDestructionFlag
 {
 	bool* Destroyed = nullptr;
-	explicit SDestructionFlag (bool* InDestroyed) : Destroyed(InDestroyed) {}
+
+	explicit SDestructionFlag (bool* InDestroyed)
+		: Destroyed(InDestroyed)
+	{}
+
 	~SDestructionFlag () { *Destroyed = true; }
 };
+
 
 // The shape of every legacy entity: optional components held by shared refs, most empty.
 struct SHolder
@@ -19,6 +25,7 @@ struct SHolder
 	frt::memory::TRefWeak<int> Observer;
 };
 }
+
 
 TEST(Ref, CopyingEmptySharedAndWeakYieldsEmpty)
 {

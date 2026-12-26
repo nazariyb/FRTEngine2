@@ -10,6 +10,7 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
@@ -40,8 +41,12 @@ std::vector<float> ReadFloats (nvrhi::IDevice* Device, nvrhi::IBuffer* Buffer)
 
 // Context.Dispatch of Port-Brief.md 2.8: the compute state with the global set and the table, the whole 64-byte b0
 // shadow, the dispatch.
-void PortDispatch (nvrhi::ICommandList* CommandList, const SPortBindings& Bindings, nvrhi::IComputePipeline* Pipeline,
-	const uint32 (&Shadow)[16], uint32 GroupsX)
+void PortDispatch (
+	nvrhi::ICommandList* CommandList,
+	const SPortBindings& Bindings,
+	nvrhi::IComputePipeline* Pipeline,
+	const uint32 (&Shadow)[16],
+	uint32 GroupsX)
 {
 	nvrhi::ComputeState state;
 	state.setPipeline(Pipeline).addBindingSet(Bindings.ComputeSet).addBindingSet(Bindings.Table);
@@ -50,7 +55,11 @@ void PortDispatch (nvrhi::ICommandList* CommandList, const SPortBindings& Bindin
 	CommandList->dispatch(GroupsX);
 }
 
-nvrhi::ComputePipelineHandle CreatePortComputePipeline (const SPortContext& Context, const wchar_t* File, const wchar_t* Entry, CReport& Report)
+nvrhi::ComputePipelineHandle CreatePortComputePipeline (
+	const SPortContext& Context,
+	const wchar_t* File,
+	const wchar_t* Entry,
+	CReport& Report)
 {
 	nvrhi::ShaderHandle shader = CreatePortShader(Context, File, Entry, L"cs_6_6", nvrhi::ShaderType::Compute, Report);
 	if (!shader)
@@ -70,6 +79,7 @@ bool SameFloat4 (const float* A, const float* B)
 
 // ---- Check 7's 8x8 textures ----
 
+
 struct STablePush
 {
 	uint32 DirectIndex;
@@ -78,26 +88,32 @@ struct STablePush
 	uint32 Pad;
 };
 
+
 // Distinct texel patterns: the slot written into the shader-visible heap, its neighbour, and the decoy that nvrhi's CPU
 // heap holds for the direct slot.
 uint8_t PatternTexel (uint32 Pattern, uint32 X, uint32 Y, uint32 Channel)
 {
 	switch (Pattern)
 	{
-	case 0u:
-		return uint8_t(Channel == 0u ? X * 32u : Channel == 1u ? Y * 32u : Channel == 2u ? 200u : 255u);
-	case 1u:
-		return uint8_t(Channel == 0u ? 255u - X * 16u : Channel == 1u ? 7u * Y : Channel == 2u ? 100u : 128u);
-	default:
-		return uint8_t(17u * (Channel + 1u));
+		case 0u: return uint8_t(Channel == 0u ? X * 32u : Channel == 1u ? Y * 32u : Channel == 2u ? 200u : 255u);
+		case 1u: return uint8_t(Channel == 0u ? 255u - X * 16u : Channel == 1u ? 7u * Y : Channel == 2u ? 100u : 128u);
+		default: return uint8_t(17u * (Channel + 1u));
 	}
 }
 
-nvrhi::TextureHandle CreatePatternTexture (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList, uint32 Pattern, const char* Name)
+nvrhi::TextureHandle CreatePatternTexture (
+	nvrhi::IDevice* Device,
+	nvrhi::ICommandList* CommandList,
+	uint32 Pattern,
+	const char* Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(8u).setHeight(8u).setFormat(nvrhi::Format::RGBA8_UNORM).setInitialState(nvrhi::ResourceStates::ShaderResource)
-		.setKeepInitialState(true).setDebugName(Name);
+	desc.setWidth(8u)
+		.setHeight(8u)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setInitialState(nvrhi::ResourceStates::ShaderResource)
+		.setKeepInitialState(true)
+		.setDebugName(Name);
 	nvrhi::TextureHandle texture = Device->createTexture(desc);
 	if (texture)
 	{
@@ -133,6 +149,7 @@ uint32 CountPatternMismatches (const std::vector<float>& Output, uint32 First, u
 }
 }
 
+
 // Check 5 (R9, R10). One frame constant buffer, one pass constant buffer per pipeline kind (Q6), all volatile; each
 // dispatch and draw records what it read (PortConstants.hlsl). In one command list:
 // - one write read by three dispatches of three pipelines (the denoiser's b2 at Denoiser.cpp:533, R9);
@@ -152,8 +169,10 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		CreatePortComputePipeline(Context, L"PortConstants.hlsl", L"CsSecond", Report),
 		CreatePortComputePipeline(Context, L"PortConstants.hlsl", L"CsThird", Report),
 	};
-	nvrhi::ShaderHandle vs = CreatePortShader(Context, L"PortConstants.hlsl", L"VsRecord", L"vs_6_6", nvrhi::ShaderType::Vertex, Report);
-	nvrhi::ShaderHandle ps = CreatePortShader(Context, L"PortConstants.hlsl", L"PsRecord", L"ps_6_6", nvrhi::ShaderType::Pixel, Report);
+	nvrhi::ShaderHandle vs =
+		CreatePortShader(Context, L"PortConstants.hlsl", L"VsRecord", L"vs_6_6", nvrhi::ShaderType::Vertex, Report);
+	nvrhi::ShaderHandle ps =
+		CreatePortShader(Context, L"PortConstants.hlsl", L"PsRecord", L"ps_6_6", nvrhi::ShaderType::Pixel, Report);
 	if (!compute[0] || !compute[1] || !compute[2] || !vs || !ps)
 	{
 		Report.Check(false, "volatile constant buffer check: pipelines created");
@@ -173,12 +192,19 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 	graphicsDesc.bindingLayouts = bindings.PipelineLayouts;
 	nvrhi::GraphicsPipelineHandle graphics = device->createGraphicsPipeline(graphicsDesc, framebufferInfo);
 	nvrhi::TextureDesc targetDesc;
-	targetDesc.setWidth(1u).setHeight(1u).setFormat(nvrhi::Format::RGBA8_UNORM).setIsRenderTarget(true)
-		.setInitialState(nvrhi::ResourceStates::RenderTarget).setKeepInitialState(true).setDebugName("RecordTarget");
+	targetDesc.setWidth(1u)
+		.setHeight(1u)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setIsRenderTarget(true)
+		.setInitialState(nvrhi::ResourceStates::RenderTarget)
+		.setKeepInitialState(true)
+		.setDebugName("RecordTarget");
 	nvrhi::TextureHandle target = device->createTexture(targetDesc);
-	nvrhi::FramebufferHandle framebuffer = target ? device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target)) : nullptr;
+	nvrhi::FramebufferHandle framebuffer =
+		target ? device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target)) : nullptr;
 	// The negative control's graphics set: b2 is the compute pass buffer.
-	nvrhi::BindingSetHandle sharedSet = CreatePortGlobalSet(device, bindings, bindings.ComputePassConstants, Context.SceneTlas);
+	nvrhi::BindingSetHandle sharedSet =
+		CreatePortGlobalSet(device, bindings, bindings.ComputePassConstants, Context.SceneTlas);
 	constexpr uint32 kRecords = 16u;
 	nvrhi::BufferHandle records = CreateUavBuffer(device, kRecords * 3u, "ConstantRecords");
 	if (!graphics || !framebuffer || !sharedSet || !records)
@@ -186,7 +212,8 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		Report.Check(false, "volatile constant buffer check: graphics pipeline, target, sets and records created");
 		return;
 	}
-	device->writeDescriptorTable(bindings.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(PortSlot_Records, records));
+	device->writeDescriptorTable(
+		bindings.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(PortSlot_Records, records));
 
 	// The values: F frame, C compute pass, G graphics pass.
 	const SPortFrameConstants frame1 = { { 1.5f, 2.5f, 3.5f, 4.5f }, { 101u, 0u, 0u, 0u } };
@@ -231,7 +258,8 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		std::memcpy(&Out[2], &tag, sizeof(tag));
 	};
 	nvrhi::GraphicsState graphicsState;
-	graphicsState.setPipeline(graphics).setFramebuffer(framebuffer)
+	graphicsState.setPipeline(graphics)
+		.setFramebuffer(framebuffer)
 		.setViewport(nvrhi::ViewportState().addViewportAndScissorRect(nvrhi::Viewport(1.0f, 1.0f)));
 	graphicsState.bindings = { bindings.GraphicsSet, bindings.Table };
 	auto draw = [&] (nvrhi::ICommandList* CommandList, uint32 Record, bool bSetState)
@@ -304,9 +332,12 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		uint32 frameTag, passTag;
 		std::memcpy(&frameTag, &tags[2], sizeof(frameTag));
 		std::memcpy(&passTag, &tags[3], sizeof(passTag));
-		std::snprintf(Text, Size, "read b1 %g (tag %u), b2 %g (tag %u), kind %g", frameRead[0], frameTag, passRead[0], passTag, tags[1]);
-		return SameFloat4(frameRead, Expect.Frame->Scale) && SameFloat4(passRead, Expect.Pass->Bias) && tags[0] == float(Record) &&
-			tags[1] == Expect.Kind && frameTag == Expect.Frame->Tags[0] && passTag == Expect.Pass->Tags[0];
+		std::snprintf(
+			Text, Size, "read b1 %g (tag %u), b2 %g (tag %u), kind %g", frameRead[0], frameTag, passRead[0], passTag,
+			tags[1]);
+		return SameFloat4(frameRead, Expect.Frame->Scale) && SameFloat4(passRead, Expect.Pass->Bias)
+			&& tags[0] == float(Record) && tags[1] == Expect.Kind && frameTag == Expect.Frame->Tags[0]
+			&& passTag == Expect.Pass->Tags[0];
 	};
 	for (uint32 record = 0u; record < kNegativeRecord; ++record)
 	{
@@ -317,7 +348,9 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 	{
 		char text[160];
 		const bool bCompute = readAs(kNegativeRecord, expected[kNegativeRecord], text, sizeof(text));
-		Report.Check(bCompute, "volatile CB %s: %s, where independent buffers give b2 %g", expected[kNegativeRecord].What, text, graphics3.Bias[0]);
+		Report.Check(
+			bCompute, "volatile CB %s: %s, where independent buffers give b2 %g", expected[kNegativeRecord].What, text,
+			graphics3.Bias[0]);
 	}
 
 	// The unwritten volatile buffer, provoked on a side device whose callback expects the message.
@@ -332,7 +365,8 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 			Report.Check(false, "volatile CB check: side device and program created");
 			return;
 		}
-		nvrhi::BindingLayoutHandle layout = side->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::All)
+		nvrhi::BindingLayoutHandle layout = side->createBindingLayout(nvrhi::BindingLayoutDesc()
+			.setVisibility(nvrhi::ShaderType::All)
 			.addItem(nvrhi::BindingLayoutItem::VolatileConstantBuffer(2u)));
 		nvrhi::BufferDesc desc;
 		desc.byteSize = 256u;
@@ -341,9 +375,12 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		desc.maxVersions = 16u;
 		desc.debugName = "PortUnwritten";
 		nvrhi::BufferHandle buffer = side->createBuffer(desc);
-		nvrhi::BindingSetHandle set = side->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::ConstantBuffer(2u, buffer)), layout);
-		nvrhi::ShaderHandle shader = side->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute), binary.data(), binary.size());
-		nvrhi::ComputePipelineHandle pipeline = side->createComputePipeline(nvrhi::ComputePipelineDesc().setComputeShader(shader).addBindingLayout(layout));
+		nvrhi::BindingSetHandle set = side->createBindingSet(
+			nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::ConstantBuffer(2u, buffer)), layout);
+		nvrhi::ShaderHandle shader = side->createShader(
+			nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute), binary.data(), binary.size());
+		nvrhi::ComputePipelineHandle pipeline =
+			side->createComputePipeline(nvrhi::ComputePipelineDesc().setComputeShader(shader).addBindingLayout(layout));
 		if (!layout || !buffer || !set || !pipeline)
 		{
 			Report.Check(false, "volatile CB check: side device objects created");
@@ -370,11 +407,13 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		seenWritten = callback.Seen - seenUnwritten;
 		side->runGarbageCollection();
 	}
-	Report.Check(seenUnwritten == 1u && seenWritten == 0u && callback.Text.find("PortUnwritten") != std::string::npos,
+	Report.Check(
+		seenUnwritten == 1u && seenWritten == 0u && callback.Text.find("PortUnwritten") != std::string::npos,
 		"volatile CB provoked: a state whose volatile buffer this list never wrote reports it %u time(s) (\"%s\"), the written one %u",
 		seenUnwritten, callback.Text.c_str(), seenWritten);
 	device->runGarbageCollection();
 }
+
 
 namespace
 {
@@ -384,14 +423,17 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 	nvrhi::IDevice* device = Context.Device;
 	SPortBindings& bindings = Context.Bindings;
 	std::vector<uint8_t> sampleDxil, markerDxil;
-	if (!CompilePortShader(Context, L"PortIsland.hlsl", L"CsSample", L"cs_6_6", sampleDxil, Report) ||
-		!CompilePortShader(Context, L"PortIsland.hlsl", L"CsMarker", L"cs_6_6", markerDxil, Report))
+	if (!CompilePortShader(Context, L"PortIsland.hlsl", L"CsSample", L"cs_6_6", sampleDxil, Report)
+		|| !CompilePortShader(Context, L"PortIsland.hlsl", L"CsMarker", L"cs_6_6", markerDxil, Report))
 	{
 		return;
 	}
-	nvrhi::ShaderHandle sampleShader = device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute), sampleDxil.data(), sampleDxil.size());
-	nvrhi::ComputePipelineHandle samplePipeline = device->createComputePipeline(
-		nvrhi::ComputePipelineDesc().setComputeShader(sampleShader).addBindingLayout(bindings.GlobalLayout).addBindingLayout(bindings.BindlessLayout));
+	nvrhi::ShaderHandle sampleShader = device->createShader(
+		nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute), sampleDxil.data(), sampleDxil.size());
+	nvrhi::ComputePipelineHandle samplePipeline = device->createComputePipeline(nvrhi::ComputePipelineDesc()
+		.setComputeShader(sampleShader)
+		.addBindingLayout(bindings.GlobalLayout)
+		.addBindingLayout(bindings.BindlessLayout));
 	ComPtr<ID3D12RootSignature> rootSignature = CreateEngineRootSignature(Context.NativeDevice, false);
 	ComPtr<ID3D12PipelineState> nativeSample, nativeMarker;
 	if (rootSignature)
@@ -405,7 +447,8 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 	}
 	if (!samplePipeline || !nativeSample || !nativeMarker)
 	{
-		Report.Check(false, "native island check: nvrhi pipeline, the engine's compute root signature and native PSOs created");
+		Report.Check(
+			false, "native island check: nvrhi pipeline, the engine's compute root signature and native PSOs created");
 		return;
 	}
 
@@ -414,8 +457,14 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 	constexpr uint32 kThreads = 1024u;
 	constexpr uint32 kRecords = kThreads * 8u;
 	nvrhi::TextureDesc textureDesc;
-	textureDesc.setWidth(64u).setHeight(64u).setMipLevels(7u).setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
-		.setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(true).setDebugName("IslandTexture");
+	textureDesc.setWidth(64u)
+		.setHeight(64u)
+		.setMipLevels(7u)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setIsTypeless(true)
+		.setInitialState(nvrhi::ResourceStates::ShaderResource)
+		.setKeepInitialState(true)
+		.setDebugName("IslandTexture");
 	nvrhi::TextureHandle texture = device->createTexture(textureDesc);
 	enum EOutput : uint32
 	{
@@ -427,7 +476,9 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 		Output_AfterSrvOnly,
 		Output_Count
 	};
-	const char* outputNames[Output_Count] = { "IslandBefore", "IslandStatic", "IslandMarker", "IslandAfter", "IslandSrvOnlyMarker", "IslandAfterSrvOnly" };
+	const char* outputNames[Output_Count] = {
+		"IslandBefore", "IslandStatic", "IslandMarker", "IslandAfter", "IslandSrvOnlyMarker", "IslandAfterSrvOnly"
+	};
 	nvrhi::BufferHandle outputs[2][Output_Count];
 	bool bOutputsCreated = true;
 	for (uint32 variant = 0u; variant < 2u; ++variant)
@@ -458,20 +509,27 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 		device->executeCommandList(upload);
 		device->waitForIdle();
 	}
-	device->writeDescriptorTable(bindings.Table, nvrhi::BindingSetItem::Texture_SRV(PortSlot_IslandTexture, texture, nvrhi::Format::RGBA8_UNORM));
+	device->writeDescriptorTable(
+		bindings.Table,
+		nvrhi::BindingSetItem::Texture_SRV(PortSlot_IslandTexture, texture, nvrhi::Format::RGBA8_UNORM));
 	for (uint32 variant = 0u; variant < 2u; ++variant)
 	{
 		for (uint32 i = 0u; i < Output_Count; ++i)
 		{
-			device->writeDescriptorTable(bindings.Table,
-				nvrhi::BindingSetItem::StructuredBuffer_UAV(PortSlot_IslandOutputs + variant * Output_Count + i, outputs[variant][i]));
+			device->writeDescriptorTable(
+				bindings.Table,
+				nvrhi::BindingSetItem::StructuredBuffer_UAV(
+					PortSlot_IslandOutputs + variant * Output_Count + i, outputs[variant][i]));
 		}
 	}
 
 	const SPortFrameConstants frame = { { 0.375f, 1.75f, -2.25f, 8.0f }, { 501u, 0u, 0u, 0u } };
 	const SPortPassConstants pass = { { -0.625f, 3.125f, 4.5f, -9.0f }, { 601u, 0u, 0u, 0u } };
-	ID3D12DescriptorHeap* srvHeap = Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap();
-	ID3D12DescriptorHeap* samplerHeap = Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap();
+	ID3D12DescriptorHeap* srvHeap =
+		Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)
+			->getShaderVisibleHeap();
+	ID3D12DescriptorHeap* samplerHeap =
+		Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap();
 
 	// The whole sequence in one command list, into the outputs of Variant; the negative control (1) skips clearState.
 	auto recordSequence = [&] (uint32 Variant) -> bool
@@ -492,7 +550,8 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 		shadowFor(Output_Before, values);
 		PortDispatch(commandList, bindings, samplePipeline, values, kThreads / 64u);
 
-		nvrhi::d3d12::ICommandList* d3d12List = commandList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
+		nvrhi::d3d12::ICommandList* d3d12List =
+			commandList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
 		ID3D12GraphicsCommandList* native = commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 		if (!d3d12List || !native)
 		{
@@ -584,7 +643,10 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 		uint32 wrong = 0u;
 		for (uint32 thread = 0u; thread < kThreads; ++thread)
 		{
-			wrong += SameFloat4(&A[(size_t(thread) * 8u + 6u) * 4u], frame.Scale) && SameFloat4(&A[(size_t(thread) * 8u + 7u) * 4u], pass.Bias) ? 0u : 1u;
+			wrong += SameFloat4(&A[(size_t(thread) * 8u + 6u) * 4u], frame.Scale)
+					&& SameFloat4(&A[(size_t(thread) * 8u + 7u) * 4u], pass.Bias)
+				? 0u
+				: 1u;
 		}
 		return wrong;
 	};
@@ -597,7 +659,10 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 			for (uint32 record = 0u; record < 6u; ++record)
 			{
 				const float* value = &A[(size_t(thread) * 8u + record) * 4u];
-				markers += value[0] == -1.0f && value[1] == float(record) && value[2] == float(thread) && value[3] == -2.0f ? 1u : 0u;
+				markers +=
+					value[0] == -1.0f && value[1] == float(record) && value[2] == float(thread) && value[3] == -2.0f
+						? 1u
+						: 0u;
 			}
 		}
 		return markers;
@@ -617,18 +682,26 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 	const uint32 afterDiffer = countAllDifferent(specified[Output_Before], specified[Output_After]);
 	const uint32 srvOnlyDiffer = countAllDifferent(specified[Output_Before], specified[Output_AfterSrvOnly]);
 	const uint32 staticDiffer = countDifferent(specified[Output_Before], specified[Output_IslandStatic], true);
-	const uint32 islandConstantsWrong = countConstantsWrong(specified[Output_IslandStatic]) + countConstantsWrong(specified[Output_IslandMarker]) +
-		countConstantsWrong(specified[Output_SrvOnlyMarker]);
-	Report.Check(nonZero > samples / 2u && beforeWrong == 0u,
+	const uint32 islandConstantsWrong = countConstantsWrong(specified[Output_IslandStatic])
+		+ countConstantsWrong(specified[Output_IslandMarker]) + countConstantsWrong(specified[Output_SrvOnlyMarker]);
+	Report.Check(
+		nonZero > samples / 2u && beforeWrong == 0u,
 		"native island: the nvrhi dispatch before the island samples through the global set's heap samplers (%u of %u samples non-zero, b1/b2 wrong in %u threads)",
 		nonZero, samples, beforeWrong);
-	Report.Check(islandConstantsWrong == 0u,
-		"native island: the island's programs read b1 and b2 at the volatile versions nvrhi wrote, through getBufferGpuVA (%u threads wrong)", islandConstantsWrong);
-	Report.Check(staticDiffer == 0u,
-		"native island: the island's static samplers in the engine's root signature sample as the heap samplers: %u of %u samples differ", staticDiffer, samples);
-	Report.Check(afterDiffer == 0u,
-		"native island with both heaps, then clearState: the next nvrhi dispatch equals the first, %u of %u records differ", afterDiffer, kRecords);
-	Report.Check(srvOnlyDiffer == 0u,
+	Report.Check(
+		islandConstantsWrong == 0u,
+		"native island: the island's programs read b1 and b2 at the volatile versions nvrhi wrote, through getBufferGpuVA (%u threads wrong)",
+		islandConstantsWrong);
+	Report.Check(
+		staticDiffer == 0u,
+		"native island: the island's static samplers in the engine's root signature sample as the heap samplers: %u of %u samples differ",
+		staticDiffer, samples);
+	Report.Check(
+		afterDiffer == 0u,
+		"native island with both heaps, then clearState: the next nvrhi dispatch equals the first, %u of %u records differ",
+		afterDiffer, kRecords);
+	Report.Check(
+		srvOnlyDiffer == 0u,
 		"native island with the SRV heap only (today's binders), then clearState: the next nvrhi dispatch equals the first, %u of %u records differ",
 		srvOnlyDiffer, kRecords);
 
@@ -637,10 +710,12 @@ void CheckComputeIsland (SPortContext& Context, CReport& Report)
 	const uint32 negativeBeforeDiffer = countAllDifferent(specified[Output_Before], read[1][Output_Before]);
 	const uint32 negativeAfterDiffer = countAllDifferent(specified[Output_Before], read[1][Output_After]);
 	const uint32 negativeSrvOnlyDiffer = countAllDifferent(specified[Output_Before], read[1][Output_AfterSrvOnly]);
-	Report.Check(negativeBeforeDiffer == 0u && negativeAfterDiffer > 0u && negativeSrvOnlyDiffer > 0u,
+	Report.Check(
+		negativeBeforeDiffer == 0u && negativeAfterDiffer > 0u && negativeSrvOnlyDiffer > 0u,
 		"native island negative control, recorded without clearState: the two later nvrhi dispatches differ in %u and %u of %u records "
-		"(%u and %u sample records hold the island's marker; the first dispatch differs in %u)", negativeAfterDiffer, negativeSrvOnlyDiffer,
-		kRecords, countMarkers(read[1][Output_After]), countMarkers(read[1][Output_AfterSrvOnly]), negativeBeforeDiffer);
+		"(%u and %u sample records hold the island's marker; the first dispatch differs in %u)",
+		negativeAfterDiffer, negativeSrvOnlyDiffer, kRecords, countMarkers(read[1][Output_After]),
+		countMarkers(read[1][Output_AfterSrvOnly]), negativeBeforeDiffer);
 	device->runGarbageCollection();
 }
 
@@ -650,15 +725,18 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	nvrhi::IDevice* device = Context.Device;
 	SPortBindings& bindings = Context.Bindings;
 	std::vector<uint8_t> vsDxil, psDxil, markerDxil;
-	if (!CompilePortShader(Context, L"PortConstants.hlsl", L"VsRecord", L"vs_6_6", vsDxil, Report) ||
-		!CompilePortShader(Context, L"PortConstants.hlsl", L"PsRecord", L"ps_6_6", psDxil, Report) ||
-		!CompilePortShader(Context, L"PortConstants.hlsl", L"PsRecordMarker", L"ps_6_6", markerDxil, Report))
+	if (!CompilePortShader(Context, L"PortConstants.hlsl", L"VsRecord", L"vs_6_6", vsDxil, Report)
+		|| !CompilePortShader(Context, L"PortConstants.hlsl", L"PsRecord", L"ps_6_6", psDxil, Report)
+		|| !CompilePortShader(Context, L"PortConstants.hlsl", L"PsRecordMarker", L"ps_6_6", markerDxil, Report))
 	{
 		return;
 	}
-	nvrhi::ShaderHandle vs = device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Vertex), vsDxil.data(), vsDxil.size());
-	nvrhi::ShaderHandle ps = device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Pixel), psDxil.data(), psDxil.size());
-	nvrhi::ComputePipelineHandle compute = CreatePortComputePipeline(Context, L"PortConstants.hlsl", L"CsFirst", Report);
+	nvrhi::ShaderHandle vs = device->createShader(
+		nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Vertex), vsDxil.data(), vsDxil.size());
+	nvrhi::ShaderHandle ps =
+		device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Pixel), psDxil.data(), psDxil.size());
+	nvrhi::ComputePipelineHandle compute =
+		CreatePortComputePipeline(Context, L"PortConstants.hlsl", L"CsFirst", Report);
 
 	// The nvrhi program through the engine's translation: one RGBA8 target of one pixel, no depth, no vertices.
 	SGraphicsPipelineState recordDesc;
@@ -671,7 +749,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	graphicsDesc.PS = ps;
 	graphicsDesc.inputLayout = device->createInputLayout(nullptr, 0u, vs);
 	graphicsDesc.bindingLayouts = bindings.PipelineLayouts;
-	nvrhi::GraphicsPipelineHandle graphics = vs && ps ? device->createGraphicsPipeline(graphicsDesc, framebufferInfo) : nullptr;
+	nvrhi::GraphicsPipelineHandle graphics =
+		vs && ps ? device->createGraphicsPipeline(graphicsDesc, framebufferInfo) : nullptr;
 
 	// The island's PSOs, as the W6 adapter kept them until W8: the same record program, then the marker, both built as
 	// Pipelines.cpp built them on the engine's graphics root signature until W8.
@@ -682,25 +761,36 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	ComPtr<ID3D12PipelineState> nativeRecord, nativeMarker;
 	if (rootSignature)
 	{
-		nativeRecord = CreateTodayGraphicsPipeline(Context.NativeDevice, rootSignature.Get(), todayDesc, vsDxil, psDxil);
-		nativeMarker = CreateTodayGraphicsPipeline(Context.NativeDevice, rootSignature.Get(), todayDesc, vsDxil, markerDxil);
+		nativeRecord =
+			CreateTodayGraphicsPipeline(Context.NativeDevice, rootSignature.Get(), todayDesc, vsDxil, psDxil);
+		nativeMarker =
+			CreateTodayGraphicsPipeline(Context.NativeDevice, rootSignature.Get(), todayDesc, vsDxil, markerDxil);
 	}
 
 	// The target, its framebuffer and the island's RTV (CCpuDescriptorHeap's), and one records buffer per recording.
 	nvrhi::TextureDesc targetDesc;
-	targetDesc.setWidth(1u).setHeight(1u).setFormat(nvrhi::Format::RGBA8_UNORM).setIsRenderTarget(true)
-		.setInitialState(nvrhi::ResourceStates::RenderTarget).setKeepInitialState(true).setDebugName("IslandTarget");
+	targetDesc.setWidth(1u)
+		.setHeight(1u)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setIsRenderTarget(true)
+		.setInitialState(nvrhi::ResourceStates::RenderTarget)
+		.setKeepInitialState(true)
+		.setDebugName("IslandTarget");
 	nvrhi::TextureHandle target = device->createTexture(targetDesc);
-	nvrhi::FramebufferHandle framebuffer = target ? device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target)) : nullptr;
+	nvrhi::FramebufferHandle framebuffer =
+		target ? device->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(target)) : nullptr;
 	ComPtr<ID3D12DescriptorHeap> rtvHeap;
 	D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
 	rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
 	rtvHeapDesc.NumDescriptors = 1u;
 	Context.NativeDevice->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap));
 	constexpr uint32 kIslandRecords = 5u;
-	nvrhi::BufferHandle records[2] = { CreateUavBuffer(device, kIslandRecords * 3u, "IslandRecords"),
-		CreateUavBuffer(device, kIslandRecords * 3u, "IslandRecordsNegative") };
-	if (!compute || !graphics || !nativeRecord || !nativeMarker || !framebuffer || !rtvHeap || !records[0] || !records[1])
+	nvrhi::BufferHandle records[2] = {
+		CreateUavBuffer(device, kIslandRecords * 3u, "IslandRecords"),
+		CreateUavBuffer(device, kIslandRecords * 3u, "IslandRecordsNegative")
+	};
+	if (!compute || !graphics || !nativeRecord || !nativeMarker || !framebuffer || !rtvHeap || !records[0]
+		|| !records[1])
 	{
 		Report.Check(false, "graphics island check: programs, pipelines, native PSOs, target and records created");
 		return;
@@ -709,10 +799,13 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	rtvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-	Context.NativeDevice->CreateRenderTargetView(target->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &rtvDesc, rtv);
+	Context.NativeDevice->CreateRenderTargetView(
+		target->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &rtvDesc, rtv);
 	for (uint32 variant = 0u; variant < 2u; ++variant)
 	{
-		device->writeDescriptorTable(bindings.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(PortSlot_IslandRecords + variant, records[variant]));
+		device->writeDescriptorTable(
+			bindings.Table,
+			nvrhi::BindingSetItem::StructuredBuffer_UAV(PortSlot_IslandRecords + variant, records[variant]));
 	}
 
 	const SPortFrameConstants frame = { { 2.5f, -0.5f, 0.25f, 6.0f }, { 701u, 0u, 0u, 0u } };
@@ -720,12 +813,15 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	const SPortPassConstants graphics1 = { { 70.0f, 71.0f, 72.0f, 73.0f }, { 901u, 0u, 0u, 0u } };
 	const SPortPassConstants graphics2 = { { 80.0f, 81.0f, 82.0f, 83.0f }, { 902u, 0u, 0u, 0u } };
 	ID3D12DescriptorHeap* heaps[2] = {
-		Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap(),
-		Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap() };
+		Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)
+			->getShaderVisibleHeap(),
+		Context.D3D12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap()
+	};
 	const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f };
 	const D3D12_RECT scissor = { 0, 0, 1, 1 };
 	nvrhi::GraphicsState graphicsState;
-	graphicsState.setPipeline(graphics).setFramebuffer(framebuffer)
+	graphicsState.setPipeline(graphics)
+		.setFramebuffer(framebuffer)
 		.setViewport(nvrhi::ViewportState().addViewportAndScissorRect(nvrhi::Viewport(1.0f, 1.0f)));
 	graphicsState.bindings = { bindings.GraphicsSet, bindings.Table };
 
@@ -752,7 +848,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 		commandList->setPushConstants(values, sizeof(values));
 		commandList->draw(nvrhi::DrawArguments().setVertexCount(3u));
 
-		nvrhi::d3d12::ICommandList* d3d12List = commandList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
+		nvrhi::d3d12::ICommandList* d3d12List =
+			commandList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
 		ID3D12GraphicsCommandList* native = commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 		if (!d3d12List || !native)
 		{
@@ -814,7 +911,9 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 		{ &graphics2, 4.0f, "the island's draw, at the b2 version written inside the island" },
 		{ &graphics2, 5.0f, "the island's marker draw" },
 		{ &graphics2, 4.0f, "the nvrhi draw after clearState, at the version written inside the island" },
-		{ &compute1, 1.0f, "the nvrhi dispatch after the island, at compute b2, which the graphics write did not move" },
+		{
+			&compute1, 1.0f, "the nvrhi dispatch after the island, at compute b2, which the graphics write did not move"
+		},
 	};
 	std::vector<float> read[2] = { ReadFloats(device, records[0]), ReadFloats(device, records[1]) };
 	if (read[0].size() != size_t(kIslandRecords) * 12u || read[1].size() != size_t(kIslandRecords) * 12u)
@@ -822,7 +921,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 		Report.Check(false, "graphics island check: records read back");
 		return;
 	}
-	auto readAs = [&] (const std::vector<float>& Values, uint32 Record, const SExpected& Expect, char* Text, size_t Size)
+	auto readAs =
+		[&] (const std::vector<float>& Values, uint32 Record, const SExpected& Expect, char* Text, size_t Size)
 	{
 		const float* frameRead = &Values[size_t(Record) * 12u];
 		const float* passRead = frameRead + 4u;
@@ -831,8 +931,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 		std::memcpy(&frameTag, &tags[2], sizeof(frameTag));
 		std::memcpy(&passTag, &tags[3], sizeof(passTag));
 		std::snprintf(Text, Size, "b1 tag %u, b2 tag %u, kind %g", frameTag, passTag, tags[1]);
-		return SameFloat4(frameRead, frame.Scale) && SameFloat4(passRead, Expect.Pass->Bias) && tags[0] == float(Record) &&
-			tags[1] == Expect.Kind && frameTag == frame.Tags[0] && passTag == Expect.Pass->Tags[0];
+		return SameFloat4(frameRead, frame.Scale) && SameFloat4(passRead, Expect.Pass->Bias) && tags[0] == float(Record)
+			&& tags[1] == Expect.Kind && frameTag == frame.Tags[0] && passTag == Expect.Pass->Tags[0];
 	};
 	uint32 right = 0u;
 	std::string texts;
@@ -847,7 +947,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 		}
 		texts += std::string(record == 0u ? "" : "; ") + text;
 	}
-	Report.Check(right == kIslandRecords,
+	Report.Check(
+		right == kIslandRecords,
 		"graphics island (BindGraphicsNative, PushGraphicsPassConstantsNative inside it, clearState): %u of %u records read what they must (%s)",
 		right, kIslandRecords, texts.c_str());
 
@@ -856,12 +957,15 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	char firstText[96], afterText[96];
 	const bool bNegativeFirst = readAs(read[1], 0u, expected[0], firstText, sizeof(firstText));
 	const bool bNegativeAfter = readAs(read[1], 3u, expected[3], afterText, sizeof(afterText));
-	Report.Check(bNegativeFirst && !bNegativeAfter,
+	Report.Check(
+		bNegativeFirst && !bNegativeAfter,
 		"graphics island negative control, recorded without clearState: the nvrhi draw after the island reads %s, where kind 4 at "
-		"b2 tag %u is right (the first draw read %s)", afterText, graphics2.Tags[0], firstText);
+		"b2 tag %u is right (the first draw read %s)",
+		afterText, graphics2.Tags[0], firstText);
 	device->runGarbageCollection();
 }
 }
+
 
 // Check 6, the W6-W8 interim pattern: passes that were not ported yet recorded natively inside the frame list, and the
 // next nvrhi state set was preceded by clearState() (the engine's lines, until W8). Each part is recorded twice, each
@@ -951,11 +1055,17 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 		if (bSetFirst)
 		{
 			// The negative control: something takes a descriptor of the heap before the table.
-			earlyLayout = Run.Device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::All)
+			earlyLayout = Run.Device->createBindingLayout(nvrhi::BindingLayoutDesc()
+				.setVisibility(nvrhi::ShaderType::All)
 				.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(0u)));
-			early = Run.Device->createBuffer(nvrhi::BufferDesc().setByteSize(64u).setStructStride(16u).setDebugName("EarlyBuffer")
-				.setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(true));
-			earlySet = Run.Device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0u, early)), earlyLayout);
+			early = Run.Device->createBuffer(nvrhi::BufferDesc()
+				.setByteSize(64u)
+				.setStructStride(16u)
+				.setDebugName("EarlyBuffer")
+				.setInitialState(nvrhi::ResourceStates::ShaderResource)
+				.setKeepInitialState(true));
+			earlySet = Run.Device->createBindingSet(
+				nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0u, early)), earlyLayout);
 		}
 		// CBindlessTable::Init: the layout, the table, the resize, the base.
 		Run.BindlessLayout = CreatePortBindlessLayout(Run.Device, kTableCapacity);
@@ -970,11 +1080,16 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 		{
 			return true;
 		}
-		Run.PushLayout = Run.Device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::All)
-			.addItem(nvrhi::BindingLayoutItem::PushConstants(0u, sizeof(STablePush))));
-		nvrhi::ShaderHandle shader = Run.Device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute), readDxil.data(), readDxil.size());
-		Run.Pipeline = Run.Device->createComputePipeline(nvrhi::ComputePipelineDesc().setComputeShader(shader)
-			.addBindingLayout(Run.PushLayout).addBindingLayout(Run.BindlessLayout));
+		Run.PushLayout = Run.Device->createBindingLayout(
+			nvrhi::BindingLayoutDesc()
+				.setVisibility(nvrhi::ShaderType::All)
+				.addItem(nvrhi::BindingLayoutItem::PushConstants(0u, sizeof(STablePush))));
+		nvrhi::ShaderHandle shader = Run.Device->createShader(
+			nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute), readDxil.data(), readDxil.size());
+		Run.Pipeline = Run.Device->createComputePipeline(nvrhi::ComputePipelineDesc()
+			.setComputeShader(shader)
+			.addBindingLayout(Run.PushLayout)
+			.addBindingLayout(Run.BindlessLayout));
 		Run.Output = CreateUavBuffer(Run.Device, 128u, "TableOutput");
 		nvrhi::CommandListHandle upload = Run.Device->createCommandList();
 		upload->open();
@@ -995,16 +1110,19 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		srv.Texture2D.MipLevels = 1u;
-		Context.NativeDevice->CreateShaderResourceView(Run.Direct->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &srv,
+		Context.NativeDevice->CreateShaderResourceView(
+			Run.Direct->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource), &srv,
 			Run.Heap->getCpuHandleShaderVisible(Run.Base + kSlotDirect));
 		Run.Device->writeDescriptorTable(Run.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotNeighbour, Run.Neighbour));
-		Run.Device->writeDescriptorTable(Run.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(kSlotOutput, Run.Output));
+		Run.Device->writeDescriptorTable(
+			Run.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(kSlotOutput, Run.Output));
 		return true;
 	};
 	auto readSlots = [&] (STableRun& Run, uint32& OutDirectWrong, uint32& OutNeighbourWrong, uint32& OutDecoyWrong)
 	{
-		nvrhi::BindingSetHandle pushSet = Run.Device->createBindingSet(nvrhi::BindingSetDesc().addItem(
-			nvrhi::BindingSetItem::PushConstants(0u, sizeof(STablePush))), Run.PushLayout);
+		nvrhi::BindingSetHandle pushSet = Run.Device->createBindingSet(
+			nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::PushConstants(0u, sizeof(STablePush))),
+			Run.PushLayout);
 		const STablePush push = { Run.Base + kSlotDirect, Run.Base + kSlotNeighbour, Run.Base + kSlotOutput, 0u };
 		nvrhi::CommandListHandle commandList = Run.Device->createCommandList();
 		commandList->open();
@@ -1030,12 +1148,18 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 			Report.Check(false, "bindless table check: side device, table, textures and the direct slot");
 			return;
 		}
-		Report.Check(run.Base == 0u && run.Table->getCapacity() == kTableCapacity,
-			"bindless table created first: resizeDescriptorTable(%u) puts it at heap index %u", kTableCapacity, run.Base);
+		Report.Check(
+			run.Base == 0u && run.Table->getCapacity() == kTableCapacity,
+			"bindless table created first: resizeDescriptorTable(%u) puts it at heap index %u", kTableCapacity,
+			run.Base);
 
 		// Every other slot written through writeDescriptorTable.
-		nvrhi::BufferHandle filler = run.Device->createBuffer(nvrhi::BufferDesc().setByteSize(64u).setStructStride(16u)
-			.setDebugName("TableFiller").setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(true));
+		nvrhi::BufferHandle filler = run.Device->createBuffer(nvrhi::BufferDesc()
+			.setByteSize(64u)
+			.setStructStride(16u)
+			.setDebugName("TableFiller")
+			.setInitialState(nvrhi::ResourceStates::ShaderResource)
+			.setKeepInitialState(true));
 		uint32 writesFailed = 0u, writes = 0u;
 		for (uint32 slot = 0u; slot < kTableCapacity; ++slot)
 		{
@@ -1043,11 +1167,20 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 			{
 				continue;
 			}
-			writesFailed += run.Device->writeDescriptorTable(run.Table, nvrhi::BindingSetItem::StructuredBuffer_SRV(slot, filler)) ? 0u : 1u;
+			writesFailed +=
+				run.Device->writeDescriptorTable(run.Table, nvrhi::BindingSetItem::StructuredBuffer_SRV(slot, filler))
+					? 0u
+					: 1u;
 			++writes;
 		}
-		writesFailed += run.Device->writeDescriptorTable(run.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotNeighbour, run.Neighbour)) ? 0u : 1u;
-		writesFailed += run.Device->writeDescriptorTable(run.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(kSlotOutput, run.Output)) ? 0u : 1u;
+		writesFailed += run.Device->writeDescriptorTable(
+			run.Table, nvrhi::BindingSetItem::Texture_SRV(kSlotNeighbour, run.Neighbour))
+			? 0u
+			: 1u;
+		writesFailed += run.Device->writeDescriptorTable(
+			run.Table, nvrhi::BindingSetItem::StructuredBuffer_UAV(kSlotOutput, run.Output))
+			? 0u
+			: 1u;
 		writes += 2u;
 
 		// The rest of the end state's heap users: CGlobalBindings' sets for both kinds and two TLAS objects, a burst of
@@ -1072,8 +1205,10 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 		nvrhi::BufferHandle computePass = makeConstants(SPortBindings::PassConstantBytes, "TableComputePass");
 		nvrhi::BufferHandle graphicsPass = makeConstants(SPortBindings::PassConstantBytes, "TableGraphicsPass");
 		nvrhi::rt::AccelStructHandle tlas[2] = {
-			run.Device->createAccelStruct(nvrhi::rt::AccelStructDesc().setTopLevelMaxInstances(256u).setDebugName("TableTlas0")),
-			run.Device->createAccelStruct(nvrhi::rt::AccelStructDesc().setTopLevelMaxInstances(256u).setDebugName("TableTlas1")),
+			run.Device->createAccelStruct(
+				nvrhi::rt::AccelStructDesc().setTopLevelMaxInstances(256u).setDebugName("TableTlas0")),
+			run.Device->createAccelStruct(
+				nvrhi::rt::AccelStructDesc().setTopLevelMaxInstances(256u).setDebugName("TableTlas1")),
 		};
 		std::vector<nvrhi::BindingSetHandle> sets;
 		for (uint32 i = 0u; i < 2u; ++i)
@@ -1081,12 +1216,14 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 			sets.push_back(CreatePortGlobalSet(run.Device, global, computePass, tlas[i]));
 			sets.push_back(CreatePortGlobalSet(run.Device, global, graphicsPass, tlas[i]));
 		}
-		nvrhi::BindingLayoutHandle churnLayout = run.Device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::All)
+		nvrhi::BindingLayoutHandle churnLayout = run.Device->createBindingLayout(nvrhi::BindingLayoutDesc()
+			.setVisibility(nvrhi::ShaderType::All)
 			.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(0u)));
 		std::vector<nvrhi::BindingSetHandle> churn;
 		for (uint32 i = 0u; i < 1024u; ++i)
 		{
-			churn.push_back(run.Device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0u, filler)), churnLayout));
+			churn.push_back(run.Device->createBindingSet(
+				nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0u, filler)), churnLayout));
 		}
 		uint32 setsMissing = 0u;
 		for (const nvrhi::BindingSetHandle& set : sets)
@@ -1098,8 +1235,14 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 			setsMissing += set ? 0u : 1u;
 		}
 		churn.clear();
-		nvrhi::TextureHandle uavTexture = run.Device->createTexture(nvrhi::TextureDesc().setWidth(512u).setHeight(512u).setMipLevels(10u)
-			.setFormat(nvrhi::Format::R32_FLOAT).setIsUAV(true).setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(true)
+		nvrhi::TextureHandle uavTexture = run.Device->createTexture(nvrhi::TextureDesc()
+			.setWidth(512u)
+			.setHeight(512u)
+			.setMipLevels(10u)
+			.setFormat(nvrhi::Format::R32_FLOAT)
+			.setIsUAV(true)
+			.setInitialState(nvrhi::ResourceStates::UnorderedAccess)
+			.setKeepInitialState(true)
 			.setDebugName("TableClearTarget"));
 		{
 			nvrhi::CommandListHandle clear = run.Device->createCommandList();
@@ -1113,16 +1256,21 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 		ID3D12DescriptorHeap* heapAfter = run.Heap->getShaderVisibleHeap();
 		const UINT heapSize = heapAfter ? heapAfter->GetDesc().NumDescriptors : 0u;
 		const bool bSameHandles = run.Heap->getGpuHandle(0u).ptr == run.InitialGpuStart;
-		Report.Check(heapAfter == run.InitialHeap.Get() && bSameHandles && heapSize == 131072u && writesFailed == 0u && setsMissing == 0u && uavTexture,
+		Report.Check(
+			heapAfter == run.InitialHeap.Get() && bSameHandles && heapSize == 131072u && writesFailed == 0u
+				&& setsMissing == 0u && uavTexture,
 			"bindless table: the heap of 131072 does not grow with %u slot writes, 4 global sets, 1024 more sets and 10 clear UAVs "
-			"(same heap as at device creation: %s, same GPU handles: %s, %u descriptors, %u writes failed)", writes,
-			heapAfter == run.InitialHeap.Get() ? "yes" : "no", bSameHandles ? "yes" : "no", heapSize, writesFailed);
+			"(same heap as at device creation: %s, same GPU handles: %s, %u descriptors, %u writes failed)",
+			writes, heapAfter == run.InitialHeap.Get() ? "yes" : "no", bSameHandles ? "yes" : "no", heapSize,
+			writesFailed);
 
 		uint32 directWrong = 0u, neighbourWrong = 0u, decoyWrong = 0u;
 		readSlots(run, directWrong, neighbourWrong, decoyWrong);
-		Report.Check(directWrong == 0u && neighbourWrong == 0u,
+		Report.Check(
+			directWrong == 0u && neighbourWrong == 0u,
 			"bindless table: the slot written into the shader-visible heap (ImGui) is intact after %u writeDescriptorTable calls: %u of 64 texels "
-			"wrong (%u read the CPU heap's decoy instead); its neighbour %u wrong", writes, directWrong, 64u - decoyWrong, neighbourWrong);
+			"wrong (%u read the CPU heap's decoy instead); its neighbour %u wrong",
+			writes, directWrong, 64u - decoyWrong, neighbourWrong);
 		sets.clear();
 		run.Device->waitForIdle();
 		run.Device->runGarbageCollection();
@@ -1132,8 +1280,10 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 	{
 		STableRun run;
 		const bool bCreated = begin(run, 131072u, true);
-		Report.Check(bCreated && run.Base != 0u && run.Base != ~0u,
-			"bindless table negative control: a binding set created before the table puts the table at heap index %u", run.Base);
+		Report.Check(
+			bCreated && run.Base != 0u && run.Base != ~0u,
+			"bindless table negative control: a binding set created before the table puts the table at heap index %u",
+			run.Base);
 		if (run.Device)
 		{
 			run.Device->waitForIdle();
@@ -1146,26 +1296,36 @@ void CheckBindlessTable (SPortContext& Context, CReport& Report)
 		STableRun run;
 		if (!begin(run, kTableCapacity, false) || run.Base != 0u)
 		{
-			Report.Check(false, "bindless table negative control: side device with a heap of %u and its table at 0", kTableCapacity);
+			Report.Check(
+				false, "bindless table negative control: side device with a heap of %u and its table at 0",
+				kTableCapacity);
 			return;
 		}
 		const bool bUnchangedBefore = run.Heap->getShaderVisibleHeap() == run.InitialHeap.Get();
-		nvrhi::BindingLayoutHandle layout = run.Device->createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::All)
+		nvrhi::BindingLayoutHandle layout = run.Device->createBindingLayout(nvrhi::BindingLayoutDesc()
+			.setVisibility(nvrhi::ShaderType::All)
 			.addItem(nvrhi::BindingLayoutItem::StructuredBuffer_SRV(0u)));
-		nvrhi::BufferHandle buffer = run.Device->createBuffer(nvrhi::BufferDesc().setByteSize(64u).setStructStride(16u)
-			.setDebugName("GrowBuffer").setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(true));
-		nvrhi::BindingSetHandle set = run.Device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0u, buffer)), layout);
+		nvrhi::BufferHandle buffer = run.Device->createBuffer(nvrhi::BufferDesc()
+			.setByteSize(64u)
+			.setStructStride(16u)
+			.setDebugName("GrowBuffer")
+			.setInitialState(nvrhi::ResourceStates::ShaderResource)
+			.setKeepInitialState(true));
+		nvrhi::BindingSetHandle set = run.Device->createBindingSet(
+			nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(0u, buffer)), layout);
 		ID3D12DescriptorHeap* heapAfter = run.Heap->getShaderVisibleHeap();
 		const UINT heapSize = heapAfter ? heapAfter->GetDesc().NumDescriptors : 0u;
 		// The old heap is still referenced, so the new one cannot reuse its descriptors: its GPU handles must move.
 		const bool bHandlesMoved = run.Heap->getGpuHandle(0u).ptr != run.InitialGpuStart;
 		uint32 directWrong = 0u, neighbourWrong = 0u, decoyWrong = 0u;
 		readSlots(run, directWrong, neighbourWrong, decoyWrong);
-		Report.Check(set && bUnchangedBefore && heapAfter != run.InitialHeap.Get() && bHandlesMoved && heapSize > kTableCapacity &&
-			directWrong == 64u && decoyWrong == 0u && neighbourWrong == 0u,
+		Report.Check(
+			set && bUnchangedBefore && heapAfter != run.InitialHeap.Get() && bHandlesMoved && heapSize > kTableCapacity
+				&& directWrong == 64u && decoyWrong == 0u && neighbourWrong == 0u,
 			"bindless table negative control: with a heap of %u the next set grows it to %u (new heap: %s, GPU handles moved: %s), and the "
-			"directly written slot reads the CPU heap's decoy in %u of 64 texels (neighbour %u wrong)", kTableCapacity, heapSize,
-			heapAfter != run.InitialHeap.Get() ? "yes" : "no", bHandlesMoved ? "yes" : "no", 64u - decoyWrong, neighbourWrong);
+			"directly written slot reads the CPU heap's decoy in %u of 64 texels (neighbour %u wrong)",
+			kTableCapacity, heapSize, heapAfter != run.InitialHeap.Get() ? "yes" : "no", bHandlesMoved ? "yes" : "no",
+			64u - decoyWrong, neighbourWrong);
 		run.Device->waitForIdle();
 		run.Device->runGarbageCollection();
 	}

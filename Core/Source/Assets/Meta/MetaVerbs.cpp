@@ -31,7 +31,8 @@ constexpr FStringLiteral MetasStep = "metas";
 	problem.Subject = FString(Subject);
 	FStringView mountName;
 	FStringView relative;
-	if (const SMount* mount = SplitMountPath(Subject, mountName, relative) ? Mounts.Find(mountName) : nullptr; mount != nullptr && !relative.IsEmpty())
+	if (const SMount* mount = SplitMountPath(Subject, mountName, relative) ? Mounts.Find(mountName) : nullptr;
+		mount != nullptr && !relative.IsEmpty())
 	{
 		problem.File = mount->GetSourceFile(relative);
 	}
@@ -98,12 +99,16 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 		const CRegistryView& view = Registry.Live();
 		for (const FString& path : MountPaths)
 		{
-			const auto refuse = [&] (FString Message) { out.Problems.push_back(MakeProblem(mounts, path, std::move(Message))); };
+			const auto refuse = [&] (FString Message)
+			{
+				out.Problems.push_back(MakeProblem(mounts, path, std::move(Message)));
+			};
 			const std::optional<uint32> row = view.FindFile(path);
 			SFileData file;
 			if (!row.has_value() || !view.GetFile(*row, file))
 			{
-				refuse(FString::Format("'{}' is no file of the registry: none is there, or the rules exclude it", ToDisplayText(path)));
+				refuse(FString::Format(
+					"'{}' is no file of the registry: none is there, or the rules exclude it", ToDisplayText(path)));
 				continue;
 			}
 			if (file.Class == EFileClass::Meta)
@@ -113,20 +118,26 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 			}
 			if (!GetsMeta(file.Class))
 			{
-				refuse(FString::Format("'{}' is a {} file, which takes no meta", ToDisplayText(file.MountPath), enum_::ToString(file.Class)));
+				refuse(FString::Format(
+					"'{}' is a {} file, which takes no meta", ToDisplayText(file.MountPath),
+					enum_::ToString(file.Class)));
 				continue;
 			}
 			if (const std::optional<FString> meta = FindMetaOf(view, file.MountPath); meta.has_value())
 			{
-				refuse(FString::Format("'{}' has a meta already: '{}'", ToDisplayText(file.MountPath), ToDisplayText(*meta)));
+				refuse(FString::Format(
+					"'{}' has a meta already: '{}'", ToDisplayText(file.MountPath), ToDisplayText(*meta)));
 				continue;
 			}
 			if (repairs == nullptr || repairs->GetWriterOf(file.Mount) == nullptr)
 			{
-				refuse(FString::Format("'{}' is in a mount this process does not write", ToDisplayText(file.MountPath)));
+				refuse(
+					FString::Format("'{}' is in a mount this process does not write", ToDisplayText(file.MountPath)));
 				continue;
 			}
-			if (std::none_of(sources.begin(), sources.end(), [&] (const FString& Source) { return Source.View() == file.MountPath; }))
+			if (std::none_of(
+				sources.begin(), sources.end(),
+				[&] (const FString& Source) { return Source.View() == file.MountPath; }))
 			{
 				sources.emplace_back(file.MountPath);
 			}
@@ -158,7 +169,9 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 				continue;
 			}
 			const std::vector<SLifecycleAction> fixIts = repairs->GetFixIts(problem);
-			const auto create = std::find_if(fixIts.begin(), fixIts.end(), [] (const SLifecycleAction& Action) { return Action.Kind == ELifecycleAction::CreateMeta; });
+			const auto create = std::find_if(
+				fixIts.begin(), fixIts.end(),
+				[] (const SLifecycleAction& Action) { return Action.Kind == ELifecycleAction::CreateMeta; });
 			if (create != fixIts.end())
 			{
 				SRepairReport fixed = repairs->ApplyFix(*create);
@@ -187,7 +200,8 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 		}
 		if (!bExplained)
 		{
-			out.Problems.push_back(MakeProblem(mounts, source, FString::Format("no meta could be created for '{}'", ToDisplayText(source))));
+			out.Problems.push_back(MakeProblem(
+				mounts, source, FString::Format("no meta could be created for '{}'", ToDisplayText(source))));
 		}
 	}
 	return out;
@@ -196,8 +210,12 @@ SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> Mou
 
 // ---------------- migrate metas ----------------
 
-SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const MountId> Mounts, const std::filesystem::path& Root,
-	IVcsProvider* Provider, bool bDryRun)
+SMigrateMetasResult MigrateMetas (
+	CAssetRegistry& Registry,
+	std::span<const MountId> Mounts,
+	const std::filesystem::path& Root,
+	IVcsProvider* Provider,
+	bool bDryRun)
 {
 	SMigrateMetasResult out;
 	SMigrationsFile file;
@@ -209,7 +227,9 @@ SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const Moun
 		out.Error = std::move(unreadable.Message);
 		return out;
 	}
-	out.bWasRecorded = std::any_of(file.Applied.begin(), file.Applied.end(), [] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(MetasStep); });
+	out.bWasRecorded = std::any_of(
+		file.Applied.begin(), file.Applied.end(),
+		[] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(MetasStep); });
 	CAssetRepairs* repairs = Registry.GetRepairs();
 	if (repairs == nullptr)
 	{
@@ -246,9 +266,13 @@ SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const Moun
 			}
 			for (SLifecycleAction& fixIt : repairs->GetFixIts(problem))
 			{
-				const bool bKnown = std::any_of(out.Report.Planned.begin(), out.Report.Planned.end(),
-					[&] (const SLifecycleAction& Action) { return Action.Kind == fixIt.Kind && Action.Path == fixIt.Path; });
-				if (fixIt.Kind == ELifecycleAction::CreateMeta && !bKnown && !isReadOnly(fixIt.Path) && !isReadOnly(GetMetaPath(fixIt.Path)))
+				const bool bKnown = std::any_of(
+					out.Report.Planned.begin(), out.Report.Planned.end(), [&] (const SLifecycleAction& Action)
+				{
+					return Action.Kind == fixIt.Kind && Action.Path == fixIt.Path;
+				});
+				if (fixIt.Kind == ELifecycleAction::CreateMeta && !bKnown && !isReadOnly(fixIt.Path)
+					&& !isReadOnly(GetMetaPath(fixIt.Path)))
 				{
 					out.Report.Planned.push_back(std::move(fixIt));
 				}
@@ -260,12 +284,14 @@ SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const Moun
 	view.ForEachFile([&] (uint32 Row)
 	{
 		SFileData data;
-		if (!view.GetFile(Row, data) || !GetsMeta(data.Class) || std::find(Mounts.begin(), Mounts.end(), data.Mount) == Mounts.end()
+		if (!view.GetFile(Row, data) || !GetsMeta(data.Class)
+			|| std::find(Mounts.begin(), Mounts.end(), data.Mount) == Mounts.end()
 			|| data.MetaState == EMetaState::Paired || data.MetaState == EMetaState::Broken)
 		{
 			return;
 		}
-		const bool bPlanned = bDryRun && std::any_of(out.Report.Planned.begin(), out.Report.Planned.end(), [&] (const SLifecycleAction& Action)
+		const bool bPlanned = bDryRun
+			&& std::any_of(out.Report.Planned.begin(), out.Report.Planned.end(), [&] (const SLifecycleAction& Action)
 		{
 			return Action.Kind == ELifecycleAction::CreateMeta && Action.Path.View() == data.MountPath;
 		});
@@ -274,7 +300,9 @@ SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const Moun
 			out.Remaining.emplace_back(data.MountPath);
 		}
 	});
-	std::sort(out.Remaining.begin(), out.Remaining.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+	std::sort(
+		out.Remaining.begin(), out.Remaining.end(),
+		[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 
 	if (bDryRun)
 	{
@@ -296,7 +324,8 @@ SMigrateResult RunMigrateMetasStep (const SMigrateContext& Context)
 		out.Error = "migrate metas runs over a registry, and this run has none";
 		return out;
 	}
-	const SMigrateMetasResult result = MigrateMetas(*Context.Registry, Context.OwnMounts, Context.Root, Context.Provider, Context.bDryRun);
+	const SMigrateMetasResult result =
+		MigrateMetas(*Context.Registry, Context.OwnMounts, Context.Root, Context.Provider, Context.bDryRun);
 	const CRegistryView& view = Context.Registry->Live();
 	for (const SLifecycleAction& action : result.Report.Planned)
 	{
@@ -311,7 +340,8 @@ SMigrateResult RunMigrateMetasStep (const SMigrateContext& Context)
 		{
 			guid = action.Guid.IsValid() ? action.Guid.ToString() : FString("random");
 		}
-		else if (const std::optional<SStoredFile> stored = FindStoredFile(view, action.Path); stored.has_value() && stored->MetaState == EMetaState::Paired)
+		else if (const std::optional<SStoredFile> stored = FindStoredFile(view, action.Path);
+			stored.has_value() && stored->MetaState == EMetaState::Paired)
 		{
 			guid = stored->Guid.ToString();
 		}
@@ -323,16 +353,22 @@ SMigrateResult RunMigrateMetasStep (const SMigrateContext& Context)
 		if (Context.Output != nullptr)
 		{
 			const FString meta = GetMetaPath(action.Path);
-			Context.Output->Print(FString::Format("  {}  {}  {{{}}}", Context.bDryRun ? "would create" : "created", ToDisplayText(meta), guid));
-			Context.Output->PrintJson(json::CJsonObject().AddString("kind", "meta").AddString("path", action.Path).AddString("meta", meta)
-				.AddString("guid", guid).AddBool("dryRun", Context.bDryRun));
+			Context.Output->Print(FString::Format(
+				"  {}  {}  {{{}}}", Context.bDryRun ? "would create" : "created", ToDisplayText(meta), guid));
+			Context.Output->PrintJson(json::CJsonObject()
+				.AddString("kind", "meta")
+				.AddString("path", action.Path)
+				.AddString("meta", meta)
+				.AddString("guid", guid)
+				.AddBool("dryRun", Context.bDryRun));
 		}
 	}
 	for (const SDiagnostic& problem : result.Report.Problems)
 	{
 		// A dry run's META001 is what it would create, listed above.
-		const bool bPlanned = problem.Code == Meta001 && std::any_of(result.Report.Planned.begin(), result.Report.Planned.end(),
-			[&] (const SLifecycleAction& Action) { return Action.Path == problem.Subject; });
+		const bool bPlanned = problem.Code == Meta001
+			&& std::any_of(result.Report.Planned.begin(), result.Report.Planned.end(),
+				[&] (const SLifecycleAction& Action) { return Action.Path == problem.Subject; });
 		if (!bPlanned)
 		{
 			out.Problems.push_back(problem);
@@ -349,7 +385,11 @@ SMigrateResult RunMigrateMetasStep (const SMigrateContext& Context)
 
 // ---------------- resave --metas ----------------
 
-std::vector<SAssetOp> PlanResaveMetas (const CAssetWriter& Writer, const CRegistryView& View, std::span<const MountId> Mounts, SResaveMetasResult& Out)
+std::vector<SAssetOp> PlanResaveMetas (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	SResaveMetasResult& Out)
 {
 	struct SRewrite
 	{
@@ -363,7 +403,8 @@ std::vector<SAssetOp> PlanResaveMetas (const CAssetWriter& Writer, const CRegist
 	{
 		SFileData file;
 		if (mounts == nullptr || !View.GetFile(Row, file) || file.Class != EFileClass::Meta
-			|| std::find(Mounts.begin(), Mounts.end(), file.Mount) == Mounts.end() || Writer.FindProvider(file.MountPath) == nullptr)
+			|| std::find(Mounts.begin(), Mounts.end(), file.Mount) == Mounts.end()
+			|| Writer.FindProvider(file.MountPath) == nullptr)
 		{
 			return;
 		}
@@ -391,11 +432,18 @@ std::vector<SAssetOp> PlanResaveMetas (const CAssetWriter& Writer, const CRegist
 			++Out.Canonical;
 			return;
 		}
-		rewrites.push_back(SRewrite { FString(file.MountPath), std::move(text), hash::HashContent(bytes->View().AsBytes()) });
+		rewrites.push_back(
+			SRewrite { FString(file.MountPath), std::move(text), hash::HashContent(bytes->View().AsBytes()) });
 	});
-	std::sort(rewrites.begin(), rewrites.end(), [] (const SRewrite& A, const SRewrite& B) { return LessPortableThenBytes(A.Path, B.Path); });
-	std::sort(Out.Broken.begin(), Out.Broken.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
-	std::sort(Out.Newer.begin(), Out.Newer.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+	std::sort(
+		rewrites.begin(), rewrites.end(),
+		[] (const SRewrite& A, const SRewrite& B) { return LessPortableThenBytes(A.Path, B.Path); });
+	std::sort(
+		Out.Broken.begin(), Out.Broken.end(),
+		[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+	std::sort(
+		Out.Newer.begin(), Out.Newer.end(),
+		[] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
 
 	std::vector<SAssetOp> ops;
 	for (SRewrite& rewrite : rewrites)
@@ -450,7 +498,9 @@ SResaveMetasResult ResaveMetas (CAssetRegistry& Registry, std::span<const MountI
 	std::sort(out.Rewritten.begin(), out.Rewritten.end(), byPath);
 	std::sort(out.Broken.begin(), out.Broken.end(), byPath);
 	std::sort(out.Newer.begin(), out.Newer.end(), byPath);
-	std::stable_sort(out.Problems.begin(), out.Problems.end(), [&] (const SDiagnostic& A, const SDiagnostic& B) { return byPath(A.Subject, B.Subject); });
+	std::stable_sort(
+		out.Problems.begin(), out.Problems.end(),
+		[&] (const SDiagnostic& A, const SDiagnostic& B) { return byPath(A.Subject, B.Subject); });
 	if (!touched.empty())
 	{
 		(void)Registry.ScanPathsSynchronous(touched);
@@ -461,7 +511,9 @@ SResaveMetasResult ResaveMetas (CAssetRegistry& Registry, std::span<const MountI
 
 // ---------------- The resaves' shared run ----------------
 
-std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter (CAssetRepairs& Repairs, std::span<const MountId> Mounts)
+std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter (
+	CAssetRepairs& Repairs,
+	std::span<const MountId> Mounts)
 {
 	std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> byWriter;
 	for (const MountId mount : Mounts)
@@ -471,7 +523,8 @@ std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter 
 		{
 			continue;
 		}
-		auto found = std::find_if(byWriter.begin(), byWriter.end(), [writer] (const auto& Entry) { return Entry.first == writer; });
+		auto found = std::find_if(
+			byWriter.begin(), byWriter.end(), [writer] (const auto& Entry) { return Entry.first == writer; });
 		if (found == byWriter.end())
 		{
 			found = byWriter.insert(byWriter.end(), { writer, {} });
@@ -495,12 +548,15 @@ void RunResaveOps (CAssetWriter& Writer, std::span<SAssetOp> Ops, FStringView No
 			// The op left in the journal is rolled forward first by the writer's next run, and this one would be stale
 			// behind it or refused for the same cause: not run now (as CAssetRepairs runs a round's ops).
 			Run.bAllRan = false;
-			SDiagnostic problem = Writer.GetMounts() != nullptr ? MakeProblem(*Writer.GetMounts(), op.Steps.front().Path, FString())
+			SDiagnostic problem = Writer.GetMounts() != nullptr
+				? MakeProblem(*Writer.GetMounts(), op.Steps.front().Path, FString())
 				: SDiagnostic {};
 			problem.Severity = ESeverity::Error;
 			problem.Subject = op.Steps.front().Path;
-			problem.Message = FString::Format("not run: {} {}{} from {} on, because an earlier resave op was left unfinished in the journal; "
-				"run resave again", op.Steps.size(), Noun, op.Steps.size() == 1u ? "" : "s", ToDisplayText(op.Steps.front().Path));
+			problem.Message = FString::Format(
+				"not run: {} {}{} from {} on, because an earlier resave op was left unfinished in the journal; "
+				"run resave again",
+				op.Steps.size(), Noun, op.Steps.size() == 1u ? "" : "s", ToDisplayText(op.Steps.front().Path));
 			Run.Problems.push_back(std::move(problem));
 			continue;
 		}

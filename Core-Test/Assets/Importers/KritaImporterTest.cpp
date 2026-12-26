@@ -112,6 +112,7 @@ std::vector<uint8> PalettedPng (uint32 Width, uint32 Height, uint32 PaddingBytes
 	return png;
 }
 
+
 // A build context over Source for a Translate step: what it reports and reads.
 class CTranslateContext final : public IBuildContext
 {
@@ -125,28 +126,77 @@ public:
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
-	std::span<const uint8> ReadSource () override { return Source; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { ++OtherInputs; return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { ++OtherInputs; return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { ++OtherInputs; return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { ++OtherInputs; return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { ++OtherInputs; return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	EInputResult GetIntermediate (FStringView, SBlobView& Out) override { ++OtherInputs; Out = SBlobView {}; return EInputResult::Missing; }
-	bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+	virtual std::span<const uint8> ReadSource () override { return Source; }
+
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView) override
+	{
+		++OtherInputs;
+		return reflect::InvalidTypeId;
+	}
+
+	virtual SAssetId ResolvePath (FStringView, FStringView) override
+	{
+		++OtherInputs;
+		return SAssetId {};
+	}
+
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override
+	{
+		++OtherInputs;
+		return 0u;
+	}
+
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return false;
+	}
+
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual EInputResult GetIntermediate (FStringView, SBlobView& Out) override
+	{
+		++OtherInputs;
+		Out = SBlobView {};
+		return EInputResult::Missing;
+	}
+
+	virtual bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
-	EInputResult RunTool (const SToolRequest&, SToolResult&) override { ++OtherInputs; return EInputResult::Missing; }
-	bool HasTranslate () const override { return true; }
+
+	virtual EInputResult RunTool (const SToolRequest&, SToolResult&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual bool HasTranslate () const override { return true; }
 
 	std::vector<uint8> Source;
 	SBuildAssetInfo Asset;
@@ -154,6 +204,7 @@ public:
 	std::vector<SDiagnostic> Diagnostics;
 	uint32 OtherInputs = 0u;
 };
+
 
 EBuildResult Translate (CTranslateContext& Context, SBuildOutputs& Out)
 {
@@ -232,7 +283,8 @@ TEST(KritaImporterTest, AnalyzeGivesTheMergedPngsHeaderFactsHoweverItIsStored)
 	}
 
 	// A paletted PNG whose PLTE and tRNS follow 100 KiB of text: past the prefix, so the entry is read whole.
-	tree.WriteBinary("Paletted.kra", test::MakeKra(PalettedPng(7u, 9u, 100u * 1024u), test::EZipEncoding::FixedHuffman));
+	tree.WriteBinary(
+		"Paletted.kra", test::MakeKra(PalettedPng(7u, 9u, 100u * 1024u), test::EZipEncoding::FixedHuffman));
 	ExpectTags(tree.Analyze("Paletted.kra"), 7, 9, 4, true);
 }
 
@@ -249,7 +301,8 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 	ASSERT_EQ(missing.Diagnostics.size(), 1u) << DescribeDiagnostics(missing).CStr();
 	EXPECT_EQ(missing.Diagnostics[0].Code, Imp011);
 	EXPECT_TRUE(missing.Diagnostics[0].Message.Contains("mergedimage.png")) << missing.Diagnostics[0].Message.CStr();
-	EXPECT_TRUE(missing.Diagnostics[0].Message.Contains("save it again from Krita")) << missing.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(missing.Diagnostics[0].Message.Contains("save it again from Krita"))
+		<< missing.Diagnostics[0].Message.CStr();
 	EXPECT_FALSE(missing.bSourceChanged);
 
 	const std::vector<uint8> kra = test::MakeKra(png);
@@ -295,7 +348,10 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		std::vector<uint8> Bytes;
 		const char* Damage;
 	} damaged[] = {
-		{ "Cut.kra", std::vector<uint8>(kra.begin(), kra.begin() + static_cast<ptrdiff_t>(kra.size() / 2u)), "no zip end record" },
+		{
+			"Cut.kra", std::vector<uint8>(kra.begin(), kra.begin() + static_cast<ptrdiff_t>(kra.size() / 2u)),
+			"no zip end record"
+		},
 		{ "Twice.kra", test::MakeZip(twice), "2 entries named mergedimage.png" },
 		{ "Twice counted once.kra", undercounted, "past the 6 records its end record counts" },
 		{ "Mismatched.kra", test::MakeZip(mismatched), "does not match the central directory" },
@@ -327,7 +383,8 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		const SAnalyzeResult result = tree.Analyze("Empty merged.kra");
 		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
 		ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
-		EXPECT_NE(FindDiagnostic(result, "the archive is damaged: its mergedimage.png holds no bytes"), nullptr) << DescribeDiagnostics(result).CStr();
+		EXPECT_NE(FindDiagnostic(result, "the archive is damaged: its mergedimage.png holds no bytes"), nullptr)
+			<< DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(FindDiagnostic(result, "zlib corrupt"), nullptr) << DescribeDiagnostics(result).CStr();
 	}
 }
@@ -365,8 +422,10 @@ TEST(KritaImporterTest, AMergedImagePastTheCapIsRefusedAtAnalyzeNamingTheCapNotA
 		const SAnalyzeResult result = tree.Analyze(c.Name);
 		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
 		EXPECT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
-		EXPECT_NE(FindDiagnostic(result, "the archive's mergedimage.png is too large to extract"), nullptr) << DescribeDiagnostics(result).CStr();
-		EXPECT_NE(FindDiagnostic(result, "FRT extracts at most 1024 MiB"), nullptr) << DescribeDiagnostics(result).CStr();
+		EXPECT_NE(FindDiagnostic(result, "the archive's mergedimage.png is too large to extract"), nullptr)
+			<< DescribeDiagnostics(result).CStr();
+		EXPECT_NE(FindDiagnostic(result, "FRT extracts at most 1024 MiB"), nullptr)
+			<< DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(FindDiagnostic(result, "the archive is damaged"), nullptr) << DescribeDiagnostics(result).CStr();
 		EXPECT_FALSE(result.bSourceChanged);
 	}
@@ -392,14 +451,16 @@ TEST(KritaImporterTest, AForeignMimetypeIsAWarningAndAMissingOneNothing)
 	const CImporterTree tree("Krita mimetype");
 	const std::vector<uint8> png = Png(8u, 8u, 4u);
 	test::SZipSpec foreign;
-	foreign.Entries = test::MakeKraEntries(std::span<const uint8>(png), test::EZipEncoding::StoredBlocks, "application/zip");
+	foreign.Entries =
+		test::MakeKraEntries(std::span<const uint8>(png), test::EZipEncoding::StoredBlocks, "application/zip");
 	foreign.Entries[0].Encoding = test::EZipEncoding::FixedHuffman;   // deflated, as some real files have it
 	tree.WriteBinary("Foreign.kra", test::MakeZip(foreign));
 	const SAnalyzeResult warned = tree.Analyze("Foreign.kra");
 	ASSERT_EQ(warned.Status, EImportStatus::Analyzed) << DescribeDiagnostics(warned).CStr();
 	ASSERT_EQ(warned.Diagnostics.size(), 1u) << DescribeDiagnostics(warned).CStr();
 	EXPECT_EQ(warned.Diagnostics[0].Severity, ESeverity::Warning);
-	EXPECT_TRUE(warned.Diagnostics[0].Message.Contains("not a Krita or OpenRaster file")) << warned.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(warned.Diagnostics[0].Message.Contains("not a Krita or OpenRaster file"))
+		<< warned.Diagnostics[0].Message.CStr();
 
 	// A mimetype FRT cannot read (encrypted, or method 12) is no damage either: the same warning, and the merged image read.
 	for (const bool bEncrypted : { true, false })
@@ -422,8 +483,10 @@ TEST(KritaImporterTest, AForeignMimetypeIsAWarningAndAMissingOneNothing)
 		ExpectTags(result, 8, 8, 4, true);
 		ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Warning);
-		EXPECT_TRUE(result.Diagnostics[0].Message.Contains("not a Krita or OpenRaster file")) << result.Diagnostics[0].Message.CStr();
-		EXPECT_TRUE(result.Diagnostics[0].Message.Contains(bEncrypted ? "encrypted" : "method 12")) << result.Diagnostics[0].Message.CStr();
+		EXPECT_TRUE(result.Diagnostics[0].Message.Contains("not a Krita or OpenRaster file"))
+			<< result.Diagnostics[0].Message.CStr();
+		EXPECT_TRUE(result.Diagnostics[0].Message.Contains(bEncrypted ? "encrypted" : "method 12"))
+			<< result.Diagnostics[0].Message.CStr();
 	}
 
 	test::SZipSpec none;
@@ -573,7 +636,8 @@ TEST(KritaImporterTest, AHalfWrittenKraHeldPastTheSettleWindowFailsAndRecoversWh
 TEST(KritaImporterTest, TheTranslateWritesTheMergedPngAsTheImageValue)
 {
 	const std::vector<uint8> png = Png(40u, 30u, 9u);
-	for (const test::EZipEncoding encoding : { test::EZipEncoding::Stored, test::EZipEncoding::StoredBlocks, test::EZipEncoding::FixedHuffman })
+	for (const test::EZipEncoding encoding :
+		{ test::EZipEncoding::Stored, test::EZipEncoding::StoredBlocks, test::EZipEncoding::FixedHuffman })
 	{
 		CTranslateContext context(test::MakeKra(png, encoding));
 		SBuildOutputs out;
@@ -583,7 +647,8 @@ TEST(KritaImporterTest, TheTranslateWritesTheMergedPngAsTheImageValue)
 		const std::optional<STranslatedImage> image = ReadTranslatedImage(out.Values[0].Bytes);
 		ASSERT_TRUE(image.has_value());
 		EXPECT_EQ(image->Space, ETranslatedImageSpace::FromSettings);
-		EXPECT_TRUE(std::equal(image->Image.begin(), image->Image.end(), png.begin(), png.end())) << "the PNG byte for byte";
+		EXPECT_TRUE(std::equal(image->Image.begin(), image->Image.end(), png.begin(), png.end()))
+			<< "the PNG byte for byte";
 		EXPECT_EQ(context.OtherInputs, 0u) << "a Translate step reads its source alone";
 		EXPECT_TRUE(context.Diagnostics.empty());
 	}
@@ -621,12 +686,19 @@ TEST(KritaImporterTest, AKraWhoseMergedImageVanishedSinceAnalyzeFailsTheTranslat
 	}
 }
 
+
 namespace
 {
-SEffectiveFileSettings ResolveKra (FStringView Name, FStringView File, FStringView Rules, FStringView Meta, SAnalyzeResult& OutResult)
+SEffectiveFileSettings ResolveKra (
+	FStringView Name,
+	FStringView File,
+	FStringView Rules,
+	FStringView Meta,
+	SAnalyzeResult& OutResult)
 {
 	const test::rules::CRulesTree tree(Name);
-	tree.WriteEngineRules("FormatVersion: 1\nPresets:\n  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n"
+	tree.WriteEngineRules(
+		"FormatVersion: 1\nPresets:\n  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n"
 		"  Texture/Normal: { ColorSpace: Normal, Mips: Box, Compression: None }\nRules:\n"
 		"  - { Match: \"**/*.{png,jpg,jpeg,tga,bmp,psd,kra,ora}\", Preset: Texture/Color }\n");
 	tree.WriteProjectRules(Rules);
@@ -666,14 +738,17 @@ SEffectiveFileSettings ResolveKra (FStringView Name, FStringView File, FStringVi
 }
 }
 
+
 // Decision 12: Texture's settings, presets and variants apply to a `.kra` as to a `.png`.
 TEST(KritaImporterTest, ThePresetsAndVariantsApplyAsToAPng)
 {
 	SAnalyzeResult normal;
-	const SEffectiveFileSettings normalSettings = ResolveKra("Krita preset", "Rock_n.kra",
-		"FormatVersion: 1\nRules:\n  - { Match: \"*_n.*\", Preset: Texture/Normal }\n", "", normal);
+	const SEffectiveFileSettings normalSettings = ResolveKra(
+		"Krita preset", "Rock_n.kra", "FormatVersion: 1\nRules:\n  - { Match: \"*_n.*\", Preset: Texture/Normal }\n",
+		"", normal);
 	EXPECT_EQ(normalSettings.Importer, FindImporter("Texture.Krita"));
-	EXPECT_EQ(FindSettingValue(normalSettings.Settings, "ColorSpace"), "Normal") << "Rock_n.kra matches *_n.* like Rock_n.png";
+	EXPECT_EQ(FindSettingValue(normalSettings.Settings, "ColorSpace"), "Normal")
+		<< "Rock_n.kra matches *_n.* like Rock_n.png";
 	EXPECT_EQ(normal.Status, EImportStatus::Analyzed) << DescribeDiagnostics(normal).CStr();
 
 	SAnalyzeResult variants;

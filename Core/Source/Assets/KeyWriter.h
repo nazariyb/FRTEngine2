@@ -117,11 +117,13 @@ private:
 		std::vector<uint8> Value;
 	};
 
+
 	struct SRecord
 	{
 		FString Name;
 		std::vector<SField> Fields;
 	};
+
 
 	// Records being written: the root first, the innermost open one last.
 	std::vector<SRecord> Stack;
@@ -133,7 +135,11 @@ private:
 	void SetError (FStringView Name, FStringView What);
 	// Appends Record (the format above) of Fields to Out. False, with OutError naming the field under
 	// Path, on a duplicate name.
-	static bool EncodeRecord (const std::vector<SField>& Fields, FStringView Path, std::vector<uint8>& Out, FString& OutError);
+	static bool EncodeRecord (
+		const std::vector<SField>& Fields,
+		FStringView Path,
+		std::vector<uint8>& Out,
+		FString& OutError);
 	// The open records' names joined with '.', each followed by '.'; empty at the root.
 	[[nodiscard]] FString GetOpenPath () const;
 };

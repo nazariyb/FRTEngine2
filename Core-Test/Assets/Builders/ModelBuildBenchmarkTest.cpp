@@ -79,7 +79,8 @@ TEST(ModelBuildBenchmarkTest, TranslatesAndBuildsAMeshOfTwoHundredThousandVertic
 	};
 	const auto build = [&] ()
 	{
-		CDirectContext context({}, "/Project/Bench/Sheet.gltf#mesh:#flat", SAssetId { id.Guid, MakeSubId(FlatMeshLabel) });
+		CDirectContext context(
+			{}, "/Project/Bench/Sheet.gltf#mesh:#flat", SAssetId { id.Guid, MakeSubId(FlatMeshLabel) });
 		context.Intermediate = intermediate;
 		SBuildOutputs outputs;
 		const auto start = std::chrono::steady_clock::now();
@@ -107,16 +108,21 @@ TEST(ModelBuildBenchmarkTest, TranslatesAndBuildsAMeshOfTwoHundredThousandVertic
 	SModelIntermediate read;
 	FString error;
 	ASSERT_TRUE(ReadModelIntermediate(intermediate, read, error)) << error.CStr();
-	EXPECT_EQ(read.VertexCount, side * side) << "the grid's vertices, each one kept (no two share a position, uv and normal)";
+	EXPECT_EQ(read.VertexCount, side * side)
+		<< "the grid's vertices, each one kept (no two share a position, uv and normal)";
 	std::sort(translateTimes.begin(), translateTimes.end());
 	std::sort(buildTimes.begin(), buildTimes.end());
 	const double translateMedian = translateTimes[translateTimes.size() / 2u];
 	const double buildMedian = buildTimes[buildTimes.size() / 2u];
-	std::printf("%s %u vertices (%.3f M) a pass; Translate %.1f .. %.1f ms, Mesh %.1f .. %.1f ms\n", Prefix, side * side, mvertices,
-		translateTimes.front(), translateTimes.back(), buildTimes.front(), buildTimes.back());
+	std::printf(
+		"%s %u vertices (%.3f M) a pass; Translate %.1f .. %.1f ms, Mesh %.1f .. %.1f ms\n", Prefix, side * side,
+		mvertices, translateTimes.front(), translateTimes.back(), buildTimes.front(), buildTimes.back());
 	// Development guards (decision 59; the readings are in the header).
-	CheckBudget(Prefix, "TranslateMsPerMVertex", translateMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 1500.0 }, "ms/Mvert", "",
+	CheckBudget(
+		Prefix, "TranslateMsPerMVertex", translateMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 1500.0 }, "ms/Mvert",
+		"", !FRT_BUILD_DEBUG);
+	CheckBudget(
+		Prefix, "MeshBuildMsPerMVertex", buildMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 300.0 }, "ms/Mvert", "",
 		!FRT_BUILD_DEBUG);
-	CheckBudget(Prefix, "MeshBuildMsPerMVertex", buildMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 300.0 }, "ms/Mvert", "", !FRT_BUILD_DEBUG);
 #endif
 }

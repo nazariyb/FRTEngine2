@@ -65,9 +65,11 @@ struct SCookedTypeDesc
 	hash::SContentHash LayoutHash;
 };
 
+
 // The TYPES entry of an asset type or a reflected type as this process registers it; nullopt for an unknown or unbound one.
 [[nodiscard]] FRT_CORE_API std::optional<SCookedTypeDesc> DescribeCookedAssetType (EAssetTypeIndex AssetType);
 [[nodiscard]] FRT_CORE_API std::optional<SCookedTypeDesc> DescribeCookedReflectedType (reflect::TypeId Type);
+
 
 // One chunk of a record, in chunk-index order (index 0 the Header): where it lies in the record's loose chunk file.
 struct SCookedChunkDesc
@@ -80,6 +82,7 @@ struct SCookedChunkDesc
 	hash::SContentHash RawHash;
 };
 
+
 // A primary asset's bundle, by its declared name.
 struct SCookedBundleDesc
 {
@@ -87,33 +90,35 @@ struct SCookedBundleDesc
 	std::vector<SAssetId64> Members;   // records of the cook, in any order; none: the bundle is there and nothing of it ships
 };
 
+
 struct SCookedRecordDesc
 {
-	SAssetId Id;                    // its SAssetId64 is MakeAssetId64(Id)
-	FString AssetType;              // a TYPES name of kind AssetType ("frt.Raw")
-	FString Type;                   // a TYPES name of kind Reflected; empty: none
-	FString RowType;                // a table's row type; empty: none
-	uint16 Flags = 0u;              // cooked_registry::RecordFlag*
-	uint16 Chunk = 0u;              // §11.2's chunk; 0 in M6
-	FString DebugName;              // NAMES, when the description has bDebugNames; empty: none
+	SAssetId Id;         // its SAssetId64 is MakeAssetId64(Id)
+	FString AssetType;   // a TYPES name of kind AssetType ("frt.Raw")
+	FString Type;        // a TYPES name of kind Reflected; empty: none
+	FString RowType;     // a table's row type; empty: none
+	uint16 Flags = 0u;   // cooked_registry::RecordFlag*
+	uint16 Chunk = 0u;   // §11.2's chunk; 0 in M6
+	FString DebugName;   // NAMES, when the description has bDebugNames; empty: none
 	std::vector<SCookedChunkDesc> Chunks;
 	// The canonical targets of its hard edges (bRow: a row of the target table), each once, in a stable order.
 	std::vector<std::pair<SAssetId64, bool>> HardDependencies;
 	// The paths that resolve to it: its mount path, then those of its FormerPaths that dev resolves to it (the cooker leaves
 	// out a path another live record holds or a former path another record wins, Assets/Cook/Cooker.h).
 	std::vector<FString> Paths;
-	FString PrimaryAlias;           // both set: in PRIMARY as Alias:Name
+	FString PrimaryAlias;   // both set: in PRIMARY as Alias:Name
 	FString PrimaryName;
 	std::vector<FString> FormerNames;   // names Alias:Name still finds it by; one equal to PrimaryName under the fold adds nothing
 	std::vector<SCookedBundleDesc> Bundles;
 };
 
+
 struct SCookedRegistryDesc
 {
 	ETarget Target = ETarget::Win64_D3D12;
 	bool bDebugNames = true;
-	bool bPathLookup = true;                 // Cook.PathLookup; false: the records' Paths are not written
-	std::vector<SCookedTypeDesc> Types;      // every name the records use (others are left out)
+	bool bPathLookup = true;              // Cook.PathLookup; false: the records' Paths are not written
+	std::vector<SCookedTypeDesc> Types;   // every name the records use (others are left out)
 	std::vector<SCookedRecordDesc> Records;
 	// TYPETABLES and ROWTABLES: the runtime queries' view of exactly these records (BuildCatalogView). Null: neither is
 	// written, so no query, no GetTag and no row key finds anything in the package.
@@ -121,10 +126,11 @@ struct SCookedRegistryDesc
 	// ALIASES: alias id -> canonical id (a record's, or a row's or sub-asset's of one: a pinned row, a renamed label).
 	std::vector<std::pair<SAssetId64, SAssetId64>> Aliases;
 	// PATHS' hash (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
-	uint64 (*HashPath) (FStringView MountPath) = nullptr;
+	uint64 (*HashPath)(FStringView MountPath) = nullptr;
 	// The same for the names of bundles.
-	uint64 (*HashBundle) (FStringView Name) = nullptr;
+	uint64 (*HashBundle)(FStringView Name) = nullptr;
 };
+
 
 /**
  * The ALIASES a table needs so that the id a row's key gives finds the row as dev's alias index does (an id written before
@@ -134,13 +140,18 @@ struct SCookedRegistryDesc
  * another row's SubId (that row keeps its own id). The cooker adds them after the live aliases, each where
  * no live alias has that id.
  */
-FRT_CORE_API void AppendRowKeyAliases (const SGuid& Table, std::span<const std::pair<FString, uint64>> Rows,
+FRT_CORE_API void AppendRowKeyAliases (
+	const SGuid& Table,
+	std::span<const std::pair<FString, uint64>> Rows,
 	std::vector<std::pair<SAssetId64, SAssetId64>>& Out);
 
 /**
  * Writes Desc as a cooked registry into Out (replaced); OutCookId: the CookId it wrote (the BLAKE3-160 of CHUNKS). False,
  * with the reason, on a refusal listed above.
  */
-FRT_CORE_API bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& Out, hash::SContentHash* OutCookId = nullptr,
+FRT_CORE_API bool WriteCookedRegistry (
+	const SCookedRegistryDesc& Desc,
+	std::vector<uint8>& Out,
+	hash::SContentHash* OutCookId = nullptr,
 	FString* OutError = nullptr);
 }

@@ -81,6 +81,7 @@ const Vector3f PortalEdge2(0.f, 0.8f, 0.f);
 // slot (decision 19: every default material is one).
 constexpr uint32 MaxSlotsPerQuad = 3u;
 
+
 /**
  * A world as Demo's BuildWorld leaves it around its portal (DemoGame.cpp:68-153; its drawn transients, not its cooked
  * models): Pillar, Cube, Light 1 and Ceiling, then Portal1 with Demo's transform and component, an entity after it, and the
@@ -99,13 +100,21 @@ struct SPortalWorld
 			entity->Transform.SetTranslation(Translation);
 			return entity;
 		};
-		(void)spawn("Pillar", graphics::mesh::GenerateCube(Vector3f(.65f, 1.8f, .65f), 1u), Vector3f(-2.5f, -0.2f, 0.f));
+		(void)spawn(
+			"Pillar", graphics::mesh::GenerateCube(Vector3f(.65f, 1.8f, .65f), 1u), Vector3f(-2.5f, -0.2f, 0.f));
 		(void)spawn("Cube", graphics::mesh::GenerateCube(Vector3f(1.f), 1u), Vector3f(1.5f, 0.f, -1.5f));
 		(void)spawn("Light 1", graphics::mesh::GenerateSphere(.3f, 12u, 12u), Vector3f(0.f, 2.f, -3.f));
 		graphics::SGeometryScript ceilingScript;
-		ceilingScript.Ops.Add({ graphics::SGeometryScript::EShape::Rect, graphics::SGeometryScript::EMergeOp::AddBase, Vector2f(0.f, 0.f), Vector2f(5.1f, 3.f) });
-		ceilingScript.Ops.Add({ graphics::SGeometryScript::EShape::Rect, graphics::SGeometryScript::EMergeOp::Cut, Vector2f(-1.5f, 0.f), Vector2f(0.5f, 0.8f) });
-		memory::TRefShared<CEntity> ceiling = spawn("Ceiling", graphics::mesh::BuildFromScript(ceilingScript), Vector3f(-0.5f, 9.f, 0.f));
+		ceilingScript.Ops.Add({
+			graphics::SGeometryScript::EShape::Rect, graphics::SGeometryScript::EMergeOp::AddBase, Vector2f(0.f, 0.f),
+			Vector2f(5.1f, 3.f)
+		});
+		ceilingScript.Ops.Add({
+			graphics::SGeometryScript::EShape::Rect, graphics::SGeometryScript::EMergeOp::Cut, Vector2f(-1.5f, 0.f),
+			Vector2f(0.5f, 0.8f)
+		});
+		memory::TRefShared<CEntity> ceiling =
+			spawn("Ceiling", graphics::mesh::BuildFromScript(ceilingScript), Vector3f(-0.5f, 9.f, 0.f));
 		ceiling->Transform.SetRotation(math::PI_OVER_TWO, 0.f, 0.f);
 		ceiling->Transform.SetScale({ 1.5f, 1.f, 1.f });
 
@@ -123,7 +132,8 @@ struct SPortalWorld
 		Floor = ecs.Spawn();
 		ecs.Add<Comp_LocalTransform>(Floor, Vector3r::DownVector * 1.f);
 		ecs.Add<Comp_WorldTransform>(Floor);
-		ecs.Add<graphics::Comp_RenderModel>(Floor, graphics::SRenderModel::FromMesh(graphics::mesh::GenerateGrid(10.f, 10.f, 4u, 4u)));
+		ecs.Add<graphics::Comp_RenderModel>(
+			Floor, graphics::SRenderModel::FromMesh(graphics::mesh::GenerateGrid(10.f, 10.f, 4u, 4u)));
 		World.Update(0.0f);   // Finalize: the ECS floor's world transform
 	}
 
@@ -133,7 +143,10 @@ struct SPortalWorld
 	[[nodiscard]] uint32 LiveSlotsOf (assets::EAssetTypeIndex Type) const
 	{
 		uint32 count = 0u;
-		Models.World.Table.ForEachLive([this, Type, &count] (assets::HAsset Slot) { count += Models.World.Table.GetAssetType(Slot) == Type ? 1u : 0u; });
+		Models.World.Table.ForEachLive([this, Type, &count] (assets::HAsset Slot)
+		{
+			count += Models.World.Table.GetAssetType(Slot) == Type ? 1u : 0u;
+		});
 		return count;
 	}
 
@@ -143,6 +156,7 @@ struct SPortalWorld
 	memory::TRefShared<CEntity> Portal;
 	EntityId Floor;   // the ECS floor
 };
+
 
 uint32 CountPools (const CWorld& World)
 {
@@ -187,7 +201,9 @@ std::optional<FString> GoldenTransientLine (FStringView Call)
 	{
 		return std::nullopt;
 	}
-	const FString text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))).Replace("\r\n", "\n");
+	const FString text =
+		FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			.Replace("\r\n", "\n");
 	const FString prefix = FString::Format("transient {} ", Call);
 	for (const FStringView line : text.View().Split('\n'))
 	{
@@ -204,14 +220,14 @@ bool SameTransform (const DirectX::XMFLOAT3X4& A, const DirectX::XMFLOAT3X4& B)
 	return std::memcmp(&A, &B, sizeof(A)) == 0;
 }
 
+
 // The instances the last extraction gave Scene, in order: a copy of its frame instances, taken right after the
 // ExtractRenderScene call (every configuration).
 struct SExtractedFrame
 {
 	explicit SExtractedFrame (const graphics::CGpuScene& Scene)
 		: Instances(test::CGpuSceneTestAccess::FrameInstances(Scene))
-	{
-	}
+	{}
 
 	// The legacy list's instances (Key bit 62), then the ECS's (bit 63).
 	[[nodiscard]] std::vector<graphics::SSceneInstance> Legacy () const
@@ -242,11 +258,16 @@ struct SExtractedFrame
 	std::vector<graphics::SSceneInstance> Instances;
 };
 
+
 #if FRT_WITH_DEV_TOOLS
 // The test hook, cleared again when it goes.
 struct SHookGuard
 {
-	explicit SHookGuard (TUniqueFunction<void (CWorldScene&)> Hook) { graphics::detail::SetExtractionTestHook(std::move(Hook)); }
+	explicit SHookGuard (TUniqueFunction<void(CWorldScene&)> Hook)
+	{
+		graphics::detail::SetExtractionTestHook(std::move(Hook));
+	}
+
 	~SHookGuard () { graphics::detail::SetExtractionTestHook({}); }
 
 	SHookGuard (const SHookGuard&) = delete;
@@ -274,7 +295,8 @@ std::vector<graphics::SSceneInstance> M9aLegacyInstances (const CWorldScene& Wor
 		{
 			continue;
 		}
-		const bool bVisible = entity->Portal && entity->Portal->bEnabled ? bShowPortalMeshes : entity->RenderModel->bVisible;
+		const bool bVisible =
+			entity->Portal && entity->Portal->bEnabled ? bShowPortalMeshes : entity->RenderModel->bVisible;
 		if (entity->RenderModel->Model.IsReady() && bVisible)
 		{
 			graphics::SSceneInstance& instance = instances.emplace_back();
@@ -293,7 +315,9 @@ std::vector<graphics::SSceneInstance> M9aLegacyInstances (const CWorldScene& Wor
 // Each portal entity has edges of its own, so each quad BuildPortalMeshes could make is a mesh of its own: the mesh and model
 // counts are exact whether identical transients share a slot (decision 19) or not, and only the default material's count
 // depends on that (one shared slot, or one per call).
-TEST(WorldExtractionReadOnly, BuildPortalMeshesGivesEveryPortalWithARenderModelAReadyQuadEnabledOrNotAndASecondCallMakesNothing)
+TEST(
+	WorldExtractionReadOnly,
+	BuildPortalMeshesGivesEveryPortalWithARenderModelAReadyQuadEnabledOrNotAndASecondCallMakesNothing)
 {
 	FRT_TEST_MEMORY_POOL();
 	SPortalWorld fixture;
@@ -319,10 +343,12 @@ TEST(WorldExtractionReadOnly, BuildPortalMeshesGivesEveryPortalWithARenderModelA
 	const uint32 meshesBefore = fixture.LiveSlotsOf(fixture.Models.MeshIndex);
 	const uint32 modelsBefore = fixture.LiveSlotsOf(fixture.Models.ModelIndex);
 	graphics::BuildPortalMeshes(fixture.World);
-	EXPECT_EQ(fixture.LiveSlotsOf(fixture.Models.MeshIndex), meshesBefore + 2u) << "a quad mesh for the enabled and the disabled portal, for no other entity";
+	EXPECT_EQ(fixture.LiveSlotsOf(fixture.Models.MeshIndex), meshesBefore + 2u)
+		<< "a quad mesh for the enabled and the disabled portal, for no other entity";
 	EXPECT_EQ(fixture.LiveSlotsOf(fixture.Models.ModelIndex), modelsBefore + 2u) << "and a quad model each";
 	EXPECT_GE(fixture.LiveSlots(), before + 4u);
-	EXPECT_LE(fixture.LiveSlots(), before + 2u * MaxSlotsPerQuad) << "and at most a default material each: nothing else";
+	EXPECT_LE(fixture.LiveSlots(), before + 2u * MaxSlotsPerQuad)
+		<< "and at most a default material each: nothing else";
 	ASSERT_TRUE(fixture.Portal->RenderModel->Model.IsReady()) << "the enabled portal's quad, Ready on return";
 	ASSERT_TRUE(disabled->RenderModel->Model.IsReady()) << "the disabled portal's quad too (decision 23, [86])";
 	EXPECT_NE(fixture.Portal->RenderModel->Model.GetSlot(), disabled->RenderModel->Model.GetSlot());
@@ -333,9 +359,11 @@ TEST(WorldExtractionReadOnly, BuildPortalMeshesGivesEveryPortalWithARenderModelA
 	{
 		SCOPED_TRACE(portal->Name.CStr());
 		const graphics::Comp_Portal& cp = *portal->Portal;
-		const FString quadLine = MeshLineOf(graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal)));
+		const FString quadLine = MeshLineOf(
+			graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal)));
 		ASSERT_FALSE(quadLine.IsEmpty());
-		EXPECT_EQ(MeshLineOf(portal->RenderModel->Model).View(), quadLine.View()) << "BuildPortalQuad of the portal's edges and normal";
+		EXPECT_EQ(MeshLineOf(portal->RenderModel->Model).View(), quadLine.View())
+			<< "BuildPortalQuad of the portal's edges and normal";
 	}
 
 	const assets::HAsset quad = fixture.Portal->RenderModel->Model.GetSlot();
@@ -389,7 +417,8 @@ TEST(WorldExtractionReadOnly, TheOptionShowsAnEnabledPortalsQuadWhateverItsBVisi
 			EXPECT_TRUE(shown->bHelper) << "camera rays only";
 			EXPECT_EQ(shown->ModelHandle, quad);
 		}
-		EXPECT_EQ(frame.Legacy().size(), bShow ? 6u : 5u) << "Pillar, Cube, Light 1, Ceiling, After, and the quad when shown";
+		EXPECT_EQ(frame.Legacy().size(), bShow ? 6u : 5u)
+			<< "Pillar, Cube, Light 1, Ceiling, After, and the quad when shown";
 		EXPECT_EQ(frame.Instances.size(), frame.Legacy().size() + 1u) << "and the ECS floor";
 	}
 }
@@ -411,7 +440,8 @@ TEST(WorldExtractionReadOnly, AWorldWithoutAnEcsPortalPoolKeepsItsPoolCountAcros
 	EXPECT_EQ(CountPools(ecs), pools);
 	EXPECT_EQ(ecs.FindPool<graphics::Comp_Portal>(), nullptr);
 	EXPECT_EQ(ecs.FindPool<graphics::Comp_Light>(), nullptr);
-	EXPECT_NE(ecs.FindPool<graphics::Comp_RenderModel>(), nullptr) << "the check can fail: the floor's pools are counted";
+	EXPECT_NE(ecs.FindPool<graphics::Comp_RenderModel>(), nullptr)
+		<< "the check can fail: the floor's pools are counted";
 }
 
 // The shown quad (PQ's "Before its last commit"): no switch shows it in a run, so the proof that decision 24's read draws what
@@ -427,10 +457,15 @@ TEST(WorldExtractionReadOnly, OverDemosPortalSetupWithTheOptionOnTheInstancesAre
 
 	const FString call = assets::FormatPortalQuadCall(PortalEdge1, PortalEdge2, PortalNormal);
 	const std::optional<FString> golden = GoldenTransientLine(call.View());
-	ASSERT_TRUE(golden.has_value()) << "no `transient " << call.CStr() << "` line in Core-Test/Assets/Golden/MeshKernel-Demo.txt";
+	ASSERT_TRUE(golden.has_value()) << "no `transient " << call.CStr()
+		<< "` line in Core-Test/Assets/Golden/MeshKernel-Demo.txt";
 	EXPECT_EQ(MeshLineOf(fixture.Portal->RenderModel->Model).View(), golden->View()) << call.CStr();
-	EXPECT_EQ(MeshLineOf(graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal))).View(),
-		golden->View()) << "M9a's call gives the same line";
+	EXPECT_EQ(
+		MeshLineOf(
+			graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal)))
+			.View(),
+		golden->View())
+		<< "M9a's call gives the same line";
 
 	for (const bool bShow : { true, false })
 	{
@@ -455,10 +490,12 @@ TEST(WorldExtractionReadOnly, OverDemosPortalSetupWithTheOptionOnTheInstancesAre
 		ASSERT_EQ(quad != nullptr, bShow);
 		if (quad != nullptr)
 		{
-			EXPECT_EQ(quad - frame.Instances.data(), 4) << "after Pillar, Cube, Light 1 and Ceiling, before After: the entity order";
+			EXPECT_EQ(quad - frame.Instances.data(), 4)
+				<< "after Pillar, Cube, Light 1 and Ceiling, before After: the entity order";
 			EXPECT_TRUE(quad->bHelper);
 			EXPECT_TRUE(SameTransform(quad->ObjectToWorld, fixture.Portal->Transform.GetRaytracingTransform()));
-			EXPECT_EQ(MeshLineOf(fixture.Portal->RenderModel->Model).View(), golden->View()) << "the instance draws the golden quad";
+			EXPECT_EQ(MeshLineOf(fixture.Portal->RenderModel->Model).View(), golden->View())
+				<< "the instance draws the golden quad";
 		}
 	}
 }
@@ -481,7 +518,8 @@ TEST(WorldExtractionReadOnly, TheInstanceRuleShowsAnEnabledPortalsQuadByTheOptio
 	{
 		SCOPED_TRACE(testing::Message() << "the portal's bVisible " << bVisible);
 		portal.RenderModel->bVisible = bVisible;
-		EXPECT_TRUE(graphics::IsLegacyInstance(portal, shown)) << "the option shows an enabled portal's quad, whatever its bVisible";
+		EXPECT_TRUE(graphics::IsLegacyInstance(portal, shown))
+			<< "the option shows an enabled portal's quad, whatever its bVisible";
 		EXPECT_FALSE(graphics::IsLegacyInstance(portal, hidden));
 		portal.Portal->bEnabled = false;
 		EXPECT_FALSE(graphics::IsLegacyInstance(portal, shown)) << "a disabled portal's quad never";
@@ -496,7 +534,8 @@ TEST(WorldExtractionReadOnly, TheInstanceRuleShowsAnEnabledPortalsQuadByTheOptio
 	{
 		SCOPED_TRACE(testing::Message() << "bShowPortalMeshes " << options.bShowPortalMeshes);
 		pillar.RenderModel->bVisible = true;
-		EXPECT_TRUE(graphics::IsLegacyInstance(pillar, options)) << "any other entity by its bVisible, whatever the option";
+		EXPECT_TRUE(graphics::IsLegacyInstance(pillar, options))
+			<< "any other entity by its bVisible, whatever the option";
 		pillar.RenderModel->bVisible = false;
 		EXPECT_FALSE(graphics::IsLegacyInstance(pillar, options));
 	}
@@ -552,10 +591,12 @@ TEST(WorldExtractionReadOnly, ACloneSharesTheQuadsSlotAndExtractingItRegistersNo
 		}
 	}
 	ASSERT_NE(clonedPortal, nullptr);
-	EXPECT_NE(clonedPortal->RenderModel.GetRawIgnoringLifetime(), fixture.Portal->RenderModel.GetRawIgnoringLifetime()) << "a component of its own";
+	EXPECT_NE(clonedPortal->RenderModel.GetRawIgnoringLifetime(), fixture.Portal->RenderModel.GetRawIgnoringLifetime())
+		<< "a component of its own";
 	EXPECT_EQ(clonedPortal->RenderModel->Model.GetSlot(), quad) << "the same slot";
 	EXPECT_EQ(fixture.LiveSlots(), slots) << "no slot more";
-	EXPECT_EQ(fixture.Models.World.CountOf(quad, assets::ESlotCount::Public), refs + 1u) << "the check can fail: one AddRef, the clone's";
+	EXPECT_EQ(fixture.Models.World.CountOf(quad, assets::ESlotCount::Public), refs + 1u)
+		<< "the check can fail: one AddRef, the clone's";
 
 	for (const bool bShow : { false, true })
 	{
@@ -610,14 +651,14 @@ constexpr int32 ExtractionAssertExit = 74;
 
 enum class EExtractionWrite : uint8
 {
-	FlipVisible,       // the portal's RenderModel->bVisible
-	OtherModel,        // the portal's RenderModel->Model, another model's handle
-	CreatePool,        // an ECS pool, through the mutable View()
-	RegisterTransient, // a FromMesh
-	ReAddUnread,       // a pool extraction does not read: the floor's Comp_LocalTransform removed and added again (same size)
-	WriteUnread,       // a pool extraction does not read: the floor's Comp_LocalTransform moved (every pool's size and entities kept)
-	WriteUnreadDense,  // the same pool, written through its dense array (GetData)
-	WriteRead          // a pool extraction reads: the floor's Comp_RenderModel through the mutable Get (a write by its rule)
+	FlipVisible,         // the portal's RenderModel->bVisible
+	OtherModel,          // the portal's RenderModel->Model, another model's handle
+	CreatePool,          // an ECS pool, through the mutable View()
+	RegisterTransient,   // a FromMesh
+	ReAddUnread,         // a pool extraction does not read: the floor's Comp_LocalTransform removed and added again (same size)
+	WriteUnread,         // a pool extraction does not read: the floor's Comp_LocalTransform moved (every pool's size and entities kept)
+	WriteUnreadDense,    // the same pool, written through its dense array (GetData)
+	WriteRead            // a pool extraction reads: the floor's Comp_RenderModel through the mutable Get (a write by its rule)
 };
 
 /**
@@ -643,17 +684,12 @@ int RunExtractionWrite (EExtractionWrite Write)
 	{
 		switch (Write)
 		{
-			case EExtractionWrite::FlipVisible:
-				portal->RenderModel->bVisible = !portal->RenderModel->bVisible;
-				break;
-			case EExtractionWrite::OtherModel:
-				portal->RenderModel->Model = other;
-				break;
-			case EExtractionWrite::CreatePool:
-				(void)World.GetEcsWorld().View<const graphics::Comp_Portal>();
-				break;
+			case EExtractionWrite::FlipVisible: portal->RenderModel->bVisible = !portal->RenderModel->bVisible; break;
+			case EExtractionWrite::OtherModel: portal->RenderModel->Model = other; break;
+			case EExtractionWrite::CreatePool: (void)World.GetEcsWorld().View<const graphics::Comp_Portal>(); break;
 			case EExtractionWrite::RegisterTransient:
-				(void)graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal));
+				(void)graphics::SRenderModel::FromMesh(
+					graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal));
 				break;
 			case EExtractionWrite::ReAddUnread:
 			{
@@ -668,9 +704,7 @@ int RunExtractionWrite (EExtractionWrite Write)
 			case EExtractionWrite::WriteUnreadDense:
 				World.GetEcsWorld().Pool<Comp_LocalTransform>().GetData()[0].MoveBy(Vector3r::UpVector * 1.f);
 				break;
-			case EExtractionWrite::WriteRead:
-				(void)World.GetEcsWorld().Get<graphics::Comp_RenderModel>(floor);
-				break;
+			case EExtractionWrite::WriteRead: (void)World.GetEcsWorld().Get<graphics::Comp_RenderModel>(floor); break;
 		}
 	});
 	graphics::ExtractRenderScene(fixture.World, graphics::SRenderExtractOptions {}, fixture.Scene);
@@ -680,23 +714,56 @@ int RunExtractionWrite (EExtractionWrite Write)
 	std::_Exit(0);
 }
 
-int RunFlipVisible (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::FlipVisible); }
-int RunOtherModel (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::OtherModel); }
-int RunCreatePool (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::CreatePool); }
-int RunRegisterTransient (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::RegisterTransient); }
-int RunReAddUnread (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::ReAddUnread); }
-int RunWriteUnread (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteUnread); }
-int RunWriteUnreadDense (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteUnreadDense); }
-int RunWriteRead (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteRead); }
+int RunFlipVisible (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::FlipVisible);
+}
+
+int RunOtherModel (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::OtherModel);
+}
+
+int RunCreatePool (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::CreatePool);
+}
+
+int RunRegisterTransient (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::RegisterTransient);
+}
+
+int RunReAddUnread (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::ReAddUnread);
+}
+
+int RunWriteUnread (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::WriteUnread);
+}
+
+int RunWriteUnreadDense (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::WriteUnreadDense);
+}
+
+int RunWriteRead (std::span<const FString>)
+{
+	return RunExtractionWrite(EExtractionWrite::WriteRead);
+}
 
 const bool bFlipVisibleRegistered = test::RegisterChildMode("extraction-flip-visible", &RunFlipVisible);
 const bool bOtherModelRegistered = test::RegisterChildMode("extraction-other-model", &RunOtherModel);
 const bool bCreatePoolRegistered = test::RegisterChildMode("extraction-create-pool", &RunCreatePool);
-const bool bRegisterTransientRegistered = test::RegisterChildMode("extraction-register-transient", &RunRegisterTransient);
+const bool bRegisterTransientRegistered =
+	test::RegisterChildMode("extraction-register-transient", &RunRegisterTransient);
 const bool bReAddUnreadRegistered = test::RegisterChildMode("extraction-re-add-unread", &RunReAddUnread);
 const bool bWriteUnreadRegistered = test::RegisterChildMode("extraction-write-unread", &RunWriteUnread);
 const bool bWriteUnreadDenseRegistered = test::RegisterChildMode("extraction-write-unread-dense", &RunWriteUnreadDense);
 const bool bWriteReadRegistered = test::RegisterChildMode("extraction-write-read", &RunWriteRead);
+
 
 struct SChildResult
 {
@@ -704,6 +771,7 @@ struct SChildResult
 	FString Errors;
 	FString Output;
 };
+
 
 // Runs a child mode, waiting at most 10 s (then kills it: Code -1).
 SChildResult RunChild (FStringView Mode)
@@ -728,6 +796,7 @@ SChildResult RunChild (FStringView Mode)
 	return result;
 }
 }
+
 
 // Decision 25 (d), case 1: a flipped bVisible (M9a's write) fails the world digest's assert.
 TEST(WorldExtractionReadOnly, AVisibilityFlipInsideExtractionFailsTheWorldDigestInAChild)

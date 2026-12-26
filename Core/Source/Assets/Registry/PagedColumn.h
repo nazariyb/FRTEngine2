@@ -49,6 +49,7 @@ public:
 		T Rows[RegistryPageRows] {};
 	};
 
+
 	[[nodiscard]] uint32 Size () const noexcept { return Count; }
 	[[nodiscard]] bool IsEmpty () const noexcept { return Count == 0u; }
 
@@ -129,6 +130,7 @@ public:
 	}
 
 	[[nodiscard]] uint32 GetPageCount () const noexcept { return static_cast<uint32>(Pages.size()); }
+
 	// The rows of one page (the last page's span ends at Size()).
 	[[nodiscard]] std::span<const T> GetPage (uint32 PageIndex) const noexcept
 	{
@@ -136,6 +138,7 @@ public:
 		const uint32 rows = Count - first < RegistryPageRows ? Count - first : RegistryPageRows;
 		return std::span<const T>(Pages[PageIndex]->Rows, rows);
 	}
+
 	// The page's identity, for tests of copy-on-write sharing.
 	[[nodiscard]] const void* GetPageAddress (uint32 PageIndex) const noexcept { return Pages[PageIndex].get(); }
 
@@ -238,6 +241,7 @@ private:
 	CPagedColumn<T> Items;
 };
 
+
 // A row's list in a CPagedPool.
 struct SPoolRange
 {
@@ -260,12 +264,14 @@ class CStringPool
 public:
 	static constexpr uint32 BlockBytes = 64u * 1024u;
 
+
 	struct SRef
 	{
 		uint32 Block = 0u;
 		uint32 Offset = 0u;
 		uint32 Length = 0u;
 	};
+
 
 	[[nodiscard]] uint32 Size () const noexcept { return Refs.Size(); }
 
@@ -275,10 +281,7 @@ public:
 		return FStringView(Blocks[ref.Block]->Data.get() + ref.Offset, ref.Length);
 	}
 
-	uint32 Add (FStringView Text, uint64 Epoch)
-	{
-		return Refs.Append(Store(Text), Epoch);
-	}
+	uint32 Add (FStringView Text, uint64 Epoch) { return Refs.Append(Store(Text), Epoch); }
 
 	// Stores bytes without giving them an id (a folded shadow, CNamePool).
 	SRef Store (FStringView Text)
@@ -347,10 +350,7 @@ public:
 	}
 
 	// An id for bytes the pool already holds (an Extend of a stored string's ref).
-	uint32 AddRef (const SRef& Ref, uint64 Epoch)
-	{
-		return Refs.Append(Ref, Epoch);
-	}
+	uint32 AddRef (const SRef& Ref, uint64 Epoch) { return Refs.Append(Ref, Epoch); }
 
 	[[nodiscard]] const SRef& GetRef (uint32 Id) const noexcept { return Refs[Id]; }
 
@@ -382,6 +382,7 @@ private:
 		std::unique_ptr<char[]> Data;
 		uint32 Capacity = 0u;
 	};
+
 
 	// Room for Length bytes: the tail of the last block, a new block, or a block of its own when longer than one.
 	SRef Allocate (uint32 Length)
@@ -431,7 +432,8 @@ void RadixSortByKey (std::vector<TItem>& Items, std::vector<TItem>& Scratch, TKe
 	const size_t count = Items.size();
 	if (count < 256u)
 	{
-		std::stable_sort(Items.begin(), Items.end(), [&] (const TItem& A, const TItem& B) { return KeyOf(A) < KeyOf(B); });
+		std::stable_sort(
+			Items.begin(), Items.end(), [&] (const TItem& A, const TItem& B) { return KeyOf(A) < KeyOf(B); });
 		return;
 	}
 	uint64 any = 0u;
@@ -495,6 +497,7 @@ public:
 	 * on a hot path keeps a lower maximum at the cost of up to twice the slots.
 	 */
 	CPagedHashIndex () noexcept = default;
+
 	explicit CPagedHashIndex (uint32 InMaxLoadEighths) noexcept
 		: MaxLoadEighths(InMaxLoadEighths < 2u ? 2u : (InMaxLoadEighths > 6u ? 6u : InMaxLoadEighths))
 	{}
@@ -600,7 +603,10 @@ public:
 		Reserve(Used + static_cast<uint32>(Entries.size()), Epoch);
 		const uint32 mask = Capacity - 1u;
 		std::vector<std::pair<uint64, uint32>> scratch;
-		RadixSortByKey(Entries, scratch, [mask] (const std::pair<uint64, uint32>& Entry) { return static_cast<uint64>(MakeTag(Entry.first) & mask); });
+		RadixSortByKey(Entries, scratch, [mask] (const std::pair<uint64, uint32>& Entry)
+		{
+			return static_cast<uint64>(MakeTag(Entry.first) & mask);
+		});
 		for (const auto& [hash, value] : Entries)
 		{
 			Insert(hash, value, Epoch);
@@ -620,8 +626,13 @@ public:
 	[[nodiscard]] uint32 GetCount () const noexcept { return Used; }
 	[[nodiscard]] uint32 GetCapacity () const noexcept { return Capacity; }
 	[[nodiscard]] uint32 GetMaxLoadEighths () const noexcept { return MaxLoadEighths; }
+
 	// The slot a hash's probe starts at (for callers that order their lookups by it).
-	[[nodiscard]] uint32 GetHomeSlot (uint64 Hash) const noexcept { return Capacity == 0u ? 0u : MakeTag(Hash) & (Capacity - 1u); }
+	[[nodiscard]] uint32 GetHomeSlot (uint64 Hash) const noexcept
+	{
+		return Capacity == 0u ? 0u : MakeTag(Hash) & (Capacity - 1u);
+	}
+
 	[[nodiscard]] uint64 GetResidentBytes () const noexcept { return Slots.GetResidentBytes(); }
 
 private:
@@ -629,6 +640,7 @@ private:
 	static constexpr uint64 TombstoneSlot = uint64(1) << 32u;
 
 	[[nodiscard]] static uint32 MakeTag (uint64 Hash) noexcept { return static_cast<uint32>(Hash >> 32u); }
+
 	[[nodiscard]] static uint64 MakeSlot (uint32 Tag, uint32 Value) noexcept
 	{
 		return (static_cast<uint64>(Tag) << 32u) | static_cast<uint64>(Value + 1u);

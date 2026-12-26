@@ -11,6 +11,7 @@ namespace frt::graphics::rhi
 class CDevice;
 }
 
+
 namespace frt::profiler
 {
 // Ray-counter slot layout. Mirror of the RC_* defines in Shaders/Common/RayTracing.hlsli.
@@ -34,6 +35,7 @@ enum ERayCounter : uint32
 
 	RC_Count               = 13u
 };
+
 
 struct SRayCounters
 {

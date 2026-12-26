@@ -168,18 +168,20 @@ enum class EBuildStepStatus : uint8
 	NeedInputs,   // NeededSteps must be built first; then the step runs again
 };
 
+
 struct SBuildStepResult
 {
 	EBuildStepStatus Status = EBuildStepStatus::Succeeded;
-	bool bRepairable = false;             // Failed: on what a repair brings back (see Repairs in the class comment)
-	std::vector<uint8> Output;            // Succeeded: the step's output (opaque here; values and records later)
-	std::vector<FString> Diagnostics;     // problems, as text lines until structured diagnostics are stored per step
-	std::vector<FString> NeededSteps;     // NeedInputs: the keys of the steps to build first
+	bool bRepairable = false;           // Failed: on what a repair brings back (see Repairs in the class comment)
+	std::vector<uint8> Output;          // Succeeded: the step's output (opaque here; values and records later)
+	std::vector<FString> Diagnostics;   // problems, as text lines until structured diagnostics are stored per step
+	std::vector<FString> NeededSteps;   // NeedInputs: the keys of the steps to build first
 
 	[[nodiscard]] FRT_CORE_API static SBuildStepResult Success (std::vector<uint8> Output = {});
 	[[nodiscard]] FRT_CORE_API static SBuildStepResult Failure (FString Message);
 	[[nodiscard]] FRT_CORE_API static SBuildStepResult Need (std::vector<FString> Steps);
 };
+
 
 /**
  * What a step's run gets, on its worker. Read-only, owned by the run: the outputs it offers are
@@ -204,7 +206,9 @@ private:
 	std::vector<std::pair<FString, std::shared_ptr<const std::vector<uint8>>>> Inputs;
 };
 
-using FBuildStepFunction = TUniqueFunction<SBuildStepResult (CBuildStepContext& Context)>;
+
+using FBuildStepFunction = TUniqueFunction<SBuildStepResult(CBuildStepContext& Context)>;
+
 
 // A step's admission class (see Admission in the class comment): an empty Class admits the step whenever a worker is free;
 // otherwise at most Limit steps of Class run at once (a Limit of 0 counts as 1).
@@ -213,6 +217,7 @@ struct SBuildAdmission
 	FString Class;
 	uint32 Limit = 0u;
 };
+
 
 // A step: its key and what runs it. The callable may run more than once (restarts), never twice at once.
 struct SBuildStep
@@ -225,8 +230,9 @@ struct SBuildStep
 	SBuildAdmission Admission;
 };
 
+
 // The step for a key that a running step needs, or nullopt when there is none (the needing step fails).
-using FBuildStepResolver = TUniqueFunction<std::optional<SBuildStep> (FStringView Key)>;
+using FBuildStepResolver = TUniqueFunction<std::optional<SBuildStep>(FStringView Key)>;
 
 enum class EBuildOutcome : uint8
 {
@@ -234,6 +240,7 @@ enum class EBuildOutcome : uint8
 	Failed,
 	Cancelled,
 };
+
 
 // What a request's OnComplete gets.
 struct SBuildOutcome
@@ -246,25 +253,27 @@ struct SBuildOutcome
 	bool bRepairable = false;
 	std::shared_ptr<const std::vector<uint8>> Output;   // Succeeded: the step's output, shared with other requests for it
 	std::vector<FString> Diagnostics;
-	uint32 Restarts = 0u;                               // how often the step ran again after needing inputs
+	uint32 Restarts = 0u;   // how often the step ran again after needing inputs
 	// The oldest non-zero stamp of its step and of every step that step needed, failed and cancelled ones included (0: none,
 	// and for a request cancelled or with no step): the oldest plan the outcome rests on (see Stamps in the class comment).
 	uint64 Stamp = 0u;
 };
 
-using FBuildCompletion = TUniqueFunction<void (const SBuildOutcome& Outcome)>;
+
+using FBuildCompletion = TUniqueFunction<void(const SBuildOutcome& Outcome)>;
 
 // Where a step is (tests, panels).
 enum class EBuildStepState : uint8
 {
 	Queued,             // waiting for a place under the limit, or in its admission class
 	Running,            // handed to the pool: on a worker, or waiting there for one (see The limit in the class comment;
-	                    // CancelUnstarted tells the two apart)
+						// CancelUnstarted tells the two apart)
 	WaitingForInputs,   // returned Need; restarts once its inputs have finished
 	Succeeded,
 	Failed,
 	Cancelled,
 };
+
 
 struct SBuildSchedulerDesc
 {
@@ -274,32 +283,37 @@ struct SBuildSchedulerDesc
 	std::optional<jobs::ECommitOrder> CommitOrder;
 };
 
+
 // Counts since construction, and the state now.
 struct SBuildSchedulerStats
 {
 	uint64 Requests = 0u;
 	uint64 StepsCreated = 0u;
-	uint64 Runs = 0u;          // step runs handed to the pool and not taken back unstarted, restarts and reruns included
+	uint64 Runs = 0u;   // step runs handed to the pool and not taken back unstarted, restarts and reruns included
 	uint64 Restarts = 0u;
-	uint64 Reruns = 0u;        // runs queued again: the pool's epoch moved on while they ran, discarding their results
-	uint64 Succeeded = 0u;     // steps
-	uint64 Failed = 0u;        // steps
-	uint64 Cancelled = 0u;     // steps
-	uint64 Committed = 0u;     // requests whose OnComplete ran
+	uint64 Reruns = 0u;      // runs queued again: the pool's epoch moved on while they ran, discarding their results
+	uint64 Succeeded = 0u;   // steps
+	uint64 Failed = 0u;      // steps
+	uint64 Cancelled = 0u;   // steps
+	uint64 Committed = 0u;   // requests whose OnComplete ran
 	uint32 Queued = 0u;
-	uint32 Running = 0u;       // cancelled runs still draining included (see Cancellation in the class comment)
+	uint32 Running = 0u;   // cancelled runs still draining included (see Cancellation in the class comment)
 	uint32 Waiting = 0u;
 	uint32 OpenRequests = 0u;
 };
+
 
 class FRT_CORE_API CBuildScheduler final : public platform::IModuleReleaseListener
 {
 public:
 	// On the pool's owner thread, which is the main thread wherever a module can be released. Resolver may be empty:
 	// then only steps given to Request exist. Adds the scheduler to the module-release listeners.
-	CBuildScheduler (jobs::CWorkerPool& Pool, FBuildStepResolver Resolver = nullptr, const SBuildSchedulerDesc& Desc = {});
+	CBuildScheduler (
+		jobs::CWorkerPool& Pool,
+		FBuildStepResolver Resolver = nullptr,
+		const SBuildSchedulerDesc& Desc = {});
 	// Cancels everything; OnComplete callbacks still waiting are destroyed without running. Removes the listener.
-	~CBuildScheduler () override;
+	virtual ~CBuildScheduler () override;
 
 	CBuildScheduler (const CBuildScheduler&) = delete;
 	CBuildScheduler& operator= (const CBuildScheduler&) = delete;
@@ -347,13 +361,14 @@ public:
 	// (negative: no limit) or nothing could change any more - no open request, and no cancelled run still
 	// draining (false). It sleeps between rounds until the pool has news; a Done() that something else turns
 	// true is seen within a second.
-	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
+	bool PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds = -1.0);
 
 	void SetCommitOrder (jobs::ECommitOrder Order) noexcept { CommitOrder = Order; }
 	[[nodiscard]] jobs::ECommitOrder GetCommitOrder () const noexcept { return CommitOrder; }
 
 	// No open request and no step (a cancelled run may still drain: GetStats' Running tells).
 	[[nodiscard]] bool IsIdle () const noexcept { return Requests.empty() && Nodes.empty(); }
+
 	/**
 	 * A step may be waiting for the end of a run that no completion tells of: a cancelled one that still drains while steps
 	 * are queued (see Cancellation), or one of an older epoch (see Epochs). The pool wakes its owner for that end, but a pump
@@ -361,7 +376,11 @@ public:
 	 * Tick and its sleep must not sleep for long while this holds: the next Tick sees the end. PumpUntil sleeps right after
 	 * its Tick, and needs no such care.
 	 */
-	[[nodiscard]] bool WaitsForUnannouncedEnd () const noexcept { return (!DrainingRuns.empty() && !Queue.empty()) || StaleRuns != 0u; }
+	[[nodiscard]] bool WaitsForUnannouncedEnd () const noexcept
+	{
+		return (!DrainingRuns.empty() && !Queue.empty()) || StaleRuns != 0u;
+	}
+
 	[[nodiscard]] SBuildSchedulerStats GetStats () const;
 	// The state of the step with Key, while anything holds it; nullopt otherwise.
 	[[nodiscard]] std::optional<EBuildStepState> FindStepState (FStringView Key) const;
@@ -377,7 +396,7 @@ public:
 	[[nodiscard]] std::optional<EBuildPriority> GetResolvePriority () const noexcept { return ResolvePriority; }
 
 	// The module barrier (see the class comment). Main thread.
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
 	/**
 	 * M9c decision 18 (log decision 32): Hook hears of each module barrier's Gate and AfterUnload phases, first, before the
 	 * scheduler's own handling, and whatever the image (an empty one's too, which cancels nothing): the build service holds
@@ -386,7 +405,7 @@ public:
 	 * goes in that barrier's Callbacks phase, as the resolver and the requests' callbacks do (it hears the Gate, never the
 	 * AfterUnload). Main thread.
 	 */
-	void SetModuleBarrierHook (TUniqueFunction<void (platform::EModuleReleasePhase Phase)> Hook);
+	void SetModuleBarrierHook (TUniqueFunction<void(platform::EModuleReleasePhase Phase)> Hook);
 
 private:
 	struct SStepDefinition
@@ -394,8 +413,10 @@ private:
 		FBuildStepFunction Run;
 	};
 
+
 	// One run of a step, shared by its work and its completion (BuildScheduler.cpp).
 	struct SRunState;
+
 
 	struct SNode
 	{
@@ -406,30 +427,32 @@ private:
 		EBuildPriority Priority = EBuildPriority::Cook;
 		uint64 Sequence = 0u;
 		uint32 Restarts = 0u;
-		uint32 Pins = 0u;                  // open requests and steps that need it
-		std::vector<uint64> Needs;         // the steps it named in Need, in order, each once (pinned)
-		uint32 PendingNeeds = 0u;          // of those, how many have not finished
-		std::vector<uint64> Waiters;       // steps waiting for this one to finish
-		uint64 CancelGroup = 0u;           // of its run on the pool, while Running
-		uint64 RunEpoch = 0u;              // the pool's epoch its run was submitted in, while Running
-		std::shared_ptr<SRunState> Run;    // its run, while Running
-		bool bRunStale = false;            // the epoch moved on while it ran: cancelled, a rerun waits for it
+		uint32 Pins = 0u;                 // open requests and steps that need it
+		std::vector<uint64> Needs;        // the steps it named in Need, in order, each once (pinned)
+		uint32 PendingNeeds = 0u;         // of those, how many have not finished
+		std::vector<uint64> Waiters;      // steps waiting for this one to finish
+		uint64 CancelGroup = 0u;          // of its run on the pool, while Running
+		uint64 RunEpoch = 0u;             // the pool's epoch its run was submitted in, while Running
+		std::shared_ptr<SRunState> Run;   // its run, while Running
+		bool bRunStale = false;           // the epoch moved on while it ran: cancelled, a rerun waits for it
 		std::shared_ptr<const std::vector<uint8>> Output;
 		std::vector<FString> Diagnostics;
-		uint64 Stamp = 0u;                 // its step's (see Stamps)
-		uint64 OldestStamp = 0u;           // its own, and once it finished the oldest of its needs' too (MakeOutcome's)
-		bool bRepairable = false;          // Failed: its run said so, or the need it failed on had failed so (see Repairs)
-		SBuildAdmission Admission;         // its step's (see Admission)
-		bool bAdmitted = false;            // it holds a place of its class: from its start until its run let go of it
+		uint64 Stamp = 0u;           // its step's (see Stamps)
+		uint64 OldestStamp = 0u;     // its own, and once it finished the oldest of its needs' too (MakeOutcome's)
+		bool bRepairable = false;    // Failed: its run said so, or the need it failed on had failed so (see Repairs)
+		SBuildAdmission Admission;   // its step's (see Admission)
+		bool bAdmitted = false;      // it holds a place of its class: from its start until its run let go of it
 	};
+
 
 	// A run cancelled while it ran (DropRun), until it has let go of its step's callable (see Cancellation).
 	struct SDrainingRun
 	{
 		FString Key;
-		FString Class;                     // whose place it holds; empty: none
+		FString Class;   // whose place it holds; empty: none
 		std::shared_ptr<std::atomic<bool>> ReleasedFlag;
 	};
+
 
 	// A run in one of the pool's lower queues: while its flag is down no worker has started it, and it may be taken back.
 	struct SHandedRun
@@ -438,15 +461,17 @@ private:
 		std::shared_ptr<std::atomic<bool>> ClaimedFlag;
 	};
 
+
 	struct SRequestRecord
 	{
 		FString Key;
-		uint64 Node = 0u;                  // 0 once released (cancelled)
+		uint64 Node = 0u;   // 0 once released (cancelled)
 		EBuildPriority Priority = EBuildPriority::Cook;
 		FBuildCompletion OnComplete;
 		bool bCancelled = false;
 		std::optional<SBuildOutcome> Failure;   // ended before it had a step (no step for its key)
 	};
+
 
 	// (priority, sequence, node id): the order steps start in.
 	using SQueueEntry = std::tuple<uint8, uint64, uint64>;
@@ -510,26 +535,26 @@ private:
 
 	jobs::CWorkerPool& Pool;
 	FBuildStepResolver Resolver;
-	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> BarrierHook;   // SetModuleBarrierHook
+	TUniqueFunction<void(platform::EModuleReleasePhase Phase)> BarrierHook;   // SetModuleBarrierHook
 	uint32 MaxInFlight = 1u;
 	jobs::ECommitOrder CommitOrder = jobs::ECommitOrder::Completion;
 
-	std::map<uint64, SNode> Nodes;               // by id: creation order
+	std::map<uint64, SNode> Nodes;   // by id: creation order
 	std::map<FString, uint64> NodesByKey;
 	std::map<uint64, SRequestRecord> Requests;   // open requests, by sequence
 	std::set<uint64> ReadyToCommit;              // requests whose outcome is known
 	std::set<SQueueEntry> Queue;
-	uint32 QueuedOfClasses = 0u;                 // how many steps of Queue have an admission class
-	uint32 InFlight = 0u;                        // places taken under MaxInFlight: every Running step's and DrainingRuns'
-	std::map<FString, uint32> Admitted;          // places held per admission class (see Admission)
-	std::vector<SDrainingRun> DrainingRuns;      // at most one of a key, and at most MaxInFlight
-	std::vector<SHandedRun> HandedRuns;          // every run that may be taken back, and claimed ones not swept out yet
+	uint32 QueuedOfClasses = 0u;                     // how many steps of Queue have an admission class
+	uint32 InFlight = 0u;                            // places taken under MaxInFlight: every Running step's and DrainingRuns'
+	std::map<FString, uint32> Admitted;              // places held per admission class (see Admission)
+	std::vector<SDrainingRun> DrainingRuns;          // at most one of a key, and at most MaxInFlight
+	std::vector<SHandedRun> HandedRuns;              // every run that may be taken back, and claimed ones not swept out yet
 	std::optional<EBuildPriority> ResolvePriority;   // while the resolver runs (GetResolvePriority)
-	uint64 CheckedEpoch = 0u;                    // the pool's epoch when RequeueStaleRuns last looked
-	uint32 StaleRuns = 0u;                       // stale runs it found still holding their step's callable
+	uint64 CheckedEpoch = 0u;                        // the pool's epoch when RequeueStaleRuns last looked
+	uint32 StaleRuns = 0u;                           // stale runs it found still holding their step's callable
 	uint64 NextNodeId = 1u;
 	uint64 NextRequest = 1u;
 	SBuildSchedulerStats Totals;
-	bool bListening = false;                     // added to the module-release listeners (refused: the list was full)
+	bool bListening = false;   // added to the module-release listeners (refused: the list was full)
 };
 }

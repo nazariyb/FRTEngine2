@@ -95,6 +95,7 @@ enum class ELineKind : uint8
 	Transient,
 };
 
+
 // One golden line's kind, key (a model's mount path, or a transient's call) and text.
 struct SGoldenLine
 {
@@ -105,18 +106,21 @@ struct SGoldenLine
 	FString Text;
 };
 
+
 struct SModelFile
 {
 	FString MountPath;
 	std::filesystem::path File;
 };
 
+
 // A procedural mesh of the templates: its generator call, as the golden names it, and the call itself.
 struct STransientCall
 {
 	FString Call;
-	std::function<graphics::SMesh ()> Make;
+	std::function<graphics::SMesh()> Make;
 };
+
 
 std::filesystem::path GetGoldenPath ()
 {
@@ -125,7 +129,8 @@ std::filesystem::path GetGoldenPath ()
 
 CMountTable ResolveDemoMounts ()
 {
-	return CMountTable::Resolve(paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
+	return CMountTable::Resolve(
+		paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
 		paths::GetEngineDir() / "Templates" / "Demo", nullptr);
 }
 
@@ -140,7 +145,8 @@ std::vector<SModelFile> FindDemoModels (const CMountTable& Mounts)
 			continue;
 		}
 		std::error_code ec;
-		for (std::filesystem::recursive_directory_iterator it(mount.ContentDir, ec), end; !ec && it != end; it.increment(ec))
+		for (std::filesystem::recursive_directory_iterator it(mount.ContentDir, ec), end; !ec && it != end;
+			it.increment(ec))
 		{
 			if (!it->is_regular_file(ec))
 			{
@@ -162,7 +168,9 @@ std::vector<SModelFile> FindDemoModels (const CMountTable& Mounts)
 		}
 		EXPECT_FALSE(ec) << FString::FromPath(mount.ContentDir).CStr() << ": " << ec.message();
 	}
-	std::sort(models.begin(), models.end(), [] (const SModelFile& A, const SModelFile& B) { return A.MountPath < B.MountPath; });
+	std::sort(
+		models.begin(), models.end(),
+		[] (const SModelFile& A, const SModelFile& B) { return A.MountPath < B.MountPath; });
 	return models;
 }
 
@@ -177,16 +185,22 @@ std::vector<STransientCall> GetTransientCalls ()
 	using namespace graphics;
 	const auto grid = [] (float Width, float Depth, uint32 CellsWide, uint32 CellsDeep)
 	{
-		return STransientCall { FormatGridCall(Width, Depth, CellsWide, CellsDeep),
-			[=] { return mesh::GenerateGrid(Width, Depth, CellsWide, CellsDeep); } };
+		return STransientCall {
+			FormatGridCall(Width, Depth, CellsWide, CellsDeep),
+			[=] { return mesh::GenerateGrid(Width, Depth, CellsWide, CellsDeep); }
+		};
 	};
 	const auto cube = [] (const Vector3f& Extent, uint32 Subdivisions)
 	{
-		return STransientCall { FormatCubeCall(Extent, Subdivisions), [=] { return mesh::GenerateCube(Extent, Subdivisions); } };
+		return STransientCall {
+			FormatCubeCall(Extent, Subdivisions), [=] { return mesh::GenerateCube(Extent, Subdivisions); }
+		};
 	};
 	const auto sphere = [] (float Radius, uint32 Slices, uint32 Stacks)
 	{
-		return STransientCall { FormatSphereCall(Radius, Slices, Stacks), [=] { return mesh::GenerateSphere(Radius, Slices, Stacks); } };
+		return STransientCall {
+			FormatSphereCall(Radius, Slices, Stacks), [=] { return mesh::GenerateSphere(Radius, Slices, Stacks); }
+		};
 	};
 	const auto quad = [] (float Width, float Depth)
 	{
@@ -198,13 +212,17 @@ std::vector<STransientCall> GetTransientCalls ()
 	};
 	const auto portal = [] (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal)
 	{
-		return STransientCall { FormatPortalQuadCall(Edge1, Edge2, Normal), [=] { return mesh::BuildPortalQuad(Edge1, Edge2, Normal); } };
+		return STransientCall {
+			FormatPortalQuadCall(Edge1, Edge2, Normal), [=] { return mesh::BuildPortalQuad(Edge1, Edge2, Normal); }
+		};
 	};
 
 	// DemoGame::BuildWorld's ceiling script.
 	SGeometryScript ceiling;
-	ceiling.Ops.Add({ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::AddBase, Vector2f(0.f, 0.f), Vector2f(5.1f, 3.f) });
-	ceiling.Ops.Add({ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::Cut, Vector2f(-1.5f, 0.f), Vector2f(0.5f, 0.8f) });
+	ceiling.Ops.Add(
+		{ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::AddBase, Vector2f(0.f, 0.f), Vector2f(5.1f, 3.f) });
+	ceiling.Ops.Add(
+		{ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::Cut, Vector2f(-1.5f, 0.f), Vector2f(0.5f, 0.8f) });
 
 	std::vector<STransientCall> calls = {
 		// Demo's BuildWorld.
@@ -225,7 +243,8 @@ std::vector<STransientCall> GetTransientCalls ()
 	std::vector<STransientCall> distinct;
 	for (STransientCall& call : calls)
 	{
-		if (std::none_of(distinct.begin(), distinct.end(), [&] (const STransientCall& Other) { return Other.Call == call.Call; }))
+		if (std::none_of(
+			distinct.begin(), distinct.end(), [&] (const STransientCall& Other) { return Other.Call == call.Call; }))
 		{
 			distinct.push_back(std::move(call));
 		}
@@ -238,7 +257,9 @@ std::span<const uint8> AsBytes (const void* Data, size_t Size)
 	return std::span<const uint8>(static_cast<const uint8*>(Data), Size);
 }
 
-FString ContentsThroughKernel (std::span<const graphics::SVertex> Vertices, std::span<const uint32> Indices,
+FString ContentsThroughKernel (
+	std::span<const graphics::SVertex> Vertices,
+	std::span<const uint32> Indices,
 	std::vector<graphics::SMeshSection>& Sections)
 {
 	SMeshDerived derived;
@@ -376,11 +397,13 @@ FString FormatRecordedDefault (const graphics::SMaterialFields& M)
 	return text;
 }
 
+
 struct SModelLines
 {
 	std::vector<FString> Lines;
 	uint64 Imports = 0u;
 };
+
 
 SModelLines LinesThroughKernel (const SModelFile& Model)
 {
@@ -422,22 +445,29 @@ SModelLines LinesThroughKernel (const SModelFile& Model)
 	for (size_t s = 0u; s < streams.Sections.size(); ++s)
 	{
 		const SModelSection& from = streams.Sections[s];
-		sections[s] = graphics::SMeshSection { from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex };
+		sections[s] = graphics::SMeshSection {
+			from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex
+		};
 	}
-	out.Lines.push_back(FString::Format("{} vertices {} indices {} sections {} materials {} {}", Model.MountPath,
-		streams.Vertices.size(), streams.Indices.size(), streams.Sections.size(), scene.Get()->mNumMaterials,
+	out.Lines.push_back(FString::Format(
+		"{} vertices {} indices {} sections {} materials {} {}", Model.MountPath, streams.Vertices.size(),
+		streams.Indices.size(), streams.Sections.size(), scene.Get()->mNumMaterials,
 		ContentsThroughKernel(streams.Vertices, streams.Indices, sections)));
 	for (uint32 n = 0u; n < scene.Get()->mNumMaterials; ++n)
 	{
-		const FString gltf = n < order.size() ? FString::Format("{}", order[n]) : FString(n == order.size() ? "default" : "none");
+		const FString gltf =
+			n < order.size() ? FString::Format("{}", order[n]) : FString(n == order.size() ? "default" : "none");
 		const graphics::SMaterialFields material = ImportLegacyMaterial(*scene.Get(), n, Model.File);
 		const FString text = FormatRecordedDefault(material);
-		EXPECT_FALSE(text.IsEmpty()) << Model.MountPath.CStr() << " material " << n << ": the default's text was refused";
+		EXPECT_FALSE(text.IsEmpty()) << Model.MountPath.CStr() << " material " << n
+			<< ": the default's text was refused";
 #if FRT_WITH_DEV_TOOLS
-		EXPECT_EQ(text, graphics::FormatMaterialDefault(material)) << Model.MountPath.CStr() << " material " << n
+		EXPECT_EQ(text, graphics::FormatMaterialDefault(material))
+			<< Model.MountPath.CStr() << " material " << n
 			<< ": the test's copy of the recorded text (FormatRecordedDefault) differs from FormatMaterialDefault's";
 #endif
-		out.Lines.push_back(FString::Format("{} material {} gltf {} default {:016x}", Model.MountPath, n, gltf, hash::Xxh3_64(text.View())));
+		out.Lines.push_back(FString::Format(
+			"{} material {} gltf {} default {:016x}", Model.MountPath, n, gltf, hash::Xxh3_64(text.View())));
 	}
 	return out;
 }
@@ -447,7 +477,8 @@ FString TransientLineThroughKernel (const STransientCall& Call)
 	const graphics::SMesh mesh = Call.Make();
 	EXPECT_EQ(mesh.Sections.size(), 1u);
 	std::vector<graphics::SMeshSection> sections(mesh.Sections.begin(), mesh.Sections.end());
-	return FString::Format("{} {} {}", TransientWord, Call.Call,
+	return FString::Format(
+		"{} {} {}", TransientWord, Call.Call,
 		ContentsThroughKernel(mesh.Vertices.AsSpan(), mesh.Indices.AsSpan(), sections));
 }
 
@@ -508,13 +539,19 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 		SGoldenLine golden;
 		golden.Number = number;
 		golden.Text = FString(line);
-		const auto keyBefore = [&] (size_t Token) { return FString(line.Left(static_cast<uint32>(tokens[Token].GetData() - line.GetData()) - 1u)); };
+		const auto keyBefore = [&] (size_t Token)
+		{
+			return FString(line.Left(static_cast<uint32>(tokens[Token].GetData() - line.GetData()) - 1u));
+		};
 		if (tokens.size() == 2u + MeshContentsTokens && tokens[0] == TransientWord.View() && IsContents(tokens, 2u))
 		{
 			golden.Kind = ELineKind::Transient;
 			golden.Key = FString(tokens[1]);
 			bTransients = true;
-			if (std::any_of(Out.begin(), Out.end(), [&] (const SGoldenLine& Other) { return Other.Kind == ELineKind::Transient && Other.Key == golden.Key; }))
+			if (std::any_of(Out.begin(), Out.end(), [&] (const SGoldenLine& Other)
+				{
+					return Other.Kind == ELineKind::Transient && Other.Key == golden.Key;
+				}))
 			{
 				Error = FString::Format("line {}: a second line for transient {}", number, golden.Key);
 				return false;
@@ -540,7 +577,8 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 				golden.Key = keyBefore(first);
 				if (!lastModel.IsEmpty() && !(lastModel < golden.Key))
 				{
-					Error = FString::Format("line {}: {} is not after {} (mount path order)", number, golden.Key, lastModel);
+					Error = FString::Format(
+						"line {}: {} is not after {} (mount path order)", number, golden.Key, lastModel);
 					return false;
 				}
 				lastModel = golden.Key;
@@ -553,9 +591,11 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 		{
 			const size_t first = tokens.size() - MaterialTokens;
 			const std::optional<uint32> index = tokens[first + 1u].ToUInt32();
-			const bool bShape = tokens[first] == FStringView("material") && index.has_value() && tokens[first + 2u] == FStringView("gltf")
+			const bool bShape = tokens[first] == FStringView("material") && index.has_value()
+				&& tokens[first + 2u] == FStringView("gltf")
 				&& (tokens[first + 3u].ToUInt32().has_value() || tokens[first + 3u] == FStringView("default"))
-				&& tokens[first + 4u] == FStringView("default") && tokens[first + 5u].Len() == 16u && tokens[first + 5u].ToUInt64(16u).has_value();
+				&& tokens[first + 4u] == FStringView("default") && tokens[first + 5u].Len() == 16u
+				&& tokens[first + 5u].ToUInt64(16u).has_value();
 			if (bShape)
 			{
 				golden.Kind = ELineKind::Material;
@@ -563,8 +603,9 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 				golden.MaterialIndex = *index;
 				if (golden.Key != lastModel || *index != nextMaterial)
 				{
-					Error = FString::Format("line {}: material {} of {} is not the next material of the model line before it ({} #{})", number,
-						*index, golden.Key, lastModel, nextMaterial);
+					Error = FString::Format(
+						"line {}: material {} of {} is not the next material of the model line before it ({} #{})",
+						number, *index, golden.Key, lastModel, nextMaterial);
 					return false;
 				}
 				++nextMaterial;
@@ -579,7 +620,8 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 			golden.Key = FString(line.Left(failed));
 			if (!lastModel.IsEmpty() && !(lastModel < golden.Key))
 			{
-				Error = FString::Format("line {}: {} is not after {} (mount path order)", number, golden.Key, lastModel);
+				Error =
+					FString::Format("line {}: {} is not after {} (mount path order)", number, golden.Key, lastModel);
 				return false;
 			}
 			lastModel = golden.Key;
@@ -619,17 +661,20 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	// Update mode has nothing to write with: the record's writer was the runtime's code before the kernel, and today's
 	// runtime is the kernel this test checks. The lines are compared all the same.
 	const bool bUpdate = platform::GetEnvironmentValue("FRT_UPDATE_GOLDENS") == std::optional<FString>(FString("1"));
-	EXPECT_FALSE(bUpdate) << "MeshKernel-Demo.txt is a frozen record of the runtime's model import and GPU inputs before the model "
-		"kernel existed, written once by K9a's second commit; that code is the kernel now, so FRT_UPDATE_GOLDENS=1 would record the "
-		"kernel against itself: nothing is written, and the file is checked as it is";
+	EXPECT_FALSE(bUpdate)
+		<< "MeshKernel-Demo.txt is a frozen record of the runtime's model import and GPU inputs before the model "
+			"kernel existed, written once by K9a's second commit; that code is the kernel now, so FRT_UPDATE_GOLDENS=1 would record the "
+			"kernel against itself: nothing is written, and the file is checked as it is";
 
 	const CMountTable mounts = ResolveDemoMounts();
 	const std::vector<SModelFile> models = FindDemoModels(mounts);
-	ASSERT_FALSE(models.empty()) << "no glTF in " << FString::FromPath(paths::GetEngineDir() / "Templates" / "Demo").CStr();
+	ASSERT_FALSE(models.empty()) << "no glTF in "
+		<< FString::FromPath(paths::GetEngineDir() / "Templates" / "Demo").CStr();
 	const std::vector<STransientCall> transients = GetTransientCalls();
 
 	const std::optional<FString> goldenText = ReadGoldenText(GetGoldenPath());
-	ASSERT_TRUE(goldenText.has_value()) << "no golden at " << FString::FromPath(GetGoldenPath()).CStr() << " (a frozen record, committed by K9a)";
+	ASSERT_TRUE(goldenText.has_value()) << "no golden at " << FString::FromPath(GetGoldenPath()).CStr()
+		<< " (a frozen record, committed by K9a)";
 	std::vector<SGoldenLine> golden;
 	FString error;
 	ASSERT_TRUE(ReadGolden(goldenText->View(), golden, error)) << error.CStr();
@@ -658,8 +703,9 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	{
 		calls.push_back(call.Call);
 	}
-	EXPECT_EQ(goldenModels, committedModels) << "the golden's models are not Demo's committed glTFs: a removed model's lines go, and "
-		"a new model's lines are the kernel's (printed below), each in a commit that says so";
+	EXPECT_EQ(goldenModels, committedModels)
+		<< "the golden's models are not Demo's committed glTFs: a removed model's lines go, and "
+			"a new model's lines are the kernel's (printed below), each in a commit that says so";
 	EXPECT_EQ(goldenTransients, calls) << "the golden's transient meshes are not the templates' generator calls";
 
 	// Compare every line in golden order.
@@ -677,7 +723,8 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	{
 		lines.push_back(TransientLineThroughKernel(call));
 	}
-	ASSERT_EQ(lines.size(), golden.size()) << "the kernel gives " << lines.size() << " lines, the golden holds " << golden.size();
+	ASSERT_EQ(lines.size(), golden.size())
+		<< "the kernel gives " << lines.size() << " lines, the golden holds " << golden.size();
 	uint32 compared = 0u;
 	for (size_t i = 0u; i < lines.size(); ++i)
 	{
@@ -686,9 +733,11 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 		++compared;
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ golden   ] %u lines of %u models and %u transient meshes reproduced in full; %.2f s\n", compared,
+	std::printf(
+		"[ golden   ] %u lines of %u models and %u transient meshes reproduced in full; %.2f s\n", compared,
 		static_cast<uint32>(models.size()), static_cast<uint32>(transients.size()), seconds);
 }
+
 
 namespace
 {
@@ -707,10 +756,12 @@ struct SGltfMaterialFacts
 
 	[[nodiscard]] FString Fingerprint () const
 	{
-		return FString::Format("{} {} {} {} {} {} | {} | {} | {}", BaseColor[0], BaseColor[1], BaseColor[2], BaseColor[3], Metallic, Roughness,
-			BaseColorUri, NormalUri, MetallicRoughnessUri);
+		return FString::Format(
+			"{} {} {} {} {} {} | {} | {} | {}", BaseColor[0], BaseColor[1], BaseColor[2], BaseColor[3], Metallic,
+			Roughness, BaseColorUri, NormalUri, MetallicRoughnessUri);
 	}
 };
+
 
 // The image URI a texture info ({ "index": <texture> }) names through textures[index].source; empty without one.
 FString TextureUri (const reflect::HDataNode& Root, const reflect::HDataNode& TextureInfo)
@@ -720,12 +771,14 @@ FString TextureUri (const reflect::HDataNode& Root, const reflect::HDataNode& Te
 	{
 		return {};
 	}
-	const std::optional<int64> image = Root.FindChild("textures").GetValue(static_cast<uint32>(*texture)).FindChild("source").AsInt64();
+	const std::optional<int64> image =
+		Root.FindChild("textures").GetValue(static_cast<uint32>(*texture)).FindChild("source").AsInt64();
 	if (!image)
 	{
 		return {};
 	}
-	const std::optional<FStringView> uri = Root.FindChild("images").GetValue(static_cast<uint32>(*image)).FindChild("uri").AsText();
+	const std::optional<FStringView> uri =
+		Root.FindChild("images").GetValue(static_cast<uint32>(*image)).FindChild("uri").AsText();
 	return uri ? FString(*uri) : FString();
 }
 
@@ -739,7 +792,9 @@ std::vector<SGltfMaterialFacts> ReadGltfMaterialFacts (const std::filesystem::pa
 	}
 	reflect::CDataTree tree;
 	SDiagnostic diagnostic;
-	if (!reflect::ParseJson(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), tree, &diagnostic))
+	if (!reflect::ParseJson(
+		FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), tree,
+		&diagnostic))
 	{
 		Error = FString::Format("{}:{}: {}", diagnostic.Line, diagnostic.Column, diagnostic.Message);
 		return facts;
@@ -797,7 +852,8 @@ TEST(ModelKernelGoldenTest, TheAssimpMaterialOrderMatchesAssimp)
 
 		CGltfScene scene;
 		ASSERT_TRUE(ImportModelScene(model.File, scene, error)) << error.CStr();
-		ASSERT_EQ(scene.Get()->mNumMaterials, order->size() + 1u) << "Assimp imports the materials its retrieval reaches, then its default";
+		ASSERT_EQ(scene.Get()->mNumMaterials, order->size() + 1u)
+			<< "Assimp imports the materials its retrieval reaches, then its default";
 
 		// Assimp's material N is glTF material Order[N]: ImportMaterial(N)'s factors and texture URIs are that material's.
 		for (uint32 n = 0u; n < order->size(); ++n)
@@ -812,13 +868,15 @@ TEST(ModelKernelGoldenTest, TheAssimpMaterialOrderMatchesAssimp)
 			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.A, expected.BaseColor[3]) << what.CStr();
 			EXPECT_FLOAT_EQ(material.Metallic, expected.Metallic) << what.CStr();
 			EXPECT_FLOAT_EQ(material.Roughness, expected.Roughness) << what.CStr();
-			EXPECT_TRUE(IsTextureOfUri(material.BaseColorTexturePath, expected.BaseColorUri)) << what.CStr() << ": base colour '"
-				<< material.BaseColorTexturePath.CStr() << "', the glTF's '" << expected.BaseColorUri.CStr() << "'";
-			EXPECT_TRUE(IsTextureOfUri(material.NormalTexturePath, expected.NormalUri)) << what.CStr() << ": normal '"
-				<< material.NormalTexturePath.CStr() << "', the glTF's '" << expected.NormalUri.CStr() << "'";
-			EXPECT_TRUE(IsTextureOfUri(material.MetallicRoughnessTexturePath, expected.MetallicRoughnessUri)) << what.CStr()
-				<< ": metallic-roughness '" << material.MetallicRoughnessTexturePath.CStr() << "', the glTF's '"
-				<< expected.MetallicRoughnessUri.CStr() << "'";
+			EXPECT_TRUE(IsTextureOfUri(material.BaseColorTexturePath, expected.BaseColorUri))
+				<< what.CStr() << ": base colour '" << material.BaseColorTexturePath.CStr() << "', the glTF's '"
+				<< expected.BaseColorUri.CStr() << "'";
+			EXPECT_TRUE(IsTextureOfUri(material.NormalTexturePath, expected.NormalUri))
+				<< what.CStr() << ": normal '" << material.NormalTexturePath.CStr() << "', the glTF's '"
+				<< expected.NormalUri.CStr() << "'";
+			EXPECT_TRUE(IsTextureOfUri(material.MetallicRoughnessTexturePath, expected.MetallicRoughnessUri))
+				<< what.CStr() << ": metallic-roughness '" << material.MetallicRoughnessTexturePath.CStr()
+				<< "', the glTF's '" << expected.MetallicRoughnessUri.CStr() << "'";
 		}
 
 		// Sponza's order is not the document's, and its materials are told apart by these facts alone, so an order that
@@ -831,7 +889,8 @@ TEST(ModelKernelGoldenTest, TheAssimpMaterialOrderMatchesAssimp)
 				fingerprints.insert(fact.Fingerprint());
 			}
 			EXPECT_EQ(facts.size(), 25u);
-			EXPECT_EQ(fingerprints.size(), facts.size()) << "Sponza's 25 materials must differ in the facts compared, or the check is blind";
+			EXPECT_EQ(fingerprints.size(), facts.size())
+				<< "Sponza's 25 materials must differ in the facts compared, or the check is blind";
 			std::vector<uint32> identity(order->size());
 			for (uint32 n = 0u; n < identity.size(); ++n)
 			{

@@ -21,8 +21,9 @@ namespace frt
 struct Comp_Children
 {
 	EntityId FirstChild = InvalidEntity;
-	uint32   Count      = 0u;
+	uint32 Count = 0u;
 };
 }
+
 
 FRT_DECLARE_COMPONENT_NAMED(frt::Comp_Children, "Comp_Children");

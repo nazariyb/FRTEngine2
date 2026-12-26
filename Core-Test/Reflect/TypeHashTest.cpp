@@ -21,8 +21,18 @@ using namespace frt::reflect;
 
 namespace hashtest
 {
-enum class EKindA : uint8 { Light, Heavy };
-enum class EKindB : uint8 { Light, Massive };
+enum class EKindA : uint8
+{
+	Light,
+	Heavy
+};
+
+enum class EKindB : uint8
+{
+	Light,
+	Massive
+};
+
 
 struct SGolden
 {
@@ -36,6 +46,7 @@ struct SGolden
 	std::optional<int32> Maybe;
 };
 
+
 struct SPod
 {
 	int32 Count = 3;
@@ -44,6 +55,7 @@ struct SPod
 	bool bOn = true;
 	EKindA Kind = EKindA::Heavy;
 };
+
 
 // The same descriptor order as SPod, other C++ member order.
 struct SPodReordered
@@ -55,6 +67,7 @@ struct SPodReordered
 	int32 Count = 3;
 };
 
+
 // SPod with another default.
 struct SPodOtherDefault
 {
@@ -65,9 +78,19 @@ struct SPodOtherDefault
 	EKindA Kind = EKindA::Heavy;
 };
 
+
 // SPod with a positive zero where SZeroNegative has a negative one.
-struct SZeroPositive { double Value = 0.0; };
-struct SZeroNegative { double Value = -0.0; };
+struct SZeroPositive
+{
+	double Value = 0.0;
+};
+
+
+struct SZeroNegative
+{
+	double Value = -0.0;
+};
+
 
 struct SWithNotes
 {
@@ -75,21 +98,25 @@ struct SWithNotes
 	FString Notes;
 };
 
+
 struct SWithoutNotes
 {
 	int32 Count = 3;
 };
+
 
 struct SEnumUser
 {
 	EKindB Kind = EKindB::Light;
 };
 
+
 struct SKeyedMode
 {
 	FString Name;
 	int32 Rate = 0;
 };
+
 
 // A keyed array whose default elements are out of key order: its cook hashes must not depend on editor data.
 struct SKeyedGolden
@@ -98,9 +125,16 @@ struct SKeyedGolden
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(hashtest::EKindA, FRT_ENUM_ENTRY(hashtest::EKindA, Light), FRT_ENUM_ENTRY(hashtest::EKindA, Heavy));
+
+FRT_DECLARE_ENUM_REFLECTION(
+	hashtest::EKindA,
+	FRT_ENUM_ENTRY(hashtest::EKindA, Light),
+	FRT_ENUM_ENTRY(hashtest::EKindA, Heavy));
 FRT_DECLARE_TYPE(hashtest::EKindA, "HashTest.Kind");
-FRT_DECLARE_ENUM_REFLECTION(hashtest::EKindB, FRT_ENUM_ENTRY(hashtest::EKindB, Light), FRT_ENUM_ENTRY(hashtest::EKindB, Massive));
+FRT_DECLARE_ENUM_REFLECTION(
+	hashtest::EKindB,
+	FRT_ENUM_ENTRY(hashtest::EKindB, Light),
+	FRT_ENUM_ENTRY(hashtest::EKindB, Massive));
 FRT_DECLARE_TYPE(hashtest::EKindB, "HashTest.Kind");
 
 FRT_DECLARE_TYPE(hashtest::SGolden, "HashTest.Golden");
@@ -193,8 +227,10 @@ struct SHashRegistry
 
 	explicit SHashRegistry (const STypeDesc* Desc)
 	{
-		const STypeDesc* const builtins[] = { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc,
-			&UInt8TypeDesc, &UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc };
+		const STypeDesc* const builtins[] = {
+			&BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc,
+			&UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc
+		};
 		for (const STypeDesc* builtin : builtins)
 		{
 			(void)Registry->RegisterCore(*builtin);
@@ -207,6 +243,7 @@ struct SHashRegistry
 
 	[[nodiscard]] const SSchemaRecord& Schema () const { return Registry->Get(Type)->Schema; }
 };
+
 
 FString Hex (const hash::SContentHash& Hash)
 {
@@ -248,7 +285,8 @@ TEST(TypeHashTest, TheCookVariantLeavesEditorOnlyFieldsOut)
 	EXPECT_EQ(with.Schema().SchemaHashCook, without.Schema().SchemaHashCook);
 	EXPECT_NE(with.Schema().SchemaHashDev, with.Schema().SchemaHashCook);
 	// The cook-variant default image has no EditorOnly field either.
-	EXPECT_EQ(with.Registry->Get(with.Type)->DefaultImage.size(), without.Registry->Get(without.Type)->DefaultImage.size());
+	EXPECT_EQ(
+		with.Registry->Get(with.Type)->DefaultImage.size(), without.Registry->Get(without.Type)->DefaultImage.size());
 }
 
 TEST(TypeHashTest, TheSchemaHashClosesOverAnEnumsEntries)
@@ -278,8 +316,10 @@ TEST(TypeHashTest, TheHashEncodingsAreFrozen)
 
 	// The default image itself: Count 3, Scale 1.5f, Ratio -0.0 as +0.0, bOn, Kind Heavy, "golden", no List items, no
 	// Maybe, then no references.
-	const std::vector<uint8> expectedImage { 3u, 0u, 0u, 0u, 0x00u, 0x00u, 0xC0u, 0x3Fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u,
-		6u, 0u, 0u, 0u, 'g', 'o', 'l', 'd', 'e', 'n', 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+	const std::vector<uint8> expectedImage {
+		3u, 0u, 0u, 0u, 0x00u, 0x00u, 0xC0u, 0x3Fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 6u, 0u, 0u, 0u, 'g', 'o',
+		'l', 'd', 'e', 'n', 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+	};
 	const std::span<const uint8> image = golden.Registry->Get(golden.Type)->DefaultImage;
 	EXPECT_EQ(std::vector<uint8>(image.begin(), image.end()), expectedImage);
 

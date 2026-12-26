@@ -22,15 +22,18 @@ public:
 
 	constexpr TVector2 ()
 		: x(0)
-		, y(0) {}
+		, y(0)
+	{}
 
 	constexpr explicit TVector2 (Real F)
 		: x(F)
-		, y(F) {}
+		, y(F)
+	{}
 
 	constexpr TVector2 (Real X, Real Y)
 		: x(X)
-		, y(Y) {}
+		, y(Y)
+	{}
 
 	TVector2 (const TVector2<Real>&) = default;
 	TVector2 (TVector2<Real>&&) = default;
@@ -49,28 +52,28 @@ public:
 	TVector2<Real>& operator*= (const Real& Rhs);
 	TVector2<Real>& operator/= (const Real& Rhs);
 
-	template<concepts::Numerical N>
-	friend constexpr TVector2<N> operator+(const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
-	template<concepts::Numerical N>
-	friend constexpr TVector2<N> operator-(const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
-	template<concepts::Numerical N>
-	friend constexpr TVector2<N> operator*(const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
-	template<concepts::Numerical N>
-	friend constexpr TVector2<N> operator/(const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<L> operator+(const TVector2<L>& Lhs, const R& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<L> operator-(const TVector2<L>& Lhs, const R& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<L> operator*(const TVector2<L>& Lhs, const R& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<L> operator/(const TVector2<L>& Lhs, const R& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<R> operator+(const L& Lhs, const TVector2<R>& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<R> operator-(const L& Lhs, const TVector2<R>& Rhs) noexcept;
-	template<concepts::Numerical L, concepts::Numerical R>
-	constexpr friend TVector2<R> operator*(const L& Lhs, const TVector2<R>& Rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector2<N> operator+ (const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector2<N> operator- (const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector2<N> operator* (const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
+	template <concepts::Numerical N>
+	friend constexpr TVector2<N> operator/ (const TVector2<N>& Lhs, const TVector2<N>& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<L> operator+ (const TVector2<L>& Lhs, const R& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<L> operator- (const TVector2<L>& Lhs, const R& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<L> operator* (const TVector2<L>& Lhs, const R& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<L> operator/ (const TVector2<L>& Lhs, const R& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<R> operator+ (const L& Lhs, const TVector2<R>& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<R> operator- (const L& Lhs, const TVector2<R>& Rhs) noexcept;
+	template <concepts::Numerical L, concepts::Numerical R>
+	constexpr friend TVector2<R> operator* (const L& Lhs, const TVector2<R>& Rhs) noexcept;
 
 	TVector2<T>& NormalizeUnsafe ();
 	TVector2<T> GetNormalizedUnsafe () const;
@@ -103,7 +106,7 @@ public:
 	static Real DistSquared (const TVector2<Real>& Lhs, const TVector2<Real>& Rhs);
 
 	FString ToString () const;
-	template<concepts::Numerical N> friend std::ostream& operator << (std::ostream& Stream, const TVector2<N>& Vector);
+	template <concepts::Numerical N> friend std::ostream& operator<< (std::ostream& Stream, const TVector2<N>& Vector);
 
 	FRT_CORE_API static const TVector2<Real> ZeroVector;
 	FRT_CORE_API static const TVector2<Real> OneVector;
@@ -364,14 +367,14 @@ Real TVector2<Real>::DistSquared (const TVector2<Real>& Lhs, const TVector2<Real
 	return Lhs.DistSquared(Rhs);
 }
 
-template <concepts::Numerical T> 
+template <concepts::Numerical T>
 FString TVector2<T>::ToString () const
 {
 	return FString::Format("({}, {})", x, y);
 }
 
 template <concepts::Numerical N>
-std::ostream& operator << (std::ostream& Stream, const TVector2<N>& Vector)
+std::ostream& operator<< (std::ostream& Stream, const TVector2<N>& Vector)
 {
 	return Stream << Vector.ToString();
 }

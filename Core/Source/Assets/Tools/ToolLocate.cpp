@@ -14,6 +14,7 @@ namespace
 // Nesting deeper than this in a .vdf is not Steam's: the parse stops there (a hostile file never recurses without end).
 constexpr uint32 VdfMaxDepth = 16u;
 
+
 // libraryfolders.vdf's tokens: quoted strings (escapes undone), bare words, braces; "//" comments skipped.
 class CVdfTokenizer
 {
@@ -27,7 +28,9 @@ public:
 		Fault,   // an unterminated quoted string
 	};
 
-	explicit CVdfTokenizer (FStringView InText) : Text(InText) {}
+	explicit CVdfTokenizer (FStringView InText)
+		: Text(InText)
+	{}
 
 	EToken Next (FString& Out)
 	{
@@ -63,12 +66,15 @@ public:
 					const char e = Text[At++];
 					switch (e)
 					{
-					case '\\': Out += '\\'; break;
-					case '"': Out += '"'; break;
-					case 'n': Out += '\n'; break;
-					case 't': Out += '\t'; break;
-					// Not an escape KeyValues knows: kept as written.
-					default: Out += '\\'; Out += e; break;
+						case '\\': Out += '\\'; break;
+						case '"': Out += '"'; break;
+						case 'n': Out += '\n'; break;
+						case 't': Out += '\t'; break;
+						// Not an escape KeyValues knows: kept as written.
+						default:
+							Out += '\\';
+							Out += e;
+							break;
 					}
 					continue;
 				}
@@ -121,6 +127,7 @@ private:
 	uint32 At = 0u;
 };
 
+
 [[nodiscard]] bool EqualsIgnoreCase (FStringView A, FStringView B) noexcept
 {
 	return A.Equals<ESearchCase::IgnoreCase>(B);
@@ -136,7 +143,11 @@ private:
  * the keys of the blocks it is in: ["libraryfolders"] for a library's numbered entry, ["libraryfolders", "<n>"] inside
  * one. False after a fault (the caller stops).
  */
-bool ParseVdfBlock (CVdfTokenizer& Tokens, uint32 Depth, std::vector<FString>& Path, std::vector<std::filesystem::path>& Out)
+bool ParseVdfBlock (
+	CVdfTokenizer& Tokens,
+	uint32 Depth,
+	std::vector<FString>& Path,
+	std::vector<std::filesystem::path>& Out)
 {
 	FString key;
 	FString value;
@@ -177,7 +188,7 @@ bool ParseVdfBlock (CVdfTokenizer& Tokens, uint32 Depth, std::vector<FString>& P
 		}
 		const bool bInLibraries = !Path.empty() && EqualsIgnoreCase(Path[0], "libraryfolders");
 		const bool bLibraryPath = bInLibraries && Path.size() == 2u && EqualsIgnoreCase(key, "path");   // Steam since 2021
-		const bool bOldLibrary = bInLibraries && Path.size() == 1u && IsAllDigits(key);                  // Steam before
+		const bool bOldLibrary = bInLibraries && Path.size() == 1u && IsAllDigits(key);                 // Steam before
 		if ((bLibraryPath || bOldLibrary) && !value.IsEmpty())
 		{
 			if (const std::optional<std::filesystem::path> path = FStringView(value).TryToPath(); path.has_value())
@@ -216,7 +227,8 @@ std::vector<std::filesystem::path> ListSteamLibraries (const std::filesystem::pa
 {
 	const std::filesystem::path root = platform::NormalizePath(SteamRoot);
 	std::vector<std::filesystem::path> listed;
-	if (const std::optional<FString> text = platform::ReadFileText(root / "steamapps" / "libraryfolders.vdf"); text.has_value())
+	if (const std::optional<FString> text = platform::ReadFileText(root / "steamapps" / "libraryfolders.vdf");
+		text.has_value())
 	{
 		listed = ParseSteamLibraryFolders(*text);
 	}
@@ -228,12 +240,17 @@ std::vector<std::filesystem::path> ListSteamLibraries (const std::filesystem::pa
 			return;   // a library is a folder somewhere: a relative one names nothing
 		}
 		const std::filesystem::path normal = platform::NormalizePath(Library);
-		if (std::none_of(libraries.begin(), libraries.end(), [&normal] (const std::filesystem::path& Known) { return IsSamePath(Known, normal); }))
+		if (std::none_of(
+			libraries.begin(), libraries.end(),
+			[&normal] (const std::filesystem::path& Known) { return IsSamePath(Known, normal); }))
 		{
 			libraries.push_back(normal);
 		}
 	};
-	if (std::none_of(listed.begin(), listed.end(), [&root] (const std::filesystem::path& Library) { return Library.is_absolute() && IsSamePath(Library, root); }))
+	if (std::none_of(listed.begin(), listed.end(), [&root] (const std::filesystem::path& Library)
+		{
+			return Library.is_absolute() && IsSamePath(Library, root);
+		}))
 	{
 		add(root);
 	}
@@ -244,7 +261,10 @@ std::vector<std::filesystem::path> ListSteamLibraries (const std::filesystem::pa
 	return libraries;
 }
 
-std::vector<SToolCandidate> FindToolCandidates (const SToolInstallLayout& Layout, const SToolSearchRoots& Roots, FToolVersionQuery GetVersion)
+std::vector<SToolCandidate> FindToolCandidates (
+	const SToolInstallLayout& Layout,
+	const SToolSearchRoots& Roots,
+	FToolVersionQuery GetVersion)
 {
 	std::vector<SToolCandidate> candidates;
 	const std::filesystem::path exeName = Layout.ExeName.ToPath();
@@ -256,7 +276,9 @@ std::vector<SToolCandidate> FindToolCandidates (const SToolInstallLayout& Layout
 		{
 			return;
 		}
-		if (std::any_of(candidates.begin(), candidates.end(), [&exe] (const SToolCandidate& Known) { return IsSamePath(Known.Exe, exe); }))
+		if (std::any_of(
+			candidates.begin(), candidates.end(),
+			[&exe] (const SToolCandidate& Known) { return IsSamePath(Known.Exe, exe); }))
 		{
 			return;
 		}
@@ -287,7 +309,8 @@ std::vector<SToolCandidate> FindToolCandidates (const SToolInstallLayout& Layout
 	{
 		for (const std::filesystem::path& library : ListSteamLibraries(*Roots.SteamRoot))
 		{
-			add(library / "steamapps" / "common" / Layout.SteamAppFolder.ToPath() / exeName, EToolCandidateSource::Steam);
+			add(library / "steamapps" / "common" / Layout.SteamAppFolder.ToPath() / exeName,
+				EToolCandidateSource::Steam);
 		}
 	}
 
@@ -303,8 +326,12 @@ std::vector<SToolCandidate> FindToolCandidates (const SToolInstallLayout& Layout
 	return candidates;
 }
 
-SToolLocation LocateToolExecutable (const SExternalToolInfo& Tool, FStringView ExplicitExe, const SToolInstallLayout& Layout,
-	const SToolSearchRoots& Roots, FToolVersionQuery GetVersion)
+SToolLocation LocateToolExecutable (
+	const SExternalToolInfo& Tool,
+	FStringView ExplicitExe,
+	const SToolInstallLayout& Layout,
+	const SToolSearchRoots& Roots,
+	FToolVersionQuery GetVersion)
 {
 	SToolLocation location;
 	if (!ExplicitExe.IsEmpty())
@@ -314,7 +341,8 @@ SToolLocation LocateToolExecutable (const SExternalToolInfo& Tool, FStringView E
 		const std::optional<platform::SFileStat> stat = exe.has_value() ? platform::Stat(*exe) : std::nullopt;
 		if (!stat.has_value() || stat->bDirectory)
 		{
-			location.Reason = FString::Format("{} not found at {} ([Tools] {})", Tool.Name, ExplicitExe, Tool.ExeSetting);
+			location.Reason =
+				FString::Format("{} not found at {} ([Tools] {})", Tool.Name, ExplicitExe, Tool.ExeSetting);
 			return location;
 		}
 		location.Exe = platform::NormalizePath(*exe);
@@ -332,7 +360,8 @@ SToolLocation LocateToolExecutable (const SExternalToolInfo& Tool, FStringView E
 	}
 	if (location.Version.has_value() && CompareFileVersions(*location.Version, Layout.MinVersion) < 0)
 	{
-		location.Reason = FString::Format("{} {} is older than {} ({})", Tool.Name, FormatFileVersion(*location.Version),
+		location.Reason = FString::Format(
+			"{} {} is older than {} ({})", Tool.Name, FormatFileVersion(*location.Version),
 			FormatFileVersion(Layout.MinVersion), FString::FromPath(location.Exe));
 		return location;
 	}

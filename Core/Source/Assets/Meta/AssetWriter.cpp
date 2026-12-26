@@ -162,19 +162,17 @@ using FPathRoles = std::unordered_map<FString, bool>;   // folded path -> a Move
 {
 	switch (Step.Prior)
 	{
-	case EAssetOpPrior::Absent:
-		return !ExistsInAnySpelling(Path, bCaseSensitive);
-	case EAssetOpPrior::Holds:
-	{
-		if (!Exists(Path))
+		case EAssetOpPrior::Absent: return !ExistsInAnySpelling(Path, bCaseSensitive);
+		case EAssetOpPrior::Holds:
 		{
-			return false;
+			if (!Exists(Path))
+			{
+				return false;
+			}
+			const std::optional<std::vector<uint8>> held = platform::ReadFileBytes(Path);
+			return held.has_value() && hash::HashContent(*held) == Step.PriorHash;
 		}
-		const std::optional<std::vector<uint8>> held = platform::ReadFileBytes(Path);
-		return held.has_value() && hash::HashContent(*held) == Step.PriorHash;
-	}
-	case EAssetOpPrior::Unchecked:
-		return true;
+		case EAssetOpPrior::Unchecked: return true;
 	}
 	return false;
 }
@@ -187,6 +185,7 @@ void AppendUnique (std::vector<FString>& Out, FStringView Path)
 	}
 }
 
+
 // Paths grouped by provider, in the order each provider first appears: one call per provider.
 template <typename T>
 struct SProviderBatch
@@ -194,6 +193,7 @@ struct SProviderBatch
 	IVcsProvider* Provider = nullptr;
 	std::vector<T> Items;
 };
+
 
 template <typename T>
 void AddToBatch (std::vector<SProviderBatch<T>>& Batches, IVcsProvider* Provider, T Item)
@@ -224,15 +224,17 @@ struct CAssetWriter::SPlan
 {
 	struct SStep
 	{
-		std::filesystem::path From;      // Path, absolute
-		std::filesystem::path To;        // ToPath, absolute (CopyFile, Move)
+		std::filesystem::path From;   // Path, absolute
+		std::filesystem::path To;     // ToPath, absolute (CopyFile, Move)
 		IVcsProvider* Provider = nullptr;
 	};
 
+
 	SOpJournalEntry Entry;
-	std::vector<SStep> Steps;            // beside Entry.Op.Steps
-	std::vector<FString> CheckOut;       // mount paths
+	std::vector<SStep> Steps;        // beside Entry.Op.Steps
+	std::vector<FString> CheckOut;   // mount paths
 };
+
 
 namespace
 {
@@ -252,7 +254,9 @@ namespace
 
 [[nodiscard]] bool IsWrittenBy (std::span<const SAssetOpStep> Steps, FStringView Path)
 {
-	return std::any_of(Steps.begin(), Steps.end(), [&Path] (const SAssetOpStep& Step) { return IsWrite(Step.Kind) && GetWriteTarget(Step) == Path; });
+	return std::any_of(
+		Steps.begin(), Steps.end(),
+		[&Path] (const SAssetOpStep& Step) { return IsWrite(Step.Kind) && GetWriteTarget(Step) == Path; });
 }
 }
 
@@ -262,8 +266,7 @@ CAssetWriter::CAssetWriter (SAssetWriterDesc InDesc)
 	, NormalizedOwnerRoot(platform::NormalizePath(Desc.OwnerRoot))
 	, NoneProvider(std::make_unique<CNoneVcsProvider>())
 	, Journal(GetOpJournalPath(Desc.OwnerRoot))
-{
-}
+{}
 
 CAssetWriter::~CAssetWriter () = default;
 
@@ -319,13 +322,13 @@ std::optional<SOpJournalEntry> CAssetWriter::GetUnfinished () const
 	return std::move(contents.Unfinished);
 }
 
-void CAssetWriter::SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void ()> OnStop)
+void CAssetWriter::SetStopAfterStepForTest (uint32 Steps, TUniqueFunction<void()> OnStop)
 {
 	StopAfterStep = Steps;
 	OnStopForTest = std::move(OnStop);
 }
 
-void CAssetWriter::SetBeforeRunForTest (TUniqueFunction<void (const SAssetOp&)> OnRun)
+void CAssetWriter::SetBeforeRunForTest (TUniqueFunction<void(const SAssetOp&)> OnRun)
 {
 	OnRunForTest = std::move(OnRun);
 }
@@ -338,15 +341,21 @@ void CAssetWriter::SetBeforeRunForTest (TUniqueFunction<void (const SAssetOp&)> 
  * KeepAlias) or one paired by the fold on a case-sensitive mount ("rock.PNG.meta" beside "Rock.png") is what was asked
  * for.
  */
-FString CAssetWriter::GetStaleReason (const SAssetOpStep& Step, const std::filesystem::path& Target, const std::optional<std::filesystem::path>& Source) const
+FString CAssetWriter::GetStaleReason (
+	const SAssetOpStep& Step,
+	const std::filesystem::path& Target,
+	const std::optional<std::filesystem::path>& Source) const
 {
 	FStringView mountName;
 	FStringView relative;
 	const SMount* mount = Desc.Mounts != nullptr && SplitMountPath(Step.Path, mountName, relative)
-		? Desc.Mounts->Find(mountName) : nullptr;
+		? Desc.Mounts->Find(mountName)
+		: nullptr;
 	if (!HoldsPrior(Target, Step, mount != nullptr && mount->Volume.bCaseSensitive))
 	{
-		return Step.Prior == EAssetOpPrior::Absent ? FString("another file is there now") : FString("it changed, or is gone, since it was planned");
+		return Step.Prior == EAssetOpPrior::Absent
+			? FString("another file is there now")
+			: FString("it changed, or is gone, since it was planned");
 	}
 	if (Step.Prior == EAssetOpPrior::Absent && Source.has_value() && !Exists(*Source))
 	{
@@ -378,7 +387,8 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 			{
 				++end;
 			}
-			std::stable_partition(steps.begin() + static_cast<ptrdiff_t>(begin), steps.begin() + static_cast<ptrdiff_t>(end),
+			std::stable_partition(
+				steps.begin() + static_cast<ptrdiff_t>(begin), steps.begin() + static_cast<ptrdiff_t>(end),
 				[] (const SAssetOpStep& Step) { return GetMetaSource(GetWriteTarget(Step)).has_value(); });
 			begin = end == begin ? begin + 1u : end;
 		}
@@ -400,20 +410,24 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 	{
 		if (step.Kind == EAssetOpStep::CopyFile)
 		{
-			return Failure(FString::Format("cannot copy '{}': copies are not run before duplicate (M11) settles what a replay does when "
-				"'{}' is taken meanwhile", ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
+			return Failure(FString::Format(
+				"cannot copy '{}': copies are not run before duplicate (M11) settles what a replay does when "
+				"'{}' is taken meanwhile",
+				ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
 		}
 		if (!bReplay)
 		{
 			FString again;
 			if (!ClaimRoles(roles, step, again))
 			{
-				return Failure(FString::Format("'{}' is touched twice by the operation '{}', which a replay could not redo safely",
+				return Failure(FString::Format(
+					"'{}' is touched twice by the operation '{}', which a replay could not redo safely",
 					ToDisplayText(again), Op.Verb));
 			}
 			if (step.Kind == EAssetOpStep::WriteFile && !FitsOpJournalFrame(step))
 			{
-				return Failure(FString::Format("cannot write '{}': its {} bytes are past what the operation journal holds in one step",
+				return Failure(FString::Format(
+					"cannot write '{}': its {} bytes are past what the operation journal holds in one step",
 					ToDisplayText(step.Path), step.Bytes.size()));
 			}
 		}
@@ -421,19 +435,24 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		SPlan::SStep planned;
 		if (!Resolve(step.Path, planned.From, planned.Provider))
 		{
-			return Failure(FString::Format("'{}' names no file in a mount of '{}'", ToDisplayText(step.Path), ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
+			return Failure(FString::Format(
+				"'{}' names no file in a mount of '{}'", ToDisplayText(step.Path),
+				ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
 		}
 		if (step.Kind == EAssetOpStep::Move)
 		{
 			IVcsProvider* toProvider = nullptr;
 			if (!Resolve(step.ToPath, planned.To, toProvider))
 			{
-				return Failure(FString::Format("'{}' names no file in a mount of '{}'", ToDisplayText(step.ToPath), ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
+				return Failure(FString::Format(
+					"'{}' names no file in a mount of '{}'", ToDisplayText(step.ToPath),
+					ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
 			}
 			if (toProvider != planned.Provider)
 			{
 				Report.bRefusedByVcs = true;
-				return Failure(FString::Format("cannot move '{}' to '{}': they are under different version control", ToDisplayText(step.Path),
+				return Failure(FString::Format(
+					"cannot move '{}' to '{}': they are under different version control", ToDisplayText(step.Path),
 					ToDisplayText(step.ToPath)));
 			}
 		}
@@ -441,70 +460,78 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		const bool bTouched = std::find(touched.begin(), touched.end(), step.Path) != touched.end();
 		switch (step.Kind)
 		{
-		case EAssetOpStep::WriteFile:
-			step.Hash = hash::HashContent(step.Bytes);
-			if (!bReplay && !bTouched && HoldsBytes(planned.From, step.Bytes))
-			{
-				++Report.StepsSkipped;   // the bytes are there already: no write, no check-out
-				continue;
-			}
-			if (!bReplay)
-			{
-				// The precondition, under the names the target and a meta's source have before this op's Moves, checked
-				// before anything is asked or logged. A source the op writes itself is not looked for.
-				if (step.Prior == EAssetOpPrior::Unchecked)
+			case EAssetOpStep::WriteFile:
+				step.Hash = hash::HashContent(step.Bytes);
+				if (!bReplay && !bTouched && HoldsBytes(planned.From, step.Bytes))
 				{
-					return Failure(FString::Format("cannot write '{}': the operation '{}' does not say what the file held when it was planned",
-						ToDisplayText(step.Path), Op.Verb));
+					++Report.StepsSkipped;   // the bytes are there already: no write, no check-out
+					continue;
 				}
-				const std::span<const SAssetOpStep> earlier(Out.Entry.Op.Steps);
-				IVcsProvider* provider = nullptr;
-				std::optional<std::filesystem::path> source;
-				if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
-					sourcePath.has_value() && std::find(written.begin(), written.end(), *sourcePath) == written.end())
+				if (!bReplay)
 				{
-					std::filesystem::path absolute;
-					if (Resolve(GetNameBefore(earlier, earlier.size(), *sourcePath), absolute, provider))
+					// The precondition, under the names the target and a meta's source have before this op's Moves, checked
+					// before anything is asked or logged. A source the op writes itself is not looked for.
+					if (step.Prior == EAssetOpPrior::Unchecked)
 					{
-						source = std::move(absolute);
+						return Failure(FString::Format(
+							"cannot write '{}': the operation '{}' does not say what the file held when it was planned",
+							ToDisplayText(step.Path), Op.Verb));
+					}
+					const std::span<const SAssetOpStep> earlier(Out.Entry.Op.Steps);
+					IVcsProvider* provider = nullptr;
+					std::optional<std::filesystem::path> source;
+					if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
+						sourcePath.has_value()
+						&& std::find(written.begin(), written.end(), *sourcePath) == written.end())
+					{
+						std::filesystem::path absolute;
+						if (Resolve(GetNameBefore(earlier, earlier.size(), *sourcePath), absolute, provider))
+						{
+							source = std::move(absolute);
+						}
+					}
+					std::filesystem::path target;
+					const bool bResolved = Resolve(GetNameBefore(earlier, earlier.size(), step.Path), target, provider);
+					// A folder where the file goes is no file that arrived since the plan: the next plan would read the
+					// same and plan the same, so it is refused, as a write over it was before preconditions.
+					if (const std::optional<platform::SFileStat> held =
+						bResolved ? platform::Stat(target) : std::nullopt;
+						held.has_value() && held->bDirectory)
+					{
+						return Failure(
+							FString::Format("cannot write '{}': a folder is there", ToDisplayText(step.Path)));
+					}
+					const FString reason =
+						bResolved ? GetStaleReason(step, target, source) : FString("it names no file");
+					if (!reason.IsEmpty())
+					{
+						log::Info(
+							log::Assets, "The operation '{}' does not write '{}': {}.", Op.Verb,
+							ToDisplayText(step.Path), reason);
+						stale.push_back(step.Path);
 					}
 				}
-				std::filesystem::path target;
-				const bool bResolved = Resolve(GetNameBefore(earlier, earlier.size(), step.Path), target, provider);
-				// A folder where the file goes is no file that arrived since the plan: the next plan would read the
-				// same and plan the same, so it is refused, as a write over it was before preconditions.
-				if (const std::optional<platform::SFileStat> held = bResolved ? platform::Stat(target) : std::nullopt;
-					held.has_value() && held->bDirectory)
+				break;
+			case EAssetOpStep::Move:
+				if (!bReplay && step.Path != step.ToPath)
 				{
-					return Failure(FString::Format("cannot write '{}': a folder is there", ToDisplayText(step.Path)));
+					const std::optional<platform::SFileStat> from = platform::Stat(planned.From);
+					if (!from.has_value() || from->bDirectory)
+					{
+						return Failure(
+							FString::Format("cannot move '{}': it does not exist", ToDisplayText(step.Path)));
+					}
+					// The same file in another spelling is a case-only rename, not an occupied target.
+					const std::optional<platform::SFileStat> to = platform::Stat(planned.To);
+					if (to.has_value() && !(to->Identity == from->Identity))
+					{
+						return Failure(FString::Format(
+							"cannot move '{}': '{}' exists", ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
+					}
 				}
-				const FString reason = bResolved ? GetStaleReason(step, target, source) : FString("it names no file");
-				if (!reason.IsEmpty())
-				{
-					log::Info(log::Assets, "The operation '{}' does not write '{}': {}.", Op.Verb, ToDisplayText(step.Path), reason);
-					stale.push_back(step.Path);
-				}
-			}
-			break;
-		case EAssetOpStep::Move:
-			if (!bReplay && step.Path != step.ToPath)
-			{
-				const std::optional<platform::SFileStat> from = platform::Stat(planned.From);
-				if (!from.has_value() || from->bDirectory)
-				{
-					return Failure(FString::Format("cannot move '{}': it does not exist", ToDisplayText(step.Path)));
-				}
-				// The same file in another spelling is a case-only rename, not an occupied target.
-				const std::optional<platform::SFileStat> to = platform::Stat(planned.To);
-				if (to.has_value() && !(to->Identity == from->Identity))
-				{
-					return Failure(FString::Format("cannot move '{}': '{}' exists", ToDisplayText(step.Path), ToDisplayText(step.ToPath)));
-				}
-			}
-			break;
-		case EAssetOpStep::CopyFile:
-		case EAssetOpStep::Trash:
-			break;
+				break;
+			case EAssetOpStep::CopyFile:
+			case EAssetOpStep::Trash: break;
 		}
 
 		AppendUnique(touched, step.Path);
@@ -520,8 +547,10 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 		// Half an op is never run on the first try: the losers of one ReGuid set reference each other.
 		Report.bStale = true;
 		Report.Changed = std::move(stale);
-		return Failure(FString::Format("'{}' changed since the operation '{}' was planned, so nothing was written: it is planned again from what "
-			"is there now", ToDisplayText(Report.Changed.front()), Op.Verb));
+		return Failure(FString::Format(
+			"'{}' changed since the operation '{}' was planned, so nothing was written: it is planned again from what "
+			"is there now",
+			ToDisplayText(Report.Changed.front()), Op.Verb));
 	}
 
 	// CheckOut: each written file as it is named before the op (walking back through the Moves before it), and its pair.
@@ -569,7 +598,8 @@ SVcsResult CAssetWriter::Prepare (const SAssetOp& Op, bool bReplay, SPlan& Out, 
 				continue;
 			}
 			const FString& target = GetWriteTarget(kept[index]);
-			const std::filesystem::path& absolute = kept[index].Kind == EAssetOpStep::CopyFile ? Out.Steps[index].To : Out.Steps[index].From;
+			const std::filesystem::path& absolute =
+				kept[index].Kind == EAssetOpStep::CopyFile ? Out.Steps[index].To : Out.Steps[index].From;
 			bool bMovedHere = false;
 			for (size_t back = 0u; back < index; ++back)
 			{
@@ -621,7 +651,7 @@ SVcsResult CAssetWriter::StopForTest (SAssetWriteReport& Report)
 {
 	StopAfterStep = ~0u;
 	Report.bLeftUnfinished = true;
-	TUniqueFunction<void ()> onStop = std::move(OnStopForTest);
+	TUniqueFunction<void()> onStop = std::move(OnStopForTest);
 	if (onStop)
 	{
 		onStop();
@@ -673,12 +703,14 @@ SVcsResult CAssetWriter::Execute (const SPlan& Plan, SAssetWriteReport& Report)
 					}
 					if (!bFromThere && !Exists(one.From))
 					{
-						log::Warning(log::Assets, "The operation '{}' cannot move '{}' to '{}': the file is gone.", Plan.Entry.Op.Verb,
-							ToDisplayText(steps[at].Path), ToDisplayText(steps[at].ToPath));
+						log::Warning(
+							log::Assets, "The operation '{}' cannot move '{}' to '{}': the file is gone.",
+							Plan.Entry.Op.Verb, ToDisplayText(steps[at].Path), ToDisplayText(steps[at].ToPath));
 						++Report.StepsSkipped;
 						continue;
 					}
-					AddToBatch(moves, one.Provider, SVcsMove { FString::FromPath(one.From), FString::FromPath(one.To) });
+					AddToBatch(
+						moves, one.Provider, SVcsMove { FString::FromPath(one.From), FString::FromPath(one.To) });
 				}
 				else
 				{
@@ -733,7 +765,8 @@ SVcsResult CAssetWriter::Execute (const SPlan& Plan, SAssetWriteReport& Report)
 			continue;
 		}
 		std::optional<std::filesystem::path> source;
-		if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path); sourcePath.has_value() && !IsWrittenBy(steps, *sourcePath))
+		if (const std::optional<FStringView> sourcePath = GetMetaSource(step.Path);
+			sourcePath.has_value() && !IsWrittenBy(steps, *sourcePath))
 		{
 			std::filesystem::path absolute;
 			IVcsProvider* provider = nullptr;
@@ -757,7 +790,9 @@ SVcsResult CAssetWriter::Execute (const SPlan& Plan, SAssetWriteReport& Report)
 		}
 		if (!reason.IsEmpty())
 		{
-			log::Warning(log::Assets, "The operation '{}' left '{}' as it is: {}.", Plan.Entry.Op.Verb, ToDisplayText(step.Path), reason);
+			log::Warning(
+				log::Assets, "The operation '{}' left '{}' as it is: {}.", Plan.Entry.Op.Verb, ToDisplayText(step.Path),
+				reason);
 			Report.bStale = true;
 			Report.Changed.push_back(step.Path);
 			++Report.StepsSkipped;
@@ -811,8 +846,9 @@ SVcsResult CAssetWriter::Execute (const SPlan& Plan, SAssetWriteReport& Report)
 	if (!Journal.End(Plan.Entry.Op.Id, &error))
 	{
 		// Every step is done; the log then holds a finished op or one whose replay changes nothing.
-		log::Warning(log::Assets, "The operation journal '{}' could not be closed: {}", ToDisplayText(FString::FromPath(Journal.GetPath())),
-			ToDisplayText(error));
+		log::Warning(
+			log::Assets, "The operation journal '{}' could not be closed: {}",
+			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error));
 	}
 	return {};
 }
@@ -829,7 +865,8 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	OutReport = SAssetWriteReport();
 	if (!Desc.bHoldsLock)
 	{
-		return Failure(FString::Format("this process does not hold the writer lock of '{}', so it writes nothing",
+		return Failure(FString::Format(
+			"this process does not hold the writer lock of '{}', so it writes nothing",
 			ToDisplayText(FString::FromPath(Desc.OwnerRoot))));
 	}
 	// Begin appends, and a reader stops at the first frame it cannot read, so the log must hold nothing by then: an op
@@ -841,7 +878,8 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		SOpJournalContents contents;
 		if (!ReadOpJournal(Journal.GetPath(), contents, &error))
 		{
-			return Failure(FString::Format("cannot read the operation journal '{}', so '{}' does not start: {}",
+			return Failure(FString::Format(
+				"cannot read the operation journal '{}', so '{}' does not start: {}",
 				ToDisplayText(FString::FromPath(Journal.GetPath())), Op.Verb, ToDisplayText(error)));
 		}
 		if (contents.Unfinished.has_value())
@@ -849,7 +887,8 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 			SAssetWriteReport rolled;
 			if (!RollForward(rolled, &error))
 			{
-				return Failure(FString::Format("an earlier operation could not be finished, so '{}' does not start: {}", Op.Verb, error));
+				return Failure(FString::Format(
+					"an earlier operation could not be finished, so '{}' does not start: {}", Op.Verb, error));
 			}
 			if (rolled.bChangedDisk)
 			{
@@ -864,19 +903,22 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 						OutReport.RolledForward.push_back(step.ToPath);
 					}
 				}
-				return Failure(FString::Format("the earlier operation '{}' was finished first and changed files '{}' was planned against: it is "
-					"planned again", contents.Unfinished->Op.Verb, Op.Verb));
+				return Failure(FString::Format(
+					"the earlier operation '{}' was finished first and changed files '{}' was planned against: it is "
+					"planned again",
+					contents.Unfinished->Op.Verb, Op.Verb));
 			}
 		}
 		if (!contents.bEmpty && !Journal.Clear(&error))
 		{
-			return Failure(FString::Format("cannot empty the operation journal '{}', so '{}' does not start: {}",
+			return Failure(FString::Format(
+				"cannot empty the operation journal '{}', so '{}' does not start: {}",
 				ToDisplayText(FString::FromPath(Journal.GetPath())), Op.Verb, ToDisplayText(error)));
 		}
 	}
 	if (OnRunForTest)
 	{
-		TUniqueFunction<void (const SAssetOp&)> onRun = std::move(OnRunForTest);
+		TUniqueFunction<void(const SAssetOp&)> onRun = std::move(OnRunForTest);
 		onRun(Op);
 	}
 
@@ -895,7 +937,8 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 	if (!Journal.Begin(plan.Entry, &error))
 	{
 		Journal.Clear();
-		return Failure(FString::Format("cannot write the operation journal '{}', so nothing was written: {}",
+		return Failure(FString::Format(
+			"cannot write the operation journal '{}', so nothing was written: {}",
 			ToDisplayText(FString::FromPath(Journal.GetPath())), ToDisplayText(error)));
 	}
 	result = Execute(plan, OutReport);
@@ -917,8 +960,10 @@ SVcsResult CAssetWriter::Run (const SAssetOp& Op, SAssetWriteReport& OutReport)
 		// The op is finished, the rest of it written, but it was not run as planned: its caller plans again from what
 		// is there now, never counts it as applied, and never takes the file it left for one this op created.
 		const FString changed = OutReport.Changed.empty() ? FString() : OutReport.Changed.front();
-		return Failure(FString::Format("'{}' changed while the operation '{}' ran, so it was left as it is: it is "
-			"planned again from what is there now", ToDisplayText(changed), Op.Verb));
+		return Failure(FString::Format(
+			"'{}' changed while the operation '{}' ran, so it was left as it is: it is "
+			"planned again from what is there now",
+			ToDisplayText(changed), Op.Verb));
 	}
 	return result;
 }
@@ -950,8 +995,9 @@ bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("the operation '{}' in '{}' is unfinished, and only the holder of the writer lock finishes it", entry.Op.Verb,
-				ToDisplayText(FString::FromPath(Journal.GetPath())));
+			*OutError = FString::Format(
+				"the operation '{}' in '{}' is unfinished, and only the holder of the writer lock finishes it",
+				entry.Op.Verb, ToDisplayText(FString::FromPath(Journal.GetPath())));
 		}
 		return false;
 	}
@@ -976,13 +1022,18 @@ bool CAssetWriter::RollForward (SAssetWriteReport& OutReport, FString* OutError)
 		}
 		return false;
 	}
-	log::Info(log::Assets, "Finished the operation '{}' that an earlier process left unfinished ({} steps run, {} done already or left "
-		"as they were).", entry.Op.Verb, OutReport.StepsRun, OutReport.StepsSkipped);
+	log::Info(
+		log::Assets,
+		"Finished the operation '{}' that an earlier process left unfinished ({} steps run, {} done already or left "
+		"as they were).",
+		entry.Op.Verb, OutReport.StepsRun, OutReport.StepsSkipped);
 	return true;
 }
 
 
-void ForEachExpectedWrite (const SAssetOp& Op, TFunctionRef<void (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit)
+void ForEachExpectedWrite (
+	const SAssetOp& Op,
+	TFunctionRef<void(FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)> Visit)
 {
 	for (const SAssetOpStep& step : Op.Steps)
 	{

@@ -39,14 +39,16 @@ namespace frt::assets
 {
 class CDerivedDataCache;
 
+
 struct STreeCacheCounters
 {
 	uint64 Hits = 0u;
-	uint64 Misses = 0u;      // corrupt records and lookups without a DDC included
-	uint64 Corrupt = 0u;     // records that were there but did not decode as a tree
-	uint64 Puts = 0u;        // records written
+	uint64 Misses = 0u;    // corrupt records and lookups without a DDC included
+	uint64 Corrupt = 0u;   // records that were there but did not decode as a tree
+	uint64 Puts = 0u;      // records written
 	uint64 PutFailures = 0u;
 };
+
 
 class FRT_CORE_API CTreeCache
 {
@@ -76,8 +78,10 @@ public:
 	void ResetCounters () noexcept;
 
 	// The record key of a document's tree under the given versions.
-	[[nodiscard]] static hash::SContentHash ComputeKey (const hash::SContentHash& ContentHash,
-		uint32 ParserVersion = reflect::CDataTree::ParserVersion, uint32 BinaryVersion = reflect::CDataTree::BinaryVersion);
+	[[nodiscard]] static hash::SContentHash ComputeKey (
+		const hash::SContentHash& ContentHash,
+		uint32 ParserVersion = reflect::CDataTree::ParserVersion,
+		uint32 BinaryVersion = reflect::CDataTree::BinaryVersion);
 
 private:
 	CDerivedDataCache* Ddc = nullptr;
@@ -127,6 +131,7 @@ private:
 		std::shared_ptr<const reflect::CDataTree> Tree;
 		uint64 Bytes = 0u;
 	};
+
 
 	using CEntryList = std::list<SEntry>;   // most recently used first
 

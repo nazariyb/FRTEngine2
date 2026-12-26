@@ -28,8 +28,7 @@ void DrawIcon (ImDrawList& DrawList, EIcon Icon, const ImVec2& Min, const ImVec2
 		case EIcon::Play:
 		{
 			DrawList.AddTriangleFilled(
-				ImVec2(centre.x - h * 0.8f, centre.y - h),
-				ImVec2(centre.x + h * 0.9f, centre.y),
+				ImVec2(centre.x - h * 0.8f, centre.y - h), ImVec2(centre.x + h * 0.9f, centre.y),
 				ImVec2(centre.x - h * 0.8f, centre.y + h), Color);
 			break;
 		}
@@ -37,17 +36,17 @@ void DrawIcon (ImDrawList& DrawList, EIcon Icon, const ImVec2& Min, const ImVec2
 		{
 			const float bar = h * 0.55f;
 			const float gap = h * 0.35f;
-			DrawList.AddRectFilled(ImVec2(centre.x - gap - bar, centre.y - h), ImVec2(centre.x - gap, centre.y + h), Color);
-			DrawList.AddRectFilled(ImVec2(centre.x + gap, centre.y - h), ImVec2(centre.x + gap + bar, centre.y + h), Color);
+			DrawList.AddRectFilled(
+				ImVec2(centre.x - gap - bar, centre.y - h), ImVec2(centre.x - gap, centre.y + h), Color);
+			DrawList.AddRectFilled(
+				ImVec2(centre.x + gap, centre.y - h), ImVec2(centre.x + gap + bar, centre.y + h), Color);
 			break;
 		}
 		case EIcon::Step:
 		{
 			const float left = centre.x - h * 0.9f;
 			DrawList.AddTriangleFilled(
-				ImVec2(left, centre.y - h),
-				ImVec2(left + h * 1.3f, centre.y),
-				ImVec2(left, centre.y + h), Color);
+				ImVec2(left, centre.y - h), ImVec2(left + h * 1.3f, centre.y), ImVec2(left, centre.y + h), Color);
 			DrawList.AddRectFilled(ImVec2(left + h * 1.4f, centre.y - h), ImVec2(left + h * 1.9f, centre.y + h), Color);
 			break;
 		}
@@ -61,11 +60,14 @@ bool IconButton (const char* Id, EIcon Icon, bool bToggled, bool bEnabled, const
 	// A click must not take focus: pausing or stepping leaves the game's input with the Game view.
 	ImGui::PushItemFlag(ImGuiItemFlags_NoFocus, true);
 	// Neutral unless toggled, so the one that is on stands out.
-	ImGui::PushStyleColor(ImGuiCol_Button, bToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImVec4(0.5f, 0.5f, 0.5f, 0.18f));
+	ImGui::PushStyleColor(
+		ImGuiCol_Button, bToggled ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImVec4(0.5f, 0.5f, 0.5f, 0.18f));
 	const bool bPressed = ImGui::Button(Id, ImVec2(height * 1.6f, height));
 	ImGui::PopStyleColor();
 	// GetColorU32 applies the disabled alpha.
-	DrawIcon(*ImGui::GetWindowDrawList(), Icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_Text));
+	DrawIcon(
+		*ImGui::GetWindowDrawList(), Icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+		ImGui::GetColorU32(ImGuiCol_Text));
 	// "Play (Ctrl+P)", or just "Play" when unbound; formatted only while the tooltip shows.
 	if (Shortcut.IsEmpty())
 	{
@@ -81,15 +83,18 @@ bool IconButton (const char* Id, EIcon Icon, bool bToggled, bool bEnabled, const
 }
 }
 
+
 std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State)
 {
 	std::optional<EEditorCommand> command;
 	const ImGuiStyle& style = ImGui::GetStyle();
 	const float height = ImGui::GetFrameHeight() + style.WindowPadding.y;
-	const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar;
+	const ImGuiWindowFlags flags =
+		ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar;
 
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(style.WindowPadding.x, style.WindowPadding.y * 0.5f));
-	const bool bOpen = ImGui::BeginViewportSideBar("##MainToolbar", ImGui::GetMainViewport(), ImGuiDir_Up, height, flags);
+	const bool bOpen =
+		ImGui::BeginViewportSideBar("##MainToolbar", ImGui::GetMainViewport(), ImGuiDir_Up, height, flags);
 	ImGui::PopStyleVar();
 	if (bOpen)
 	{
@@ -97,12 +102,16 @@ std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State)
 		const float button = ImGui::GetFrameHeight() * 1.6f;
 		const float controls = button * 3.0f + style.ItemSpacing.x * 2.0f;
 		ImGui::SetCursorPosX((ImGui::GetWindowWidth() - controls) * 0.5f);
-		if (IconButton("##Play", EIcon::Play, State.bPlaying, State.bPlaying || State.bCanPlay, State.bPlaying ? "Stop" : "Play", State.PlayShortcut))
+		if (IconButton(
+			"##Play", EIcon::Play, State.bPlaying, State.bPlaying || State.bCanPlay,
+			State.bPlaying ? "Stop" : "Play", State.PlayShortcut))
 		{
 			command = EEditorCommand::TogglePlay;
 		}
 		ImGui::SameLine();
-		if (IconButton("##Pause", EIcon::Pause, State.bPaused, true, State.bPlaying ? "Pause" : "Start paused", State.PauseShortcut))
+		if (IconButton(
+			"##Pause", EIcon::Pause, State.bPaused, true, State.bPlaying ? "Pause" : "Start paused",
+			State.PauseShortcut))
 		{
 			command = EEditorCommand::TogglePause;
 		}
@@ -120,7 +129,9 @@ std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State)
 		}
 		else if (State.bPlaying)
 		{
-			FormatToBuffer(status, "{}  {:.2f} s  frame {}", State.bPaused ? "Paused" : "Playing", State.PlaySeconds, State.PlayFrames);
+			FormatToBuffer(
+				status, "{}  {:.2f} s  frame {}", State.bPaused ? "Paused" : "Playing", State.PlaySeconds,
+				State.PlayFrames);
 		}
 		else
 		{
@@ -131,7 +142,9 @@ std::optional<EEditorCommand> DrawMainToolbar (const SToolbarState& State)
 		ImGui::AlignTextToFramePadding();
 		if (!State.Message.IsEmpty())
 		{
-			ImGui::TextColored(State.bMessageIsError ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f) : ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "%s", status);
+			ImGui::TextColored(
+				State.bMessageIsError ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f) : ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "%s",
+				status);
 		}
 		else
 		{

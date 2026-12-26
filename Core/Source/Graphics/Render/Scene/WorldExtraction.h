@@ -14,15 +14,18 @@ class CEntity;
 class CWorldScene;
 }
 
+
 namespace frt::graphics
 {
 class CCamera;
 class CGpuScene;
 
+
 struct SRenderExtractOptions
 {
 	bool bShowPortalMeshes = false;   // portal visualisation quads (camera rays only)
 };
+
 
 /**
  * Gives every legacy entity with a portal (Comp_Portal, enabled or not) and a render model whose model is null its portal's
@@ -74,7 +77,7 @@ namespace detail
  * empty function clears it; a test clears what it set. The instances extraction adds need no seam: tests read the scene's
  * frame instances after the call, in every configuration.
  */
-FRT_CORE_API void SetExtractionTestHook (TUniqueFunction<void (CWorldScene&)> Hook);
+FRT_CORE_API void SetExtractionTestHook (TUniqueFunction<void(CWorldScene&)> Hook);
 }
 #endif
 }

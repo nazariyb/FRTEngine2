@@ -37,7 +37,10 @@ namespace
 class CCookedTreeReader
 {
 public:
-	CCookedTreeReader (const CTypeRegistry& InRegistry, std::span<const uint8> InBytes, std::span<const assets::SAssetId> InImports,
+	CCookedTreeReader (
+		const CTypeRegistry& InRegistry,
+		std::span<const uint8> InBytes,
+		std::span<const assets::SAssetId> InImports,
 		cooked::EVariant InVariant) noexcept
 		: Registry(InRegistry)
 		, Bytes(InBytes)
@@ -56,142 +59,154 @@ public:
 		{
 			return false;
 		}
-		const ECollectionStyle style = bFlow || HasAnyFlags(info->Flags, EFieldFlags::Flow) ? ECollectionStyle::Flow : ECollectionStyle::Block;
+		const ECollectionStyle style =
+			bFlow || HasAnyFlags(info->Flags, EFieldFlags::Flow) ? ECollectionStyle::Flow : ECollectionStyle::Block;
 		switch (info->Kind)
 		{
-		case EKind::Bool:
-		{
-			uint64 bits = 0u;
-			if (!Take(1u, bits) || bits > 1u)
+			case EKind::Bool:
 			{
-				return false;
-			}
-			return Builder.Scalar(bits != 0u ? FStringView("true") : FStringView("false"), EScalarStyle::Plain, 0u, 0u);
-		}
-		case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-		case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64: case EKind::Float: case EKind::Double:
-		{
-			uint64 bits = 0u;
-			if (info->Size == 0u || info->Size > 8u || !Take(info->Size, bits))
-			{
-				return false;
-			}
-			FString text;
-			AppendScalarText(text, info->Kind, bits);   // at the kind's own width, as WriteTree writes it
-			return Builder.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
-		}
-		case EKind::String:
-		{
-			FStringView text;
-			return TakeString(text) && Builder.Scalar(text, EScalarStyle::DoubleQuoted, 0u, 0u);
-		}
-		case EKind::Enum:
-		{
-			int64 value = 0;
-			if (!TakeEnum(*info, value))
-			{
-				return false;
-			}
-			for (const SEnumEntryInfo& entry : info->EnumEntries)
-			{
-				if (entry.Value == value)
-				{
-					return Builder.Scalar(entry.Name, EScalarStyle::Plain, 0u, 0u);
-				}
-			}
-			return false;   // a value that names no entry: the cook writes none
-		}
-		case EKind::Flags:
-		{
-			int64 value = 0;
-			if (!TakeEnum(*info, value))
-			{
-				return false;
-			}
-			uint64 bits = static_cast<uint64>(value);
-			Builder.BeginSequence(0u, 0u, ECollectionStyle::Flow);
-			for (const SEnumEntryInfo& entry : info->EnumEntries)
-			{
-				const uint64 mask = static_cast<uint64>(entry.Value);
-				if (mask != 0u && (bits & mask) == mask)
-				{
-					Builder.Scalar(entry.Name, EScalarStyle::Plain, 0u, 0u);
-					bits &= ~mask;
-				}
-			}
-			return Builder.End() && bits == 0u;
-		}
-		case EKind::Struct:
-			Builder.BeginMap(0u, 0u, style);
-			return ReadFields(Type, {}, nullptr, Builder, Level) && Builder.End();
-		case EKind::Array:
-			return ReadArray(*info, KeyField, style, Builder, Level);
-		case EKind::StringMap:
-		{
-			uint64 count = 0u;
-			if (!Take(4u, count) || count > (Bytes.size() - Offset) / 4u)   // each entry holds at least its key's length
-			{
-				return false;
-			}
-			Builder.BeginMap(0u, 0u, style);
-			for (uint64 i = 0u; i < count; ++i)
-			{
-				FStringView key;
-				if (!TakeString(key) || !Builder.Key(key, 0u, 0u) || !ReadValue(info->Element, {}, false, Builder, Level + 1u))
+				uint64 bits = 0u;
+				if (!Take(1u, bits) || bits > 1u)
 				{
 					return false;
 				}
+				return Builder.Scalar(
+					bits != 0u ? FStringView("true") : FStringView("false"), EScalarStyle::Plain, 0u, 0u);
 			}
-			return Builder.End();
-		}
-		case EKind::Optional:
-		{
-			uint64 present = 0u;
-			if (!Take(1u, present) || present > 1u)
+			case EKind::Int8:
+			case EKind::Int16:
+			case EKind::Int32:
+			case EKind::Int64:
+			case EKind::UInt8:
+			case EKind::UInt16:
+			case EKind::UInt32:
+			case EKind::UInt64:
+			case EKind::Float:
+			case EKind::Double:
 			{
-				return false;
+				uint64 bits = 0u;
+				if (info->Size == 0u || info->Size > 8u || !Take(info->Size, bits))
+				{
+					return false;
+				}
+				FString text;
+				AppendScalarText(text, info->Kind, bits);   // at the kind's own width, as WriteTree writes it
+				return Builder.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
 			}
-			return present == 0u ? Builder.Null(0u, 0u) : ReadValue(info->Element, KeyField, bFlow, Builder, Level + 1u);
-		}
-		case EKind::AssetRef: case EKind::SoftAssetRef:
-		{
-			uint64 index = 0u;
-			if (!Take(4u, index))
+			case EKind::String:
 			{
-				return false;
+				FStringView text;
+				return TakeString(text) && Builder.Scalar(text, EScalarStyle::DoubleQuoted, 0u, 0u);
 			}
-			if (index == cooked::NullImportIndex)
+			case EKind::Enum:
 			{
-				return Builder.Null(0u, 0u);
+				int64 value = 0;
+				if (!TakeEnum(*info, value))
+				{
+					return false;
+				}
+				for (const SEnumEntryInfo& entry : info->EnumEntries)
+				{
+					if (entry.Value == value)
+					{
+						return Builder.Scalar(entry.Name, EScalarStyle::Plain, 0u, 0u);
+					}
+				}
+				return false;   // a value that names no entry: the cook writes none
 			}
-			if (index >= Imports.size())
+			case EKind::Flags:
 			{
-				return false;
+				int64 value = 0;
+				if (!TakeEnum(*info, value))
+				{
+					return false;
+				}
+				uint64 bits = static_cast<uint64>(value);
+				Builder.BeginSequence(0u, 0u, ECollectionStyle::Flow);
+				for (const SEnumEntryInfo& entry : info->EnumEntries)
+				{
+					const uint64 mask = static_cast<uint64>(entry.Value);
+					if (mask != 0u && (bits & mask) == mask)
+					{
+						Builder.Scalar(entry.Name, EScalarStyle::Plain, 0u, 0u);
+						bits &= ~mask;
+					}
+				}
+				return Builder.End() && bits == 0u;
 			}
-			return WriteImport(Imports[static_cast<size_t>(index)], false, Builder);
-		}
-		case EKind::RowRef: case EKind::SoftRowRef:
-		{
-			uint64 index = 0u;
-			uint64 rowId = 0u;
-			if (!Take(4u, index) || !Take(8u, rowId))
+			case EKind::Struct:
+				Builder.BeginMap(0u, 0u, style);
+				return ReadFields(Type, {}, nullptr, Builder, Level) && Builder.End();
+			case EKind::Array: return ReadArray(*info, KeyField, style, Builder, Level);
+			case EKind::StringMap:
 			{
-				return false;
+				uint64 count = 0u;
+				if (!Take(4u, count) || count > (Bytes.size() - Offset) / 4u)   // each entry holds at least its key's length
+				{
+					return false;
+				}
+				Builder.BeginMap(0u, 0u, style);
+				for (uint64 i = 0u; i < count; ++i)
+				{
+					FStringView key;
+					if (!TakeString(key) || !Builder.Key(key, 0u, 0u)
+						|| !ReadValue(info->Element, {}, false, Builder, Level + 1u))
+					{
+						return false;
+					}
+				}
+				return Builder.End();
 			}
-			if (index == cooked::NullImportIndex)
+			case EKind::Optional:
 			{
-				return rowId == 0u && Builder.Null(0u, 0u);
+				uint64 present = 0u;
+				if (!Take(1u, present) || present > 1u)
+				{
+					return false;
+				}
+				return present == 0u
+					? Builder.Null(0u, 0u)
+					: ReadValue(info->Element, KeyField, bFlow, Builder, Level + 1u);
 			}
-			if (index >= Imports.size() || rowId == 0u)
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
 			{
-				return false;
+				uint64 index = 0u;
+				if (!Take(4u, index))
+				{
+					return false;
+				}
+				if (index == cooked::NullImportIndex)
+				{
+					return Builder.Null(0u, 0u);
+				}
+				if (index >= Imports.size())
+				{
+					return false;
+				}
+				return WriteImport(Imports[static_cast<size_t>(index)], false, Builder);
 			}
-			return WriteImport(assets::SAssetId { Imports[static_cast<size_t>(index)].Guid, rowId }, true, Builder);
-		}
-		case EKind::Custom:
-			return ReadCustom(*info, Builder);
-		default:
-			return false;
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
+			{
+				uint64 index = 0u;
+				uint64 rowId = 0u;
+				if (!Take(4u, index) || !Take(8u, rowId))
+				{
+					return false;
+				}
+				if (index == cooked::NullImportIndex)
+				{
+					return rowId == 0u && Builder.Null(0u, 0u);
+				}
+				if (index >= Imports.size() || rowId == 0u)
+				{
+					return false;
+				}
+				return WriteImport(assets::SAssetId { Imports[static_cast<size_t>(index)].Guid, rowId }, true, Builder);
+			}
+			case EKind::Custom: return ReadCustom(*info, Builder);
+			default: return false;
 		}
 	}
 
@@ -230,7 +245,8 @@ private:
 				continue;
 			}
 			if (!Builder.Key(field.Name, 0u, 0u)
-				|| !ReadValue(field.Type, field.KeyField, HasAnyFlags(field.Flags, EFieldFlags::Flow), Builder, Level + 1u))
+				|| !ReadValue(
+					field.Type, field.KeyField, HasAnyFlags(field.Flags, EFieldFlags::Flow), Builder, Level + 1u))
 			{
 				return false;
 			}
@@ -238,7 +254,12 @@ private:
 		return true;
 	}
 
-	bool ReadArray (const STypeInfo& Array, FStringView KeyField, ECollectionStyle Style, CDataTreeBuilder& Builder, uint32 Level)
+	bool ReadArray (
+		const STypeInfo& Array,
+		FStringView KeyField,
+		ECollectionStyle Style,
+		CDataTreeBuilder& Builder,
+		uint32 Level)
 	{
 		uint64 count = 0u;
 		if (!Take(4u, count) || count > Bytes.size() - Offset)   // a loose bound (an empty struct takes no bytes), as ReadCooked's
@@ -264,7 +285,8 @@ private:
 		{
 			return false;
 		}
-		const ECollectionStyle elementStyle = HasAnyFlags(element->Flags, EFieldFlags::Flow) ? ECollectionStyle::Flow : ECollectionStyle::Block;
+		const ECollectionStyle elementStyle =
+			HasAnyFlags(element->Flags, EFieldFlags::Flow) ? ECollectionStyle::Flow : ECollectionStyle::Block;
 		Builder.BeginMap(0u, 0u, Style);
 		for (uint64 i = 0u; i < count; ++i)
 		{
@@ -273,7 +295,8 @@ private:
 			CDataTree elementTree;
 			elementBuilder.BeginMap(0u, 0u, elementStyle);
 			if (!ReadFields(Array.Element, KeyField, &key, elementBuilder, Level + 1u) || !elementBuilder.End()
-				|| !elementBuilder.Finish(elementTree) || !Builder.Key(key.View(), 0u, 0u) || !Builder.Subtree(elementTree.GetRoot()))
+				|| !elementBuilder.Finish(elementTree) || !Builder.Key(key.View(), 0u, 0u)
+				|| !Builder.Subtree(elementTree.GetRoot()))
 			{
 				return false;
 			}
@@ -285,8 +308,8 @@ private:
 	{
 		const SCustomOps* ops = Custom.bBound && Custom.Desc != nullptr ? Custom.Desc->Custom : nullptr;
 		const STypeDesc* desc = Custom.bBound ? Custom.Desc : nullptr;
-		if (ops == nullptr || ops->ReadCooked == nullptr || ops->WriteTree == nullptr || desc == nullptr || desc->Construct == nullptr
-			|| desc->Destruct == nullptr)
+		if (ops == nullptr || ops->ReadCooked == nullptr || ops->WriteTree == nullptr || desc == nullptr
+			|| desc->Construct == nullptr || desc->Destruct == nullptr)
 		{
 			return false;
 		}
@@ -327,7 +350,8 @@ private:
 			return WriteAssetRefNode(Builder, ref);
 		}
 		bool bOk = Builder.BeginMap(0u, 0u, ECollectionStyle::Flow);
-		bOk = bOk && Builder.Key("$asset", 0u, 0u) && Builder.Scalar(Target.Guid.ToString(), EScalarStyle::Plain, 0u, 0u);
+		bOk =
+			bOk && Builder.Key("$asset", 0u, 0u) && Builder.Scalar(Target.Guid.ToString(), EScalarStyle::Plain, 0u, 0u);
 		if (bRow)
 		{
 			bOk = bOk && Builder.Key("row", 0u, 0u) && Builder.Scalar(id.View(), EScalarStyle::DoubleQuoted, 0u, 0u)
@@ -392,8 +416,13 @@ private:
 }
 
 
-uint32 ReadCookedTree (TypeId Type, std::span<const uint8> Bytes, std::span<const assets::SAssetId> Imports, CDataTree& Out,
-	cooked::EVariant Variant, const SWalkOptions& Options)
+uint32 ReadCookedTree (
+	TypeId Type,
+	std::span<const uint8> Bytes,
+	std::span<const assets::SAssetId> Imports,
+	CDataTree& Out,
+	cooked::EVariant Variant,
+	const SWalkOptions& Options)
 {
 	Out = CDataTree();
 	if (Bytes.size() > 0xFFFFFFFFull)

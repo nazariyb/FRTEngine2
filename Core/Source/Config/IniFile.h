@@ -51,11 +51,13 @@ public:
 		FString Value;
 	};
 
+
 	struct SSection
 	{
 		FString Name;
 		std::vector<SEntry> Entries;
 	};
+
 
 	// A missing file is not an error: returns false and leaves the object empty, which is
 	// exactly what an absent optional layer should do. Returns true only if the file was

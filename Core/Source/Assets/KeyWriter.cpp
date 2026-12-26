@@ -214,7 +214,11 @@ void CKeyWriter::SetError (FStringView Name, FStringView What)
 	}
 }
 
-bool CKeyWriter::EncodeRecord (const std::vector<SField>& Fields, FStringView Path, std::vector<uint8>& Out, FString& OutError)
+bool CKeyWriter::EncodeRecord (
+	const std::vector<SField>& Fields,
+	FStringView Path,
+	std::vector<uint8>& Out,
+	FString& OutError)
 {
 	std::vector<const SField*> sorted;
 	sorted.reserve(Fields.size());
@@ -222,10 +226,8 @@ bool CKeyWriter::EncodeRecord (const std::vector<SField>& Fields, FStringView Pa
 	{
 		sorted.push_back(&field);
 	}
-	std::stable_sort(sorted.begin(), sorted.end(), [] (const SField* A, const SField* B)
-	{
-		return IsNameBefore(A->Name, B->Name);
-	});
+	std::stable_sort(
+		sorted.begin(), sorted.end(), [] (const SField* A, const SField* B) { return IsNameBefore(A->Name, B->Name); });
 
 	for (size_t i = 1u; i < sorted.size(); ++i)
 	{

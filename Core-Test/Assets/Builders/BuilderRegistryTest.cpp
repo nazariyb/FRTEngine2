@@ -81,7 +81,8 @@ std::vector<FString> MatchGlob (const std::filesystem::path& EngineDir, FStringV
 	const uint32 wildcard = Glob.Find('*');
 	const FStringView fixed = wildcard == FStringView::NotFound ? Glob : Glob.Left(wildcard);
 	const uint32 slash = fixed.FindLast('/');
-	const std::filesystem::path root = slash == FStringView::NotFound ? EngineDir : EngineDir / Glob.Left(slash).ToPath();
+	const std::filesystem::path root =
+		slash == FStringView::NotFound ? EngineDir : EngineDir / Glob.Left(slash).ToPath();
 	std::vector<FString> matches;
 	std::error_code ec;
 	for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
@@ -140,7 +141,8 @@ TEST(BuilderRegistryTest, EveryCoreBuilderRegisteredAtRunTimeHasARowWhoseGlobsMa
 			}
 			++globCount;
 			EXPECT_FALSE(MatchGlob(engineDir, glob).empty())
-				<< name.ToStdString() << "'s glob " << glob.ToStdString() << " matches no file of " << FString::FromPath(engineDir).CStr();
+				<< name.ToStdString() << "'s glob " << glob.ToStdString() << " matches no file of "
+				<< FString::FromPath(engineDir).CStr();
 		}
 		EXPECT_GT(globCount, 0u) << name.ToStdString();
 	});
@@ -180,8 +182,13 @@ TEST(BuilderRegistryTest, ACoreBuilderWithoutARowAMalformedBuilderAndATakenNameA
 	class CNamelessBuilder final : public test::CTestBuilderBase
 	{
 	public:
-		CNamelessBuilder () : CTestBuilderBase(SAssetBuilderInfo {}) {}
-		EBuildResult Build (IBuildContext&, const SResolvedSettings&, SBuildOutputs&) const override { return EBuildResult::Failed; }
+		CNamelessBuilder ()
+			: CTestBuilderBase(SAssetBuilderInfo {})
+		{}
+		virtual EBuildResult Build (IBuildContext&, const SResolvedSettings&, SBuildOutputs&) const override
+		{
+			return EBuildResult::Failed;
+		}
 	};
 	const CNamelessBuilder nameless;
 	EXPECT_FALSE(registry.RegisterModule(nameless, context));
@@ -192,6 +199,7 @@ TEST(BuilderRegistryTest, ACoreBuilderWithoutARowAMalformedBuilderAndATakenNameA
 	EXPECT_FALSE(registry.Find("Test.Counting").has_value());
 	EXPECT_TRUE(registry.Find("Test.Rhi").has_value());
 }
+
 
 // M7 decision 21: every Core importer names its own builds - its implementation's GetBuilds, what GetImporterBuilds hands
 // on, with no routing of Core rows left there - and an importer that names none has none: Core's Texture, Model.Gltf and
@@ -211,14 +219,19 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override
+	{
+		return true;
+	}
 
 private:
 	static constexpr FStringLiteral Extensions[] = { ".nobuilds" };
 	SImporterDesc Desc {};
 };
 }
+
 
 TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHasNone)
 {
@@ -242,7 +255,9 @@ TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHa
 	};
 	for (const SCase& c : Cases)
 	{
-		SCOPED_TRACE(FString::Format("{} for {}", FStringView(c.Importer), CAssetTypeRegistry::Get().Get(c.AssetType).Name).CStr());
+		SCOPED_TRACE(
+			FString::Format("{} for {}", FStringView(c.Importer), CAssetTypeRegistry::Get().Get(c.AssetType).Name)
+				.CStr());
 		const SImporterDesc* const desc = FindImporter(c.Importer);
 		ASSERT_NE(desc, nullptr);
 		const IAssetImporter* const implementation = FindAssetImporter(*desc);
@@ -309,17 +324,20 @@ TEST(BuilderRegistryTest, TheTargetsAnswerByNameAndGiveEachFacetOnlyItsPart)
 
 TEST(BuilderRegistryTest, AGameBuilderAndImporterRegisterAndGoWithTheirModule)
 {
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
-		"Development only, so the tests that load them run there";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+			"Development only, so the tests that load them run there";
 }
 
 #else
 
 TEST(BuilderRegistryTest, AGameBuilderAndImporterRegisterAndGoWithTheirModule)
 {
-	const std::filesystem::path module = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+	const std::filesystem::path module =
+		test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec)) << FString::FromPath(module).CStr()
+	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec))
+		<< FString::FromPath(module).CStr()
 		<< " is missing: it is built with Core-Test (Premake/Projects/core-test.lua)";
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
 	const CCoreModuleReleaseListener core;
@@ -330,7 +348,8 @@ TEST(BuilderRegistryTest, AGameBuilderAndImporterRegisterAndGoWithTheirModule)
 
 	ASSERT_TRUE(game.Load(test_game::ModuleName, test_game::GetTestBinariesDir())) << game.GetLoadError().CStr();
 	const CGameModule::SAssetRegistrations& registrations = game.GetAssetRegistrations();
-	EXPECT_EQ(registrations.Builders.Offered, 2u) << "Test.Blob and, from module ABI 10, Test.Tally (its game asset type's builder)";
+	EXPECT_EQ(registrations.Builders.Offered, 2u)
+		<< "Test.Blob and, from module ABI 10, Test.Tally (its game asset type's builder)";
 	EXPECT_EQ(registrations.Builders.Refused, 0u);
 	EXPECT_EQ(registrations.Importers.Offered, 1u);
 	EXPECT_EQ(registrations.Importers.Refused, 0u);

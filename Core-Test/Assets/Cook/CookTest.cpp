@@ -91,11 +91,16 @@ namespace
 {
 // ---------------- The route from a test file to a test builder ----------------
 
+
 // A test importer: claims its extension, records frt.Raw and names one builder for the main asset.
 class CCookTestImporter final : public IAssetImporter
 {
 public:
-	CCookTestImporter (FStringLiteral Name, std::span<const FStringLiteral> Extensions, FStringLiteral Builder, FStringView Version)
+	CCookTestImporter (
+		FStringLiteral Name,
+		std::span<const FStringLiteral> Extensions,
+		FStringLiteral Builder,
+		FStringView Version)
 		: BuilderName(Builder)
 	{
 		Desc.Name = Name;
@@ -105,14 +110,23 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { BuilderName, 0u }); }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override
+	{
+		return true;
+	}
+
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { BuilderName, 0u });
+	}
 
 private:
 	SImporterDesc Desc {};
 	FStringLiteral BuilderName;
 };
+
 
 /**
  * The one test builder of this file, beside TestBuilders.h's family, which writes no cooked container: its Header is §11.3's
@@ -124,37 +138,63 @@ class CForeignContainerTestBuilder final : public test::CTestBuilderBase
 {
 public:
 	CForeignContainerTestBuilder () noexcept
-		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.CookForeignContainer", "3e9a7c5b1d2f4a68b0c4d6e8f1a3b5c7"))
+		: CTestBuilderBase(
+			test::detail::MakeTestBuilderInfo("Test.CookForeignContainer", "3e9a7c5b1d2f4a68b0c4d6e8f1a3b5c7"))
 	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		CountBuild();
 		if (Context.IsCancelled())
 		{
 			return EBuildResult::Cancelled;
 		}
-		const SCookedImport imports[] = { SCookedImport { SGuid::Parse("4fab8d6c2e3a4b79a1d5e7f9b2c4d6e8").value_or(SGuid {}), 0u } };
+		const SCookedImport imports[] = { SCookedImport {
+			SGuid::Parse("4fab8d6c2e3a4b79a1d5e7f9b2c4d6e8").value_or(SGuid {}), 0u
+		} };
 		std::vector<uint8>& header = Out.Add("Header");
 		WriteCookedDataChunk(SCookedDataHeader {}, imports, {}, header);
 		header[4] = 2u;   // u16 ContainerVersion, little endian
 		return EBuildResult::Ok;
 	}
 };
+
+
 const CForeignContainerTestBuilder GForeignContainerTestBuilder;
 
 constexpr FStringLiteral CountingExtensions[] = { ".cookcount" };
 constexpr FStringLiteral RhiExtensions[] = { ".cookrhi" };
 constexpr FStringLiteral UpstreamExtensions[] = { ".cookup" };
 constexpr FStringLiteral ForeignExtensions[] = { ".cookfrtc" };
-const CCookTestImporter GCookCountingImporter("Test.CookCountingImporter", CountingExtensions, "Test.Counting", "5b1e9c7a2d4f4e60a8c3b5d7e9f1a2c4");
-const CCookTestImporter GCookRhiImporter("Test.CookRhiImporter", RhiExtensions, "Test.Rhi", "6c2f0d8b3e5a4f71b9d4c6e8f0a2b3d5");
-const CCookTestImporter GCookUpstreamImporter("Test.CookUpstreamImporter", UpstreamExtensions, "Test.Upstream", "7d3a1e9c4f6b4a82ac5e7d9f1b3c4e6a");
-const CCookTestImporter GCookForeignImporter("Test.CookForeignImporter", ForeignExtensions, "Test.CookForeignContainer",
+const CCookTestImporter GCookCountingImporter(
+	"Test.CookCountingImporter",
+	CountingExtensions,
+	"Test.Counting",
+	"5b1e9c7a2d4f4e60a8c3b5d7e9f1a2c4");
+const CCookTestImporter GCookRhiImporter(
+	"Test.CookRhiImporter",
+	RhiExtensions,
+	"Test.Rhi",
+	"6c2f0d8b3e5a4f71b9d4c6e8f0a2b3d5");
+const CCookTestImporter GCookUpstreamImporter(
+	"Test.CookUpstreamImporter",
+	UpstreamExtensions,
+	"Test.Upstream",
+	"7d3a1e9c4f6b4a82ac5e7d9f1b3c4e6a");
+const CCookTestImporter GCookForeignImporter(
+	"Test.CookForeignImporter",
+	ForeignExtensions,
+	"Test.CookForeignContainer",
 	"8e4b2f0d5a7c4b93bd6f8e0a2c4d5f7b");
-const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter, &GCookForeignImporter };
-const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
-	&GForeignContainerTestBuilder };
+const CCookTestImporter* const CookImporters[] = {
+	&GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter, &GCookForeignImporter
+};
+const test::CTestBuilderBase* const CookBuilders[] = {
+	&test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder, &GForeignContainerTestBuilder
+};
 
 bool RegisterCookPipeline ()
 {
@@ -223,8 +263,10 @@ std::vector<uint8> RepetitiveBytes (uint32 Size)
 // Texture importer's input, which the Texture builder builds since M8 (a header alone would fail its build).
 std::vector<uint8> MakeTga (uint32 Width, uint32 Height)
 {
-	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, uint8(Width), uint8(Width >> 8u), uint8(Height), uint8(Height >> 8u),
-		32u, 0x28u };
+	std::vector<uint8> tga = {
+		0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, uint8(Width), uint8(Width >> 8u), uint8(Height),
+		uint8(Height >> 8u), 32u, 0x28u
+	};
 	for (uint32 i = 0u; i < Width * Height; ++i)
 	{
 		tga.insert(tga.end(), { 0x30u, 0x60u, 0x90u, 0xFFu });   // BGRA
@@ -247,10 +289,13 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	{
 		if (it->is_regular_file(ec))
 		{
-			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+			files.push_back(
+				FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
 		}
 	}
-	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		files.begin(), files.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	return files;
 }
 
@@ -260,7 +305,8 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	const std::vector<FString> files = ListFiles(A);
 	if (files != ListFiles(B))
 	{
-		return ::testing::AssertionFailure() << "the file lists differ: " << files.size() << " and " << ListFiles(B).size() << " files";
+		return ::testing::AssertionFailure()
+			<< "the file lists differ: " << files.size() << " and " << ListFiles(B).size() << " files";
 	}
 	if (files.empty())
 	{
@@ -322,7 +368,9 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	FString text;
 	for (const SDiagnostic& problem : Problems)
 	{
-		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+		text.AppendFormat(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath,
+			problem.Message);
 	}
 	return text;
 }
@@ -330,10 +378,11 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 
 // ---------------- The fixture ----------------
 
+
 class CookTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
@@ -344,7 +393,8 @@ protected:
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
 		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Кукінг 烹饪 {}", test->line()).View());
 		Tree->WriteEngineRules("FormatVersion: 1\n");
-		Tree->WriteProjectRules(FString::Format("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n{}", ExtraRules()).View());
+		Tree->WriteProjectRules(
+			FString::Format("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n{}", ExtraRules()).View());
 		DdcDir = Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath();
 		FString error;
 		ASSERT_TRUE(Ddc.Open(DdcDir, &error)) << error.CStr();
@@ -353,7 +403,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		GRefusedMoveSources.clear();
 		Services.clear();
@@ -380,7 +430,11 @@ protected:
 	void WriteContent (FStringView Relative, FStringView Text) const { WriteContent(Relative, Text.AsBytes()); }
 
 	// Relative's meta, with that GUID and those FormerPaths (what a move writes into it), and a Chunk: when given.
-	void WriteMeta (FStringView Relative, FStringView Guid, std::vector<FString> FormerPaths = {}, std::optional<uint16> Chunk = {}) const
+	void WriteMeta (
+		FStringView Relative,
+		FStringView Guid,
+		std::vector<FString> FormerPaths = {},
+		std::optional<uint16> Chunk = {}) const
 	{
 		SAssetMeta meta;
 		meta.Guid = SGuid::Parse(Guid).value_or(SGuid {});
@@ -400,7 +454,12 @@ protected:
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
-		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 		return *Registry;
 	}
 
@@ -421,12 +480,14 @@ protected:
 		}
 	}
 
+
 	struct SServiceOptions
 	{
 		ETarget Target = ETarget::Win64_D3D12;
 		CDerivedDataCache* Ddc = nullptr;   // null: the fixture's
 		bool bState = true;                 // false: no BuildState (an empty-DDC cook of --verify)
 	};
+
 
 	CBuildService& MakeService (const SServiceOptions& Options)
 	{
@@ -504,13 +565,16 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Report.Assets.size(), 3u);
 	EXPECT_EQ(result.Builds.Builds, 3u);
-	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath())) << "the temporary directory was moved into place";
+	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()))
+		<< "the temporary directory was moved into place";
 
 	// The metadata: the converted sources in byte order, the report as written.
-	const std::optional<FString> sources = platform::ReadFileText(output / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
+	const std::optional<FString> sources =
+		platform::ReadFileText(output / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
 	ASSERT_TRUE(sources.has_value());
 	EXPECT_EQ(*sources, "/Project/Bin/Текст.bin\n/Project/Bin/Шум.bin\n/Project/Звук.cookcount\n");
-	const std::optional<FString> reportText = platform::ReadFileText(output / "Metadata" / CookReportFileName.ToPath(), ETextFileEncoding::Raw);
+	const std::optional<FString> reportText =
+		platform::ReadFileText(output / "Metadata" / CookReportFileName.ToPath(), ETextFileEncoding::Raw);
 	ASSERT_TRUE(reportText.has_value());
 	EXPECT_FALSE(reportText->Contains(FString::FromPath(Tree->Tree.Root))) << "no absolute path in the report";
 	SCookReport report;
@@ -537,13 +601,16 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 	EXPECT_EQ(registry.GetCookId(), result.CookId);
 	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
 	{
-		EXPECT_EQ(registry.GetChunkId(record), 0u) << "record " << record << ": chunk 0, whatever its meta's Chunk: says";
+		EXPECT_EQ(registry.GetChunkId(record), 0u)
+			<< "record " << record << ": chunk 0, whatever its meta's Chunk: says";
 	}
 	EXPECT_EQ(registry.ResolvePath("/project/ЗВУК.cookcount"), IdOf("/Project/Звук.cookcount")) << "the portable fold";
 	CLooseChunkSource source(registry, content);
 	platform::CBlockingIoBackend backend;
 	std::vector<SIoGroupResult> groups;
-	const SAssetId64 assets[] = { IdOf("/Project/Bin/Шум.bin"), IdOf("/Project/Bin/Текст.bin"), IdOf("/Project/Звук.cookcount") };
+	const SAssetId64 assets[] = {
+		IdOf("/Project/Bin/Шум.bin"), IdOf("/Project/Bin/Текст.bin"), IdOf("/Project/Звук.cookcount")
+	};
 	{
 		CIoDispatcher dispatcher(backend, source, *Pool, &Heap);
 		CIoBatch batch = dispatcher.NewBatch(ELoadPriority::Normal);
@@ -553,7 +620,10 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 			EXPECT_EQ(count, assets[a] == assets[2] ? 1u : 2u) << "Raw: Header and Data; the counting builder: Header";
 			for (uint32 i = 0u; i < count; ++i)
 			{
-				batch.Add(SIoChunkId::Make(assets[a], static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Raw), {}, HAsset { a + 1u, 1u }, 1u);
+				batch.Add(
+					SIoChunkId::Make(
+						assets[a], static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Raw),
+					{}, HAsset { a + 1u, 1u }, 1u);
 			}
 		}
 		ASSERT_EQ(batch.Issue(), 3u);
@@ -584,20 +654,25 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 			EXPECT_EQ(chunk.RawHash, location.RawHash);
 			const std::vector<uint8> file = ReadBytes(Ddc.GetRoot() / location.File.ToPath());
 			ASSERT_LE(location.Offset + location.StoredSize, file.size());
-			EXPECT_EQ(0, std::memcmp(chunk.Block.GetData(), file.data() + location.Offset, chunk.StoredSize)) << "chunk " << i;
+			EXPECT_EQ(0, std::memcmp(chunk.Block.GetData(), file.data() + location.Offset, chunk.StoredSize))
+				<< "chunk " << i;
 			bSawZstd = bSawZstd || chunk.Codec == EChunkCodec::Zstd;
 			SIoChunkLocation where;
 			ASSERT_TRUE(source.Resolve(chunk.Chunk, where));
-			EXPECT_EQ(where.Offset, i == 0u ? 0u : LooseChunkAlignment) << "a bulk chunk starts at the next 4 KiB boundary";
+			EXPECT_EQ(where.Offset, i == 0u ? 0u : LooseChunkAlignment)
+				<< "a bulk chunk starts at the next 4 KiB boundary";
 		}
 		if (asset == assets[0])
 		{
-			const std::span<const uint8> data(static_cast<const uint8*>(group.Chunks[1].Block.GetData()), group.Chunks[1].StoredSize);
-			EXPECT_TRUE(std::equal(data.begin(), data.end(), noise.begin(), noise.end())) << "Raw's Data is the file, stored as it is";
+			const std::span<const uint8> data(
+				static_cast<const uint8*>(group.Chunks[1].Block.GetData()), group.Chunks[1].StoredSize);
+			EXPECT_TRUE(std::equal(data.begin(), data.end(), noise.begin(), noise.end()))
+				<< "Raw's Data is the file, stored as it is";
 		}
 		if (asset == assets[1])
 		{
-			const std::span<const uint8> stored(static_cast<const uint8*>(group.Chunks[1].Block.GetData()), group.Chunks[1].StoredSize);
+			const std::span<const uint8> stored(
+				static_cast<const uint8*>(group.Chunks[1].Block.GetData()), group.Chunks[1].StoredSize);
 			EXPECT_EQ(compression::DecompressZstd(stored, group.Chunks[1].RawSize), text);
 		}
 	}
@@ -643,20 +718,24 @@ TEST_F(CookTest, AHeadlessCookAfterAD3D12CookIntoTheSameDdcRebuildsOnlyTheFacetR
 	const SCookResult result = Cook(service, headless);
 	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u) << "no facet-None artifact builds again";
-	EXPECT_EQ(test::GRhiTestBuilder.GetBuildCount(), FacetRhiArtifacts) << "the facet-Rhi builder builds once per artifact";
+	EXPECT_EQ(test::GRhiTestBuilder.GetBuildCount(), FacetRhiArtifacts)
+		<< "the facet-Rhi builder builds once per artifact";
 	EXPECT_EQ(result.Builds.Builds, FacetRhiArtifacts);
 	EXPECT_EQ(result.Builds.DdcHits + result.Builds.StateHits + result.Builds.WorkerStateHits, FacetNoneArtifacts);
 
 	// The facet-None chunk files are byte-identical in the two cooks; the facet-Rhi ones are not.
-	for (const FStringView path : { FStringView("/Project/Лічильник А.cookcount"), FStringView("/Project/Лічильник Б.cookcount"),
-		FStringView("/Project/Bin/Перший.bin"), FStringView("/Project/Bin/Другий.bin") })
+	for (const FStringView path : {
+		FStringView("/Project/Лічильник А.cookcount"), FStringView("/Project/Лічильник Б.cookcount"),
+		FStringView("/Project/Bin/Перший.bin"), FStringView("/Project/Bin/Другий.bin")
+	})
 	{
 		const std::filesystem::path file = GetLooseChunkPath(IdOf(path)).ToPath();
 		const std::vector<uint8> a = ReadBytes(d3d12 / "Content" / file);
 		EXPECT_FALSE(a.empty()) << FString(path).CStr();
 		EXPECT_EQ(a, ReadBytes(headless / "Content" / file)) << FString(path).CStr();
 	}
-	for (const FStringView path : { FStringView("/Project/Рендер А.cookrhi"), FStringView("/Project/Рендер Б.cookrhi") })
+	for (const FStringView path :
+		{ FStringView("/Project/Рендер А.cookrhi"), FStringView("/Project/Рендер Б.cookrhi") })
 	{
 		const std::filesystem::path file = GetLooseChunkPath(IdOf(path)).ToPath();
 		EXPECT_NE(ReadBytes(d3d12 / "Content" / file), ReadBytes(headless / "Content" / file)) << FString(path).CStr();
@@ -689,22 +768,31 @@ TEST_F(CookTest, TwoCooksEachFromItsOwnEmptyDdcAreByteIdentical)
 	EXPECT_EQ(ListFiles(outA).size(), 5u + 3u) << "five chunk files, the registry, the report and the sources";
 }
 
+
 namespace
 {
 class CookReferencesTest : public CookTest
 {
 protected:
-	[[nodiscard]] FStringView ExtraRules () const override { return "Rules:\n  - { Match: \"/Project/Data/Never.frt\", Cook: Never }\n"; }
+	[[nodiscard]] virtual FStringView ExtraRules () const override
+	{
+		return "Rules:\n  - { Match: \"/Project/Data/Never.frt\", Cook: Never }\n";
+	}
 };
 }
+
 
 // M8 (decision 29): the texture is cooked, so a reference to it is satisfied by the cooked texture.
 TEST_F(CookReferencesTest, AReferenceToATextureIsSatisfiedByTheCookedTextureAndOneToANeverAssetIsCook001)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	WriteContent("Textures/Камінь.tga", MakeTga(4u, 4u));
-	WriteContent("Data/Rifle.frt", "$type: DocTest.Weapon\nDisplayName: Rifle\nIcon: /Project/Textures/Камінь.tga\nUpgrade: /Project/Data/Never.frt\n");
+	WriteContent(
+		"Data/Rifle.frt",
+		"$type: DocTest.Weapon\nDisplayName: Rifle\nIcon: /Project/Textures/Камінь.tga\nUpgrade: /Project/Data/Never.frt\n");
 	WriteContent("Data/Never.frt", "$type: DocTest.Weapon\nDisplayName: Never\n");
 	StartRegistry();
 	CBuildService& service = MakeService({});
@@ -726,12 +814,12 @@ TEST_F(CookReferencesTest, AReferenceToATextureIsSatisfiedByTheCookedTextureAndO
 	ASSERT_EQ(cook001.size(), 1u) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001[0]->Subject, "/Project/Data/Rifle.frt");
 	EXPECT_EQ(cook001[0]->FieldPath, "Upgrade");
-	EXPECT_TRUE(cook001[0]->Message.Contains("AllIncluded → /Project/Data/Rifle.frt.Upgrade → /Project/Data/Never.frt: Cook: Never (Config/Assets.yml"))
+	EXPECT_TRUE(cook001[0]->Message.Contains(
+		"AllIncluded → /Project/Data/Rifle.frt.Upgrade → /Project/Data/Never.frt: Cook: Never (Config/Assets.yml"))
 		<< cook001[0]->Message.CStr();
-	const auto texture = std::find_if(result.Report.Assets.begin(), result.Report.Assets.end(), [] (const SCookReportAsset& Asset)
-	{
-		return Asset.Path == "/Project/Textures/Камінь.tga";
-	});
+	const auto texture = std::find_if(
+		result.Report.Assets.begin(), result.Report.Assets.end(),
+		[] (const SCookReportAsset& Asset) { return Asset.Path == "/Project/Textures/Камінь.tga"; });
 	ASSERT_NE(texture, result.Report.Assets.end()) << "the texture the field names is in the cook set";
 	EXPECT_EQ(texture->AssetType, "frt.Texture");
 	EXPECT_EQ(texture->Instigator, "AllIncluded");
@@ -759,7 +847,8 @@ TEST_F(CookTest, TwoPathsWithOneHashAreCook002AndTheFailedCookLeavesTheLastGoodO
 	options.PathHashForTest = [] (FStringView) -> uint64 { return 0xC00C002ull; };
 	const SCookResult collided = Cook(service, output, options);
 	EXPECT_FALSE(collided.bSucceeded);
-	ASSERT_EQ(collided.Problems.size(), 1u) << "without --keep-going the first failure ends the cook" << DescribeProblems(collided.Problems).CStr();
+	ASSERT_EQ(collided.Problems.size(), 1u)
+		<< "without --keep-going the first failure ends the cook" << DescribeProblems(collided.Problems).CStr();
 	EXPECT_EQ(collided.Problems[0].Code, Cook002);
 	EXPECT_TRUE(collided.Problems[0].Message.Contains("have one hash")) << collided.Problems[0].Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
@@ -796,15 +885,23 @@ TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesForm
 	{
 		SAssetData data;
 		const std::optional<SRecordId> record = view.FindByPath(Path);
-		return record && view.GetRecord(*record, data) && registry.Find(data.Id64).has_value() ? std::optional<SAssetId64>(data.Id64) : std::nullopt;
+		return record && view.GetRecord(*record, data) && registry.Find(data.Id64).has_value()
+			? std::optional<SAssetId64>(data.Id64)
+			: std::nullopt;
 	};
-	EXPECT_EQ(registry.ResolvePath("/Project/Bin/Камінь.bin"), IdOf("/Project/Bin/Камінь.bin")) << "the file now at the old path";
+	EXPECT_EQ(registry.ResolvePath("/Project/Bin/Камінь.bin"), IdOf("/Project/Bin/Камінь.bin"))
+		<< "the file now at the old path";
 	EXPECT_EQ(registry.ResolvePath("/Project/Bin/Брила.bin"), IdOf("/Project/Bin/Брила.bin"));
-	EXPECT_EQ(devAnswer("/Project/Bin/Старий.bin"), IdOf("/Project/Bin/А.bin")) << "dev's pick: the first file in path order";
+	EXPECT_EQ(devAnswer("/Project/Bin/Старий.bin"), IdOf("/Project/Bin/А.bin"))
+		<< "dev's pick: the first file in path order";
 	EXPECT_EQ(registry.ResolvePath("/Project/Bin/старий.bin"), IdOf("/Project/Bin/А.bin"));
-	EXPECT_FALSE(registry.ResolvePath("/Project/Input/Плитка.frtinputmap").has_value()) << "dev answers the input map, which no cook holds";
-	for (const FStringView path : { FStringView("/Project/Bin/Камінь.bin"), FStringView("/Project/Bin/Брила.bin"), FStringView("/Project/Bin/Старий.bin"),
-		FStringView("/Project/Input/Плитка.frtinputmap"), FStringView("/Project/Bin/Плитка.bin") })
+	EXPECT_FALSE(registry.ResolvePath("/Project/Input/Плитка.frtinputmap").has_value())
+		<< "dev answers the input map, which no cook holds";
+	for (const FStringView path : {
+		FStringView("/Project/Bin/Камінь.bin"), FStringView("/Project/Bin/Брила.bin"),
+		FStringView("/Project/Bin/Старий.bin"), FStringView("/Project/Input/Плитка.frtinputmap"),
+		FStringView("/Project/Bin/Плитка.bin")
+	})
 	{
 		EXPECT_EQ(registry.ResolvePath(path), devAnswer(path)) << FString(path).CStr();
 	}
@@ -835,7 +932,8 @@ TEST_F(CookTest, ABuildThatFailsNowFailsTheCookThoughTheServiceKeepsItsLastGoodO
 	EXPECT_FALSE(stale.bSucceeded);
 	ASSERT_EQ(stale.Problems.size(), 1u) << DescribeProblems(stale.Problems).CStr();
 	EXPECT_EQ(stale.Problems[0].Subject, "/Project/Збірка.cookup");
-	EXPECT_EQ(stale.Problems[0].Code, DiagnosticCode("BUILD001")) << "a failed build step (M7, stage-1 orchestrator decision 3)";
+	EXPECT_EQ(stale.Problems[0].Code, DiagnosticCode("BUILD001"))
+		<< "a failed build step (M7, stage-1 orchestrator decision 3)";
 	EXPECT_TRUE(stale.Problems[0].Message.Contains("its build failed")) << stale.Problems[0].Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
 	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()));
@@ -856,7 +954,8 @@ TEST_F(CookTest, ACookWaitsForAReaderOfTheCookItReplaces)
 	const SCookResult first = Cook(service, output);
 	ASSERT_TRUE(first.bSucceeded) << DescribeProblems(first.Problems).CStr();
 	const std::filesystem::path report = output / "Metadata" / CookReportFileName.ToPath();
-	const HANDLE holder = CreateFileW(report.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+	const HANDLE holder = CreateFileW(
+		report.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 		FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 
@@ -899,7 +998,8 @@ TEST_F(CookTest, ACookThatCannotMoveIntoPlacePutsTheLastGoodOneBackAndTheNextCoo
 	const SCookResult refused = Cook(service, output, options);
 	EXPECT_FALSE(refused.bSucceeded);
 	ASSERT_EQ(refused.Problems.size(), 1u) << DescribeProblems(refused.Problems).CStr();
-	EXPECT_TRUE(refused.Problems[0].Message.Contains("cannot be moved into place")) << refused.Problems[0].Message.CStr();
+	EXPECT_TRUE(refused.Problems[0].Message.Contains("cannot be moved into place"))
+		<< refused.Problems[0].Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook is back in place";
 	EXPECT_FALSE(std::filesystem::exists(temp));
 	EXPECT_FALSE(std::filesystem::exists(old));
@@ -909,7 +1009,8 @@ TEST_F(CookTest, ACookThatCannotMoveIntoPlacePutsTheLastGoodOneBackAndTheNextCoo
 	const SCookResult stranded = Cook(service, output, options);
 	EXPECT_FALSE(stranded.bSucceeded);
 	ASSERT_EQ(stranded.Problems.size(), 1u) << DescribeProblems(stranded.Problems).CStr();
-	EXPECT_TRUE(stranded.Problems[0].Message.Contains("the previous cook stays in")) << stranded.Problems[0].Message.CStr();
+	EXPECT_TRUE(stranded.Problems[0].Message.Contains("the previous cook stays in"))
+		<< stranded.Problems[0].Message.CStr();
 	EXPECT_FALSE(std::filesystem::exists(output));
 	EXPECT_TRUE(SameFiles(kept, old));
 	GRefusedMoveSources.clear();
@@ -946,7 +1047,8 @@ TEST_F(CookTest, CooksIntoAnOutputWhoseChunkFilesPassMaxPathReplaceEachOtherAndL
 	const std::filesystem::path output = MakeDeepOutput(Tree->Tree.Root, 220u);
 	if (output.native().size() > 225u)
 	{
-		GTEST_SKIP() << "the temporary directory's path is too long for this test: its output would be " << output.native().size()
+		GTEST_SKIP() << "the temporary directory's path is too long for this test: its output would be "
+			<< output.native().size()
 			<< " units, and a directory of the cook's between 248 and 259 units cannot be made";
 	}
 	const std::filesystem::path temp = FString::FromPath(output).Append(".tmp").ToPath();
@@ -968,8 +1070,8 @@ TEST_F(CookTest, CooksIntoAnOutputWhoseChunkFilesPassMaxPathReplaceEachOtherAndL
 	// before anything moves: the last good cook stays in place, and the cook's own <Target>.tmp goes.
 	FString holder;
 	FString error;
-	std::optional<platform::CExclusiveFileLock> held = platform::TryLockFileExclusive(old / FStringView("Content/Тримаю.lock").ToPath(),
-		"the test holds it", &holder, &error);
+	std::optional<platform::CExclusiveFileLock> held = platform::TryLockFileExclusive(
+		old / FStringView("Content/Тримаю.lock").ToPath(), "the test holds it", &holder, &error);
 	ASSERT_TRUE(held.has_value()) << error.CStr();
 	const SCookResult blocked = Cook(service, output);
 	EXPECT_FALSE(blocked.bSucceeded);
@@ -1051,7 +1153,8 @@ TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchAndWhoseRebuildFailsFailsTheCoo
 	FString error;
 	ASSERT_TRUE(platform::WriteFileBytes(file, bytes, false, &error)) << error.CStr();
 	const std::filesystem::path source = Tree->Tree.ProjectContent() / FStringView("Bin/Шум.bin").ToPath();
-	const HANDLE holder = CreateFileW(source.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE holder =
+		CreateFileW(source.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 	const SCookResult failed = Cook(service, output);
 	CloseHandle(holder);
@@ -1063,8 +1166,10 @@ TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchAndWhoseRebuildFailsFailsTheCoo
 	EXPECT_EQ(problem.Code, DiagnosticCode("BUILD001")) << DescribeProblems(failed.Problems).CStr();
 	EXPECT_EQ(problem.Subject, "/Project/Bin/Шум.bin");
 	EXPECT_TRUE(problem.Message.View().StartsWith("its build failed: ")) << problem.Message.CStr();
-	EXPECT_TRUE(problem.Message.Contains("its source /Project/Bin/Шум.bin cannot be read")) << "the step's failure text: " << problem.Message.CStr();
-	EXPECT_TRUE(problem.Message.Contains("it was built again because its DDC value could not be copied")) << problem.Message.CStr();
+	EXPECT_TRUE(problem.Message.Contains("its source /Project/Bin/Шум.bin cannot be read"))
+		<< "the step's failure text: " << problem.Message.CStr();
+	EXPECT_TRUE(problem.Message.Contains("it was built again because its DDC value could not be copied"))
+		<< problem.Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
 }
 
@@ -1078,8 +1183,10 @@ TEST_F(CookTest, AHeaderOfAContainerVersionThisBuildDoesNotReadFailsTheCookWithT
 	EXPECT_FALSE(result.bSucceeded);
 	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Subject, "/Project/Чужий.cookfrtc");
-	EXPECT_TRUE(result.Problems[0].Message.Contains("its Header's imports cannot be read: its Header is no cooked container this build reads: "
-		"cooked container version 2, this build reads 1")) << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains(
+		"its Header's imports cannot be read: its Header is no cooked container this build reads: "
+		"cooked container version 2, this build reads 1"))
+		<< result.Problems[0].Message.CStr();
 	EXPECT_EQ(GForeignContainerTestBuilder.GetBuildCount(), 1u);
 	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
 }

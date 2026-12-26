@@ -26,6 +26,9 @@ inline constexpr FStringLiteral InputActionKindsValidator = "Input.ActionKinds";
  * path, FieldPath "Actions.<name>.KindOverride", Line and Column in the document. An entry whose action the view does not
  * resolve (REF001) has no kind to compare and gives none.
  */
-void ValidateInputActionKinds (const CRegistryView& View, SRecordId Record, const reflect::CDataTree& Document,
-	TFunctionRef<void (const SDiagnostic&)> Sink);
+void ValidateInputActionKinds (
+	const CRegistryView& View,
+	SRecordId Record,
+	const reflect::CDataTree& Document,
+	TFunctionRef<void(const SDiagnostic&)> Sink);
 }

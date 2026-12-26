@@ -28,12 +28,18 @@ constexpr float ZoomMax = 3.0f;
 constexpr float ZoomStepPerNotch = 1.1f;
 }
 
+
 struct CImGuiLayer::SImpl
 {
-	ImGuiStyle UnscaledStyle;     // reference style at scale 1.0, untinted
+	ImGuiStyle UnscaledStyle;   // reference style at scale 1.0, untinted
 };
 
-void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& InRenderer, assets::CAssetManager& Assets, const std::filesystem::path& InIniPath)
+
+void CImGuiLayer::StartUp (
+	CWindow& InWindow,
+	graphics::CRenderer& InRenderer,
+	assets::CAssetManager& Assets,
+	const std::filesystem::path& InIniPath)
 {
 	frt_assert(!bStarted);
 	Window = &InWindow;
@@ -131,9 +137,11 @@ void CImGuiLayer::ApplyStyle (float DpiScale)
 	style = Impl->UnscaledStyle;
 	if (Tint[0] != 1.0f || Tint[1] != 1.0f || Tint[2] != 1.0f)
 	{
-		for (const ImGuiCol col : { ImGuiCol_WindowBg, ImGuiCol_ChildBg, ImGuiCol_PopupBg, ImGuiCol_MenuBarBg,
-			ImGuiCol_TitleBg, ImGuiCol_TitleBgActive, ImGuiCol_TitleBgCollapsed, ImGuiCol_Tab, ImGuiCol_TabHovered,
-			ImGuiCol_TabSelected, ImGuiCol_TabDimmed, ImGuiCol_TabDimmedSelected, ImGuiCol_DockingEmptyBg })
+		for (const ImGuiCol col : {
+			ImGuiCol_WindowBg, ImGuiCol_ChildBg, ImGuiCol_PopupBg, ImGuiCol_MenuBarBg, ImGuiCol_TitleBg,
+			ImGuiCol_TitleBgActive, ImGuiCol_TitleBgCollapsed, ImGuiCol_Tab, ImGuiCol_TabHovered,
+			ImGuiCol_TabSelected, ImGuiCol_TabDimmed, ImGuiCol_TabDimmedSelected, ImGuiCol_DockingEmptyBg
+		})
 		{
 			ImVec4& c = style.Colors[col];
 			c.x *= Tint[0];
@@ -213,4 +221,4 @@ void CImGuiLayer::SetTint (float R, float G, float B)
 }
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

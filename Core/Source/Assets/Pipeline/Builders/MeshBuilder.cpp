@@ -38,7 +38,9 @@ namespace
 // The label of the one flattened mesh (decision 9), spelled here so that this builder's output depends on its own sources
 // (the row's globs) and tied to the importer's label at compile time.
 constexpr FStringLiteral MeshLabel = "mesh:#flat";
-static_assert(FStringView(MeshLabel) == FStringView(FlatMeshLabel), "the Mesh and Model builders' label is GltfLabels.h's FlatMeshLabel");
+static_assert(
+	FStringView(MeshLabel) == FStringView(FlatMeshLabel),
+	"the Mesh and Model builders' label is GltfLabels.h's FlatMeshLabel");
 
 void Report (IBuildContext& Context, uint32 Code, FString Message)
 {
@@ -48,6 +50,7 @@ void Report (IBuildContext& Context, uint32 Code, FString Message)
 	diagnostic.Message = std::move(Message);
 	Context.Report(diagnostic);
 }
+
 
 class CMeshBuilder final : public IAssetBuilder
 {
@@ -66,16 +69,26 @@ public:
 		Info.Cache = ECachePolicy::Store;
 	}
 
-	const SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const SAssetBuilderInfo& GetInfo () const override { return Info; }
 
 	// Nothing: the Translate step owns every setting that shapes a mesh (its intermediate is this step's input).
-	void WriteKeySettings (const SResolvedSettings& /*Settings*/, const STargetView& /*Target*/, CKeyWriter& /*Writer*/) const override {}
+	virtual void WriteKeySettings (
+		const SResolvedSettings& /*Settings*/,
+		const STargetView& /*Target*/,
+		CKeyWriter& /*Writer*/) const override
+	{}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& /*Settings*/,
+		SBuildOutputs& Out) const override
 	{
 		if (Context.GetAsset().Id.SubId != MakeSubId(MeshLabel))
 		{
-			Report(Context, Build001, FString::Format("the Mesh builder builds a model's {} alone, not {}", MeshLabel, Context.GetAsset().MountPath));
+			Report(
+				Context, Build001,
+				FString::Format(
+					"the Mesh builder builds a model's {} alone, not {}", MeshLabel, Context.GetAsset().MountPath));
 			return EBuildResult::Failed;
 		}
 
@@ -83,10 +96,8 @@ public:
 		SBlobView blob;
 		switch (Context.GetIntermediate(ModelIntermediateValue, blob))
 		{
-			case EInputResult::Ok:
-				break;
-			case EInputResult::NotReady:
-				return EBuildResult::NeedInputs;
+			case EInputResult::Ok: break;
+			case EInputResult::NotReady: return EBuildResult::NeedInputs;
 			case EInputResult::Missing:
 			case EInputResult::Failed:
 			default:

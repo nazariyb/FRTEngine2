@@ -31,7 +31,9 @@ constexpr FStringLiteral GcOptions[] = { "max-gb", "fix" };
 constexpr SCommandlet Gc { "gc", nullptr, "gc [--max-gb=<n>] [--fix]: a stand-in", false, GcOptions };
 constexpr SCommandlet Plain { "plain", nullptr, "plain: a verb with no options of its own", false };
 constexpr FStringLiteral QueryOptions[] = { "limit", "rows" };
-constexpr SCommandlet Query { "query", nullptr, "query \"<text>\": a stand-in that takes text", false, QueryOptions, true };
+constexpr SCommandlet Query {
+	"query", nullptr, "query \"<text>\": a stand-in that takes text", false, QueryOptions, true
+};
 
 std::optional<FString> FirstUnknown (std::vector<FString> CommandLine, const SCommandlet* Commandlet = &Plain)
 {
@@ -52,10 +54,10 @@ std::optional<FString> Verb (std::vector<FString> CommandLine)
 
 TEST(CommandletTest, TheHostsOptionsAreKnownInEverySpelling)
 {
-	const std::vector<FString> known =
-	{ "--json", "-json", "--JSON", "-Json", "--ci", "-CI", "--engine", "-Engine", "--help", "-help", "-?", "--?",
-		"-Run=NewGuid", "--run=x", "-RUN=", "-Project=C:\\Гра\\Гра.frtproject", "--project=Templates/Blank", "-Project=",
-		"-Assets:ReadOnly=1", "--Assets:ReadOnly=true", "-Automation:CapturePath=C:/Captures=1",
+	const std::vector<FString> known = {
+		"--json", "-json", "--JSON", "-Json", "--ci", "-CI", "--engine", "-Engine", "--help", "-help", "-?", "--?",
+		"-Run=NewGuid", "--run=x", "-RUN=", "-Project=C:\\Гра\\Гра.frtproject", "--project=Templates/Blank",
+		"-Project=", "-Assets:ReadOnly=1", "--Assets:ReadOnly=true", "-Automation:CapturePath=C:/Captures=1",
 	};
 	for (const FString& option : known)
 	{
@@ -67,14 +69,15 @@ TEST(CommandletTest, TheHostsOptionsAreKnownInEverySpelling)
 TEST(CommandletTest, ArgumentsThatAreNoOptionsAreNeverUnknown)
 {
 	// Positional: a verb, a number, a mount path, a project file, text with '=' or ':'.
-	EXPECT_EQ(FirstUnknown({ "newguid", "3", "/Project/Content/Rock.png", "/json", "Гра.frtproject", "a=b", "C:\\x" }), std::nullopt);
+	EXPECT_EQ(
+		FirstUnknown({ "newguid", "3", "/Project/Content/Rock.png", "/json", "Гра.frtproject", "a=b", "C:\\x" }),
+		std::nullopt);
 	EXPECT_EQ(FirstUnknown({}), std::nullopt);
 }
 
 TEST(CommandletTest, OtherOptionsAreUnknown)
 {
-	const std::vector<FString> unknown =
-	{
+	const std::vector<FString> unknown = {
 		"--jsno", "--cii", "-3", "-1.5", "-", "---json", "--json=1", "-ci=0", "-engine=x", "-Project", "--Run",
 		"-Assets:ReadOnly", "-:Key=1", "-Assets:=1", "-=1", "--projec=x", "-Projects=x", "--max-gb=2",
 		// Whitespace in a section or key: text, never a config override.
@@ -90,8 +93,8 @@ TEST(CommandletTest, OtherOptionsAreUnknown)
 
 TEST(CommandletTest, AVerbsOwnOptionsAreKnownOnlyForIt)
 {
-	for (const FString& option : { FString("--max-gb=2"), FString("-max-gb=2"), FString("--MAX-GB"), FString("-Fix"),
-		FString("--fix=all") })
+	for (const FString& option :
+		{ FString("--max-gb=2"), FString("-max-gb=2"), FString("--MAX-GB"), FString("-Fix"), FString("--fix=all") })
 	{
 		EXPECT_EQ(FirstUnknown({ option }, &Gc), std::nullopt) << option.CStr();
 		EXPECT_EQ(FirstUnknown({ option }, &Plain), option) << option.CStr();
@@ -104,7 +107,8 @@ TEST(CommandletTest, TheVerbAndItsArgumentsAreThePositionalArguments)
 {
 	// -Run= names the verb, else the first positional argument; options, the project and "--" are none.
 	EXPECT_EQ(Verb({ "--json", "Гра.frtproject", "newguid", "3" }), FString("newguid"));
-	EXPECT_EQ(Positional({ "--json", "Гра.frtproject", "newguid", "3", "/Project/Rock.png" }, &Plain),
+	EXPECT_EQ(
+		Positional({ "--json", "Гра.frtproject", "newguid", "3", "/Project/Rock.png" }, &Plain),
 		(std::vector<FString> { "3", "/Project/Rock.png" }));
 	EXPECT_EQ(Verb({ "-Run=NewGuid", "3" }), FString("NewGuid"));
 	EXPECT_EQ(Positional({ "-Run=NewGuid", "3" }, &Plain), std::vector<FString> { "3" });
@@ -132,8 +136,11 @@ TEST(CommandletTest, AfterTheEndOfOptionsEveryArgumentIsPositional)
 // one quoted text - as an argument; two dashes, and the options the host and the verb read, are still options.
 TEST(CommandletTest, AVerbThatTakesTextKeepsItsNegatedTerms)
 {
-	for (const FString& text : { FString("-label:Debug"), FString("-label:Debug type:Model"), FString("-type=frt.Texture"), FString("-\"assault rifle\""),
-		FString("-label:Debug Width=5"), FString("-Assets:ReadOnly"), FString("-3"), FString("-") })
+	for (const FString& text : {
+		FString("-label:Debug"), FString("-label:Debug type:Model"), FString("-type=frt.Texture"),
+		FString("-\"assault rifle\""), FString("-label:Debug Width=5"), FString("-Assets:ReadOnly"), FString("-3"),
+		FString("-")
+	})
 	{
 		EXPECT_EQ(FirstUnknown({ "query", text }, &Query), std::nullopt) << text.CStr();
 		EXPECT_EQ(Positional({ "query", text }, &Query), std::vector<FString> { text }) << text.CStr();
@@ -141,13 +148,16 @@ TEST(CommandletTest, AVerbThatTakesTextKeepsItsNegatedTerms)
 		EXPECT_EQ(FirstUnknown({ "plain", text }, &Plain), text) << text.CStr();
 		EXPECT_TRUE(Positional({ "plain", text }, &Plain).empty()) << text.CStr();
 	}
-	const std::vector<FString> commandLine = { "-label:Debug", "query", "--json", "-limit=3", "type:Model", "-Assets:ReadOnly=1", "-Rows", "-is:unused" };
+	const std::vector<FString> commandLine = {
+		"-label:Debug", "query", "--json", "-limit=3", "type:Model", "-Assets:ReadOnly=1", "-Rows", "-is:unused"
+	};
 	EXPECT_EQ(FirstUnknown(commandLine, &Query), std::nullopt);
 	EXPECT_EQ(Verb(commandLine), FString("query"));
 	EXPECT_EQ(Positional(commandLine, &Query), (std::vector<FString> { "-label:Debug", "type:Model", "-is:unused" }));
 	EXPECT_EQ(FirstUnknown({ "query", "x", "--limt=3" }, &Query), FString("--limt=3"));
 	EXPECT_EQ(FirstUnknown({ "query", "x", "--label:Debug" }, &Query), FString("--label:Debug"));
-	EXPECT_EQ(Positional({ "-Run=query", "-label:Debug", "x" }, &Query), (std::vector<FString> { "-label:Debug", "x" }));
+	EXPECT_EQ(
+		Positional({ "-Run=query", "-label:Debug", "x" }, &Query), (std::vector<FString> { "-label:Debug", "x" }));
 }
 
 TEST(CommandletTest, TheMountIsTheEngineWithEngineElseTheProject)

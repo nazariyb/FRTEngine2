@@ -33,7 +33,11 @@ using test::manager::SWeapon;
 
 namespace
 {
-[[nodiscard]] STagValue Real (double Value) { return STagValue::FromDouble(Value); }
+[[nodiscard]] STagValue Real (double Value)
+{
+	return STagValue::FromDouble(Value);
+}
+
 
 // Two weapons (the second without a value of any key), a character, two parts, a table of rows that ship and one of rows
 // that do not.
@@ -45,11 +49,20 @@ public:
 	{
 		EXPECT_TRUE(Types.IsRegistered());
 		const reflect::TypeId table = reflect::core_types::Get().DataTable;
-		Add(1u, Types.Weapon, "Rifle", { { "bSilenced", { STagValue::FromBool(true) } }, { "Damage", { STagValue::FromInt64(42) } },
-			{ "Spread", { Real(0.25) } }, { "FireMode", { CHandCatalogView::Enum(2u) } }, { "Range", { Real(350.5) } },
-			{ "DisplayName", { STagValue::FromString("Гвинтівка") } }, { "Maker", { STagValue::FromName("Acme") } },
-			{ "Traits", { STagValue::FromName("Long"), STagValue::FromName("Old") } }, { "Frame", { CHandCatalogView::Ref(TestId(4u)) } },
-			{ "DPS", { Real(84.0) } } }, "Rifle");
+		Add(1u, Types.Weapon, "Rifle",
+			{
+				{ "bSilenced", { STagValue::FromBool(true) } },
+				{ "Damage", { STagValue::FromInt64(42) } },
+				{ "Spread", { Real(0.25) } },
+				{ "FireMode", { CHandCatalogView::Enum(2u) } },
+				{ "Range", { Real(350.5) } },
+				{ "DisplayName", { STagValue::FromString("Гвинтівка") } },
+				{ "Maker", { STagValue::FromName("Acme") } },
+				{ "Traits", { STagValue::FromName("Long"), STagValue::FromName("Old") } },
+				{ "Frame", { CHandCatalogView::Ref(TestId(4u)) } },
+				{ "DPS", { Real(84.0) } }
+			},
+			"Rifle");
 		Add(2u, Types.Weapon, "Musket", {}, "Musket");
 		Add(3u, Types.Character, "Hero", {}, "Hero");
 		Add(4u, Types.Part, "Stock", {});
@@ -63,7 +76,12 @@ public:
 		World.Catalog.SetView(View.Finish());
 	}
 
-	void Add (uint32 Number, reflect::TypeId Type, FStringView Name, CHandCatalogView::FValues Values, FStringView PrimaryName = {})
+	void Add (
+		uint32 Number,
+		reflect::TypeId Type,
+		FStringView Name,
+		CHandCatalogView::FValues Values,
+		FStringView PrimaryName = {})
 	{
 		const EAssetTypeIndex assetType = GetDefaultAssetType(Type);
 		World.Catalog.Add(SAssetId { TestGuid(Number), 0u }, assetType, Type, FString::Format("/Project/{}.frt", Name));
@@ -79,6 +97,7 @@ public:
 	CStreamableTestWorld World;
 	CAssetManager Manager;
 };
+
 
 [[nodiscard]] uint32 CountLines (const test::CLogCapture& Capture, log::ELevel Level, FStringView Text)
 {
@@ -158,7 +177,11 @@ TEST(AssetManagerQueriesTest, GetTagOfAFieldThatDoesNotShipIsOneErrorHoweverOfte
 		EXPECT_FALSE(world.Manager.GetTag(TestId(1u), &SWeapon::Price, price));
 	}
 	EXPECT_EQ(price, 7);
-	EXPECT_EQ(CountLines(capture, log::ELevel::Error, "GetTag: COOK004 `Price` is not cooked for `ManagerTest.Weapon`: add `meta::CookTag`"), bFirst ? 1u : 0u);
+	EXPECT_EQ(
+		CountLines(
+			capture, log::ELevel::Error,
+			"GetTag: COOK004 `Price` is not cooked for `ManagerTest.Weapon`: add `meta::CookTag`"),
+		bFirst ? 1u : 0u);
 }
 
 TEST(AssetManagerQueriesTest, AQueryReplacesOutAndAnErrorEmptiesItFillsOutErrorAndIsLoggedOnce)
@@ -170,12 +193,15 @@ TEST(AssetManagerQueriesTest, AQueryReplacesOutAndAnErrorEmptiesItFillsOutErrorA
 	std::vector<SAssetId64> ids { TestId(9u) };
 	SDiagnostic error;
 	error.Message = "of an earlier call";
-	EXPECT_EQ(world.Manager.Query(SAssetQuery().OfType<SWeapon>().Where(&SWeapon::Damage, ECompare::Gt, 10), ids, &error), 1u);
+	EXPECT_EQ(
+		world.Manager.Query(SAssetQuery().OfType<SWeapon>().Where(&SWeapon::Damage, ECompare::Gt, 10), ids, &error),
+		1u);
 	EXPECT_EQ(ids, (std::vector<SAssetId64> { TestId(1u) }));
 	EXPECT_TRUE(error.Message.IsEmpty()) << "what OutError held is no error of this query";
 
 	test::CLogCapture capture;
-	const SAssetQuery uncooked = SAssetQuery().OfType<SWeapon>().Where("Rating", ECompare::Gt, STagValue::FromDouble(1.0));
+	const SAssetQuery uncooked =
+		SAssetQuery().OfType<SWeapon>().Where("Rating", ECompare::Gt, STagValue::FromDouble(1.0));
 	for (uint32 i = 0u; i < 3u; ++i)
 	{
 		ids = { TestId(9u) };
@@ -212,7 +238,12 @@ TEST(AssetManagerQueriesTest, QueryRowsAnswersTheRowsOfTypesThatCookTheirTags)
 	const CQueriesWorld world;
 	std::vector<SRowKey> rows { SRowKey { TestId(9u), 1u } };
 	EXPECT_EQ(world.Manager.QueryRows(SAssetQuery().OfType<SAmmoRow>().OrderBy("Damage", false), rows), 2u);
-	EXPECT_EQ(rows, (std::vector<SRowKey> { SRowKey { TestId(5u), MakeRowId("Large") }, SRowKey { TestId(5u), MakeRowId("Small") } }));
+	EXPECT_EQ(
+		rows,
+		(std::vector<SRowKey> {
+			SRowKey { TestId(5u), MakeRowId("Large") },
+			SRowKey { TestId(5u), MakeRowId("Small") }
+		}));
 
 	SDiagnostic error;
 	EXPECT_EQ(world.Manager.QueryRows(SAssetQuery().OfType<SLootRow>(), rows, &error), 0u);

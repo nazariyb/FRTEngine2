@@ -64,6 +64,7 @@ std::vector<uint8> FileBytes (uint64 Seed, size_t Size)
 	return bytes;
 }
 
+
 // Records every report and the thread that made it, as the dispatcher's sink would post it.
 class CRecordingSink final : public platform::IIoCompletionSink
 {
@@ -75,7 +76,8 @@ public:
 		std::thread::id Thread;
 	};
 
-	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
 	{
 		const std::lock_guard lock(Mutex);
 		++Calls;
@@ -90,6 +92,7 @@ public:
 	uint32 Calls = 0u;
 };
 
+
 SIoRead MakeRead (HIoFile File, uint64 Offset, std::span<uint8> Destination)
 {
 	SIoRead read;
@@ -101,19 +104,21 @@ SIoRead MakeRead (HIoFile File, uint64 Offset, std::span<uint8> Destination)
 	return read;
 }
 
+
 class BlockingIoBackendTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Блокування 阻塞 😀 {}", GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Блокування 阻塞 😀 {}", GetCurrentProcessId()).ToPath()
 			/ FStringView(::testing::UnitTest::GetInstance()->current_test_info()->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -224,7 +229,8 @@ TEST_F(BlockingIoBackendTest, AReadPastFourGibibytesInASparseFileReadsItsOwnRang
 	const std::filesystem::path file = Dir / FStringView("Розріджений 稀疏.bin").ToPath();
 	const uint64 markers[] = { (1ull << 32u) - 8u, (1ull << 32u) + 4096u, FileSize - 16u };
 	{
-		const HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE handle = CreateFileW(
+			file.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(handle, INVALID_HANDLE_VALUE);
 		DWORD returned = 0u;
 		if (!DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0u, nullptr, 0u, &returned, nullptr))
@@ -246,7 +252,8 @@ TEST_F(BlockingIoBackendTest, AReadPastFourGibibytesInASparseFileReadsItsOwnRang
 			overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFull);
 			overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32u);
 			DWORD written = 0u;
-			bWritten = bWritten && WriteFile(handle, marker, sizeof(marker), &written, &overlapped) && written == sizeof(marker);
+			bWritten = bWritten && WriteFile(handle, marker, sizeof(marker), &written, &overlapped)
+				&& written == sizeof(marker);
 		}
 		CloseHandle(handle);
 		ASSERT_TRUE(bWritten);
@@ -259,8 +266,9 @@ TEST_F(BlockingIoBackendTest, AReadPastFourGibibytesInASparseFileReadsItsOwnRang
 	uint8 got[3][16] = {};
 	uint8 hole[32];
 	std::memset(hole, 0xCD, sizeof(hole));
-	const SIoRead reads[] = { MakeRead(handle, markers[0], got[0]), MakeRead(handle, markers[1], got[1]), MakeRead(handle, markers[2], got[2]),
-		MakeRead(handle, 3ull << 30u, hole),
+	const SIoRead reads[] = {
+		MakeRead(handle, markers[0], got[0]), MakeRead(handle, markers[1], got[1]),
+		MakeRead(handle, markers[2], got[2]), MakeRead(handle, 3ull << 30u, hole),
 	};
 	const uint32 groupEnds[] = { 2u, 4u };
 	CRecordingSink sink;
@@ -346,16 +354,22 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 		SIoRead second = MakeRead(file, 200u, seconds[group]);
 		switch (group)
 		{
-		// A GPU destination (M8).
-		case 1u: second.Memory = nullptr; second.NativeResource = &gpuResource; break;
-		// GDeflate (M12).
-		case 2u: second.Codec = platform::EIoCodec::GDeflate; second.RawSize = 40u; break;
-		case 3u: second.SourceMemory = memorySource; break;                               // a memory source (M8)
-		case 4u: second.RawSize = 20u; break;                                             // no codec, two sizes
-		case 5u: second.Offset = 995u; break;                                             // short: 5 of 10 bytes
-		case 6u: second.File = HIoFile { 999u }; break;                                    // a handle it never gave
-		case 7u: first.Memory = nullptr; break;                                            // no destination (first read)
-		default: break;                                                                    // 0: reads
+			// A GPU destination (M8).
+			case 1u:
+				second.Memory = nullptr;
+				second.NativeResource = &gpuResource;
+				break;
+			// GDeflate (M12).
+			case 2u:
+				second.Codec = platform::EIoCodec::GDeflate;
+				second.RawSize = 40u;
+				break;
+			case 3u: second.SourceMemory = memorySource; break;   // a memory source (M8)
+			case 4u: second.RawSize = 20u; break;                 // no codec, two sizes
+			case 5u: second.Offset = 995u; break;                 // short: 5 of 10 bytes
+			case 6u: second.File = HIoFile { 999u }; break;       // a handle it never gave
+			case 7u: first.Memory = nullptr; break;               // no destination (first read)
+			default: break;                                       // 0: reads
 		}
 		reads.push_back(first);
 		reads.push_back(second);
@@ -593,7 +607,8 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 
 	// A holder sharing nothing lets go 5 ms after the open began: the open waits for it and reads the file.
 	{
-		const HANDLE holder = CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE holder =
+			CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
 		std::atomic<bool> bOpening = false;
 		std::thread release = releaseOnceOpening(holder, bOpening);
@@ -606,7 +621,9 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 		CRecordingSink sink;
 		const SIoRead read = MakeRead(file, 0u, bytes);
 		const uint32 end = 1u;
-		(void)backend.Issue(std::span<const SIoRead>(&read, 1u), std::span<const uint32>(&end, 1u), platform::EIoPriority::Normal, sink);
+		(void)backend.Issue(
+			std::span<const SIoRead>(&read, 1u), std::span<const uint32>(&end, 1u), platform::EIoPriority::Normal,
+			sink);
 		ASSERT_EQ(sink.Reports.size(), 1u);
 		EXPECT_FALSE(sink.Reports[0].Status.bFailed);
 		EXPECT_EQ(bytes, FileBytes(41u, 8192u));
@@ -615,9 +632,14 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 
 	// One that holds on for a second fails the open after about the budget, with the sharing violation.
 	{
-		const HANDLE holder = CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE holder =
+			CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
-		std::thread release([holder] { std::this_thread::sleep_for(1000ms); CloseHandle(holder); });
+		std::thread release([holder]
+		{
+			std::this_thread::sleep_for(1000ms);
+			CloseHandle(holder);
+		});
 		const auto start = std::chrono::steady_clock::now();
 		FString error;
 		const HIoFile file = backend.OpenFile(path, &error);
@@ -631,7 +653,8 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 
 	// A pending delete answers access denied until its handle closes; then the file is gone, which fails as missing.
 	{
-		const HANDLE deleter = CreateFileW(win32.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		const HANDLE deleter = CreateFileW(
+			win32.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 			FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 		ASSERT_NE(deleter, INVALID_HANDLE_VALUE);
 		FILE_DISPOSITION_INFO_EX posix = {};
@@ -644,7 +667,8 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 		const HIoFile file = backend.OpenFile(path, &error);
 		release.join();
 		EXPECT_FALSE(file.IsValid());
-		EXPECT_TRUE(error.Contains("(2)")) << "missing once the delete went through, not access denied: " << error.CStr();
+		EXPECT_TRUE(error.Contains("(2)"))
+			<< "missing once the delete went through, not access denied: " << error.CStr();
 		EXPECT_FALSE(std::filesystem::exists(win32));
 	}
 

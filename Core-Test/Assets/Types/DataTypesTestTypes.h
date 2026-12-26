@@ -44,19 +44,33 @@
 
 namespace frt::test::datatypes
 {
-enum class EGrade : uint8 { Common, Rare, Epic };
-enum class EBias : int16 { Low = -1, Mid = 0, High = 1 };
+enum class EGrade : uint8
+{
+	Common,
+	Rare,
+	Epic
+};
+
+enum class EBias : int16
+{
+	Low = -1,
+	Mid = 0,
+	High = 1
+};
+
 
 struct STarget
 {
 	int32 Value = 0;
 };
 
+
 struct SVec2
 {
 	float X = 0.f;
 	float Y = 0.f;
 };
+
 
 struct SPodRow
 {
@@ -68,6 +82,7 @@ struct SPodRow
 	SVec2 Offset;
 	EBias Bias = EBias::Mid;
 };
+
 
 struct SGearRow
 {
@@ -82,14 +97,17 @@ struct SGearRow
 	FString Notes;
 };
 
+
 struct SLabelRow
 {
 	FString Label;
 	int32 Order = 0;
 };
 
+
 // The H6Test.CountedRow instances alive: constructed (or copied) and not yet destroyed.
 [[nodiscard]] std::atomic<int64>& GetLiveCountedRows () noexcept;
+
 
 // SLabelRow's shape (a worker can construct it: a string and an int, no reference) with instances that count themselves.
 struct SCountedRow
@@ -97,10 +115,18 @@ struct SCountedRow
 	FString Label;
 	int32 Order = 0;
 	SCountedRow () noexcept { GetLiveCountedRows().fetch_add(1); }
-	SCountedRow (const SCountedRow& Other) : Label(Other.Label), Order(Other.Order) { GetLiveCountedRows().fetch_add(1); }
+
+	SCountedRow (const SCountedRow& Other)
+		: Label(Other.Label)
+		, Order(Other.Order)
+	{
+		GetLiveCountedRows().fetch_add(1);
+	}
+
 	SCountedRow& operator= (const SCountedRow&) = default;
 	~SCountedRow () { GetLiveCountedRows().fetch_sub(1); }
 };
+
 
 struct SMode
 {
@@ -108,11 +134,13 @@ struct SMode
 	int32 Rate = 600;
 };
 
+
 struct SStats
 {
 	int32 Health = 100;
 	float Armor = 0.5f;
 };
+
 
 struct SWeapon
 {
@@ -130,12 +158,14 @@ struct SWeapon
 	FString Notes;
 };
 
+
 struct SSimple
 {
 	int32 Value = 7;
 	FString Text;
 	float Scale = 1.f;
 };
+
 
 // H6Test.Simple again with another C++ default of Value (registered in a scope of its own, after SSimple's was released).
 struct SSimpleNine
@@ -145,12 +175,15 @@ struct SSimpleNine
 	float Scale = 1.f;
 };
 
+
 // The thread the last H6Test.Probe or H6Test.HeavyProbe was constructed on (std::hash of its id).
 [[nodiscard]] std::atomic<uint64>& GetProbeThread () noexcept;
+
 [[nodiscard]] inline uint64 HashThisThread () noexcept
 {
 	return static_cast<uint64>(std::hash<std::thread::id> {}(std::this_thread::get_id()));
 }
+
 
 // A data asset a worker can construct, and one it cannot (TArray), whose constructors record their thread.
 struct SProbe
@@ -159,6 +192,7 @@ struct SProbe
 	SProbe () noexcept { GetProbeThread().store(HashThisThread()); }
 };
 
+
 struct SHeavyProbe
 {
 	TArray<int32> Values;
@@ -166,12 +200,15 @@ struct SHeavyProbe
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::test::datatypes::EGrade,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::datatypes::EGrade,
 	FRT_ENUM_ENTRY(frt::test::datatypes::EGrade, Common),
 	FRT_ENUM_ENTRY(frt::test::datatypes::EGrade, Rare),
 	FRT_ENUM_ENTRY(frt::test::datatypes::EGrade, Epic));
 FRT_DECLARE_TYPE(frt::test::datatypes::EGrade, "H6Test.Grade");
-FRT_DECLARE_ENUM_REFLECTION(frt::test::datatypes::EBias,
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::datatypes::EBias,
 	FRT_ENUM_ENTRY(frt::test::datatypes::EBias, Low),
 	FRT_ENUM_ENTRY(frt::test::datatypes::EBias, Mid),
 	FRT_ENUM_ENTRY(frt::test::datatypes::EBias, High));
@@ -202,12 +239,15 @@ inline constexpr const char* SelfGuid = "8c3e2a7d4f914a5cbdae9f8a7b6c5d43";
 	return assets::SGuid::Parse(Text).value_or(assets::SGuid {});
 }
 
+
 // The data types in the process-wide registry for a scope (after FRT_TEST_MEMORY_POOL: TArray fields).
 struct STypes
 {
-	test::CScopedTestTypes Scope { test::TypeDescOf<STarget>(), test::TypeDescOf<SPodRow>(), test::TypeDescOf<SGearRow>(),
-		test::TypeDescOf<SLabelRow>(), test::TypeDescOf<SCountedRow>(), test::TypeDescOf<SWeapon>(), test::TypeDescOf<SSimple>(),
-		test::TypeDescOf<SProbe>(), test::TypeDescOf<SHeavyProbe>() };
+	test::CScopedTestTypes Scope {
+		test::TypeDescOf<STarget>(), test::TypeDescOf<SPodRow>(), test::TypeDescOf<SGearRow>(),
+		test::TypeDescOf<SLabelRow>(), test::TypeDescOf<SCountedRow>(), test::TypeDescOf<SWeapon>(),
+		test::TypeDescOf<SSimple>(), test::TypeDescOf<SProbe>(), test::TypeDescOf<SHeavyProbe>()
+	};
 	reflect::TypeId Target = test::CScopedTestTypes::Find<STarget>();
 	reflect::TypeId PodRow = test::CScopedTestTypes::Find<SPodRow>();
 	reflect::TypeId GearRow = test::CScopedTestTypes::Find<SGearRow>();
@@ -219,6 +259,7 @@ struct STypes
 	reflect::TypeId HeavyProbe = test::CScopedTestTypes::Find<SHeavyProbe>();
 };
 
+
 /**
  * A build step's context for a builder driven directly: the source, the asset, the types GetType records, the text-form
  * references ResolvePath knows, the files ReadInputFile reads, the upstream outputs GetUpstream serves (a material's
@@ -227,9 +268,15 @@ struct STypes
 class CFakeBuildContext final : public assets::IBuildContext
 {
 public:
-	CFakeBuildContext (FStringView InSource, FStringView MountPath, const assets::SGuid& Guid, reflect::TypeId Type,
+	CFakeBuildContext (
+		FStringView InSource,
+		FStringView MountPath,
+		const assets::SGuid& Guid,
+		reflect::TypeId Type,
 		reflect::TypeId RowType = reflect::InvalidTypeId)
-		: Source(reinterpret_cast<const uint8*>(InSource.GetData()), reinterpret_cast<const uint8*>(InSource.GetData()) + InSource.Len())
+		: Source(
+			reinterpret_cast<const uint8*>(InSource.GetData()),
+			reinterpret_cast<const uint8*>(InSource.GetData()) + InSource.Len())
 		, Path(MountPath)
 	{
 		Asset.Id = assets::SAssetId { Guid, 0u };
@@ -239,23 +286,34 @@ public:
 		Asset.RowType = RowType;
 	}
 
-	std::span<const uint8> ReadSource () override { ++SourceReads; return Source; }
-	assets::EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) override
+	virtual std::span<const uint8> ReadSource () override
+	{
+		++SourceReads;
+		return Source;
+	}
+
+	virtual assets::EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) override
 	{
 		FilesAsked.emplace_back(MountPath);
 		for (const auto& [path, text] : Files)
 		{
 			if (path.View() == MountPath)
 			{
-				Out.assign(reinterpret_cast<const uint8*>(text.GetData()), reinterpret_cast<const uint8*>(text.GetData()) + text.Len());
+				Out.assign(
+					reinterpret_cast<const uint8*>(text.GetData()),
+					reinterpret_cast<const uint8*>(text.GetData()) + text.Len());
 				return assets::EInputResult::Ok;
 			}
 		}
 		return assets::EInputResult::Missing;
 	}
+
 	// Serves Upstreams (the base outputs a Material builder test hands over), each with the answer it gives; Missing for
 	// anything else, as the build service answers for an asset no record has.
-	assets::EInputResult GetUpstream (const assets::SAssetId& Id, FStringView Value, assets::SBlobView& Out) override
+	virtual assets::EInputResult GetUpstream (
+		const assets::SAssetId& Id,
+		FStringView Value,
+		assets::SBlobView& Out) override
 	{
 		UpstreamsAsked.emplace_back(Id, FString(Value));
 		for (const SUpstream& upstream : Upstreams)
@@ -272,13 +330,19 @@ public:
 		}
 		return assets::EInputResult::Missing;
 	}
-	assets::EInputResult GetConfig (FStringView, FStringView, FString&) override { return assets::EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView Name) override
+
+	virtual assets::EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		return assets::EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView Name) override
 	{
 		TypesAsked.emplace_back(Name);
 		return reflect::CTypeRegistry::Get().Find(Name).Type;
 	}
-	assets::SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
+
+	virtual assets::SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
 	{
 		PathsAsked.emplace_back(MountPath);
 		for (const auto& [text, id] : Paths)
@@ -290,19 +354,22 @@ public:
 		}
 		return assets::SAssetId {};
 	}
-	uint32 AddReference (const assets::SAssetId& Id, assets::EDepFlags Kind, FStringView) override
+
+	virtual uint32 AddReference (const assets::SAssetId& Id, assets::EDepFlags Kind, FStringView) override
 	{
 		References.emplace_back(Id, Kind);
 		return static_cast<uint32>(References.size() - 1u);
 	}
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const assets::STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const assets::SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const assets::STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const assets::SBuildAssetInfo& GetAsset () const override { return Asset; }
+
 	// The record's Translate step, when Intermediates gives it one: its values by name.
-	assets::EInputResult GetIntermediate (FStringView Value, assets::SBlobView& Out) override
+	virtual assets::EInputResult GetIntermediate (FStringView Value, assets::SBlobView& Out) override
 	{
 		Out = assets::SBlobView {};
 		for (const auto& [name, bytes] : Intermediates.value_or(std::vector<std::pair<FString, std::vector<uint8>>>()))
@@ -317,8 +384,12 @@ public:
 		}
 		return assets::EInputResult::Missing;
 	}
+
 	// M9a's appended member (AssetBuilder.h): this fake has no SubAssets.Remap.
-	bool GetSubAssetRemap (FStringView /*Label*/, assets::SAssetId& Out, assets::EAssetTypeIndex& OutAssetType) override
+	virtual bool GetSubAssetRemap (
+		FStringView /*Label*/,
+		assets::SAssetId& Out,
+		assets::EAssetTypeIndex& OutAssetType) override
 	{
 		Out = assets::SAssetId {};
 		OutAssetType = assets::EAssetTypeIndex::Invalid;
@@ -326,18 +397,17 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here.
-	assets::EInputResult RunTool (const assets::SToolRequest& /*Request*/, assets::SToolResult& /*Out*/) override
+	virtual assets::EInputResult RunTool (
+		const assets::SToolRequest& /*Request*/,
+		assets::SToolResult& /*Out*/) override
 	{
 		return assets::EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return Intermediates.has_value();
-	}
+	virtual bool HasTranslate () const override { return Intermediates.has_value(); }
 
 	// The meta's SubAssets.Renamed: Renames, by label.
-	void GetSubAssetRenames (std::vector<std::pair<FString, FString>>& Out) override
+	virtual void GetSubAssetRenames (std::vector<std::pair<FString, FString>>& Out) override
 	{
 		++RenamesAsked;
 		Out = Renames;
@@ -354,6 +424,7 @@ public:
 		}
 		return false;
 	}
+
 	[[nodiscard]] FString Describe () const
 	{
 		FString text;
@@ -369,11 +440,13 @@ public:
 	assets::SBuildAssetInfo Asset;
 	assets::STargetView Target;
 	std::vector<std::pair<FString, assets::SAssetId>> Paths;
-	std::vector<std::pair<FString, FString>> Files;   // what ReadInputFile reads, by mount path (a file beside the source)
+	std::vector<std::pair<FString, FString>> Files;                                     // what ReadInputFile reads, by mount path (a file beside the source)
 	std::optional<std::vector<std::pair<FString, std::vector<uint8>>>> Intermediates;   // set: the record has a Translate step
 	std::vector<uint8> IntermediateRead;
 	std::vector<std::pair<FString, FString>> Renames;   // label -> the older label whose id it keeps
 	uint32 RenamesAsked = 0u;
+
+
 	// An upstream's output value, by asset and value name, and what GetUpstream answers for it (NotReady: the build service's
 	// answer before the upstream's step built; Ok: Bytes, with their content hash).
 	struct SUpstream
@@ -383,6 +456,8 @@ public:
 		std::vector<uint8> Bytes;
 		assets::EInputResult Result = assets::EInputResult::Ok;
 	};
+
+
 	std::vector<SUpstream> Upstreams;
 	std::vector<std::pair<assets::SAssetId, FString>> UpstreamsAsked;
 	std::vector<FString> FilesAsked;
@@ -393,9 +468,13 @@ public:
 	uint32 SourceReads = 0u;
 };
 
+
 // Runs Builder over Context; the Header value, or nothing (with the result) when it did not build.
-[[nodiscard]] inline std::optional<std::vector<uint8>> BuildHeader (const assets::IAssetBuilder& Builder, CFakeBuildContext& Context,
-	const assets::SResolvedSettings& Settings = {}, assets::EBuildResult* OutResult = nullptr)
+[[nodiscard]] inline std::optional<std::vector<uint8>> BuildHeader (
+	const assets::IAssetBuilder& Builder,
+	CFakeBuildContext& Context,
+	const assets::SResolvedSettings& Settings = {},
+	assets::EBuildResult* OutResult = nullptr)
 {
 	assets::SBuildOutputs outputs;
 	const assets::EBuildResult result = Builder.Build(Context, Settings, outputs);
@@ -403,7 +482,8 @@ public:
 	{
 		*OutResult = result;
 	}
-	if (result != assets::EBuildResult::Ok || outputs.Values.size() != 1u || outputs.Values[0].Name != FStringView("Header"))
+	if (result != assets::EBuildResult::Ok || outputs.Values.size() != 1u
+		|| outputs.Values[0].Name != FStringView("Header"))
 	{
 		return std::nullopt;
 	}
@@ -419,8 +499,16 @@ public:
 }
 
 // The 64-bit form of a row reference's table, and an asset reference's target, as the test documents write them.
-[[nodiscard]] inline assets::SAssetId64 TableId () { return assets::MakeAssetId64(assets::SAssetId { MakeGuid(TableGuid), 0u }); }
-[[nodiscard]] inline assets::SAssetId64 TargetId () { return assets::MakeAssetId64(assets::SAssetId { MakeGuid(TargetGuid), 0u }); }
+[[nodiscard]] inline assets::SAssetId64 TableId ()
+{
+	return assets::MakeAssetId64(assets::SAssetId { MakeGuid(TableGuid), 0u });
+}
+
+[[nodiscard]] inline assets::SAssetId64 TargetId ()
+{
+	return assets::MakeAssetId64(assets::SAssetId { MakeGuid(TargetGuid), 0u });
+}
+
 [[nodiscard]] inline uint64 RowIdOf (FStringView Key)
 {
 	FString label("row:");

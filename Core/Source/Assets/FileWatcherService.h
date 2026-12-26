@@ -21,6 +21,7 @@ namespace frt::config
 class CConfig;
 }
 
+
 namespace frt::jobs
 {
 class CWorkerPool;
@@ -157,6 +158,7 @@ struct SFileWatcherSettings
 	[[nodiscard]] FRT_CORE_API static SFileWatcherSettings FromConfig (const config::CConfig& Config);
 };
 
+
 enum class EFileChange : uint8
 {
 	Added,      // Path exists and did not before (created, copied or moved in from outside the root)
@@ -164,8 +166,9 @@ enum class EFileChange : uint8
 	Removed,    // Path is gone (with bDirectory: everything at or below it)
 	Moved,      // what was at OldPath is at Path now (with bDirectory: everything below it moved along)
 	Rescan,     // events at or below Path were missed (bDirectory is set): compare what you hold with the
-	            // disk and reload what differs - never reload everything blindly
+				// disk and reload what differs - never reload everything blindly
 };
+
 
 struct SFileChange
 {
@@ -183,6 +186,7 @@ struct SFileChange
 	// directory or lies outside it (the far side of a move).
 	FString RelativePath;
 };
+
 
 /**
  * Which changes of a subscription's directory it is told. A file change matches when its path (or a
@@ -206,7 +210,8 @@ struct SWatchFilter
 	bool bVerify = true;
 };
 
-using FFileChangesCallback = TUniqueFunction<void (std::span<const SFileChange>)>;
+
+using FFileChangesCallback = TUniqueFunction<void(std::span<const SFileChange>)>;
 
 /**
  * For subscribers that keep files they loaded: whether the file at File may hold other bytes now
@@ -218,6 +223,7 @@ using FFileChangesCallback = TUniqueFunction<void (std::span<const SFileChange>)
  * them (absolute, normalized, names ignoring case).
  */
 [[nodiscard]] FRT_CORE_API bool IsFileAffected (const SFileChange& Change, const std::filesystem::path& File);
+
 
 /**
  * IsFileAffected for many files at once: a subscriber that keeps many files indexes a callback's
@@ -234,31 +240,33 @@ public:
 	[[nodiscard]] bool IsEmpty () const noexcept;
 
 private:
-	FStringSet Files;                    // path keys (MakePathKey) of the files changed
-	std::vector<FString> Directories;    // path keys of the directories changed: Rescan, a directory Moved
+	FStringSet Files;                   // path keys (MakePathKey) of the files changed
+	std::vector<FString> Directories;   // path keys of the directories changed: Rescan, a directory Moved
 };
+
 
 // Counts at the moment of the call; the totals count since construction.
 struct SFileWatcherStats
 {
-	uint32 Roots = 0u;                // platform roots armed now
+	uint32 Roots = 0u;   // platform roots armed now
 	uint32 Subscriptions = 0u;
-	uint32 PendingPaths = 0u;         // marked dirty, not told yet
-	uint32 VerifyingPaths = 0u;       // disk checks on the worker pool, not applied yet
-	bool bHolding = false;            // a burst, an overflow or a busy VCS holds everything until quiet
-	uint64 Events = 0u;               // taken from the platform watcher
+	uint32 PendingPaths = 0u;     // marked dirty, not told yet
+	uint32 VerifyingPaths = 0u;   // disk checks on the worker pool, not applied yet
+	bool bHolding = false;        // a burst, an overflow or a busy VCS holds everything until quiet
+	uint64 Events = 0u;           // taken from the platform watcher
 	uint64 Overflows = 0u;
 	uint64 RootsLost = 0u;
-	uint64 Bursts = 0u;               // times everything was held for VcsSettleMs of quiet
-	uint64 Rescans = 0u;              // Rescan changes made (one per root or directory)
+	uint64 Bursts = 0u;    // times everything was held for VcsSettleMs of quiet
+	uint64 Rescans = 0u;   // Rescan changes made (one per root or directory)
 	uint64 DirectoriesEnumerated = 0u;
-	uint64 Deliveries = 0u;           // subscriber callbacks run
-	uint64 Changes = 0u;              // changes handed to them, summed over callbacks
+	uint64 Deliveries = 0u;   // subscriber callbacks run
+	uint64 Changes = 0u;      // changes handed to them, summed over callbacks
 	uint64 SelfWritesSuppressed = 0u;
-	uint64 WriterBackoffs = 0u;       // probes that found a writer
-	uint64 VerifyTasks = 0u;          // disk-check tasks submitted to the worker pool
-	uint64 CappedPumps = 0u;          // Pumps that left settled paths to the next (MaxChangesPerPump)
+	uint64 WriterBackoffs = 0u;   // probes that found a writer
+	uint64 VerifyTasks = 0u;      // disk-check tasks submitted to the worker pool
+	uint64 CappedPumps = 0u;      // Pumps that left settled paths to the next (MaxChangesPerPump)
 };
+
 
 class FRT_CORE_API CFileWatcherService
 {
@@ -266,7 +274,9 @@ public:
 	// The calling thread becomes the owner. Watcher: the platform watcher to use (tests pass a fake);
 	// null creates platform::CreateFileWatcher(Settings.Watcher) when the first root is armed, so a
 	// service nobody subscribes to - or a disabled one - starts no thread and opens no handle.
-	explicit CFileWatcherService (const SFileWatcherSettings& Settings = {}, std::unique_ptr<platform::IFileWatcher> Watcher = nullptr);
+	explicit CFileWatcherService (
+		const SFileWatcherSettings& Settings = {},
+		std::unique_ptr<platform::IFileWatcher> Watcher = nullptr);
 	// Ends every subscription (destroys the callbacks) and disarms everything. Owner thread.
 	~CFileWatcherService ();
 
@@ -284,7 +294,10 @@ public:
 
 	// Tells Callback about changes at or below Directory that Filter matches, from now on. Directory need
 	// not exist yet. An invalid handle when Callback is empty. Changes made before the call are not told.
-	SDelegateHandle Subscribe (const std::filesystem::path& Directory, const SWatchFilter& Filter, FFileChangesCallback Callback);
+	SDelegateHandle Subscribe (
+		const std::filesystem::path& Directory,
+		const SWatchFilter& Filter,
+		FFileChangesCallback Callback);
 	template <platform::NarrowText T>
 	SDelegateHandle Subscribe (const T&, const SWatchFilter&, FFileChangesCallback) = delete;
 
@@ -342,7 +355,7 @@ public:
 
 	// IVcsProvider::IsBusy of the mounts' provider (§12.9): while it returns true, everything is held,
 	// and after it clears, until VcsSettleMs of quiet. Null removes it (settle windows alone).
-	void SetVcsBusyQuery (TUniqueFunction<bool ()> IsBusy);
+	void SetVcsBusyQuery (TUniqueFunction<bool()> IsBusy);
 
 	// ---- state ----
 

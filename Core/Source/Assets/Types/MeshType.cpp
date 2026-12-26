@@ -53,6 +53,7 @@ enum EDecodedBlock : uint32
 	DecodedBlockCount,
 };
 
+
 // The head of Decode's own block: what Finalize needs of the Header, which it no longer has.
 struct SDecodedMesh
 {
@@ -63,6 +64,7 @@ struct SDecodedMesh
 	DirectX::XMFLOAT3 BoundsMin = { 0.0f, 0.0f, 0.0f };
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 };
+
 
 // The section table's offset in that block: past the head, 16-byte aligned.
 constexpr uint64 DecodedSectionsOffset = (sizeof(SDecodedMesh) + 15u) / 16u * 16u;
@@ -111,6 +113,7 @@ EFinalizeResult FailFinalize (SFinalizeContext& Context, FString Text)
 #endif
 }
 
+
 class CMeshType final : public IAssetType
 {
 public:
@@ -121,9 +124,9 @@ public:
 		Info.Runtime = this;
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
@@ -138,25 +141,34 @@ public:
 		const uint32 bulkCount = mesh.GetBulkCount();
 		if (In.Chunks.size() != static_cast<size_t>(bulkCount) + 1u)
 		{
-			return FailDecode(Out, FString::Format("{} bulk chunk(s) were read, its header names {}", In.Chunks.size() - 1u, bulkCount));
+			return FailDecode(
+				Out,
+				FString::Format("{} bulk chunk(s) were read, its header names {}", In.Chunks.size() - 1u, bulkCount));
 		}
-		const uint64 expected[3] = { uint64 { mesh.VertexCount } * SVertexBytes, uint64 { mesh.IndexCount } * 4u,
-			uint64 { mesh.VertexCount } * SRtVertexBytes };
+		const uint64 expected[3] = {
+			uint64 { mesh.VertexCount } * SVertexBytes, uint64 { mesh.IndexCount } * 4u,
+			uint64 { mesh.VertexCount } * SRtVertexBytes
+		};
 		const FStringLiteral names[3] = { MeshVerticesValue, MeshIndicesValue, MeshRtVerticesValue };
 		for (uint32 i = 0u; i < bulkCount; ++i)
 		{
 			const uint64 size = SizeOf(In.Chunks[1u + i]);
 			if (size != expected[i])
 			{
-				return FailDecode(Out, FString::Format("bulk chunk {} ({}) holds {} bytes, its header says {}", i + 1u, names[i], size, expected[i]));
+				return FailDecode(
+					Out,
+					FString::Format(
+						"bulk chunk {} ({}) holds {} bytes, its header says {}", i + 1u, names[i], size, expected[i]));
 			}
 		}
 		if (In.Heap == nullptr)
 		{
 			return FailDecode(Out, FString("no heap to decode into"));
 		}
-		const uint64 decodedBytes = DecodedSectionsOffset + uint64 { mesh.SectionCount } * sizeof(graphics::SMeshSection);
-		SAssetHeapBlock decoded = In.Heap->Allocate(decodedBytes, 16u, SAssetHeapTag { EAssetHeapClass::Decode, In.Tag.AssetType, In.Tag.LoadSet });
+		const uint64 decodedBytes =
+			DecodedSectionsOffset + uint64 { mesh.SectionCount } * sizeof(graphics::SMeshSection);
+		SAssetHeapBlock decoded = In.Heap->Allocate(
+			decodedBytes, 16u, SAssetHeapTag { EAssetHeapClass::Decode, In.Tag.AssetType, In.Tag.LoadSet });
 		if (!decoded.IsValid())
 		{
 			return FailDecode(Out, FString::Format("no memory for the decoded mesh ({} bytes)", decodedBytes));
@@ -188,7 +200,7 @@ public:
 		return EDecodeResult::Ok;
 	}
 
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		if (In.Blocks.size() != DecodedBlockCount || !In.Blocks[DecodedBlock].IsValid())
 		{
@@ -206,9 +218,11 @@ public:
 		payload->Indices = MakeAssetSpan<uint32>(In.Blocks[IndicesBlock], 0u, head.IndexCount);
 		if ((head.Flags & MeshFlagHasRtStream) != 0u)
 		{
-			payload->RtVertices = MakeAssetSpan<uint8>(In.Blocks[RtVerticesBlock], 0u, uint64 { head.VertexCount } * SRtVertexBytes);
+			payload->RtVertices =
+				MakeAssetSpan<uint8>(In.Blocks[RtVerticesBlock], 0u, uint64 { head.VertexCount } * SRtVertexBytes);
 		}
-		payload->Sections = MakeAssetSpan<graphics::SMeshSection>(In.Blocks[DecodedBlock], DecodedSectionsOffset, head.SectionCount);
+		payload->Sections =
+			MakeAssetSpan<graphics::SMeshSection>(In.Blocks[DecodedBlock], DecodedSectionsOffset, head.SectionCount);
 		payload->BoundsMin = head.BoundsMin;
 		payload->BoundsMax = head.BoundsMax;
 		payload->Flags = head.Flags;
@@ -232,7 +246,7 @@ public:
 		return EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, SUnloadContext& Context) const override
+	virtual void Unload (void* Payload, SUnloadContext& Context) const override
 	{
 		if (Payload == nullptr)
 		{
@@ -258,18 +272,21 @@ public:
 		memory::DestroyUnmanaged(mesh);
 	}
 
-	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		// Loading and Failed alike, an empty mesh (decision 36): it draws nothing.
 		static const graphics::SMesh placeholder {};
 		return &placeholder;
 	}
 
-	IResidencyPool* GetPool () const override { return InstalledPool; }
+	virtual IResidencyPool* GetPool () const override { return InstalledPool; }
 
 	// What reloading the mesh costs: its CPU bytes (the streams and the section table) and the bytes the pool writes from
 	// them (its three buffers, decision 23's 64 KiB rounding being a charge figure only), none for an empty mesh.
-	uint64 GetReloadCost (const void* Payload) const override
+	virtual uint64 GetReloadCost (const void* Payload) const override
 	{
 		if (Payload == nullptr)
 		{
@@ -278,9 +295,12 @@ public:
 		const auto& mesh = *static_cast<const graphics::SMesh*>(Payload);
 		const uint64 vertexBytes = uint64 { mesh.Vertices.size() } * SVertexBytes;
 		const uint64 indexBytes = uint64 { mesh.Indices.size() } * 4u;
-		const uint64 cpu = vertexBytes + indexBytes + mesh.RtVertices.size() + uint64 { mesh.Sections.size() } * sizeof(graphics::SMeshSection);
+		const uint64 cpu = vertexBytes + indexBytes + mesh.RtVertices.size()
+			+ uint64 { mesh.Sections.size() } * sizeof(graphics::SMeshSection);
 		const bool bWritten = !mesh.Vertices.empty() && !mesh.Indices.empty();
-		const uint64 gpu = bWritten ? vertexBytes + indexBytes + (mesh.HasRtStream() ? uint64 { mesh.Vertices.size() } * SRtVertexBytes : 0u) : 0u;
+		const uint64 gpu = bWritten
+			? vertexBytes + indexBytes + (mesh.HasRtStream() ? uint64 { mesh.Vertices.size() } * SRtVertexBytes : 0u)
+			: 0u;
 		return cpu + gpu;
 	}
 

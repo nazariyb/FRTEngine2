@@ -44,7 +44,7 @@ void ExpectSameAsTheParse (FStringView Bytes)
 
 // ---- Canonical headers ----
 
-TEST (DocumentHeaderTest, ACanonicalTableHeaderGivesEveryRoutingFact)
+TEST(DocumentHeaderTest, ACanonicalTableHeaderGivesEveryRoutingFact)
 {
 	const FStringView bytes =
 		"$type: frt.DataTable\n$rowType: Game.AmmoRow\n$rowVersion: 2\n$rowIdMode: Random\n$note: \"Ammo, all of it\"\nRows: {}\n";
@@ -62,7 +62,7 @@ TEST (DocumentHeaderTest, ACanonicalTableHeaderGivesEveryRoutingFact)
 	ExpectSameAsTheParse(bytes);
 }
 
-TEST (DocumentHeaderTest, ADataAssetHeaderHasItsTypeAndVersionAndNoRowFacts)
+TEST(DocumentHeaderTest, ADataAssetHeaderHasItsTypeAndVersionAndNoRowFacts)
 {
 	const FStringView bytes = "$type: Game.WeaponData\n$version: 3\nDamage: 24\n";
 	const SDocumentHeader header = ScanDocumentHeader(bytes);
@@ -77,7 +77,7 @@ TEST (DocumentHeaderTest, ADataAssetHeaderHasItsTypeAndVersionAndNoRowFacts)
 	ExpectSameAsTheParse("$type: Game.WeaponData");   // no line break at all
 }
 
-TEST (DocumentHeaderTest, TheGeneratedDataTableIsReadLikeAnyCanonicalTable)
+TEST(DocumentHeaderTest, TheGeneratedDataTableIsReadLikeAnyCanonicalTable)
 {
 	const FString table = test::MakeDataTable(50u);
 	const SDocumentHeader header = ScanDocumentHeader(table.View());
@@ -89,7 +89,7 @@ TEST (DocumentHeaderTest, TheGeneratedDataTableIsReadLikeAnyCanonicalTable)
 	ExpectSameAsTheParse(table.View());
 }
 
-TEST (DocumentHeaderTest, CommentsBlankLinesTrailingCommentsAndCrlfAreSkipped)
+TEST(DocumentHeaderTest, CommentsBlankLinesTrailingCommentsAndCrlfAreSkipped)
 {
 	const FStringView bytes =
 		"# Content/Data/Ammo.frt\r\n\r\n   \r\n  # indented comment\r\n"
@@ -108,7 +108,7 @@ TEST (DocumentHeaderTest, CommentsBlankLinesTrailingCommentsAndCrlfAreSkipped)
 	ExpectSameAsTheParse(bytes);
 }
 
-TEST (DocumentHeaderTest, RoutingKeysAreReadInAnyOrderWhileTheyLeadTheFile)
+TEST(DocumentHeaderTest, RoutingKeysAreReadInAnyOrderWhileTheyLeadTheFile)
 {
 	const FStringView bytes = "$type: frt.DataTable\n$rowVersion: 4\n$rowType: Game.Row\n$version: 2\nRows: {}\n";
 	const SDocumentHeader header = ScanDocumentHeader(bytes);
@@ -119,7 +119,7 @@ TEST (DocumentHeaderTest, RoutingKeysAreReadInAnyOrderWhileTheyLeadTheFile)
 	ExpectSameAsTheParse(bytes);
 }
 
-TEST (DocumentHeaderTest, OtherDollarKeysAreSteppedOverSinceARoutingKeyMayFollowThem)
+TEST(DocumentHeaderTest, OtherDollarKeysAreSteppedOverSinceARoutingKeyMayFollowThem)
 {
 	// $note, $id or a later $prefab may stand between $type and a routing key; a header that stopped there would claim a
 	// complete set of facts without the $rowType or $version the file has.
@@ -163,7 +163,7 @@ TEST (DocumentHeaderTest, OtherDollarKeysAreSteppedOverSinceARoutingKeyMayFollow
 	}
 }
 
-TEST (DocumentHeaderTest, TheHeaderEndsAtTheFirstLineThatIsNoDollarKey)
+TEST(DocumentHeaderTest, TheHeaderEndsAtTheFirstLineThatIsNoDollarKey)
 {
 	// The canonical emitter writes every `$`-key before the fields; a routing key written after a field is not looked for,
 	// and a caller about to call it missing confirms that with the full parse.
@@ -172,7 +172,7 @@ TEST (DocumentHeaderTest, TheHeaderEndsAtTheFirstLineThatIsNoDollarKey)
 	EXPECT_EQ(afterField.Version, 0u);
 }
 
-TEST (DocumentHeaderTest, ALoneCarriageReturnIsTrustedNowhere)
+TEST(DocumentHeaderTest, ALoneCarriageReturnIsTrustedNowhere)
 {
 	// yaml-cpp ends a comment at a CR that no LF follows, so a key after it is a key, not part of the comment...
 	CDataTree tree;
@@ -217,7 +217,7 @@ TEST (DocumentHeaderTest, ALoneCarriageReturnIsTrustedNowhere)
 
 // ---- The verification item: routing reads only the header ----
 
-TEST (DocumentHeaderTest, TheTypeIsReadWhenTheBytesAfterTheFirstLineAreNotYaml)
+TEST(DocumentHeaderTest, TheTypeIsReadWhenTheBytesAfterTheFirstLineAreNotYaml)
 {
 	const uint64 parsesBefore = GetYamlParseCount();
 	static constexpr FStringLiteral Bodies[] = {
@@ -237,7 +237,8 @@ TEST (DocumentHeaderTest, TheTypeIsReadWhenTheBytesAfterTheFirstLineAreNotYaml)
 	}
 	// And a whole table's header, with a body cut off mid-row.
 	const FString table = test::MakeDataTable(20u);
-	const FString truncated = FString::Format("{}{}", table.View().Left(table.Len() / 2u), FStringView("\n  {{{ ]] : :"));
+	const FString truncated =
+		FString::Format("{}{}", table.View().Left(table.Len() / 2u), FStringView("\n  {{{ ]] : :"));
 	const SDocumentHeader header = ScanDocumentHeader(truncated.View());
 	EXPECT_EQ(header.Type, "frt.DataTable");
 	EXPECT_EQ(header.RowType, "Game.AmmoRow");
@@ -249,7 +250,7 @@ TEST (DocumentHeaderTest, TheTypeIsReadWhenTheBytesAfterTheFirstLineAreNotYaml)
 
 // ---- What falls back to a full parse ----
 
-TEST (DocumentHeaderTest, AFirstKeyThatIsNotAPlainTypeIsRefused)
+TEST(DocumentHeaderTest, AFirstKeyThatIsNotAPlainTypeIsRefused)
 {
 	static constexpr FStringLiteral Cases[] = {
 		"\xEF\xBB\xBF$type: Game.Data\n",          // a byte order mark
@@ -291,7 +292,7 @@ TEST (DocumentHeaderTest, AFirstKeyThatIsNotAPlainTypeIsRefused)
 	}
 }
 
-TEST (DocumentHeaderTest, ARoutingKeyTheScannerCannotReadLeavesItToTheFullParse)
+TEST(DocumentHeaderTest, ARoutingKeyTheScannerCannotReadLeavesItToTheFullParse)
 {
 	static constexpr FStringLiteral Cases[] = {
 		"$type: frt.DataTable\n$rowType: \"Game.Row\"\n",
@@ -325,15 +326,19 @@ TEST (DocumentHeaderTest, ARoutingKeyTheScannerCannotReadLeavesItToTheFullParse)
 	EXPECT_EQ(largest.Version, 4294967295u);
 }
 
-TEST (DocumentHeaderTest, NamesAreTheReflectedNameAlphabet)
+TEST(DocumentHeaderTest, NamesAreTheReflectedNameAlphabet)
 {
-	static constexpr FStringLiteral Names[] = { "frt.DataTable", "Game.AmmoRow", "_Private", "a", "A-b.c_9", "Null", "true" };
+	static constexpr FStringLiteral Names[] = {
+		"frt.DataTable", "Game.AmmoRow", "_Private", "a", "A-b.c_9", "Null", "true"
+	};
 	for (const FStringLiteral name : Names)
 	{
 		EXPECT_TRUE(IsHeaderName(name)) << name.GetData();
 		ExpectSameAsTheParse(FString::Format("$type: {}\n", FStringView(name)).View());
 	}
-	static constexpr FStringLiteral NotNames[] = { "", "null", "9Game", ".Game", "-Game", "Game Data", "Game:Data", "Гра", "Game/Data", "~" };
+	static constexpr FStringLiteral NotNames[] = {
+		"", "null", "9Game", ".Game", "-Game", "Game Data", "Game:Data", "Гра", "Game/Data", "~"
+	};
 	for (const FStringLiteral name : NotNames)
 	{
 		EXPECT_FALSE(IsHeaderName(name)) << name.GetData();

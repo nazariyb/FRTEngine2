@@ -42,7 +42,10 @@ inline SFileUpsert MakeFile (FStringView Path, uint64 Size = 100u, EFileClass Cl
 	return file;
 }
 
-inline SRecordUpsert MakeRecord (FStringView Path, reflect::TypeId Type = reflect::core_types::Get().Texture, FStringView Importer = "Texture")
+inline SRecordUpsert MakeRecord (
+	FStringView Path,
+	reflect::TypeId Type = reflect::core_types::Get().Texture,
+	FStringView Importer = "Texture")
 {
 	SRecordUpsert record;
 	record.FileMountPath = FString(Path);
@@ -58,7 +61,10 @@ inline STagDecl MakeIntTag (FStringView Key, int64 Value)
 	return STagDecl { FString(Key), STagValue::FromInt64(Value) };
 }
 
-inline SEdgeDecl MakePathEdge (FStringView Target, EDepFlags Flags = EDepFlags::Build | EDepFlags::Path, FStringView FieldPath = FStringView())
+inline SEdgeDecl MakePathEdge (
+	FStringView Target,
+	EDepFlags Flags = EDepFlags::Build | EDepFlags::Path,
+	FStringView FieldPath = FStringView())
 {
 	SEdgeDecl edge;
 	edge.TargetPath = FString(Target);
@@ -118,14 +124,16 @@ inline std::vector<SDiagnostic> GetDiagnostics (const CRegistryView& View, SReco
 inline std::vector<SDependencyView> GetDependencies (const CRegistryView& View, SRecordId Record)
 {
 	std::vector<SDependencyView> edges;
-	View.ForEachDependency(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge) { edges.push_back(Edge); });
+	View.ForEachDependency(
+		Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge) { edges.push_back(Edge); });
 	return edges;
 }
 
 inline std::vector<SRecordId> GetReferencers (const CRegistryView& View, SRecordId Record)
 {
 	std::vector<SRecordId> sources;
-	View.ForEachReferencer(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge) { sources.push_back(Edge.From); });
+	View.ForEachReferencer(
+		Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge) { sources.push_back(Edge.From); });
 	return sources;
 }
 }

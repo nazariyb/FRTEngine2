@@ -65,7 +65,9 @@ inline constexpr uint32 BlenderLabelsFormat = 1u;
  * (names ignore case, booleans "true"/"false"). The inherited glTF fields are the glTF translation's, never Blender's. A
  * table without them (no settings): none.
  */
-[[nodiscard]] FRT_CORE_API std::vector<std::pair<FString, FString>> MakeBlenderToolSettings (const SResolvedSettings& Settings);
+[[nodiscard]] FRT_CORE_API std::vector<std::pair<FString, FString>> MakeBlenderToolSettings (
+	const SResolvedSettings& Settings);
+
 
 // One reported input of the label table: its mount path, whether it exists, and whether it is a pass-through image's source
 // (a Build:Path input of the step: its content never changes the labels) rather than a Build:File input.
@@ -78,13 +80,18 @@ struct SBlenderLabelInput
 	[[nodiscard]] bool operator== (const SBlenderLabelInput&) const = default;
 };
 
+
 /**
  * The label table's bytes (see above) for Described - DescribeGltfLabels' result for the model at ModelMountPath: its Tags,
  * SubEntries, Edges, Companions and Diagnostics; nothing else of it - and Inputs (sorted by mount path, each once). False, with
  * OutError, for a result the table cannot hold: a sub-entry whose type is no registered type, an edge by id or by name.
  */
-[[nodiscard]] FRT_CORE_API bool WriteBlenderLabels (const SAnalyzeResult& Described, std::span<const SBlenderLabelInput> Inputs, FStringView ModelMountPath,
-	std::vector<uint8>& Out, FString& OutError);
+[[nodiscard]] FRT_CORE_API bool WriteBlenderLabels (
+	const SAnalyzeResult& Described,
+	std::span<const SBlenderLabelInput> Inputs,
+	FStringView ModelMountPath,
+	std::vector<uint8>& Out,
+	FString& OutError);
 
 /**
  * The label table Bytes holds, for the model at ModelMountPath: its Tags, SubEntries, Edges, Companions and Diagnostics
@@ -92,8 +99,12 @@ struct SBlenderLabelInput
  * AnalyzeFile fills), its inputs to OutInputs. False, with OutError, for bytes that are no table of BlenderLabelsFormat: Out
  * and OutInputs are then as they were. Defined in BlenderImporter.cpp: the reader is Analyze's, in no builder row.
  */
-[[nodiscard]] FRT_CORE_API bool ReadBlenderLabels (std::span<const uint8> Bytes, FStringView ModelMountPath, SAnalyzeResult& Out,
-	std::vector<SBlenderLabelInput>& OutInputs, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadBlenderLabels (
+	std::span<const uint8> Bytes,
+	FStringView ModelMountPath,
+	SAnalyzeResult& Out,
+	std::vector<SBlenderLabelInput>& OutInputs,
+	FString* OutError = nullptr);
 
 /**
  * The Translate step's body (IAssetImporter::Translate of Model.Blender): Blender's export of the source, then the glTF
@@ -102,5 +113,8 @@ struct SBlenderLabelInput
  * the export holds no export.gltf, the translation fails (TranslateGltf's own BUILD001) or the label table cannot be written;
  * Out then holds no value.
  */
-[[nodiscard]] FRT_CORE_API EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out);
+[[nodiscard]] FRT_CORE_API EBuildResult TranslateBlender (
+	IBuildContext& Context,
+	const SResolvedSettings& Settings,
+	SBuildOutputs& Out);
 }

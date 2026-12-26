@@ -48,6 +48,7 @@ private:
 	FString Fields;   // the members so far, comma-separated, without the braces
 };
 
+
 // Text as a JSON string literal, quotes included.
 FRT_CORE_API void AppendJsonString (FString& Out, FStringView Text);
 }

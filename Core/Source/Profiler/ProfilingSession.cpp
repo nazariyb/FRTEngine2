@@ -9,10 +9,10 @@ namespace frt::profiler
 // ---- Hardcoded sweep axes. Edit here; UI exposure comes later. ----
 namespace
 {
-	constexpr uint32 kSpp[] = { 4u, 16u, 24u, 32u };
-	constexpr uint32 kBounces[] = { 2u, 4u, 6u, 8u };
-	constexpr uint32 kRrDepth[] = { 2u, 3u, 4u };
-	constexpr bool kPortal[] = { false, true };
+constexpr uint32 kSpp[] = { 4u, 16u, 24u, 32u };
+constexpr uint32 kBounces[] = { 2u, 4u, 6u, 8u };
+constexpr uint32 kRrDepth[] = { 2u, 3u, 4u };
+constexpr bool kPortal[] = { false, true };
 }
 
 
@@ -51,9 +51,7 @@ void CProfilingSession::Start ()
 	bProfileChanged = true;
 	bFinished = false;
 
-	std::printf(
-		"[profiler] session start: %zu profiles, warmup=%u, window=(metrics)\n",
-		Queue.size(), WarmupFrames);
+	std::printf("[profiler] session start: %zu profiles, warmup=%u, window=(metrics)\n", Queue.size(), WarmupFrames);
 	std::fflush(stdout);
 }
 
@@ -137,7 +135,7 @@ void CProfilingSession::RecordAndAdvance (CMetricsAggregator& Metrics)
 		r.Frames.push_back(Metrics.Frame(i));
 	}
 	Results.push_back(std::move(r));
-	CompletedIndex = static_cast<int32>(Index); // profile just measured
+	CompletedIndex = static_cast<int32>(Index);   // profile just measured
 
 	const SProfileResult& rec = Results.back();
 	const SFrameMetrics& m = rec.Avg;
@@ -145,11 +143,9 @@ void CProfilingSession::RecordAndAdvance (CMetricsAggregator& Metrics)
 		"[profiler] %u/%zu spp=%u b=%u rr=%u portal=%d | "
 		"RTms=%.3f filt=%.1f%% skyEff=%.1f%% raysPP=%.2f "
 		"att=%llu ok=%llu rej=%llu reach=%llu blk=%llu\n",
-		Index + 1u, Queue.size(),
-		rec.Config.SampleCount, rec.Config.MaxBounces, rec.Config.RussianRouletteDepth,
-		rec.Config.bPortalPreFilter ? 1 : 0,
-		m.RtDispatchMs, m.PctFiltered * 100.0, m.SkyEfficiency * 100.0, m.RaysPerPixel,
-		static_cast<unsigned long long>(m.Counters.Values[RC_SkyShadowAttempted]),
+		Index + 1u, Queue.size(), rec.Config.SampleCount, rec.Config.MaxBounces, rec.Config.RussianRouletteDepth,
+		rec.Config.bPortalPreFilter ? 1 : 0, m.RtDispatchMs, m.PctFiltered * 100.0, m.SkyEfficiency * 100.0,
+		m.RaysPerPixel, static_cast<unsigned long long>(m.Counters.Values[RC_SkyShadowAttempted]),
 		static_cast<unsigned long long>(m.Counters.Values[RC_SkyShadowPortalPass]),
 		static_cast<unsigned long long>(m.Counters.Values[RC_SkyShadowPortalRej]),
 		static_cast<unsigned long long>(m.Counters.Values[RC_SkyShadowReachedSky]),

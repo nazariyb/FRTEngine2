@@ -31,6 +31,7 @@
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
 
+
 namespace
 {
 using namespace frt;
@@ -47,7 +48,10 @@ float AxisValue (const input::CInputMapEvaluator& Input, FStringView Name)
 	return state != nullptr ? state->Value : 0.0f;
 }
 
-graphics::SFlyCameraInput ReadFlyCameraInput (const input::CInputMapEvaluator& Input, const input::CInputSystem& Device, const Vector2f& LookDelta)
+graphics::SFlyCameraInput ReadFlyCameraInput (
+	const input::CInputMapEvaluator& Input,
+	const input::CInputSystem& Device,
+	const Vector2f& LookDelta)
 {
 	graphics::SFlyCameraInput out;
 	const input::SInputActionState* enableMove = Input.FindActionState("IA_EnableMove");
@@ -64,10 +68,11 @@ graphics::SFlyCameraInput ReadFlyCameraInput (const input::CInputMapEvaluator& I
 	return out;
 }
 
+
 class CNoteGame final : public GameInstance
 {
 public:
-	void BuildWorld (const SGameContext& Context) override
+	virtual void BuildWorld (const SGameContext& Context) override
 	{
 		// Edit 2, was: Model = graphics::SRenderModel::LoadFromFile(content / "Models/Duck/Duck.gltf", Context.Materials);
 		// Edit 3, was: Material = Context.Materials.LoadOrCreateMaterial(content / "Paint.frt", {});
@@ -76,14 +81,16 @@ public:
 		Model = Context.Assets.LoadNow<graphics::SRenderModel>(Duck);
 		Material = Context.Assets.LoadNow<graphics::SMaterial>(Paint);
 		Context.World.SpawnEntity("Duck")->RenderModel->Model = Model;
-		Context.World.SpawnEntity("Cube")->RenderModel->Model = graphics::SRenderModel::FromMesh(graphics::mesh::GenerateCube(Vector3f(1.0f), 1u), Material);
+		Context.World.SpawnEntity("Cube")->RenderModel->Model =
+			graphics::SRenderModel::FromMesh(graphics::mesh::GenerateCube(Vector3f(1.0f), 1u), Material);
 		// Edit 3, a material with no file, was: Glow = Context.Materials.LoadOrCreateMaterial("", glow);
 		graphics::SMaterial glow;
 		glow.EmissiveIntensity = GlowIntensity;
-		Glow = Context.Assets.RegisterTransient<graphics::SMaterial>(std::move(glow), { "NoteGame.Glow", static_cast<uint64>(GlowIntensity) });
+		Glow = Context.Assets.RegisterTransient<graphics::SMaterial>(
+			std::move(glow), { "NoteGame.Glow", static_cast<uint64>(GlowIntensity) });
 	}
 
-	void BeginPlay (const SGameContext& Context) override
+	virtual void BeginPlay (const SGameContext& Context) override
 	{
 		// Edit 1, was: Actions = Context.InputActions.LoadOrCreateActionMap(content / "Input/IAM_Editor.frtinputmap");
 		Context.WorldAssets.Preload({ Map });
@@ -91,7 +98,7 @@ public:
 		Input = input::CInputMapEvaluator(Context.Assets.LoadNow<input::SInputActionMapData>(Map));
 	}
 
-	void Tick (const SGameContext&, const SGameFrame& Frame) override
+	virtual void Tick (const SGameContext&, const SGameFrame& Frame) override
 	{
 		++Ticks;
 		Input.Evaluate(Frame.Input.Device);
@@ -103,7 +110,9 @@ public:
 			Releases += forward->bReleased ? 1u : 0u;
 		}
 		// Was: graphics::ReadFlyCameraInput(Actions->ActionMap, *Frame.Input.Device, Frame.Input.LookDelta).
-		Fly = Frame.Input.Device != nullptr ? ReadFlyCameraInput(Input, *Frame.Input.Device, Frame.Input.LookDelta) : graphics::SFlyCameraInput {};
+		Fly = Frame.Input.Device != nullptr
+			? ReadFlyCameraInput(Input, *Frame.Input.Device, Frame.Input.LookDelta)
+			: graphics::SFlyCameraInput {};
 	}
 
 	static constexpr float GlowIntensity = 4.0f;
@@ -118,6 +127,7 @@ public:
 	uint32 Ticks = 0u;
 };
 }
+
 
 // ---------------- The note's text and the host ----------------
 
@@ -139,6 +149,7 @@ public:
 #include "EnginePaths.h"
 #include "Input/PlatformInput.h"
 #include "Platform/Platform.h"
+
 
 namespace
 {
@@ -180,8 +191,9 @@ std::vector<FString> List (const std::filesystem::path& Dir)
 	std::vector<FString> out;
 	for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(Dir))
 	{
-		out.push_back(FString::Format("{} {} {}", FString::FromPath(entry.path().lexically_relative(Dir)), entry.is_regular_file() ? entry.file_size() : 0u,
-			entry.last_write_time().time_since_epoch().count()));
+		out.push_back(FString::Format(
+			"{} {} {}", FString::FromPath(entry.path().lexically_relative(Dir)),
+			entry.is_regular_file() ? entry.file_size() : 0u, entry.last_write_time().time_since_epoch().count()));
 	}
 	std::ranges::sort(out);
 	return out;
@@ -194,15 +206,19 @@ bool WriteProject (CMaterialStage& World, bool bMap)
 	std::error_code ec;
 	const std::filesystem::path duck = World.Content("Models/Duck");
 	std::filesystem::create_directories(duck, ec);
-	std::filesystem::copy(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck", duck,
+	std::filesystem::copy(
+		paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck", duck,
 		std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
-	bool bWritten = !ec && test::material_stage::WriteAsset(World.Content("Paint.frt"),
-		test::material_stage::MaterialDocument("roughness: 0.25\n"), "5f0c1d2e3b4a49688796a5b4c3d2e1f0");
+	bool bWritten = !ec
+		&& test::material_stage::WriteAsset(
+			World.Content("Paint.frt"), test::material_stage::MaterialDocument("roughness: 0.25\n"),
+			"5f0c1d2e3b4a49688796a5b4c3d2e1f0");
 	if (bMap)
 	{
 		const auto write = [&World] (const test::flyinput::SFlyInputFile& File)
 		{
-			return test::material_stage::WriteAsset(World.Content(FString::Format("Input/{}.frt", File.Name).View()), File.Document, File.Guid);
+			return test::material_stage::WriteAsset(
+				World.Content(FString::Format("Input/{}.frt", File.Name).View()), File.Document, File.Guid);
 		};
 		for (const test::flyinput::SFlyInputFile& action : test::flyinput::Actions)
 		{
@@ -231,9 +247,11 @@ TEST(MigrationNoteV11Test, TheNoteNamesEveryIncludeItsEditsNeed)
 	const std::filesystem::path engine = paths::GetEngineDir();
 	const std::optional<FString> readme = platform::ReadFileText(engine / "README.md");
 	ASSERT_TRUE(readme.has_value());
-	const FStringView note = readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
+	const FStringView note =
+		readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
 	ASSERT_FALSE(note.IsEmpty()) << "README.md has no migration note from 10";
-	for (const FStringView file : { FStringView("MigrationNoteV11Test.cpp"), FStringView("MigrationNoteV11MaterialTest.cpp") })
+	for (const FStringView file :
+		{ FStringView("MigrationNoteV11Test.cpp"), FStringView("MigrationNoteV11MaterialTest.cpp") })
 	{
 		const std::optional<FString> source = platform::ReadFileText(engine / "Core-Test" / "Engine" / file.ToPath());
 		ASSERT_TRUE(source.has_value()) << FString(file).CStr();
@@ -242,7 +260,8 @@ TEST(MigrationNoteV11Test, TheNoteNamesEveryIncludeItsEditsNeed)
 		while (rest.StartsWith("#include \""))
 		{
 			const FStringView header = rest.SplitFirst('"').Right.SplitFirst('"').Left;
-			EXPECT_TRUE(note.Contains(FString::Format("`{}`", header))) << FString(file).CStr() << " needs " << FString(header).CStr();
+			EXPECT_TRUE(note.Contains(FString::Format("`{}`", header)))
+				<< FString(file).CStr() << " needs " << FString(header).CStr();
 			rest = rest.SplitFirst('\n').Right;
 			++count;
 		}
@@ -257,10 +276,13 @@ TEST(MigrationNoteV11Test, TheNoteTakesTheMapTheModelsAndTheMaterialsAsTheGameOf
 {
 	const std::filesystem::path engine = paths::GetEngineDir();
 	const std::optional<FString> readme = platform::ReadFileText(engine / "README.md");
-	const std::optional<FString> source = platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11Test.cpp");
-	const std::optional<FString> materialSource = platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11MaterialTest.cpp");
+	const std::optional<FString> source =
+		platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11Test.cpp");
+	const std::optional<FString> materialSource =
+		platform::ReadFileText(engine / "Core-Test" / "Engine" / "MigrationNoteV11MaterialTest.cpp");
 	ASSERT_TRUE(readme.has_value() && source.has_value() && materialSource.has_value());
-	const FStringView note = readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
+	const FStringView note =
+		readme->View().SplitFirst("**Migration from 10.**").Right.SplitFirst("A module built for 10 is refused").Left;
 	// What follows Before in this file up to the constant: "Context.Assets.<call><<type>>(".
 	const auto callAfter = [&source] (FStringView Before)
 	{
@@ -275,19 +297,25 @@ TEST(MigrationNoteV11Test, TheNoteTakesTheMapTheModelsAndTheMaterialsAsTheGameOf
 	EXPECT_TRUE(note.Contains(FString::Format("`{}Map)`", map))) << map.CStr() << " is not in the note";
 	EXPECT_TRUE(note.Contains(FString::Format("`{}Ref)`", model))) << model.CStr() << " is not in the note";
 	EXPECT_TRUE(note.Contains(FString::Format("`{}Ref)`", material))) << material.CStr() << " is not in the note";
-	EXPECT_TRUE(materialSource->View().Contains(FString::Format("\t\tMaterial = {}", material))) << "MigrationNoteV11MaterialTest.cpp takes its material in another way";
-	for (const FStringView file : { FStringView("Templates/Demo/Source/DemoGame.cpp"),
-		FStringView("Core-Test/FrozenTemplates/v10/Demo/Source/DemoGame.cpp") })
+	EXPECT_TRUE(materialSource->View().Contains(FString::Format("\t\tMaterial = {}", material)))
+		<< "MigrationNoteV11MaterialTest.cpp takes its material in another way";
+	for (const FStringView file : {
+		FStringView("Templates/Demo/Source/DemoGame.cpp"),
+		FStringView("Core-Test/FrozenTemplates/v10/Demo/Source/DemoGame.cpp")
+	})
 	{
 		const std::optional<FString> game = platform::ReadFileText(engine / file.ToPath());
 		ASSERT_TRUE(game.has_value()) << FString(file).CStr();
-		EXPECT_TRUE(game->View().Contains(FString::Format("CInputMapEvaluator({}", map))) << FString(file).CStr() << " takes its map in another way than the note";
+		EXPECT_TRUE(game->View().Contains(FString::Format("CInputMapEvaluator({}", map)))
+			<< FString(file).CStr() << " takes its map in another way than the note";
 		// Both have `using namespace frt::graphics`.
 		for (const FString& call : { model, material })
 		{
-			EXPECT_TRUE(game->View().Contains(call.Replace("graphics::", ""))) << FString(file).CStr() << " does not call " << call.CStr();
+			EXPECT_TRUE(game->View().Contains(call.Replace("graphics::", "")))
+				<< FString(file).CStr() << " does not call " << call.CStr();
 		}
-		EXPECT_FALSE(game->View().Contains("TryGet<")) << FString(file).CStr() << " takes an asset in another way than the note";
+		EXPECT_FALSE(game->View().Contains("TryGet<"))
+			<< FString(file).CStr() << " takes an asset in another way than the note";
 	}
 }
 
@@ -302,7 +330,9 @@ TEST(MigrationNoteV11Test, TheThreeSourceEditsLoadPlayAndReleaseAsTheNoteSays)
 	{
 		CWorldScene world;
 		ASSERT_TRUE(world.Initialize());
-		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		const SGameContext context {
+			world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config
+		};
 		CNoteGame game;
 		ASSERT_TRUE(InPhase(stage, "BuildWorld", [&] { game.BuildWorld(context); }));
 		ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
@@ -371,11 +401,14 @@ TEST(MigrationNoteV11Test, AMapTheProjectLacksIsOneLoad001AndNoFileAndTheGamePla
 	{
 		CWorldScene world;
 		ASSERT_TRUE(world.Initialize());
-		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		const SGameContext context {
+			world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config
+		};
 		CNoteGame game;
 		test::CLogCapture capture;
 		ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
-		EXPECT_FALSE(game.Input.GetMap().IsValid()) << "an id that is unknown has no type, so LoadNow gave an empty pointer";
+		EXPECT_FALSE(game.Input.GetMap().IsValid())
+			<< "an id that is unknown has no type, so LoadNow gave an empty pointer";
 		input::CInputSystem device;
 		device.Clear();
 		device.SetDefaultWindow(NoteWindow);
@@ -412,8 +445,14 @@ TEST(MigrationNoteV11Test, AMapWithABrokenLineWorksOnceItIsRepairedWithoutANewPl
 		FString Document;
 	};
 	const SCase cases[] = {
-		{ FString("a list that is never closed"), FString(good).Replace("      - Key W scale=1\n", "      - [ Key W scale=1\n") },
-		{ FString("a reference that is none"), FString(good).Replace("$asset: 69260ebe9b61454a892f65cea0e6bcc5", "$asset: forward") },
+		{
+			FString("a list that is never closed"),
+			FString(good).Replace("      - Key W scale=1\n", "      - [ Key W scale=1\n")
+		},
+		{
+			FString("a reference that is none"),
+			FString(good).Replace("$asset: 69260ebe9b61454a892f65cea0e6bcc5", "$asset: forward")
+		},
 	};
 	for (const SCase& c : cases)
 	{
@@ -428,7 +467,9 @@ TEST(MigrationNoteV11Test, AMapWithABrokenLineWorksOnceItIsRepairedWithoutANewPl
 		{
 			CWorldScene world;
 			ASSERT_TRUE(world.Initialize());
-			const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+			const SGameContext context {
+				world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config
+			};
 			CNoteGame game;
 			ASSERT_TRUE(InPhase(stage, "BeginPlay", [&] { game.BeginPlay(context); }));
 			input::CInputSystem device;
@@ -472,7 +513,8 @@ TEST(MigrationNoteV11Test, AMapWithABrokenLineWorksOnceItIsRepairedWithoutANewPl
 TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceTheyAreRepairedWithoutANewPlay)
 {
 	FRT_TEST_MEMORY_POOL();
-	const std::optional<FString> goodDuck = platform::ReadFileText(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck" / "Duck.gltf");
+	const std::optional<FString> goodDuck = platform::ReadFileText(
+		paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck" / "Duck.gltf");
 	ASSERT_TRUE(goodDuck.has_value());
 	const FString goodPaint = test::material_stage::MaterialDocument("roughness: 0.25\n");
 	struct SCase
@@ -486,12 +528,24 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 		std::vector<FString> FailedOrStopped;
 	};
 	const SCase cases[] = {
-		{ FString("documents cut short"), FString("{ \"asset\": "), test::material_stage::MaterialDocument("roughness: [ 0.25\n"),
-			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" }, {} },
-		// The model's record keeps its sub-assets here, so its mesh and its materials' documents are loaded with it.
-		{ FString("a buffer that is not there and a text for a number"), goodDuck->Replace("Duck0.bin", "Duck9.bin"), test::material_stage::MaterialDocument("roughness: rough\n"),
+		{
+			FString("documents cut short"),
+			FString("{ \"asset\": "),
+			test::material_stage::MaterialDocument("roughness: [ 0.25\n"),
 			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" },
-			{ "/Project/Models/Duck/Duck.gltf#mesh:#flat", "/Project/Models/Duck/Duck_mat0.frt", "/Project/Models/Duck/Duck_mat1.frt" } },
+			{}
+		},
+		// The model's record keeps its sub-assets here, so its mesh and its materials' documents are loaded with it.
+		{
+			FString("a buffer that is not there and a text for a number"),
+			goodDuck->Replace("Duck0.bin", "Duck9.bin"),
+			test::material_stage::MaterialDocument("roughness: rough\n"),
+			{ "/Project/Models/Duck/Duck.gltf", "/Project/Paint.frt" },
+			{
+				"/Project/Models/Duck/Duck.gltf#mesh:#flat", "/Project/Models/Duck/Duck_mat0.frt",
+				"/Project/Models/Duck/Duck_mat1.frt"
+			}
+		},
 	};
 	for (const SCase& c : cases)
 	{
@@ -512,14 +566,18 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 		{
 			CWorldScene world;
 			ASSERT_TRUE(world.Initialize());
-			const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+			const SGameContext context {
+				world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config
+			};
 			CNoteGame game;
 			test::CLogCapture capture;
 			ASSERT_TRUE(InPhase(stage, "BuildWorld", [&] { game.BuildWorld(context); }));
 			const std::unique_ptr<CWorldScene> played = world.Clone();   // what the editor plays
 
 			// Until then the model draws nothing (extraction asks for a Ready one), and the cube wears the material's placeholder.
-			const auto model = [] (const CWorldScene& World, uint32 Entity) -> const assets::TAssetPtr<graphics::SRenderModel>&
+			const auto model = [] (
+				const CWorldScene& World,
+				uint32 Entity) -> const assets::TAssetPtr<graphics::SRenderModel>&
 			{
 				return World.GetEntities()[Entity]->RenderModel->Model;
 			};
@@ -541,7 +599,8 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 			// Each failure is one line, and one load that failed: the call that takes the handle adds neither.
 			for (const FString& subject : c.Failed)
 			{
-				EXPECT_EQ(CountLines(capture, FString::Format("{}: its build failed", subject).View()), 1u) << subject.CStr();
+				EXPECT_EQ(CountLines(capture, FString::Format("{}: its build failed", subject).View()), 1u)
+					<< subject.CStr();
 			}
 			size_t failures = c.Failed.size();
 			for (const FString& subject : c.FailedOrStopped)
@@ -557,7 +616,8 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 			EXPECT_TRUE(stage.FramesUntil([&]
 			{
 				stage.Watcher->Pump();
-				return stage.Assets().TryGet<graphics::SRenderModel>(Duck).IsReady() && stage.Assets().TryGet<graphics::SMaterial>(Paint).IsReady();
+				return stage.Assets().TryGet<graphics::SRenderModel>(Duck).IsReady()
+					&& stage.Assets().TryGet<graphics::SMaterial>(Paint).IsReady();
 			})) << "the manager has loaded both again";
 			for (const CWorldScene* const scene : { &world, played.get() })
 			{
@@ -570,7 +630,8 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialThatDoNotBuildAreInTheWorldOnceThey
 			}
 			EXPECT_EQ(CountLines(capture, "LOAD00"), failures) << "the repair fails nothing";
 		}
-		EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, before.SyncLoadsInGameplay) << "BuildWorld is a loading phase";
+		EXPECT_EQ(stage.Manager().GetStats().SyncLoadsInGameplay, before.SyncLoadsInGameplay)
+			<< "BuildWorld is a loading phase";
 		stage.Stop();
 	}
 }
@@ -584,7 +645,9 @@ TEST(MigrationNoteV11Test, AModelAndAMaterialTheProjectLacksAreOneLoad001EachAnd
 	{
 		CWorldScene world;
 		ASSERT_TRUE(world.Initialize());
-		const SGameContext context { world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config };
+		const SGameContext context {
+			world, stage.Assets(), stage.WorldAssets, stage.Stage->GetModuleAssets(), stage.Config
+		};
 		CNoteGame game;
 		test::CLogCapture capture;
 		ASSERT_TRUE(InPhase(stage, "BuildWorld", [&] { game.BuildWorld(context); }));

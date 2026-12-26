@@ -43,7 +43,12 @@ SAssetRegistryDesc MakeDesc (const test::rules::CRulesTree& Tree, jobs::CWorkerP
 
 bool Settle (jobs::CWorkerPool& Pool, CAssetRegistry& Registry)
 {
-	return test::WaitUntil([&] { Pool.PumpCompletions(); Registry.Pump(); return Registry.IsIdle(); }, std::chrono::seconds(60));
+	return test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		Registry.Pump();
+		return Registry.IsIdle();
+	}, std::chrono::seconds(60));
 }
 
 std::optional<uint64> GetBits (const CRegistryView& View, FStringView Path, FStringView Key)
@@ -95,8 +100,10 @@ TEST(ReferenceTagTest, TextFormReferencesOfACsvTableAndADocumentHaveTheTagsTheMa
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules(
 		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DocTest.AmmoRow } }\n");
-	tree.WriteProjectContent("Data/Ammo.csv", "Key,Damage,Caliber,Tracer\nRifle556,10,5.56,/Project/Weapons/Rifle.frt\nPistol9,7,9mm,\n");
-	tree.WriteProjectContent("Weapons/Rifle.frt",
+	tree.WriteProjectContent(
+		"Data/Ammo.csv", "Key,Damage,Caliber,Tracer\nRifle556,10,5.56,/Project/Weapons/Rifle.frt\nPistol9,7,9mm,\n");
+	tree.WriteProjectContent(
+		"Weapons/Rifle.frt",
 		"$type: DocTest.Weapon\nDisplayName: Rifle\nUpgrade: Weapon:Carbine\nAmmo: DataTable:Ammo#Rifle556\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	CAssetRegistry registry(MakeDesc(tree, pool));
@@ -110,11 +117,17 @@ TEST(ReferenceTagTest, TextFormReferencesOfACsvTableAndADocumentHaveTheTagsTheMa
 		ASSERT_NE(rifle, 0u) << Dump(view).CStr();
 		// A CSV reference cell (a mount path): the row's Tracer tag is the rifle's id, as `{ $asset: <rifle> }` gives.
 		EXPECT_EQ(GetBits(view, "/Project/Data/Ammo.csv#Rifle556", "Tracer"), rifle) << Dump(view).CStr();
-		EXPECT_EQ(GetBits(view, "/Project/Data/Ammo.csv#Pistol9", "Tracer"), std::nullopt) << "an empty cell writes no tag";
-		EXPECT_EQ(Query(view, "rows table:Ammo Tracer=/Project/Weapons/Rifle.frt"), std::vector<FString>({ "/Project/Data/Ammo.csv#Rifle556" }));
+		EXPECT_EQ(GetBits(view, "/Project/Data/Ammo.csv#Pistol9", "Tracer"), std::nullopt)
+			<< "an empty cell writes no tag";
+		EXPECT_EQ(
+			Query(view, "rows table:Ammo Tracer=/Project/Weapons/Rifle.frt"),
+			std::vector<FString>({ "/Project/Data/Ammo.csv#Rifle556" }));
 		// A document's row reference by name: the row's id; a primary reference to a weapon nobody wrote yet: no tag.
-		EXPECT_EQ(GetBits(view, "/Project/Weapons/Rifle.frt", "Ammo"), GetId64(view, "/Project/Data/Ammo.csv#Rifle556"));
-		EXPECT_EQ(Query(view, "type:DocTest.Weapon Ammo=DataTable:Ammo#Rifle556"), std::vector<FString>({ "/Project/Weapons/Rifle.frt" }));
+		EXPECT_EQ(
+			GetBits(view, "/Project/Weapons/Rifle.frt", "Ammo"), GetId64(view, "/Project/Data/Ammo.csv#Rifle556"));
+		EXPECT_EQ(
+			Query(view, "type:DocTest.Weapon Ammo=DataTable:Ammo#Rifle556"),
+			std::vector<FString>({ "/Project/Weapons/Rifle.frt" }));
 		EXPECT_EQ(GetBits(view, "/Project/Weapons/Rifle.frt", "Upgrade"), std::nullopt) << "unresolved: absent";
 
 		// The Data Browser's reference cell names the target (it reads the tag).
@@ -130,9 +143,11 @@ TEST(ReferenceTagTest, TextFormReferencesOfACsvTableAndADocumentHaveTheTagsTheMa
 			if (data.FormatCell(view, row, *name) == FString("Rifle556"))
 			{
 				bFound = true;
-				EXPECT_TRUE(data.FormatCell(view, row, *tracer).View().Contains("Rifle")) << data.FormatCell(view, row, *tracer).CStr();
+				EXPECT_TRUE(data.FormatCell(view, row, *tracer).View().Contains("Rifle"))
+					<< data.FormatCell(view, row, *tracer).CStr();
 				const std::optional<SRecordId> target = data.FindReferenceTarget(view, row, *tracer);
-				EXPECT_TRUE(target.has_value() && *target == FindRecord(view, "/Project/Weapons/Rifle.frt")) << "the cell opens the rifle";
+				EXPECT_TRUE(target.has_value() && *target == FindRecord(view, "/Project/Weapons/Rifle.frt"))
+					<< "the cell opens the rifle";
 			}
 		}
 		EXPECT_TRUE(bFound);
@@ -141,7 +156,9 @@ TEST(ReferenceTagTest, TextFormReferencesOfACsvTableAndADocumentHaveTheTagsTheMa
 	// The name's target comes: the referrer's tag follows, with nothing analyzed again; it goes: absent again.
 	tree.WriteProjectContent("Weapons/Carbine.frt", "$type: DocTest.Weapon\nDisplayName: Carbine\n");
 	Scan(tree, pool, registry, "/Project/Weapons");
-	EXPECT_EQ(GetBits(registry.Live(), "/Project/Weapons/Rifle.frt", "Upgrade"), GetId64(registry.Live(), "/Project/Weapons/Carbine.frt"));
+	EXPECT_EQ(
+		GetBits(registry.Live(), "/Project/Weapons/Rifle.frt", "Upgrade"),
+		GetId64(registry.Live(), "/Project/Weapons/Carbine.frt"));
 	std::filesystem::remove(tree.Tree.ProjectContent() / "Weapons" / "Carbine.frt");
 	Scan(tree, pool, registry, "/Project/Weapons");
 	EXPECT_EQ(GetBits(registry.Live(), "/Project/Weapons/Rifle.frt", "Upgrade"), std::nullopt);
@@ -149,7 +166,8 @@ TEST(ReferenceTagTest, TextFormReferencesOfACsvTableAndADocumentHaveTheTagsTheMa
 	// The CSV cell's target goes: its tag goes.
 	std::filesystem::remove(tree.Tree.ProjectContent() / "Weapons" / "Rifle.frt");
 	Scan(tree, pool, registry, "/Project/Weapons");
-	EXPECT_EQ(GetBits(registry.Live(), "/Project/Data/Ammo.csv#Rifle556", "Tracer"), std::nullopt) << Dump(registry.Live()).CStr();
+	EXPECT_EQ(GetBits(registry.Live(), "/Project/Data/Ammo.csv#Rifle556", "Tracer"), std::nullopt)
+		<< Dump(registry.Live()).CStr();
 	registry.ShutDown();
 }
 
@@ -177,9 +195,12 @@ TEST(ReferenceTagTest, ATagFollowsItsTargetsGuidWhenItChangesInPlace)
 	SRegistryDelta first = MakeMountsDelta();
 	addWeapon(first, "/Project/Weapons/Carbine.frt", MakeProvisionalGuid("/Project/Weapons/Carbine.frt"));   // no meta yet
 	addWeapon(first, "/Project/Weapons/Rifle.frt", MakeProvisionalGuid("/Project/Weapons/Rifle.frt"));
-	first.RecordUpserts.back().Edges.push_back(MakePathEdge("/Project/Weapons/Carbine.frt", EDepFlags::Declared, "Upgrade"));
+	first.RecordUpserts.back().Edges.push_back(
+		MakePathEdge("/Project/Weapons/Carbine.frt", EDepFlags::Declared, "Upgrade"));
 	store.Commit(std::move(first));
-	ASSERT_EQ(GetBits(store.Live(), "/Project/Weapons/Rifle.frt", "Upgrade"), GetId64(store.Live(), "/Project/Weapons/Carbine.frt"))
+	ASSERT_EQ(
+		GetBits(store.Live(), "/Project/Weapons/Rifle.frt", "Upgrade"),
+		GetId64(store.Live(), "/Project/Weapons/Carbine.frt"))
 		<< Dump(store.Live()).CStr();
 	SAssetData rifle;
 	ASSERT_TRUE(store.Live().GetRecord(FindRecord(store.Live(), "/Project/Weapons/Rifle.frt"), rifle));
@@ -193,8 +214,11 @@ TEST(ReferenceTagTest, ATagFollowsItsTargetsGuidWhenItChangesInPlace)
 	const CRegistryView& view = store.Live();
 	const uint64 carbine = MakeAssetId64(SAssetId { real, 0u }).Value;
 	ASSERT_EQ(GetId64(view, "/Project/Weapons/Carbine.frt"), carbine);
-	EXPECT_EQ(GetBits(view, "/Project/Weapons/Rifle.frt", "Upgrade"), carbine) << "the tag names the new id: " << Dump(view).CStr();
-	EXPECT_EQ(Query(view, "type:DocTest.Weapon Upgrade=/Project/Weapons/Carbine.frt"), std::vector<FString>({ "/Project/Weapons/Rifle.frt" }));
+	EXPECT_EQ(GetBits(view, "/Project/Weapons/Rifle.frt", "Upgrade"), carbine)
+		<< "the tag names the new id: " << Dump(view).CStr();
+	EXPECT_EQ(
+		Query(view, "type:DocTest.Weapon Upgrade=/Project/Weapons/Carbine.frt"),
+		std::vector<FString>({ "/Project/Weapons/Rifle.frt" }));
 	ASSERT_TRUE(view.GetRecord(FindRecord(view, "/Project/Weapons/Rifle.frt"), rifle));
 	EXPECT_GT(rifle.Revision, rifleChanged) << "its tag changed: so did it";
 }
@@ -216,7 +240,12 @@ TEST(ReferenceTagTest, AKeySeveralEdgesNameHasATagOnlyWhenAllResolveToOneIdInAny
 	constexpr FStringView B = "/Project/T/B.png";
 	constexpr FStringView C = "/Project/T/C.png";
 	constexpr FStringView Missing = "/Project/T/Missing.png";
-	struct SEdges { FStringView Label; FStringView Field; std::vector<FStringView> Targets; };
+	struct SEdges
+	{
+		FStringView Label;
+		FStringView Field;
+		std::vector<FStringView> Targets;
+	};
 	// Model sub-entries: 3 materials x 3 texture keys = 9 keys on one record. A record keeps one edge per (sub-entry, target,
 	// flags) whatever its field, so no target repeats within a sub-entry.
 	const SEdges modelEdges[] = {
@@ -260,7 +289,8 @@ TEST(ReferenceTagTest, AKeySeveralEdgesNameHasATagOnlyWhenAllResolveToOneIdInAny
 		addMaterial("/Project/M/Partly.frtmat.yml", { A, Missing });
 		delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-		for (const FStringView label : { FStringView("material:M0"), FStringView("material:M1"), FStringView("material:M2") })
+		for (const FStringView label :
+			{ FStringView("material:M0"), FStringView("material:M1"), FStringView("material:M2") })
 		{
 			model.SubEntries.push_back(SSubEntryDecl { FString(label), 0u, material, ERecordFlags::None, {} });
 		}
@@ -291,21 +321,27 @@ TEST(ReferenceTagTest, AKeySeveralEdgesNameHasATagOnlyWhenAllResolveToOneIdInAny
 		ASSERT_NE(a, 0u) << What.ToStdString() << ": " << Dump(View).CStr();
 		ASSERT_NE(b, 0u) << What.ToStdString();
 		ASSERT_NE(c, 0u) << What.ToStdString();
-		EXPECT_EQ(GetBits(View, "/Project/M/One.frtmat.yml", "albedo.texture"), a) << What.ToStdString() << ": one edge, its id";
-		EXPECT_EQ(GetBits(View, "/Project/M/Same.frtmat.yml", "albedo.texture"), a) << What.ToStdString() << ": two edges, one id";
+		EXPECT_EQ(GetBits(View, "/Project/M/One.frtmat.yml", "albedo.texture"), a)
+			<< What.ToStdString() << ": one edge, its id";
+		EXPECT_EQ(GetBits(View, "/Project/M/Same.frtmat.yml", "albedo.texture"), a)
+			<< What.ToStdString() << ": two edges, one id";
 		EXPECT_EQ(GetDependencies(View, FindRecord(View, "/Project/M/Same.frtmat.yml")).size(), 2u)
 			<< What.ToStdString() << ": the two spellings are two edges";
-		EXPECT_EQ(GetDependencies(View, FindRecord(View, "/Project/Hero.gltf")).size(), 12u) << What.ToStdString() << ": every edge kept";
-		EXPECT_EQ(GetBits(View, "/Project/M/Differ.frtmat.yml", "albedo.texture"), std::nullopt) << What.ToStdString() << ": two ids";
+		EXPECT_EQ(GetDependencies(View, FindRecord(View, "/Project/Hero.gltf")).size(), 12u)
+			<< What.ToStdString() << ": every edge kept";
+		EXPECT_EQ(GetBits(View, "/Project/M/Differ.frtmat.yml", "albedo.texture"), std::nullopt)
+			<< What.ToStdString() << ": two ids";
 		EXPECT_EQ(GetBits(View, "/Project/M/Partly.frtmat.yml", "albedo.texture"), std::nullopt)
 			<< What.ToStdString() << ": one resolved, one not";
-		const std::optional<uint64> expected[] = { a, b, std::nullopt, a, std::nullopt, std::nullopt, c, a, std::nullopt };
+		const std::optional<uint64> expected[] = {
+			a, b, std::nullopt, a, std::nullopt, std::nullopt, c, a, std::nullopt
+		};
 		for (uint32 i = 0u; i < std::size(modelEdges); ++i)
 		{
 			const FString path = FString::Format("/Project/Hero.gltf#{}", modelEdges[i].Label);
 			ASSERT_TRUE(FindRecord(View, path).IsValid()) << path.CStr() << ": " << Dump(View).CStr();
-			EXPECT_EQ(GetBits(View, path, modelEdges[i].Field), expected[i]) << What.ToStdString() << ": " << path.CStr() << " "
-				<< modelEdges[i].Field.ToStdString();
+			EXPECT_EQ(GetBits(View, path, modelEdges[i].Field), expected[i])
+				<< What.ToStdString() << ": " << path.CStr() << " " << modelEdges[i].Field.ToStdString();
 		}
 	};
 
@@ -322,7 +358,11 @@ TEST(ReferenceTagTest, AKeySeveralEdgesNameHasATagOnlyWhenAllResolveToOneIdInAny
 		CRegistryStore adopted;
 		adopted.AdoptImage(source->Live().ExportImage({}), source->GetRevision());
 		EXPECT_FALSE(adopted.GetLastCommitStats().bReplayedImage) << "the bulk path";
-		expectTags(adopted.Live(), source == &forward ? "bulk adoption of the image, edges in order" : "bulk adoption of the image, edges reversed");
+		expectTags(
+			adopted.Live(),
+			source == &forward
+				? "bulk adoption of the image, edges in order"
+				: "bulk adoption of the image, edges reversed");
 		EXPECT_EQ(Dump(adopted.Live()), Dump(source->Live()));
 	}
 }

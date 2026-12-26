@@ -72,16 +72,16 @@ private:
 	bool SaveView (CEngine& Engine);
 
 	std::unique_ptr<assets::CDataView> View;
-	FString QueryText;                 // the query bar's text
+	FString QueryText;                                 // the query bar's text
 	std::unordered_map<FString, FString> FilterText;   // the filter row's text, by column key
 	std::vector<assets::SDataViewSettings> SavedViews;
 	bool bSavedViewsLoaded = false;
 	FString SaveName;
 	FString SaveMessage;
 	uint32 DrawnRows = 0u;
-	double DrawMilliseconds = 0.0;     // the table's last draw
-	uint64 DrawnSignature = 0u;        // the column set the table was last drawn with
-	FString SyncedSortColumn;          // the sort the view and the table last agreed on
+	double DrawMilliseconds = 0.0;   // the table's last draw
+	uint64 DrawnSignature = 0u;      // the column set the table was last drawn with
+	FString SyncedSortColumn;        // the sort the view and the table last agreed on
 	bool bSyncedDescending = false;
 };
 }

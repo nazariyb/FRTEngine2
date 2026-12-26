@@ -122,6 +122,7 @@ void Printf (FStringLiteral Category, ELevel Level, _Printf_format_string_ const
 
 // ---- Test hook ----
 
+
 // One message that passed the filters, as Write received it, and the exact line it writes.
 struct SMessage
 {
@@ -131,7 +132,8 @@ struct SMessage
 	FStringView Line;   // "[Category] Text\n"
 };
 
-using HookFunction = void (*) (void* Context, const SMessage& Message);
+
+using HookFunction = void (*)(void* Context, const SMessage& Message);
 
 // For tests: while a hook is set, every message that passes the filters goes to it INSTEAD of stderr
 // and the debugger, so a test can check what would be printed without printing it. Called with the

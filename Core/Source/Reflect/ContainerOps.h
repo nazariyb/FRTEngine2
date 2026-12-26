@@ -32,10 +32,7 @@ struct TArrayOps
 {
 	using TContainer = TArray<TElement>;
 
-	static uint32 GetCount (const void* Container)
-	{
-		return static_cast<const TContainer*>(Container)->Count();
-	}
+	static uint32 GetCount (const void* Container) { return static_cast<const TContainer*>(Container)->Count(); }
 
 	static const void* GetElement (const void* Container, uint32 Index)
 	{
@@ -49,7 +46,10 @@ struct TArrayOps
 		return Index < array.Count() ? &array[static_cast<int64>(Index)] : nullptr;
 	}
 
-	static void ForEach (const void* Container, void* User, void (*Visit) (void* User, FStringView Key, const void* Element))
+	static void ForEach (
+		const void* Container,
+		void* User,
+		void (*Visit)(void* User, FStringView Key, const void* Element))
 	{
 		const TContainer& array = *static_cast<const TContainer*>(Container);
 		for (uint32 i = 0u; i < array.Count(); ++i)
@@ -58,10 +58,7 @@ struct TArrayOps
 		}
 	}
 
-	static void Clear (void* Container)
-	{
-		static_cast<TContainer*>(Container)->Clear();
-	}
+	static void Clear (void* Container) { static_cast<TContainer*>(Container)->Clear(); }
 
 	static void Reserve (void* Container, uint32 Count)
 	{
@@ -72,14 +69,19 @@ struct TArrayOps
 		}
 	}
 
-	static void* Add (void* Container, FStringView /*Key*/)
-	{
-		return &static_cast<TContainer*>(Container)->Add();
-	}
+	static void* Add (void* Container, FStringView /*Key*/) { return &static_cast<TContainer*>(Container)->Add(); }
 
-	static constexpr SContainerOps Ops { .GetCount = &GetCount, .GetElement = &GetElement,
-		.GetMutableElement = &GetMutableElement, .ForEach = &ForEach, .Clear = &Clear, .Reserve = &Reserve, .Add = &Add };
+	static constexpr SContainerOps Ops {
+		.GetCount = &GetCount,
+		.GetElement = &GetElement,
+		.GetMutableElement = &GetMutableElement,
+		.ForEach = &ForEach,
+		.Clear = &Clear,
+		.Reserve = &Reserve,
+		.Add = &Add
+	};
 };
+
 
 template <typename TElement>
 struct TOptionalOps
@@ -103,7 +105,10 @@ struct TOptionalOps
 		return Index == 0u && optional.has_value() ? &*optional : nullptr;
 	}
 
-	static void ForEach (const void* Container, void* User, void (*Visit) (void* User, FStringView Key, const void* Element))
+	static void ForEach (
+		const void* Container,
+		void* User,
+		void (*Visit)(void* User, FStringView Key, const void* Element))
 	{
 		const TContainer& optional = *static_cast<const TContainer*>(Container);
 		if (optional.has_value())
@@ -112,19 +117,20 @@ struct TOptionalOps
 		}
 	}
 
-	static void Clear (void* Container)
-	{
-		static_cast<TContainer*>(Container)->reset();
-	}
+	static void Clear (void* Container) { static_cast<TContainer*>(Container)->reset(); }
 
-	static void* Add (void* Container, FStringView /*Key*/)
-	{
-		return &static_cast<TContainer*>(Container)->emplace();
-	}
+	static void* Add (void* Container, FStringView /*Key*/) { return &static_cast<TContainer*>(Container)->emplace(); }
 
-	static constexpr SContainerOps Ops { .GetCount = &GetCount, .GetElement = &GetElement,
-		.GetMutableElement = &GetMutableElement, .ForEach = &ForEach, .Clear = &Clear, .Add = &Add };
+	static constexpr SContainerOps Ops {
+		.GetCount = &GetCount,
+		.GetElement = &GetElement,
+		.GetMutableElement = &GetMutableElement,
+		.ForEach = &ForEach,
+		.Clear = &Clear,
+		.Add = &Add
+	};
 };
+
 
 template <typename TElement>
 struct TStringMapOps
@@ -136,7 +142,10 @@ struct TStringMapOps
 		return static_cast<uint32>(static_cast<const TContainer*>(Container)->size());
 	}
 
-	static void ForEach (const void* Container, void* User, void (*Visit) (void* User, FStringView Key, const void* Element))
+	static void ForEach (
+		const void* Container,
+		void* User,
+		void (*Visit)(void* User, FStringView Key, const void* Element))
 	{
 		const TContainer& map = *static_cast<const TContainer*>(Container);
 		std::vector<const typename TContainer::value_type*> entries;
@@ -145,7 +154,9 @@ struct TStringMapOps
 		{
 			entries.push_back(&entry);
 		}
-		std::sort(entries.begin(), entries.end(), [] (const auto* A, const auto* B) { return A->first.View() < B->first.View(); });
+		std::sort(
+			entries.begin(), entries.end(),
+			[] (const auto* A, const auto* B) { return A->first.View() < B->first.View(); });
 		for (const auto* entry : entries)
 		{
 			Visit(User, entry->first.View(), &entry->second);
@@ -159,24 +170,33 @@ struct TStringMapOps
 		return found == map.end() ? nullptr : &found->second;
 	}
 
-	static void Clear (void* Container)
-	{
-		static_cast<TContainer*>(Container)->clear();
-	}
+	static void Clear (void* Container) { static_cast<TContainer*>(Container)->clear(); }
 
 	static void* Add (void* Container, FStringView Key)
 	{
 		return &(*static_cast<TContainer*>(Container))[FString(Key)];
 	}
 
-	static constexpr SContainerOps Ops { .GetCount = &GetCount, .ForEach = &ForEach, .Find = &Find, .Clear = &Clear,
-		.Add = &Add };
+	static constexpr SContainerOps Ops {
+		.GetCount = &GetCount,
+		.ForEach = &ForEach,
+		.Find = &Find,
+		.Clear = &Clear,
+		.Add = &Add
+	};
 };
 
+
 template <typename TContainer, typename TElement, EKind Kind, typename TOps>
-inline constexpr STypeDesc ContainerTypeDesc { .Kind = Kind, .Size = static_cast<uint32>(sizeof(TContainer)),
-	.Alignment = static_cast<uint32>(alignof(TContainer)), .Element = TTypeDescOf<TElement>::Value, .Container = &TOps::Ops };
+inline constexpr STypeDesc ContainerTypeDesc {
+	.Kind = Kind,
+	.Size = static_cast<uint32>(sizeof(TContainer)),
+	.Alignment = static_cast<uint32>(alignof(TContainer)),
+	.Element = TTypeDescOf<TElement>::Value,
+	.Container = &TOps::Ops
+};
 }
+
 
 template <typename TElement, typename TAllocator>
 struct TTypeDescOf<TArray<TElement, TAllocator>>
@@ -186,12 +206,14 @@ struct TTypeDescOf<TArray<TElement, TAllocator>>
 		&detail::ContainerTypeDesc<TArray<TElement>, TElement, EKind::Array, detail::TArrayOps<TElement>>;
 };
 
+
 template <typename TElement>
 struct TTypeDescOf<TStringMap<TElement>>
 {
 	static constexpr const STypeDesc* Value =
 		&detail::ContainerTypeDesc<TStringMap<TElement>, TElement, EKind::StringMap, detail::TStringMapOps<TElement>>;
 };
+
 
 template <typename TElement>
 struct TTypeDescOf<std::optional<TElement>>

@@ -74,7 +74,8 @@ TEST(AssetIdTest, GuidParseAcceptsTheCommonSpellings)
 		"9FC0D401-0BBF-28B4-5940-72E72B8655AB",
 		"{9fc0d401-0bbf-28b4-5940-72e72b8655ab}",
 		"{9FC0D401-0bbf-28B4-5940-72e72b8655AB}",
-		"{9fc0d4010bbf28b4594072e72b8655ab}" })
+		"{9fc0d4010bbf28b4594072e72b8655ab}"
+	})
 	{
 		EXPECT_EQ(SGuid::Parse(text), expected) << text;
 	}
@@ -98,7 +99,8 @@ TEST(AssetIdTest, GuidParseRejectsEverythingElse)
 		"9fc0d4010bbf28b4594072e72b8655ab\n",
 		"urn:uuid:9fc0d401-0bbf-28b4-5940-72e72b8655ab",
 		"9fc0d4010bbf28b4594072e72b8655я",            // 32 bytes, not hex
-		"{}" })
+		"{}"
+	})
 	{
 		EXPECT_FALSE(SGuid::Parse(text).has_value()) << text;
 	}
@@ -147,8 +149,8 @@ TEST(AssetIdTest, NumericTextIsDetected)
 	EXPECT_TRUE(GuidFromText("00000000000000000000000000000000").HasNumericText());
 	EXPECT_TRUE(GuidFromText("1234567890123456e890123456789012").HasNumericText());   // digits and one e: 1.2e+...
 	EXPECT_TRUE(GuidFromText("e2345678901234567890123456789012").HasNumericText());
-	EXPECT_FALSE(GuidFromText("1234567890123456e8901234567890e2").HasNumericText());  // two e
-	EXPECT_FALSE(GuidFromText("1234567890123456a890123456789012").HasNumericText());  // another letter
+	EXPECT_FALSE(GuidFromText("1234567890123456e8901234567890e2").HasNumericText());   // two e
+	EXPECT_FALSE(GuidFromText("1234567890123456a890123456789012").HasNumericText());   // another letter
 	EXPECT_FALSE(GuidFromText("1234567890123456e89012345678901f").HasNumericText());
 	EXPECT_FALSE(GuidFromText(SampleGuidText).HasNumericText());
 }
@@ -177,9 +179,14 @@ TEST(AssetIdTest, DerivedGuidIsTheDocumentedUuidV8)
 
 TEST(AssetIdTest, DerivedGuidValuesAreFrozen)
 {
-	EXPECT_EQ(MakeDerivedGuid(SGuid(), "path", "/Project/Textures/Rock.png").ToString(), "85828d1c8b9786f5894c92299e9e25c5");
-	EXPECT_EQ(MakeDerivedGuid(GuidFromText(SampleGuidText), "variant", "Win64-D3D12").ToString(), "6ff7353176e082bf852ae63c67433ed0");
-	EXPECT_EQ(MakeDerivedGuid(GuidFromText(SampleGuidText), "transient", "Текстура 漢字").ToString(), "b9608680b06988ad99c72b11aea8c954");
+	EXPECT_EQ(
+		MakeDerivedGuid(SGuid(), "path", "/Project/Textures/Rock.png").ToString(), "85828d1c8b9786f5894c92299e9e25c5");
+	EXPECT_EQ(
+		MakeDerivedGuid(GuidFromText(SampleGuidText), "variant", "Win64-D3D12").ToString(),
+		"6ff7353176e082bf852ae63c67433ed0");
+	EXPECT_EQ(
+		MakeDerivedGuid(GuidFromText(SampleGuidText), "transient", "Текстура 漢字").ToString(),
+		"b9608680b06988ad99c72b11aea8c954");
 }
 
 TEST(AssetIdTest, AutoGuidIsTheDocumentedUuidV4)
@@ -220,9 +227,11 @@ TEST(AssetIdTest, AutoGuidIsTheDocumentedUuidV4)
 
 TEST(AssetIdTest, AutoGuidValuesAreFrozen)
 {
-	EXPECT_EQ(MakeAutoGuid("FRT.Engine", "auto-meta", FStringView("/engine/defaults/white.png").AsBytes()).ToString(),
+	EXPECT_EQ(
+		MakeAutoGuid("FRT.Engine", "auto-meta", FStringView("/engine/defaults/white.png").AsBytes()).ToString(),
 		"8358dce72ab7428490a721ef68dc27ba");
-	EXPECT_EQ(MakeAutoGuid("Demo", "migrate-metas", FStringView("/project/модель.gltf").AsBytes()).ToString(),
+	EXPECT_EQ(
+		MakeAutoGuid("Demo", "migrate-metas", FStringView("/project/модель.gltf").AsBytes()).ToString(),
 		"273321575b9b495aa75a1db1df1f1a87");
 	EXPECT_EQ(MakeAutoGuidCandidate("Demo", "auto-meta", {}, 1u).ToString(), "afe6511d0fa6425f85b35290a26f5fbb");
 }
@@ -238,9 +247,12 @@ TEST(AssetIdTest, CreateMetaGuidIsTheFoldedPathThenTheContent)
 
 	const SGuid guid = MakeCreateMetaGuid("Demo", "/Project/Гра/Камінь.PNG", content);
 	EXPECT_EQ(guid, MakeAutoGuid("Demo", "auto-meta", input));
-	EXPECT_EQ(guid, MakeCreateMetaGuid("Demo", "/project/гра/камінь.png", content)) << "a case-sensitive checkout agrees";
+	EXPECT_EQ(guid, MakeCreateMetaGuid("Demo", "/project/гра/камінь.png", content))
+		<< "a case-sensitive checkout agrees";
 	EXPECT_EQ(guid.ToString(), "4ab961ad9839446baf42d36a6564048c");
-	EXPECT_EQ(MakeCreateMetaGuid("FRT.Engine", "/Engine/Fonts/Roboto.ttf", hash::SContentHash {}).ToString(), "e3942051094b44a7aede8b7ba94e4664");
+	EXPECT_EQ(
+		MakeCreateMetaGuid("FRT.Engine", "/Engine/Fonts/Roboto.ttf", hash::SContentHash {}).ToString(),
+		"e3942051094b44a7aede8b7ba94e4664");
 
 	EXPECT_NE(MakeCreateMetaGuid("Blank", "/Project/Гра/Камінь.PNG", content), guid);
 	EXPECT_NE(MakeCreateMetaGuid("Demo", "/Project/Гра/Інший.png", content), guid);
@@ -267,15 +279,18 @@ TEST(AssetIdTest, MetaGuidsRerollOverAGuidThatIsAlreadyLive)
 	const hash::SContentHash content {};
 	const SGuid first = MakeCreateMetaGuid("Demo", "/Project/A.png", content);
 	std::set<SGuid> live = { first };
-	const SGuid second = MakeCreateMetaGuid("Demo", "/Project/A.png", content, [&] (const SGuid& Guid) { return live.contains(Guid); });
+	const SGuid second =
+		MakeCreateMetaGuid("Demo", "/Project/A.png", content, [&] (const SGuid& Guid) { return live.contains(Guid); });
 	EXPECT_NE(second, first);
 	live.insert(second);
-	const SGuid third = MakeCreateMetaGuid("Demo", "/Project/A.png", content, [&] (const SGuid& Guid) { return live.contains(Guid); });
+	const SGuid third =
+		MakeCreateMetaGuid("Demo", "/Project/A.png", content, [&] (const SGuid& Guid) { return live.contains(Guid); });
 	EXPECT_NE(third, first);
 	EXPECT_NE(third, second);
 
 	const SGuid dedupe = MakeDedupeGuid("Demo", first, "/Project/B.png");
-	EXPECT_NE(MakeDedupeGuid("Demo", first, "/Project/B.png", [&] (const SGuid& Guid) { return Guid == dedupe; }), dedupe);
+	EXPECT_NE(
+		MakeDedupeGuid("Demo", first, "/Project/B.png", [&] (const SGuid& Guid) { return Guid == dedupe; }), dedupe);
 }
 
 TEST(AssetIdTest, AutoGuidRerollsWhenALiveGuidHasIt)
@@ -292,21 +307,22 @@ TEST(AssetIdTest, AutoGuidRerollsWhenALiveGuidHasIt)
 	EXPECT_EQ(MakeAutoGuid("Demo", "dedupe", input, [&] (const SGuid& Guid) { return live.contains(Guid); }), third);
 }
 
+
 namespace
 {
 struct SNumericAutoGuid
 {
-	uint32 Index;                   // Input is le32(Index)
-	FStringLiteral FirstCandidate;  // numeric
-	FStringLiteral Result;          // candidate 1
+	uint32 Index;                    // Input is le32(Index)
+	FStringLiteral FirstCandidate;   // numeric
+	FStringLiteral Result;           // candidate 1
 };
+
 
 // Inputs whose first candidate has numeric text, found by searching le32(0, 1, 2, ...) once: all
 // digits (an integer in YAML 1.1 and 1.2), digits around one 'e' (a float under the YAML 1.2 core and
 // JSON schemas: "...477e817..."), and a leading and a trailing 'e', which no schema reads as a number
 // but HasNumericText re-rolls as well (it over-approximates on purpose).
-constexpr SNumericAutoGuid NumericAutoGuids[] =
-{
+constexpr SNumericAutoGuid NumericAutoGuids[] = {
 	{ 1774475u, "73268818840046578426846337839757", "1a157f5380fe465c9292704c18947053" },
 	{ 2246193u, "422041775445477e8174521662289642", "e3345aca3cb94b2a95c91b6527c23460" },
 	{ 977861u, "e8214857537941759601723199963549", "54369a118a8d4cdfaa00f8a3e78e2175" },
@@ -314,12 +330,15 @@ constexpr SNumericAutoGuid NumericAutoGuids[] =
 };
 }
 
+
 TEST(AssetIdTest, AutoGuidRerollsNumericText)
 {
 	for (const SNumericAutoGuid& rerolled : NumericAutoGuids)
 	{
-		const uint8 input[4] = { static_cast<uint8>(rerolled.Index), static_cast<uint8>(rerolled.Index >> 8u),
-			static_cast<uint8>(rerolled.Index >> 16u), static_cast<uint8>(rerolled.Index >> 24u) };
+		const uint8 input[4] = {
+			static_cast<uint8>(rerolled.Index), static_cast<uint8>(rerolled.Index >> 8u),
+			static_cast<uint8>(rerolled.Index >> 16u), static_cast<uint8>(rerolled.Index >> 24u)
+		};
 		const SGuid first = MakeAutoGuidCandidate("FRT.Test", "auto-meta", input, 0u);
 		EXPECT_EQ(first.ToString(), rerolled.FirstCandidate);
 		EXPECT_TRUE(first.HasNumericText());

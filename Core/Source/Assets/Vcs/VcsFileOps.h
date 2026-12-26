@@ -32,5 +32,5 @@ namespace frt::assets
  * for a reason visible up front (a missing source, an occupied target) refuses before anything moves; if MoveOne fails
  * anyway, what moved already moves back, last first, through MoveOne. Bytes-identical From and To do nothing.
  */
-[[nodiscard]] SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult (const SVcsMove&)> MoveOne);
+[[nodiscard]] SVcsResult RunMoves (std::span<const SVcsMove> Moves, TFunctionRef<SVcsResult(const SVcsMove&)> MoveOne);
 }

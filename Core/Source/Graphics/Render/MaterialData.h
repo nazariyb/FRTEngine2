@@ -42,11 +42,13 @@ namespace frt::graphics
 {
 struct STexture;
 
+
 struct SMaterialAlbedo
 {
 	SColor Color = SColor::White;
 	assets::TSoftAssetRef<STexture> Texture;
 };
+
 
 struct SMaterialEmissive
 {
@@ -55,11 +57,13 @@ struct SMaterialEmissive
 	assets::TSoftAssetRef<STexture> Texture;
 };
 
+
 struct SMaterialNormal
 {
 	assets::TSoftAssetRef<STexture> Texture;
 	float Scale = 1.0f;
 };
+
 
 struct SMaterialOcclusion
 {
@@ -67,11 +71,13 @@ struct SMaterialOcclusion
 	float Strength = 1.0f;
 };
 
+
 struct SMaterialAlpha
 {
 	EAlphaMode Mode = EAlphaMode::Opaque;
 	float Cutoff = 0.5f;
 };
+
 
 struct SMaterialSpecular
 {
@@ -79,6 +85,7 @@ struct SMaterialSpecular
 	float Ior = 1.5f;
 	float Transmission = 0.0f;
 };
+
 
 struct SMaterialData
 {
@@ -168,10 +175,13 @@ inline constexpr EMaterialLeaf MaterialTextureLeaves[MaterialTextureCount] = {
 };
 
 // The ids Data's texture references hold, in MaterialTextureLeaves' order (a null reference: an invalid id).
-[[nodiscard]] inline std::array<assets::SAssetId64, MaterialTextureCount> GetMaterialTextureIds (const SMaterialData& Data) noexcept
+[[nodiscard]] inline std::array<assets::SAssetId64, MaterialTextureCount> GetMaterialTextureIds (
+	const SMaterialData& Data) noexcept
 {
-	return { Data.Albedo.Texture.Id, Data.Emissive.Texture.Id, Data.MetallicRoughnessTexture.Id, Data.Normal.Texture.Id,
-		Data.Occlusion.Texture.Id };
+	return {
+		Data.Albedo.Texture.Id, Data.Emissive.Texture.Id, Data.MetallicRoughnessTexture.Id, Data.Normal.Texture.Id,
+		Data.Occlusion.Texture.Id
+	};
 }
 
 /**

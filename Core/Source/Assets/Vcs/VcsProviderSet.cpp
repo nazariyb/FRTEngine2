@@ -15,6 +15,7 @@ struct CVcsProviderSet::SState
 	std::vector<std::pair<MountId, std::unique_ptr<IVcsProvider>>> Providers;
 };
 
+
 namespace
 {
 [[nodiscard]] std::vector<MountId> GetIds (const CMountTable& Mounts, std::span<const MountId> Ids)
@@ -54,10 +55,14 @@ void CVcsProviderSet::DetectNow (const CMountTable& Mounts, std::span<const Moun
 	}
 }
 
-void CVcsProviderSet::DetectAsync (jobs::CWorkerPool& Pool, const CMountTable& Mounts, std::span<const MountId> Ids, FStringView Setting,
-	TUniqueFunction<void (MountId, IVcsProvider*)> OnDetected)
+void CVcsProviderSet::DetectAsync (
+	jobs::CWorkerPool& Pool,
+	const CMountTable& Mounts,
+	std::span<const MountId> Ids,
+	FStringView Setting,
+	TUniqueFunction<void(MountId, IVcsProvider*)> OnDetected)
 {
-	auto callback = std::make_shared<TUniqueFunction<void (MountId, IVcsProvider*)>>(std::move(OnDetected));
+	auto callback = std::make_shared<TUniqueFunction<void(MountId, IVcsProvider*)>>(std::move(OnDetected));
 	for (const MountId id : GetIds(Mounts, Ids))
 	{
 		const SMount* mount = Mounts.Find(id);
@@ -66,23 +71,23 @@ void CVcsProviderSet::DetectAsync (jobs::CWorkerPool& Pool, const CMountTable& M
 			continue;
 		}
 		auto found = std::make_shared<std::unique_ptr<IVcsProvider>>();
-		Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup,
+		Pool.Submit(
+			jobs::EWorkPriority::High, jobs::NoCancelGroup,
 			[found, setting = FString(Setting), root = FString::FromPath(mount->ContentDir)] ()
+		{
+			*found = MakeVcsProvider(setting, root);
+		}, [state = State, found, id, callback] ()
+		{
+			IVcsProvider* provider = found->get();
 			{
-				*found = MakeVcsProvider(setting, root);
-			},
-			[state = State, found, id, callback] ()
+				const std::lock_guard lock(state->Mutex);
+				state->Providers.emplace_back(id, std::move(*found));
+			}
+			if (*callback)
 			{
-				IVcsProvider* provider = found->get();
-				{
-					const std::lock_guard lock(state->Mutex);
-					state->Providers.emplace_back(id, std::move(*found));
-				}
-				if (*callback)
-				{
-					(*callback)(id, provider);
-				}
-			});
+				(*callback)(id, provider);
+			}
+		});
 	}
 }
 

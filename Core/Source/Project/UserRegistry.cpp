@@ -45,7 +45,8 @@ std::filesystem::path ToRegisteredPath (FStringView Text)
 
 int64 Now ()
 {
-	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+		.count();
 }
 
 // Where per-user application data goes: %LOCALAPPDATA%, else the temporary directory.
@@ -59,6 +60,7 @@ std::filesystem::path GetLocalAppDataDir ()
 	return std::filesystem::temp_directory_path(ec);
 }
 }
+
 
 std::filesystem::path GetUserDataDir ()
 {
@@ -132,7 +134,8 @@ std::vector<SRecentProject> GetRecentProjects ()
 			projects.push_back(std::move(project));
 		}
 	}
-	std::stable_sort(projects.begin(), projects.end(),
+	std::stable_sort(
+		projects.begin(), projects.end(),
 		[] (const SRecentProject& A, const SRecentProject& B) { return A.LastOpened > B.LastOpened; });
 	return projects;
 }

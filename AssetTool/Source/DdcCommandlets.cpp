@@ -67,6 +67,7 @@ void RunOnWorker (CCommandletContext& Context, F&& Work)
 	pool.PumpUntil([&bDone] () { return bDone; });
 }
 
+
 // What garbage collection must keep (§7.4 "GC": never a value that any open project's BuildState points
 // at), and from how many logs.
 struct SPinnedKeys
@@ -75,6 +76,7 @@ struct SPinnedKeys
 	uint32 LogsRead = 0u;
 	std::vector<FString> Unreadable;   // "<file> (<why>)" of each log that is there but could not be read
 };
+
 
 // The keys every BuildState log this machine knows of names. The store is machine-wide, so not only the
 // mount's own log: the engine's (its /Engine content), every engine FRT.bat setup registered, and the log of
@@ -163,16 +165,27 @@ int32 RunStats (CCommandletContext& Context, assets::CDerivedDataCache& Ddc, con
 	line("tmp", stats.Tmp);
 	line("access logs", stats.Access);
 	line("other", stats.Other);
-	Context.Print(FString::Format("  content {} (manifests, records, values), {} in all; {} tool verdict(s)", FormatBytes(stats.GetContentBytes()),
-		FormatBytes(total), verdicts.size()));
-	Context.PrintJson(CJsonObject().AddString("ddc", Root).AddBool("exists", true)
-		.AddUInt("manifestFiles", stats.Manifests.Files).AddUInt("manifestBytes", stats.Manifests.Bytes)
-		.AddUInt("recordFiles", stats.Records.Files).AddUInt("recordBytes", stats.Records.Bytes)
-		.AddUInt("valueFiles", stats.Values.Files).AddUInt("valueBytes", stats.Values.Bytes)
-		.AddUInt("tmpFiles", stats.Tmp.Files).AddUInt("tmpBytes", stats.Tmp.Bytes)
-		.AddUInt("accessFiles", stats.Access.Files).AddUInt("accessBytes", stats.Access.Bytes)
-		.AddUInt("otherFiles", stats.Other.Files).AddUInt("otherBytes", stats.Other.Bytes)
-		.AddUInt("contentBytes", stats.GetContentBytes()).AddUInt("totalBytes", total).AddUInt("toolVerdicts", verdicts.size()));
+	Context.Print(FString::Format(
+		"  content {} (manifests, records, values), {} in all; {} tool verdict(s)",
+		FormatBytes(stats.GetContentBytes()), FormatBytes(total), verdicts.size()));
+	Context.PrintJson(CJsonObject()
+		.AddString("ddc", Root)
+		.AddBool("exists", true)
+		.AddUInt("manifestFiles", stats.Manifests.Files)
+		.AddUInt("manifestBytes", stats.Manifests.Bytes)
+		.AddUInt("recordFiles", stats.Records.Files)
+		.AddUInt("recordBytes", stats.Records.Bytes)
+		.AddUInt("valueFiles", stats.Values.Files)
+		.AddUInt("valueBytes", stats.Values.Bytes)
+		.AddUInt("tmpFiles", stats.Tmp.Files)
+		.AddUInt("tmpBytes", stats.Tmp.Bytes)
+		.AddUInt("accessFiles", stats.Access.Files)
+		.AddUInt("accessBytes", stats.Access.Bytes)
+		.AddUInt("otherFiles", stats.Other.Files)
+		.AddUInt("otherBytes", stats.Other.Bytes)
+		.AddUInt("contentBytes", stats.GetContentBytes())
+		.AddUInt("totalBytes", total)
+		.AddUInt("toolVerdicts", verdicts.size()));
 	return ExitSuccess;
 }
 
@@ -181,41 +194,57 @@ int32 RunGc (CCommandletContext& Context, assets::CDerivedDataCache& Ddc, const 
 	const SPinnedKeys pinned = CollectPinnedKeys(Context);
 	for (const FString& unreadable : pinned.Unreadable)
 	{
-		Context.PrintError(FString::Format("warning: the BuildState log {} cannot be read: nothing of it is kept",
-			unreadable));
+		Context.PrintError(
+			FString::Format("warning: the BuildState log {} cannot be read: nothing of it is kept", unreadable));
 	}
-	const FString pinNote = FString::Format("{} key(s) of {} BuildState log(s) kept", pinned.Keys.size(),
-		pinned.LogsRead);
+	const FString pinNote =
+		FString::Format("{} key(s) of {} BuildState log(s) kept", pinned.Keys.size(), pinned.LogsRead);
 	const assets::EDdcGcMode mode = Context.bReadOnly ? assets::EDdcGcMode::DryRun : assets::EDdcGcMode::Delete;
 	assets::SDdcGcResult result;
 	RunOnWorker(Context, [&] () { result = Ddc.CollectGarbage(MaxBytes, pinned.Keys, mode); });
 
 	const FStringView verb = result.bDryRun ? FStringView("would evict") : FStringView("evicted");
-	Context.Print(FString::Format("Derived-data cache: {}{}", Root, result.bDryRun ? " (read-only: a dry run, nothing deleted)" : ""));
-	Context.Print(FString::Format("  content {} -> {} (budget {}); {} pinned: {}", FormatBytes(result.ContentBytesBefore),
+	Context.Print(FString::Format(
+		"Derived-data cache: {}{}", Root, result.bDryRun ? " (read-only: a dry run, nothing deleted)" : ""));
+	Context.Print(FString::Format(
+		"  content {} -> {} (budget {}); {} pinned: {}", FormatBytes(result.ContentBytesBefore),
 		FormatBytes(result.ContentBytesAfter), FormatBytes(MaxBytes), FormatBytes(result.PinnedBytes), pinNote));
-	Context.Print(FString::Format("  {} {} record(s), {} value(s), {} manifest(s); {} {} Tmp/ leftover(s), {} old access log(s)", verb,
-		result.RecordsEvicted, result.ValuesEvicted, result.ManifestsEvicted, result.bDryRun ? "would delete" : "deleted",
-		result.TmpFilesDeleted, result.AccessLogsDeleted));
-	Context.PrintJson(CJsonObject().AddString("ddc", Root).AddBool("exists", true).AddBool("dryRun", result.bDryRun)
-		.AddUInt("maxBytes", MaxBytes).AddUInt("contentBytesBefore", result.ContentBytesBefore)
-		.AddUInt("contentBytesAfter", result.ContentBytesAfter).AddUInt("pinnedKeys", pinned.Keys.size())
-		.AddUInt("buildStateLogs", pinned.LogsRead).AddUInt("buildStateLogsUnreadable", pinned.Unreadable.size())
-		.AddUInt("pinnedBytes", result.PinnedBytes).AddUInt("recordsEvicted", result.RecordsEvicted)
-		.AddUInt("valuesEvicted", result.ValuesEvicted).AddUInt("manifestsEvicted", result.ManifestsEvicted)
-		.AddUInt("tmpFilesDeleted", result.TmpFilesDeleted).AddUInt("accessLogsDeleted", result.AccessLogsDeleted)
-		.AddUInt("recordsUnreadable", result.RecordsUnreadable).AddBool("withinBudget", result.bWithinBudget)
+	Context.Print(FString::Format(
+		"  {} {} record(s), {} value(s), {} manifest(s); {} {} Tmp/ leftover(s), {} old access log(s)", verb,
+		result.RecordsEvicted, result.ValuesEvicted, result.ManifestsEvicted,
+		result.bDryRun ? "would delete" : "deleted", result.TmpFilesDeleted, result.AccessLogsDeleted));
+	Context.PrintJson(CJsonObject()
+		.AddString("ddc", Root)
+		.AddBool("exists", true)
+		.AddBool("dryRun", result.bDryRun)
+		.AddUInt("maxBytes", MaxBytes)
+		.AddUInt("contentBytesBefore", result.ContentBytesBefore)
+		.AddUInt("contentBytesAfter", result.ContentBytesAfter)
+		.AddUInt("pinnedKeys", pinned.Keys.size())
+		.AddUInt("buildStateLogs", pinned.LogsRead)
+		.AddUInt("buildStateLogsUnreadable", pinned.Unreadable.size())
+		.AddUInt("pinnedBytes", result.PinnedBytes)
+		.AddUInt("recordsEvicted", result.RecordsEvicted)
+		.AddUInt("valuesEvicted", result.ValuesEvicted)
+		.AddUInt("manifestsEvicted", result.ManifestsEvicted)
+		.AddUInt("tmpFilesDeleted", result.TmpFilesDeleted)
+		.AddUInt("accessLogsDeleted", result.AccessLogsDeleted)
+		.AddUInt("recordsUnreadable", result.RecordsUnreadable)
+		.AddBool("withinBudget", result.bWithinBudget)
 		.AddBool("complete", result.bComplete));
 
 	if (!result.bComplete)
 	{
-		Context.PrintError(FString::Format("ddc gc: {} record(s) could not be read now (in use?), so only leftovers were trimmed: "
-			"run it again later", result.RecordsUnreadable));
+		Context.PrintError(FString::Format(
+			"ddc gc: {} record(s) could not be read now (in use?), so only leftovers were trimmed: "
+			"run it again later",
+			result.RecordsUnreadable));
 		return ExitProblems;
 	}
 	if (!result.bWithinBudget)
 	{
-		Context.PrintError(FString::Format("ddc gc: the content stays over the budget of {}: what the BuildState logs keep is {}",
+		Context.PrintError(FString::Format(
+			"ddc gc: the content stays over the budget of {}: what the BuildState logs keep is {}",
 			FormatBytes(MaxBytes), FormatBytes(result.PinnedBytes)));
 		return ExitProblems;
 	}
@@ -228,16 +257,28 @@ int32 RunVerify (CCommandletContext& Context, assets::CDerivedDataCache& Ddc, co
 	RunOnWorker(Context, [&] () { result = Ddc.Verify(); });
 
 	Context.Print(FString::Format("Derived-data cache: {}", Root));
-	Context.Print(FString::Format("  checked {} manifest(s), {} record(s), {} value(s)", result.ManifestsChecked, result.RecordsChecked,
+	Context.Print(FString::Format(
+		"  checked {} manifest(s), {} record(s), {} value(s)", result.ManifestsChecked, result.RecordsChecked,
 		result.ValuesChecked));
-	Context.Print(result.GetProblemCount() == 0u ? FString("  every file is intact") : FString::Format("  deleted {} corrupt manifest(s), "
-		"{} corrupt record(s), {} corrupt value(s), {} record(s) whose value is gone: {}", result.CorruptManifests, result.CorruptRecords,
-		result.CorruptValues, result.DanglingRecords, FormatBytes(result.BytesDeleted)));
-	Context.PrintJson(CJsonObject().AddString("ddc", Root).AddBool("exists", true)
-		.AddUInt("manifestsChecked", result.ManifestsChecked).AddUInt("recordsChecked", result.RecordsChecked)
-		.AddUInt("valuesChecked", result.ValuesChecked).AddUInt("corruptManifests", result.CorruptManifests)
-		.AddUInt("corruptRecords", result.CorruptRecords).AddUInt("corruptValues", result.CorruptValues)
-		.AddUInt("danglingRecords", result.DanglingRecords).AddUInt("bytesDeleted", result.BytesDeleted));
+	Context.Print(
+		result.GetProblemCount() == 0u
+			? FString("  every file is intact")
+			: FString::Format(
+				"  deleted {} corrupt manifest(s), "
+				"{} corrupt record(s), {} corrupt value(s), {} record(s) whose value is gone: {}",
+				result.CorruptManifests, result.CorruptRecords, result.CorruptValues, result.DanglingRecords,
+				FormatBytes(result.BytesDeleted)));
+	Context.PrintJson(CJsonObject()
+		.AddString("ddc", Root)
+		.AddBool("exists", true)
+		.AddUInt("manifestsChecked", result.ManifestsChecked)
+		.AddUInt("recordsChecked", result.RecordsChecked)
+		.AddUInt("valuesChecked", result.ValuesChecked)
+		.AddUInt("corruptManifests", result.CorruptManifests)
+		.AddUInt("corruptRecords", result.CorruptRecords)
+		.AddUInt("corruptValues", result.CorruptValues)
+		.AddUInt("danglingRecords", result.DanglingRecords)
+		.AddUInt("bytesDeleted", result.BytesDeleted));
 	return result.GetProblemCount() == 0u ? ExitSuccess : ExitProblems;
 }
 }
@@ -271,11 +312,13 @@ int32 RunDdc (CCommandletContext& Context)
 		const std::optional<uint64> parsed = ParseBudget(*maxGb);
 		if (!parsed)
 		{
-			return Context.Fail(ExitUsage, FString::Format("ddc gc: --max-gb={} is not a number of GiB from 0 up", *maxGb));
+			return Context.Fail(
+				ExitUsage, FString::Format("ddc gc: --max-gb={} is not a number of GiB from 0 up", *maxGb));
 		}
 		maxBytes = *parsed;
 	}
-	else if (const FString configured = Context.GetConfig().Get("DerivedDataCache", "MaxGB", FStringView()); !configured.IsEmpty())
+	else if (const FString configured = Context.GetConfig().Get("DerivedDataCache", "MaxGB", FStringView());
+		!configured.IsEmpty())
 	{
 		if (const std::optional<uint64> parsed = ParseBudget(configured))
 		{
@@ -283,8 +326,9 @@ int32 RunDdc (CCommandletContext& Context)
 		}
 		else
 		{
-			Context.PrintError(FString::Format("warning: [DerivedDataCache] MaxGB={} is not a number of GiB from 0 up: using {}",
-				configured, assets::DdcDefaultMaxGB));
+			Context.PrintError(FString::Format(
+				"warning: [DerivedDataCache] MaxGB={} is not a number of GiB from 0 up: using {}", configured,
+				assets::DdcDefaultMaxGB));
 		}
 	}
 
@@ -319,7 +363,8 @@ int32 RunDdc (CCommandletContext& Context)
 	// No store: nothing to do, and nothing is created to find that out.
 	if (!assets::CDerivedDataCache::HoldsStore(root))
 	{
-		Context.Print(FString::Format("No derived-data cache at {}: nothing to {}", rootText, bStats ? "count" : (bGc ? "trim" : "check")));
+		Context.Print(FString::Format(
+			"No derived-data cache at {}: nothing to {}", rootText, bStats ? "count" : (bGc ? "trim" : "check")));
 		Context.PrintJson(CJsonObject().AddString("ddc", rootText).AddBool("exists", false));
 		return ExitSuccess;
 	}
@@ -328,7 +373,9 @@ int32 RunDdc (CCommandletContext& Context)
 	FString error;
 	if (!ddc.Open(root, &error))
 	{
-		return Context.Fail(ExitProblems, FString::Format("ddc {}: cannot open the derived-data cache at {}: {}", action, rootText, error));
+		return Context.Fail(
+			ExitProblems,
+			FString::Format("ddc {}: cannot open the derived-data cache at {}: {}", action, rootText, error));
 	}
 	if (bStats)
 	{
@@ -378,7 +425,8 @@ SDdcSummary SummarizeDdc (CCommandletContext& Context)
 	RunOnWorker(Context, [&] () { stats = ddc.GetStats(); });
 	summary.ContentBytes = stats.GetContentBytes();
 	summary.TotalBytes = summary.ContentBytes + stats.Tmp.Bytes + stats.Access.Bytes + stats.Other.Bytes;
-	summary.Files = stats.Manifests.Files + stats.Records.Files + stats.Values.Files + stats.Tmp.Files + stats.Access.Files + stats.Other.Files;
+	summary.Files = stats.Manifests.Files + stats.Records.Files + stats.Values.Files + stats.Tmp.Files
+		+ stats.Access.Files + stats.Other.Files;
 	return summary;
 }
 }

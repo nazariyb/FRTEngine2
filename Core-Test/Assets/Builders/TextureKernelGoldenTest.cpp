@@ -49,14 +49,18 @@ namespace
 constexpr FStringLiteral GoldenHeader = "# FRT texture kernel golden v1";
 // The tokens after a line's mount path: space, size, "mips", count, "bytes", hash, "mean", four bit patterns.
 constexpr uint32 TokensAfterMountPath = 11u;
-constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
+constexpr ETextureColorSpace Spaces[] = {
+	ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal
+};
 static_assert(std::size(Spaces) == TextureColorSpaceCount);
+
 
 struct SImage
 {
 	FString MountPath;
 	std::filesystem::path File;
 };
+
 
 // One golden line's key and text.
 struct SGoldenLine
@@ -66,6 +70,7 @@ struct SGoldenLine
 	FString Text;
 };
 
+
 std::filesystem::path GetGoldenPath ()
 {
 	return paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden" / "TextureKernel-Demo.txt";
@@ -73,7 +78,8 @@ std::filesystem::path GetGoldenPath ()
 
 assets::CMountTable ResolveDemoMounts ()
 {
-	return assets::CMountTable::Resolve(paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
+	return assets::CMountTable::Resolve(
+		paths::GetEngineContentDir(), paths::GetEngineConfigPath().parent_path(),
 		paths::GetEngineDir() / "Templates" / "Demo", nullptr);
 }
 
@@ -88,7 +94,8 @@ std::vector<SImage> FindDemoImages (const assets::CMountTable& Mounts)
 			continue;
 		}
 		std::error_code ec;
-		for (std::filesystem::recursive_directory_iterator it(mount.ContentDir, ec), end; !ec && it != end; it.increment(ec))
+		for (std::filesystem::recursive_directory_iterator it(mount.ContentDir, ec), end; !ec && it != end;
+			it.increment(ec))
 		{
 			if (!it->is_regular_file(ec))
 			{
@@ -110,14 +117,16 @@ std::vector<SImage> FindDemoImages (const assets::CMountTable& Mounts)
 		}
 		EXPECT_FALSE(ec) << FString::FromPath(mount.ContentDir).CStr() << ": " << ec.message();
 	}
-	std::sort(images.begin(), images.end(), [] (const SImage& A, const SImage& B) { return A.MountPath < B.MountPath; });
+	std::sort(
+		images.begin(), images.end(), [] (const SImage& A, const SImage& B) { return A.MountPath < B.MountPath; });
 	return images;
 }
 
 // A golden line: the image's mount path, the space, then the mips' facts.
 FString FormatLine (FStringView MountPath, ETextureColorSpace Space, const STextureMips& Mips)
 {
-	FString line = FString::Format("{} {} {}x{} mips {} bytes ", MountPath, GetTextureColorSpaceName(Space), Mips.Width, Mips.Height,
+	FString line = FString::Format(
+		"{} {} {}x{} mips {} bytes ", MountPath, GetTextureColorSpaceName(Space), Mips.Width, Mips.Height,
 		Mips.Mips.size());
 	hash::CContentHasher hasher;
 	for (const std::vector<uint8>& mip : Mips.Mips)
@@ -162,7 +171,8 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 		}
 		if (tokens.size() <= TokensAfterMountPath)
 		{
-			Error = FString::Format("line {}: {} tokens, expected a mount path and {} more", number, tokens.size(), TokensAfterMountPath);
+			Error = FString::Format(
+				"line {}: {} tokens, expected a mount path and {} more", number, tokens.size(), TokensAfterMountPath);
 			return false;
 		}
 		const size_t first = tokens.size() - TokensAfterMountPath;
@@ -170,16 +180,16 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 		const FStringView size = tokens[first + 1u];
 		const uint32 x = size.Find('x');
 		const bool bShape = space.has_value() && x != FStringView::NotFound && size.Left(x).ToUInt32().has_value()
-			&& size.Mid(x + 1u).ToUInt32().has_value() && tokens[first + 2u] == FStringView("mips") && tokens[first + 3u].ToUInt32().has_value()
-			&& tokens[first + 4u] == FStringView("bytes") && hash::SContentHash::Parse(tokens[first + 5u]).has_value()
-			&& tokens[first + 6u] == FStringView("mean")
-			&& std::all_of(tokens.begin() + static_cast<ptrdiff_t>(first + 7u), tokens.end(), [] (FStringView Bits)
-				{
-					return Bits.Len() == 8u && Bits.ToUInt32(16u).has_value();
-				});
+			&& size.Mid(x + 1u).ToUInt32().has_value() && tokens[first + 2u] == FStringView("mips")
+			&& tokens[first + 3u].ToUInt32().has_value() && tokens[first + 4u] == FStringView("bytes")
+			&& hash::SContentHash::Parse(tokens[first + 5u]).has_value() && tokens[first + 6u] == FStringView("mean")
+			&& std::all_of(tokens.begin() + static_cast<ptrdiff_t>(first + 7u), tokens.end(),
+				[] (FStringView Bits) { return Bits.Len() == 8u && Bits.ToUInt32(16u).has_value(); });
 		if (!bShape)
 		{
-			Error = FString::Format("line {} is no \"<mount path> <space> <w>x<h> mips <n> bytes <hash> mean <4 x 8 hex>\": {}", number, line);
+			Error = FString::Format(
+				"line {} is no \"<mount path> <space> <w>x<h> mips <n> bytes <hash> mean <4 x 8 hex>\": {}", number,
+				line);
 			return false;
 		}
 		SGoldenLine golden;
@@ -190,11 +200,14 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 		{
 			const SGoldenLine& previous = Out.back();
 			const bool bOrdered = previous.MountPath < golden.MountPath
-				|| (previous.MountPath == golden.MountPath && static_cast<uint8>(previous.Space) < static_cast<uint8>(golden.Space));
+				|| (previous.MountPath == golden.MountPath
+					&& static_cast<uint8>(previous.Space) < static_cast<uint8>(golden.Space));
 			if (!bOrdered)
 			{
-				Error = FString::Format("line {}: {} {} is not after {} {} (mount path order, then Srgb, Linear, Normal)", number,
-					golden.MountPath, GetTextureColorSpaceName(golden.Space), previous.MountPath, GetTextureColorSpaceName(previous.Space));
+				Error = FString::Format(
+					"line {}: {} {} is not after {} {} (mount path order, then Srgb, Linear, Normal)", number,
+					golden.MountPath, GetTextureColorSpaceName(golden.Space), previous.MountPath,
+					GetTextureColorSpaceName(previous.Space));
 				return false;
 			}
 		}
@@ -261,7 +274,8 @@ std::array<FString, TextureColorSpaceCount> DecodeWithKernel (const SImage& Imag
 	{
 		STextureMips mips;
 		lines[static_cast<uint8>(space)] = BuildTextureMips(decoded, space, STextureMipOptions {}, mips)
-			? FormatLine(Image.MountPath.View(), space, mips) : FString::Format("{} has no mips", Image.MountPath);
+			? FormatLine(Image.MountPath.View(), space, mips)
+			: FString::Format("{} has no mips", Image.MountPath);
 	}
 	return lines;
 }
@@ -276,13 +290,15 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 	// Update mode has nothing to write with: the record's writer was the decode before the kernel, and today's runtime
 	// decode is the kernel this test checks. The lines are compared all the same.
 	const bool bUpdate = platform::GetEnvironmentValue("FRT_UPDATE_GOLDENS") == std::optional<FString>(FString("1"));
-	EXPECT_FALSE(bUpdate) << "TextureKernel-Demo.txt is a frozen record of the runtime's texture decode before the texture kernel "
-		"existed, written once at 810fe8d; that decode is the kernel now, so FRT_UPDATE_GOLDENS=1 would record the kernel "
-		"against itself: nothing is written, and the file is checked as it is";
+	EXPECT_FALSE(bUpdate)
+		<< "TextureKernel-Demo.txt is a frozen record of the runtime's texture decode before the texture kernel "
+			"existed, written once at 810fe8d; that decode is the kernel now, so FRT_UPDATE_GOLDENS=1 would record the kernel "
+			"against itself: nothing is written, and the file is checked as it is";
 
 	const assets::CMountTable mounts = ResolveDemoMounts();
 	const std::vector<SImage> images = FindDemoImages(mounts);
-	ASSERT_FALSE(images.empty()) << "no image in " << FString::FromPath(paths::GetEngineDir() / "Templates" / "Demo").CStr();
+	ASSERT_FALSE(images.empty()) << "no image in "
+		<< FString::FromPath(paths::GetEngineDir() / "Templates" / "Demo").CStr();
 
 	const std::optional<FString> goldenText = ReadGoldenText(GetGoldenPath());
 	ASSERT_TRUE(goldenText.has_value()) << "no golden at " << FString::FromPath(GetGoldenPath()).CStr()
@@ -305,9 +321,11 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 	{
 		committedImages.push_back(image.MountPath);
 	}
-	EXPECT_EQ(goldenImages, committedImages) << "the golden's images are not Demo's committed images: a removed image's lines go, and "
-		"a new image's lines are the kernel's (printed below), each in a commit that says so";
-	EXPECT_EQ(golden.size(), goldenImages.size() * TextureColorSpaceCount) << "every image has one line per colour space";
+	EXPECT_EQ(goldenImages, committedImages)
+		<< "the golden's images are not Demo's committed images: a removed image's lines go, and "
+			"a new image's lines are the kernel's (printed below), each in a commit that says so";
+	EXPECT_EQ(golden.size(), goldenImages.size() * TextureColorSpaceCount)
+		<< "every image has one line per colour space";
 
 	// Every image's lines, made now by the kernel, equal the golden's (every configuration checks every image: about 2 s in
 	// Debug on the 9950X3D's 32 threads, under the brief's 20 s for the full set).
@@ -318,21 +336,25 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 	{
 		for (const ETextureColorSpace space : Spaces)
 		{
-			const auto it = std::find_if(golden.begin(), golden.end(), [&] (const SGoldenLine& Line)
-			{
-				return Line.MountPath == images[i].MountPath && Line.Space == space;
-			});
+			const auto it = std::find_if(
+				golden.begin(), golden.end(),
+				[&] (const SGoldenLine& Line) { return Line.MountPath == images[i].MountPath && Line.Space == space; });
 			if (it == golden.end())
 			{
-				ADD_FAILURE() << "no golden line for " << images[i].MountPath.CStr() << " " << GetTextureColorSpaceName(space)
-					<< "; it has no decode from before the kernel, and the kernel gives: " << lines[i][static_cast<uint8>(space)].CStr();
+				ADD_FAILURE() << "no golden line for " << images[i].MountPath.CStr() << " "
+					<< GetTextureColorSpaceName(space)
+					<< "; it has no decode from before the kernel, and the kernel gives: "
+					<< lines[i][static_cast<uint8>(space)].CStr();
 				continue;
 			}
-			EXPECT_EQ(lines[i][static_cast<uint8>(space)], it->Text) << "the kernel's decode of " << images[i].MountPath.CStr() << " in "
-				<< GetTextureColorSpaceName(space) << " differs from the golden";
+			EXPECT_EQ(lines[i][static_cast<uint8>(space)], it->Text)
+				<< "the kernel's decode of " << images[i].MountPath.CStr() << " in " << GetTextureColorSpaceName(space)
+				<< " differs from the golden";
 			++compared;
 		}
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ golden   ] %u lines of %u images reproduced; %.2f s\n", compared, static_cast<uint32>(images.size()), seconds);
+	std::printf(
+		"[ golden   ] %u lines of %u images reproduced; %.2f s\n", compared, static_cast<uint32>(images.size()),
+		seconds);
 }

@@ -123,7 +123,7 @@ private:
 	/** Dispatches one phase across Systems. Draw is handled separately - it needs the command list. */
 	void RunSystemsPhase (EUpdatePhase Phase, const SUpdateContext& Context);
 
-	TArray<memory::TRefShared<CEntity>> Entities; // TODO: allocate on stack
+	TArray<memory::TRefShared<CEntity>> Entities;   // TODO: allocate on stack
 
 	memory::TRefUnique<CWorld> EcsWorld;
 	memory::TRefUnique<CCommandBuffer> Commands;

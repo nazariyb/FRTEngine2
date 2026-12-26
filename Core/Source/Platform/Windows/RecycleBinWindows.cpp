@@ -17,6 +17,7 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 
+
 /**
  * Watches the one delete IFileOperation performs, for two answers the operation's own result does
  * not give: whether the shell meant to recycle the item, and whether it did.
@@ -34,7 +35,7 @@ using Microsoft::WRL::ComPtr;
 class CRecycleWatcher final : public IFileOperationProgressSink
 {
 public:
-	HRESULT STDMETHODCALLTYPE QueryInterface (REFIID Riid, void** Object) override
+	virtual HRESULT STDMETHODCALLTYPE QueryInterface (REFIID Riid, void** Object) override
 	{
 		if (Riid == __uuidof(IFileOperationProgressSink) || Riid == __uuidof(IUnknown))
 		{
@@ -46,37 +47,80 @@ public:
 		return E_NOINTERFACE;
 	}
 
-	ULONG STDMETHODCALLTYPE AddRef () override { return ++RefCount; }
-	ULONG STDMETHODCALLTYPE Release () override { return --RefCount; }
+	virtual ULONG STDMETHODCALLTYPE AddRef () override { return ++RefCount; }
+	virtual ULONG STDMETHODCALLTYPE Release () override { return --RefCount; }
 
-	HRESULT STDMETHODCALLTYPE PreDeleteItem (DWORD Flags, IShellItem*) override
+	virtual HRESULT STDMETHODCALLTYPE PreDeleteItem (DWORD Flags, IShellItem*) override
 	{
 		bDeleteSeen = true;
 		bWouldRecycle = (Flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) != 0u;
 		return bWouldRecycle ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED);
 	}
 
-	HRESULT STDMETHODCALLTYPE PostDeleteItem (DWORD, IShellItem*, HRESULT Result, IShellItem* NewlyCreated) override
+	virtual HRESULT STDMETHODCALLTYPE PostDeleteItem (
+		DWORD,
+		IShellItem*,
+		HRESULT Result,
+		IShellItem* NewlyCreated) override
 	{
 		bRecycled = SUCCEEDED(Result) && NewlyCreated != nullptr;
 		return S_OK;
 	}
 
 	// Nothing to watch in the rest.
-	HRESULT STDMETHODCALLTYPE StartOperations () override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE FinishOperations (HRESULT) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PreRenameItem (DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PostRenameItem (DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PreMoveItem (DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PostMoveItem (DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PreCopyItem (DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PostCopyItem (DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PreNewItem (DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PostNewItem (DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE UpdateProgress (UINT, UINT) override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE ResetTimer () override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE PauseTimer () override { return S_OK; }
-	HRESULT STDMETHODCALLTYPE ResumeTimer () override { return S_OK; }
+	virtual HRESULT STDMETHODCALLTYPE StartOperations () override { return S_OK; }
+	virtual HRESULT STDMETHODCALLTYPE FinishOperations (HRESULT) override { return S_OK; }
+	virtual HRESULT STDMETHODCALLTYPE PreRenameItem (DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+
+	virtual HRESULT STDMETHODCALLTYPE PostRenameItem (DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override
+	{
+		return S_OK;
+	}
+
+	virtual HRESULT STDMETHODCALLTYPE PreMoveItem (DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+
+	virtual HRESULT STDMETHODCALLTYPE PostMoveItem (
+		DWORD,
+		IShellItem*,
+		IShellItem*,
+		LPCWSTR,
+		HRESULT,
+		IShellItem*) override
+	{
+		return S_OK;
+	}
+
+	virtual HRESULT STDMETHODCALLTYPE PreCopyItem (DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+
+	virtual HRESULT STDMETHODCALLTYPE PostCopyItem (
+		DWORD,
+		IShellItem*,
+		IShellItem*,
+		LPCWSTR,
+		HRESULT,
+		IShellItem*) override
+	{
+		return S_OK;
+	}
+
+	virtual HRESULT STDMETHODCALLTYPE PreNewItem (DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+
+	virtual HRESULT STDMETHODCALLTYPE PostNewItem (
+		DWORD,
+		IShellItem*,
+		LPCWSTR,
+		LPCWSTR,
+		DWORD,
+		HRESULT,
+		IShellItem*) override
+	{
+		return S_OK;
+	}
+
+	virtual HRESULT STDMETHODCALLTYPE UpdateProgress (UINT, UINT) override { return S_OK; }
+	virtual HRESULT STDMETHODCALLTYPE ResetTimer () override { return S_OK; }
+	virtual HRESULT STDMETHODCALLTYPE PauseTimer () override { return S_OK; }
+	virtual HRESULT STDMETHODCALLTYPE ResumeTimer () override { return S_OK; }
 
 	bool bDeleteSeen = false;
 	bool bWouldRecycle = false;
@@ -85,6 +129,7 @@ public:
 private:
 	ULONG RefCount = 1u;
 };
+
 
 // The delete itself, on a thread in a single-threaded apartment.
 bool RecycleOnThisThread (const std::filesystem::path& Path, FString* OutError)
@@ -137,7 +182,8 @@ bool RecycleOnThisThread (const std::filesystem::path& Path, FString* OutError)
 
 	if (watcher.bDeleteSeen && !watcher.bWouldRecycle)
 	{
-		windows::SetErrorText(OutError, "Cannot move to the Recycle Bin", Path,
+		windows::SetErrorText(
+			OutError, "Cannot move to the Recycle Bin", Path,
 			"this volume has no Recycle Bin, or the item is too large for it; nothing was deleted");
 		return false;
 	}

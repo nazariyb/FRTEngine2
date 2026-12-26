@@ -22,6 +22,7 @@ class CRecordingGeometryPool final : public assets::IGeometryPool
 public:
 	static constexpr uint64 ChargePerMesh = 64u * 1024u;
 
+
 	struct SAdmit
 	{
 		assets::HAsset Owner;
@@ -30,16 +31,20 @@ public:
 		FString Name;
 	};
 
+
 	// ---- IResidencyPool ----
-	[[nodiscard]] FStringLiteral GetName () const override { return "GpuGeometry"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
-	void TickCpu (const assets::SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "GpuGeometry"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return Resident; }
+	virtual void TickCpu (const assets::SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 
 	// ---- IGeometryPool ----
-	void Admit (assets::HAsset Owner, assets::SIssueOrder Order, const assets::SGeometryStreams& Streams) override
+	virtual void Admit (
+		assets::HAsset Owner,
+		assets::SIssueOrder Order,
+		const assets::SGeometryStreams& Streams) override
 	{
 		SAdmit& admit = Admits.emplace_back();
 		admit.Owner = Owner;
@@ -49,14 +54,21 @@ public:
 		admit.Name = FString(Streams.DebugName);
 		Charge(Owner, ChargePerMesh);
 	}
-	void Remove (assets::HAsset Owner) override
+
+	virtual void Remove (assets::HAsset Owner) override
 	{
 		Removes.push_back(Owner);
 		Charge(Owner, 0u);
 	}
-	void CancelReplacement (assets::HAsset Owner) override { Cancels.push_back(Owner); }
-	[[nodiscard]] assets::SGeometryPoolSlotState GetSlotState (assets::HAsset /*Owner*/) const override { return {}; }
-	[[nodiscard]] assets::SGeometryPoolStats GetStats () const override { return {}; }
+
+	virtual void CancelReplacement (assets::HAsset Owner) override { Cancels.push_back(Owner); }
+
+	[[nodiscard]] virtual assets::SGeometryPoolSlotState GetSlotState (assets::HAsset /*Owner*/) const override
+	{
+		return {};
+	}
+
+	[[nodiscard]] virtual assets::SGeometryPoolStats GetStats () const override { return {}; }
 
 	std::vector<SAdmit> Admits;
 	std::vector<assets::HAsset> Removes;

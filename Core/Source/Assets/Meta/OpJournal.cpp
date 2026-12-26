@@ -90,19 +90,21 @@ std::vector<uint8> EncodeStepPayload (const SGuid& OpId, size_t Index, const SAs
 	return payload;
 }
 
+
 struct SBeginRecord
 {
 	SOpJournalEntry Entry;
 	uint64 StepCount = 0u;
 };
 
+
 std::optional<SBeginRecord> DecodeBegin (std::span<const uint8> Payload)
 {
 	binary::CByteReader reader(Payload);
 	SBeginRecord record;
 	uint64 count = 0u;
-	if (!ReadFormat(reader) || !ReadGuid(reader, record.Entry.Op.Id) || !reader.ReadText(record.Entry.Op.Verb) || !reader.ReadVarint(count)
-		|| count > reader.GetRemaining() / SGuid::Size)
+	if (!ReadFormat(reader) || !ReadGuid(reader, record.Entry.Op.Id) || !reader.ReadText(record.Entry.Op.Verb)
+		|| !reader.ReadVarint(count) || count > reader.GetRemaining() / SGuid::Size)
 	{
 		return std::nullopt;
 	}
@@ -142,9 +144,10 @@ std::optional<SAssetOpStep> DecodeStep (std::span<const uint8> Payload, const SG
 	uint8 kind = 0u;
 	SAssetOpStep step;
 	std::span<const uint8> bytes;
-	if (!ReadFormat(reader, &format) || !ReadGuid(reader, id) || id != OpId || !reader.ReadVarint(index) || index != Index || !reader.ReadU8(kind)
-		|| kind > static_cast<uint8>(EAssetOpStep::Trash) || !reader.ReadText(step.Path) || !reader.ReadText(step.ToPath)
-		|| !reader.ReadSized(bytes) || !reader.ReadHash(step.Hash))
+	if (!ReadFormat(reader, &format) || !ReadGuid(reader, id) || id != OpId || !reader.ReadVarint(index)
+		|| index != Index || !reader.ReadU8(kind) || kind > static_cast<uint8>(EAssetOpStep::Trash)
+		|| !reader.ReadText(step.Path) || !reader.ReadText(step.ToPath) || !reader.ReadSized(bytes)
+		|| !reader.ReadHash(step.Hash))
 	{
 		return std::nullopt;
 	}
@@ -152,7 +155,8 @@ std::optional<SAssetOpStep> DecodeStep (std::span<const uint8> Payload, const SG
 	if (format != PayloadFormatNoPrior)
 	{
 		uint8 prior = 0u;
-		if (!reader.ReadU8(prior) || prior > static_cast<uint8>(EAssetOpPrior::Unchecked) || !reader.ReadHash(step.PriorHash))
+		if (!reader.ReadU8(prior) || prior > static_cast<uint8>(EAssetOpPrior::Unchecked)
+			|| !reader.ReadHash(step.PriorHash))
 		{
 			return std::nullopt;
 		}
@@ -190,7 +194,9 @@ bool EncodeBeginFrames (const SOpJournalEntry& Entry, std::vector<uint8>& Out, F
 		{
 			if (OutError != nullptr)
 			{
-				*OutError = FString::Format("a frame of {} bytes is past the journal's limit of {} bytes", Payload.size(), record_frames::MaxPayloadBytes);
+				*OutError = FString::Format(
+					"a frame of {} bytes is past the journal's limit of {} bytes", Payload.size(),
+					record_frames::MaxPayloadBytes);
 			}
 			return false;
 		}
@@ -217,8 +223,9 @@ bool FitsOpJournalFrame (const SAssetOpStep& Step) noexcept
 {
 	// EncodeStepPayload's layout, with every varint at its widest.
 	constexpr size_t VarintBytes = 10u;
-	const size_t size = 1u + SGuid::Size + VarintBytes + 1u + VarintBytes + Step.Path.View().AsBytes().size() + VarintBytes
-		+ Step.ToPath.View().AsBytes().size() + VarintBytes + Step.Bytes.size() + hash::SContentHash::Size + 1u + hash::SContentHash::Size;
+	const size_t size = 1u + SGuid::Size + VarintBytes + 1u + VarintBytes + Step.Path.View().AsBytes().size()
+		+ VarintBytes + Step.ToPath.View().AsBytes().size() + VarintBytes + Step.Bytes.size() + hash::SContentHash::Size
+		+ 1u + hash::SContentHash::Size;
 	return size <= record_frames::MaxPayloadBytes;
 }
 
@@ -277,7 +284,8 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 		}
 		else if (frame->Kind == StepKind && open.has_value() && open->Entry.Op.Steps.size() < open->StepCount)
 		{
-			std::optional<SAssetOpStep> step = DecodeStep(frame->Payload, open->Entry.Op.Id, open->Entry.Op.Steps.size());
+			std::optional<SAssetOpStep> step =
+				DecodeStep(frame->Payload, open->Entry.Op.Id, open->Entry.Op.Steps.size());
 			if (step.has_value())
 			{
 				open->Entry.Op.Steps.push_back(std::move(*step));
@@ -318,8 +326,7 @@ bool ReadOpJournal (const std::filesystem::path& File, SOpJournalContents& Out, 
 
 COpJournal::COpJournal (std::filesystem::path InFile)
 	: File(std::move(InFile))
-{
-}
+{}
 
 bool COpJournal::Begin (const SOpJournalEntry& Entry, FString* OutError)
 {

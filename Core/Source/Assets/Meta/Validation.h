@@ -107,11 +107,12 @@ class CRegistryView;
 class CRulesEngine;
 class IVcsProvider;
 
+
 struct SValidateOptions
 {
-	const CMountTable* Mounts = nullptr;              // required: what mount paths are on disk
-	const CRulesEngine* Rules = nullptr;              // the Validation: overrides of the V-only rules; null: none
-	std::vector<MountId> Scope;                       // the mounts validated; empty: every mount
+	const CMountTable* Mounts = nullptr;   // required: what mount paths are on disk
+	const CRulesEngine* Rules = nullptr;   // the Validation: overrides of the V-only rules; null: none
+	std::vector<MountId> Scope;            // the mounts validated; empty: every mount
 	// Only these mount paths (--staged, or the paths a person named): a problem is in when its subject is at or below one,
 	// or is the meta or the source of one. MIG001 is the root's: reported for a root when one of the paths lies in its mounts
 	// (an empty list, a commit of code alone, has none). nullopt: everything.
@@ -122,19 +123,27 @@ struct SValidateOptions
 	// each repository root whose Schemas/Migrations.yml is staged, which brings in that root's MIG001.
 	std::vector<FString> StagedRuleMounts;
 	std::vector<FString> StagedMigrationRoots;
-	bool bQuick = false;                              // no reads of text sources but those in Paths (the lifecycle hashes
-	                                                  // nothing; the scan still hashes new and changed files)
+	bool bQuick = false;                                        // no reads of text sources but those in Paths (the lifecycle hashes
+																// nothing; the scan still hashes new and changed files)
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;   // VCS003; absent, null or None: no status asked
 	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
 	// Empty: the module's types are registered, or the run has none to miss (--engine).
 	FString MissingGameModule;
 };
 
+
 // The TYPE001 info a run without its game module reports once (Subject RootMountPath): N documents not checked, nor the
 // project's schema lock.
-[[nodiscard]] FRT_CORE_API SDiagnostic MakeMissingGameModuleInfo (FStringView RootMountPath, FStringView Why, uint32 Documents);
+[[nodiscard]] FRT_CORE_API SDiagnostic MakeMissingGameModuleInfo (
+	FStringView RootMountPath,
+	FStringView Why,
+	uint32 Documents);
 
-FRT_CORE_API void RunValidation (const CRegistryView& View, const SValidateOptions& Options, std::vector<SDiagnostic>& Out);
+FRT_CORE_API void RunValidation (
+	const CRegistryView& View,
+	const SValidateOptions& Options,
+	std::vector<SDiagnostic>& Out);
+
 
 struct SValidationCounts
 {
@@ -142,6 +151,7 @@ struct SValidationCounts
 	uint32 Warnings = 0u;
 	uint32 Infos = 0u;
 };
+
 
 [[nodiscard]] FRT_CORE_API SValidationCounts CountValidation (std::span<const SDiagnostic> Problems) noexcept;
 
@@ -157,8 +167,8 @@ struct SValidationCounts
  * Never a relink of a suggestion (MoveMeta), "keep A, alias B" or a hand re-GUID: those are a person's fix-its, and a
  * non-canonical meta is `resave --metas`'s.
  */
-inline constexpr ELifecycleAction SafeFixKinds[] =
-{
-	ELifecycleAction::CreateMeta, ELifecycleAction::RestoreMeta, ELifecycleAction::FixMetaCase, ELifecycleAction::ReGuid,
+inline constexpr ELifecycleAction SafeFixKinds[] = {
+	ELifecycleAction::CreateMeta, ELifecycleAction::RestoreMeta, ELifecycleAction::FixMetaCase,
+	ELifecycleAction::ReGuid,
 };
 }

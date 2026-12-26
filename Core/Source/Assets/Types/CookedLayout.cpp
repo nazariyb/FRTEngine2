@@ -10,11 +10,15 @@
 // source of every row that writes a cooked asset (Assets/BuilderVersions.inl): pure functions of their arguments.
 namespace frt::assets
 {
-static_assert(CookedBulkKindBulk == static_cast<uint8>(EIoChunkKind::Bulk) && CookedBulkKindOptionalBulk == static_cast<uint8>(EIoChunkKind::OptionalBulk)
+static_assert(
+	CookedBulkKindBulk == static_cast<uint8>(EIoChunkKind::Bulk)
+	&& CookedBulkKindOptionalBulk == static_cast<uint8>(EIoChunkKind::OptionalBulk)
 	&& CookedBulkKindRaw == static_cast<uint8>(EIoChunkKind::Raw));
-static_assert(CookedDestinationCpu == static_cast<uint8>(EOutputDestination::Cpu)
+static_assert(
+	CookedDestinationCpu == static_cast<uint8>(EOutputDestination::Cpu)
 	&& CookedDestinationGpuBuffer == static_cast<uint8>(EOutputDestination::GpuBuffer)
 	&& CookedDestinationGpuTexture == static_cast<uint8>(EOutputDestination::GpuTexture));
+
 
 namespace
 {
@@ -108,8 +112,11 @@ bool ReadCookedHeader (std::span<const uint8> Chunk, SCookedHeaderFields& Out, F
 	Out = SCookedHeaderFields {};
 	if (Chunk.size() < CookedLayoutHeaderBytes)
 	{
-		return Fail(Error, FString::Format("the header chunk has {} bytes, fewer than the {} of a cooked header", Chunk.size(),
-			CookedLayoutHeaderBytes));
+		return Fail(
+			Error,
+			FString::Format(
+				"the header chunk has {} bytes, fewer than the {} of a cooked header", Chunk.size(),
+				CookedLayoutHeaderBytes));
 	}
 	if (std::memcmp(Chunk.data(), MagicBytes, sizeof(MagicBytes)) != 0)
 	{
@@ -118,7 +125,10 @@ bool ReadCookedHeader (std::span<const uint8> Chunk, SCookedHeaderFields& Out, F
 	const uint64 container = ReadCookedLe(Chunk, 4u, 2u);
 	if (container != CookedLayoutContainerVersion)
 	{
-		return Fail(Error, FString::Format("cooked container version {}, this build reads {}", container, CookedLayoutContainerVersion));
+		return Fail(
+			Error,
+			FString::Format(
+				"cooked container version {}, this build reads {}", container, CookedLayoutContainerVersion));
 	}
 	if (ReadCookedLe(Chunk, 8u, 1u) != 0u)
 	{
@@ -158,19 +168,28 @@ bool ReadCookedContainer (std::span<const uint8> Chunk, SCookedContainerView& Ou
 	const uint64 importBytes = static_cast<uint64>(header.ImportCount) * CookedImportBytes;
 	if (!IsInside(CookedLayoutHeaderBytes, importBytes, Chunk.size()))
 	{
-		return Fail(Error, FString::Format("the import table ({} entries) lies outside the {}-byte chunk", header.ImportCount, Chunk.size()));
+		return Fail(
+			Error,
+			FString::Format(
+				"the import table ({} entries) lies outside the {}-byte chunk", header.ImportCount, Chunk.size()));
 	}
 	const uint64 bulkOffset = CookedLayoutHeaderBytes + importBytes;
 	const uint64 bulkBytes = static_cast<uint64>(header.BulkCount) * CookedBulkEntryBytes;
 	if (!IsInside(bulkOffset, bulkBytes, Chunk.size()))
 	{
-		return Fail(Error, FString::Format("the bulk table ({} entries) lies outside the {}-byte chunk", header.BulkCount, Chunk.size()));
+		return Fail(
+			Error,
+			FString::Format(
+				"the bulk table ({} entries) lies outside the {}-byte chunk", header.BulkCount, Chunk.size()));
 	}
 	const uint64 tablesEnd = bulkOffset + bulkBytes;
 	if (header.PayloadOffset < tablesEnd || !IsInside(header.PayloadOffset, header.PayloadSize, Chunk.size()))
 	{
-		return Fail(Error, FString::Format("the payload ({} bytes at {}) lies outside the {}-byte chunk or over its tables (which end at {})",
-			header.PayloadSize, header.PayloadOffset, Chunk.size(), tablesEnd));
+		return Fail(
+			Error,
+			FString::Format(
+				"the payload ({} bytes at {}) lies outside the {}-byte chunk or over its tables (which end at {})",
+				header.PayloadSize, header.PayloadOffset, Chunk.size(), tablesEnd));
 	}
 	Out.Imports = Chunk.subspan(CookedLayoutHeaderBytes, static_cast<size_t>(importBytes));
 	Out.Bulk = Chunk.subspan(static_cast<size_t>(bulkOffset), static_cast<size_t>(bulkBytes));
@@ -178,10 +197,12 @@ bool ReadCookedContainer (std::span<const uint8> Chunk, SCookedContainerView& Ou
 	uint32 previous = 0u;
 	for (uint32 i = 0u; i < Out.BulkCount; ++i)
 	{
-		const uint32 index = static_cast<uint32>(ReadCookedLe(Out.Bulk, static_cast<uint64>(i) * CookedBulkEntryBytes, 2u));
+		const uint32 index =
+			static_cast<uint32>(ReadCookedLe(Out.Bulk, static_cast<uint64>(i) * CookedBulkEntryBytes, 2u));
 		if (index <= previous)
 		{
-			const FString message = FString::Format("bulk entry {} names chunk {}, not one after {}", i, index, previous);
+			const FString message =
+				FString::Format("bulk entry {} names chunk {}, not one after {}", i, index, previous);
 			Out = SCookedContainerView {};
 			return Fail(Error, message);
 		}

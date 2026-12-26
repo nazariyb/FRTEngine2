@@ -24,21 +24,23 @@ constexpr uint8 Right = 1u << 1u;
 constexpr uint8 Middle = 1u << 2u;
 }
 
+
 // One frame of navigation input for a viewport camera, already routed by the editor: only what
 // this viewport may act on.
 struct SViewportNavigationInput
 {
-	uint8 Buttons = 0u;                              // viewport_button bits
+	uint8 Buttons = 0u;   // viewport_button bits
 	bool bAlt = false;
 	bool bCtrl = false;
 	bool bShift = false;
-	Vector2f MouseDelta = Vector2f(0.0f, 0.0f);      // raw device counts, +x right, +y down
-	float Wheel = 0.0f;                              // notches, positive away from the user
+	Vector2f MouseDelta = Vector2f(0.0f, 0.0f);   // raw device counts, +x right, +y down
+	float Wheel = 0.0f;                           // notches, positive away from the user
 	// Navigation keys held, already filtered to the sets that apply this frame.
 	std::array<bool, static_cast<size_t>(EViewportKey::Count)> Keys = {};
 
 	bool IsKeyDown (EViewportKey Key) const { return Keys[static_cast<size_t>(Key)]; }
 };
+
 
 /**
  * Unreal Engine's perspective level-viewport camera (FEditorViewportClient with its
@@ -69,7 +71,7 @@ public:
 	void Update (graphics::CCamera& Camera, const SViewportNavigationInput& Input, float DeltaSeconds);
 
 	SViewportCameraSettings Settings;
-	float Speed = 1.0f;                              // Unreal's camera speed: 1 = its default
+	float Speed = 1.0f;   // Unreal's camera speed: 1 = its default
 
 	static constexpr float MinSpeed = 0.0001f;
 	static constexpr float MaxSpeed = 10000.0f;
@@ -78,10 +80,10 @@ public:
 	const Vector3f& GetVelocity () const { return Velocity; }
 
 private:
-	Vector3f Velocity = Vector3f(0.0f, 0.0f, 0.0f);  // m/s, from the navigation keys
+	Vector3f Velocity = Vector3f(0.0f, 0.0f, 0.0f);   // m/s, from the navigation keys
 	Vector3f LookAt = Vector3f(0.0f, 0.0f, 0.0f);
-	float FovVelocity = 0.0f;                        // rad/s
-	float RestFov = 0.0f;                            // what a key zoom springs back to
+	float FovVelocity = 0.0f;   // rad/s
+	float RestFov = 0.0f;       // what a key zoom springs back to
 	bool bFovZooming = false;
 
 	// Where this controller left the camera: anything else moving it (the tools panel, Reset

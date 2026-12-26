@@ -88,13 +88,14 @@ constexpr std::array<float, 18> TriangleVertices = {
 	0.0f, 0.0f, 1.0f,   0.0f, 0.0f, 1.0f,   0.0f, 0.0f, 1.0f,
 };
 
+
 // In a directory of this process's own (PlatformTest.cpp has the reasons) whose name has Cyrillic,
 // CJK, a character outside the BMP (a surrogate pair in UTF-16) and an unpaired surrogate (U+D800
 // as WTF-8): Windows allows it, and Assimp's own IO handler turns it into U+FFFD and finds nothing.
 class ModelImportTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		FString name("FRT Модель 模型 😀 \xED\xA0\x80 ");
 		name.AppendNumber(GetCurrentProcessId());
@@ -104,7 +105,7 @@ protected:
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -113,12 +114,13 @@ protected:
 	// The vertices, as the side file the glTF names.
 	static bool WriteTriangleBuffer (const std::filesystem::path& Path)
 	{
-		return platform::WriteFileText(Path,
-			FStringView(reinterpret_cast<const char*>(TriangleVertices.data()), sizeof(TriangleVertices)));
+		return platform::WriteFileText(
+			Path, FStringView(reinterpret_cast<const char*>(TriangleVertices.data()), sizeof(TriangleVertices)));
 	}
 
 	std::filesystem::path Dir;
 };
+
 
 // Every file below Root with its bytes, by its path relative to Root: a directory "unchanged" compares equal.
 std::map<FString, std::vector<uint8>> SnapshotFiles (const std::filesystem::path& Root)
@@ -130,11 +132,14 @@ std::map<FString, std::vector<uint8>> SnapshotFiles (const std::filesystem::path
 		if (it->is_regular_file(ec))
 		{
 			std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(it->path());
-			files.emplace(FString::FromPath(it->path().lexically_relative(Root), EPathStyle::Generic), bytes ? std::move(*bytes) : std::vector<uint8>());
+			files.emplace(
+				FString::FromPath(it->path().lexically_relative(Root), EPathStyle::Generic),
+				bytes ? std::move(*bytes) : std::vector<uint8>());
 		}
 	}
 	return files;
 }
+
 
 // A file held open the way a program that is still writing it holds it (an exporter, a sync client):
 // for writing, with readers let in.
@@ -142,7 +147,14 @@ class CWriterHandle
 {
 public:
 	explicit CWriterHandle (const std::filesystem::path& Path)
-		: Handle(CreateFileW(Path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr))
+		: Handle(CreateFileW(
+			Path.c_str(),
+			GENERIC_WRITE,
+			FILE_SHARE_READ,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL,
+			nullptr))
 	{}
 
 	~CWriterHandle ()

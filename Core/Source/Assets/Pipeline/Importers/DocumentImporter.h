@@ -55,6 +55,7 @@ struct SDocumentTimings
 	uint32 CacheHits = 0u;
 };
 
+
 /**
  * Where a document's `$type` and `$rowType` route it (§6.2's dispatch table; decisions 4 and 9, gameplay addendum [G1]).
  * Problem empty: routed, Type the document type (a data asset's struct, or frt.DataTable), RowType the table's row type,
@@ -78,10 +79,12 @@ struct SDocumentRoute
 	[[nodiscard]] bool IsRouted () const noexcept { return Problem.IsEmpty(); }
 };
 
+
 [[nodiscard]] FRT_CORE_API SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName);
 
 // The most a `.frt` document is read for (a 50k-row table is about 8 MB).
 inline constexpr uint64 MaxDocumentBytes = 256ull * 1024u * 1024u;
+
 
 namespace importers
 {

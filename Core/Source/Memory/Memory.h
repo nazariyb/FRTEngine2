@@ -18,14 +18,45 @@ static constexpr uint64 TeraByte = GigaByte * 1024ull;
 
 namespace literals
 {
-	consteval uint64 operator""_Kb (unsigned long long V) { return V * KiloByte; }
-	consteval uint64 operator""_Kb (long double V) { return (uint64)V * KiloByte; }
-	consteval uint64 operator""_Mb (unsigned long long V) { return V * MegaByte; }
-	consteval uint64 operator""_Mb (long double V) { return (uint64)V * MegaByte; }
-	consteval uint64 operator""_Gb (unsigned long long V) { return V * GigaByte; }
-	consteval uint64 operator""_Gb (long double V) { return (uint64)V * GigaByte; }
-	consteval uint64 operator""_Tb (unsigned long long V) { return V * TeraByte; }
-	consteval uint64 operator""_Tb (long double V) { return (uint64)V * TeraByte; }
+consteval uint64 operator""_Kb (unsigned long long V)
+{
+	return V * KiloByte;
+}
+
+consteval uint64 operator""_Kb (long double V)
+{
+	return (uint64)V * KiloByte;
+}
+
+consteval uint64 operator""_Mb (unsigned long long V)
+{
+	return V * MegaByte;
+}
+
+consteval uint64 operator""_Mb (long double V)
+{
+	return (uint64)V * MegaByte;
+}
+
+consteval uint64 operator""_Gb (unsigned long long V)
+{
+	return V * GigaByte;
+}
+
+consteval uint64 operator""_Gb (long double V)
+{
+	return (uint64)V * GigaByte;
+}
+
+consteval uint64 operator""_Tb (unsigned long long V)
+{
+	return V * TeraByte;
+}
+
+consteval uint64 operator""_Tb (long double V)
+{
+	return (uint64)V * TeraByte;
+}
 }
 }
 

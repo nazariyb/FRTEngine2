@@ -43,10 +43,11 @@ void SetDebugName (ID3D12Object* Object, FStringView Name)
 ComPtr<IDXGIAdapter1> PickAdapter (IDXGIFactory6* Factory)
 {
 	ComPtr<IDXGIAdapter1> fallback;
-	for (UINT index = 0; ; ++index)
+	for (UINT index = 0;; ++index)
 	{
 		ComPtr<IDXGIAdapter1> adapter;
-		if (Factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) == DXGI_ERROR_NOT_FOUND)
+		if (Factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))
+			== DXGI_ERROR_NOT_FOUND)
 		{
 			break;
 		}
@@ -66,8 +67,8 @@ ComPtr<IDXGIAdapter1> PickAdapter (IDXGIFactory6* Factory)
 			fallback = adapter;
 		}
 		D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-		if (SUCCEEDED(probe->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) &&
-			options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
+		if (SUCCEEDED(probe->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
+			&& options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
 		{
 			return adapter;
 		}
@@ -129,8 +130,8 @@ uint8 CollectAdapterOutputs (IDXGIAdapter1* Adapter, SDisplayOptions& Options)
 			// Relies on GetDisplayModeList grouping every mode of one resolution together, which it does - it sorts
 			// by width, then height, then refresh rate.
 			Options.RefreshRateOptionNums.back()++;
-			refreshRates.emplace_back(math::EncodeTwoIntoOne<uint32, uint64>(
-				mode.RefreshRate.Numerator, mode.RefreshRate.Denominator));
+			refreshRates.emplace_back(
+				math::EncodeTwoIntoOne<uint32, uint64>(mode.RefreshRate.Numerator, mode.RefreshRate.Denominator));
 		}
 	}
 
@@ -140,7 +141,8 @@ uint8 CollectAdapterOutputs (IDXGIAdapter1* Adapter, SDisplayOptions& Options)
 rhi::SDeviceCaps QueryCaps (ID3D12Device5* Device)
 {
 	rhi::SDeviceCaps caps;
-	for (const D3D_SHADER_MODEL model : { D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6 })
+	for (const D3D_SHADER_MODEL model :
+		{ D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6 })
 	{
 		D3D12_FEATURE_DATA_SHADER_MODEL sm = { model };
 		if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))))
@@ -188,7 +190,8 @@ rhi::SDeviceCaps QueryCaps (ID3D12Device5* Device)
 		caps.bEnhancedBarriers = options12.EnhancedBarriersSupported;
 	}
 	caps.bOpacityMicromaps = caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
-	caps.bShaderExecutionReordering = caps.HighestShaderModel >= D3D_SHADER_MODEL_6_9 && caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
+	caps.bShaderExecutionReordering =
+		caps.HighestShaderModel >= D3D_SHADER_MODEL_6_9 && caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
 	D3D12_FEATURE_DATA_D3D12_OPTIONS22 options22 = {};
 	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS22, &options22, sizeof(options22))))
 	{
@@ -207,14 +210,16 @@ void ReportDeviceRemoved (ID3D12Device5* Device)
 		D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs = {};
 		if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&breadcrumbs)))
 		{
-			for (const D3D12_AUTO_BREADCRUMB_NODE1* node = breadcrumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
+			for (const D3D12_AUTO_BREADCRUMB_NODE1* node = breadcrumbs.pHeadAutoBreadcrumbNode; node;
+				node = node->pNext)
 			{
 				const uint32 completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0u;
 				if (completed < node->BreadcrumbCount)
 				{
 					// No name pointer at all for a list that was never named.
 					const FString listName = FString::FromWide(node->pCommandListDebugNameW);
-					std::fprintf(stderr, "  [dred] list '%s' stopped at op %u / %u\n",
+					std::fprintf(
+						stderr, "  [dred] list '%s' stopped at op %u / %u\n",
 						listName.IsEmpty() ? "?" : listName.CStr(), completed, node->BreadcrumbCount);
 				}
 			}
@@ -222,7 +227,8 @@ void ReportDeviceRemoved (ID3D12Device5* Device)
 		D3D12_DRED_PAGE_FAULT_OUTPUT1 pageFault = {};
 		if (SUCCEEDED(dred->GetPageFaultAllocationOutput1(&pageFault)) && pageFault.PageFaultVA)
 		{
-			std::fprintf(stderr, "  [dred] page fault at VA 0x%llx\n", static_cast<unsigned long long>(pageFault.PageFaultVA));
+			std::fprintf(
+				stderr, "  [dred] page fault at VA 0x%llx\n", static_cast<unsigned long long>(pageFault.PageFaultVA));
 		}
 	}
 	std::fflush(stderr);
@@ -247,15 +253,12 @@ void CheckBackBufferWrap (ID3D12Resource* Resource, const nvrhi::TextureDesc& De
 	switch (Desc.dimension)
 	{
 		case nvrhi::TextureDimension::Texture1D:
-		case nvrhi::TextureDimension::Texture1DArray:
-			dimension = D3D12_RESOURCE_DIMENSION_TEXTURE1D;
-			break;
+		case nvrhi::TextureDimension::Texture1DArray: dimension = D3D12_RESOURCE_DIMENSION_TEXTURE1D; break;
 		case nvrhi::TextureDimension::Texture3D:
 			dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
 			depthOrArraySize = Desc.depth;
 			break;
-		default:
-			break;
+		default: break;
 	}
 	const D3D12_RESOURCE_DESC actual = Resource->GetDesc();
 	FString differences;
@@ -271,18 +274,20 @@ void CheckBackBufferWrap (ID3D12Resource* Resource, const nvrhi::TextureDesc& De
 	compare("Height", actual.Height, Desc.height);
 	compare("DepthOrArraySize", actual.DepthOrArraySize, depthOrArraySize);
 	compare("MipLevels", actual.MipLevels, Desc.mipLevels);
-	compare("Format", static_cast<uint64>(actual.Format),
-		static_cast<uint64>(nvrhi::d3d12::convertFormat(Desc.format)));
+	compare(
+		"Format", static_cast<uint64>(actual.Format), static_cast<uint64>(nvrhi::d3d12::convertFormat(Desc.format)));
 	compare("SampleCount", actual.SampleDesc.Count, Desc.sampleCount);
 	if (!differences.IsEmpty())
 	{
-		log::Error("rhi", "error: the texture '{}' nvrhi wraps is not the one its description describes:{}",
+		log::Error(
+			"rhi", "error: the texture '{}' nvrhi wraps is not the one its description describes:{}",
 			FStringView(Desc.debugName.c_str(), Desc.debugName.size()), differences);
 		frt_assert(false);
 	}
 }
 #endif
 }
+
 
 /**
  * The D3D12 debug layer's messages, routed to the log while the layer is on (N3). CORRUPTION, ERROR
@@ -314,7 +319,8 @@ public:
 		}
 		if (FAILED(hr))
 		{
-			log::Warning("rhi", "warning: the D3D12 debug layer is on, but its messages cannot be routed to the log (0x{:08x})",
+			log::Warning(
+				"rhi", "warning: the D3D12 debug layer is on, but its messages cannot be routed to the log (0x{:08x})",
 				static_cast<uint32>(hr));
 			return false;
 		}
@@ -343,8 +349,11 @@ public:
 		}
 		if (FAILED(hr))
 		{
-			log::Warning("rhi", "warning: the D3D12 debug layer's message callback cannot be unregistered (0x{:08x}): its table "
-				"is kept", static_cast<uint32>(hr));
+			log::Warning(
+				"rhi",
+				"warning: the D3D12 debug layer's message callback cannot be unregistered (0x{:08x}): its table "
+				"is kept",
+				static_cast<uint32>(hr));
 			return false;
 		}
 		log::Info("rhi", "D3D12 debug layer routing ended: {} distinct messages, {} in all", Messages.size(), total);
@@ -355,13 +364,18 @@ private:
 	struct SMessage
 	{
 		log::ELevel Level = log::ELevel::Warning;
-		FString Head;    // "D3D12 <SEVERITY> #<id>"
+		FString Head;   // "D3D12 <SEVERITY> #<id>"
 		FString Text;
 		uint64 Count = 0u;
 	};
 
-	static void CALLBACK OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id,
-		LPCSTR Description, void* Context) noexcept
+
+	static void CALLBACK OnMessage (
+		D3D12_MESSAGE_CATEGORY,
+		D3D12_MESSAGE_SEVERITY Severity,
+		D3D12_MESSAGE_ID Id,
+		LPCSTR Description,
+		void* Context) noexcept
 	{
 		const char* severity = nullptr;
 		log::ELevel level = log::ELevel::Error;
@@ -369,7 +383,10 @@ private:
 		{
 			case D3D12_MESSAGE_SEVERITY_CORRUPTION: severity = "CORRUPTION"; break;
 			case D3D12_MESSAGE_SEVERITY_ERROR: severity = "ERROR"; break;
-			case D3D12_MESSAGE_SEVERITY_WARNING: severity = "WARNING"; level = log::ELevel::Warning; break;
+			case D3D12_MESSAGE_SEVERITY_WARNING:
+				severity = "WARNING";
+				level = log::ELevel::Warning;
+				break;
 			default: return;   // INFO and MESSAGE are not routed
 		}
 		if (Context == nullptr)
@@ -378,7 +395,8 @@ private:
 		}
 		try
 		{
-			static_cast<CDebugLayerMessages*>(Context)->Add(level, severity, static_cast<int32>(Id), Description ? Description : "");
+			static_cast<CDebugLayerMessages*>(Context)->Add(
+				level, severity, static_cast<int32>(Id), Description ? Description : "");
 		}
 		catch (...)
 		{
@@ -451,8 +469,8 @@ private:
 	}
 
 	std::mutex Mutex;
-	std::vector<SMessage> Messages;                 // in the order first seen
-	std::unordered_map<FString, uint32> Index;      // the first line of each message -> Messages
+	std::vector<SMessage> Messages;              // in the order first seen
+	std::unordered_map<FString, uint32> Index;   // the first line of each message -> Messages
 };
 
 
@@ -540,16 +558,16 @@ void CD3D12Backend::CreateDevice (bool bWarp)
 	// FRT_D3D_DEBUG=0/1 in the environment overrides the build's default (BuildConfig.h); an empty
 	// value does not. Never for GpuTestSupport's WARP backend (SWarpForTests).
 	const std::optional<FString> gpuDebug = platform::GetEnvironmentValue("FRT_D3D_DEBUG");
-	bGpuDebug = !bWarp && (gpuDebug && !gpuDebug->IsEmpty()
-		? gpuDebug->StartsWith('1')
-		: FRT_GPU_DEBUG_BY_DEFAULT != 0);
+	bGpuDebug =
+		!bWarp && (gpuDebug && !gpuDebug->IsEmpty() ? gpuDebug->StartsWith('1') : FRT_GPU_DEBUG_BY_DEFAULT != 0);
 	if (bGpuDebug)
 	{
 		ComPtr<ID3D12Debug1> debug;
 		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		{
 			debug->EnableDebugLayer();
-			if (const std::optional<FString> gbv = platform::GetEnvironmentValue("FRT_GBV"); gbv && gbv->StartsWith('1'))
+			if (const std::optional<FString> gbv = platform::GetEnvironmentValue("FRT_GBV");
+				gbv && gbv->StartsWith('1'))
 			{
 				debug->SetEnableGPUBasedValidation(TRUE);
 			}
@@ -576,7 +594,8 @@ void CD3D12Backend::CreateDevice (bool bWarp)
 		}
 		else
 		{
-			log::Warning("rhi", "warning: the PIX capturer {} cannot be loaded (error {}): no GPU captures from PIX",
+			log::Warning(
+				"rhi", "warning: the PIX capturer {} cannot be loaded (error {}): no GPU captures from PIX",
 				FString::FromPath(capturer), GetLastError());
 		}
 	}
@@ -614,7 +633,8 @@ void CD3D12Backend::CreateDevice (bool bWarp)
 	rhi::SetDebugName(Device.Get(), "FRT Device");
 
 	BOOL allowTearing = FALSE;
-	if (SUCCEEDED(Factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))))
+	if (SUCCEEDED(
+		Factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))))
 	{
 		bTearingSupported = allowTearing == TRUE;
 	}
@@ -671,8 +691,7 @@ SDisplayOptions CD3D12Backend::GetDisplayOptions () const
 	// has to come from whichever adapter actually drives a display, otherwise OutputsNum stays 0 and every OutputIndex
 	// lookup in SDisplayOptions asserts. Factory is the adapter's parent: PickAdapter enumerated the adapter there.
 	ComPtr<IDXGIAdapter1> adapter;
-	for (uint32 index = 0;
-		Factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND;
+	for (uint32 index = 0; Factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND;
 		++index)
 	{
 		if (CollectAdapterOutputs(adapter.Get(), options) > 0)
@@ -720,7 +739,9 @@ void CD3D12Backend::CreateNvrhiDevice ()
 	}
 	if (!NvrhiDevice->queryFeatureSupport(nvrhi::Feature::HeapDirectlyIndexed))
 	{
-		log::Error("rhi", "error: the device cannot index its descriptor heap directly (resource binding tier 3 and SM 6.6), "
+		log::Error(
+			"rhi",
+			"error: the device cannot index its descriptor heap directly (resource binding tier 3 and SM 6.6), "
 			"which every shader does");
 		throw std::runtime_error("nvrhi: the device cannot index its descriptor heap directly");
 	}
@@ -733,7 +754,8 @@ void CD3D12Backend::CreateNvrhiDevice ()
 		// says (N4). Any other value is ignored with a warning and the layer stays on, so a run that set
 		// it fails the gate instead of passing as a triage run without validation.
 		bool bValidation = true;
-		if (const std::optional<FString> validation = platform::GetEnvironmentValue("FRT_NVRHI_VALIDATION"); validation && !validation->IsEmpty())
+		if (const std::optional<FString> validation = platform::GetEnvironmentValue("FRT_NVRHI_VALIDATION");
+			validation && !validation->IsEmpty())
 		{
 			if (const std::optional<int64> value = validation->TrimStartAndEnd().TryParse<int64>())
 			{
@@ -742,8 +764,11 @@ void CD3D12Backend::CreateNvrhiDevice ()
 			}
 			else
 			{
-				log::Warning("rhi", "warning: FRT_NVRHI_VALIDATION={} is not an integer: it is ignored, and the nvrhi validation "
-					"layer stays on", *validation);
+				log::Warning(
+					"rhi",
+					"warning: FRT_NVRHI_VALIDATION={} is not an integer: it is ignored, and the nvrhi validation "
+					"layer stays on",
+					*validation);
 			}
 		}
 		if (bValidation)
@@ -764,7 +789,9 @@ void CD3D12Backend::CreateNvrhiDevice ()
 	};
 	record(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView), SrvHeap);
 	record(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler), SamplerHeap);
-	frt_assert(SrvHeap.NumDescriptors == desc.shaderResourceViewHeapSize && SamplerHeap.NumDescriptors == desc.samplerHeapSize);
+	frt_assert(
+		SrvHeap.NumDescriptors == desc.shaderResourceViewHeapSize
+		&& SamplerHeap.NumDescriptors == desc.samplerHeapSize);
 }
 
 void CD3D12Backend::CreateSwapChain (bool bFullscreen)
@@ -790,7 +817,8 @@ void CD3D12Backend::CreateSwapChain (bool bFullscreen)
 	fullscreen.Windowed = !bFullscreen;
 
 	ComPtr<IDXGISwapChain1> swapChain1;
-	THROW_IF_FAILED(Factory->CreateSwapChainForHwnd(CommandQueue.Get(), Window->GetHandle(), &desc, &fullscreen, nullptr, &swapChain1));
+	THROW_IF_FAILED(Factory->CreateSwapChainForHwnd(
+		CommandQueue.Get(), Window->GetHandle(), &desc, &fullscreen, nullptr, &swapChain1));
 	THROW_IF_FAILED(swapChain1.As(&SwapChain));
 	// Alt+Enter is handled by the engine's display settings.
 	Factory->MakeWindowAssociation(Window->GetHandle(), DXGI_MWA_NO_ALT_ENTER);
@@ -827,7 +855,8 @@ bool CD3D12Backend::ResizeSwapChain (bool bNewFullscreenState, SRefreshRate Refr
 		{
 			THROW_IF_FAILED(SwapChain->ResizeBuffers(
 				SwapChainBufferCount, static_cast<UINT>(size.x), static_cast<UINT>(size.y), DXGI_FORMAT_R8G8B8A8_UNORM,
-				DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH | (bTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u)));
+				DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH
+					| (bTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u)));
 		}
 		if (bWasFullscreen && bNewFullscreenState)
 		{
@@ -903,7 +932,8 @@ void CD3D12Backend::WrapBackBuffers ()
 		ComPtr<ID3D12Resource> resource;
 		THROW_IF_FAILED(SwapChain->GetBuffer(i, IID_PPV_ARGS(&resource)));
 		SGpuTexture& backBuffer = BackBuffers[i];
-		backBuffer.Texture = NvrhiDevice->createHandleForNativeTexture(nvrhi::ObjectTypes::D3D12_Resource, resource.Get(), desc);
+		backBuffer.Texture =
+			NvrhiDevice->createHandleForNativeTexture(nvrhi::ObjectTypes::D3D12_Resource, resource.Get(), desc);
 		if (!backBuffer.Texture)
 		{
 			throw std::runtime_error("nvrhi: a back buffer could not be wrapped");
@@ -924,7 +954,8 @@ void CD3D12Backend::WrapBackBuffers ()
 		// What draws into the buffer, the final pass of a view that targets it: nvrhi makes the framebuffer's RTV
 		// (d3d12-graphics.cpp:218-269), at the wrap's size, and holds the wrap. The validation layer wants the wrap's
 		// isRenderTarget (validation-device.cpp:720-727).
-		BackBufferFramebuffers[i] = NvrhiDevice->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(backBuffer.Texture));
+		BackBufferFramebuffers[i] =
+			NvrhiDevice->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(backBuffer.Texture));
 		if (!BackBufferFramebuffers[i])
 		{
 			throw std::runtime_error("nvrhi: a back buffer's framebuffer could not be created");
@@ -956,19 +987,22 @@ void CD3D12Backend::CheckShaderVisibleHeaps ()
 	// Through the D3D12 device under the validation layer's wrapper, never a cast of it (N14).
 	nvrhi::d3d12::IDevice* d3d12Device = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device);
 	FString changes;
-	const auto compare = [&changes] (nvrhi::d3d12::IDescriptorHeap* Heap, const SShaderVisibleHeap& Recorded, const char* Name)
+	const auto compare =
+		[&changes] (nvrhi::d3d12::IDescriptorHeap* Heap, const SShaderVisibleHeap& Recorded, const char* Name)
 	{
 		ID3D12DescriptorHeap* const heap = Heap ? Heap->getShaderVisibleHeap() : nullptr;
 		const uint64 gpuStart = heap ? heap->GetGPUDescriptorHandleForHeapStart().ptr : 0u;
 		const uint32 count = heap ? heap->GetDesc().NumDescriptors : 0u;
 		if (heap != Recorded.Heap.Get() || gpuStart != Recorded.GpuStart.ptr || count != Recorded.NumDescriptors)
 		{
-			changes += FString::Format(" the {} heap is {} descriptors from GPU handle 0x{:x}{}, where it was {} from 0x{:x};", Name,
-				count, gpuStart, heap != Recorded.Heap.Get() ? " on another heap" : "", Recorded.NumDescriptors,
+			changes += FString::Format(
+				" the {} heap is {} descriptors from GPU handle 0x{:x}{}, where it was {} from 0x{:x};", Name, count,
+				gpuStart, heap != Recorded.Heap.Get() ? " on another heap" : "", Recorded.NumDescriptors,
 				static_cast<uint64>(Recorded.GpuStart.ptr));
 		}
 	};
-	compare(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView), SrvHeap, "CBV/SRV/UAV");
+	compare(
+		d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView), SrvHeap, "CBV/SRV/UAV");
 	compare(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler), SamplerHeap, "sampler");
 	if (!changes.IsEmpty())
 	{
@@ -977,7 +1011,9 @@ void CD3D12Backend::CheckShaderVisibleHeaps ()
 		if (!bHeapChangeReported)
 		{
 			bHeapChangeReported = true;
-			log::Error("rhi", "error: nvrhi's shader-visible heaps are not those of device creation (a heap grew):{}", changes);
+			log::Error(
+				"rhi", "error: nvrhi's shader-visible heaps are not those of device creation (a heap grew):{}",
+				changes);
 		}
 		frt_assert(false);
 	}

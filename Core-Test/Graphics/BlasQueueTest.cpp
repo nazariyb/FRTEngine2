@@ -121,14 +121,16 @@ SGpuResidencyDesc WithBlasBuildsPerFrame (uint32 Count)
 	return desc;
 }
 
+
 // The dispatcher's chunk source: the pool's writes come from memory, so nothing resolves.
 class CNoChunkSource final : public IChunkSource
 {
 public:
-	bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
-	bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
-	uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
+	virtual bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
+	virtual bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
+	virtual uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
 };
+
 
 /**
  * The pool as the renderer sets it up, over the fake device and the fake backend (its writes report after a delay drawn from
@@ -140,7 +142,10 @@ public:
 class CQueueWorld
 {
 public:
-	explicit CQueueWorld (uint32 BlasBuildsPerFrame = DefaultBlasBuildsPerFrame, uint64 Seed = 1u, double MaxDelayMs = 0.0)
+	explicit CQueueWorld (
+		uint32 BlasBuildsPerFrame = DefaultBlasBuildsPerFrame,
+		uint64 Seed = 1u,
+		double MaxDelayMs = 0.0)
 		: Fake(FakeDesc(Seed, MaxDelayMs))
 		, Dispatcher(Fake, Source, Workers, &Heap)
 	{
@@ -168,7 +173,12 @@ public:
 	CQueueWorld (const CQueueWorld&) = delete;
 	CQueueWorld& operator= (const CQueueWorld&) = delete;
 
-	[[nodiscard]] SSyntheticMesh Mesh (uint32 Vertices, uint32 Indices, uint32 Sections, uint32 Seed, bool bRtStream = true)
+	[[nodiscard]] SSyntheticMesh Mesh (
+		uint32 Vertices,
+		uint32 Indices,
+		uint32 Sections,
+		uint32 Seed,
+		bool bRtStream = true)
 	{
 		return MakeSyntheticMesh(Vertices, Indices, Sections, Seed, bRtStream, &Heap);
 	}
@@ -253,6 +263,7 @@ public:
 	int DeviceToken = 0;
 };
 
+
 void ExpectClean (const CQueueWorld& World)
 {
 	EXPECT_EQ(World.Device.Violations, 0u);
@@ -282,7 +293,10 @@ uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
 }
 
 // A cooked model of N quads (Graphics/ModelTestWorld.h's), Ready, its handle kept in Handles.
-assets::TAssetPtr<graphics::SRenderModel> LoadModel (CGpuSceneWorld& World, std::vector<CStreamableHandle>& Handles, uint32 N)
+assets::TAssetPtr<graphics::SRenderModel> LoadModel (
+	CGpuSceneWorld& World,
+	std::vector<CStreamableHandle>& Handles,
+	uint32 N)
 {
 	const SAssetId64 id = World.Models.AddCookedModel(test::TestGuid(500u + N), N);
 	CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const SAssetId64>(&id, 1u)));
@@ -692,7 +706,8 @@ TEST(BlasQueueTest, WhatTheCountLeftIsBuiltBeforeTheRecordsALaterUpdateAsksFor)
 	(void)world.Ask(modelB, meshB, "Model B");
 	(void)world.Ask(modelC, meshC, "Model C");
 	world.Pool.ServeBlasQueue(world.Render);
-	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model A", "Model B", "Model C", "Model D" })) << "C, left, before D, new";
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model A", "Model B", "Model C", "Model D" }))
+		<< "C, left, before D, new";
 	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 1u) << "C waited; D was built in the Update that asked for it";
 	EXPECT_TRUE(world.Pool.IsIdle());
 	ExpectClean(world);
@@ -920,7 +935,9 @@ TEST(BlasQueueTest, HundredSeededRunsBuildTheOneSequenceOfTheAsks)
 			world.Pool.ServeBlasQueue(world.Render);
 			world.Tick();
 		}
-		ASSERT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model M3", "Model M1", "Model M6", "Model M2", "Model M5", "Model M4" }))
+		ASSERT_EQ(
+			world.Device.NamesOf(EOp::BuildBlas),
+			Names({ "Model M3", "Model M1", "Model M6", "Model M2", "Model M5", "Model M4" }))
 			<< "seed " << seed;
 		EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 4u) << "seed " << seed;
 		ExpectClean(world);
@@ -970,7 +987,8 @@ TEST(BlasQueueTest, TheRtStreamIsTheFlagNeverTheCpuCopy)
 		const uint64 alignment = graphics::rhi::GpuBufferPlacementAlignment;
 		return (Bytes + alignment - 1u) / alignment * alignment;
 	};
-	EXPECT_EQ(world.Pool.GetSlotState(meshNoFlag).Bytes, placed(noFlag.VertexBytes.size()) + placed(noFlag.IndexBytes.size()))
+	EXPECT_EQ(
+		world.Pool.GetSlotState(meshNoFlag).Bytes, placed(noFlag.VertexBytes.size()) + placed(noFlag.IndexBytes.size()))
 		<< "charged for the raster streams alone";
 	EXPECT_EQ(world.Ask(modelNoFlag, meshNoFlag, "Model no flag"), nullptr);
 	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 0u) << "no record asked for";
@@ -980,7 +998,8 @@ TEST(BlasQueueTest, TheRtStreamIsTheFlagNeverTheCpuCopy)
 	EXPECT_EQ(world.Pool.GetBuffers(meshNoCopy), nullptr);
 	EXPECT_TRUE(world.Pool.GetSlotState(meshNoCopy).bFailed);
 	EXPECT_EQ(CountLines(capture, "has no CPU copy of its size"), 1u);
-	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "No flag", "Both" })) << "no buffer made for the mesh that cannot be written";
+	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "No flag", "Both" }))
+		<< "no buffer made for the mesh that cannot be written";
 	EXPECT_EQ(world.Ask(modelNoCopy, meshNoCopy, "Model no copy"), nullptr);
 
 	// (c)
@@ -1026,7 +1045,8 @@ TEST(BlasQueueTest, ABlasTheQueueBuiltIsNamedByTheTlasInstanceOfTheUpdateThatBui
 		EXPECT_EQ(world.Stats().BlasBuilt, 1u);
 		EXPECT_EQ(update.TlasInstances, 1u) << "the Update that built the BLAS names it";
 		EXPECT_TRUE(update.bChanged);
-		const CGpuSceneTestAccess::SModelEntryView entry = CGpuSceneTestAccess::ModelEntry(world.Scene, model.GetSlot());
+		const CGpuSceneTestAccess::SModelEntryView entry =
+			CGpuSceneTestAccess::ModelEntry(world.Scene, model.GetSlot());
 		EXPECT_TRUE(entry.bBlas);
 		EXPECT_EQ(entry.BlasBytes, world.Device.Blases.back().Bytes) << "the structure just built";
 		const SBlasEntry* const blas = world.Scene.GetGeometry().FindBlas(model.GetSlot());
@@ -1062,8 +1082,8 @@ TEST(BlasQueueTest, ASceneUpdateWithNoResidencyTickStillServesTheQueue)
 	ASSERT_EQ(pool.FindBlas(model.GetSlot()), nullptr);
 	const SGeometryPoolStats before = world.Stats();
 
-	const CGpuSceneTestAccess::SModelUpdate update = CGpuSceneTestAccess::UpdateModels(world.Scene, world.Render,
-		std::span<const graphics::SSceneInstance>(&instance, 1u), [] {});
+	const CGpuSceneTestAccess::SModelUpdate update = CGpuSceneTestAccess::UpdateModels(
+		world.Scene, world.Render, std::span<const graphics::SSceneInstance>(&instance, 1u), [] {});
 	const SGeometryPoolStats after = world.Stats();
 	EXPECT_EQ(after.BlasBuilt, before.BlasBuilt + 1u) << "built in the Update with no residency tick";
 	EXPECT_EQ(update.TlasInstances, 1u);
@@ -1077,6 +1097,7 @@ TEST(BlasQueueTest, ASceneUpdateWithNoResidencyTickStillServesTheQueue)
 
 // ---------------- K2F: the landing that restarts the path-traced histories (M9b decision 43 item 6) ----------------
 
+
 namespace
 {
 // A transient masked material (AlphaMode Mask: its sections are not opaque, so a model of it keys another BLAS record than
@@ -1086,10 +1107,12 @@ assets::TAssetPtr<graphics::SMaterial> MakeMaskedMaterial (CGpuSceneWorld& World
 	graphics::SMaterial material;
 	material.AlphaMode = graphics::EAlphaMode::Mask;
 	const SAssetHeapBlock chunk = MakeTransientMaterialChunk(material);
-	CStreamableHandle handle = CAssetStage::RegisterTransient(World.World().Get(), SDerivedIdentity { "BlasQueueTest", Identity },
-		FStringView("frt.Material"), std::span<const SAssetHeapBlock>(&chunk, 1u));
+	CStreamableHandle handle = CAssetStage::RegisterTransient(
+		World.World().Get(), SDerivedIdentity { "BlasQueueTest", Identity }, FStringView("frt.Material"),
+		std::span<const SAssetHeapBlock>(&chunk, 1u));
 	return handle.Get<graphics::SMaterial>(0u);
 }
+
 
 // Three fans of 1 to 3 triangles (A, B, C), one transient material, as instances of keys 1, 2, 3, over a scene whose pool is
 // attached at BlasBuildsPerFrame Count.
@@ -1124,6 +1147,7 @@ struct SFanScene
 	std::vector<graphics::SSceneInstance> Instances;
 };
 
+
 // The same three fans drawn for eight Updates at BlasBuildsPerFrame Count (bFailTheFirstWaitingBuild: the fake fails the
 // first build after the publishing Update's): per Update, the scene's HasDeferredBlasLanded, whether the Update changed the
 // scene (UpdateModels' bChanged, Update's own rule), its TLAS instance count and the pool's BlasDeferred after it.
@@ -1135,6 +1159,7 @@ struct SThreeFans
 	std::vector<uint32> Deferred;
 	uint32 BlasBuilt = 0u;
 };
+
 
 SThreeFans DrawThreeFans (uint32 Count, bool bFailTheFirstWaitingBuild)
 {
@@ -1164,10 +1189,12 @@ SThreeFans DrawThreeFans (uint32 Count, bool bFailTheFirstWaitingBuild)
 // The Update the three fans first publish in (the first with TLAS instances), or Landed.size() when none did.
 size_t PublishingUpdate (const SThreeFans& Drawn)
 {
-	return static_cast<size_t>(std::find_if(Drawn.Instances.begin(), Drawn.Instances.end(), [] (uint32 N) { return N != 0u; })
+	return static_cast<size_t>(
+		std::find_if(Drawn.Instances.begin(), Drawn.Instances.end(), [] (uint32 N) { return N != 0u; })
 		- Drawn.Instances.begin());
 }
 }
+
 
 // The scene reports a landing in each Update in which a model that was an inactive instance gets its BLAS, and only then: at
 // BlasBuildsPerFrame = 1, three models published in one Update build one BLAS an Update, so HasDeferredBlasLanded reads false
@@ -1191,14 +1218,18 @@ TEST(BlasQueueTest, TheSceneReportsADeferredLandingInEachUpdateThatBuildsOneAndN
 	for (size_t update = 0u; update < one.Landed.size(); ++update)
 	{
 		const bool bLanding = update == published + 1u || update == published + 2u;
-		EXPECT_EQ(static_cast<bool>(one.Landed[update]), bLanding) << "Update " << update << " at 1 (published in " << published << ")";
-		EXPECT_EQ(one.Deferred[update], update <= published ? 0u : update == published + 1u ? 1u : 2u) << "Update " << update << " at 1";
+		EXPECT_EQ(static_cast<bool>(one.Landed[update]), bLanding)
+			<< "Update " << update << " at 1 (published in " << published << ")";
+		EXPECT_EQ(one.Deferred[update], update <= published ? 0u : update == published + 1u ? 1u : 2u)
+			<< "Update " << update << " at 1";
 		EXPECT_FALSE(unlimited.Landed[update]) << "Update " << update << " at 0";
 		EXPECT_EQ(unlimited.Deferred[update], 0u) << "Update " << update << " at 0";
 		if (update >= published)
 		{
-			EXPECT_EQ(static_cast<bool>(one.Changed[update]), update == published || bLanding) << "Update " << update << " at 1: a landing changes the scene";
-			EXPECT_EQ(static_cast<bool>(unlimited.Changed[update]), update == published) << "Update " << update << " at 0";
+			EXPECT_EQ(static_cast<bool>(one.Changed[update]), update == published || bLanding)
+				<< "Update " << update << " at 1: a landing changes the scene";
+			EXPECT_EQ(static_cast<bool>(unlimited.Changed[update]), update == published)
+				<< "Update " << update << " at 0";
 		}
 	}
 	EXPECT_EQ(one.BlasBuilt, 3u);
@@ -1218,7 +1249,8 @@ TEST(BlasQueueTest, TheSceneReportsNoLandingForAFailedBuildThatWaited)
 	ASSERT_LT(published + 3u, drawn.Landed.size()) << "published too late in eight Updates";
 	for (size_t update = 0u; update < drawn.Landed.size(); ++update)
 	{
-		EXPECT_EQ(static_cast<bool>(drawn.Landed[update]), update == published + 2u) << "Update " << update << " (published in " << published << ")";
+		EXPECT_EQ(static_cast<bool>(drawn.Landed[update]), update == published + 2u)
+			<< "Update " << update << " (published in " << published << ")";
 		EXPECT_EQ(drawn.Deferred[update], update < published + 2u ? 0u : 1u) << "Update " << update;
 	}
 	EXPECT_EQ(drawn.BlasBuilt, 2u) << "the failed one is settled";
@@ -1237,9 +1269,11 @@ TEST(BlasQueueTest, AModelWhoseKeyChangedWhileItsRecordWaitedLandsWhenItsNewReco
 	FRT_TEST_MEMORY_POOL();
 	SFanScene scene(1u);
 	const assets::TAssetPtr<graphics::SMaterial> masked = MakeMaskedMaterial(scene.World, 61u);
-	const assets::TAssetPtr<graphics::SRenderModel> flipped = graphics::SRenderModel::FromMesh(test::MakeFan(3u, 1.0f), masked);
+	const assets::TAssetPtr<graphics::SRenderModel> flipped =
+		graphics::SRenderModel::FromMesh(test::MakeFan(3u, 1.0f), masked);
 	ASSERT_TRUE(flipped.IsReady());
-	ASSERT_EQ(flipped->Mesh.Handle, scene.Models[2]->Mesh.Handle) << "the same fan shares C's mesh slot: only the opacity differs";
+	ASSERT_EQ(flipped->Mesh.Handle, scene.Models[2]->Mesh.Handle)
+		<< "the same fan shares C's mesh slot: only the opacity differs";
 
 	CGpuSceneTestAccess::SModelUpdate update = scene.Publish();
 	ASSERT_EQ(update.TlasInstances, 3u);

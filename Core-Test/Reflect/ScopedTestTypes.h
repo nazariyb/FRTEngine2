@@ -32,10 +32,13 @@ template <typename T>
 	return reflect::TTypeDescOf<T>::Value;
 }
 
+
 class CScopedTestTypes final : private platform::IModuleReleaseListener
 {
 public:
-	explicit CScopedTestTypes (std::initializer_list<const reflect::STypeDesc*> Types, FStringView ModuleName = "Core-Test.Types",
+	explicit CScopedTestTypes (
+		std::initializer_list<const reflect::STypeDesc*> Types,
+		FStringView ModuleName = "Core-Test.Types",
 		const platform::SCodeStamp& CodeStamp = {})
 		: Name(ModuleName)
 	{
@@ -53,7 +56,7 @@ public:
 		reflect::FinalizeRegistrations();
 	}
 
-	~CScopedTestTypes () override
+	virtual ~CScopedTestTypes () override
 	{
 		Release();
 		if (bListening)
@@ -88,7 +91,7 @@ public:
 	}
 
 private:
-	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	virtual void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
 	{
 		if (Image.Begin != Context.Image.Begin || Image.End != Context.Image.End)
 		{

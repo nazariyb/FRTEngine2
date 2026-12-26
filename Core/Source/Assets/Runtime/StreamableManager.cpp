@@ -61,6 +61,7 @@ std::atomic<CStreamableManager*> GCurrentManager { nullptr };
 	return "?";
 }
 
+
 // A decode task's count, dropped where its completion is destroyed (run or discarded: on the pool's owner thread).
 struct SDecodeToken
 {
@@ -71,10 +72,12 @@ struct SDecodeToken
 	{
 		Link->DecodesInFlight.fetch_add(1u, std::memory_order_relaxed);
 	}
+
 	SDecodeToken (SDecodeToken&& Other) noexcept = default;
 	SDecodeToken& operator= (SDecodeToken&&) = delete;
 	SDecodeToken (const SDecodeToken&) = delete;
 	SDecodeToken& operator= (const SDecodeToken&) = delete;
+
 	~SDecodeToken ()
 	{
 		if (Link)
@@ -83,6 +86,7 @@ struct SDecodeToken
 		}
 	}
 };
+
 
 /**
  * A decode job's way back to the manager, held by its completion: it hands the job over when the completion runs, and when
@@ -96,16 +100,15 @@ struct SDecodeReturn
 	std::shared_ptr<SManagerLink> Link;
 
 	SDecodeReturn (std::shared_ptr<pipeline::SDecodeJob> InJob, std::shared_ptr<SManagerLink> InLink) noexcept
-		: Job(std::move(InJob)), Link(std::move(InLink))
+		: Job(std::move(InJob))
+		, Link(std::move(InLink))
 	{}
+
 	SDecodeReturn (SDecodeReturn&& Other) noexcept = default;
 	SDecodeReturn& operator= (SDecodeReturn&&) = delete;
 	SDecodeReturn (const SDecodeReturn&) = delete;
 	SDecodeReturn& operator= (const SDecodeReturn&) = delete;
-	~SDecodeReturn ()
-	{
-		HandOver(true);
-	}
+	~SDecodeReturn () { HandOver(true); }
 
 	void HandOver (bool bDiscarded)
 	{
@@ -117,6 +120,7 @@ struct SDecodeReturn
 		Job.reset();
 	}
 };
+
 
 // What Finalize's ResolveId answers for a load of Self (the finalizing slot; for a shadow, a hidden slot with the id and
 // asset id of the slot it swaps into), and what the reload cutoff asks again for a shadow (M9a amendment G4).
@@ -148,7 +152,8 @@ SAssetId64 ResolveAuthoredId (const CStreamableManager::SImpl& impl, HAsset Self
 		const SAssetId64 canonical = impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { self.Guid, Authored.SubId }));
 		const std::optional<SAssetId> record = canonical.IsValid() ? impl.Catalog.FindAssetId(canonical) : std::nullopt;
 		if (record.has_value() && record->Guid != self.Guid
-			&& MakeAssetId64(SAssetId { record->Guid, 0u }) != impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { self.Guid, 0u })))
+			&& MakeAssetId64(SAssetId { record->Guid, 0u })
+				!= impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { self.Guid, 0u })))
 		{
 			return {};   // another asset's: neither the owner's GUID nor the asset the owner's own id resolves to now
 		}
@@ -207,14 +212,16 @@ HAsset FindFinalizeSlot (void* Manager, SAssetId64 Canonical)
 		// ref on, and whether it found one would depend on what else had loaded first.
 		for (const HAsset dep : load->Deps)
 		{
-			if (impl.Table.IsLive(dep) && impl.Table.GetId64(dep) == Canonical && IsSettledState(impl.Table.GetState(dep)))
+			if (impl.Table.IsLive(dep) && impl.Table.GetId64(dep) == Canonical
+				&& IsSettledState(impl.Table.GetState(dep)))
 			{
 				slot = dep;
 				break;
 			}
 		}
 	}
-	if (slot.IsValid() && load != nullptr && std::find(load->NamedSlots.begin(), load->NamedSlots.end(), slot) == load->NamedSlots.end())
+	if (slot.IsValid() && load != nullptr
+		&& std::find(load->NamedSlots.begin(), load->NamedSlots.end(), slot) == load->NamedSlots.end())
 	{
 		load->NamedSlots.push_back(slot);   // the payload may name it: M9a decision 2's revive rule asks
 	}
@@ -246,7 +253,9 @@ CStreamableManager::SImpl::SImpl (const SStreamableDesc& InDesc)
 	bListening = platform::AddModuleReleaseListener(*ReleaseListener);
 	if (!bListening)
 	{
-		log::Error(log::Assets, "the streamable manager cannot listen for module releases (the list is full): a game-module reload would leave "
+		log::Error(
+			log::Assets,
+			"the streamable manager cannot listen for module releases (the list is full): a game-module reload would leave "
 			"payloads of its types behind");
 	}
 }
@@ -287,14 +296,16 @@ CStreamableManager::~CStreamableManager ()
 	frt_assert(impl.IsMainThread());
 	if (impl.OpenRequests != 0u)
 	{
-		log::Error(log::Assets, "the streamable manager goes with {} request(s) still open: released now", impl.OpenRequests);
+		log::Error(
+			log::Assets, "the streamable manager goes with {} request(s) still open: released now", impl.OpenRequests);
 		// Again until none is open: what dies with a request's callback may have made another, in a record the walk was past.
 		for (bool bFound = true; bFound;)
 		{
 			bFound = false;
 			for (uint32 index = 0u; index < impl.RequestHighWater; ++index)
 			{
-				if (SRequest* request = impl.GetRequest(index); request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u)
+				if (SRequest* request = impl.GetRequest(index);
+					request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u)
 				{
 					impl.ReleaseRequest(*request, index, true);
 					bFound = true;
@@ -403,7 +414,8 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 	// §4.5: the record's persistent id, whose GUID a zero-GUID import of the asset takes at Finalize (ResolveFinalizeId; a
 	// type's own lookup through CSlotTable::GetAssetId). Taken only when it makes Id, so a zero GUID never names another
 	// asset's sub-entries.
-	if (const std::optional<SAssetId> assetId = Catalog.FindAssetId(Id); assetId.has_value() && MakeAssetId64(*assetId) == Id)
+	if (const std::optional<SAssetId> assetId = Catalog.FindAssetId(Id);
+		assetId.has_value() && MakeAssetId64(*assetId) == Id)
 	{
 		init.Id = *assetId;
 	}
@@ -424,14 +436,18 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 	const HAsset slot = Table.CreateSlot(init);
 	if (!slot.IsValid())
 	{
-		log::Error(log::Assets, "the slot table refused a slot for {}: it is full ({} slots)", DebugNameOf(Id), Table.GetCapacity());
+		log::Error(
+			log::Assets, "the slot table refused a slot for {}: it is full ({} slots)", DebugNameOf(Id),
+			Table.GetCapacity());
 		return {};
 	}
 	NewLoadRecord(slot, type, Entry.RowType);
 	return slot;
 }
 
-std::vector<reflect::TypeId> CStreamableManager::SImpl::ComputeCodeTypeClosure (reflect::TypeId Type, reflect::TypeId RowType)
+std::vector<reflect::TypeId> CStreamableManager::SImpl::ComputeCodeTypeClosure (
+	reflect::TypeId Type,
+	reflect::TypeId RowType)
 {
 	// Its type's and its row type's code-type closures, as the type registry has them now.
 	std::vector<reflect::TypeId> closure;
@@ -459,7 +475,12 @@ void CStreamableManager::SImpl::RefreshCodeTypeClosure (HAsset Slot, const SSlot
 	Table.SetCodeTypeClosure(Slot, closure);
 }
 
-HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, SIssueOrder Key, std::vector<HAsset>& Started)
+HAsset CStreamableManager::SImpl::CreateUnknownSlot (
+	SAssetId64 Id,
+	FStringView Path,
+	SRequest& Request,
+	SIssueOrder Key,
+	std::vector<HAsset>& Started)
 {
 	HAsset slot = Id.IsValid() ? Table.Find(Id) : HAsset {};
 	const bool bByPath = !Id.IsValid() && !Path.IsEmpty();
@@ -474,7 +495,9 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	const auto why = [&]
 	{
 		// A path-only constant's mount path, or a bundle request's primary name.
-		return !Path.IsEmpty() ? FString::Format("the {} {} names no asset the catalog holds", Path.StartsWith('/') ? "path" : "name", Path)
+		return !Path.IsEmpty()
+			? FString::Format(
+				"the {} {} names no asset the catalog holds", Path.StartsWith('/') ? "path" : "name", Path)
 			: FString::Format("the id {:016x} names no asset the catalog holds", Id.Value);
 	};
 	if (Table.IsLive(slot))
@@ -554,12 +577,13 @@ void CStreamableManager::SImpl::ForgetUnknownPath (const FString& Path)
 	}
 	const HAsset slot = it->second;
 	UnknownPaths.erase(it);
-	if (Table.IsLive(slot) && Table.GetCount(slot, ESlotCount::Public) == 0u && Table.GetCount(slot, ESlotCount::Private) == 0u
-		&& Table.GetCount(slot, ESlotCount::InFlight) == 0u)
+	if (Table.IsLive(slot) && Table.GetCount(slot, ESlotCount::Public) == 0u
+		&& Table.GetCount(slot, ESlotCount::Private) == 0u && Table.GetCount(slot, ESlotCount::InFlight) == 0u)
 	{
 		FreeSlotNow(slot);
 	}
 }
+
 
 namespace
 {
@@ -576,13 +600,17 @@ namespace
  * before that one, and a new key never repeats one of theirs (a GPU pool queues by issue order) nor depends on how many of
  * them had finalized when the walk came - the loads before the first new one keep their very keys.
  */
-void RekeyEntry (CStreamableManager::SImpl& Impl, SIssueOrder Entry, const std::vector<std::pair<SIssueOrder, uint32>>& Before)
+void RekeyEntry (
+	CStreamableManager::SImpl& Impl,
+	SIssueOrder Entry,
+	const std::vector<std::pair<SIssueOrder, uint32>>& Before)
 {
 	const uint64 entryBits = Entry.Local & ~0xFFFFFFFFull;
 	const auto inEntry = [&] (uint32 Index)
 	{
 		const SSlotLoad& load = Impl.Loads[Index];
-		return load.bActive && load.OrderKey.Request == Entry.Request && (load.OrderKey.Local & ~0xFFFFFFFFull) == entryBits;
+		return load.bActive && load.OrderKey.Request == Entry.Request
+			&& (load.OrderKey.Local & ~0xFFFFFFFFull) == entryBits;
 	};
 	std::unordered_map<uint32, uint8> state;   // 0 to key, 1 on the stack, 2 keyed
 	std::vector<uint32> starts;
@@ -692,7 +720,8 @@ void KeepBeforeWaitingOwners (CStreamableManager::SImpl& Impl, const std::vector
 		for (uint32 i = 0u; i < request->Entries.size(); ++i)
 		{
 			const SRequestEntry& entry = request->Entries[i];
-			const auto it = entry.bResolved && Impl.Table.IsLive(entry.Slot) ? waiting.find(entry.Slot.Index) : waiting.end();
+			const auto it =
+				entry.bResolved && Impl.Table.IsLive(entry.Slot) ? waiting.find(entry.Slot.Index) : waiting.end();
 			const SIssueOrder end { request->Sequence, (static_cast<uint64>(i) << 32u) | 0xFFFFFFFFull };
 			if (it != waiting.end() && end < it->second.first)
 			{
@@ -758,8 +787,8 @@ void KeepBeforeWaitingOwners (CStreamableManager::SImpl& Impl, const std::vector
 			joining.emplace_back(Impl.Loads[index].OrderKey, index);
 			for (const HAsset dep : Impl.Loads[index].Deps)
 			{
-				if (Impl.Table.IsLive(dep) && Impl.Loads[dep.Index].bActive && entryLast < Impl.Loads[dep.Index].OrderKey
-					&& seen.insert(dep.Index).second)
+				if (Impl.Table.IsLive(dep) && Impl.Loads[dep.Index].bActive
+					&& entryLast < Impl.Loads[dep.Index].OrderKey && seen.insert(dep.Index).second)
 				{
 					stack.push_back(dep.Index);
 				}
@@ -778,7 +807,12 @@ void KeepBeforeWaitingOwners (CStreamableManager::SImpl& Impl, const std::vector
 }
 }
 
-HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIndex, SAssetId64 RootId, std::vector<HAsset>& Started)
+
+HAsset CStreamableManager::SImpl::WalkClosure (
+	SRequest& Request,
+	uint32 EntryIndex,
+	SAssetId64 RootId,
+	std::vector<HAsset>& Started)
 {
 	// §8.5 step 1, with no I/O: every slot of the hard closure pinned once for this request, the missing slots made, and
 	// the loads that must run started in post-order (dependencies first). Iterative, so a long chain cannot overflow.
@@ -806,15 +840,17 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		}
 		HAsset slot = Table.Find(Id);
 		bool bNew = false;
-		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Failed && Table.GetCount(slot, ESlotCount::Public) == 0u
-			&& Table.GetCount(slot, ESlotCount::Private) == 0u && Table.GetCount(slot, ESlotCount::InFlight) == 0u)
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Failed
+			&& Table.GetCount(slot, ESlotCount::Public) == 0u && Table.GetCount(slot, ESlotCount::Private) == 0u
+			&& Table.GetCount(slot, ESlotCount::InFlight) == 0u)
 		{
 			// A Failed slot nobody holds whose asset the catalog now describes differently (an id that was unknown, a type
 			// that changed) is made again from the catalog.
 			const SSlotLoad* load = LoadOf(slot);
 			const std::optional<SCatalogEntry> entry = Catalog.Find(Id);
 			if (load != nullptr && (load->Failed == EFailCause::Unknown || load->bChanged) && entry.has_value()
-				&& (entry->AssetType != Table.GetAssetType(slot) || entry->Type != Table.GetType(slot) || entry->RowType != load->RowType))
+				&& (entry->AssetType != Table.GetAssetType(slot) || entry->Type != Table.GetType(slot)
+					|| entry->RowType != load->RowType))
 			{
 				FreeSlotNow(slot);
 				slot = {};
@@ -827,9 +863,12 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			{
 				// A hard dependency the catalog yields but cannot describe: fails as unknown, the owner finalizes past it. A leaf,
 				// keyed where post-order leaves it in this walk's entry.
-				slot = CreateUnknownSlot(Id, {}, Request, SIssueOrder { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ }, Started);
+				slot = CreateUnknownSlot(
+					Id, {}, Request,
+					SIssueOrder { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ }, Started);
 				visited.emplace(Id.Value, slot);
-				if (SSlotLoad* load = LoadOf(slot); load != nullptr && Instigator.IsValid() && !load->Instigator.IsValid())
+				if (SSlotLoad* load = LoadOf(slot);
+					load != nullptr && Instigator.IsValid() && !load->Instigator.IsValid())
 				{
 					load->Instigator = Instigator;
 				}
@@ -876,12 +915,13 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			if (node.bStart)
 			{
 				load->bRebind = Table.GetContentVersion(slot) != 0u;   // a slot that had published reloads (as at the resume)
-				RefreshCodeTypeClosure(slot, *load);                    // its types' closures as the module loaded now has them
+				RefreshCodeTypeClosure(slot, *load);                   // its types' closures as the module loaded now has them
 			}
 		}
 		else
 		{
-			node.bStart = bNew || state == EAssetState::Registered || (state == EAssetState::Failed && NeedsRetry(slot, *load)) || load->bReserved
+			node.bStart = bNew || state == EAssetState::Registered
+				|| (state == EAssetState::Failed && NeedsRetry(slot, *load)) || load->bReserved
 				|| (load->bRestart && load->Type != nullptr) || (state == EAssetState::Cached && NamesAGoneSlot(*load));
 		}
 		node.bRestart = node.bStart && !bNew;
@@ -985,8 +1025,9 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 				if (seen->second.IsValid() && onStack.contains(seen->second.Index))
 				{
 					// A hard cycle is an import error (§5.2): the edge back is not waited for.
-					log::Warning(log::Assets, "{} and {} need each other as hard dependencies: the edge back is ignored", DebugNameOf(Table.GetId64(parent)),
-						DebugNameOf(depId));
+					log::Warning(
+						log::Assets, "{} and {} need each other as hard dependencies: the edge back is ignored",
+						DebugNameOf(Table.GetId64(parent)), DebugNameOf(depId));
 				}
 				else if (seen->second.IsValid())
 				{
@@ -1011,7 +1052,8 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 	{
 		// Only deterministic streaming finalizes strictly in key order; interactively a key only breaks ties, and the scan
 		// of every active load's Deps per restarted load is not worth it there (a module barrier's resume restarts many).
-		KeepBeforeWaitingOwners(*this, restarted, SIssueOrder { Request.Sequence, static_cast<uint64>(EntryIndex) << 32u });
+		KeepBeforeWaitingOwners(
+			*this, restarted, SIssueOrder { Request.Sequence, static_cast<uint64>(EntryIndex) << 32u });
 	}
 	return root;
 }
@@ -1030,26 +1072,29 @@ bool CStreamableManager::SImpl::NeedsRetry (HAsset Slot, SSlotLoad& Load)
 	{
 		return MatchesCatalog(Slot, Load);
 	}
-	return Load.Failed == EFailCause::Build && Provider != nullptr && Provider->Ensure(Table.GetId64(Slot), Load.Priority) != EEnsureResult::Failed;
+	return Load.Failed == EFailCause::Build && Provider != nullptr
+		&& Provider->Ensure(Table.GetId64(Slot), Load.Priority) != EEnsureResult::Failed;
 }
 
 bool CStreamableManager::SImpl::MatchesCatalog (HAsset Slot, const SSlotLoad& Load) const
 {
 	const std::optional<SCatalogEntry> entry = Catalog.Find(Table.GetId64(Slot));
-	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot) && entry->RowType == Load.RowType;
+	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot)
+		&& entry->RowType == Load.RowType;
 }
 
 bool CStreamableManager::SImpl::IsHeldAsAnotherAsset (HAsset Slot) const
 {
-	if (!Table.IsLive(Slot) || (Table.GetCount(Slot, ESlotCount::Public) == 0u && Table.GetCount(Slot, ESlotCount::Private) == 0u
-		&& Table.GetCount(Slot, ESlotCount::InFlight) == 0u))
+	if (!Table.IsLive(Slot)
+		|| (Table.GetCount(Slot, ESlotCount::Public) == 0u && Table.GetCount(Slot, ESlotCount::Private) == 0u
+			&& Table.GetCount(Slot, ESlotCount::InFlight) == 0u))
 	{
 		return false;
 	}
 	const EAssetState state = Table.GetState(Slot);
 	const SSlotLoad* const load = LoadOf(Slot);
-	return load != nullptr && state != EAssetState::Ready && state != EAssetState::Cached && state != EAssetState::Unbound
-		&& !MatchesCatalog(Slot, *load);
+	return load != nullptr && state != EAssetState::Ready && state != EAssetState::Cached
+		&& state != EAssetState::Unbound && !MatchesCatalog(Slot, *load);
 }
 
 void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
@@ -1069,7 +1114,7 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	DiscardLoadOutput(Slot, load);
 	load.Payload = nullptr;
 	load.FinalizeSteps = 0u;
-	load.NamedSlots.clear();   // its next Finalize names them again
+	load.NamedSlots.clear();      // its next Finalize names them again
 	load.From = SLoadedFrom {};   // what this load reads and resolves (M9a amendment G4); the slot shows its placeholder now
 	load.bPendingFailure = false;
 	load.FailCode = 0u;
@@ -1101,8 +1146,12 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	{
 		// Nothing could decode it, so it never reads (an unknown id's slot pends its own reason right after this).
 		const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
-		PendFailure(Slot, load, Load001, assetType != EAssetTypeIndex::Invalid ? FString::Format("asset type {} has no runtime loader", Types.Get(assetType).Name)
-			: FString("it has no asset type"), EFailCause::Load);
+		PendFailure(
+			Slot, load, Load001,
+			assetType != EAssetTypeIndex::Invalid
+				? FString::Format("asset type {} has no runtime loader", Types.Get(assetType).Name)
+				: FString("it has no asset type"),
+			EFailCause::Load);
 	}
 }
 
@@ -1228,7 +1277,8 @@ void CStreamableManager::SImpl::ReviveHeldCached (HAsset Slot)
 bool CStreamableManager::SImpl::NamesAGoneSlot (const SSlotLoad& Load) const noexcept
 {
 	return Load.Type != nullptr
-		&& std::any_of(Load.NamedSlots.begin(), Load.NamedSlots.end(), [this] (HAsset Named) { return !Table.IsLive(Named); });
+		&& std::any_of(
+			Load.NamedSlots.begin(), Load.NamedSlots.end(), [this] (HAsset Named) { return !Table.IsLive(Named); });
 }
 
 void CStreamableManager::SImpl::RetirePayload (HAsset Slot, SSlotLoad& Load)
@@ -1236,7 +1286,9 @@ void CStreamableManager::SImpl::RetirePayload (HAsset Slot, SSlotLoad& Load)
 	void* const payload = const_cast<void*>(Table.GetPayload(Slot));
 	if (payload != nullptr && Load.Type != nullptr)
 	{
-		RetiredPayloads.push_back(SRetiredPayload { Slot, Load.Type, payload, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot) });
+		RetiredPayloads.push_back(SRetiredPayload {
+			Slot, Load.Type, payload, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot)
+		});
 	}
 	ChargeSlot(Slot, Load, 0u);
 	Load.bRetiredUnreplaced = true;   // its reload's Reloaded or Failed reports the change; a free before either, Unloaded
@@ -1254,7 +1306,9 @@ void CStreamableManager::SImpl::UnloadRetiredPayloads ()
 			const EAssetState state = Table.GetState(entry.Slot);
 			bSwapped = state == EAssetState::Ready || state == EAssetState::Cached;   // it published again since it retired
 		}
-		SUnloadContext context { entry.Slot, entry.Id, entry.AssetType, entry.ReflectedType, false, false, entry.Slot, bSwapped };
+		SUnloadContext context {
+			entry.Slot, entry.Id, entry.AssetType, entry.ReflectedType, false, false, entry.Slot, bSwapped
+		};
 		++NoWaitDepth;
 		entry.Type->Unload(entry.Payload, context);
 		--NoWaitDepth;
@@ -1335,7 +1389,9 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 	if (Load.Payload != nullptr && Load.Type != nullptr)
 	{
 		// A Finalize that returned Continue left a partial payload.
-		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
+		SUnloadContext context {
+			Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false
+		};
 		++NoWaitDepth;
 		Load.Type->Unload(Load.Payload, context);
 		--NoWaitDepth;
@@ -1374,7 +1430,8 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		{
 			// The transient index (M9b decision 19) forgets the slot it named; a newer registration that took its identity over
 			// keeps its own entry.
-			if (const auto it = TransientByIdentity.find(Table.GetId64(Slot).Value); it != TransientByIdentity.end() && it->second == Slot)
+			if (const auto it = TransientByIdentity.find(Table.GetId64(Slot).Value);
+				it != TransientByIdentity.end() && it->second == Slot)
 			{
 				TransientByIdentity.erase(it);
 			}
@@ -1385,9 +1442,12 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 			for (const STransientImport& import : load->TransientImports)
 			{
 				SSlotLoad* const imported = LoadOf(import.Slot);
-				if (imported != nullptr && imported->bTransient && ++imported->TransientHoldersFreed * 2u > imported->TransientHolders.size())
+				if (imported != nullptr && imported->bTransient
+					&& ++imported->TransientHoldersFreed * 2u > imported->TransientHolders.size())
 				{
-					std::erase_if(imported->TransientHolders, [&] (HAsset Holder) { return Holder == Slot || LoadOf(Holder) == nullptr; });
+					std::erase_if(
+						imported->TransientHolders,
+						[&] (HAsset Holder) { return Holder == Slot || LoadOf(Holder) == nullptr; });
 					imported->TransientHoldersFreed = 0u;
 				}
 			}
@@ -1403,7 +1463,8 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		for (const uint32 index : CachedSlots)
 		{
 			const SSlotLoad& owner = Loads[index];
-			if (index != Slot.Index && owner.Type != nullptr && std::find(owner.NamedSlots.begin(), owner.NamedSlots.end(), Slot) != owner.NamedSlots.end())
+			if (index != Slot.Index && owner.Type != nullptr
+				&& std::find(owner.NamedSlots.begin(), owner.NamedSlots.end(), Slot) != owner.NamedSlots.end())
 			{
 				Table.SetDependencyGone(Table.GetHandle(index), true);
 			}
@@ -1411,17 +1472,22 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		const bool bUnloads = (state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr;
 		if (bUnloads)
 		{
-			SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
+			SUnloadContext context {
+				Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot),
+				false
+			};
 			++NoWaitDepth;
 			load->Type->Unload(const_cast<void*>(Table.GetPayload(Slot)), context);
 			--NoWaitDepth;
-			Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
+			Pending.push_back(
+				SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
 		}
 		else if (load->bRetiredUnreplaced && state != EAssetState::Unbound)
 		{
 			// The revive rule took its published payload and its reload goes unfinished: what it published is gone all the same
 			// (an Unbound slot listed Unbound when the barrier took it).
-			Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
+			Pending.push_back(
+				SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
 		}
 		for (SRetiredPayload& retired : RetiredPayloads)
 		{
@@ -1445,8 +1511,12 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		// A cooked slot keeps its payload column across FreeSlot: the Loading placeholder goes there first (the Unbound
 		// sentinel while its type is unbound, decision 23).
 		const bool bUnbound = state == EAssetState::Unbound && !AreTypesBound(Slot);
-		Table.SetPayload(Slot, bUnbound ? CSlotTable::GetUnboundSentinel()
-			: load->Type != nullptr ? load->Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(Slot), load->RowType) : nullptr);
+		Table.SetPayload(
+			Slot,
+			bUnbound ? CSlotTable::GetUnboundSentinel()
+				: load->Type != nullptr
+					? load->Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(Slot), load->RowType)
+				: nullptr);
 		load->Generation = 0u;
 	}
 	Table.FreeSlot(Slot);
@@ -1498,7 +1568,9 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			// has another type (a reserved slot admitted after its asset changed, a load restarted by a change, a commit a
 			// wait made) is never decoded by the type the slot was made as. It fails, stays marked changed, and the first
 			// request once nothing holds it makes the slot again from the catalog.
-			PendFailure(Slot, *load, Load001, FString("its asset changed into one this slot cannot hold (removed, or now another type)"),
+			PendFailure(
+				Slot, *load, Load001,
+				FString("its asset changed into one this slot cannot hold (removed, or now another type)"),
 				EFailCause::Changed);
 			++progressed;
 			return;
@@ -1520,7 +1592,9 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 				{
 					FString why;
 					(void)Provider->GetFailure(id, why);
-					PendFailure(Slot, *load, Load001, why.IsEmpty() ? FString("its build failed") : FString::Format("its build failed: {}", why),
+					PendFailure(
+						Slot, *load, Load001,
+						why.IsEmpty() ? FString("its build failed") : FString::Format("its build failed: {}", why),
 						EFailCause::Build);
 					++progressed;
 					return;
@@ -1534,7 +1608,9 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 					FString why;
 					if (load->ShadowOf.IsValid() && Provider->GetFailure(id, why))
 					{
-						PendFailure(Slot, *load, Load001, why.IsEmpty() ? FString("its build failed") : FString::Format("its build failed: {}", why),
+						PendFailure(
+							Slot, *load, Load001,
+							why.IsEmpty() ? FString("its build failed") : FString::Format("its build failed: {}", why),
 							EFailCause::Build);
 						++progressed;
 						return;
@@ -1577,7 +1653,8 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 		uint64 bytes = 0u;
 		for (uint32 i = 0u; i < count; ++i)
 		{
-			const SIoChunkId chunk = SIoChunkId::Make(id, static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk);
+			const SIoChunkId chunk =
+				SIoChunkId::Make(id, static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk);
 			bytes += Dispatcher.GetChunkSize(chunk);
 			batches[priority]->Add(chunk, SAssetHeapBlock {}, Slot, epoch);   // one group: the slot's chunks, Header first
 		}
@@ -1619,7 +1696,8 @@ uint32 CStreamableManager::SImpl::DrainIo ()
 void CStreamableManager::SImpl::OnGroup (SIoGroupResult& Result)
 {
 	SSlotLoad* load = LoadOf(Result.Slot);
-	if (load == nullptr || Table.GetLoadEpoch(Result.Slot) != Result.LoadEpoch || Table.GetState(Result.Slot) != EAssetState::Reading)
+	if (load == nullptr || Table.GetLoadEpoch(Result.Slot) != Result.LoadEpoch
+		|| Table.GetState(Result.Slot) != EAssetState::Reading)
 	{
 		return;   // stale (another occupant, another load, a cancel): its blocks die with the result
 	}
@@ -1635,8 +1713,9 @@ void CStreamableManager::SImpl::OnGroup (SIoGroupResult& Result)
 		{
 			// M8 decision 17: the backend will never accept this read, so a rebuild would only be refused again - the load
 			// fails at once, LOAD001 in dev and LOAD003 over a cooked catalog, and no DDC miss is counted.
-			PendFailure(Result.Slot, *load, Provider != nullptr ? Load001 : Load003, FString::Format("its read was refused: {}", Result.Error),
-				EFailCause::Load);
+			PendFailure(
+				Result.Slot, *load, Provider != nullptr ? Load001 : Load003,
+				FString::Format("its read was refused: {}", Result.Error), EFailCause::Load);
 			return;
 		}
 		OnReadFailure(Result.Slot, *load, Result.Error);
@@ -1656,7 +1735,9 @@ void CStreamableManager::SImpl::OnGroup (SIoGroupResult& Result)
 		{
 			from.Values.push_back(SLoadedFrom::SValue { chunk.RawHash, chunk.RawSize });
 		}
-		chunks.push_back(pipeline::SReadChunk { std::move(chunk.Block), chunk.StoredSize, chunk.RawSize, chunk.Codec, chunk.RawHash, chunk.bFromMemory });
+		chunks.push_back(pipeline::SReadChunk {
+			std::move(chunk.Block), chunk.StoredSize, chunk.RawSize, chunk.Codec, chunk.RawHash, chunk.bFromMemory
+		});
 	}
 	if (!from.bKnown)
 	{
@@ -1675,7 +1756,9 @@ void CStreamableManager::SImpl::OnReadFailure (HAsset Slot, SSlotLoad& Load, FSt
 	}
 	if (Load.Misses != 0u)
 	{
-		PendFailure(Slot, Load, Load001, FString::Format("its DDC values failed to read again after a rebuild: {}", Error), EFailCause::Load);
+		PendFailure(
+			Slot, Load, Load001, FString::Format("its DDC values failed to read again after a rebuild: {}", Error),
+			EFailCause::Load);
 		return;
 	}
 	// Decision 36: a DDC read failure is a miss, never a failure - the provider deletes the record and rebuilds, once per
@@ -1683,9 +1766,7 @@ void CStreamableManager::SImpl::OnReadFailure (HAsset Slot, SSlotLoad& Load, FSt
 	Load.Misses = 1u;
 	switch (Provider->ReportReadFailure(Table.GetId64(Slot)))
 	{
-		case EEnsureResult::Building:
-			Table.SetState(Slot, EAssetState::Building);
-			break;
+		case EEnsureResult::Building: Table.SetState(Slot, EAssetState::Building); break;
 		case EEnsureResult::Ready:
 			Table.SetState(Slot, EAssetState::Queued);   // reads the new locations in the next round
 			break;
@@ -1693,7 +1774,9 @@ void CStreamableManager::SImpl::OnReadFailure (HAsset Slot, SSlotLoad& Load, FSt
 		{
 			FString why;
 			(void)Provider->GetFailure(Table.GetId64(Slot), why);
-			PendFailure(Slot, Load, Load001, FString::Format("its rebuild after a failed DDC read failed: {}", why.IsEmpty() ? FString(Error) : why),
+			PendFailure(
+				Slot, Load, Load001,
+				FString::Format("its rebuild after a failed DDC read failed: {}", why.IsEmpty() ? FString(Error) : why),
 				EFailCause::Build);
 			break;
 		}
@@ -1733,12 +1816,13 @@ void CStreamableManager::SImpl::SubmitDecode (HAsset Slot, SSlotLoad& Load, std:
 	job->TypeEpoch = Load.TypeEpoch;
 	Table.SetState(Slot, EAssetState::Decoding);
 	std::shared_ptr<SManagerLink> link = Link;
-	const uint64 sequence = Pool.Submit(ToWorkPriority(Load.Priority), Load.DecodeGroup, [job] () { pipeline::RunDecode(*job); },
+	const uint64 sequence = Pool.Submit(
+		ToWorkPriority(Load.Priority), Load.DecodeGroup, [job] () { pipeline::RunDecode(*job); },
 		[back = SDecodeReturn(job, link), token = SDecodeToken(link)] () mutable
-		{
-			// The owner thread, inside whoever pumps the pool: only queued here, handled in the manager's next round.
-			back.HandOver(false);
-		});
+	{
+		// The owner thread, inside whoever pumps the pool: only queued here, handled in the manager's next round.
+		back.HandOver(false);
+	});
 	if (sequence == 0u)
 	{
 		// The pool is draining (a barrier): the load reads again once it is over.
@@ -1773,12 +1857,16 @@ void CStreamableManager::SImpl::PublishTransientNow (HAsset Slot)
 		if (job.bReadFailure)
 		{
 			DiscardDecodeJob(job);
-			PendFailure(Slot, load, Load001, FString::Format("its chunks failed to decode: {}", job.ReadError), EFailCause::Load);
+			PendFailure(
+				Slot, load, Load001, FString::Format("its chunks failed to decode: {}", job.ReadError),
+				EFailCause::Load);
 		}
 		else if (job.Result != EDecodeResult::Ok)
 		{
 			const uint32 code = job.Output.ErrorCode != 0u ? job.Output.ErrorCode : Load001;
-			FString text = job.Output.ErrorText.IsEmpty() ? FString("decode failed") : FString::Format("decode failed: {}", job.Output.ErrorText);
+			FString text = job.Output.ErrorText.IsEmpty()
+				? FString("decode failed")
+				: FString::Format("decode failed: {}", job.Output.ErrorText);
 			DiscardDecodeJob(job);
 			PendFailure(Slot, load, code, std::move(text), EFailCause::Load);
 		}
@@ -1799,8 +1887,7 @@ void CStreamableManager::SImpl::PublishTransientNow (HAsset Slot)
 		// for: FindSlot answers each with its slot, whatever its state. FinalizeOne looks the record up itself: the call may
 		// end the load, so load is not used past this.
 		while (FinalizeOne(Slot, 0.0))
-		{
-		}
+		{}
 	}
 	(void)UpdateRequests();   // its request completes now: IsComplete on return
 }
@@ -1818,7 +1905,8 @@ uint32 CStreamableManager::SImpl::ProcessDecodeResults ()
 	{
 		pipeline::SDecodeJob& job = *entry.Job;
 		SSlotLoad* load = LoadOf(job.Slot);
-		if (load == nullptr || Table.GetLoadEpoch(job.Slot) != job.LoadEpoch || Table.GetState(job.Slot) != EAssetState::Decoding)
+		if (load == nullptr || Table.GetLoadEpoch(job.Slot) != job.LoadEpoch
+			|| Table.GetState(job.Slot) != EAssetState::Decoding)
 		{
 			DiscardDecodeJob(job);   // stale (V18): its blocks freed, its worker-built payload destroyed
 			continue;
@@ -1839,7 +1927,9 @@ uint32 CStreamableManager::SImpl::ProcessDecodeResults ()
 		else if (job.Result != EDecodeResult::Ok)
 		{
 			const uint32 code = job.Output.ErrorCode != 0u ? job.Output.ErrorCode : Load001;
-			FString text = job.Output.ErrorText.IsEmpty() ? FString("decode failed") : FString::Format("decode failed: {}", job.Output.ErrorText);
+			FString text = job.Output.ErrorText.IsEmpty()
+				? FString("decode failed")
+				: FString::Format("decode failed: {}", job.Output.ErrorText);
 			DiscardDecodeJob(job);   // a Decode that failed after it built a payload
 			PendFailure(job.Slot, *load, code, std::move(text), EFailCause::Load);
 		}
@@ -1853,8 +1943,14 @@ uint32 CStreamableManager::SImpl::ProcessDecodeResults ()
 	return handled;
 }
 
-void CStreamableManager::SImpl::DiscardOutput (HAsset Slot, const IAssetType* Type, SDecodeOutput& Output, uint64 TypeEpoch, SAssetId64 Id,
-	EAssetTypeIndex AssetType, reflect::TypeId ReflectedType)
+void CStreamableManager::SImpl::DiscardOutput (
+	HAsset Slot,
+	const IAssetType* Type,
+	SDecodeOutput& Output,
+	uint64 TypeEpoch,
+	SAssetId64 Id,
+	EAssetTypeIndex AssetType,
+	reflect::TypeId ReflectedType)
 {
 	// An output of the old epoch is discarded inside the barrier (Discard, ReleaseImage): the image is still mapped and its
 	// types bound until ReleaseModule, so its type's Unload - the old code - still destroys what the worker built (a
@@ -1882,7 +1978,9 @@ void CStreamableManager::SImpl::DiscardLoadOutput (HAsset Slot, SSlotLoad& Load)
 	{
 		Load.Output->WorkerPayload = nullptr;   // a Finalize adopted it: it is the load's Payload, unloaded as that
 	}
-	DiscardOutput(Slot, Load.Type, *Load.Output, Load.TypeEpoch, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot));
+	DiscardOutput(
+		Slot, Load.Type, *Load.Output, Load.TypeEpoch, Table.GetId64(Slot), Table.GetAssetType(Slot),
+		Table.GetType(Slot));
 	Load.Output.reset();
 }
 
@@ -1952,7 +2050,8 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				order.push_back(index);
 			}
 		}
-		std::sort(order.begin(), order.end(), [&] (uint32 A, uint32 B) { return Loads[A].OrderKey < Loads[B].OrderKey; });
+		std::sort(
+			order.begin(), order.end(), [&] (uint32 A, uint32 B) { return Loads[A].OrderKey < Loads[B].OrderKey; });
 		for (const uint32 index : order)
 		{
 			const HAsset slot = Table.GetHandle(index);
@@ -1983,8 +2082,7 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				continue;
 			}
 			while (FinalizeOne(slot, 0.0))   // it may end the load: load is not used past this
-			{
-			}
+			{}
 			++finalized;
 		}
 		return finalized;
@@ -2035,7 +2133,8 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 	for (const uint32 index : ActiveLoads)
 	{
 		const EAssetState state = Table.GetState(Table.GetHandle(index));
-		if ((state == EAssetState::WaitingDeps || state == EAssetState::Finalizing) && (!bTargets || needed.contains(index)))
+		if ((state == EAssetState::WaitingDeps || state == EAssetState::Finalizing)
+			&& (!bTargets || needed.contains(index)))
 		{
 			order.push_back(index);
 		}
@@ -2112,8 +2211,8 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	Table.SetState(Slot, EAssetState::Finalizing);
 	SFinalizeContext context;
 	context.Slot = Slot;
-	context.Owner = OwnerOf(Slot);          // decision 19: a shadow finalizes for the slot it swaps into
-	context.IssueOrder = active->OrderKey;  // decision 7: the load's place in issue order
+	context.Owner = OwnerOf(Slot);           // decision 19: a shadow finalizes for the slot it swaps into
+	context.IssueOrder = active->OrderKey;   // decision 7: the load's place in issue order
 	context.Id = Table.GetId64(Slot);
 	context.AssetType = Table.GetAssetType(Slot);
 	context.Type = Table.GetType(Slot);
@@ -2171,7 +2270,9 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 		if (load.Payload != nullptr)
 		{
 			// Still pinned: a cancel inside this Unload passes the slot by as well.
-			SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false, context.Owner, false };
+			SUnloadContext unload {
+				Slot, context.Id, context.AssetType, context.Type, false, false, context.Owner, false
+			};
 			++NoWaitDepth;
 			load.Type->Unload(load.Payload, unload);
 			--NoWaitDepth;
@@ -2179,7 +2280,9 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 		}
 		load.bPendingFailure = true;
 		load.FailCode = context.ErrorCode != 0u ? context.ErrorCode : Load001;
-		load.FailText = context.ErrorText.IsEmpty() ? FString("finalize failed") : FString::Format("finalize failed: {}", context.ErrorText);
+		load.FailText = context.ErrorText.IsEmpty()
+			? FString("finalize failed")
+			: FString::Format("finalize failed: {}", context.ErrorText);
 		load.FailCause = EFailCause::Load;
 	}
 	if (bPinned)
@@ -2188,14 +2291,9 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	}
 	switch (result)
 	{
-		case EFinalizeResult::Done:
-			Publish(Slot, load);
-			return false;
-		case EFinalizeResult::Continue:
-			++load.FinalizeSteps;
-			return true;
-		case EFinalizeResult::Failed:
-			break;
+		case EFinalizeResult::Done: Publish(Slot, load); return false;
+		case EFinalizeResult::Continue: ++load.FinalizeSteps; return true;
+		case EFinalizeResult::Failed: break;
 	}
 	FailSlot(Slot, load);
 	return false;
@@ -2206,7 +2304,8 @@ void CStreamableManager::SImpl::Publish (HAsset Slot, SSlotLoad& Load)
 	// What the finalized payload is made from (M9a amendment G4): the epoch its decode ran in, each resolution once.
 	Load.From.TypeEpoch = Load.TypeEpoch;
 	std::sort(Load.From.Resolved.begin(), Load.From.Resolved.end());
-	Load.From.Resolved.erase(std::unique(Load.From.Resolved.begin(), Load.From.Resolved.end()), Load.From.Resolved.end());
+	Load.From.Resolved.erase(
+		std::unique(Load.From.Resolved.begin(), Load.From.Resolved.end()), Load.From.Resolved.end());
 	if (Load.ShadowOf.IsValid())
 	{
 		FinishShadow(Slot, Load);   // a reload: its payload waits for the swap in step 7 (decision 37)
@@ -2249,7 +2348,11 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	Load.bRetiredUnreplaced = false;   // Failed is listed below
 	Load.From = SLoadedFrom {};        // no payload: its placeholder (M9a amendment G4)
 	ChargeSlot(Slot, Load, 0u);
-	Table.SetPayload(Slot, Load.Type != nullptr ? Load.Type->GetPlaceholder(EPlaceholder::Failed, Table.GetType(Slot), Load.RowType) : nullptr);
+	Table.SetPayload(
+		Slot,
+		Load.Type != nullptr
+			? Load.Type->GetPlaceholder(EPlaceholder::Failed, Table.GetType(Slot), Load.RowType)
+			: nullptr);
 	Table.SetErrorText(Slot, Load.FailText);
 	Table.SetState(Slot, EAssetState::Failed);
 	const uint32 version = Table.BumpContentVersion(Slot);
@@ -2264,8 +2367,9 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	++Totals.FailedTotal;
 	// Once per failed load, with its instigator chain (§8.9); silent after that until the asset changes. No path names a
 	// transient, so its line names the code that registered it.
-	log::Error(log::Assets, "{} {}: {}", FormatDiagnosticCode(Load.FailCode), Load.bTransient ? DescribeTransient(*this, Slot) : InstigatorChain(Slot),
-		Load.FailText);
+	log::Error(
+		log::Assets, "{} {}: {}", FormatDiagnosticCode(Load.FailCode),
+		Load.bTransient ? DescribeTransient(*this, Slot) : InstigatorChain(Slot), Load.FailText);
 }
 
 
@@ -2333,8 +2437,9 @@ void CStreamableManager::SImpl::ReviveCachedWithRefs ()
 	for (const uint32 index : cached)
 	{
 		const HAsset slot = Table.GetHandle(index);
-		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Cached && (Table.GetCount(slot, ESlotCount::Public) != 0u
-			|| Table.GetCount(slot, ESlotCount::Private) != 0u || Table.GetCount(slot, ESlotCount::InFlight) != 0u))
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Cached
+			&& (Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
+				|| Table.GetCount(slot, ESlotCount::InFlight) != 0u))
 		{
 			ReviveHeldCached(slot);
 		}
@@ -2353,6 +2458,7 @@ void CStreamableManager::SImpl::DrainChangedFeeds ()
 		Provider->DrainChanged([this] (SAssetId64 Id) { OnAssetChanged(Id); });
 	}
 }
+
 
 namespace
 {
@@ -2418,6 +2524,7 @@ void RestartInItsIssueOrder (CStreamableManager::SImpl& Impl, HAsset Slot)
 }
 }
 
+
 void CStreamableManager::SImpl::DeferWaitChanges ()
 {
 	// Decision 52: a wait commits registry deltas (and the provider builds) so a LoadNow finds its own record. A slot made
@@ -2446,8 +2553,8 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 		NoteCatalogChange(Id);   // its bundles: the requests that read them follow in the next full Pump, never in a wait
 		const HAsset slot = Table.Find(Id);
 		const SSlotLoad* const load = LoadOf(slot);
-		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building && load != nullptr && load->Type != nullptr && !load->bRevive
-			&& !load->bReserved && !load->bTransient)
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building && load != nullptr
+			&& load->Type != nullptr && !load->bRevive && !load->bReserved && !load->bTransient)
 		{
 			if (std::find(restart.begin(), restart.end(), slot) == restart.end())
 			{
@@ -2477,7 +2584,8 @@ void CStreamableManager::SImpl::ApplyWaitChanges ()
 	for (const SDeferredChange& change : changes)
 	{
 		// Still the slot the change found, on the same load: a load started since read the new data.
-		if (Table.IsLive(change.Slot) && Table.GetLoadEpoch(change.Slot) == change.LoadEpoch && Table.Find(change.Id) == change.Slot)
+		if (Table.IsLive(change.Slot) && Table.GetLoadEpoch(change.Slot) == change.LoadEpoch
+			&& Table.Find(change.Id) == change.Slot)
 		{
 			OnAssetChanged(change.Id);
 		}
@@ -2495,7 +2603,7 @@ void CStreamableManager::SImpl::OnAssetChanged (SAssetId64 Id)
 	if (load->bReserved)
 	{
 		return;   // nothing read yet: its load, once admitted, reads the new data (or fails before it reads, if the asset went or
-		          // now has another type: AdvanceLoads)
+				  // now has another type: AdvanceLoads)
 	}
 	const bool bHeld = Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
 		|| Table.GetCount(slot, ESlotCount::InFlight) != 0u;
@@ -2566,8 +2674,8 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 		{
 			continue;
 		}
-		const bool bHeld = Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
-			|| Table.GetCount(slot, ESlotCount::InFlight) != 0u;
+		const bool bHeld = Table.GetCount(slot, ESlotCount::Public) != 0u
+			|| Table.GetCount(slot, ESlotCount::Private) != 0u || Table.GetCount(slot, ESlotCount::InFlight) != 0u;
 		switch (Table.GetState(slot))
 		{
 			case EAssetState::Ready:
@@ -2600,8 +2708,7 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 					RestartInItsIssueOrder(*this, slot);
 				}
 				break;
-			default:
-				break;   // Cached (reloaded once revived), Registered, Unbound: their next load reads the new data
+			default: break;   // Cached (reloaded once revived), Registered, Unbound: their next load reads the new data
 		}
 	}
 }
@@ -2623,8 +2730,11 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 	{
 		// The slot's type columns are fixed: an asset that went or now has another type cannot swap into it. The old payload
 		// serves until it is released (it is stale, so it is freed then, not Cached) and a request loads the new one.
-		log::Error(log::Assets, "{} {}: its asset changed into one this slot cannot hold (removed, or now another type); the old payload stays "
-			"until it is released", FormatDiagnosticCode(Load001), InstigatorChain(Slot));
+		log::Error(
+			log::Assets,
+			"{} {}: its asset changed into one this slot cannot hold (removed, or now another type); the old payload stays "
+			"until it is released",
+			FormatDiagnosticCode(Load001), InstigatorChain(Slot));
 		return;
 	}
 
@@ -2648,7 +2758,9 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 	const HAsset shadow = Table.CreateSlot(init);
 	if (!shadow.IsValid())
 	{
-		log::Error(log::Assets, "the slot table refused a slot for the reload of {}: it is full ({} slots)", DebugNameOf(id), Table.GetCapacity());
+		log::Error(
+			log::Assets, "the slot table refused a slot for the reload of {}: it is full ({} slots)", DebugNameOf(id),
+			Table.GetCapacity());
 		return;
 	}
 	NewLoadRecord(shadow, type, rowType).ShadowOf = Slot;
@@ -2710,8 +2822,9 @@ void CStreamableManager::SImpl::FailShadow (HAsset Shadow, SSlotLoad& Load)
 	// Decision 37: a failed reload keeps the old payload and logs once; the slot stays marked changed, so once released it
 	// is freed rather than Cached and its next load tries the new data again.
 	const HAsset slot = Load.ShadowOf;
-	log::Error(log::Assets, "{} {}: its reload failed and the old payload stays: {}", FormatDiagnosticCode(Load.FailCode != 0u ? Load.FailCode : Load001),
-		InstigatorChain(slot), Load.FailText);
+	log::Error(
+		log::Assets, "{} {}: its reload failed and the old payload stays: {}",
+		FormatDiagnosticCode(Load.FailCode != 0u ? Load.FailCode : Load001), InstigatorChain(slot), Load.FailText);
 	++Totals.FailedTotal;
 	FreeShadow(Shadow);
 }
@@ -2732,8 +2845,10 @@ void CStreamableManager::SImpl::FreeShadow (HAsset Shadow)
 		// A finalized shadow's payload, never swapped in.
 		// Decision 19: Owner is the slot it would have swapped into, so a type keyed by it (the GpuTextures pool) drops the
 		// queued replacement and leaves the published payload alone.
-		SUnloadContext context { Shadow, Table.GetId64(Shadow), Table.GetAssetType(Shadow), Table.GetType(Shadow), false, false, OwnerOf(Shadow),
-			false };
+		SUnloadContext context {
+			Shadow, Table.GetId64(Shadow), Table.GetAssetType(Shadow), Table.GetType(Shadow), false, false,
+			OwnerOf(Shadow), false
+		};
 		++NoWaitDepth;
 		load->Type->Unload(load->Payload, context);
 		--NoWaitDepth;
@@ -2799,9 +2914,10 @@ bool CStreamableManager::SImpl::IsUnchangedReload (HAsset Shadow, const SSlotLoa
 	for (uint32 i = 0u; i < from.Values.size(); ++i)
 	{
 		SIoChunkLocation location;
-		const SIoChunkId chunk = SIoChunkId::Make(id, static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk);
-		if (!Dispatcher.ResolveChunk(chunk, location) || location.IsMemory() || location.RawHash != from.Values[i].RawHash
-			|| location.RawSize != from.Values[i].RawSize)
+		const SIoChunkId chunk =
+			SIoChunkId::Make(id, static_cast<uint16>(i), i == 0u ? EIoChunkKind::Header : EIoChunkKind::Bulk);
+		if (!Dispatcher.ResolveChunk(chunk, location) || location.IsMemory()
+			|| location.RawHash != from.Values[i].RawHash || location.RawSize != from.Values[i].RawSize)
 		{
 			return false;   // other bytes (or a transient build's blocks): a real reload
 		}
@@ -2816,7 +2932,9 @@ void CStreamableManager::SImpl::ApplySwaps ()
 	// into the old payload were valid until this full Pump (§8.3); handles and TAssetPtrs stay valid (§9.1).
 	std::vector<HAsset> swaps;
 	swaps.swap(PendingSwaps);
-	std::sort(swaps.begin(), swaps.end(), [&] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
+	std::sort(
+		swaps.begin(), swaps.end(),
+		[&] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
 	for (const HAsset shadow : swaps)
 	{
 		SSlotLoad* load = LoadOf(shadow);
@@ -2857,7 +2975,9 @@ void CStreamableManager::SImpl::ApplySwaps ()
 		if (old != nullptr && owner->Type != nullptr)
 		{
 			// Decision 19: the old payload of a swap (bSwapped), with its own slot as Owner.
-			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), false, false, slot, true };
+			SUnloadContext context {
+				slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), false, false, slot, true
+			};
 			++NoWaitDepth;
 			owner->Type->Unload(old, context);
 			--NoWaitDepth;
@@ -2926,7 +3046,9 @@ void CStreamableManager::SImpl::StopInFlight (HAsset Slot, SSlotLoad& Load)
 	}
 	if (Load.Payload != nullptr && Load.Type != nullptr)
 	{
-		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
+		SUnloadContext context {
+			Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false
+		};
 		++NoWaitDepth;
 		Load.Type->Unload(Load.Payload, context);
 		--NoWaitDepth;
@@ -2970,7 +3092,8 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 	// Decision 53: something queued, building, reading, decoding, open-pending or about to finalize, or a catalog,
 	// provider or pool that can still change what the wait waits for - and, for a Frame-scope wait whose rounds are full
 	// Pumps, changes to publish, reloads to start, shadows to swap and retired payloads to unload.
-	if (Scope == EPumpScope::Frame && (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty() || !RetiredPayloads.empty()))
+	if (Scope == EPumpScope::Frame
+		&& (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty() || !RetiredPayloads.empty()))
 	{
 		return true;
 	}
@@ -2983,8 +3106,7 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 			case EAssetState::Queued:
 			case EAssetState::Building:
 			case EAssetState::Reading:
-			case EAssetState::Decoding:
-				return true;
+			case EAssetState::Decoding: return true;
 			case EAssetState::WaitingDeps:
 			case EAssetState::Finalizing:
 				if (load.bPendingFailure || AreDepsSettled(load))
@@ -2992,11 +3114,11 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 					return true;
 				}
 				break;
-			default:
-				break;
+			default: break;
 		}
 	}
-	if (!DecodeDone.empty() || Link->DecodesInFlight.load(std::memory_order_relaxed) != 0u || !Dispatcher.IsIdle() || !Pool.IsIdle())
+	if (!DecodeDone.empty() || Link->DecodesInFlight.load(std::memory_order_relaxed) != 0u || !Dispatcher.IsIdle()
+		|| !Pool.IsIdle())
 	{
 		return true;
 	}
@@ -3012,7 +3134,8 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		const SRequest* request = GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Unresolved == 0u)
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u
+			|| request->Unresolved == 0u)
 		{
 			continue;
 		}
@@ -3027,7 +3150,7 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 	return false;
 }
 
-bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds, EPumpScope Scope)
+bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds, EPumpScope Scope)
 {
 	frt_assert(IsMainThread());
 	frt_assert(!jobs::CWorkerPool::IsWorkerThread());
@@ -3037,7 +3160,11 @@ bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool ()> Done, double Ti
 	frt_assert(bWaitAllowedHere);
 	struct SInWait
 	{
-		explicit SInWait (uint32& InDepth) noexcept : Depth(InDepth) { ++Depth; }
+		explicit SInWait (uint32& InDepth) noexcept
+			: Depth(InDepth)
+		{
+			++Depth;
+		}
 		~SInWait () { --Depth; }
 		uint32& Depth;
 	};
@@ -3081,7 +3208,7 @@ bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool ()> Done, double Ti
 	}
 }
 
-bool CStreamableManager::SImpl::PumpUntilInFrames (TFunctionRef<bool ()> Done, double TimeoutSeconds)
+bool CStreamableManager::SImpl::PumpUntilInFrames (TFunctionRef<bool()> Done, double TimeoutSeconds)
 {
 	// See LoadPipeline.h; PumpUntil checked that no Pump runs.
 	const double deadline = TimeoutSeconds >= 0.0 ? NowSeconds() + TimeoutSeconds : -1.0;
@@ -3153,10 +3280,14 @@ void CStreamableManager::SImpl::LogCannotProgress (EPumpScope Scope) const
 	FString fullPumpWork;
 	if (Scope == EPumpScope::Wait && (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty()))
 	{
-		fullPumpWork = FString::Format("; {} undelivered change(s), {} queued reload(s) and {} finalized reload(s) wait for a full Pump "
-			"(a Frame-scope PumpUntil runs full Pumps)", Pending.size(), ReloadQueue.size(), PendingSwaps.size());
+		fullPumpWork = FString::Format(
+			"; {} undelivered change(s), {} queued reload(s) and {} finalized reload(s) wait for a full Pump "
+			"(a Frame-scope PumpUntil runs full Pumps)",
+			Pending.size(), ReloadQueue.size(), PendingSwaps.size());
 	}
-	log::Warning(log::Assets, "wait cannot progress: nothing is queued, building, reading or decoding that could end it{}\n{}", fullPumpWork, dump);
+	log::Warning(
+		log::Assets, "wait cannot progress: nothing is queued, building, reading or decoding that could end it{}\n{}",
+		fullPumpWork, dump);
 }
 
 void CStreamableManager::SImpl::DeterministicWait ()
@@ -3169,7 +3300,8 @@ void CStreamableManager::SImpl::DeterministicWait ()
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		SRequest* request = GetRequest(index);
-		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && !request->IsComplete() && due(request->IssueFrame))
+		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && !request->IsComplete()
+			&& due(request->IssueFrame))
 		{
 			if (request->Priority < ELoadPriority::High)
 			{
@@ -3323,7 +3455,8 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 
 bool CStreamableManager::SImpl::IsIdle () const
 {
-	if (!ActiveLoads.empty() || !DecodeDone.empty() || !Pending.empty() || !PendingSwaps.empty() || !RetiredPayloads.empty() || !ReloadQueue.empty()
+	if (!ActiveLoads.empty() || !DecodeDone.empty() || !Pending.empty() || !PendingSwaps.empty()
+		|| !RetiredPayloads.empty() || !ReloadQueue.empty()
 		|| Link->DecodesInFlight.load(std::memory_order_relaxed) != 0u)
 	{
 		return false;
@@ -3331,7 +3464,8 @@ bool CStreamableManager::SImpl::IsIdle () const
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		const SRequest* request = GetRequest(index);
-		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && request->Unresolved != 0u)
+		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u
+			&& request->Unresolved != 0u)
 		{
 			return false;
 		}
@@ -3360,11 +3494,14 @@ void CStreamableManager::SImpl::AccountSyncLoad (const FString& Place)
 	}
 	if (SyncPolicy == ESyncLoadPolicy::Fail)
 	{
-		log::Error(log::Assets, "{} a synchronous load outside a loading phase at {} ([Assets] SyncLoadPolicy=Fail)", FormatDiagnosticCode(Load002), Place);
+		log::Error(
+			log::Assets, "{} a synchronous load outside a loading phase at {} ([Assets] SyncLoadPolicy=Fail)",
+			FormatDiagnosticCode(Load002), Place);
 	}
 	else
 	{
-		log::Warning(log::Assets, "{} a synchronous load outside a loading phase at {}", FormatDiagnosticCode(Load002), Place);
+		log::Warning(
+			log::Assets, "{} a synchronous load outside a loading phase at {}", FormatDiagnosticCode(Load002), Place);
 	}
 }
 
@@ -3376,7 +3513,8 @@ SGpuPoolBudgets ComputeGpuPoolBudgets (const SGpuResidencyDesc& Desc) noexcept
 	// The total gives up the DirectStorage staging first; the textures' share is rounded to whole KiB as M8's pool rounded it
 	// (GpuTexturePool.cpp's GetBudgetBytes: 0.7f of 1920 MB is 1344 MB exactly); geometry takes the rest, so nothing is
 	// counted twice or lost to rounding.
-	const uint64 totalMB = Desc.DeterministicGpuBudgetMB > Desc.IoStagingMB ? Desc.DeterministicGpuBudgetMB - Desc.IoStagingMB : 0u;
+	const uint64 totalMB =
+		Desc.DeterministicGpuBudgetMB > Desc.IoStagingMB ? Desc.DeterministicGpuBudgetMB - Desc.IoStagingMB : 0u;
 	const uint64 totalBytes = totalMB * 1024u * 1024u;
 	const double kib = static_cast<double>(totalMB) * 1024.0 * static_cast<double>(Desc.GpuTextureShare);
 	const uint64 textures = static_cast<uint64>(std::llround(std::max(kib, 0.0))) * 1024u;
@@ -3389,7 +3527,10 @@ SGpuPoolBudgets ComputeGpuPoolBudgets (const SGpuResidencyDesc& Desc) noexcept
 
 // ---------------- CStreamableManager ----------------
 
-CStreamableHandle CStreamableManager::Request (std::span<const SAssetId64> Ids, ELoadPriority Priority, std::source_location Where)
+CStreamableHandle CStreamableManager::Request (
+	std::span<const SAssetId64> Ids,
+	ELoadPriority Priority,
+	std::source_location Where)
 {
 	std::vector<SRequestEntry> entries;
 	entries.reserve(Ids.size());
@@ -3422,7 +3563,7 @@ HAsset CStreamableManager::LoadNowSlot (SAssetId64 Id, std::source_location Wher
 	return handle.GetSlot(0u);
 }
 
-bool CStreamableManager::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds, EPumpScope Scope)
+bool CStreamableManager::PumpUntil (TFunctionRef<bool()> Done, double TimeoutSeconds, EPumpScope Scope)
 {
 	return Impl->PumpUntil(Done, TimeoutSeconds, Scope);
 }
@@ -3520,13 +3661,17 @@ void CStreamableManager::ExplainResidency (SAssetId64 Id, FString& Out) const
 	}
 	const SSlotRequester requester = impl.Table.GetFirstRequester(slot);
 	const SSlotLoad* load = impl.LoadOf(slot);
-	Out += FString::Format("{}: {}, public {}, private {}, pins {}, ContentVersion {}, {} CpuData byte(s), first requested at {}:{}\n",
+	Out += FString::Format(
+		"{}: {}, public {}, private {}, pins {}, ContentVersion {}, {} CpuData byte(s), first requested at {}:{}\n",
 		impl.DebugNameOf(Id), StateName(impl.Table.GetState(slot)), impl.Table.GetCount(slot, ESlotCount::Public),
-		impl.Table.GetCount(slot, ESlotCount::Private), impl.Table.GetCount(slot, ESlotCount::InFlight), impl.Table.GetContentVersion(slot),
-		impl.CpuPool->GetCharge(slot), requester.File, requester.Line);
-	if (load != nullptr && (impl.Table.GetState(slot) == EAssetState::Ready || impl.Table.GetState(slot) == EAssetState::Cached))
+		impl.Table.GetCount(slot, ESlotCount::Private), impl.Table.GetCount(slot, ESlotCount::InFlight),
+		impl.Table.GetContentVersion(slot), impl.CpuPool->GetCharge(slot), requester.File, requester.Line);
+	if (load != nullptr
+		&& (impl.Table.GetState(slot) == EAssetState::Ready || impl.Table.GetState(slot) == EAssetState::Cached))
 	{
-		Out += FString::Format("  resident since frame {}, last used in frame {}\n", load->PublishFrame, impl.Table.GetLastUsedFrame(slot));
+		Out += FString::Format(
+			"  resident since frame {}, last used in frame {}\n", load->PublishFrame,
+			impl.Table.GetLastUsedFrame(slot));
 	}
 	if (load != nullptr && load->Shadow.IsValid())
 	{
@@ -3548,15 +3693,20 @@ void CStreamableManager::ExplainResidency (SAssetId64 Id, FString& Out) const
 		const bool bHolds = entry != request->Entries.end();
 		const bool bLeaving = request->Expansion != nullptr
 			&& std::any_of(request->Expansion->Leaving.begin(), request->Expansion->Leaving.end(), holdsIt);
-		const bool bPins = request->bPinsHeld && std::find(request->Pins.begin(), request->Pins.end(), slot) != request->Pins.end();
+		const bool bPins =
+			request->bPinsHeld && std::find(request->Pins.begin(), request->Pins.end(), slot) != request->Pins.end();
 		if (bHolds || bLeaving || bPins)
 		{
 			const FString set = request->SetTag != 0u ? detail::GetLoadSetName(request->SetTag) : FString();
-			const FString origin = bHolds ? impl.DescribeOrigin(*request, static_cast<size_t>(entry - request->Entries.begin())) : FString();
-			Out += FString::Format("  request {} ({}{}), issued in frame {}{}{}{}{}{}\n", request->Sequence, request->DebugName,
-				set.IsEmpty() ? FString() : FString::Format(", set {}", set), request->IssueFrame, bHolds ? ": holds it" : "",
-				origin.IsEmpty() ? FString() : FString::Format(" as {}", origin), bLeaving ? ": holds it until its new assets have loaded" : "",
-				bPins ? ": pins it" : "", request->bAdmissionHeld ? " (held by admission control)" : "");
+			const FString origin = bHolds
+				? impl.DescribeOrigin(*request, static_cast<size_t>(entry - request->Entries.begin()))
+				: FString();
+			Out += FString::Format(
+				"  request {} ({}{}), issued in frame {}{}{}{}{}{}\n", request->Sequence, request->DebugName,
+				set.IsEmpty() ? FString() : FString::Format(", set {}", set), request->IssueFrame,
+				bHolds ? ": holds it" : "", origin.IsEmpty() ? FString() : FString::Format(" as {}", origin),
+				bLeaving ? ": holds it until its new assets have loaded" : "", bPins ? ": pins it" : "",
+				request->bAdmissionHeld ? " (held by admission control)" : "");
 		}
 	}
 	for (uint32 index = 0u; index < impl.Loads.size(); ++index)
@@ -3566,7 +3716,8 @@ void CStreamableManager::ExplainResidency (SAssetId64 Id, FString& Out) const
 		if (owner.Generation != 0u && owner.Generation == ownerSlot.Generation && owner.bPrivateRefsHeld
 			&& std::find(owner.Deps.begin(), owner.Deps.end(), slot) != owner.Deps.end())
 		{
-			Out += FString::Format("  owner {} ({}{}): a hard reference\n", impl.DebugNameOf(impl.Table.GetId64(ownerSlot)),
+			Out += FString::Format(
+				"  owner {} ({}{}): a hard reference\n", impl.DebugNameOf(impl.Table.GetId64(ownerSlot)),
 				owner.ShadowOf.IsValid() ? FString("its reload") : FString(StateName(impl.Table.GetState(ownerSlot))),
 				owner.PublishFrame != 0u ? FString::Format(" since frame {}", owner.PublishFrame) : FString());
 		}
@@ -3576,16 +3727,19 @@ void CStreamableManager::ExplainResidency (SAssetId64 Id, FString& Out) const
 void CStreamableManager::DumpLoaded (FString& Out) const
 {
 	const SImpl& impl = *Impl;
-	Out += FString::Format("[assets] {} slot(s), {} open request(s), {} load(s) in flight, CpuData {} of {} byte(s), soft cache {} slot(s) of {} "
-		"byte(s), {} request(s) held by admission\n", impl.Table.GetLiveCount(), impl.OpenRequests, impl.ActiveLoads.size(),
-		impl.CpuPool->GetResidentBytes(), impl.CpuPool->GetBudgetBytes(), impl.CachedSlots.size(), impl.CpuPool->GetSoftCacheBytes(),
+	Out += FString::Format(
+		"[assets] {} slot(s), {} open request(s), {} load(s) in flight, CpuData {} of {} byte(s), soft cache {} slot(s) of {} "
+		"byte(s), {} request(s) held by admission\n",
+		impl.Table.GetLiveCount(), impl.OpenRequests, impl.ActiveLoads.size(), impl.CpuPool->GetResidentBytes(),
+		impl.CpuPool->GetBudgetBytes(), impl.CachedSlots.size(), impl.CpuPool->GetSoftCacheBytes(),
 		impl.CountHeldRequests());
 	// By slot index, how the bundle requests came to hold it: " as bundle UI of Weapon:Rifle (MyGame.cpp:142)".
 	std::unordered_map<uint32, FString> origins;
 	for (uint32 index = 0u; index < impl.RequestHighWater && impl.OpenExpansions != 0u; ++index)
 	{
 		const SRequest* const request = impl.GetRequest(index);
-		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Expansion == nullptr)
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u
+			|| request->Expansion == nullptr)
 		{
 			continue;
 		}
@@ -3594,7 +3748,8 @@ void CStreamableManager::DumpLoaded (FString& Out) const
 			const FString origin = request->Entries[i].bRefHeld ? impl.DescribeOrigin(*request, i) : FString();
 			if (!origin.IsEmpty())
 			{
-				origins[request->Entries[i].Slot.Index] += FString::Format(" as {} ({})", origin, SImpl::DescribeRequester(*request));
+				origins[request->Entries[i].Slot.Index] +=
+					FString::Format(" as {} ({})", origin, SImpl::DescribeRequester(*request));
 			}
 		}
 	}
@@ -3610,13 +3765,20 @@ void CStreamableManager::DumpLoaded (FString& Out) const
 			sets += detail::GetLoadSetName(set);
 		}
 		const auto origin = origins.find(Slot.Index);
-		Out += FString::Format("  {} [{}] {}{} public {} private {} pins {} cv {} bytes {} used {}{}{}{}{}\n", impl.DebugNameOf(impl.Table.GetId64(Slot)),
-			impl.Types.IsValid(assetType) ? FString(impl.Types.Get(assetType).Name) : FString("?"), StateName(impl.Table.GetState(Slot)),
-			load != nullptr && load->ShadowOf.IsValid() ? FString(" (a reload)") : FString(), impl.Table.GetCount(Slot, ESlotCount::Public),
-			impl.Table.GetCount(Slot, ESlotCount::Private), impl.Table.GetCount(Slot, ESlotCount::InFlight), impl.Table.GetContentVersion(Slot),
-			impl.CpuPool->GetCharge(Slot), impl.Table.GetLastUsedFrame(Slot), sets, origin != origins.end() ? origin->second : FString(),
+		Out += FString::Format(
+			"  {} [{}] {}{} public {} private {} pins {} cv {} bytes {} used {}{}{}{}{}\n",
+			impl.DebugNameOf(impl.Table.GetId64(Slot)),
+			impl.Types.IsValid(assetType) ? FString(impl.Types.Get(assetType).Name) : FString("?"),
+			StateName(impl.Table.GetState(Slot)),
+			load != nullptr && load->ShadowOf.IsValid() ? FString(" (a reload)") : FString(),
+			impl.Table.GetCount(Slot, ESlotCount::Public), impl.Table.GetCount(Slot, ESlotCount::Private),
+			impl.Table.GetCount(Slot, ESlotCount::InFlight), impl.Table.GetContentVersion(Slot),
+			impl.CpuPool->GetCharge(Slot), impl.Table.GetLastUsedFrame(Slot), sets,
+			origin != origins.end() ? origin->second : FString(),
 			requester.IsSet() ? FString::Format(" from {}:{}", requester.File, requester.Line) : FString(),
-			impl.Table.GetErrorText(Slot).IsEmpty() ? FString() : FString::Format(" ({})", impl.Table.GetErrorText(Slot)));
+			impl.Table.GetErrorText(Slot).IsEmpty()
+				? FString()
+				: FString::Format(" ({})", impl.Table.GetErrorText(Slot)));
 	});
 }
 
@@ -3707,7 +3869,7 @@ void CStreamableManager::CEngineAccess::OnModuleLoaded ()
 	}
 }
 
-void CStreamableManager::CEngineAccess::SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook)
+void CStreamableManager::CEngineAccess::SetDirtyDocumentsHook (TUniqueFunction<void()> Hook)
 {
 	Manager.Impl->DirtyDocumentsHook = std::move(Hook);
 }
@@ -3731,8 +3893,9 @@ uint32 CStreamableManager::CEngineAccess::ReportLeaks (FString& Out) const
 			sets += sets.IsEmpty() ? FString(", held by set ") : FString(", ");
 			sets += detail::GetLoadSetName(set);
 		}
-		Out += FString::Format("[assets] leaked {} public ref(s) of {} (first requested at {}:{}{})\n", refs, impl.DebugNameOf(impl.Table.GetId64(Slot)),
-			requester.File, requester.Line, sets);
+		Out += FString::Format(
+			"[assets] leaked {} public ref(s) of {} (first requested at {}:{}{})\n", refs,
+			impl.DebugNameOf(impl.Table.GetId64(Slot)), requester.File, requester.Line, sets);
 	});
 	return leaked;
 }
@@ -3813,12 +3976,15 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 			impl.ChargeSlot(slot, *load, 0u);
 			if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 			{
-				SUnloadContext context { slot, impl.Table.GetId64(slot), impl.Table.GetAssetType(slot), impl.Table.GetType(slot), false, true,
-					impl.OwnerOf(slot), false };
+				SUnloadContext context {
+					slot, impl.Table.GetId64(slot), impl.Table.GetAssetType(slot), impl.Table.GetType(slot), false,
+					true, impl.OwnerOf(slot), false
+				};
 				++impl.NoWaitDepth;
 				load->Type->Unload(const_cast<void*>(impl.Table.GetPayload(slot)), context);
 				--impl.NoWaitDepth;
-				impl.Table.SetPayload(slot, load->Type->GetPlaceholder(EPlaceholder::Loading, impl.Table.GetType(slot), load->RowType));
+				impl.Table.SetPayload(
+					slot, load->Type->GetPlaceholder(EPlaceholder::Loading, impl.Table.GetType(slot), load->RowType));
 				impl.Table.SetState(slot, EAssetState::Registered);
 				++unloaded;
 			}
@@ -3865,7 +4031,8 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 	// Slots nobody holds go; those a leaked ref still holds keep a placeholder until CSlotTable::ShutDown.
 	for (const HAsset slot : slots)
 	{
-		if (impl.Table.IsLive(slot) && impl.Table.GetCount(slot, ESlotCount::Public) == 0u && impl.Table.GetCount(slot, ESlotCount::Private) == 0u
+		if (impl.Table.IsLive(slot) && impl.Table.GetCount(slot, ESlotCount::Public) == 0u
+			&& impl.Table.GetCount(slot, ESlotCount::Private) == 0u
 			&& impl.Table.GetCount(slot, ESlotCount::InFlight) == 0u)
 		{
 			if (SSlotLoad* load = impl.LoadOf(slot))

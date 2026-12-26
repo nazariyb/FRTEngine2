@@ -33,11 +33,13 @@ const FStringView Ammo =
 
 SDriveResult LoadAmmo (CTypeDriver& Driver, reflect::TypeId PodRow)
 {
-	CFakeBuildContext context(Ammo, "/Project/Data/Ammo.frt", MakeGuid(TableGuid), reflect::core_types::Get().DataTable, PodRow);
+	CFakeBuildContext context(
+		Ammo, "/Project/Data/Ammo.frt", MakeGuid(TableGuid), reflect::core_types::Get().DataTable, PodRow);
 	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), context);
 	EXPECT_TRUE(header.has_value()) << context.Describe().CStr();
 	const std::vector<std::vector<uint8>> chunks { header.value_or(std::vector<uint8> {}) };
-	return Driver.Load(GetDataTableType(), chunks, SAssetId { MakeGuid(TableGuid), 0u }, EAssetTypeIndex::DataTable,
+	return Driver.Load(
+		GetDataTableType(), chunks, SAssetId { MakeGuid(TableGuid), 0u }, EAssetTypeIndex::DataTable,
 		reflect::core_types::Get().DataTable, PodRow);
 }
 }
@@ -62,7 +64,8 @@ TEST(DataTableTest, ARowReferenceFindsItsRowInTheLoadedTableThroughTheSlotTable)
 	const TRowRef<SPodRow> byKey { TableId(), RowIdOf("Pinned") };
 	EXPECT_EQ(byKey.Get(), pinned.Get());
 	EXPECT_EQ((TRowRef<SPodRow> { TableId(), RowIdOf("Missing") }.Get()), nullptr);
-	EXPECT_EQ((TRowRef<SPodRow> { SAssetId64 { 0x1u }, RowIdOf("Heavy") }.Get()), nullptr) << "no slot holds that table";
+	EXPECT_EQ((TRowRef<SPodRow> { SAssetId64 { 0x1u }, RowIdOf("Heavy") }.Get()), nullptr)
+		<< "no slot holds that table";
 	const TSoftRowRef<SPodRow> soft { TableId(), RowIdOf("Light") };
 	ASSERT_NE(soft.Get(), nullptr) << "resident: a soft reference finds it too";
 	EXPECT_EQ(soft.Get()->Damage, 5);
@@ -103,9 +106,12 @@ TEST(DataTableTest, TheEmptyTableOfARowTypeIsOnePlaceholderMadeOnFirstUseAndFree
 	(void)ReleaseTablePlaceholders(false);
 	const reflect::TypeId table = reflect::core_types::Get().DataTable;
 	const IAssetType& type = GetDataTableType();
-	const auto* const loading = static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, types.PodRow));
-	const auto* const failed = static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Failed, table, types.PodRow));
-	const auto* const other = static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, types.GearRow));
+	const auto* const loading =
+		static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, types.PodRow));
+	const auto* const failed =
+		static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Failed, table, types.PodRow));
+	const auto* const other =
+		static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, types.GearRow));
 	ASSERT_NE(loading, nullptr);
 	EXPECT_EQ(loading, failed) << "one empty table per row type";
 	EXPECT_NE(loading, other);
@@ -115,16 +121,19 @@ TEST(DataTableTest, TheEmptyTableOfARowTypeIsOnePlaceholderMadeOnFirstUseAndFree
 	EXPECT_EQ(loading->FindByKey("Heavy"), nullptr);
 	EXPECT_TRUE(loading->FindAll(0u, STagValue::FromInt64(1)).empty());
 	// An empty table whose catalog entry names no row type serves the table of no row type.
-	const auto* const untyped = static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, reflect::InvalidTypeId));
+	const auto* const untyped =
+		static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, reflect::InvalidTypeId));
 	ASSERT_NE(untyped, nullptr);
 	EXPECT_EQ(untyped->GetRowTypeId(), reflect::InvalidTypeId);
 	EXPECT_EQ(untyped->GetCount(), 0u);
 	EXPECT_EQ(GetTablePlaceholderCount(), 3u);
 	EXPECT_EQ(ReleaseTablePlaceholders(true), 0u) << "both row types are bound";
 	types.Scope.Release();
-	EXPECT_EQ(ReleaseTablePlaceholders(true), 2u) << "their module went: step 6 frees them, never the table of no row type";
+	EXPECT_EQ(ReleaseTablePlaceholders(true), 2u)
+		<< "their module went: step 6 frees them, never the table of no row type";
 	EXPECT_EQ(GetTablePlaceholderCount(), 1u);
-	EXPECT_EQ(type.GetPlaceholder(EPlaceholder::Failed, table, reflect::InvalidTypeId), untyped) << "the slots that hold it still may";
+	EXPECT_EQ(type.GetPlaceholder(EPlaceholder::Failed, table, reflect::InvalidTypeId), untyped)
+		<< "the slots that hold it still may";
 	EXPECT_EQ(ReleaseTablePlaceholders(false), 1u) << "ShutDown frees it";
 	EXPECT_EQ(GetTablePlaceholderCount(), 0u);
 }

@@ -19,12 +19,13 @@ namespace
 class CComponentRegistrationEnvironment : public ::testing::Environment
 {
 public:
-	void SetUp() override
+	virtual void SetUp () override
 	{
 		frt::RegisterCoreComponents();
 		frt::graphics::RegisterGraphicsComponents();
 	}
 };
+
 
 // Registered during static init; gtest runs SetUp before the first test.
 const ::testing::Environment* gComponentRegistration =

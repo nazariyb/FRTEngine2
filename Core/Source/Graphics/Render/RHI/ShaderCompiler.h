@@ -24,14 +24,16 @@ struct SShaderDefine
 	FString Value = "1";
 };
 
+
 struct SShaderCompileDesc
 {
 	std::filesystem::path SourcePath;
-	FString EntryPoint;                // empty for libraries
-	FString Profile;                   // e.g. cs_6_6, lib_6_9, vs_6_6
+	FString EntryPoint;                    // empty for libraries
+	FString Profile;                       // e.g. cs_6_6, lib_6_9, vs_6_6
 	std::vector<SShaderDefine> Defines;    // passed to DXC in name order, whatever their order here
 	std::vector<FString> ExtraArguments;   // passed to DXC after the fixed arguments
 };
+
 
 // A file a compile read, and what it read: the BLAKE3-160 and size of the file's bytes as stored -
 // the very bytes DXC was given (after their encoding was detected), so a cache keyed on these hashes
@@ -43,10 +45,11 @@ struct SShaderFileRead
 	uint64 Size = 0u;
 };
 
+
 struct SShaderBinary
 {
 	ComPtr<IDxcBlob> Blob;
-	std::vector<std::filesystem::path> Dependencies; // source + every include actually opened
+	std::vector<std::filesystem::path> Dependencies;   // source + every include actually opened
 	// The source first, then every include it opened, each once (in path order). A compile served from
 	// the shader cache leaves it empty, as it leaves FilesMissing.
 	std::vector<SShaderFileRead> FilesRead;
@@ -63,10 +66,12 @@ struct SShaderBinary
 
 	D3D12_SHADER_BYTECODE GetBytecode () const
 	{
-		return Blob ? D3D12_SHADER_BYTECODE{ Blob->GetBufferPointer(), Blob->GetBufferSize() }
-					: D3D12_SHADER_BYTECODE{ nullptr, 0 };
+		return Blob
+			? D3D12_SHADER_BYTECODE { Blob->GetBufferPointer(), Blob->GetBufferSize() }
+			: D3D12_SHADER_BYTECODE { nullptr, 0 };
 	}
 };
+
 
 // What identifies the DXC a process compiles with (design §14.5): the BLAKE3-160 of dxcompiler.dll and
 // dxil.dll as loaded (dxil.dll validates and signs the DXIL, so it changes the output too) and of
@@ -79,6 +84,7 @@ struct SDxcIdentity
 	hash::SContentHash Dxil;
 	hash::SContentHash VersionText;
 };
+
 
 /**
  * DXC front end. IDxcCompiler3 with an include handler that records every file it opens, so
@@ -113,7 +119,10 @@ public:
 	 * it with their mount paths ("/Engine/Shaders", "/Engine/Shaders/Scene"), so its keys hold exactly
 	 * the command line with no absolute path in it - and cannot drift from what Compile runs.
 	 */
-	std::vector<FString> MakeFixedArguments (FStringView SourceName, FStringView Profile, FStringView RootDir,
+	std::vector<FString> MakeFixedArguments (
+		FStringView SourceName,
+		FStringView Profile,
+		FStringView RootDir,
 		FStringView SourceDir) const;
 
 	// A DXC blob holding a copy of Bytes: a shader the cache read back, handed out like a compiled one.

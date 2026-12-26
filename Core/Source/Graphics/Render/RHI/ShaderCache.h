@@ -98,6 +98,7 @@ inline constexpr FStringLiteral EngineShaderMountPath = "/Engine/Shaders";
 // Its Version field alone.
 [[nodiscard]] FRT_CORE_API assets::SGuid GetShaderDxilBuilderVersion () noexcept;
 
+
 // What the cache did since Init (or ResetCounters).
 struct SShaderCacheCounters
 {
@@ -107,11 +108,12 @@ struct SShaderCacheCounters
 	uint64 Uncached = 0u;           // ... of those, without the cache: none open, no path-free key
 	uint64 Failed = 0u;             // compiles that failed (and wrote nothing)
 	uint64 NotStored = 0u;          // compiled after a miss, but not stored: a file changed meanwhile or could not
-	                                // be read, a write failed
+									// be read, a write failed
 	uint64 VerifyCompiles = 0u;     // hits compiled again by -Ddc:Verify
 	uint64 VerifyMismatches = 0u;   // ... whose DXIL differed from the cached bytes (BUILD002)
 	uint64 Microseconds = 0u;       // spent in Compile: lookups, reads and compiles alike
 };
+
 
 struct SShaderCacheSettings
 {
@@ -122,6 +124,7 @@ struct SShaderCacheSettings
 	// The mount path of the compiler's shader root in keys (tests mount a temporary root the same way).
 	FString RootMountPath = FString(EngineShaderMountPath);
 };
+
 
 // A program's key: the KeyBlob, the StaticKey derived from it, and the main source it hashed.
 struct SShaderCacheKey
@@ -147,7 +150,8 @@ public:
 
 	// The key Compile looks Desc up with: nullopt, with the reason, when it has none (the source cannot
 	// be read or lies outside the shader root, a define is named twice). For tests and diagnostics.
-	[[nodiscard]] std::optional<SShaderCacheKey> MakeKey (const SShaderCompileDesc& Desc,
+	[[nodiscard]] std::optional<SShaderCacheKey> MakeKey (
+		const SShaderCompileDesc& Desc,
 		FString* OutWhyNot = nullptr) const;
 
 	[[nodiscard]] bool IsCaching () const noexcept { return Settings.Cache != nullptr; }
@@ -172,6 +176,7 @@ private:
 		std::atomic<uint64> Microseconds = 0u;
 	};
 
+
 	// The last hash of a file a lookup read, valid while Stat still reports the same size, write time
 	// and identity: a warm start reads each include once, not once per program that includes it. The
 	// trust the registry's scan gives the same three facts (§5.4).
@@ -180,6 +185,7 @@ private:
 		platform::SFileStat Stat;
 		hash::SContentHash Hash;
 	};
+
 
 	// The cache's work for Desc; Compile adds the time it took.
 	SShaderBinary Lookup (const SShaderCompileDesc& Desc);
@@ -192,11 +198,18 @@ private:
 	// be read, an include lies outside the shader root, or the write failed.
 	bool Store (const SShaderCacheKey& Key, const SShaderBinary& Binary, uint64 BuildMs, FStringView Label);
 	// A hit -Ddc:Verify chose: compiled again and compared; the fresh binary when the bytes differ.
-	SShaderBinary VerifyHit (const SShaderCompileDesc& Desc, const SShaderCacheKey& Key, SShaderBinary Hit,
-		const assets::SDdcManifestMatch& Match, FStringView Label);
+	SShaderBinary VerifyHit (
+		const SShaderCompileDesc& Desc,
+		const SShaderCacheKey& Key,
+		SShaderBinary Hit,
+		const assets::SDdcManifestMatch& Match,
+		FStringView Label);
 	// The record's DXIL as a binary, with the watched files of the matched inputs. nullopt when a
 	// recorded input has no path or DXC cannot hold the bytes.
-	std::optional<SShaderBinary> MakeHit (const SShaderCacheKey& Key, const std::vector<uint8>& Dxil, FStringView Log,
+	std::optional<SShaderBinary> MakeHit (
+		const SShaderCacheKey& Key,
+		const std::vector<uint8>& Dxil,
+		FStringView Log,
 		const std::vector<assets::SDdcInput>& Inputs) const;
 	// Whether -Ddc:Verify compiles the program of this Key again.
 	bool IsVerified (const hash::SContentHash& Key) const noexcept;

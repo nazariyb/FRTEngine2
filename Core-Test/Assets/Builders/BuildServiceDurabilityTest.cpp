@@ -119,13 +119,18 @@ namespace
 {
 // ---------------- The route from a test file to the counting builder ----------------
 
+
 // Claims its extension, records frt.Raw (which the test asset types load as models) and names one test builder: ".durable"
 // the counting builder, whose Header value is "counting:" + the source bytes; ".durup" the upstream builder, whose source
 // names the upstreams it reads (TestBuilders.h).
 class CDurableTestImporter final : public IAssetImporter
 {
 public:
-	CDurableTestImporter (FStringLiteral Name, std::span<const FStringLiteral> Extensions, FStringLiteral Builder, FStringView Version)
+	CDurableTestImporter (
+		FStringLiteral Name,
+		std::span<const FStringLiteral> Extensions,
+		FStringLiteral Builder,
+		FStringView Version)
 		: BuilderName(Builder)
 	{
 		Desc.Name = Name;
@@ -135,18 +140,35 @@ public:
 		Desc.bAvailable = true;
 	}
 
-	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { BuilderName, 0u }); }
+	virtual const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	virtual bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override
+	{
+		return true;
+	}
+
+	virtual void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { BuilderName, 0u });
+	}
 
 private:
 	SImporterDesc Desc {};
 	FStringLiteral BuilderName;
 };
+
+
 constexpr FStringLiteral DurableExtensions[] = { ".durable" };
 constexpr FStringLiteral DownstreamExtensions[] = { ".durup" };
-const CDurableTestImporter GDurableImporter("Test.DurableImporter", DurableExtensions, "Test.Counting", "2af2640037d14bc29a28b1a83ac3f82d");
-const CDurableTestImporter GDownstreamImporter("Test.DurableDownstreamImporter", DownstreamExtensions, "Test.Upstream",
+const CDurableTestImporter GDurableImporter(
+	"Test.DurableImporter",
+	DurableExtensions,
+	"Test.Counting",
+	"2af2640037d14bc29a28b1a83ac3f82d");
+const CDurableTestImporter GDownstreamImporter(
+	"Test.DurableDownstreamImporter",
+	DownstreamExtensions,
+	"Test.Upstream",
 	"5be7a2c1d03f4e8a9b6c7d8e9f0a1b2c");
 
 bool RegisterPipeline ()
@@ -161,7 +183,8 @@ bool RegisterPipeline ()
 		}
 		return out;
 	}();
-	const bool bImporters = RegisterGameImporter(GDurableImporter, context) && RegisterGameImporter(GDownstreamImporter, context);
+	const bool bImporters =
+		RegisterGameImporter(GDurableImporter, context) && RegisterGameImporter(GDownstreamImporter, context);
 	const bool bBuilders = CBuilderRegistry::Get().RegisterModule(test::GCountingTestBuilder, context)
 		&& CBuilderRegistry::Get().RegisterModule(test::GUpstreamTestBuilder, context);
 	test::GCountingTestBuilder.ResetBuildCount();
@@ -231,18 +254,14 @@ enum class EDamage : uint8
 	}
 	switch (How)
 	{
-		case EDamage::ZeroFilled:
-			std::fill(bytes.begin(), bytes.end(), uint8(0u));
-			break;
+		case EDamage::ZeroFilled: std::fill(bytes.begin(), bytes.end(), uint8(0u)); break;
 		case EDamage::Torn:
 		{
 			const std::vector<uint8> noise = NoiseBytes(static_cast<uint32>(bytes.size() - bytes.size() / 2u), 0xBADu);
 			std::copy(noise.begin(), noise.end(), bytes.begin() + static_cast<ptrdiff_t>(bytes.size() / 2u));
 			break;
 		}
-		case EDamage::Truncated:
-			bytes.resize(bytes.size() / 2u);
-			break;
+		case EDamage::Truncated: bytes.resize(bytes.size() / 2u); break;
 	}
 	FString error;
 	if (!platform::WriteFileBytes(Path, bytes, false, &error))
@@ -280,7 +299,8 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	const std::vector<std::filesystem::path> other = ListFiles(B);
 	if (files.size() != other.size() || files.empty())
 	{
-		return ::testing::AssertionFailure() << "the file lists differ: " << files.size() << " and " << other.size() << " files";
+		return ::testing::AssertionFailure()
+			<< "the file lists differ: " << files.size() << " and " << other.size() << " files";
 	}
 	for (const std::filesystem::path& file : files)
 	{
@@ -301,6 +321,8 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 constexpr uint32 FirstRun = 0u;
 constexpr uint32 SecondRun = 1u;
 constexpr uint32 NoRun = ~0u;   // counted, never held
+
+
 struct SHold
 {
 	FString Asset;
@@ -310,6 +332,8 @@ struct SHold
 	std::atomic<bool> bHeld { false };
 	std::atomic<bool> bRelease { false };
 };
+
+
 SHold GHolds[3];
 
 void HoldTheChosenRun (const SBuildStepId& Step)
@@ -341,6 +365,7 @@ void HoldTheChosenRun (const SBuildStepId& Step)
 
 // ---------------- The fixture ----------------
 
+
 class BuildServiceDurabilityTest : public ::testing::Test
 {
 protected:
@@ -351,7 +376,7 @@ protected:
 	static constexpr FStringLiteral UpstreamGuid = "6c0f3e2d1b4a49588e7d6c5b4a392817";
 	static constexpr uint32 SourceBytes = 200u * 1024u;
 
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the build service is a dev tool, and Release reads no value against its raw hash";
@@ -361,7 +386,8 @@ protected:
 		Tree->WriteEngineRules("FormatVersion: 1\n");
 		Tree->WriteProjectRules("FormatVersion: 1\n");
 		Source = NoiseBytes(SourceBytes, 0xD8u);
-		const std::filesystem::path source = Tree->Tree.ProjectContent() / FStringView("Data/Значення.durable").ToPath();
+		const std::filesystem::path source =
+			Tree->Tree.ProjectContent() / FStringView("Data/Значення.durable").ToPath();
 		FString error;
 		ASSERT_TRUE(platform::WriteFileBytes(source, Source, true, &error)) << error.CStr();
 		Expected.assign({ 'c', 'o', 'u', 'n', 't', 'i', 'n', 'g', ':' });
@@ -370,32 +396,43 @@ protected:
 		{
 			// The same bytes under another name: the same step key, so one record and one value file for both (Demo ships
 			// three copies of one JPEG).
-			ASSERT_TRUE(platform::WriteFileBytes(Tree->Tree.ProjectContent() / FStringView("Data/Близнюк.durable").ToPath(), Source, true,
-				&error)) << error.CStr();
+			ASSERT_TRUE(platform::WriteFileBytes(
+				Tree->Tree.ProjectContent() / FStringView("Data/Близнюк.durable").ToPath(), Source, true, &error))
+				<< error.CStr();
 		}
 		if (bWithDownstream)
 		{
 			// The counting asset's GUID fixed by its meta, and an upstream-builder asset that reads its Header value.
 			const SGuid guid = SGuid::Parse(UpstreamGuid).value_or(SGuid {});
 			const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid.ToString());
-			ASSERT_TRUE(platform::WriteFileBytes(FString::Format("{}.meta", FString::FromPath(source)).ToPath(),
-				std::span<const uint8>(reinterpret_cast<const uint8*>(meta.CStr()), meta.Len()), true, &error)) << error.CStr();
+			ASSERT_TRUE(platform::WriteFileBytes(
+				FString::Format("{}.meta", FString::FromPath(source)).ToPath(),
+				std::span<const uint8>(reinterpret_cast<const uint8*>(meta.CStr()), meta.Len()), true, &error))
+				<< error.CStr();
 			const FString downstream = FString::Format("upstream {}\n", guid.ToString());
-			ASSERT_TRUE(platform::WriteFileBytes(Tree->Tree.ProjectContent() / FStringView("Data/Споживач.durup").ToPath(),
-				std::span<const uint8>(reinterpret_cast<const uint8*>(downstream.CStr()), downstream.Len()), true, &error)) << error.CStr();
+			ASSERT_TRUE(platform::WriteFileBytes(
+				Tree->Tree.ProjectContent() / FStringView("Data/Споживач.durup").ToPath(),
+				std::span<const uint8>(reinterpret_cast<const uint8*>(downstream.CStr()), downstream.Len()), true,
+				&error))
+				<< error.CStr();
 			DownstreamExpected.assign({ 'u', 'p', 's', 't', 'r', 'e', 'a', 'm', ':' });
-			DownstreamExpected.insert(DownstreamExpected.end(), downstream.CStr(), downstream.CStr() + downstream.Len());
+			DownstreamExpected.insert(
+				DownstreamExpected.end(), downstream.CStr(), downstream.CStr() + downstream.Len());
 			const hash::SContentHash upstreamHash = hash::HashContent(Expected);
-			DownstreamExpected.insert(DownstreamExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
+			DownstreamExpected.insert(
+				DownstreamExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
 			if (bWithSecondConsumer)
 			{
 				// Another reader of the same upstream, with other bytes of its own (a line the upstream builder skips).
 				const FString second = FString::Format("upstream {}\nsecond consumer\n", guid.ToString());
-				ASSERT_TRUE(platform::WriteFileBytes(Tree->Tree.ProjectContent() / FStringView("Data/Другий споживач.durup").ToPath(),
-					std::span<const uint8>(reinterpret_cast<const uint8*>(second.CStr()), second.Len()), true, &error)) << error.CStr();
+				ASSERT_TRUE(platform::WriteFileBytes(
+					Tree->Tree.ProjectContent() / FStringView("Data/Другий споживач.durup").ToPath(),
+					std::span<const uint8>(reinterpret_cast<const uint8*>(second.CStr()), second.Len()), true, &error))
+					<< error.CStr();
 				SecondExpected.assign({ 'u', 'p', 's', 't', 'r', 'e', 'a', 'm', ':' });
 				SecondExpected.insert(SecondExpected.end(), second.CStr(), second.CStr() + second.Len());
-				SecondExpected.insert(SecondExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
+				SecondExpected.insert(
+					SecondExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
 			}
 		}
 		ASSERT_NO_FATAL_FAILURE(WriteMoreSources());
@@ -403,14 +440,20 @@ protected:
 		ASSERT_TRUE(RegisterPipeline());
 		bRegistered = true;
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = PoolThreads, .Name = "FRT Durability" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = PoolThreads, .Name = "FRT Durability" });
 		SAssetRegistryDesc registryDesc;
 		registryDesc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
 		registryDesc.Pool = Pool.get();
 		Registry = std::make_unique<CAssetRegistry>(std::move(registryDesc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
-		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 		Table.StartUp();
 		bTableUp = true;
 		Backend = platform::CreateBlockingIoBackend();
@@ -438,7 +481,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		DropManager();
 		Writer.reset();
@@ -576,7 +619,8 @@ protected:
 	SDdcValueLocation BuildThenRestart ()
 	{
 		EXPECT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
-		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+		const std::vector<SDdcValueLocation> locations =
+			Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 		EXPECT_EQ(locations.size(), 1u);
 		MakeService();
 		test::GCountingTestBuilder.ResetBuildCount();
@@ -596,7 +640,9 @@ protected:
 	// one request, the builder's bytes, one read failure and one rebuild, no LOAD001, and the value file written again.
 	void LoadAfterPowerLoss (EDamage ValueDamage, bool bZeroManifest)
 	{
-		SCOPED_TRACE(::testing::Message() << "the value " << DescribeDamage(ValueDamage) << (bZeroManifest ? ", the manifest zero-filled" : ""));
+		SCOPED_TRACE(
+			::testing::Message() << "the value " << DescribeDamage(ValueDamage)
+				<< (bZeroManifest ? ", the manifest zero-filled" : ""));
 		const SDdcValueLocation location = BuildThenRestart();
 		ASSERT_TRUE(location.File.View().StartsWith("Values/")) << location.File.CStr();
 		const std::filesystem::path value = Ddc.GetRoot() / location.File.ToPath();
@@ -615,7 +661,9 @@ protected:
 		EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready in one request";
 		const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
 		ASSERT_NE(payload, nullptr);
-		EXPECT_TRUE(payload->Text.View() == FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
+		EXPECT_TRUE(
+			payload->Text.View()
+			== FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
 			<< "the builder's bytes (" << payload->Text.Len() << " bytes)";
 		EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 1u);
 		EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
@@ -630,7 +678,9 @@ protected:
 		// its bytes hash to its name.
 		EXPECT_EQ(Ddc.GetCounters().ValueWrites, 1u);
 		EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 0u);
-		EXPECT_TRUE(Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>()) == std::vector<SDdcValueLocation> { location })
+		EXPECT_TRUE(
+			Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>())
+			== std::vector<SDdcValueLocation> { location })
 			<< "the same content-addressed location";
 		EXPECT_EQ(ReadBytes(value).size(), valueSize);
 		Ddc.SetVerifyValues(true);
@@ -673,18 +723,19 @@ protected:
 	std::unique_ptr<CStreamableManager> Manager;
 	uint64 Frame = 0u;
 	SAssetId64 Id;
-	bool bWithDownstream = false;              // (e): the counting asset is the upstream of an upstream-builder asset
+	bool bWithDownstream = false;   // (e): the counting asset is the upstream of an upstream-builder asset
 	SAssetId64 DownstreamId;
-	std::vector<uint8> DownstreamExpected;     // the Header value the upstream builder makes of it
-	bool bWithSecondConsumer = false;          // (f)-(h): a second upstream-builder asset reads it too
+	std::vector<uint8> DownstreamExpected;   // the Header value the upstream builder makes of it
+	bool bWithSecondConsumer = false;        // (f)-(h): a second upstream-builder asset reads it too
 	SAssetId64 SecondId;
 	std::vector<uint8> SecondExpected;
-	bool bWithTwin = false;                    // (j): an asset with the counting asset's bytes, so its step's key
+	bool bWithTwin = false;   // (j): an asset with the counting asset's bytes, so its step's key
 	SAssetId64 TwinId;
-	float ServiceVerifyPercent = 0.0f;                    // MakeService's -Ddc:Verify
-	std::optional<jobs::ECommitOrder> ServiceCommitOrder; // ... and commit order (unset: the pool's)
+	float ServiceVerifyPercent = 0.0f;                      // MakeService's -Ddc:Verify
+	std::optional<jobs::ECommitOrder> ServiceCommitOrder;   // ... and commit order (unset: the pool's)
 	static constexpr uint32 PoolThreads = 4u;
 };
+
 
 // (e)'s fixture: the counting asset is the upstream another step reads (as a material's base: is). Its consumers' sources are
 // touched before the restart (TouchTheConsumers), so their steps run on a worker and read the upstream (M9a decision 12).
@@ -704,7 +755,8 @@ protected:
 		{
 			ASSERT_EQ(Service->EnsureNow(SecondId), EEnsureResult::Ready);
 		}
-		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+		const std::vector<SDdcValueLocation> locations =
+			Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 		ASSERT_EQ(locations.size(), 1u);
 		UpstreamLocation = locations[0];
 		ASSERT_TRUE(UpstreamLocation.File.View().StartsWith("Values/")) << UpstreamLocation.File.CStr();
@@ -770,14 +822,20 @@ protected:
 	void ScanSources (const std::vector<FString>& Paths)
 	{
 		ASSERT_TRUE(Registry->ScanPathsSynchronous(Paths, 60.0));
-		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 	}
 
 	// The upstream's value file was written again: it reads back against its raw hash, with the counting builder's bytes.
 	void ExpectTheUpstreamRewritten ()
 	{
 		Ddc.SetVerifyValues(true);
-		const std::optional<std::vector<uint8>> bytes = Ddc.ReadValue(UpstreamLocation.RawHash, UpstreamLocation.RawSize);
+		const std::optional<std::vector<uint8>> bytes =
+			Ddc.ReadValue(UpstreamLocation.RawHash, UpstreamLocation.RawSize);
 		ASSERT_TRUE(bytes.has_value()) << "the upstream's value file reads back against its raw hash";
 		EXPECT_EQ(*bytes, Expected);
 	}
@@ -785,13 +843,14 @@ protected:
 	SDdcValueLocation UpstreamLocation;
 };
 
+
 // (f)-(i)'s fixture: two consumers of the counting asset, whose steps the read-source hook can hold.
 class BuildServiceDurabilityTwoConsumersTest : public BuildServiceDurabilityUpstreamTest
 {
 protected:
 	BuildServiceDurabilityTwoConsumersTest () { bWithSecondConsumer = true; }
 
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		for (SHold& hold : GHolds)
 		{
@@ -805,7 +864,7 @@ protected:
 		BuildServiceDurabilityUpstreamTest::SetUp();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		for (SHold& hold : GHolds)
 		{
@@ -816,10 +875,7 @@ protected:
 
 	// Hold Which: the second run of MountPath's step - its restart once the upstream's step has finished - waits inside its
 	// builder until Release(Which). Installs the hook on the service the test runs now.
-	void HoldTheSecondRunOf (FStringView MountPath, uint32 Which = 0u)
-	{
-		HoldTheRunOf(MountPath, SecondRun, Which);
-	}
+	void HoldTheSecondRunOf (FStringView MountPath, uint32 Which = 0u) { HoldTheRunOf(MountPath, SecondRun, Which); }
 
 	// The same for any run of the step's builder (FirstRun, SecondRun), or none (NoRun: they are only counted).
 	void HoldTheRunOf (FStringView MountPath, uint32 HeldRun, uint32 Which)
@@ -830,10 +886,7 @@ protected:
 		Service->SetReadSourceHookForTest(&HoldTheChosenRun);
 	}
 
-	static void Release (uint32 Which = 0u)
-	{
-		GHolds[Which].bRelease.store(true, std::memory_order_release);
-	}
+	static void Release (uint32 Which = 0u) { GHolds[Which].bRelease.store(true, std::memory_order_release); }
 
 	// The builder runs of hold Which's step so far, the held one and those after it included.
 	[[nodiscard]] static uint32 RunsOf (uint32 Which = 0u)
@@ -866,7 +919,8 @@ protected:
 		SCOPED_TRACE(Name);
 		FString why;
 		EXPECT_FALSE(Service->GetFailure(Of, why)) << why.CStr();
-		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
+		const std::vector<SDdcValueLocation> locations =
+			Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
 		ASSERT_EQ(locations.size(), 1u);
 		EXPECT_EQ(locations[0].RawHash, hash::HashContent(Bytes));
 		EXPECT_EQ(locations[0].RawSize, Bytes.size());
@@ -888,6 +942,7 @@ protected:
 	}
 };
 
+
 /**
  * (l)-(o)'s fixture: a chain over the counting asset - the base reads it, the top reads the base, the last reads the top (a
  * material over a material over a material over a model) - beside the consumers above, a step that reads nothing, for a long
@@ -903,7 +958,7 @@ protected:
 	static constexpr FStringLiteral LongPath = "/Project/Data/Довга збірка.durup";
 	static constexpr FStringLiteral BrokenPath = "/Project/Data/Без основи.durup";
 
-	void WriteMoreSources () override
+	virtual void WriteMoreSources () override
 	{
 		// A line the upstream builder skips, which zstd shrinks by a quarter at most.
 		const auto filler = [] (uint64 Seed)
@@ -923,8 +978,7 @@ protected:
 			FStringView Guid;       // its own, fixed by its meta; empty: a new one
 			FStringView Upstream;   // empty: it reads none
 		};
-		const SSource sources[] =
-		{
+		const SSource sources[] = {
 			{ "Data/Основа.durup", baseGuid, UpstreamGuid },
 			{ "Data/Верх 上.durup", topGuid, baseGuid },
 			{ "Data/Останній.durup", "", topGuid },
@@ -935,7 +989,8 @@ protected:
 		for (const SSource& source : sources)
 		{
 			const std::filesystem::path file = Tree->Tree.ProjectContent() / source.File.ToPath();
-			const FString line = source.Upstream.IsEmpty() ? FString() : FString::Format("upstream {}\n", source.Upstream);
+			const FString line =
+				source.Upstream.IsEmpty() ? FString() : FString::Format("upstream {}\n", source.Upstream);
 			std::vector<uint8> bytes(line.CStr(), line.CStr() + line.Len());
 			const std::vector<uint8> rest = filler(++seed);
 			bytes.insert(bytes.end(), rest.begin(), rest.end());
@@ -944,13 +999,15 @@ protected:
 			if (!source.Guid.IsEmpty())
 			{
 				const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", source.Guid);
-				ASSERT_TRUE(platform::WriteFileBytes(FString::Format("{}.meta", FString::FromPath(file)).ToPath(),
-					std::span<const uint8>(reinterpret_cast<const uint8*>(meta.CStr()), meta.Len()), true, &error)) << error.CStr();
+				ASSERT_TRUE(platform::WriteFileBytes(
+					FString::Format("{}.meta", FString::FromPath(file)).ToPath(),
+					std::span<const uint8>(reinterpret_cast<const uint8*>(meta.CStr()), meta.Len()), true, &error))
+					<< error.CStr();
 			}
 		}
 	}
 
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		BuildServiceDurabilityTwoConsumersTest::SetUp();
 		if (Registry)
@@ -960,7 +1017,8 @@ protected:
 			LastId = IdOf(LastPath);
 			LongId = IdOf(LongPath);
 			BrokenId = IdOf(BrokenPath);
-			ASSERT_TRUE(BaseId.IsValid() && TopId.IsValid() && LastId.IsValid() && LongId.IsValid() && BrokenId.IsValid());
+			ASSERT_TRUE(
+				BaseId.IsValid() && TopId.IsValid() && LastId.IsValid() && LongId.IsValid() && BrokenId.IsValid());
 		}
 	}
 
@@ -976,7 +1034,8 @@ protected:
 				ExpectStored(id);
 			}
 		}
-		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+		const std::vector<SDdcValueLocation> locations =
+			Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 		ASSERT_EQ(locations.size(), 1u);
 		UpstreamLocation = locations[0];
 		if (!Touched.empty())
@@ -1011,7 +1070,8 @@ protected:
 	void LoseTheValueOf (SAssetId64 Of)
 	{
 		ASSERT_EQ(Service->EnsureNow(Of), EEnsureResult::Ready);
-		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
+		const std::vector<SDdcValueLocation> locations =
+			Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
 		ASSERT_EQ(locations.size(), 1u);
 		ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
 		std::error_code ec;
@@ -1032,10 +1092,12 @@ protected:
 	// Its one published value is a whole file of the DDC, so its load reads it.
 	void ExpectStored (SAssetId64 Of)
 	{
-		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
+		const std::vector<SDdcValueLocation> locations =
+			Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
 		ASSERT_EQ(locations.size(), 1u);
 		ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
-		EXPECT_TRUE(Ddc.ReadValue(locations[0].RawHash, locations[0].RawSize).has_value()) << locations[0].File.CStr() << " does not read back";
+		EXPECT_TRUE(Ddc.ReadValue(locations[0].RawHash, locations[0].RawSize).has_value())
+			<< locations[0].File.CStr() << " does not read back";
 	}
 
 	// Asked for again (once at most: the answer is Building until its request commits), Ready, stored, and no failure kept.
@@ -1087,7 +1149,8 @@ protected:
 	 */
 	void AskForTheTopWhileTheBaseRestsOnTheDamage (EBuildCheck Check)
 	{
-		ASSERT_NO_FATAL_FAILURE(BuildThenRestart({ Id, SecondId, BaseId, TopId }, { FString(SecondPath), FString(BasePath) }));
+		ASSERT_NO_FATAL_FAILURE(
+			BuildThenRestart({ Id, SecondId, BaseId, TopId }, { FString(SecondPath), FString(BasePath) }));
 		ASSERT_NO_FATAL_FAILURE(DamageTheUpstream());
 		ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(BasePath, SecondRun, 0u));
 		ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(AssetPath, FirstRun, 1u));
@@ -1101,7 +1164,9 @@ protected:
 
 		// A load of the top whose read failed (nothing of it may serve until it is built again), or its determinism check.
 		const bool bLoad = Check == EBuildCheck::None;
-		EXPECT_EQ(bLoad ? Service->ReportReadFailure(TopId) : Service->Ensure(TopId, EBuildPriority::Visible, Check), EEnsureResult::Building);
+		EXPECT_EQ(
+			bLoad ? Service->ReportReadFailure(TopId) : Service->Ensure(TopId, EBuildPriority::Visible, Check),
+			EEnsureResult::Building);
 		ASSERT_NO_FATAL_FAILURE(Settle(2u));
 		ASSERT_EQ(RunsOf(2u), 1u) << "the top's step waits for the base's";
 
@@ -1167,7 +1232,8 @@ TEST_F(BuildServiceDurabilityTest, AZeroFilledValueAndRecordBehindAStateHitCookW
 
 	// The package's chunk holds the builder's bytes: the cooker re-hashed the value it copied from the rewritten file.
 	const std::vector<uint8> chunk = ReadBytes(output / "Content" / GetLooseChunkPath(Id).ToPath());
-	EXPECT_NE(std::search(chunk.begin(), chunk.end(), Expected.begin(), Expected.end()), chunk.end()) << chunk.size() << " bytes";
+	EXPECT_NE(std::search(chunk.begin(), chunk.end(), Expected.begin(), Expected.end()), chunk.end())
+		<< chunk.size() << " bytes";
 
 	// `cook --verify`: a cook from an empty DDC of its own, without BuildState, is byte-identical.
 	FString error;
@@ -1203,8 +1269,9 @@ TEST_F(BuildServiceDurabilityUpstreamTest, AConsumerOfAZeroFilledUpstreamBehindA
 	EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready in one request";
 	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
 	ASSERT_NE(payload, nullptr);
-	EXPECT_TRUE(payload->Text.View()
-		== FStringView(reinterpret_cast<const char*>(DownstreamExpected.data()), static_cast<uint32>(DownstreamExpected.size())))
+	EXPECT_TRUE(
+		payload->Text.View() == FStringView(
+			reinterpret_cast<const char*>(DownstreamExpected.data()), static_cast<uint32>(DownstreamExpected.size())))
 		<< "the consumer's bytes (" << payload->Text.Len() << " bytes)";
 	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
 	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 0u) << "the consumer's own value was never damaged";
@@ -1235,9 +1302,12 @@ TEST_F(BuildServiceDurabilityUpstreamTest, AConsumerOfAZeroFilledUpstreamBehindA
 
 	// Both chunks hold their builders' bytes (the cooker re-hashed every value it copied).
 	const std::vector<uint8> upstream = ReadBytes(output / "Content" / GetLooseChunkPath(Id).ToPath());
-	EXPECT_NE(std::search(upstream.begin(), upstream.end(), Expected.begin(), Expected.end()), upstream.end()) << upstream.size() << " bytes";
+	EXPECT_NE(std::search(upstream.begin(), upstream.end(), Expected.begin(), Expected.end()), upstream.end())
+		<< upstream.size() << " bytes";
 	const std::vector<uint8> consumer = ReadBytes(output / "Content" / GetLooseChunkPath(DownstreamId).ToPath());
-	EXPECT_NE(std::search(consumer.begin(), consumer.end(), DownstreamExpected.begin(), DownstreamExpected.end()), consumer.end())
+	EXPECT_NE(
+		std::search(consumer.begin(), consumer.end(), DownstreamExpected.begin(), DownstreamExpected.end()),
+		consumer.end())
 		<< consumer.size() << " bytes";
 
 	// `cook --verify`: a cook from an empty DDC of its own, without BuildState, is byte-identical.
@@ -1250,7 +1320,9 @@ TEST_F(BuildServiceDurabilityUpstreamTest, AConsumerOfAZeroFilledUpstreamBehindA
 	EXPECT_TRUE(SameFiles(output, verify));
 }
 
-TEST_F(BuildServiceDurabilityTwoConsumersTest, AConsumerRetriedWhileAnotherHoldsTheUpstreamsStaleStepGetsTheRebuiltUpstream)
+TEST_F(
+	BuildServiceDurabilityTwoConsumersTest,
+	AConsumerRetriedWhileAnotherHoldsTheUpstreamsStaleStepGetsTheRebuiltUpstream)
 {
 	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
 	ASSERT_NO_FATAL_FAILURE(HoldTheSecondRunOf(SecondPath));
@@ -1357,7 +1429,9 @@ TEST_F(BuildServiceDurabilityTwoConsumersTest, AnUpstreamLoadedWhileAConsumerHol
 	EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready in one request";
 	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
 	ASSERT_NE(payload, nullptr);
-	EXPECT_TRUE(payload->Text.View() == FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
+	EXPECT_TRUE(
+		payload->Text.View()
+		== FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
 		<< "the builder's bytes (" << payload->Text.Len() << " bytes)";
 	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 1u);
 	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
@@ -1374,7 +1448,8 @@ TEST_F(BuildServiceDurabilityChainTest, ALoadAskedForAfterTheRepairThatJoinsASte
 	AskForTheTopWhileTheBaseRestsOnTheDamage(EBuildCheck::None);
 }
 
-TEST_F(BuildServiceDurabilityChainTest, ADeterminismCheckAskedForAfterTheRepairThatJoinsAStepRestingOnTheDamageRunsAgain)
+TEST_F(
+	BuildServiceDurabilityChainTest, ADeterminismCheckAskedForAfterTheRepairThatJoinsAStepRestingOnTheDamageRunsAgain)
 {
 	AskForTheTopWhileTheBaseRestsOnTheDamage(EBuildCheck::Determinism);
 }
@@ -1411,7 +1486,8 @@ TEST_F(BuildServiceDurabilityChainTest, ARequestMadeAfterTheRepairDoesNotFailOnA
 	// The sequence order: a consumer commits first and has the repair armed; the base has failed on the damage by then, and
 	// its request waits behind a long build. The top is asked for after all that.
 	ServiceCommitOrder = jobs::ECommitOrder::Sequence;
-	ASSERT_NO_FATAL_FAILURE(BuildThenRestart({ Id, SecondId, BaseId, TopId }, { FString(SecondPath), FString(BasePath), FString(TopPath) }));
+	ASSERT_NO_FATAL_FAILURE(BuildThenRestart(
+		{ Id, SecondId, BaseId, TopId }, { FString(SecondPath), FString(BasePath), FString(TopPath) }));
 	ASSERT_NO_FATAL_FAILURE(DamageTheUpstream());
 	ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(SecondPath, SecondRun, 0u));
 	ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(LongPath, FirstRun, 1u));
@@ -1424,7 +1500,8 @@ TEST_F(BuildServiceDurabilityChainTest, ARequestMadeAfterTheRepairDoesNotFailOnA
 	ASSERT_NO_FATAL_FAILURE(Settle(2u));   // the base has failed on the damage
 	EXPECT_EQ(Service->GetCounters().Misses, 0u) << "no commit has armed a repair yet";
 	Release(0u);
-	ASSERT_TRUE(PumpInShortRoundsUntil([this] { return Service->GetCounters().Misses == 1u; })) << "the consumer's commit arms it";
+	ASSERT_TRUE(PumpInShortRoundsUntil([this] { return Service->GetCounters().Misses == 1u; }))
+		<< "the consumer's commit arms it";
 
 	EXPECT_EQ(Service->Ensure(TopId, EBuildPriority::Visible), EEnsureResult::Building);
 	ASSERT_NO_FATAL_FAILURE(Settle(3u));
@@ -1562,7 +1639,8 @@ TEST_F(BuildServiceDurabilityChainTest, ARebuildWhoseRunsWereUsedUpIsMadeWhenItI
 	ASSERT_NO_FATAL_FAILURE(HoldTheRunOf(TopPath, NoRun, 1u));
 	EXPECT_EQ(Service->ReportReadFailure(TopId), EEnsureResult::Building);
 	EXPECT_EQ(Service->EnsureNow(TopId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Failed);
-	EXPECT_EQ(RunsOf(1u), 5u) << "it asked for the base once, and three times more; once it got the base, and found its value gone";
+	EXPECT_EQ(RunsOf(1u), 5u)
+		<< "it asked for the base once, and three times more; once it got the base, and found its value gone";
 	FString why;
 	ASSERT_TRUE(Service->GetFailure(TopId, why));
 	EXPECT_TRUE(why.Contains(FString::Format("its input 'A:{:016x}' failed", BaseId.Value).View())) << why.CStr();
@@ -1591,12 +1669,14 @@ TEST_F(BuildServiceDurabilityChainTest, ARebuildThatFailedForItsOwnReasonIsNotMa
 	EXPECT_FALSE(Service->GetLocations(BaseId).has_value()) << "nothing is published of what the read failed on";
 }
 
+
 // (j)'s fixture: a twin of the counting asset, with its bytes.
 class BuildServiceDurabilityTwinTest : public BuildServiceDurabilityTest
 {
 protected:
 	BuildServiceDurabilityTwinTest () { bWithTwin = true; }
 };
+
 
 // (j) M8 XF5: two assets with the same bytes share one step key, one record and one value file, as Demo's three copies of
 // one JPEG do. The rebuild after one's read failed for a moment - another handle refused its open past the backend's
@@ -1610,13 +1690,18 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadThatFailedForAMomentL
 {
 	ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
 	ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
-	const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+	const std::vector<SDdcValueLocation> locations =
+		Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 	ASSERT_EQ(locations.size(), 1u);
 	ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
-	ASSERT_TRUE(Service->GetLocations(TwinId).value_or(std::vector<SDdcValueLocation>()) == locations) << "one key, one value file";
+	ASSERT_TRUE(Service->GetLocations(TwinId).value_or(std::vector<SDdcValueLocation>()) == locations)
+		<< "one key, one value file";
 	const std::filesystem::path value = Ddc.GetRoot() / locations[0].File.ToPath();
 	const std::filesystem::path record = TheFileIn("Records");
-	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const auto identity = [] (const std::filesystem::path& Path)
+	{
+		return platform::Stat(Path).value_or(platform::SFileStat {}).Identity;
+	};
 	const platform::SFileIdentity valueIdentity = identity(value);
 	const platform::SFileIdentity recordIdentity = identity(record);
 	ASSERT_TRUE(valueIdentity.IsValid() && recordIdentity.IsValid());
@@ -1634,7 +1719,8 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadThatFailedForAMomentL
 		{
 			for (const std::filesystem::path& path : { value, record })
 			{
-				holders.push_back(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+				holders.push_back(CreateFileW(
+					path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
 					nullptr));
 				ASSERT_NE(holders.back(), INVALID_HANDLE_VALUE);
 			}
@@ -1649,7 +1735,8 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadThatFailedForAMomentL
 		EXPECT_EQ(rebuilt, EEnsureResult::Ready);
 		EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the repair rebuilt it";
 		EXPECT_EQ(Service->GetCounters().TransientBuilds, 0u) << "stored, not kept in memory";
-		EXPECT_TRUE(Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>()) == locations) << "the twin's stored value";
+		EXPECT_TRUE(Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>()) == locations)
+			<< "the twin's stored value";
 		EXPECT_EQ(Ddc.GetCounters().ValueWrites, 0u);
 		EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
 		EXPECT_TRUE(identity(value) == valueIdentity) << "the value file the twin reads was deleted or replaced";
@@ -1663,7 +1750,9 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadThatFailedForAMomentL
 	EXPECT_TRUE(assets::detail::IsReady(slot));
 	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
 	ASSERT_NE(payload, nullptr);
-	EXPECT_TRUE(payload->Text.View() == FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
+	EXPECT_TRUE(
+		payload->Text.View()
+		== FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
 		<< "the builder's bytes (" << payload->Text.Len() << " bytes)";
 	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 0u);
 	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
@@ -1684,12 +1773,16 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadAHandleStillRefusesRu
 {
 	ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
 	ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
-	const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+	const std::vector<SDdcValueLocation> locations =
+		Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 	ASSERT_EQ(locations.size(), 1u);
 	ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
 	const std::filesystem::path value = Ddc.GetRoot() / locations[0].File.ToPath();
 	const std::filesystem::path record = TheFileIn("Records");
-	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const auto identity = [] (const std::filesystem::path& Path)
+	{
+		return platform::Stat(Path).value_or(platform::SFileStat {}).Identity;
+	};
 	const platform::SFileIdentity valueIdentity = identity(value);
 	const platform::SFileIdentity recordIdentity = identity(record);
 	ASSERT_TRUE(valueIdentity.IsValid() && recordIdentity.IsValid());
@@ -1699,14 +1792,17 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadAHandleStillRefusesRu
 	Ddc.ResetCounters();
 	ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
 	ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
-	const HANDLE writer = CreateFileW(record.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	const HANDLE renamer = CreateFileW(value.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+	const HANDLE writer = CreateFileW(
+		record.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE renamer = CreateFileW(
+		value.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
 		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	EXPECT_NE(writer, INVALID_HANDLE_VALUE);
 	EXPECT_NE(renamer, INVALID_HANDLE_VALUE);
 	const EEnsureResult repair = Service->ReportReadFailure(Id);
 	const EEnsureResult rebuilt = Service->EnsureNow(Id);
-	const std::vector<SDdcValueLocation> rebuiltLocations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+	const std::vector<SDdcValueLocation> rebuiltLocations =
+		Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 	for (const HANDLE holder : { writer, renamer })
 	{
 		if (holder != INVALID_HANDLE_VALUE)

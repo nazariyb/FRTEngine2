@@ -5,6 +5,7 @@
 #include "Graphics/Render/Passes/RadianceCache.h"
 #include "Shared/PathTracerData.h"
 
+
 namespace frt::graphics
 {
 
@@ -24,6 +25,7 @@ struct SPathTracerTargets
 	rhi::SGpuTexture Debug;             // RGBA16F debug view
 };
 
+
 // The path tracer's programs in CPipelineLibrary, which every CPathTracer (one per render view) shares: the ray-tracing
 // program of PathTracing/PathTracer.hlsl, its Shader Execution Reordering variant (InvalidPipelineHandle on a device
 // without SER) and the remodulation pipeline.
@@ -33,6 +35,7 @@ struct SPathTracerPrograms
 	rhi::HPipeline Ser = rhi::InvalidPipelineHandle;
 	rhi::HPipeline Remodulate = rhi::InvalidPipelineHandle;
 };
+
 
 /**
  * Host side of PathTracing/PathTracer.hlsl for one render view: the render-resolution targets,
@@ -68,7 +71,11 @@ public:
 	void Dispatch (CRenderContext& Context, bool bReference, bool bAccumulate);
 
 	// Composite = DiffuseIn * DiffuseAlbedo + SpecularIn * SpecularAlbedo + Emission.
-	void Remodulate (CRenderContext& Context, rhi::SGpuTexture& DiffuseIn, rhi::SGpuTexture& SpecularIn, rhi::SGpuTexture& Output);
+	void Remodulate (
+		CRenderContext& Context,
+		rhi::SGpuTexture& DiffuseIn,
+		rhi::SGpuTexture& SpecularIn,
+		rhi::SGpuTexture& Output);
 
 	SPathTracerTargets& GetTargets () { return Targets; }
 	// The SER pipeline has a shader table: the device has SER and a view traced since start-up (the tables are built in
@@ -83,7 +90,7 @@ public:
 	void DrawSettingsUi (SPathTracerSettings& Edit, SRadianceCacheSettings& EditCache);
 
 	SPathTracerSettings Settings;
-	CRadianceCache RadianceCache;        // real-time mode only; updated and resolved inside Dispatch
+	CRadianceCache RadianceCache;   // real-time mode only; updated and resolved inside Dispatch
 
 private:
 	void DestroyTargets ();

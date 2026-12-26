@@ -25,11 +25,11 @@ namespace
 {
 	switch (Kind)
 	{
-	case EDataNodeKind::Null:     return "a null value";
-	case EDataNodeKind::Scalar:   return "a scalar";
-	case EDataNodeKind::Map:      return "a map";
-	case EDataNodeKind::Sequence: return "a sequence";
-	case EDataNodeKind::Raw:      return "a raw subtree";
+		case EDataNodeKind::Null: return "a null value";
+		case EDataNodeKind::Scalar: return "a scalar";
+		case EDataNodeKind::Map: return "a map";
+		case EDataNodeKind::Sequence: return "a sequence";
+		case EDataNodeKind::Raw: return "a raw subtree";
 	}
 	return "a node";
 }
@@ -64,7 +64,10 @@ void Report (SDiagnostic* OutError, const HDataNode& Node, FStringView Message)
 }
 
 // The plain scalar a typed accessor reads, or nullopt with the reason reported.
-[[nodiscard]] std::optional<FStringView> GetPlainScalar (const HDataNode& Node, FStringLiteral Expected, SDiagnostic* OutError)
+[[nodiscard]] std::optional<FStringView> GetPlainScalar (
+	const HDataNode& Node,
+	FStringLiteral Expected,
+	SDiagnostic* OutError)
 {
 	if (!Node.IsValid())
 	{
@@ -79,7 +82,10 @@ void Report (SDiagnostic* OutError, const HDataNode& Node, FStringView Message)
 	if (Node.GetScalarStyle() != EScalarStyle::Plain)
 	{
 		// A quoted '1' is text by YAML's rules and by intent: never read it as the value it spells.
-		Report(OutError, Node, FString::Format("expected {}, found the quoted or block text {}", Expected, QuoteForMessage(Node.GetText())));
+		Report(
+			OutError, Node,
+			FString::Format(
+				"expected {}, found the quoted or block text {}", Expected, QuoteForMessage(Node.GetText())));
 		return std::nullopt;
 	}
 	return Node.GetText();
@@ -268,7 +274,8 @@ std::optional<int64> HDataNode::AsInt64 (SDiagnostic* OutError) const
 	}
 
 	// [-+]?[0-9]+, accumulated as a negative number so that INT64_MIN fits.
-	const FStringView digits = (!text->IsEmpty() && ((*text)[0] == '-' || (*text)[0] == '+')) ? text->RightChop(1u) : *text;
+	const FStringView digits =
+		(!text->IsEmpty() && ((*text)[0] == '-' || (*text)[0] == '+')) ? text->RightChop(1u) : *text;
 	const bool bNegative = !text->IsEmpty() && (*text)[0] == '-';
 	if (digits.IsEmpty() || !std::all_of(digits.begin(), digits.end(), IsDigit))
 	{
@@ -282,7 +289,8 @@ std::optional<int64> HDataNode::AsInt64 (SDiagnostic* OutError) const
 		const int64 digit = ch - '0';
 		if (value < (minimum + digit) / 10)
 		{
-			Report(OutError, *this, FString::Format("the integer {} is outside the 64-bit range", QuoteForMessage(*text)));
+			Report(
+				OutError, *this, FString::Format("the integer {} is outside the 64-bit range", QuoteForMessage(*text)));
 			return std::nullopt;
 		}
 		value = value * 10 - digit;
@@ -291,7 +299,8 @@ std::optional<int64> HDataNode::AsInt64 (SDiagnostic* OutError) const
 	{
 		if (value == minimum)
 		{
-			Report(OutError, *this, FString::Format("the integer {} is outside the 64-bit range", QuoteForMessage(*text)));
+			Report(
+				OutError, *this, FString::Format("the integer {} is outside the 64-bit range", QuoteForMessage(*text)));
 			return std::nullopt;
 		}
 		value = -value;
@@ -327,10 +336,12 @@ std::optional<double> HDataNode::AsDouble (SDiagnostic* OutError) const
 	// from_chars: locale-independent, exact rounding; it takes no leading '+'.
 	const FStringView number = (*text)[0] == '+' ? text->RightChop(1u) : *text;
 	double value = 0.0;
-	const std::from_chars_result result = std::from_chars(number.GetData(), number.GetData() + number.Len(), value, std::chars_format::general);
+	const std::from_chars_result result =
+		std::from_chars(number.GetData(), number.GetData() + number.Len(), value, std::chars_format::general);
 	if (result.ec == std::errc::result_out_of_range)
 	{
-		Report(OutError, *this, FString::Format("the number {} is outside the range of a double", QuoteForMessage(*text)));
+		Report(
+			OutError, *this, FString::Format("the number {} is outside the range of a double", QuoteForMessage(*text)));
 		return std::nullopt;
 	}
 	if (result.ec != std::errc() || result.ptr != number.GetData() + number.Len())
@@ -536,7 +547,8 @@ std::optional<uint32> CDataTree::FindEntry (const SNode& Map, FStringView Key) c
 
 bool CDataTree::operator== (const CDataTree& Other) const noexcept
 {
-	if (Nodes.size() != Other.Nodes.size() || Entries.size() != Other.Entries.size() || Items.size() != Other.Items.size())
+	if (Nodes.size() != Other.Nodes.size() || Entries.size() != Other.Entries.size()
+		|| Items.size() != Other.Items.size())
 	{
 		return false;
 	}
@@ -552,22 +564,21 @@ bool CDataTree::operator== (const CDataTree& Other) const noexcept
 		}
 		switch (a.Kind)
 		{
-		case EDataNodeKind::Scalar:
-		case EDataNodeKind::Raw:
-			if (GetTextAt(a.First, a.Count) != Other.GetTextAt(b.First, b.Count))
-			{
-				return false;
-			}
-			break;
-		case EDataNodeKind::Map:
-		case EDataNodeKind::Sequence:
-			if (a.First != b.First)
-			{
-				return false;
-			}
-			break;
-		case EDataNodeKind::Null:
-			break;
+			case EDataNodeKind::Scalar:
+			case EDataNodeKind::Raw:
+				if (GetTextAt(a.First, a.Count) != Other.GetTextAt(b.First, b.Count))
+				{
+					return false;
+				}
+				break;
+			case EDataNodeKind::Map:
+			case EDataNodeKind::Sequence:
+				if (a.First != b.First)
+				{
+					return false;
+				}
+				break;
+			case EDataNodeKind::Null: break;
 		}
 	}
 	for (size_t i = 0u; i < Entries.size(); ++i)
@@ -594,10 +605,12 @@ bool CDataTree::operator== (const CDataTree& Other) const noexcept
 //	           Null: nothing
 //	Nothing may follow the root.
 
+
 namespace
 {
 constexpr uint8 TreeMagic[8] = { 'F', 'R', 'T', 'D', 'T', 'R', 'E', 'E' };
 }
+
 
 void CDataTree::Serialize (std::vector<uint8>& Out) const
 {
@@ -625,17 +638,14 @@ void CDataTree::Serialize (std::vector<uint8>& Out) const
 		AppendVarint(Out, node.Column);
 		switch (node.Kind)
 		{
-		case EDataNodeKind::Scalar:
-		case EDataNodeKind::Raw:
-			AppendText(Out, GetTextAt(node.First, node.Count));
-			break;
-		case EDataNodeKind::Map:
-		case EDataNodeKind::Sequence:
-			AppendVarint(Out, node.Count);
-			stack.push_back({ NodeIndex, 0u });
-			break;
-		case EDataNodeKind::Null:
-			break;
+			case EDataNodeKind::Scalar:
+			case EDataNodeKind::Raw: AppendText(Out, GetTextAt(node.First, node.Count)); break;
+			case EDataNodeKind::Map:
+			case EDataNodeKind::Sequence:
+				AppendVarint(Out, node.Count);
+				stack.push_back({ NodeIndex, 0u });
+				break;
+			case EDataNodeKind::Null: break;
 		}
 	};
 
@@ -738,7 +748,8 @@ bool CDataTree::Deserialize (std::span<const uint8> Bytes, SDiagnostic* OutError
 		}
 		if (text.size() > string_detail::MaxLength)
 		{
-			nodeError = FString::Format("binary data tree: a {} of {} bytes is longer than a string holds", What, text.size());
+			nodeError =
+				FString::Format("binary data tree: a {} of {} bytes is longer than a string holds", What, text.size());
 			return false;
 		}
 		OutText = FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size()));
@@ -761,63 +772,62 @@ bool CDataTree::Deserialize (std::span<const uint8> Bytes, SDiagnostic* OutError
 		const uint8 style = static_cast<uint8>(header >> 4u);
 		switch (kind)
 		{
-		case static_cast<uint8>(EDataNodeKind::Null):
-			if (style != 0u)
+			case static_cast<uint8>(EDataNodeKind::Null):
+				if (style != 0u)
+				{
+					break;
+				}
+				builder.Null(line, column);
+				return true;
+			case static_cast<uint8>(EDataNodeKind::Scalar):
+			case static_cast<uint8>(EDataNodeKind::Raw):
 			{
-				break;
+				const bool bRaw = kind == static_cast<uint8>(EDataNodeKind::Raw);
+				if (bRaw ? style != 0u : style > static_cast<uint8>(EScalarStyle::Folded))
+				{
+					break;
+				}
+				FStringView text;
+				if (!readText("text", text))
+				{
+					return false;
+				}
+				if (bRaw)
+				{
+					builder.Raw(text, line, column);
+				}
+				else
+				{
+					builder.Scalar(text, static_cast<EScalarStyle>(style), line, column);
+				}
+				return true;
 			}
-			builder.Null(line, column);
-			return true;
-		case static_cast<uint8>(EDataNodeKind::Scalar):
-		case static_cast<uint8>(EDataNodeKind::Raw):
-		{
-			const bool bRaw = kind == static_cast<uint8>(EDataNodeKind::Raw);
-			if (bRaw ? style != 0u : style > static_cast<uint8>(EScalarStyle::Folded))
+			case static_cast<uint8>(EDataNodeKind::Map):
+			case static_cast<uint8>(EDataNodeKind::Sequence):
 			{
-				break;
+				if (style > static_cast<uint8>(ECollectionStyle::Flow))
+				{
+					break;
+				}
+				uint64 count = 0u;
+				if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+				{
+					nodeError = "binary data tree: bad collection size";
+					return false;
+				}
+				const bool bMap = kind == static_cast<uint8>(EDataNodeKind::Map);
+				if (bMap)
+				{
+					builder.BeginMap(line, column, static_cast<ECollectionStyle>(style));
+				}
+				else
+				{
+					builder.BeginSequence(line, column, static_cast<ECollectionStyle>(style));
+				}
+				open.push_back({ count, bMap });
+				return true;
 			}
-			FStringView text;
-			if (!readText("text", text))
-			{
-				return false;
-			}
-			if (bRaw)
-			{
-				builder.Raw(text, line, column);
-			}
-			else
-			{
-				builder.Scalar(text, static_cast<EScalarStyle>(style), line, column);
-			}
-			return true;
-		}
-		case static_cast<uint8>(EDataNodeKind::Map):
-		case static_cast<uint8>(EDataNodeKind::Sequence):
-		{
-			if (style > static_cast<uint8>(ECollectionStyle::Flow))
-			{
-				break;
-			}
-			uint64 count = 0u;
-			if (!reader.ReadVarint(count) || count > reader.GetRemaining())
-			{
-				nodeError = "binary data tree: bad collection size";
-				return false;
-			}
-			const bool bMap = kind == static_cast<uint8>(EDataNodeKind::Map);
-			if (bMap)
-			{
-				builder.BeginMap(line, column, static_cast<ECollectionStyle>(style));
-			}
-			else
-			{
-				builder.BeginSequence(line, column, static_cast<ECollectionStyle>(style));
-			}
-			open.push_back({ count, bMap });
-			return true;
-		}
-		default:
-			break;
+			default: break;
 		}
 		nodeError = "binary data tree: bad node header";
 		return false;
@@ -1034,10 +1044,9 @@ bool CDataTreeBuilder::CloseMap (const SOpen& Map)
 		const CDataTree::SEntry& entry = Tree.Entries[EntryIndex];
 		return Tree.GetTextAt(entry.KeyOffset, entry.KeyLength);
 	};
-	std::stable_sort(SortScratch.begin(), SortScratch.end(), [&keyOf] (uint32 A, uint32 B)
-	{
-		return CompareKeyBytes(keyOf(A), keyOf(B)) < 0;
-	});
+	std::stable_sort(
+		SortScratch.begin(), SortScratch.end(),
+		[&keyOf] (uint32 A, uint32 B) { return CompareKeyBytes(keyOf(A), keyOf(B)) < 0; });
 
 	// In each run of equal keys the first is the original and the second the first repetition; report the
 	// repetition that comes first in the source, whatever its key's order.
@@ -1061,8 +1070,11 @@ bool CDataTreeBuilder::CloseMap (const SOpen& Map)
 	{
 		const CDataTree::SEntry& entry = Tree.Entries[duplicate];
 		const CDataTree::SEntry& firstEntry = Tree.Entries[original];
-		return SetError(FString::Format("duplicate key {} (first at line {}, column {})", QuoteForMessage(keyOf(duplicate)),
-			firstEntry.KeyLine, firstEntry.KeyColumn), entry.KeyLine, entry.KeyColumn);
+		return SetError(
+			FString::Format(
+				"duplicate key {} (first at line {}, column {})", QuoteForMessage(keyOf(duplicate)), firstEntry.KeyLine,
+				firstEntry.KeyColumn),
+			entry.KeyLine, entry.KeyColumn);
 	}
 
 	Tree.SortedEntries.resize(Tree.Entries.size());
@@ -1083,7 +1095,9 @@ bool CDataTreeBuilder::End ()
 	const SOpen open = Open.back();
 	if (open.bMap && open.bHasKey)
 	{
-		return SetError(FString::Format("the key {} has no value", QuoteForMessage(Tree.GetTextAt(open.Key.KeyOffset, open.Key.KeyLength))),
+		return SetError(
+			FString::Format(
+				"the key {} has no value", QuoteForMessage(Tree.GetTextAt(open.Key.KeyOffset, open.Key.KeyLength))),
 			open.Key.KeyLine, open.Key.KeyColumn);
 	}
 	Open.pop_back();
@@ -1116,7 +1130,8 @@ bool CDataTreeBuilder::Key (FStringView Key, uint32 Line, uint32 Column)
 	}
 	if (!IsExpectingKey())
 	{
-		return SetError(FString::Format("the key {} is not inside a map that expects one", QuoteForMessage(Key)), Line, Column);
+		return SetError(
+			FString::Format("the key {} is not inside a map that expects one", QuoteForMessage(Key)), Line, Column);
 	}
 	SOpen& map = Open.back();
 	map.Key.KeyOffset = AddText(Key);
@@ -1173,27 +1188,24 @@ bool CDataTreeBuilder::Subtree (HDataNode Node)
 	const uint32 column = Node.GetColumn();
 	switch (Node.GetKind())
 	{
-	case EDataNodeKind::Null:
-		return this->Null(line, column);
-	case EDataNodeKind::Scalar:
-		return Scalar(Node.GetText(), Node.GetScalarStyle(), line, column);
-	case EDataNodeKind::Raw:
-		return Raw(Node.GetText(), line, column);
-	case EDataNodeKind::Map:
-		BeginMap(line, column, Node.GetCollectionStyle());
-		for (const SDataChild child : Node.GetChildren())
-		{
-			Key(child.Key, child.KeyLine, child.KeyColumn);
-			Subtree(child.Value);
-		}
-		return End();
-	case EDataNodeKind::Sequence:
-		BeginSequence(line, column, Node.GetCollectionStyle());
-		for (const SDataChild child : Node.GetChildren())
-		{
-			Subtree(child.Value);
-		}
-		return End();
+		case EDataNodeKind::Null: return this->Null(line, column);
+		case EDataNodeKind::Scalar: return Scalar(Node.GetText(), Node.GetScalarStyle(), line, column);
+		case EDataNodeKind::Raw: return Raw(Node.GetText(), line, column);
+		case EDataNodeKind::Map:
+			BeginMap(line, column, Node.GetCollectionStyle());
+			for (const SDataChild child : Node.GetChildren())
+			{
+				Key(child.Key, child.KeyLine, child.KeyColumn);
+				Subtree(child.Value);
+			}
+			return End();
+		case EDataNodeKind::Sequence:
+			BeginSequence(line, column, Node.GetCollectionStyle());
+			for (const SDataChild child : Node.GetChildren())
+			{
+				Subtree(child.Value);
+			}
+			return End();
 	}
 	return false;
 }
@@ -1240,6 +1252,7 @@ bool CDataTreeBuilder::Finish (CDataTree& Out, SDiagnostic* OutError)
 
 // ---------------- IsSameContent ----------------
 
+
 namespace
 {
 [[nodiscard]] bool IsSameNodeContent (const HDataNode& A, const HDataNode& B) noexcept
@@ -1254,33 +1267,32 @@ namespace
 	}
 	switch (A.GetKind())
 	{
-	case EDataNodeKind::Scalar:
-		return A.GetText() == B.GetText()
-			&& (A.GetScalarStyle() == EScalarStyle::Plain) == (B.GetScalarStyle() == EScalarStyle::Plain);
-	case EDataNodeKind::Raw:
-		return A.GetText() == B.GetText();
-	case EDataNodeKind::Map:
-	case EDataNodeKind::Sequence:
-		if (A.GetCount() != B.GetCount())
-		{
-			return false;
-		}
-		for (uint32 i = 0u; i < A.GetCount(); ++i)
-		{
-			const SDataChild childA = A.GetChild(i);
-			const SDataChild childB = B.GetChild(i);
-			if (childA.Key != childB.Key || !IsSameNodeContent(childA.Value, childB.Value))
+		case EDataNodeKind::Scalar:
+			return A.GetText() == B.GetText()
+				&& (A.GetScalarStyle() == EScalarStyle::Plain) == (B.GetScalarStyle() == EScalarStyle::Plain);
+		case EDataNodeKind::Raw: return A.GetText() == B.GetText();
+		case EDataNodeKind::Map:
+		case EDataNodeKind::Sequence:
+			if (A.GetCount() != B.GetCount())
 			{
 				return false;
 			}
-		}
-		return true;
-	case EDataNodeKind::Null:
-		break;
+			for (uint32 i = 0u; i < A.GetCount(); ++i)
+			{
+				const SDataChild childA = A.GetChild(i);
+				const SDataChild childB = B.GetChild(i);
+				if (childA.Key != childB.Key || !IsSameNodeContent(childA.Value, childB.Value))
+				{
+					return false;
+				}
+			}
+			return true;
+		case EDataNodeKind::Null: break;
 	}
 	return true;
 }
 }
+
 
 bool IsSameContent (const CDataTree& A, const CDataTree& B)
 {

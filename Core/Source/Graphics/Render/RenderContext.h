@@ -20,6 +20,7 @@ struct SRootConstantShadows
 	uint32 Graphics[rhi::RootConstantCount] = {};
 };
 
+
 /**
  * Everything a render pass needs to record GPU work for the current frame.
  *
@@ -46,7 +47,7 @@ class FRT_CORE_API CRenderContext
 public:
 	rhi::CDevice* Device = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;
-	nvrhi::ICommandList* CommandList = nullptr;   // the frame list; automatic barriers off
+	nvrhi::ICommandList* CommandList = nullptr;      // the frame list; automatic barriers off
 	SRootConstantShadows* RootConstants = nullptr;   // the frame's, CRenderer's
 	const gpu::SFrameConstants* Frame = nullptr;
 	// What t0 binds: the scene's TLAS (CGpuScene::GetTlas), never null, as both TLAS objects exist from
@@ -69,7 +70,8 @@ public:
 	void PushPassConstants (const T& Constants)
 	{
 		static_assert(sizeof(T) <= rhi::CGlobalBindings::PassConstantBytes, "pass constants exceed b2's buffer");
-		CommandList->writeBuffer(Device->GetBindings().GetPassConstants(rhi::EPipelineKind::Compute), &Constants, sizeof(T));
+		CommandList->writeBuffer(
+			Device->GetBindings().GetPassConstants(rhi::EPipelineKind::Compute), &Constants, sizeof(T));
 	}
 
 	// Graphics b2: writes sizeof(T) bytes into the graphics pass buffer, as PushPassConstants does into the compute one.
@@ -79,7 +81,8 @@ public:
 	void PushGraphicsPassConstants (const T& Constants)
 	{
 		static_assert(sizeof(T) <= rhi::CGlobalBindings::PassConstantBytes, "pass constants exceed b2's buffer");
-		CommandList->writeBuffer(Device->GetBindings().GetPassConstants(rhi::EPipelineKind::Graphics), &Constants, sizeof(T));
+		CommandList->writeBuffer(
+			Device->GetBindings().GetPassConstants(rhi::EPipelineKind::Graphics), &Constants, sizeof(T));
 	}
 
 	// b0: writes Count DWORDs of the compute shadow from Offset and leaves the others as they are, as
@@ -89,10 +92,7 @@ public:
 	// SetGraphicsRoot32BitConstants set its DWORDs.
 	void SetGraphicsRootConstants (const uint32* Values, uint32 Count, uint32 Offset = 0u);
 
-	void FlushBarriers ()
-	{
-		Barriers.Flush(CommandList);
-	}
+	void FlushBarriers () { Barriers.Flush(CommandList); }
 
 	// Flushes the barriers, sets the compute state and dispatches. GroupsX/Y/Z are thread-group counts. A program
 	// whose build failed, or an empty grid, records nothing.
@@ -121,6 +121,7 @@ public:
 	// without one (d3d12-graphics.cpp:319, 510). b1 and b2 written after it still reach the next draw.
 	void SetGraphicsState (nvrhi::GraphicsState& State);
 };
+
 
 // Shader source path helper: "PathTracing/PathTracer.hlsl" -> <repo>/Core/Content/Shaders/...
 FRT_CORE_API rhi::SShaderCompileDesc MakeShaderDesc (

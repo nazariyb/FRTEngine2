@@ -17,6 +17,7 @@ namespace frt::assets
 class CMountTable;
 class CRulesEngine;
 
+
 // A file's cook rule for the cook's target: the rule files with that target's Targets: blocks, then its meta (importer
 // default < rules < meta, as explain resolves them), with the provenance of the rule. Its Chunk: is not read: cook v0
 // cooks everything into chunk 0 (decision 32; chunks are M12's paks).
@@ -26,6 +27,7 @@ struct SCookRule
 	FString Source;
 };
 
+
 enum class ECookMembership : uint8
 {
 	Member,           // the cook converts it
@@ -33,6 +35,7 @@ enum class ECookMembership : uint8
 	Excluded,         // left out, for every target or by its rule for this one
 	TargetExcluded,   // left out because its builder needs an RHI that the target has not
 };
+
 
 /**
  * The cook rules of one target for a host that asks about every revision of its registry (the dev catalog). The registry's
@@ -65,14 +68,16 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 // One asset or sub-asset of a kind the cook converts, and what the cook does with it.
 struct SCookMember
 {
 	SAssetData Data;
 	ECookMembership Membership = ECookMembership::Member;
-	SCookRule Rule;    // its file's cook rule; set for Member and Unavailable (without its Source from CStoredCookRules)
-	FString Reason;    // why it is no Member, as the cook's report prints it (Unavailable: IMP010's text without its code)
+	SCookRule Rule;   // its file's cook rule; set for Member and Unavailable (without its Source from CStoredCookRules)
+	FString Reason;   // why it is no Member, as the cook's report prints it (Unavailable: IMP010's text without its code)
 };
+
 
 /**
  * The cook's member rule (AssetManager-Design §11.1; Cooker.h lists what is left out), for one target over one registry
@@ -100,7 +105,7 @@ public:
 	 * asset, then its sub-assets in the view's order. A sub-asset that nothing builds is not visited: it is no asset of a
 	 * package. The visitor may move from what it is given.
 	 */
-	void VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Member)> Visit);
+	void VisitFile (SRecordId File, TFunctionRef<void(SCookMember& Member)> Visit);
 	// Gives a validator's result the severity that the Validation: lists of its subject's folder give it, as `validate` does.
 	void ApplyValidation (SDiagnostic& Result);
 

@@ -35,13 +35,15 @@ struct SModelConvertOptions
 	double ScaleFactor = 1.0;   // multiplies positions after PreTransformVertices (area, centroid and bounds follow; normals untouched)
 };
 
+
 // The flattened mesh ConvertModel makes: one vertex and one index stream, the sections in Assimp's aiMesh order.
 struct SModelStreams
 {
 	std::vector<graphics::SVertex> Vertices;
-	std::vector<uint32> Indices;            // section-local
+	std::vector<uint32> Indices;   // section-local
 	std::vector<SModelSection> Sections;
 };
+
 
 /**
  * Scene's meshes as today's LoadFromFile flattens them (Graphics/Model.cpp:221-310): a mesh without the triangle bit or
@@ -52,7 +54,11 @@ struct SModelStreams
  * for a scene it cannot read (no mesh array where meshes are counted) or a face of 3 indices naming a vertex past its
  * mesh (Error names the aiMesh, the face and the index; Assimp's glTF importer drops such faces, so no glTF has one).
  */
-[[nodiscard]] FRT_CORE_API bool ConvertModel (const aiScene& Scene, const SModelConvertOptions& Options, SModelStreams& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ConvertModel (
+	const aiScene& Scene,
+	const SModelConvertOptions& Options,
+	SModelStreams& Out,
+	FString& Error);
 
 /**
  * Material's description as today's ImportMaterial reads it (Graphics/Model.cpp:79-157): the factors (base colour,

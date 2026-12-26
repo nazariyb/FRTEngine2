@@ -47,7 +47,7 @@ enum class EFileEventKind : uint8
 	RenamedNew,   // Path is the new name of the entry of the RenamedOld before it
 	Overflow,     // events of the root were lost (Path is empty): rescan it
 	RootLost,     // the root went away - deleted, renamed, its volume gone (Path is empty). Nothing more is
-	              // reported until it is back; then the root is armed again by itself, and Overflow says so
+				  // reported until it is back; then the root is armed again by itself, and Overflow says so
 };
 
 // What an event's entry is, where the platform says (Windows: ReadDirectoryChangesExW does; the plain
@@ -58,6 +58,7 @@ enum class EFileEntryType : uint8
 	File,
 	Directory,
 };
+
 
 struct SFileEvent
 {
@@ -74,6 +75,7 @@ struct SFileEvent
 	// platform::ReadTimestamp() when the watcher read the event from the OS.
 	uint64 Timestamp = 0u;
 };
+
 
 struct SFileWatcherDesc
 {
@@ -92,6 +94,7 @@ struct SFileWatcherDesc
 	// roots has the same with " Poll".
 	FString ThreadName = "FRT File Watcher";
 };
+
 
 /**
  * One watcher over any number of roots: one OS thread for all of them (Windows: one I/O completion
@@ -123,6 +126,7 @@ public:
 	// no limit). False on timeout.
 	virtual bool WaitForEvents (double TimeoutSeconds) = 0;
 };
+
 
 // The platform's watcher: Windows ReadDirectoryChangesExW on one I/O completion port thread (falling
 // back to ReadDirectoryChangesW, without identities, where a file system lacks the extended

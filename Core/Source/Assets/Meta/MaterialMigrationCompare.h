@@ -34,9 +34,11 @@ struct SMaterialData;
 struct SMaterialUse;
 }
 
+
 namespace frt::assets
 {
 struct SMigrateContext;
+
 
 // One default a migration compares over, and how its output names it.
 struct SMaterialCompareDefault
@@ -45,20 +47,24 @@ struct SMaterialCompareDefault
 	FString Label;   // "SMaterial{}", or "the default recorded for <path> <caller> (<hash>)"
 };
 
+
 /**
  * How the two reads of one material compared over its defaults (CMaterialMigrationCompare::Compare). A difference aborts
  * the migrating root; a read that fails leaves nothing to compare, so a migration refuses that file alone.
  */
 struct SMaterialComparison
 {
-	uint32 Compared = 0u;                 // the defaults both reads agreed over
-	std::optional<FString> Difference;    // what differs, naming the default
-	std::optional<SDiagnostic> Failed;    // the read that failed: its field, line and message
-	bool bOldReadFailed = false;          // ... and it was the old one
+	uint32 Compared = 0u;                // the defaults both reads agreed over
+	std::optional<FString> Difference;   // what differs, naming the default
+	std::optional<SDiagnostic> Failed;   // the read that failed: its field, line and message
+	bool bOldReadFailed = false;         // ... and it was the old one
 };
 
+
 // One read of a material over Default into Out; false, with Error (its field, line and message), when it fails.
-using FMaterialFieldsRead = TFunctionRef<bool (const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out, SDiagnostic& Error)>;
+using FMaterialFieldsRead =
+	TFunctionRef<bool(const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out, SDiagnostic& Error)>;
+
 
 /**
  * The compare over one migrating root: the run's registry (its live view, read at every call, so a rescan between calls is
@@ -74,8 +80,13 @@ public:
 	 * ReadEffective onto SMaterialData and the present mask of Root's keys (Subject MountPath), then ReadMaterialData.
 	 * False with Error (the walk's first error: its field, line and message) when the tree does not read as frt.Material.
 	 */
-	bool ReadDocument (reflect::HDataNode Root, FStringView MountPath, const std::filesystem::path& File,
-		const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out, SDiagnostic& Error) const;
+	bool ReadDocument (
+		reflect::HDataNode Root,
+		FStringView MountPath,
+		const std::filesystem::path& File,
+		const graphics::SMaterialFields& Default,
+		graphics::SMaterialFields& Out,
+		SDiagnostic& Error) const;
 
 	/**
 	 * A material's data and present mask over Default, by the asset type's rule (the migrations' ApplyMaterialData: a
@@ -84,8 +95,12 @@ public:
 	 * as the mount path of the file its record names (DecidedTextureMountPath): what M7's decision 36 compares, the
 	 * textures "as resolved files written as mount paths".
 	 */
-	void ReadMaterialData (const graphics::SMaterialData& Data, uint64 Mask, const std::filesystem::path& File,
-		const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out) const;
+	void ReadMaterialData (
+		const graphics::SMaterialData& Data,
+		uint64 Mask,
+		const std::filesystem::path& File,
+		const graphics::SMaterialFields& Default,
+		graphics::SMaterialFields& Out) const;
 
 	/**
 	 * A decided texture as the file its record names, written as a mount path: the record of Id in the live view (a
@@ -115,14 +130,17 @@ public:
 	 * SMaterial{}'s record (labelled "SMaterial{}", the default every standalone call of the templates passes) and the
 	 * default each of Uses recorded (MakeRecordedDefault), in Uses' order, labelled by its material path, caller and hash.
 	 */
-	[[nodiscard]] static std::vector<SMaterialCompareDefault> GetDefaults (std::span<const graphics::SMaterialUse> Uses);
+	[[nodiscard]] static std::vector<SMaterialCompareDefault> GetDefaults (
+		std::span<const graphics::SMaterialUse> Uses);
 
 	/**
 	 * Both reads over each of Defaults in order, compared with DiffMaterialFields: Compared counts the defaults they agree
 	 * over, Difference names the first that differs ("over <label>: <field and values>"), and Failed holds a read that
 	 * fails, which leaves nothing to compare (the old read first, then the new one, per default).
 	 */
-	[[nodiscard]] static SMaterialComparison Compare (std::span<const SMaterialCompareDefault> Defaults, FMaterialFieldsRead ReadOld,
+	[[nodiscard]] static SMaterialComparison Compare (
+		std::span<const SMaterialCompareDefault> Defaults,
+		FMaterialFieldsRead ReadOld,
 		FMaterialFieldsRead ReadNew);
 
 private:

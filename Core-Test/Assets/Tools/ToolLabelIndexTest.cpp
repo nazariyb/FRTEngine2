@@ -43,7 +43,8 @@ namespace
 // The key's parts, each set to a value of its own.
 struct SKeyParts
 {
-	SGuid AnalyzeVersion = SGuid { { 0x9f, 0x5b, 0xf4, 0x86, 0xb3, 0x21, 0x42, 0xf5, 0xa4, 0xdc, 0xad, 0x1e, 0xa4, 0x8e, 0x83, 0x40 } };
+	SGuid AnalyzeVersion =
+		SGuid { { 0x9f, 0x5b, 0xf4, 0x86, 0xb3, 0x21, 0x42, 0xf5, 0xa4, 0xdc, 0xad, 0x1e, 0xa4, 0x8e, 0x83, 0x40 } };
 	SBuilderKeyVersion TranslateVersion;
 	hash::SContentHash ScriptHash = hash::HashContent(FStringView("frt_export.py").AsBytes());
 	uint64 AnalyzeHash = 0x1234567890ABCDEFull;
@@ -54,7 +55,9 @@ struct SKeyParts
 
 	SKeyParts ()
 	{
-		TranslateVersion.Version = SGuid { { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x47, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01 } };
+		TranslateVersion.Version = SGuid {
+			{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x47, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01 }
+		};
 		for (uint32 i = 0u; i < sizeof(Identity.Bytes); ++i)
 		{
 			Identity.Bytes[i] = static_cast<uint8>(i + 1u);
@@ -63,9 +66,12 @@ struct SKeyParts
 
 	[[nodiscard]] hash::SContentHash Key () const
 	{
-		return MakeToolLabelKey(AnalyzeVersion, TranslateVersion, ScriptHash, AnalyzeHash, FileMountPath.View(), Identity, Size, LastWriteTime);
+		return MakeToolLabelKey(
+			AnalyzeVersion, TranslateVersion, ScriptHash, AnalyzeHash, FileMountPath.View(), Identity, Size,
+			LastWriteTime);
 	}
 };
+
 
 SToolLabelRecord MakeRecord ()
 {
@@ -91,10 +97,11 @@ SToolLabelRecord MakeRecord ()
 class ToolLabelIndexTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Мітки 标签 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Мітки 标签 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -103,7 +110,7 @@ protected:
 		ASSERT_TRUE(Ddc.Open(Dir / FStringView("Сховище DDC").ToPath(), &error)) << error.CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Ddc.Close();
 		std::error_code ec;
@@ -152,8 +159,8 @@ TEST_F(ToolLabelIndexTest, EveryPartOfTheKeyMovesIt)
 	changed[6].Size += 1u;
 	changed[7].LastWriteTime += 1;
 	changed[8].Identity = platform::SFileIdentity {};
-	changed[9].FileMountPath = FString("/Project/Інше/Корабель.blend");    // moved: its relative references resolve elsewhere
-	changed[10].FileMountPath = FString("/Project/Моделі/Човен.blend");    // renamed
+	changed[9].FileMountPath = FString("/Project/Інше/Корабель.blend");   // moved: its relative references resolve elsewhere
+	changed[10].FileMountPath = FString("/Project/Моделі/Човен.blend");   // renamed
 	std::vector<hash::SContentHash> keys { base.Key() };
 	for (size_t i = 0u; i < changed.size(); ++i)
 	{
@@ -162,7 +169,8 @@ TEST_F(ToolLabelIndexTest, EveryPartOfTheKeyMovesIt)
 		EXPECT_EQ(std::count(keys.begin(), keys.end(), key), 0);
 		keys.push_back(key);
 		SToolLabelRecord read;
-		EXPECT_FALSE(ReadToolLabels(Ddc, key, read)) << "a changed stat, path, settings hash, script hash or row version misses";
+		EXPECT_FALSE(ReadToolLabels(Ddc, key, read))
+			<< "a changed stat, path, settings hash, script hash or row version misses";
 		EXPECT_TRUE(read.Labels.empty() && read.Inputs.empty()) << "a miss leaves Out empty";
 	}
 	EXPECT_EQ(base.Key(), SKeyParts().Key()) << "the same parts: the same key";

@@ -114,7 +114,8 @@ STextureImage Decode (std::span<const uint8> File)
 std::vector<uint8> StbDecode (std::span<const uint8> File, int& OutWidth, int& OutHeight)
 {
 	int channels = 0;
-	stbi_uc* pixels = stbi_load_from_memory(File.data(), static_cast<int>(File.size()), &OutWidth, &OutHeight, &channels, 4);
+	stbi_uc* pixels =
+		stbi_load_from_memory(File.data(), static_cast<int>(File.size()), &OutWidth, &OutHeight, &channels, 4);
 	if (pixels == nullptr)
 	{
 		return {};
@@ -239,7 +240,8 @@ TEST(PsdKernelTest, AHeaderWithFewerChannelsThanItsColoursIsDamagedAtAnalyzeAsAt
 		FString error;
 		EXPECT_FALSE(ReadPsdInfo(psd, psd.size(), info, error));
 		EXPECT_EQ(info.PrefixBytesNeeded, 0u);
-		EXPECT_TRUE(error.Contains(FString::Format("its header says {} channels, and a RGB composite has 3", channels))) << error.CStr();
+		EXPECT_TRUE(error.Contains(FString::Format("its header says {} channels, and a RGB composite has 3", channels)))
+			<< error.CStr();
 		STextureImage image;
 		FString buildError;
 		bool bUnsupported = true;
@@ -386,7 +388,8 @@ TEST(PsdKernelTest, ALayerSectionBlockPassingTheSectionsEndIsDamaged)
 	// Where MakePsd put each length: the global layer mask info's after the empty layer info's, each tagged block's after its key.
 	const auto keyAt = [&] (const char* Key)
 	{
-		const auto at = std::search(psd.begin() + static_cast<ptrdiff_t>(info.LayerSectionOffset), psd.end(), Key, Key + 4);
+		const auto at =
+			std::search(psd.begin() + static_cast<ptrdiff_t>(info.LayerSectionOffset), psd.end(), Key, Key + 4);
 		EXPECT_NE(at, psd.end()) << Key;
 		return static_cast<size_t>(at - psd.begin());
 	};
@@ -399,7 +402,10 @@ TEST(PsdKernelTest, ALayerSectionBlockPassingTheSectionsEndIsDamaged)
 	} cases[] = {
 		{ "the Lr16 block", keyAt("Lr16") + 4u, 0xFFFFFFFFu, "'Lr16'" },
 		{ "a tagged block before it", keyAt("FMsk") + 4u, 0x00100000u, "'FMsk'" },
-		{ "the global layer mask info", static_cast<size_t>(info.LayerSectionOffset) + 4u, 0x00100000u, "the global layer mask info" },
+		{
+			"the global layer mask info", static_cast<size_t>(info.LayerSectionOffset) + 4u, 0x00100000u,
+			"the global layer mask info"
+		},
 	};
 	for (const auto& c : cases)
 	{
@@ -456,11 +462,15 @@ TEST(PsdKernelTest, AFileCutShortInAChannelTheReaderIgnoresFailsToo)
 // RGB, and RGBA with merged transparency), the reader gives its bytes; where it does not, it does not.
 TEST(PsdKernelTest, StbsPsdPathGivesTheSameBytesWhereItIsRightAndWrongOnesElsewhere)
 {
-	const test::SPsdSpec same[] = { Spec(3u, 8u, 3u, 0, 0u), Spec(3u, 8u, 3u, 0, 1u), Spec(3u, 8u, 4u, -1, 0u), Spec(3u, 8u, 4u, -1, 1u),
-		Spec(3u, 16u, 3u, 0, 0u), Spec(3u, 16u, 4u, -1, 0u) };
+	const test::SPsdSpec same[] = {
+		Spec(3u, 8u, 3u, 0, 0u), Spec(3u, 8u, 3u, 0, 1u), Spec(3u, 8u, 4u, -1, 0u), Spec(3u, 8u, 4u, -1, 1u),
+		Spec(3u, 16u, 3u, 0, 0u), Spec(3u, 16u, 4u, -1, 0u)
+	};
 	for (const test::SPsdSpec& spec : same)
 	{
-		SCOPED_TRACE(::testing::Message() << spec.Channels << " channels, " << spec.Depth << " bits, compression " << spec.Compression);
+		SCOPED_TRACE(
+			::testing::Message() << spec.Channels << " channels, " << spec.Depth << " bits, compression "
+				<< spec.Compression);
 		const std::vector<uint8> psd = test::MakePsd(spec);
 		int width = 0;
 		int height = 0;
@@ -479,7 +489,7 @@ TEST(PsdKernelTest, StbsPsdPathGivesTheSameBytesWhereItIsRightAndWrongOnesElsewh
 		const size_t planes = static_cast<size_t>(psd.size()) - 4u * 64u * 64u;
 		for (size_t i = 0u; i < 64u * 64u; ++i)
 		{
-			psd[planes + i] = static_cast<uint8>(i % 7u);                          // red: near zero
+			psd[planes + i] = static_cast<uint8>(i % 7u);                           // red: near zero
 			psd[planes + 3u * 64u * 64u + i] = static_cast<uint8>(1u + i % 254u);   // alpha: every middling value
 		}
 		int width = 0;

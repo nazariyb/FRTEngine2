@@ -50,9 +50,11 @@ void CopyHooks (const std::filesystem::path& To)
 {
 	std::error_code ec;
 	std::filesystem::create_directories(To, ec);
-	std::filesystem::copy(paths::GetEngineDir() / "Tools" / "GitHooks", To, std::filesystem::copy_options::overwrite_existing, ec);
+	std::filesystem::copy(
+		paths::GetEngineDir() / "Tools" / "GitHooks", To, std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-	ASSERT_TRUE(platform::WriteFileText(To.parent_path() / "Lint" / "Style.py",
+	ASSERT_TRUE(platform::WriteFileText(
+		To.parent_path() / "Lint" / "Style.py",
 		"import pathlib, sys\n"
 		"here = pathlib.Path(__file__).parent\n"
 		"with open(here / 'arguments.txt', 'a', newline='') as file:\n"
@@ -67,6 +69,7 @@ std::filesystem::path gRepo;
 FString gBase;
 std::unique_ptr<test::CScopedEnvironment> gUserData;
 
+
 class GitHooksTest : public ::testing::Test
 {
 protected:
@@ -77,11 +80,13 @@ protected:
 		{
 			return;
 		}
-		gDir = std::filesystem::temp_directory_path() / FString::Format("FRT Гачки 钩子 {}", platform::GetCurrentProcessId()).ToPath();
+		gDir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Гачки 钩子 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(gDir, ec);
 		// The AssetTool a hook starts, and premake, read per-user data (the registry of engines, the DDC): the suite's own.
-		gUserData = std::make_unique<test::CScopedEnvironment>("FRT_USER_DATA_DIR", FString::FromPath(gDir / "UserData"));
+		gUserData =
+			std::make_unique<test::CScopedEnvironment>("FRT_USER_DATA_DIR", FString::FromPath(gDir / "UserData"));
 		gRepo = gDir / FStringView("Сховище").ToPath();
 		std::filesystem::create_directories(gRepo / "Content", ec);
 		ASSERT_EQ(test::RunGit(gGit, gRepo, { "init", "-q" }).ExitCode, 0);
@@ -97,7 +102,10 @@ protected:
 		// A copy of the hook outside any engine, so that nothing finds an AssetTool beside it.
 		const std::filesystem::path hooks = gDir / "Hooks" / "Tools" / "GitHooks";
 		CopyHooks(hooks);
-		ASSERT_EQ(test::RunGit(gGit, gRepo, { "config", "core.hooksPath", FString::FromPath(hooks, EPathStyle::Generic) }).ExitCode, 0);
+		ASSERT_EQ(
+			test::RunGit(gGit, gRepo, { "config", "core.hooksPath", FString::FromPath(hooks, EPathStyle::Generic) })
+				.ExitCode,
+			0);
 	}
 
 	static void TearDownTestSuite ()
@@ -106,16 +114,18 @@ protected:
 		if (!gDir.empty())
 		{
 			std::error_code ec;
-			for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(gDir, ec))
+			for (const std::filesystem::directory_entry& entry :
+				std::filesystem::recursive_directory_iterator(gDir, ec))
 			{
 				std::error_code ignored;
-				std::filesystem::permissions(entry.path(), std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ignored);
+				std::filesystem::permissions(
+					entry.path(), std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ignored);
 			}
 			std::filesystem::remove_all(gDir, ec);
 		}
 	}
 
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		if (gGit.empty())
 		{
@@ -148,8 +158,10 @@ protected:
 	static void StageName (FStringView Name)
 	{
 		const FString blob = RunGit({ "rev-parse", "HEAD:README.md" }).Output.TrimEnd();
-		const test::SProcessResult added = RunGit({ "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo",
-			FString::Format("100644,{},{}", blob, Name) });
+		const test::SProcessResult added = RunGit({
+			"-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo",
+			FString::Format("100644,{},{}", blob, Name)
+		});
 		ASSERT_EQ(added.ExitCode, 0) << added.Errors.CStr();
 	}
 
@@ -164,11 +176,15 @@ protected:
 
 TEST_F(GitHooksTest, TheHooksAreLfWhateverCoreAutocrlfSays)
 {
-	for (const FStringView name : { "pre-commit", "pre-push", "post-checkout", "post-commit", "post-merge", "prepare-commit-msg",
-		"commit-msg", "pre-merge-commit", "pre-rebase", "post-rewrite", "chain" })
+	for (const FStringView name : {
+		"pre-commit", "pre-push", "post-checkout", "post-commit", "post-merge", "prepare-commit-msg", "commit-msg",
+		"pre-merge-commit", "pre-rebase", "post-rewrite", "chain"
+	})
 	{
 		SCOPED_TRACE(FString(name).CStr());
-		const FString text = platform::ReadFileText(paths::GetEngineDir() / "Tools" / "GitHooks" / name.ToPath(), ETextFileEncoding::Raw).value_or(FString());
+		const FString text =
+			platform::ReadFileText(paths::GetEngineDir() / "Tools" / "GitHooks" / name.ToPath(), ETextFileEncoding::Raw)
+				.value_or(FString());
 		ASSERT_FALSE(text.IsEmpty());
 		EXPECT_EQ(text.StartsWith("#!/usr/bin/env bash\n"), name != "chain") << "chain is sourced, never run";
 		EXPECT_FALSE(text.Contains('\r')) << "bash cannot read a first line that ends in a CR";
@@ -202,7 +218,8 @@ TEST_F(GitHooksTest, TheClonesOwnHooksAndGitLfsStillRun)
 	const std::filesystem::path marker = gDir / "Marker.txt";
 	std::filesystem::remove(marker, ec);
 	const FString markerName = FString::FromPath(marker, EPathStyle::Generic);
-	ASSERT_TRUE(platform::WriteFileText(own / "pre-commit", FString::Format("#!/bin/sh\necho pre-commit >> \"{}\"\nexit 0\n", markerName)));
+	ASSERT_TRUE(platform::WriteFileText(
+		own / "pre-commit", FString::Format("#!/bin/sh\necho pre-commit >> \"{}\"\nexit 0\n", markerName)));
 	Write("Docs/Page.md");
 	Stage({ "Docs/Page.md" });
 	const test::SProcessResult passed = Commit();
@@ -217,12 +234,15 @@ TEST_F(GitHooksTest, TheClonesOwnHooksAndGitLfsStillRun)
 	EXPECT_TRUE(refused.Errors.Contains("the clone says no")) << refused.Errors.CStr();
 	std::filesystem::remove(own / "pre-commit", ec);
 
-	ASSERT_TRUE(platform::WriteFileText(own / "commit-msg", "#!/bin/sh\nprintf '\\nChange-Id: I0123456789abcdef\\n' >> \"$1\"\n"));
-	ASSERT_TRUE(platform::WriteFileText(own / "post-rewrite", FString::Format("#!/bin/sh\necho \"post-rewrite $1\" >> \"{}\"\n", markerName)));
+	ASSERT_TRUE(platform::WriteFileText(
+		own / "commit-msg", "#!/bin/sh\nprintf '\\nChange-Id: I0123456789abcdef\\n' >> \"$1\"\n"));
+	ASSERT_TRUE(platform::WriteFileText(
+		own / "post-rewrite", FString::Format("#!/bin/sh\necho \"post-rewrite $1\" >> \"{}\"\n", markerName)));
 	std::filesystem::remove(marker, ec);
 	const test::SProcessResult messaged = Commit();
 	EXPECT_EQ(messaged.ExitCode, 0) << messaged.Output.CStr() << messaged.Errors.CStr();
-	EXPECT_TRUE(RunGit({ "log", "-1", "--format=%B" }).Output.Contains("Change-Id: I0123456789abcdef")) << "the clone's commit-msg ran";
+	EXPECT_TRUE(RunGit({ "log", "-1", "--format=%B" }).Output.Contains("Change-Id: I0123456789abcdef"))
+		<< "the clone's commit-msg ran";
 	const test::SProcessResult amended = RunGit({ "commit", "-q", "--amend", "-m", "Amended" });
 	EXPECT_EQ(amended.ExitCode, 0) << amended.Output.CStr() << amended.Errors.CStr();
 	EXPECT_EQ(platform::ReadFileText(marker).value_or(FString()), "post-rewrite amend\n");
@@ -232,12 +252,15 @@ TEST_F(GitHooksTest, TheClonesOwnHooksAndGitLfsStillRun)
 	const std::filesystem::path remote = gDir / FStringView("Віддалене.git").ToPath();
 	std::filesystem::remove_all(remote, ec);
 	ASSERT_EQ(test::RunGit(gGit, gDir, { "init", "-q", "--bare", FString::FromPath(remote) }).ExitCode, 0);
-	ASSERT_TRUE(platform::WriteFileText(own / "pre-push", FString::Format("#!/bin/sh\necho \"pre-push $1\" >> \"{}\"\ncat >> \"{}\"\n", markerName, markerName)));
+	ASSERT_TRUE(platform::WriteFileText(
+		own / "pre-push",
+		FString::Format("#!/bin/sh\necho \"pre-push $1\" >> \"{}\"\ncat >> \"{}\"\n", markerName, markerName)));
 	const test::SProcessResult pushed = RunGit({ "push", "-q", FString::FromPath(remote), "HEAD:refs/heads/main" });
 	EXPECT_EQ(pushed.ExitCode, 0) << pushed.Output.CStr() << pushed.Errors.CStr();
 	const FString pushedMarker = platform::ReadFileText(marker).value_or(FString());
 	EXPECT_TRUE(pushedMarker.Contains("pre-push ")) << pushedMarker.CStr();
-	EXPECT_TRUE(pushedMarker.Contains("refs/heads/main")) << "the refs reach the clone's hook on its stdin: " << pushedMarker.CStr();
+	EXPECT_TRUE(pushedMarker.Contains("refs/heads/main"))
+		<< "the refs reach the clone's hook on its stdin: " << pushedMarker.CStr();
 	std::filesystem::remove(own / "pre-push", ec);
 
 	// Git LFS's filter in this clone's config, and no hook file of its own.
@@ -254,31 +277,47 @@ TEST_F(GitHooksTest, TheClonesOwnHooksAndGitLfsStillRun)
 	ASSERT_EQ(test::RunGit(gGit, gDir, { "init", "-q", "--bare", FString::FromPath(lfsRemote) }).ExitCode, 0);
 	const test::SProcessResult installed = test::RunGit(gGit, lfs, { "lfs", "install", "--local", "--skip-repo" });
 	ASSERT_EQ(installed.ExitCode, 0) << installed.Output.CStr() << installed.Errors.CStr();
-	ASSERT_EQ(test::RunGit(gGit, lfs, { "config", "core.hooksPath", FString::FromPath(gDir / "Hooks" / "Tools" / "GitHooks", EPathStyle::Generic) }).ExitCode, 0);
+	ASSERT_EQ(
+		test::RunGit(
+			gGit, lfs,
+			{
+				"config", "core.hooksPath",
+				FString::FromPath(gDir / "Hooks" / "Tools" / "GitHooks", EPathStyle::Generic)
+			}).ExitCode,
+		0);
 	ASSERT_TRUE(platform::WriteFileText(lfs / ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n"));
 	ASSERT_TRUE(platform::WriteFileText(lfs / "Big.bin", "large binary content\n"));
 	ASSERT_EQ(test::RunGit(gGit, lfs, { "add", "--all" }).ExitCode, 0);
 	const test::SProcessResult lfsCommit = test::RunGit(gGit, lfs, { "commit", "-q", "-m", "LFS" });
 	ASSERT_EQ(lfsCommit.ExitCode, 0) << lfsCommit.Output.CStr() << lfsCommit.Errors.CStr();
 	// A file:// remote, which Git LFS serves itself (its standalone transfer), and no locking API to ask.
-	ASSERT_EQ(test::RunGit(gGit, lfs, { "remote", "add", "origin", "file:///" + FString::FromPath(lfsRemote, EPathStyle::Generic) }).ExitCode, 0);
+	ASSERT_EQ(
+		test::RunGit(
+			gGit, lfs, { "remote", "add", "origin", "file:///" + FString::FromPath(lfsRemote, EPathStyle::Generic) })
+			.ExitCode,
+		0);
 	ASSERT_EQ(test::RunGit(gGit, lfs, { "config", "lfs.locksverify", "false" }).ExitCode, 0);
 	const test::SProcessResult lfsPush = test::RunGit(gGit, lfs, { "push", "-q", "origin", "HEAD:refs/heads/main" });
 	EXPECT_EQ(lfsPush.ExitCode, 0) << lfsPush.Output.CStr() << lfsPush.Errors.CStr();
-	EXPECT_TRUE(std::filesystem::exists(lfsRemote / "lfs" / "objects")) << "the push carried its LFS objects: " << lfsPush.Output.CStr() << lfsPush.Errors.CStr();
+	EXPECT_TRUE(std::filesystem::exists(lfsRemote / "lfs" / "objects"))
+		<< "the push carried its LFS objects: " << lfsPush.Output.CStr() << lfsPush.Errors.CStr();
 	// Git LFS writes the hooks it misses into core.hooksPath when it runs (here as the filter of `git add`): in the engine's
 	// tracked Tools/GitHooks, that would leave the engine's checkout changed. FRT's are all there, so it writes none.
 	std::set<FString> copied;
-	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(gDir / "Hooks" / "Tools" / "GitHooks"))
+	for (const std::filesystem::directory_entry& entry :
+		std::filesystem::directory_iterator(gDir / "Hooks" / "Tools" / "GitHooks"))
 	{
 		const FString name = FString::FromPath(entry.path().filename());
 		copied.insert(name);
-		EXPECT_EQ(platform::ReadFileText(entry.path(), ETextFileEncoding::Raw).value_or(FString()),
-			platform::ReadFileText(paths::GetEngineDir() / "Tools" / "GitHooks" / name.ToPath(), ETextFileEncoding::Raw).value_or(FString("not the engine's")))
+		EXPECT_EQ(
+			platform::ReadFileText(entry.path(), ETextFileEncoding::Raw).value_or(FString()),
+			platform::ReadFileText(paths::GetEngineDir() / "Tools" / "GitHooks" / name.ToPath(), ETextFileEncoding::Raw)
+				.value_or(FString("not the engine's")))
 			<< name.CStr();
 	}
 	std::set<FString> engines;
-	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(paths::GetEngineDir() / "Tools" / "GitHooks"))
+	for (const std::filesystem::directory_entry& entry :
+		std::filesystem::directory_iterator(paths::GetEngineDir() / "Tools" / "GitHooks"))
 	{
 		engines.insert(FString::FromPath(entry.path().filename()));
 	}
@@ -297,7 +336,9 @@ TEST_F(GitHooksTest, AGoodCommitGoesThroughAndEveryPairMovesTogether)
 	ASSERT_EQ(RunGit({ "rm", "-q", "--", "Content/Гра.png", "Content/Гра.png.meta" }).ExitCode, 0);
 	Write("Source/Notes.txt");
 	Write("Source/Not content.meta", "no Guid here\n");
-	Stage({ "Content/New.png", "Content/New.png.meta", "Content/Model.bin", "Source/Notes.txt", "Source/Not content.meta" });
+	Stage({
+		"Content/New.png", "Content/New.png.meta", "Content/Model.bin", "Source/Notes.txt", "Source/Not content.meta"
+	});
 
 	const test::SProcessResult commit = Commit();
 	EXPECT_EQ(commit.ExitCode, 0) << commit.Output.CStr() << commit.Errors.CStr();
@@ -321,8 +362,11 @@ TEST_F(GitHooksTest, EveryCheckReportsInOneRefusedCommit)
 	Write("Content/Dashed.png.meta", "Guid: 11111111-1111-1111-1111-111111111111\n");
 	Write("Content/Marked.png");
 	Write("Content/Marked.png.meta", "<<<<<<< HEAD\nGuid: 22222222222222222222222222222222\n=======\n>>>>>>> other\n");
-	Stage({ "Content/Orphan.png.meta", "Content/Copy.png", "Content/Copy.png.meta", "Content/Two.png", "Content/Two.png.meta", "Content/None.png",
-		"Content/None.png.meta", "Content/Dashed.png", "Content/Dashed.png.meta", "Content/Marked.png", "Content/Marked.png.meta" });
+	Stage({
+		"Content/Orphan.png.meta", "Content/Copy.png", "Content/Copy.png.meta", "Content/Two.png",
+		"Content/Two.png.meta", "Content/None.png", "Content/None.png.meta", "Content/Dashed.png",
+		"Content/Dashed.png.meta", "Content/Marked.png", "Content/Marked.png.meta"
+	});
 	// 4. Collisions in the index, also non-ASCII, also of a folder, and illegal names; and one between index and disk, which
 	// core.ignorecase=true lets through: the disk says Disk.PNG, the index disk.png.
 	StageName("Content/README.md");
@@ -382,10 +426,17 @@ TEST_F(GitHooksTest, AMetaAPartialCloneCannotReadIsSaidAndBreaksNoOtherCheck)
 	std::error_code ec;
 	std::filesystem::remove_all(remote, ec);
 	std::filesystem::remove_all(partial, ec);
-	ASSERT_EQ(test::RunGit(gGit, gDir, { "clone", "-q", "--bare", FString::FromPath(gRepo), FString::FromPath(remote) }).ExitCode, 0);
+	ASSERT_EQ(
+		test::RunGit(gGit, gDir, { "clone", "-q", "--bare", FString::FromPath(gRepo), FString::FromPath(remote) })
+			.ExitCode,
+		0);
 	ASSERT_EQ(test::RunGit(gGit, remote, { "config", "uploadpack.allowFilter", "true" }).ExitCode, 0);
-	const test::SProcessResult cloned = test::RunGit(gGit, gDir, { "clone", "-q", "--no-local", "--filter=blob:none", "--sparse",
-		FString::FromPath(remote), FString::FromPath(partial) });
+	const test::SProcessResult cloned = test::RunGit(
+		gGit, gDir,
+		{
+			"clone", "-q", "--no-local", "--filter=blob:none", "--sparse", FString::FromPath(remote),
+			FString::FromPath(partial)
+		});
 	ASSERT_EQ(cloned.ExitCode, 0) << cloned.Errors.CStr();
 	ASSERT_EQ(test::RunGit(gGit, partial, { "sparse-checkout", "set", "Content" }).ExitCode, 0);
 	std::filesystem::rename(remote, gDir / "Remote gone.git", ec);
@@ -395,7 +446,8 @@ TEST_F(GitHooksTest, AMetaAPartialCloneCannotReadIsSaidAndBreaksNoOtherCheck)
 	ASSERT_TRUE(platform::WriteFileText(partial / "Content" / "Near.png.meta", MetaText(GuidC)));
 	ASSERT_EQ(test::RunGit(gGit, partial, { "add", "--", "Content/Near.png", "Content/Near.png.meta" }).ExitCode, 0);
 	const FString hooks = FString::FromPath(gDir / "Hooks" / "Tools" / "GitHooks", EPathStyle::Generic);
-	const test::SProcessResult commit = test::RunGit(gGit, partial, { "-c", "core.hooksPath=" + hooks, "commit", "-q", "-m", "Near" });
+	const test::SProcessResult commit =
+		test::RunGit(gGit, partial, { "-c", "core.hooksPath=" + hooks, "commit", "-q", "-m", "Near" });
 	const FString all = commit.Output + commit.Errors;
 	EXPECT_EQ(commit.ExitCode, 1) << all.CStr();
 	EXPECT_TRUE(all.Contains("META003 not checked: git grep could not read every meta")) << all.CStr();
@@ -412,8 +464,10 @@ TEST_F(GitHooksTest, DuplicateGuidsCountOnlyWithinOneProjectOrEngine)
 	Write("Templates/Demo/Content/Base.png.meta", MetaText(GuidA));
 	Write("Templates/Demo/Plugins/Pack/Content/Other.png");
 	Write("Templates/Demo/Plugins/Pack/Content/Other.png.meta", MetaText(GuidB));
-	Stage({ "Templates/Demo/Demo.frtproject", "Templates/Demo/Content/Base.png", "Templates/Demo/Content/Base.png.meta",
-		"Templates/Demo/Plugins/Pack/Content/Other.png", "Templates/Demo/Plugins/Pack/Content/Other.png.meta" });
+	Stage({
+		"Templates/Demo/Demo.frtproject", "Templates/Demo/Content/Base.png", "Templates/Demo/Content/Base.png.meta",
+		"Templates/Demo/Plugins/Pack/Content/Other.png", "Templates/Demo/Plugins/Pack/Content/Other.png.meta"
+	});
 	// A submodule whose meta has the GUID of Content/Base.png.meta.
 	const std::filesystem::path source = gDir / FStringView("Підмодуль").ToPath();
 	std::error_code ec;
@@ -424,7 +478,8 @@ TEST_F(GitHooksTest, DuplicateGuidsCountOnlyWithinOneProjectOrEngine)
 	ASSERT_TRUE(platform::WriteFileText(source / "Content" / "Base.png.meta", MetaText(GuidA)));
 	ASSERT_EQ(test::RunGit(gGit, source, { "add", "--all" }).ExitCode, 0);
 	ASSERT_EQ(test::RunGit(gGit, source, { "commit", "-q", "-m", "Sub" }).ExitCode, 0);
-	const test::SProcessResult added = RunGit({ "-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), "Sub" });
+	const test::SProcessResult added =
+		RunGit({ "-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), "Sub" });
 	ASSERT_EQ(added.ExitCode, 0) << added.Errors.CStr();
 
 	const test::SProcessResult apart = Commit({ "-c", "submodule.recurse=true" });
@@ -438,7 +493,9 @@ TEST_F(GitHooksTest, DuplicateGuidsCountOnlyWithinOneProjectOrEngine)
 	const test::SProcessResult together = Commit({ "-c", "submodule.recurse=true" });
 	const FString all = together.Output + together.Errors;
 	EXPECT_EQ(together.ExitCode, 1) << all.CStr();
-	EXPECT_TRUE(all.Contains("META003 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is in more than one meta under Templates/Demo/:")) << all.CStr();
+	EXPECT_TRUE(
+		all.Contains("META003 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is in more than one meta under Templates/Demo/:"))
+		<< all.CStr();
 	EXPECT_TRUE(all.Contains("Templates/Demo/Content/Base.png.meta")) << all.CStr();
 	EXPECT_TRUE(all.Contains("Templates/Demo/Plugins/Pack/Content/Copy.png.meta")) << all.CStr();
 	EXPECT_FALSE(all.Contains("\n    Content/Base.png.meta")) << all.CStr();
@@ -462,21 +519,24 @@ TEST_F(GitHooksTest, BuildersAreCheckedOnlyInAnEngineCheckoutAndOnlyForEngineSou
 	Stage({ "Docs/Page.md" });
 	const test::SProcessResult other = Commit();
 	EXPECT_EQ(other.ExitCode, 0) << other.Output.CStr() << other.Errors.CStr();
-	EXPECT_TRUE((other.Output + other.Errors).Contains("quick validate skipped: AssetTool is not built")) << other.Output.CStr();
+	EXPECT_TRUE((other.Output + other.Errors).Contains("quick validate skipped: AssetTool is not built"))
+		<< other.Output.CStr();
 
 	// The one builder there is has no source under Core/Source/Assets; this is one of them.
 	Write("Core/Source/Graphics/Render/RHI/ShaderCompiler.cpp");
 	Stage({ "Core/Source/Graphics/Render/RHI/ShaderCompiler.cpp" });
 	const test::SProcessResult builder = Commit();
 	EXPECT_EQ(builder.ExitCode, 1) << builder.Output.CStr() << builder.Errors.CStr();
-	EXPECT_TRUE((builder.Output + builder.Errors).Contains("BUILD003 Test.Stub")) << builder.Output.CStr() << builder.Errors.CStr();
+	EXPECT_TRUE((builder.Output + builder.Errors).Contains("BUILD003 Test.Stub"))
+		<< builder.Output.CStr() << builder.Errors.CStr();
 	ASSERT_EQ(RunGit({ "reset", "-q" }).ExitCode, 0);
 
 	Write("Core/Source/Assets/Code.cpp");
 	Stage({ "Core/Source/Assets/Code.cpp" });
 	const test::SProcessResult assets = Commit();
 	EXPECT_EQ(assets.ExitCode, 1) << assets.Output.CStr() << assets.Errors.CStr();
-	EXPECT_TRUE((assets.Output + assets.Errors).Contains("BUILD003 Test.Stub")) << assets.Output.CStr() << assets.Errors.CStr();
+	EXPECT_TRUE((assets.Output + assets.Errors).Contains("BUILD003 Test.Stub"))
+		<< assets.Output.CStr() << assets.Errors.CStr();
 	ASSERT_EQ(RunGit({ "reset", "-q" }).ExitCode, 0);
 
 	// The Texture builder's decoder is third-party code (ThirdParty/Stb/stb_image.h): a ThirdParty path staged alone.
@@ -484,7 +544,8 @@ TEST_F(GitHooksTest, BuildersAreCheckedOnlyInAnEngineCheckoutAndOnlyForEngineSou
 	Stage({ "ThirdParty/Stb/stb_image.h" });
 	const test::SProcessResult thirdParty = Commit();
 	EXPECT_EQ(thirdParty.ExitCode, 1) << thirdParty.Output.CStr() << thirdParty.Errors.CStr();
-	EXPECT_TRUE((thirdParty.Output + thirdParty.Errors).Contains("BUILD003 Test.Stub")) << thirdParty.Output.CStr() << thirdParty.Errors.CStr();
+	EXPECT_TRUE((thirdParty.Output + thirdParty.Errors).Contains("BUILD003 Test.Stub"))
+		<< thirdParty.Output.CStr() << thirdParty.Errors.CStr();
 }
 
 // Check 7 runs Tools/Lint/Style.py --staged --fix once when a C++ file is staged and not otherwise, and its refusal is the
@@ -492,7 +553,8 @@ TEST_F(GitHooksTest, BuildersAreCheckedOnlyInAnEngineCheckoutAndOnlyForEngineSou
 // other order would commit a source that is no longer the one recorded with its builder's version.
 TEST_F(GitHooksTest, StagedCppFilesAreLaidOutBeforeTheBuildersAreChecked)
 {
-	if (platform::FindOnPath("py").empty() && platform::FindOnPath("python3").empty() && platform::FindOnPath("python").empty())
+	if (platform::FindOnPath("py").empty() && platform::FindOnPath("python3").empty()
+		&& platform::FindOnPath("python").empty())
 	{
 		GTEST_SKIP() << "no Python on PATH";
 	}
@@ -517,12 +579,15 @@ TEST_F(GitHooksTest, StagedCppFilesAreLaidOutBeforeTheBuildersAreChecked)
 	// reads a batch file in its own code page.
 	std::filesystem::remove(arguments, ec);
 	Write("Engine.frtengine", "[Engine]\nName=Scratch\n");
-	Write("FRT.bat", "@if exist ..\\Hooks\\Tools\\Lint\\arguments.txt (echo laid out first) else (echo not laid out yet)\r\n@exit /b 1\r\n");
+	Write(
+		"FRT.bat",
+		"@if exist ..\\Hooks\\Tools\\Lint\\arguments.txt (echo laid out first) else (echo not laid out yet)\r\n@exit /b 1\r\n");
 	Write("Core/Source/Assets/Code.cpp");
 	Stage({ "Core/Source/Assets/Code.cpp" });
 	const test::SProcessResult builders = Commit();
 	EXPECT_EQ(builders.ExitCode, 1) << builders.Output.CStr() << builders.Errors.CStr();
-	EXPECT_TRUE((builders.Output + builders.Errors).Contains("laid out first")) << builders.Output.CStr() << builders.Errors.CStr();
+	EXPECT_TRUE((builders.Output + builders.Errors).Contains("laid out first"))
+		<< builders.Output.CStr() << builders.Errors.CStr();
 	ASSERT_EQ(RunGit({ "reset", "-q" }).ExitCode, 0);
 
 	Write("Source/Refused.h");
@@ -547,7 +612,8 @@ TEST(GitHookTriggerTest, EveryBuildersSourcesAreWhereTheHookLooks)
 	{
 		for (const FStringView sources : row.Split(';', EStringSplit::SkipEmpty))
 		{
-			EXPECT_TRUE(sources.StartsWith("Core/Source/") || sources.StartsWith("ThirdParty/")) << FString(sources).CStr();
+			EXPECT_TRUE(sources.StartsWith("Core/Source/") || sources.StartsWith("ThirdParty/"))
+				<< FString(sources).CStr();
 		}
 	}
 }
@@ -562,7 +628,9 @@ TEST_F(GitHooksTest, TheToolIsToldWhatToValidateAndWhichRepositoryIsCommitting)
 	std::error_code ec;
 	std::filesystem::create_directories(binaries, ec);
 	CopyHooks(hooks);
-	ASSERT_TRUE(platform::WriteFileText(binaries / "AssetTool-Development-Default.exe", "#!/usr/bin/env bash\n"
+	ASSERT_TRUE(platform::WriteFileText(
+		binaries / "AssetTool-Development-Default.exe",
+		"#!/usr/bin/env bash\n"
 		"printf '%s' \"$FRT_HOOK_TOPLEVEL\" > \"${0%/*}/toplevel.txt\"\n"
 		"printf 'index=%s\\n' \"$GIT_INDEX_FILE\"\n"
 		"printf 'gitdir=[%s]\\n' \"$GIT_DIR\"\n"
@@ -570,7 +638,8 @@ TEST_F(GitHooksTest, TheToolIsToldWhatToValidateAndWhichRepositoryIsCommitting)
 		"exit 1\n"));
 	const auto commit = [&]
 	{
-		const test::SProcessResult run = Commit({ "-c", "core.hooksPath=" + FString::FromPath(hooks, EPathStyle::Generic) });
+		const test::SProcessResult run =
+			Commit({ "-c", "core.hooksPath=" + FString::FromPath(hooks, EPathStyle::Generic) });
 		EXPECT_EQ(run.ExitCode, 1) << run.Output.CStr() << run.Errors.CStr();
 		return run.Output + run.Errors;
 	};
@@ -626,8 +695,10 @@ TEST_F(GitHooksTest, TheToolIsToldWhatToValidateAndWhichRepositoryIsCommitting)
 TEST_F(GitHooksTest, AModifiedMetaThatDoesNotParseIsRefusedThroughTheToolsQuickValidate)
 {
 	const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
-	const FStringView configuration = stem.View().RightChop(stem.StartsWith("Core-Test") ? FStringView("Core-Test").Len() : stem.Len());
-	const std::filesystem::path tool = platform::GetExecutablePath().parent_path() / ("AssetTool" + FString(configuration) + ".exe").ToPath();
+	const FStringView configuration =
+		stem.View().RightChop(stem.StartsWith("Core-Test") ? FStringView("Core-Test").Len() : stem.Len());
+	const std::filesystem::path tool =
+		platform::GetExecutablePath().parent_path() / ("AssetTool" + FString(configuration) + ".exe").ToPath();
 	if (!std::filesystem::exists(tool))
 	{
 		GTEST_SKIP() << "this build's AssetTool is not built";
@@ -638,14 +709,19 @@ TEST_F(GitHooksTest, AModifiedMetaThatDoesNotParseIsRefusedThroughTheToolsQuickV
 	std::error_code ec;
 	std::filesystem::create_directories(binaries, ec);
 	CopyHooks(engineHooks);
-	ASSERT_TRUE(platform::WriteFileText(binaries / "AssetTool-Development-Default.exe",
+	ASSERT_TRUE(platform::WriteFileText(
+		binaries / "AssetTool-Development-Default.exe",
 		FString::Format("#!/usr/bin/env bash\nexec \"{}\" \"$@\"\n", FString::FromPath(tool, EPathStyle::Generic))));
 
-	Write("Game.frtproject", FString::Format("[Project]\nName=Game\nEngine={}\n", FString::FromPath(paths::GetEngineDir(), EPathStyle::Generic)));
+	Write(
+		"Game.frtproject",
+		FString::Format(
+			"[Project]\nName=Game\nEngine={}\n", FString::FromPath(paths::GetEngineDir(), EPathStyle::Generic)));
 	Write("Content/Гра.png.meta", MetaText(GuidB) + "Labels: [ unclosed\n");
 
 	const FString hooks = FString::FromPath(engineHooks, EPathStyle::Generic);
-	const test::SProcessResult commit = RunGit({ "-c", "core.hooksPath=" + hooks, "commit", "-a", "-q", "-m", "A test's commit" });
+	const test::SProcessResult commit =
+		RunGit({ "-c", "core.hooksPath=" + hooks, "commit", "-a", "-q", "-m", "A test's commit" });
 	const FString all = commit.Output + commit.Errors;
 	EXPECT_EQ(commit.ExitCode, 1) << all.CStr();
 	EXPECT_TRUE(all.Contains("META004")) << all.CStr();
@@ -658,14 +734,18 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 {
 	// A scratch engine inside a project, as FRT.bat runs it. No Engine.frtengine yet: if --hooks fell through to the rest of
 	// setup, it would fail.
-	const std::filesystem::path premake = paths::GetEngineDir() / "ThirdParty" / "premake-5.0.0-beta2-windows" / "premake5.exe";
+	const std::filesystem::path premake =
+		paths::GetEngineDir() / "ThirdParty" / "premake-5.0.0-beta2-windows" / "premake5.exe";
 	const std::filesystem::path embedded = gDir / FStringView("Вбудований проєкт").ToPath();
 	const std::filesystem::path engine = embedded / "Engine";
 	std::error_code ec;
 	std::filesystem::create_directories(engine, ec);
-	std::filesystem::copy_file(paths::GetEngineDir() / "premake5.lua", engine / "premake5.lua", std::filesystem::copy_options::overwrite_existing, ec);
+	std::filesystem::copy_file(
+		paths::GetEngineDir() / "premake5.lua", engine / "premake5.lua",
+		std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-	std::filesystem::copy(paths::GetEngineDir() / "Premake", engine / "Premake",
+	std::filesystem::copy(
+		paths::GetEngineDir() / "Premake", engine / "Premake",
 		std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	ASSERT_EQ(test::RunGit(gGit, engine, { "init", "-q" }).ExitCode, 0);
@@ -677,7 +757,8 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 	};
 	const auto hooksPath = [&] (const std::filesystem::path& Clone = {})
 	{
-		return test::RunGit(gGit, Clone.empty() ? engine : Clone, { "config", "--local", "--get", "core.hooksPath" }).Output.TrimEnd();
+		return test::RunGit(gGit, Clone.empty() ? engine : Clone, { "config", "--local", "--get", "core.hooksPath" })
+			.Output.TrimEnd();
 	};
 
 	// Another tool's hooks (husky, a team's folder): git runs one folder's, so setup neither replaces nor removes them.
@@ -702,12 +783,15 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 	// force it.
 	ASSERT_TRUE(platform::WriteFileText(engine / ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n"));
 	ASSERT_EQ(test::RunGit(gGit, engine, { "add", ".gitattributes" }).ExitCode, 0);
-	ASSERT_EQ(test::RunGit(gGit, engine, { "config", "--local", "filter.lfs.process", "git-lfs filter-process" }).ExitCode, 0);
+	ASSERT_EQ(
+		test::RunGit(gGit, engine, { "config", "--local", "filter.lfs.process", "git-lfs filter-process" }).ExitCode,
+		0);
 	const test::SProcessResult on = setup({ "--hooks" });
 	EXPECT_EQ(on.ExitCode, 0) << on.Output.CStr() << on.Errors.CStr();
 	EXPECT_EQ(hooksPath(), "Tools/GitHooks") << on.Output.CStr();
 	EXPECT_TRUE(on.Output.Contains("run this clone's own as well: commit-msg, pre-push.")) << on.Output.CStr();
-	EXPECT_TRUE(on.Output.Contains("do not pass on to this clone's own reference-transaction: it does not run")) << on.Output.CStr();
+	EXPECT_TRUE(on.Output.Contains("do not pass on to this clone's own reference-transaction: it does not run"))
+		<< on.Output.CStr();
 	EXPECT_TRUE(on.Output.Contains("never run 'git lfs update --force'")) << on.Output.CStr();
 	// FRT's own, set again: replaced, not refused.
 	EXPECT_EQ(setup({ "--hooks" }).ExitCode, 0);
@@ -726,16 +810,19 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 	ASSERT_TRUE(platform::WriteFileText(engine / "Engine.frtengine", "[Engine]\nName=Scratch\nVersion=1\n"));
 	ASSERT_TRUE(platform::WriteFileText(embedded / "Game.frtproject", "[Project]\nName=Game\nEngine=Engine\n"));
 	ASSERT_EQ(test::RunGit(gGit, embedded, { "init", "-q" }).ExitCode, 0);
-	const test::SProcessResult inside = setup({ "--hooks", "--project=" + FString::FromPath(embedded / "Game.frtproject") });
+	const test::SProcessResult inside =
+		setup({ "--hooks", "--project=" + FString::FromPath(embedded / "Game.frtproject") });
 	EXPECT_EQ(inside.ExitCode, 0) << inside.Output.CStr() << inside.Errors.CStr();
 	EXPECT_EQ(hooksPath(embedded), "Engine/Tools/GitHooks") << inside.Output.CStr();
 
 	const std::filesystem::path shared = gDir / FStringView("Спільний проєкт").ToPath();
 	std::filesystem::create_directories(shared, ec);
 	const FString engineName = FString::Format("../{}/Engine", FString::FromPath(embedded.filename()));
-	ASSERT_TRUE(platform::WriteFileText(shared / "Other.frtproject", FString::Format("[Project]\nName=Other\nEngine={}\n", engineName)));
+	ASSERT_TRUE(platform::WriteFileText(
+		shared / "Other.frtproject", FString::Format("[Project]\nName=Other\nEngine={}\n", engineName)));
 	ASSERT_EQ(test::RunGit(gGit, shared, { "init", "-q" }).ExitCode, 0);
-	const test::SProcessResult outside = setup({ "--hooks", "--project=" + FString::FromPath(shared / "Other.frtproject") });
+	const test::SProcessResult outside =
+		setup({ "--hooks", "--project=" + FString::FromPath(shared / "Other.frtproject") });
 	EXPECT_EQ(outside.ExitCode, 0) << outside.Output.CStr() << outside.Errors.CStr();
 	EXPECT_TRUE(std::filesystem::path(hooksPath(shared).ToPath()).is_absolute()) << hooksPath(shared).CStr();
 	EXPECT_TRUE(hooksPath(shared).EndsWith("Engine/Tools/GitHooks")) << hooksPath(shared).CStr();
@@ -748,8 +835,10 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	ASSERT_TRUE(platform::WriteFileText(below / "Game.frtproject", "[Project]\nName=Game\nEngine=Engine\n"));
 	ASSERT_EQ(test::RunGit(gGit, outer, { "init", "-q" }).ExitCode, 0);
-	const std::vector<FString> folderOptions = { "--file=" + FString::FromPath(below / "Engine" / "premake5.lua"), "setup", "--hooks",
-		"--project=" + FString::FromPath(below / "Game.frtproject") };
+	const std::vector<FString> folderOptions = {
+		"--file=" + FString::FromPath(below / "Engine" / "premake5.lua"), "setup", "--hooks",
+		"--project=" + FString::FromPath(below / "Game.frtproject")
+	};
 	const test::SProcessResult folder = test::RunProcess(premake, folderOptions, below / "Engine");
 	EXPECT_EQ(folder.ExitCode, 0) << folder.Output.CStr() << folder.Errors.CStr();
 	EXPECT_EQ(hooksPath(below), "Гра/Engine/Tools/GitHooks") << folder.Output.CStr();
@@ -760,14 +849,20 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 	{
 		const std::filesystem::path other = outer / FStringView("Інша гра").ToPath();
 		std::filesystem::create_directories(other, ec);
-		ASSERT_TRUE(platform::WriteFileText(other / "Other.frtproject", FString::Format("[Project]\nName=Other\nEngine={}\n", FString::FromPath(realEngine, EPathStyle::Generic))));
-		const std::vector<FString> driveOptions = { "--file=" + FString::FromPath(realEngine / "premake5.lua"), "setup", "--hooks",
-			"--project=" + FString::FromPath(other / "Other.frtproject") };
+		ASSERT_TRUE(platform::WriteFileText(
+			other / "Other.frtproject",
+			FString::Format("[Project]\nName=Other\nEngine={}\n", FString::FromPath(realEngine, EPathStyle::Generic))));
+		const std::vector<FString> driveOptions = {
+			"--file=" + FString::FromPath(realEngine / "premake5.lua"), "setup", "--hooks",
+			"--project=" + FString::FromPath(other / "Other.frtproject")
+		};
 		// This runs the real engine's setup from the real engine: whatever goes wrong, the developer's own clone keeps its
 		// core.hooksPath (setup falls back to the engine's clone when no project resolves).
-		const test::SProcessResult realBefore = test::RunGit(gGit, realEngine, { "config", "--local", "--get", "core.hooksPath" });
+		const test::SProcessResult realBefore =
+			test::RunGit(gGit, realEngine, { "config", "--local", "--get", "core.hooksPath" });
 		const test::SProcessResult drive = test::RunProcess(premake, driveOptions, realEngine);
-		const test::SProcessResult realAfter = test::RunGit(gGit, realEngine, { "config", "--local", "--get", "core.hooksPath" });
+		const test::SProcessResult realAfter =
+			test::RunGit(gGit, realEngine, { "config", "--local", "--get", "core.hooksPath" });
 		EXPECT_EQ(realAfter.Output, realBefore.Output) << "the real engine's clone was changed";
 		if (realAfter.Output != realBefore.Output)
 		{
@@ -776,7 +871,11 @@ TEST_F(GitHooksTest, SetupHooksSetsCoreHooksPathAndNothingElse)
 				: test::RunGit(gGit, realEngine, { "config", "--local", "--unset", "core.hooksPath" }));
 		}
 		EXPECT_EQ(drive.ExitCode, 0) << drive.Output.CStr() << drive.Errors.CStr();
-		EXPECT_TRUE(drive.Output.Contains(FString::FromPath(other.filename()))) << "set for the project's clone: " << drive.Output.CStr();
-		EXPECT_EQ(platform::GetFileIdentity(hooksPath(other).ToPath()), platform::GetFileIdentity(realEngine / "Tools" / "GitHooks")) << hooksPath(other).CStr();
+		EXPECT_TRUE(drive.Output.Contains(FString::FromPath(other.filename())))
+			<< "set for the project's clone: " << drive.Output.CStr();
+		EXPECT_EQ(
+			platform::GetFileIdentity(hooksPath(other).ToPath()),
+			platform::GetFileIdentity(realEngine / "Tools" / "GitHooks"))
+			<< hooksPath(other).CStr();
 	}
 }

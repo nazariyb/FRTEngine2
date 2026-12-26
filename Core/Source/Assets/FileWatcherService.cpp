@@ -121,6 +121,7 @@ constexpr size_t VerifyChunk = 64u;
 // enough for an idle pool, short against a pool busy with a scan or a burst of decodes.
 constexpr double FlushPoolWaitSeconds = 0.1;
 
+
 // What the disk says about one path, now: what a settled entry is decided by (Resolve's facts).
 struct SDiskFacts
 {
@@ -131,19 +132,21 @@ struct SDiskFacts
 	bool bHashed = false;
 };
 
+
 // One path's disk checks: what to look at (filled on the owner thread) and what was found (filled by
 // whoever runs the checks: a worker, or the owner thread without a pool).
 struct SVerifyItem
 {
 	uint64 RootSerial = 0u;
 	FString Key;
-	FString Path;                       // the entry's path when submitted
-	uint64 LastSeen = 0u;               // the entry's when submitted: a later event makes the facts stale
+	FString Path;           // the entry's path when submitted
+	uint64 LastSeen = 0u;   // the entry's when submitted: a later event makes the facts stale
 	std::filesystem::path Full;
 	bool bProbeIfFile = false;          // a file there is probed for writers
 	std::optional<uint64> HashIfSize;   // an expected write's size: a file of that size there is hashed
 	SDiskFacts Facts;
 };
+
 
 // Stat, writer probe and (for an expected write of that size) hash, in Resolve's order: a file a
 // writer holds, or that went since the stat, is not hashed. Runs on any thread: std, FString and the
@@ -158,13 +161,14 @@ void GatherFacts (SVerifyItem& Item)
 	}
 	facts.Probe = platform::ProbeFileWriters(Item.Full);
 	facts.bProbed = true;
-	if (Item.HashIfSize && *Item.HashIfSize == facts.Stat->Size
-		&& facts.Probe != platform::EWriterProbe::Held && facts.Probe != platform::EWriterProbe::Missing)
+	if (Item.HashIfSize && *Item.HashIfSize == facts.Stat->Size && facts.Probe != platform::EWriterProbe::Held
+		&& facts.Probe != platform::EWriterProbe::Missing)
 	{
 		facts.Hash = HashFileStable(Item.Full);
 		facts.bHashed = true;
 	}
 }
+
 
 /**
  * The disk checks of one Pump (or one Flush, or one root's events of unknown type), shared between the
@@ -203,7 +207,8 @@ struct SVerifyGroup
 	bool WaitDone (double TimeoutSeconds)
 	{
 		std::unique_lock lock(Mutex);
-		return Finished.wait_for(lock, std::chrono::duration<double>(TimeoutSeconds > 0.0 ? TimeoutSeconds : 0.0),
+		return Finished.wait_for(
+			lock, std::chrono::duration<double>(TimeoutSeconds > 0.0 ? TimeoutSeconds : 0.0),
 			[this] { return Remaining == 0u; });
 	}
 
@@ -220,6 +225,7 @@ private:
 	uint32 Remaining = 0u;
 	bool bAbandoned = false;
 };
+
 
 // Owned by a chunk's work callable: finishes the chunk when the callable dies, which the pool does on
 // the worker right after running it, or wherever it drops it unrun.
@@ -249,6 +255,7 @@ struct SChunkGuard
 		}
 	}
 };
+
 
 // Submits Group's checks to Pool in chunks; the number of tasks.
 uint32 SubmitGroup (jobs::CWorkerPool& Pool, const std::shared_ptr<SVerifyGroup>& Group, jobs::EWorkPriority Priority)
@@ -301,29 +308,31 @@ struct CFileWatcherService::SState
 		DirectoryAdded,     // a directory that appeared (created, moved or copied in): told through its files
 	};
 
+
 	struct SPending
 	{
-		FString Path;          // the latest spelling
-		FString FirstPath;     // the spelling at the first event of the window (a case-only rename differs)
-		FString MovedFrom;     // a paired move's source; empty without one
+		FString Path;        // the latest spelling
+		FString FirstPath;   // the spelling at the first event of the window (a case-only rename differs)
+		FString MovedFrom;   // a paired move's source; empty without one
 		uint64 FirstSeen = 0u;
 		uint64 LastSeen = 0u;
 		uint64 NextProbe = 0u;   // a writer held it: not probed again before this
 		uint64 HeldSince = 0u;
 		uint32 ProbeFailures = 0u;
 		EEntry Type = EEntry::File;
-		bool bExistedBefore = false;    // inferred from its first event: anything but a creation
-		bool bExistsNow = false;        // from its last event; the stat at settle has the last word
-		bool bMovedFromExisted = false; // the move's source was there before the window (else a temporary file)
-		bool bMaybeDirectory = false;   // removed without an entry type (no extended information)
-		bool bMovedAway = false;        // its file moved to another path, whose entry tells the move; kept so
-		                                // that a file landing here afterwards is a Modified (S4's backup rename)
-		bool bEnumerate = false;        // a directory appeared here: every file below it is Added when it comes due
+		bool bExistedBefore = false;      // inferred from its first event: anything but a creation
+		bool bExistsNow = false;          // from its last event; the stat at settle has the last word
+		bool bMovedFromExisted = false;   // the move's source was there before the window (else a temporary file)
+		bool bMaybeDirectory = false;     // removed without an entry type (no extended information)
+		bool bMovedAway = false;          // its file moved to another path, whose entry tells the move; kept so
+										  // that a file landing here afterwards is a Modified (S4's backup rename)
+		bool bEnumerate = false;          // a directory appeared here: every file below it is Added when it comes due
 		bool bWarnedHeld = false;
 		bool bToldUnverified = false;   // the subscriptions that do not verify were told it since its last event
 		uint64 Ticket = 0u;             // the verification group its disk checks went to (0: none)
 		uint64 Cohort = 0u;             // the directory walk that found it (0: none): never split by the cap
 	};
+
 
 	using FPendingList = std::vector<std::pair<FString, SPending>>;
 
@@ -332,8 +341,9 @@ struct CFileWatcherService::SState
 		Unarmed,   // watching is off
 		Missing,   // the directory does not exist (or cannot be watched yet): looked for every RootPollMs
 		Armed,
-		Lost,      // the platform lost it; it arms it again by itself and reports an Overflow
+		Lost,   // the platform lost it; it arms it again by itself and reports an Overflow
 	};
+
 
 	struct SRenamedOld
 	{
@@ -344,6 +354,7 @@ struct CFileWatcherService::SState
 		bool bDirectory = false;
 		bool bValid = false;
 	};
+
 
 	struct SRoot
 	{
@@ -356,12 +367,12 @@ struct CFileWatcherService::SState
 		uint64 MissingPollTicks = 0u;   // the wait before the next look while Missing (longer while asking is slow)
 		bool bRescanPending = false;
 		uint64 RescanSince = 0u;
-		uint64 LastLossTime = 0u;       // the latest Overflow or RootLost (Flush's fences may be among what it lost)
+		uint64 LastLossTime = 0u;   // the latest Overflow or RootLost (Flush's fences may be among what it lost)
 		bool bArmFailureLogged = false;
 		uint32 SubscriptionCount = 0u;
 		std::unordered_map<FString, SPending, SStringHash, SStringEqual> Pending;   // by key
-		SRenamedOld LastRenamedOld;   // for pairing by adjacency where events carry no identity
-		uint64 Serial = 0u;           // names it in work that may outlive it (verification groups)
+		SRenamedOld LastRenamedOld;                                                 // for pairing by adjacency where events carry no identity
+		uint64 Serial = 0u;                                                         // names it in work that may outlive it (verification groups)
 		// With a pool, events from the first one whose entry type the disk must say (no entry types: FAT,
 		// ReFS, a share) wait here, in order, for the Stats that Classifying runs on the pool for the first
 		// ClassifyCount of them.
@@ -369,6 +380,7 @@ struct CFileWatcherService::SState
 		std::shared_ptr<SVerifyGroup> Classifying;
 		size_t ClassifyCount = 0u;
 	};
+
 
 	// A Removed or RenamedOld waiting PairWindowMs for the Added or RenamedNew of the same identity.
 	struct SRemoval
@@ -386,12 +398,13 @@ struct CFileWatcherService::SState
 		FPendingList LeftBehind;
 	};
 
+
 	struct SSubscription
 	{
 		uint64 Id = 0u;   // 0: removed during a delivery, compacted when it ends
 		SRoot* Root = nullptr;
 		std::filesystem::path Directory;   // normalized, as the subscriber spelled it
-		FString SubPath;      // Directory relative to the root
+		FString SubPath;                   // Directory relative to the root
 		FString SubKey;
 		FString RegionPath;   // SubPath joined with the filter's Prefix: the root-relative region it watches
 		FString RegionKey;
@@ -399,6 +412,7 @@ struct CFileWatcherService::SState
 		bool bVerify = true;
 		FFileChangesCallback Callback;
 	};
+
 
 	// Who a settled change is for: the subscriptions that verify (told what the disk says), those that
 	// do not (told what the events say, at once), or both (a Rescan, which no check could change).
@@ -414,6 +428,7 @@ struct CFileWatcherService::SState
 		return Audience == EAudience::All || (Audience == EAudience::Verified) == bVerify;
 	}
 
+
 	// A change that has settled, before it is cut to each subscription.
 	struct SReady
 	{
@@ -428,12 +443,14 @@ struct CFileWatcherService::SState
 		FString OldKey;
 	};
 
+
 	struct SExpected
 	{
 		hash::SContentHash Hash;
 		uint64 Size = 0u;
 		uint64 Deadline = 0u;
 	};
+
 
 	// Flush's fence of one root: entries of Root seen no later than Time are told regardless of the
 	// windows. Also what Ingest records of every fence event it sees (Name: the file's name).
@@ -443,6 +460,7 @@ struct CFileWatcherService::SState
 		uint64 Time = 0u;
 		FString Name;
 	};
+
 
 	SFileWatcherSettings Settings;
 	std::unique_ptr<platform::IFileWatcher> Watcher;
@@ -477,12 +495,12 @@ struct CFileWatcherService::SState
 	std::vector<std::filesystem::path> EnabledOnlyUnder;
 	std::vector<std::filesystem::path> Mounts;   // AddMount's, normalized
 
-	TUniqueFunction<bool ()> VcsBusy;
+	TUniqueFunction<bool()> VcsBusy;
 	bool bVcsBusy = false;
 	uint64 LastVcsPoll = 0u;
 
-	bool bHolding = false;          // a burst, an overflow or a busy VCS: everything waits for quiet
-	uint32 ActivityEvents = 0u;     // events since the last SettleMs pause
+	bool bHolding = false;        // a burst, an overflow or a busy VCS: everything waits for quiet
+	uint32 ActivityEvents = 0u;   // events since the last SettleMs pause
 	uint64 LastEventTime = 0u;
 
 	SFileWatcherStats Stats;
@@ -513,10 +531,7 @@ struct CFileWatcherService::SState
 		MaxMissingPollTicks = platform::MillisecondsToTimestamp(MaxMissingPollMs);
 	}
 
-	void CheckOwner () const
-	{
-		frt_assert(platform::GetCurrentThreadId() == OwnerThread)
-	}
+	void CheckOwner () const { frt_assert(platform::GetCurrentThreadId() == OwnerThread) }
 
 	[[nodiscard]] FString MakeKey (const SRoot& Root, FStringView Path) const
 	{
@@ -573,10 +588,9 @@ struct CFileWatcherService::SState
 	{
 		return Settings.bEnabled
 			&& (EnabledOnlyUnder.empty()
-				|| std::any_of(EnabledOnlyUnder.begin(), EnabledOnlyUnder.end(), [&Root] (const std::filesystem::path& Directory)
-					{
-						return Overlaps(Root, Directory);
-					}));
+				|| std::any_of(
+					EnabledOnlyUnder.begin(), EnabledOnlyUnder.end(),
+					[&Root] (const std::filesystem::path& Directory) { return Overlaps(Root, Directory); }));
 	}
 
 	// Arms Root if watching is on for it and its directory exists; else leaves it Missing (looked for
@@ -595,7 +609,9 @@ struct CFileWatcherService::SState
 			Root.State = ERootState::Missing;
 			const bool bSlow = Elapsed(statStart, platform::ReadTimestamp()) >= SlowStatTicks;
 			const uint64 doubled = (Root.MissingPollTicks > RootPollTicks ? Root.MissingPollTicks : RootPollTicks) * 2u;
-			Root.MissingPollTicks = !bSlow ? RootPollTicks : doubled < MaxMissingPollTicks ? doubled : MaxMissingPollTicks;
+			Root.MissingPollTicks = !bSlow ? RootPollTicks
+				: doubled < MaxMissingPollTicks ? doubled
+				: MaxMissingPollTicks;
 			Root.NextPoll = Now + Root.MissingPollTicks;
 			return false;
 		}
@@ -609,7 +625,8 @@ struct CFileWatcherService::SState
 		{
 			if (!Root.bArmFailureLogged)
 			{
-				log::Warning(LogCategory, "cannot watch {}: {}; trying again every {} ms", FString::FromPath(Root.Path), error,
+				log::Warning(
+					LogCategory, "cannot watch {}: {}; trying again every {} ms", FString::FromPath(Root.Path), error,
 					Settings.RootPollMs);
 				Root.bArmFailureLogged = true;
 			}
@@ -762,8 +779,10 @@ struct CFileWatcherService::SState
 				continue;
 			}
 			// A removal of unknown type may have been a directory, at or below the region or holding it.
-			if (MatchesFile(subscription, Key, Entry.Path) || (!movedKey.IsEmpty() && MatchesFile(subscription, movedKey, Entry.MovedFrom))
-				|| (Entry.bMaybeDirectory && (IsAtOrBelow(subscription.RegionKey, Key) || IsAtOrBelow(Key, subscription.RegionKey))))
+			if (MatchesFile(subscription, Key, Entry.Path)
+				|| (!movedKey.IsEmpty() && MatchesFile(subscription, movedKey, Entry.MovedFrom))
+				|| (Entry.bMaybeDirectory
+					&& (IsAtOrBelow(subscription.RegionKey, Key) || IsAtOrBelow(Key, subscription.RegionKey))))
 			{
 				return true;
 			}
@@ -774,7 +793,8 @@ struct CFileWatcherService::SState
 	// Some live subscription of the root verifies (bVerify) or does not.
 	[[nodiscard]] bool HasAudience (const SRoot& Root, bool bVerify) const
 	{
-		return std::any_of(Subscriptions.begin(), Subscriptions.end(), [&Root, bVerify] (const SSubscription& Subscription)
+		return std::any_of(
+			Subscriptions.begin(), Subscriptions.end(), [&Root, bVerify] (const SSubscription& Subscription)
 		{
 			return Subscription.Id != 0u && Subscription.Root == &Root && Subscription.bVerify == bVerify;
 		});
@@ -808,7 +828,8 @@ struct CFileWatcherService::SState
 		for (platform::SFileEvent& event : EventBuffer)
 		{
 			const auto rootIt = RootsByWatcherId.find(event.RootId);
-			if (bDefer && rootIt != RootsByWatcherId.end() && (!rootIt->second->Deferred.empty() || NeedsClassification(event)))
+			if (bDefer && rootIt != RootsByWatcherId.end()
+				&& (!rootIt->second->Deferred.empty() || NeedsClassification(event)))
 			{
 				if (event.Timestamp == 0u)
 				{
@@ -989,31 +1010,34 @@ struct CFileWatcherService::SState
 		if (!bHolding && ActivityEvents > Settings.BurstEvents)
 		{
 			StartHolding();
-			log::Info(LogCategory, "more than {} changes at once (a checkout or a sync?): waiting for {} ms of quiet", Settings.BurstEvents,
-				Settings.VcsSettleMs);
+			log::Info(
+				LogCategory, "more than {} changes at once (a checkout or a sync?): waiting for {} ms of quiet",
+				Settings.BurstEvents, Settings.VcsSettleMs);
 		}
 
 		switch (Event.Kind)
 		{
-		case platform::EFileEventKind::Overflow:
-			++Stats.Overflows;
-			root.State = ERootState::Armed;
-			root.LastLossTime = time > root.LastLossTime ? time : root.LastLossTime;
-			if (!root.bRescanPending)
-			{
-				log::Info(LogCategory, "{}: changes were missed; rescanning it once the tree is quiet", FString::FromPath(root.Path));
-			}
-			MarkRescan(root, time, true);
-			return;
-		case platform::EFileEventKind::RootLost:
-			++Stats.RootsLost;
-			root.State = ERootState::Lost;
-			root.LastLossTime = time > root.LastLossTime ? time : root.LastLossTime;
-			log::Warning(LogCategory, "{} went away; watching it again when it is back", FString::FromPath(root.Path));
-			MarkRescan(root, time, false);
-			return;
-		default:
-			break;
+			case platform::EFileEventKind::Overflow:
+				++Stats.Overflows;
+				root.State = ERootState::Armed;
+				root.LastLossTime = time > root.LastLossTime ? time : root.LastLossTime;
+				if (!root.bRescanPending)
+				{
+					log::Info(
+						LogCategory, "{}: changes were missed; rescanning it once the tree is quiet",
+						FString::FromPath(root.Path));
+				}
+				MarkRescan(root, time, true);
+				return;
+			case platform::EFileEventKind::RootLost:
+				++Stats.RootsLost;
+				root.State = ERootState::Lost;
+				root.LastLossTime = time > root.LastLossTime ? time : root.LastLossTime;
+				log::Warning(
+					LogCategory, "{} went away; watching it again when it is back", FString::FromPath(root.Path));
+				MarkRescan(root, time, false);
+				return;
+			default: break;
 		}
 
 		if (IsFence(Event.Path))
@@ -1099,15 +1123,16 @@ struct CFileWatcherService::SState
 			for (size_t i = Removals.size(); i-- > 0u;)
 			{
 				const SRemoval& removal = Removals[i];
-				if (removal.Root == &Root && removal.Identity == Event.Identity && Elapsed(removal.Time, Time) <= PairTicks)
+				if (removal.Root == &Root && removal.Identity == Event.Identity
+					&& Elapsed(removal.Time, Time) <= PairTicks)
 				{
 					return i;
 				}
 			}
 			return std::nullopt;
 		}
-		if (Event.Kind == platform::EFileEventKind::RenamedNew && Root.LastRenamedOld.bValid && !Root.LastRenamedOld.Identity.IsValid()
-			&& Elapsed(Root.LastRenamedOld.Time, Time) <= PairTicks)
+		if (Event.Kind == platform::EFileEventKind::RenamedNew && Root.LastRenamedOld.bValid
+			&& !Root.LastRenamedOld.Identity.IsValid() && Elapsed(Root.LastRenamedOld.Time, Time) <= PairTicks)
 		{
 			return Removals.size();
 		}
@@ -1140,56 +1165,55 @@ struct CFileWatcherService::SState
 		const FString key = MakeKey(Root, Event.Path);
 		switch (Event.Kind)
 		{
-		case platform::EFileEventKind::Added:
-		case platform::EFileEventKind::RenamedNew:
-		{
-			const std::optional<size_t> sourceIndex = FindMoveSource(Root, Event, Time);
-			SPending& entry = Touch(Root, key, Event.Path, false, Time);
-			entry.bExistsNow = true;
-			if (sourceIndex)
+			case platform::EFileEventKind::Added:
+			case platform::EFileEventKind::RenamedNew:
 			{
-				const SRemoval source = TakeMoveSource(Root, *sourceIndex);
-				if (source.Key != key)
+				const std::optional<size_t> sourceIndex = FindMoveSource(Root, Event, Time);
+				SPending& entry = Touch(Root, key, Event.Path, false, Time);
+				entry.bExistsNow = true;
+				if (sourceIndex)
 				{
-					TransferMove(Root, key, source);
+					const SRemoval source = TakeMoveSource(Root, *sourceIndex);
+					if (source.Key != key)
+					{
+						TransferMove(Root, key, source);
+					}
 				}
+				if (Event.Kind == platform::EFileEventKind::RenamedNew)
+				{
+					Root.LastRenamedOld = {};
+				}
+				break;
 			}
-			if (Event.Kind == platform::EFileEventKind::RenamedNew)
+			case platform::EFileEventKind::Removed:
+			case platform::EFileEventKind::RenamedOld:
 			{
-				Root.LastRenamedOld = {};
+				SPending& entry = Touch(Root, key, Event.Path, true, Time);
+				entry.bExistsNow = false;
+				entry.bMaybeDirectory = entry.bMaybeDirectory || Event.EntryType == platform::EFileEntryType::Unknown;
+				SRemoval removal;
+				removal.Root = &Root;
+				removal.Path = Event.Path;
+				removal.Key = key;
+				removal.Identity = Event.Identity;
+				removal.Time = Time;
+				if (Event.Kind == platform::EFileEventKind::RenamedOld)
+				{
+					Root.LastRenamedOld = { Event.Path, key, Event.Identity, Time, false, true };
+				}
+				if (Event.Identity.IsValid())
+				{
+					Removals.push_back(std::move(removal));
+				}
+				break;
 			}
-			break;
-		}
-		case platform::EFileEventKind::Removed:
-		case platform::EFileEventKind::RenamedOld:
-		{
-			SPending& entry = Touch(Root, key, Event.Path, true, Time);
-			entry.bExistsNow = false;
-			entry.bMaybeDirectory = entry.bMaybeDirectory || Event.EntryType == platform::EFileEntryType::Unknown;
-			SRemoval removal;
-			removal.Root = &Root;
-			removal.Path = Event.Path;
-			removal.Key = key;
-			removal.Identity = Event.Identity;
-			removal.Time = Time;
-			if (Event.Kind == platform::EFileEventKind::RenamedOld)
+			case platform::EFileEventKind::Modified:
 			{
-				Root.LastRenamedOld = { Event.Path, key, Event.Identity, Time, false, true };
+				SPending& entry = Touch(Root, key, Event.Path, true, Time);
+				entry.bExistsNow = true;
+				break;
 			}
-			if (Event.Identity.IsValid())
-			{
-				Removals.push_back(std::move(removal));
-			}
-			break;
-		}
-		case platform::EFileEventKind::Modified:
-		{
-			SPending& entry = Touch(Root, key, Event.Path, true, Time);
-			entry.bExistsNow = true;
-			break;
-		}
-		default:
-			break;
+			default: break;
 		}
 	}
 
@@ -1234,90 +1258,89 @@ struct CFileWatcherService::SState
 		const FString key = MakeKey(Root, Event.Path);
 		switch (Event.Kind)
 		{
-		case platform::EFileEventKind::Removed:
-		case platform::EFileEventKind::RenamedOld:
-		{
-			// Gone with everything below it: one record stands for the subtree. What was pending below
-			// it waits in the removal, in case the directory turns out to have moved within the root.
-			SRemoval removal;
-			removal.Root = &Root;
-			removal.Path = Event.Path;
-			removal.Key = key;
-			removal.Identity = Event.Identity;
-			removal.Time = Time;
-			removal.bDirectory = true;
-			ExtractBelow(Root, key, removal.Below, removal.LeftBehind);
-			SPending& entry = Touch(Root, key, Event.Path, true, Time);
-			if (entry.Type == EEntry::File)
+			case platform::EFileEventKind::Removed:
+			case platform::EFileEventKind::RenamedOld:
 			{
-				entry.MovedFrom.Clear();   // a file's history; a directory that moved here keeps where it came from
-			}
-			entry.Type = EEntry::DirectoryRemoved;
-			entry.bExistsNow = false;
-			if (Event.Kind == platform::EFileEventKind::RenamedOld)
-			{
-				Root.LastRenamedOld = { Event.Path, key, Event.Identity, Time, true, true };
-			}
-			if (Event.Identity.IsValid())
-			{
-				Removals.push_back(std::move(removal));
-			}
-			else
-			{
-				// It can never pair: gone for good.
-				ReinsertLeftBehind(Root, removal.LeftBehind);
-			}
-			break;
-		}
-		case platform::EFileEventKind::Added:
-		case platform::EFileEventKind::RenamedNew:
-		{
-			const std::optional<size_t> sourceIndex = FindMoveSource(Root, Event, Time);
-			if (sourceIndex)
-			{
-				const bool bAdjacent = *sourceIndex == Removals.size();
-				SRemoval source = TakeMoveSource(Root, *sourceIndex);
-				if (!source.bDirectory && bAdjacent)
+				// Gone with everything below it: one record stands for the subtree. What was pending below
+				// it waits in the removal, in case the directory turns out to have moved within the root.
+				SRemoval removal;
+				removal.Root = &Root;
+				removal.Path = Event.Path;
+				removal.Key = key;
+				removal.Identity = Event.Identity;
+				removal.Time = Time;
+				removal.bDirectory = true;
+				ExtractBelow(Root, key, removal.Below, removal.LeftBehind);
+				SPending& entry = Touch(Root, key, Event.Path, true, Time);
+				if (entry.Type == EEntry::File)
 				{
-					// Without entry types the old half went in as a file (the disk could not say what was
-					// gone); the new half is a directory, so the old one was too.
-					source.bDirectory = true;
-					ExtractBelow(Root, source.Key, source.Below, source.LeftBehind);
+					entry.MovedFrom.Clear();   // a file's history; a directory that moved here keeps where it came from
 				}
-				if (source.bDirectory)
+				entry.Type = EEntry::DirectoryRemoved;
+				entry.bExistsNow = false;
+				if (Event.Kind == platform::EFileEventKind::RenamedOld)
 				{
-					MoveDirectory(Root, std::move(source), Event.Path, key, Time);
+					Root.LastRenamedOld = { Event.Path, key, Event.Identity, Time, true, true };
+				}
+				if (Event.Identity.IsValid())
+				{
+					Removals.push_back(std::move(removal));
+				}
+				else
+				{
+					// It can never pair: gone for good.
+					ReinsertLeftBehind(Root, removal.LeftBehind);
+				}
+				break;
+			}
+			case platform::EFileEventKind::Added:
+			case platform::EFileEventKind::RenamedNew:
+			{
+				const std::optional<size_t> sourceIndex = FindMoveSource(Root, Event, Time);
+				if (sourceIndex)
+				{
+					const bool bAdjacent = *sourceIndex == Removals.size();
+					SRemoval source = TakeMoveSource(Root, *sourceIndex);
+					if (!source.bDirectory && bAdjacent)
+					{
+						// Without entry types the old half went in as a file (the disk could not say what was
+						// gone); the new half is a directory, so the old one was too.
+						source.bDirectory = true;
+						ExtractBelow(Root, source.Key, source.Below, source.LeftBehind);
+					}
+					if (source.bDirectory)
+					{
+						MoveDirectory(Root, std::move(source), Event.Path, key, Time);
+						break;
+					}
+				}
+				if (Event.Kind == platform::EFileEventKind::RenamedNew)
+				{
+					Root.LastRenamedOld = {};
+				}
+				// Created, moved in from outside, restored: its subtree reported nothing by itself, and is
+				// enumerated when the entry comes due (EnumerateAppeared) - not now: a burst may still be
+				// arriving, and a Rescan may make it moot.
+				const auto existing = Root.Pending.find(key);
+				if (existing == Root.Pending.end())
+				{
+					SPending& entry = Touch(Root, key, Event.Path, false, Time);
+					entry.Type = EEntry::DirectoryAdded;
+					entry.bExistsNow = true;
+					entry.bEnumerate = true;
 					break;
 				}
-			}
-			if (Event.Kind == platform::EFileEventKind::RenamedNew)
-			{
-				Root.LastRenamedOld = {};
-			}
-			// Created, moved in from outside, restored: its subtree reported nothing by itself, and is
-			// enumerated when the entry comes due (EnumerateAppeared) - not now: a burst may still be
-			// arriving, and a Rescan may make it moot.
-			const auto existing = Root.Pending.find(key);
-			if (existing == Root.Pending.end())
-			{
-				SPending& entry = Touch(Root, key, Event.Path, false, Time);
-				entry.Type = EEntry::DirectoryAdded;
-				entry.bExistsNow = true;
+				SPending& entry = existing->second;
+				if (entry.Type == EEntry::DirectoryRemoved)
+				{
+					// Removed and back within the window: whatever was below it may differ (a Rescan).
+					entry.bExistsNow = true;
+				}
+				MarkChanged(entry, Time);
 				entry.bEnumerate = true;
 				break;
 			}
-			SPending& entry = existing->second;
-			if (entry.Type == EEntry::DirectoryRemoved)
-			{
-				// Removed and back within the window: whatever was below it may differ (a Rescan).
-				entry.bExistsNow = true;
-			}
-			MarkChanged(entry, Time);
-			entry.bEnumerate = true;
-			break;
-		}
-		default:
-			break;   // a directory's own times: its children report themselves
+			default: break;   // a directory's own times: its children report themselves
 		}
 	}
 
@@ -1482,10 +1505,9 @@ struct CFileWatcherService::SState
 		for (SDue& directory : due)
 		{
 			// Sorted, the directories above one come before it.
-			const bool bBelowAnother = std::any_of(walk.begin(), walk.end(), [&directory] (const SDue& Above)
-			{
-				return IsAtOrBelow(directory.Key, Above.Key);
-			});
+			const bool bBelowAnother = std::any_of(
+				walk.begin(), walk.end(),
+				[&directory] (const SDue& Above) { return IsAtOrBelow(directory.Key, Above.Key); });
 			if (!bBelowAnother && IsWatched(Root, directory.Key))
 			{
 				walk.push_back(std::move(directory));
@@ -1493,7 +1515,10 @@ struct CFileWatcherService::SState
 		}
 		for (auto& [key, entry] : Root.Pending)
 		{
-			if (entry.bEnumerate && std::any_of(walk.begin(), walk.end(), [&key] (const SDue& Directory) { return IsAtOrBelow(key, Directory.Key); }))
+			if (entry.bEnumerate
+				&& std::any_of(
+					walk.begin(), walk.end(),
+					[&key] (const SDue& Directory) { return IsAtOrBelow(key, Directory.Key); }))
 			{
 				entry.bEnumerate = false;
 			}
@@ -1508,16 +1533,23 @@ struct CFileWatcherService::SState
 
 	[[nodiscard]] bool IsSettled (const SPending& Entry, uint64 Now) const
 	{
-		const bool bGone = Entry.Type == EEntry::DirectoryRemoved ? !Entry.bExistsNow : Entry.bExistedBefore && !Entry.bExistsNow;
+		const bool bGone =
+			Entry.Type == EEntry::DirectoryRemoved ? !Entry.bExistsNow : Entry.bExistedBefore && !Entry.bExistsNow;
 		const uint64 needed = SettleTicks + (bGone ? RemoveGraceTicks : 0u);
 		return Elapsed(Entry.LastSeen, Now) >= needed || Elapsed(Entry.FirstSeen, Now) >= MaxLatencyTicks;
 	}
 
 	// The entry is resolved now: its fence covers it, or nothing is held and it settled (or the hold
 	// just ended).
-	[[nodiscard]] bool IsDue (const SPending& Entry, uint64 Now, bool bHold, bool bReleaseAll, const SFence* Fence) const
+	[[nodiscard]] bool IsDue (
+		const SPending& Entry,
+		uint64 Now,
+		bool bHold,
+		bool bReleaseAll,
+		const SFence* Fence) const
 	{
-		return (Fence != nullptr && Entry.LastSeen <= Fence->Time) || (!bHold && (bReleaseAll || IsSettled(Entry, Now)));
+		return (Fence != nullptr && Entry.LastSeen <= Fence->Time)
+			|| (!bHold && (bReleaseAll || IsSettled(Entry, Now)));
 	}
 
 	[[nodiscard]] bool HasPending () const
@@ -1530,7 +1562,8 @@ struct CFileWatcherService::SState
 			}
 		}
 		// A directory removal still waiting to pair holds removals that become pending when it expires.
-		return std::any_of(Removals.begin(), Removals.end(), [] (const SRemoval& Removal) { return !Removal.LeftBehind.empty(); });
+		return std::any_of(
+			Removals.begin(), Removals.end(), [] (const SRemoval& Removal) { return !Removal.LeftBehind.empty(); });
 	}
 
 	// Whether everything waits: a burst or an overflow until VcsSettleMs of quiet, a busy VCS until it
@@ -1656,39 +1689,37 @@ struct CFileWatcherService::SState
 		change.Key = Key;
 		switch (Entry.Type)
 		{
-		case EEntry::DirectoryAdded:
-			return;   // its files tell it (EnumerateAppeared made them entries)
-		case EEntry::DirectoryMoved:
-			change.bDirectory = true;
-			change.Kind = EFileChange::Moved;
-			change.OldPath = Entry.MovedFrom;
-			change.OldKey = MakeKey(Root, Entry.MovedFrom);
-			Out.push_back(std::move(change));
-			return;
-		case EEntry::DirectoryRemoved:
-			change.bDirectory = true;
-			if (!Entry.MovedFrom.IsEmpty())
-			{
-				// It had moved here within the window, then went on or away: gone from where it was.
-				SReady gone = change;
-				gone.Kind = EFileChange::Removed;
-				gone.Path = Entry.MovedFrom;
-				gone.Key = MakeKey(Root, Entry.MovedFrom);
-				Out.push_back(std::move(gone));
-			}
-			if (Entry.bExistsNow)
-			{
-				change.Kind = EFileChange::Rescan;
+			case EEntry::DirectoryAdded: return;   // its files tell it (EnumerateAppeared made them entries)
+			case EEntry::DirectoryMoved:
+				change.bDirectory = true;
+				change.Kind = EFileChange::Moved;
+				change.OldPath = Entry.MovedFrom;
+				change.OldKey = MakeKey(Root, Entry.MovedFrom);
 				Out.push_back(std::move(change));
-			}
-			else if (Entry.MovedFrom.IsEmpty())
-			{
-				change.Kind = EFileChange::Removed;
-				Out.push_back(std::move(change));
-			}
-			return;
-		case EEntry::File:
-			break;
+				return;
+			case EEntry::DirectoryRemoved:
+				change.bDirectory = true;
+				if (!Entry.MovedFrom.IsEmpty())
+				{
+					// It had moved here within the window, then went on or away: gone from where it was.
+					SReady gone = change;
+					gone.Kind = EFileChange::Removed;
+					gone.Path = Entry.MovedFrom;
+					gone.Key = MakeKey(Root, Entry.MovedFrom);
+					Out.push_back(std::move(gone));
+				}
+				if (Entry.bExistsNow)
+				{
+					change.Kind = EFileChange::Rescan;
+					Out.push_back(std::move(change));
+				}
+				else if (Entry.MovedFrom.IsEmpty())
+				{
+					change.Kind = EFileChange::Removed;
+					Out.push_back(std::move(change));
+				}
+				return;
+			case EEntry::File: break;
 		}
 		if (DecideFile(Root, Entry, Entry.bExistsNow, change))
 		{
@@ -1791,16 +1822,13 @@ struct CFileWatcherService::SState
 		// A writer may still be at it (Modified arrives at close, usually; S3, S19).
 		switch (Item.Facts.Probe)
 		{
-		case platform::EWriterProbe::Held:
-			BackOff(Entry, Item.Full, Now);
-			return EOutcome::Keep;
-		case platform::EWriterProbe::Missing:
-			// Gone since the stat: settle again.
-			Entry.bExistsNow = false;
-			MarkChanged(Entry, Now);
-			return EOutcome::Keep;
-		default:
-			break;
+			case platform::EWriterProbe::Held: BackOff(Entry, Item.Full, Now); return EOutcome::Keep;
+			case platform::EWriterProbe::Missing:
+				// Gone since the stat: settle again.
+				Entry.bExistsNow = false;
+				MarkChanged(Entry, Now);
+				return EOutcome::Keep;
+			default: break;
 		}
 
 		// The echo of a write of the caller's own: exactly the bytes it said it would write.
@@ -1826,23 +1854,23 @@ struct CFileWatcherService::SState
 
 	// Decides Entry by Item's checks, again for as long as it changes into another; appends what to tell
 	// to Out. True when the entry is done (told or dropped), false when it waits.
-	bool ApplyFacts (SRoot& Root, const FString& Key, SPending& Entry, uint64 Now, const SVerifyItem& Item, std::vector<SReady>& Out)
+	bool ApplyFacts (
+		SRoot& Root,
+		const FString& Key,
+		SPending& Entry,
+		uint64 Now,
+		const SVerifyItem& Item,
+		std::vector<SReady>& Out)
 	{
 		for (;;)
 		{
 			SReady change;
 			switch (Decide(Root, Key, Entry, Now, Item, change))
 			{
-			case EOutcome::Tell:
-				Out.push_back(std::move(change));
-				return true;
-			case EOutcome::Drop:
-				return true;
-			case EOutcome::Keep:
-				return false;
-			case EOutcome::TellAndResolveAgain:
-				Out.push_back(std::move(change));
-				break;   // the same entry again, changed so that it does not ask for this forever
+				case EOutcome::Tell: Out.push_back(std::move(change)); return true;
+				case EOutcome::Drop: return true;
+				case EOutcome::Keep: return false;
+				case EOutcome::TellAndResolveAgain: Out.push_back(std::move(change)); break;   // the same entry again, changed so that it does not ask for this forever
 			}
 		}
 	}
@@ -1865,11 +1893,14 @@ struct CFileWatcherService::SState
 		}
 		const uint32 shift = Entry.ProbeFailures - 1u < 16u ? Entry.ProbeFailures - 1u : 16u;
 		const uint64 backoffMs = static_cast<uint64>(Settings.ProbeBackoffMs) << shift;
-		const uint32 waitMs = static_cast<uint32>(backoffMs < Settings.MaxProbeBackoffMs ? backoffMs : Settings.MaxProbeBackoffMs);
+		const uint32 waitMs =
+			static_cast<uint32>(backoffMs < Settings.MaxProbeBackoffMs ? backoffMs : Settings.MaxProbeBackoffMs);
 		Entry.NextProbe = Now + platform::MillisecondsToTimestamp(waitMs);
 		if (!Entry.bWarnedHeld && Elapsed(Entry.HeldSince, Now) >= HeldWarningTicks)
 		{
-			log::Warning(LogCategory, "{} is still open for writing in another process; waiting for it to finish", FString::FromPath(Full));
+			log::Warning(
+				LogCategory, "{} is still open for writing in another process; waiting for it to finish",
+				FString::FromPath(Full));
 			Entry.bWarnedHeld = true;
 		}
 	}
@@ -1879,10 +1910,10 @@ struct CFileWatcherService::SState
 	// Entry's disk checks are in a group that has not been applied yet.
 	[[nodiscard]] bool IsAwaiting (const SPending& Entry) const
 	{
-		return Entry.Ticket != 0u && std::any_of(InFlight.begin(), InFlight.end(), [&Entry] (const std::shared_ptr<SVerifyGroup>& Group)
-		{
-			return Group->Id == Entry.Ticket;
-		});
+		return Entry.Ticket != 0u
+			&& std::any_of(
+				InFlight.begin(), InFlight.end(),
+				[&Entry] (const std::shared_ptr<SVerifyGroup>& Group) { return Group->Id == Entry.Ticket; });
 	}
 
 	[[nodiscard]] SRoot* FindRootBySerial (uint64 Serial) const
@@ -1913,7 +1944,8 @@ struct CFileWatcherService::SState
 	// directory removed, a file in its place) keep their order.
 	void SortReady (std::vector<SReady>& Ready, size_t First) const
 	{
-		std::stable_sort(Ready.begin() + static_cast<std::ptrdiff_t>(First), Ready.end(), [this] (const SReady& A, const SReady& B)
+		std::stable_sort(
+			Ready.begin() + static_cast<std::ptrdiff_t>(First), Ready.end(), [this] (const SReady& A, const SReady& B)
 		{
 			if (A.Root != B.Root)
 			{
@@ -1953,7 +1985,8 @@ struct CFileWatcherService::SState
 			{
 				continue;
 			}
-			const bool bDone = Mode == EApply::Inline ? ResolveInline(*root, it->first, entry, Now, Out)
+			const bool bDone = Mode == EApply::Inline
+				? ResolveInline(*root, it->first, entry, Now, Out)
 				: ApplyFacts(*root, it->first, entry, Now, item, Out);
 			if (bDone)
 			{
@@ -1975,10 +2008,7 @@ struct CFileWatcherService::SState
 	}
 
 	// The per-Pump cap (MaxChangesPerPump; 0 counts as 1).
-	[[nodiscard]] size_t GetCap () const
-	{
-		return Settings.MaxChangesPerPump > 0u ? Settings.MaxChangesPerPump : 1u;
-	}
+	[[nodiscard]] size_t GetCap () const { return Settings.MaxChangesPerPump > 0u ? Settings.MaxChangesPerPump : 1u; }
 
 	// Pump: applies the finished groups in flight, oldest first, each whole, up to the first that is
 	// still running, and no more once Budget paths have been applied (the group that reaches it is
@@ -2007,7 +2037,11 @@ struct CFileWatcherService::SState
 	// items, never the facts a worker may still be writing). The older groups stay in flight for a
 	// later Pump: what of theirs the fences cover was taken into this one, and their stale items are
 	// skipped when they are applied.
-	void ApplyFlushGroup (const std::shared_ptr<SVerifyGroup>& Group, uint64 Now, double WaitSeconds, std::vector<SReady>& Out)
+	void ApplyFlushGroup (
+		const std::shared_ptr<SVerifyGroup>& Group,
+		uint64 Now,
+		double WaitSeconds,
+		std::vector<SReady>& Out)
 	{
 		const bool bDone = Group->WaitDone(WaitSeconds);
 		std::erase(InFlight, Group);
@@ -2015,6 +2049,7 @@ struct CFileWatcherService::SState
 	}
 
 	// ---------------- Settling and resolving ----------------
+
 
 	// One settled entry a Pump may resolve.
 	struct SCandidate
@@ -2024,6 +2059,7 @@ struct CFileWatcherService::SState
 		bool bWhole = false;   // of a held release or under a fence: taken whatever the cap
 		bool bTaken = false;
 	};
+
 
 	// Takes every candidate, or at most Budget of them: the whole ones, then the oldest (by first event,
 	// then key), then the rest of every directory walk one of those came from.
@@ -2091,14 +2127,19 @@ struct CFileWatcherService::SState
 	// priority (a few stats a path, and what a hot reload waits for), applied by a later Pump. At most
 	// Budget entries besides the whole ones (SelectCandidates). OutFlushGroup (Flush): the fenced entries
 	// an older group is checking are taken too, and the group is handed back for Flush to wait for.
-	std::vector<SReady> CollectReady (uint64 Now, std::span<const SFence> Fences, size_t Budget,
+	std::vector<SReady> CollectReady (
+		uint64 Now,
+		std::span<const SFence> Fences,
+		size_t Budget,
 		std::shared_ptr<SVerifyGroup>* OutFlushGroup = nullptr)
 	{
 		const bool bFlush = OutFlushGroup != nullptr;
 		std::vector<SReady> ready;
 		bool bReleaseAll = false;
 		const bool bHold = UpdateHold(Now, bReleaseAll);
-		if (std::none_of(Roots.begin(), Roots.end(), [] (const std::unique_ptr<SRoot>& Root) { return !Root->Pending.empty() || Root->bRescanPending; }))
+		if (std::none_of(
+			Roots.begin(), Roots.end(),
+			[] (const std::unique_ptr<SRoot>& Root) { return !Root->Pending.empty() || Root->bRescanPending; }))
 		{
 			return ready;   // the common frame: nothing happened
 		}
@@ -2109,7 +2150,8 @@ struct CFileWatcherService::SState
 		for (size_t r = 0u; r < Roots.size(); ++r)
 		{
 			SRoot& root = *Roots[r];
-			const auto fenceIt = std::find_if(Fences.begin(), Fences.end(), [&root] (const SFence& Fence) { return Fence.Root == &root; });
+			const auto fenceIt = std::find_if(
+				Fences.begin(), Fences.end(), [&root] (const SFence& Fence) { return Fence.Root == &root; });
 			const SFence* fence = fenceIt != Fences.end() ? &*fenceIt : nullptr;
 			const bool bFenced = fence != nullptr;
 			if (bHold && !bFenced)
@@ -2231,7 +2273,10 @@ struct CFileWatcherService::SState
 
 	// Path (root-relative) as the subscriber spells it: below its directory, the directory it gave joined
 	// with the names below it; elsewhere in the root, the root's path.
-	std::filesystem::path ToSubscriberPath (const SSubscription& Subscription, FStringView Path, FString* OutRelative) const
+	std::filesystem::path ToSubscriberPath (
+		const SSubscription& Subscription,
+		FStringView Path,
+		FString* OutRelative) const
 	{
 		const FString key = MakeKey(*Subscription.Root, Path);
 		if (IsAtOrBelow(key, Subscription.SubKey))
@@ -2241,12 +2286,19 @@ struct CFileWatcherService::SState
 			{
 				*OutRelative = FString(below);
 			}
-			return below.IsEmpty() ? Subscription.Directory : (Subscription.Directory / below.ToPath()).make_preferred();
+			return below.IsEmpty()
+				? Subscription.Directory
+				: (Subscription.Directory / below.ToPath()).make_preferred();
 		}
 		return MakeFullPath(*Subscription.Root, Path);
 	}
 
-	SFileChange Compose (const SSubscription& Subscription, EFileChange Kind, bool bDirectory, FStringView Path, FStringView OldPath) const
+	SFileChange Compose (
+		const SSubscription& Subscription,
+		EFileChange Kind,
+		bool bDirectory,
+		FStringView Path,
+		FStringView OldPath) const
 	{
 		SFileChange change;
 		change.Kind = Kind;
@@ -2261,7 +2313,10 @@ struct CFileWatcherService::SState
 
 	// Ready, cut to Subscription's region (see SWatchFilter), appended to Out when it matches. All is the
 	// whole batch Ready belongs to.
-	void AppendMatches (const SSubscription& Subscription, const SReady& Ready, const std::vector<SReady>& All,
+	void AppendMatches (
+		const SSubscription& Subscription,
+		const SReady& Ready,
+		const std::vector<SReady>& All,
 		std::vector<SFileChange>& Out) const
 	{
 		if (!IsFor(Ready.Audience, Subscription.bVerify))
@@ -2279,14 +2334,16 @@ struct CFileWatcherService::SState
 			else if (bMove && IsAtOrBelow(region, Ready.OldKey))
 			{
 				// The whole region moved along with a directory above it.
-				const FString moved = JoinPath(Ready.Path, DropNames(Subscription.RegionPath, CountNames(Ready.OldPath)));
+				const FString moved =
+					JoinPath(Ready.Path, DropNames(Subscription.RegionPath, CountNames(Ready.OldPath)));
 				Out.push_back(Compose(Subscription, EFileChange::Moved, true, moved, Subscription.RegionPath));
 			}
 			else if (IsAtOrBelow(region, Ready.Key))
 			{
 				// A record about a subtree that holds the whole region (a removed parent, a rescanned root, a
 				// directory moved over it): told about the region as a whole.
-				Out.push_back(Compose(Subscription, bMove ? EFileChange::Rescan : Ready.Kind, true, Subscription.RegionPath, {}));
+				Out.push_back(
+					Compose(Subscription, bMove ? EFileChange::Rescan : Ready.Kind, true, Subscription.RegionPath, {}));
 			}
 			return;
 		}
@@ -2317,7 +2374,8 @@ struct CFileWatcherService::SState
 			}
 			else if (std::none_of(All.begin(), All.end(), [&Ready, &Subscription] (const SReady& Other)
 				{
-					return Other.Root == Ready.Root && !Other.bDirectory && Other.Key == Ready.OldKey && IsFor(Other.Audience, Subscription.bVerify);
+					return Other.Root == Ready.Root && !Other.bDirectory && Other.Key == Ready.OldKey
+						&& IsFor(Other.Audience, Subscription.bVerify);
 				}))
 			{
 				Out.push_back(Compose(Subscription, EFileChange::Removed, false, Ready.OldPath, {}));
@@ -2416,7 +2474,9 @@ struct CFileWatcherService::SState
 };
 
 
-CFileWatcherService::CFileWatcherService (const SFileWatcherSettings& Settings, std::unique_ptr<platform::IFileWatcher> Watcher)
+CFileWatcherService::CFileWatcherService (
+	const SFileWatcherSettings& Settings,
+	std::unique_ptr<platform::IFileWatcher> Watcher)
 	: State(std::make_unique<SState>(Settings, std::move(Watcher)))
 {}
 
@@ -2429,7 +2489,9 @@ CFileWatcherService::~CFileWatcherService ()
 	}
 }
 
-SDelegateHandle CFileWatcherService::Subscribe (const std::filesystem::path& Directory, const SWatchFilter& Filter,
+SDelegateHandle CFileWatcherService::Subscribe (
+	const std::filesystem::path& Directory,
+	const SWatchFilter& Filter,
 	FFileChangesCallback Callback)
 {
 	SState& state = *State;
@@ -2466,7 +2528,7 @@ SDelegateHandle CFileWatcherService::Subscribe (const std::filesystem::path& Dir
 	state.ComputeSubscriptionKeys(subscription, prefix.View().TrimStartAndEnd("/"));
 	++root->SubscriptionCount;
 
-	const SDelegateHandle handle{ subscription.Id };
+	const SDelegateHandle handle { subscription.Id };
 	(state.DeliveryDepth > 0u ? state.AddedDuringDelivery : state.Subscriptions).push_back(std::move(subscription));
 	if (root->State == SState::ERootState::Unarmed)
 	{
@@ -2600,7 +2662,7 @@ bool CFileWatcherService::Flush (const std::filesystem::path& Directory, double 
 		std::filesystem::path File;
 		uint64 Written = 0u;   // before the fence was written
 		std::optional<uint64> Time;
-		bool bByLoss = false;  // the root lost events after the fence was written: its own may be among them
+		bool bByLoss = false;   // the root lost events after the fence was written: its own may be among them
 	};
 	const std::filesystem::path directory = platform::NormalizePath(Directory);
 	std::vector<SWaiting> waiting;
@@ -2643,8 +2705,11 @@ bool CFileWatcherService::Flush (const std::filesystem::path& Directory, double 
 		{
 			if (!fence.Time)
 			{
-				const auto seen = std::find_if(state.SeenFences.begin(), state.SeenFences.end(),
-					[&fence] (const SState::SFence& Seen) { return Seen.Root == fence.Root && Seen.Name == fence.Name; });
+				const auto seen = std::find_if(
+					state.SeenFences.begin(), state.SeenFences.end(), [&fence] (const SState::SFence& Seen)
+				{
+					return Seen.Root == fence.Root && Seen.Name == fence.Name;
+				});
 				if (seen != state.SeenFences.end())
 				{
 					fence.Time = seen->Time;
@@ -2700,7 +2765,8 @@ bool CFileWatcherService::Flush (const std::filesystem::path& Directory, double 
 	if (group)
 	{
 		const uint64 waitStart = platform::ReadTimestamp();
-		const double remaining = waitStart < deadline ? static_cast<double>(deadline - waitStart) / static_cast<double>(frequency) : 0.0;
+		const double remaining =
+			waitStart < deadline ? static_cast<double>(deadline - waitStart) / static_cast<double>(frequency) : 0.0;
 		state.ApplyFlushGroup(group, now, remaining < FlushPoolWaitSeconds ? remaining : FlushPoolWaitSeconds, ready);
 	}
 	state.SortReady(ready, 0u);
@@ -2712,18 +2778,25 @@ bool CFileWatcherService::Flush (const std::filesystem::path& Directory, double 
 	return bAllFenced;
 }
 
-void CFileWatcherService::ExpectWrite (const std::filesystem::path& Path, const hash::SContentHash& Hash, uint64 Size, uint64 Deadline)
+void CFileWatcherService::ExpectWrite (
+	const std::filesystem::path& Path,
+	const hash::SContentHash& Hash,
+	uint64 Size,
+	uint64 Deadline)
 {
 	State->CheckOwner();
-	State->Expected.insert_or_assign(MakeExpectedKey(Path), SState::SExpected{ Hash, Size, Deadline });
+	State->Expected.insert_or_assign(MakeExpectedKey(Path), SState::SExpected { Hash, Size, Deadline });
 }
 
-void CFileWatcherService::ExpectWrite (const std::filesystem::path& Path, std::span<const uint8> Bytes, double TimeoutSeconds)
+void CFileWatcherService::ExpectWrite (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	double TimeoutSeconds)
 {
 	ExpectWrite(Path, hash::HashContent(Bytes), Bytes.size(), platform::MakeDeadline(TimeoutSeconds));
 }
 
-void CFileWatcherService::SetVcsBusyQuery (TUniqueFunction<bool ()> IsBusy)
+void CFileWatcherService::SetVcsBusyQuery (TUniqueFunction<bool()> IsBusy)
 {
 	State->CheckOwner();
 	State->VcsBusy = std::move(IsBusy);
@@ -2763,6 +2836,7 @@ const SFileWatcherSettings& CFileWatcherService::GetSettings () const noexcept
 	return State->Settings;
 }
 
+
 namespace
 {
 // A loaded file's path in the form changes are spelled (absolute, normal), made so only when it is not
@@ -2773,6 +2847,7 @@ FString MakeFileKey (const std::filesystem::path& File)
 	return MakePathKey(FString::FromPath(path, EPathStyle::Generic));
 }
 }
+
 
 bool IsFileAffected (const SFileChange& Change, const std::filesystem::path& File)
 {
@@ -2814,7 +2889,9 @@ bool CAffectedFiles::Contains (const std::filesystem::path& File) const
 	}
 	const FString key = MakeFileKey(File);
 	return Files.contains(key)
-		|| std::any_of(Directories.begin(), Directories.end(), [&key] (const FString& Directory) { return IsAtOrBelow(key, Directory); });
+		|| std::any_of(
+			Directories.begin(), Directories.end(),
+			[&key] (const FString& Directory) { return IsAtOrBelow(key, Directory); });
 }
 
 bool CAffectedFiles::IsEmpty () const noexcept

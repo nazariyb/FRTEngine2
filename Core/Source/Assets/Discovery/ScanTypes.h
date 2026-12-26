@@ -30,7 +30,14 @@
  */
 namespace frt::assets
 {
-struct SKnownFile { uint64 Size = 0; int64 MTime = 0; platform::SFileIdentity Identity; };
+struct SKnownFile
+{
+	uint64 Size = 0;
+	int64 MTime = 0;
+	platform::SFileIdentity Identity;
+};
+
+
 /**
  * Find matches the mount path byte-exact, as spelled on disk - never by the FILES index's NTFS rule or the
  * portable fold. So after an offline case-only rename (Rock.png -> rock.png, e.g. by a git checkout) the
@@ -43,13 +50,23 @@ public:
 	virtual ~IKnownFiles () = default;
 	virtual std::optional<SKnownFile> Find (FStringView FileMountPath) const = 0;   // tools and tests: a map
 };
+
+
 // The oracle's immutable per-folder state (its rule chain).
-struct SScanScope { virtual ~SScanScope () = default; };
+struct SScanScope
+{
+	virtual ~SScanScope () = default;
+};
+
+
 struct SFileVerdict   // Asset (claimed), Raw or Unclaimed
 {
-	EFileClass Class = EFileClass::Asset; bool bQuiet = false;
+	EFileClass Class = EFileClass::Asset;
+	bool bQuiet = false;
 	bool operator== (const SFileVerdict&) const = default;
 };
+
+
 /**
  * The scan protocol, the same for a mount scan and a subtree rescan (a watcher Rescan or Moved):
  *	1. Scope(above root) = OpenScope(root): every rule that applies strictly above the root - the engine
@@ -66,32 +83,50 @@ struct SFileVerdict   // Asset (claimed), Raw or Unclaimed
  * of an SEffectiveFileSettings) and the Types filter after Analyze take that scope, so a file's verdict and
  * its effective settings always come from one rules snapshot, even when an Assets.yml edit lands meanwhile.
  */
-class IScanMembership     // every member is called concurrently from workers; implementations are immutable or locked
+class IScanMembership   // every member is called concurrently from workers; implementations are immutable or locked
 {
 public:
 	virtual ~IScanMembership () = default;
 	// Step 1: the scope of everything strictly above FolderMountPath (a mount root or a subtree root).
-	virtual std::shared_ptr<const SScanScope> OpenScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const = 0;
+	virtual std::shared_ptr<const SScanScope> OpenScope (
+		FStringView FolderMountPath,
+		std::vector<SDiagnostic>& OutDiagnostics) const = 0;
 	// Step 2b, for every folder the scan lists, the root included, before its entries are classified. RuleFile: its
 	// Assets.yml when the listing holds one, else nullptr. Returns the folder's scope (Parent when nothing changes)
 	// and that file's RulesHash (0 = none). A malformed file keeps that folder's last good rules (Parent at a cold
 	// start with none), sets OutRulesHash to the last good RulesHash (0 at a cold start), and adds RULE001.
-	virtual std::shared_ptr<const SScanScope> EnterFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		const std::filesystem::path* RuleFile, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const = 0;
+	virtual std::shared_ptr<const SScanScope> EnterFolder (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		const std::filesystem::path* RuleFile,
+		uint64& OutRulesHash,
+		std::vector<SDiagnostic>& OutDiagnostics) const = 0;
 	// Step 2a: Scope is the parent folder's (Scope(above root) for the root), so an excluded folder's rules are never read.
 	virtual bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const = 0;
 	// nullopt: excluded (Scan.Exclude or a built-in exclude): not in the batch, never in FILES.
 	virtual std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const = 0;
 };
+
+
 // Changed: size or mtime differ (inequality).
-enum class EScanFileState : uint8 { New, Changed, IdentityChanged, Unchanged };
+enum class EScanFileState : uint8
+{
+	New,
+	Changed,
+	IdentityChanged,
+	Unchanged
+};
+
 /**
  * The Unchanged test (§5.4 step 4), the one implementation of it: a listed file against what is known of it (nullopt:
  * nothing, New). Changed when its size or mtime differs - inequality, never "newer than": tunnelling and CopyFile
  * restore older times; IdentityChanged when only its identity does (refreshed without a hash). The scanner applies it
  * through IKnownFiles, the registry against its view.
  */
-[[nodiscard]] inline EScanFileState ClassifyKnown (const std::optional<SKnownFile>& Known, uint64 Size, int64 MTime,
+[[nodiscard]] inline EScanFileState ClassifyKnown (
+	const std::optional<SKnownFile>& Known,
+	uint64 Size,
+	int64 MTime,
 	const platform::SFileIdentity& Identity) noexcept
 {
 	if (!Known.has_value())
@@ -104,13 +139,30 @@ enum class EScanFileState : uint8 { New, Changed, IdentityChanged, Unchanged };
 	}
 	return Known->Identity == Identity ? EScanFileState::Unchanged : EScanFileState::IdentityChanged;
 }
+
+
 struct SScanFolder   // Parent: index; ~0u = root. Scope: what EnterFolder returned for it (immutable, shareable)
 {
-	FString MountPath; uint32 Parent = ~0u; bool bHasRuleFile = false; uint64 RulesHash = 0;
+	FString MountPath;
+	uint32 Parent = ~0u;
+	bool bHasRuleFile = false;
+	uint64 RulesHash = 0;
 	std::shared_ptr<const SScanScope> Scope;
 };
-struct SScanFile { uint32 Folder = 0; FString Name; uint64 Size = 0; int64 MTime = 0; platform::SFileIdentity Identity;
-	SFileVerdict Verdict; EScanFileState State = EScanFileState::New; };
+
+
+struct SScanFile
+{
+	uint32 Folder = 0;
+	FString Name;
+	uint64 Size = 0;
+	int64 MTime = 0;
+	platform::SFileIdentity Identity;
+	SFileVerdict Verdict;
+	EScanFileState State = EScanFileState::New;
+};
+
+
 /**
  * A `.meta` of the listing (design §3.2, §5.4 step 4). `*.meta` stays a built-in exclude, so no rule ever classifies a
  * meta: the scanner splits metas out of each listing before Classify, as it does with the folder's Assets.yml, and
@@ -122,10 +174,16 @@ struct SScanFile { uint32 Folder = 0; FString Name; uint64 Size = 0; int64 MTime
  */
 struct SScanMeta
 {
-	uint32 Folder = 0; FString Name; uint64 Size = 0; int64 MTime = 0; platform::SFileIdentity Identity;
-	uint32 SourceFile = ~0u;          // index in SScanBatch::Files
+	uint32 Folder = 0;
+	FString Name;
+	uint64 Size = 0;
+	int64 MTime = 0;
+	platform::SFileIdentity Identity;
+	uint32 SourceFile = ~0u;   // index in SScanBatch::Files
 	bool bSourceExcluded = false;
 };
+
+
 /**
  * One scan's result. The oracle never emits RULE002: whether a file stays Unclaimed is decided after Analyze,
  * once companions are known. Removals (known files at or below the root missing from the batch, outside
@@ -133,17 +191,18 @@ struct SScanMeta
  */
 struct SScanBatch
 {
-	FString RootMountPath;                     // Folders[0] is this folder (a mount root or the subtree root); none when excluded
-	std::vector<SScanFolder> Folders;          // pre-order DFS; siblings by SStringLessIgnoreCase, then bytes
-	std::vector<SScanFile> Files;              // every file Classify kept, Unchanged included; ordered like the folders, then by name
-	std::vector<SScanMeta> Metas;              // every meta listed; ordered like Files; the same with or without IKnownFiles
-	std::vector<FString> FailedFolders;        // listing failed: consumers keep everything they know at or below them
-	std::vector<FString> SkippedLinks;         // name-surrogate reparse points (symlinks, junctions): never descended
-	std::vector<SDiagnostic> Diagnostics;      // the scan's own (problem source Scan): PATH001-003 (metas' names included),
-	                                           // unlistable folders, skipped links
-	std::vector<SDiagnostic> RuleDiagnostics;  // what the oracle's OpenScope and EnterFolder returned (source Rules): RULE001 and its
-	                                           // code-0 warnings; the consumer routes by this member, never by code
-	uint32 FoldersListed = 0; double Milliseconds = 0.0;
+	FString RootMountPath;                      // Folders[0] is this folder (a mount root or the subtree root); none when excluded
+	std::vector<SScanFolder> Folders;           // pre-order DFS; siblings by SStringLessIgnoreCase, then bytes
+	std::vector<SScanFile> Files;               // every file Classify kept, Unchanged included; ordered like the folders, then by name
+	std::vector<SScanMeta> Metas;               // every meta listed; ordered like Files; the same with or without IKnownFiles
+	std::vector<FString> FailedFolders;         // listing failed: consumers keep everything they know at or below them
+	std::vector<FString> SkippedLinks;          // name-surrogate reparse points (symlinks, junctions): never descended
+	std::vector<SDiagnostic> Diagnostics;       // the scan's own (problem source Scan): PATH001-003 (metas' names included),
+												// unlistable folders, skipped links
+	std::vector<SDiagnostic> RuleDiagnostics;   // what the oracle's OpenScope and EnterFolder returned (source Rules): RULE001 and its
+												// code-0 warnings; the consumer routes by this member, never by code
+	uint32 FoldersListed = 0;
+	double Milliseconds = 0.0;
 };
 }
 

@@ -34,6 +34,7 @@ struct SGraphicsPipelineState
 	bool bAlphaBlend = false;
 };
 
+
 // The one translation into nvrhi's description, with every state field set explicitly (R2-R7), so nvrhi's defaults
 // never decide anything. That includes rasterState.scissorEnable = true for every program: nvrhi defaults it to false
 // (nvrhi.h:1155) and then replaces the state's scissor rectangles by the viewport clamped to the framebuffer
@@ -43,7 +44,9 @@ struct SGraphicsPipelineState
 // binding layouts and the input layout, which CPipelineLibrary creates from VertexAttributes for every program, an
 // empty one included, so every graphics pipeline shares the root signature with the input-assembler flag
 // (d3d12-graphics.cpp:185, map D49). OutFramebuffer receives the formats and a single sample.
-inline void TranslateGraphicsPipeline (const SGraphicsPipelineState& In, nvrhi::GraphicsPipelineDesc& Out,
+inline void TranslateGraphicsPipeline (
+	const SGraphicsPipelineState& In,
+	nvrhi::GraphicsPipelineDesc& Out,
 	nvrhi::FramebufferInfo& OutFramebuffer)
 {
 	Out.primType = nvrhi::PrimitiveType::TriangleList;
@@ -135,7 +138,8 @@ inline bool HasOneVertexStride (const std::vector<nvrhi::VertexAttributeDesc>& A
 	}
 	for (const nvrhi::VertexAttributeDesc& attribute : Attributes)
 	{
-		if (attribute.bufferIndex != 0u || attribute.arraySize != 1u || attribute.isInstanced || attribute.elementStride != stride)
+		if (attribute.bufferIndex != 0u || attribute.arraySize != 1u || attribute.isInstanced
+			|| attribute.elementStride != stride)
 		{
 			return false;
 		}

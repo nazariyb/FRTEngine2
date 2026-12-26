@@ -28,6 +28,7 @@ inline constexpr FStringLiteral MetaTopLevelKeys[] = {
 	"Aliases", "FormerPaths", "Cook", "Chunk", "RebuildNonce",
 };
 
+
 // A key of a meta this build does not know: preserved and reported, never dropped (§3.2). `$note` lives here too, unreported.
 struct SMetaUnknownKey
 {
@@ -35,31 +36,38 @@ struct SMetaUnknownKey
 	reflect::CDataTree Value;
 };
 
+
 // One meta. Only FormatVersion and Guid are required. The trees hold their key's value as a whole: empty = absent.
 struct SAssetMeta
 {
 	uint32 FormatVersion = 1u;
 	SGuid Guid;
-	FString Importer;                            // the "Import as" pin; empty: the rules decide
-	std::optional<uint32> SettingsVersion;       // present only with Settings
+	FString Importer;                        // the "Import as" pin; empty: the rules decide
+	std::optional<uint32> SettingsVersion;   // present only with Settings
 	reflect::CDataTree Settings;
 	reflect::CDataTree Targets;
-	reflect::CDataTree SubAssets;                // Renamed, Remap, Overrides
-	std::vector<FString> Labels;                 // sorted when written
-	std::vector<FString> FormerNames;            // names the asset's primary id had: they still find it (§10.2)
+	reflect::CDataTree SubAssets;       // Renamed, Remap, Overrides
+	std::vector<FString> Labels;        // sorted when written
+	std::vector<FString> FormerNames;   // names the asset's primary id had: they still find it (§10.2)
 	std::vector<SGuid> Aliases;
-	std::vector<FString> FormerPaths;            // mount paths
+	std::vector<FString> FormerPaths;   // mount paths
 	std::optional<ECookRule> Cook;
 	std::optional<uint16> Chunk;
 	std::optional<SGuid> RebuildNonce;
-	std::vector<SMetaUnknownKey> UnknownKeys;    // in file order
+	std::vector<SMetaUnknownKey> UnknownKeys;   // in file order
 };
+
 
 /**
  * Ok: Meta is the file's content. Broken: a parse error, conflict markers or two `Guid:` lines (META004); Meta is
  * meaningless, and what identity survives is in SalvagedGuids.
  */
-enum class EMetaParseState : uint8 { Ok, Broken };
+enum class EMetaParseState : uint8
+{
+	Ok,
+	Broken
+};
+
 
 /**
  * What reading a meta found. The byte-level facts are kept here rather than hidden by a text reader, because META005
@@ -69,13 +77,13 @@ struct SMetaParseResult
 {
 	EMetaParseState State = EMetaParseState::Broken;
 	SAssetMeta Meta;
-	std::vector<SGuid> SalvagedGuids;            // Broken: what the `Guid:` lines say, distinct, in file order (two: "keep A, alias B")
-	std::vector<SDiagnostic> Diagnostics;        // why it is Broken; unknown keys
+	std::vector<SGuid> SalvagedGuids;       // Broken: what the `Guid:` lines say, distinct, in file order (two: "keep A, alias B")
+	std::vector<SDiagnostic> Diagnostics;   // why it is Broken; unknown keys
 	bool bHasBom = false;
 	bool bHasCrLf = false;
 	bool bInvalidUtf8 = false;
-	bool bCanonical = false;                     // re-emitting would reproduce these bytes exactly (a newer format: its own rules)
-	bool bNewerFormat = false;                   // Ok, but its FormatVersion is past this build's: never rewritten here
+	bool bCanonical = false;     // re-emitting would reproduce these bytes exactly (a newer format: its own rules)
+	bool bNewerFormat = false;   // Ok, but its FormatVersion is past this build's: never rewritten here
 };
 }
 

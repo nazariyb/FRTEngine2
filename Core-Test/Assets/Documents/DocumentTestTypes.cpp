@@ -14,6 +14,7 @@ SProbe& GetProbe () noexcept
 	return probe;
 }
 
+
 namespace
 {
 // A validator makes Core's field path (the object's) more precise.
@@ -92,8 +93,7 @@ int64 ComputePartCount (const SGearRow& Gear)
 	{
 		const uint64 start = platform::ReadTimestamp();
 		while (platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1e6 < spin)
-		{
-		}
+		{}
 	}
 	return static_cast<int64>(Gear.Parts.Count());
 }
@@ -133,7 +133,9 @@ bool ValidateGear (const SGearRow& Gear, reflect::SValidateContext& Context)
 }
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::test::documents::ERarity,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::documents::ERarity,
 	FRT_ENUM_ENTRY(frt::test::documents::ERarity, Common),
 	FRT_ENUM_ENTRY(frt::test::documents::ERarity, Rare),
 	FRT_ENUM_ENTRY(frt::test::documents::ERarity, Epic),
@@ -149,7 +151,8 @@ FRT_REFLECT_STRUCT(frt::test::documents::SFireMode)
 	FRT_FIELD(RoundsPerMinute)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::documents::SAmmoRow, meta::TableRow, meta::Validate<&frt::test::documents::ValidateAmmo>())
+FRT_REFLECT_STRUCT(
+	frt::test::documents::SAmmoRow, meta::TableRow, meta::Validate<&frt::test::documents::ValidateAmmo>())
 	FRT_FIELD(Damage)
 	FRT_FIELD(Penetration)
 	FRT_FIELD(Caliber, meta::Unique, meta::TagAsName)
@@ -157,8 +160,11 @@ FRT_REFLECT_STRUCT(frt::test::documents::SAmmoRow, meta::TableRow, meta::Validat
 	FRT_FIELD(Tracer)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::documents::SWeaponData, meta::Primary("Weapon"),
-	meta::ComputedTag<&frt::test::documents::ComputeDps>("DPS"), meta::Validate<&frt::test::documents::ValidateWeapon>())
+FRT_REFLECT_STRUCT(
+	frt::test::documents::SWeaponData,
+	meta::Primary("Weapon"),
+	meta::ComputedTag<&frt::test::documents::ComputeDps>("DPS"),
+	meta::Validate<&frt::test::documents::ValidateWeapon>())
 	FRT_FIELD(Damage)
 	FRT_FIELD(Spread, meta::Range(0.0, 10.0))
 	FRT_FIELD(Rarity)
@@ -173,15 +179,21 @@ FRT_REFLECT_STRUCT(frt::test::documents::SWeaponData, meta::Primary("Weapon"),
 	FRT_FIELD(Ammo)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::documents::SLoadout, meta::DataAsset,
-	meta::ComputedTag<&frt::test::documents::ComputeSlotCount>("SlotCount"), meta::Validate<&frt::test::documents::ValidateLoadout>())
+FRT_REFLECT_STRUCT(
+	frt::test::documents::SLoadout,
+	meta::DataAsset,
+	meta::ComputedTag<&frt::test::documents::ComputeSlotCount>("SlotCount"),
+	meta::Validate<&frt::test::documents::ValidateLoadout>())
 	FRT_FIELD(FireModes, meta::Keyed("Name"))
 	FRT_FIELD(Slots)
 	FRT_FIELD(Weight)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::documents::SGearRow, meta::TableRow,
-	meta::ComputedTag<&frt::test::documents::ComputePartCount>("PartCount"), meta::Validate<&frt::test::documents::ValidateGear>())
+FRT_REFLECT_STRUCT(
+	frt::test::documents::SGearRow,
+	meta::TableRow,
+	meta::ComputedTag<&frt::test::documents::ComputePartCount>("PartCount"),
+	meta::Validate<&frt::test::documents::ValidateGear>())
 	FRT_FIELD(Parts)
 	FRT_FIELD(Level)
 FRT_REFLECT_END()
@@ -195,7 +207,9 @@ FRT_REFLECT_STRUCT(frt::test::documents::SEntityBase)
 	FRT_FIELD(Health, meta::Validate<&frt::test::documents::ValidateHealth>())
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(frt::test::documents::SItemBase, meta::Base<frt::test::documents::SEntityBase>(),
+FRT_REFLECT_STRUCT(
+	frt::test::documents::SItemBase,
+	meta::Base<frt::test::documents::SEntityBase>(),
 	meta::Validate<&frt::test::documents::ValidateItem>())
 	FRT_FIELD(Weight)
 FRT_REFLECT_END()

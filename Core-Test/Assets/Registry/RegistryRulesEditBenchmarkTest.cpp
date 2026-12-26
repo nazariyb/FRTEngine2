@@ -55,10 +55,14 @@ SRecordUpsert MakeUpsertFromView (const CRegistryView& View, SRecordId Record, c
 	upsert.CookRule = Settings.CookRule;
 	upsert.Chunk = Settings.Chunk;
 	upsert.RuleLabels = Settings.RuleLabels;
-	upsert.PrimaryName = tables.Assets.PrimaryName[row] != InvalidRow ? FString(tables.Names.Get(tables.Assets.PrimaryName[row])) : FString();
+	upsert.PrimaryName = tables.Assets.PrimaryName[row] != InvalidRow
+		? FString(tables.Names.Get(tables.Assets.PrimaryName[row]))
+		: FString();
 	upsert.ImportStatus = tables.Assets.ImportStatus[row];
 	upsert.AnalyzeStamp = tables.Assets.AnalyzeStamp[row];
-	View.ForEachTag(Record, [&] (FStringView Key, const STagValue& Value) { upsert.Tags.push_back(STagDecl { FString(Key), Value }); });
+	View.ForEachTag(
+		Record,
+		[&] (FStringView Key, const STagValue& Value) { upsert.Tags.push_back(STagDecl { FString(Key), Value }); });
 	View.ForEachSubEntry(Record, [&] (SRecordId Sub)
 	{
 		SAssetData subData;
@@ -68,7 +72,9 @@ SRecordUpsert MakeUpsertFromView (const CRegistryView& View, SRecordId Record, c
 		decl.SubId = subData.Id.SubId;
 		decl.Type = subData.Type;
 		decl.Flags = subData.Flags & ~ERecordFlags::HasProblems;
-		View.ForEachTag(Sub, [&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
+		View.ForEachTag(
+			Sub,
+			[&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
 		upsert.SubEntries.push_back(std::move(decl));
 	});
 	View.ForEachDependency(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
@@ -88,7 +94,8 @@ SRecordUpsert MakeUpsertFromView (const CRegistryView& View, SRecordId Record, c
 bool RuleOutputsChanged (const CRegistryView& View, SRecordId Record, const SEffectiveFileSettings& Settings)
 {
 	const SRegistryTables& tables = GetTables(View);
-	if (tables.Assets.CookRule[Record.Value] != Settings.CookRule || tables.Assets.Chunk[Record.Value] != Settings.Chunk)
+	if (tables.Assets.CookRule[Record.Value] != Settings.CookRule
+		|| tables.Assets.Chunk[Record.Value] != Settings.Chunk)
 	{
 		return true;
 	}
@@ -96,7 +103,8 @@ bool RuleOutputsChanged (const CRegistryView& View, SRecordId Record, const SEff
 	bool bChanged = false;
 	View.ForEachLabel(Record, [&] (FStringView Label, bool bRule)
 	{
-		bChanged = bChanged || !bRule || index >= Settings.RuleLabels.size() || Settings.RuleLabels[index].View() != Label;
+		bChanged =
+			bChanged || !bRule || index >= Settings.RuleLabels.size() || Settings.RuleLabels[index].View() != Label;
 		++index;
 	});
 	return bChanged || index != Settings.RuleLabels.size();
@@ -108,10 +116,12 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 	const query_bench::CBenchTypes types;   // the generator's rows: real Bench.Row rows of frt.DataTable records
 	ASSERT_TRUE(types.IsRegistered());
 	CRulesTree tree("Registry Edit");
-	tree.WriteEngineRules("FormatVersion: 1\nScan:\n  Exclude: [ \"/Engine/Shaders/**\" ]\n  Quiet: [ \"**/README.md\" ]\nPresets:\n"
+	tree.WriteEngineRules(
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"/Engine/Shaders/**\" ]\n  Quiet: [ \"**/README.md\" ]\nPresets:\n"
 		"  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n  Texture/Normal: { ColorSpace: Normal, Mips: Box, Compression: None }\n"
 		"Rules:\n  - { Match: \"/Engine/Defaults/**\", Cook: Always }\n  - { Match: \"**/*.{png,jpg,jpeg,tga,bmp,psd,kra,ora}\", Preset: Texture/Color }\n");
-	tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Exclude: [ \"**/Reference/**\", \"Docs/**\" ]\n  Quiet: [ \"license.txt\", \"*.md\" ]\n"
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nScan:\n  Exclude: [ \"**/Reference/**\", \"Docs/**\" ]\n  Quiet: [ \"license.txt\", \"*.md\" ]\n"
 		"Presets:\n  Texture/Mask: { ColorSpace: Linear, Mips: Box, Compression: None }\nRules:\n"
 		"  - { Match: [ \"*_n.*\", \"*_normal.*\" ], Preset: Texture/Normal }\n  - { Match: [ \"*_orm.*\", \"*_mr.*\" ], Preset: Texture/Mask }\n"
 		"  - { Match: \"Debug/**\", Cook: DevelopmentOnly }\n");
@@ -131,11 +141,14 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 
 	// 1000 files in 20 folders below the edited one: textures, glTF models with sub-entries and a buffer, legacy
 	// materials with texture edges, and unclaimed text files (no record).
-	constexpr FStringLiteral Extensions[] = { ".png", "_n.png", "_orm.png", ".jpg", ".gltf", ".frtmat.yml", ".txt", ".md" };
+	constexpr FStringLiteral Extensions[] = {
+		".png", "_n.png", "_orm.png", ".jpg", ".gltf", ".frtmat.yml", ".txt", ".md"
+	};
 	std::vector<FString> files;
 	for (uint32 i = 0u; i < 1000u; ++i)
 	{
-		files.push_back(FString::Format("{}/Тека {:02}/Файл_{}{}", EditedFolder, i / 50u, i, Extensions[i % std::size(Extensions)]));
+		files.push_back(FString::Format(
+			"{}/Тека {:02}/Файл_{}{}", EditedFolder, i / 50u, i, Extensions[i % std::size(Extensions)]));
 	}
 	CRegistryStore store;
 	query_bench::SGeneratorSpec spec;
@@ -145,7 +158,8 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 	{
 		uint64 rulesHash = 0u;
 		std::vector<SDiagnostic> bind;
-		const std::shared_ptr<const SScanScope> scope = engine.EnterFolderFromText(project, EditedFolder, texts[0].View(), rulesHash, bind);
+		const std::shared_ptr<const SScanScope> scope =
+			engine.EnterFolderFromText(project, EditedFolder, texts[0].View(), rulesHash, bind);
 		ASSERT_TRUE(bind.empty()) << DescribeDiagnostics(bind).CStr();
 		SRegistryDelta delta = MakeMountsDelta();
 		delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", FString(EditedFolder), rulesHash });
@@ -159,7 +173,8 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 				continue;
 			}
 			const FStringView extension = Extensions[i % std::size(Extensions)];
-			SRecordUpsert record = MakeRecord(path, GetReflectedTypeOf(settings.Importer->GetMainType(path)), settings.Importer->Name);
+			SRecordUpsert record =
+				MakeRecord(path, GetReflectedTypeOf(settings.Importer->GetMainType(path)), settings.Importer->Name);
 			record.CookRule = settings.CookRule;
 			record.Chunk = settings.Chunk;
 			record.RuleLabels = settings.RuleLabels;
@@ -168,22 +183,36 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 				const FString bin = FString::Format("{}/Тека {:02}/Файл_{}.bin", EditedFolder, i / 50u, i);
 				delta.FileUpserts.push_back(MakeFile(bin, 50000u, EFileClass::Unclaimed));
 				record.Tags = { MakeIntTag("MeshCount", 1), MakeIntTag("VertexCount", 3000 + i) };
-				record.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000 + i) } });
-				record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-				record.Edges.push_back(MakePathEdge(bin, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
+				record.SubEntries.push_back(SSubEntryDecl {
+					"mesh:Body",
+					0u,
+					reflect::core_types::Get().Mesh,
+					ERecordFlags::None,
+					{ MakeIntTag("VertexCount", 3000 + i) }
+				});
+				record.SubEntries.push_back(
+					SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+				record.Edges.push_back(
+					MakePathEdge(bin, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 				record.Companions = { bin };
 			}
 			else if (extension == ".frtmat.yml")
 			{
 				for (uint32 k = 1u; k <= 3u; ++k)
 				{
-					record.Edges.push_back(MakePathEdge(files[i - k], EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
+					record.Edges.push_back(
+						MakePathEdge(files[i - k], EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 				}
 				record.Flags = ERecordFlags::LegacyReferences;
 			}
 			else
 			{
-				record.Tags = { MakeIntTag("Width", 1024), MakeIntTag("Height", 512), MakeIntTag("Channels", 4), STagDecl { "HasAlpha", STagValue::FromBool(true) } };
+				record.Tags = {
+					MakeIntTag("Width", 1024),
+					MakeIntTag("Height", 512),
+					MakeIntTag("Channels", 4),
+					STagDecl { "HasAlpha", STagValue::FromBool(true) }
+				};
 			}
 			delta.RecordUpserts.push_back(std::move(record));
 		}
@@ -201,7 +230,8 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 		const uint64 start = platform::ReadTimestamp();
 		uint64 rulesHash = 0u;
 		std::vector<SDiagnostic> bind;
-		const std::shared_ptr<const SScanScope> scope = engine.EnterFolderFromText(project, EditedFolder, Text, rulesHash, bind);
+		const std::shared_ptr<const SScanScope> scope =
+			engine.EnterFolderFromText(project, EditedFolder, Text, rulesHash, bind);
 		EXPECT_TRUE(bind.empty());
 		const CRegistryView& live = store.Live();
 		const SRegistryTables& tables = GetTables(live);
@@ -250,11 +280,14 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 	}
 	EXPECT_EQ(Dump(store.Live()), before) << "back at the first text, the registry is as it was";
 	EXPECT_GE(evaluated, 700u);
-	CheckBudget("[registry]", "FolderEditCommitMs", best, Budget, "ms",
-		FString::Format("({} records re-evaluated, {} committed, best of 6: the commit {:.3f} ms of it; in a store of {} records)", evaluated,
-			changed, bestCommitMs, store.Live().GetRecordCount()).CStr());
+	CheckBudget(
+		"[registry]", "FolderEditCommitMs", best, Budget, "ms",
+		FString::Format(
+			"({} records re-evaluated, {} committed, best of 6: the commit {:.3f} ms of it; in a store of {} records)",
+			evaluated, changed, bestCommitMs, store.Live().GetRecordCount()).CStr());
 }
 }
+
 
 // The guards hold what this PC measured alone unpinned or on CCD1 (2026-11-10, BenchmarkBudget.h): up to 1.74 ms in Release
 // and 2.13 in Development, whole Core-Test runs up to 1.98 and 2.41, so 3.5 and 4.3 ms (3 and 4 before).

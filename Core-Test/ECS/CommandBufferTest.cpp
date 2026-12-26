@@ -9,6 +9,7 @@
 
 using namespace frt;
 
+
 namespace
 {
 /** Non-trivial payload, so the buffer's construct/move/destroy path is exercised. */
@@ -17,6 +18,7 @@ struct SComp_CommandPayload
 	FString Value;
 };
 }
+
 
 FRT_DECLARE_COMPONENT_NAMED(SComp_CommandPayload, "Test_CommandPayload");
 
@@ -346,7 +348,7 @@ TEST(CommandBuffer, DestroyThroughBufferRunsHierarchyFixups)
 	CCommandBuffer commands;
 	CHierarchy& hierarchy = world.GetHierarchy();
 
-	const EntityId root  = world.Spawn();
+	const EntityId root = world.Spawn();
 	const EntityId child = world.Spawn();
 	const EntityId grand = world.Spawn();
 

@@ -75,7 +75,8 @@ TEST(BlenderSaveSequenceTest, BlendersThreeStepsKeepTheRecordItsGuidAndItsMetaOn
 	std::error_code ec;
 	std::filesystem::create_directories(folder, ec);
 	ASSERT_TRUE(platform::WriteFileBytes(ship, MakeBlend(" the first save")));
-	ASSERT_TRUE(platform::WriteFileBytes(meta, FString::Format("FormatVersion: 1\nGuid: {}\n", ShipGuid).View().AsBytes()));
+	ASSERT_TRUE(
+		platform::WriteFileBytes(meta, FString::Format("FormatVersion: 1\nGuid: {}\n", ShipGuid).View().AsBytes()));
 
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u, .Name = "FRT Blender save" });
 	SFileWatcherSettings settings;
@@ -131,7 +132,9 @@ TEST(BlenderSaveSequenceTest, BlendersThreeStepsKeepTheRecordItsGuidAndItsMetaOn
 		EXPECT_EQ(FString(stored->Importer), FString("Model.Blender"));
 		const std::optional<std::vector<uint8>> metaBytes = platform::ReadFileBytes(meta);
 		ASSERT_TRUE(metaBytes.has_value()) << "its meta stays beside it";
-		EXPECT_TRUE(FStringView(reinterpret_cast<const char*>(metaBytes->data()), static_cast<uint32>(metaBytes->size())).Contains(ShipGuid));
+		EXPECT_TRUE(
+			FStringView(reinterpret_cast<const char*>(metaBytes->data()), static_cast<uint32>(metaBytes->size()))
+				.Contains(ShipGuid));
 		EXPECT_FALSE(std::filesystem::exists(folder / "Ship.blend1.meta")) << "no meta follows the renamed backup";
 		for (const FStringView path : { BackupPath, TemporaryPath })
 		{
@@ -148,7 +151,9 @@ TEST(BlenderSaveSequenceTest, BlendersThreeStepsKeepTheRecordItsGuidAndItsMetaOn
 	ASSERT_EQ(FindStoredFile(registry.Live(), ShipPath).value_or(SStoredFile {}).Guid.ToString(), FString(ShipGuid));
 
 	// Blender's save, twice: write f@, rename f to f.blend1 (over the last backup the second time), rename f@ over f.
-	const FStringView saves[] = { " the second save, more bytes than the first", " the third save, once more and longer than both" };
+	const FStringView saves[] = {
+		" the second save, more bytes than the first", " the third save, once more and longer than both"
+	};
 	for (const FStringView body : saves)
 	{
 		const std::vector<uint8> bytes = MakeBlend(body);

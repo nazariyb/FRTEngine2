@@ -25,15 +25,16 @@ struct TMatrix3x4
 
 	using Real = T;
 
-	Real M[3][4] =
-	{
+	Real M[3][4] = {
 		{ Real(1), Real(0), Real(0), Real(0) },
 		{ Real(0), Real(1), Real(0), Real(0) },
 		{ Real(0), Real(0), Real(1), Real(0) },
 	};
 
 
-	static constexpr TMatrix3x4 FromBasisTranslation(const TMatrix3x3<Real>& InBasis, const TVector3<Real>& InTranslation)
+	static constexpr TMatrix3x4 FromBasisTranslation (
+		const TMatrix3x3<Real>& InBasis,
+		const TVector3<Real>& InTranslation)
 	{
 		TMatrix3x4 result;
 		for (uint32 row = 0u; row < 3u; ++row)
@@ -50,7 +51,7 @@ struct TMatrix3x4
 		return result;
 	}
 
-	constexpr TMatrix3x3<Real> GetBasis() const
+	constexpr TMatrix3x3<Real> GetBasis () const
 	{
 		TMatrix3x3<Real> result;
 		for (uint32 row = 0u; row < 3u; ++row)
@@ -63,17 +64,14 @@ struct TMatrix3x4
 		return result;
 	}
 
-	constexpr TVector3<Real> GetTranslation() const
-	{
-		return TVector3<Real>(M[0][3], M[1][3], M[2][3]);
-	}
+	constexpr TVector3<Real> GetTranslation () const { return TVector3<Real>(M[0][3], M[1][3], M[2][3]); }
 
 	static const TMatrix3x4 Identity;
 };
 
 
 template <concepts::Numerical T>
-inline const TMatrix3x4<T> TMatrix3x4<T>::Identity = TMatrix3x4<T>{};
+inline const TMatrix3x4<T> TMatrix3x4<T>::Identity = TMatrix3x4<T> {};
 
 
 /**
@@ -84,7 +82,7 @@ inline const TMatrix3x4<T> TMatrix3x4<T>::Identity = TMatrix3x4<T>{};
  * lights, portals and the camera all agree. It matches STransform::GetMatrix (v * M * F).
  */
 template <concepts::Numerical T>
-constexpr TMatrix3x4<T> ToDirectXHandedness(const TMatrix3x4<T>& InMatrix)
+constexpr TMatrix3x4<T> ToDirectXHandedness (const TMatrix3x4<T>& InMatrix)
 {
 	TMatrix3x4<T> result = InMatrix;
 	result.M[0][0] = -result.M[0][0];
@@ -97,7 +95,7 @@ constexpr TMatrix3x4<T> ToDirectXHandedness(const TMatrix3x4<T>& InMatrix)
 
 
 template <concepts::Numerical TTo, concepts::Numerical TFrom>
-constexpr TMatrix3x4<TTo> MatrixCast(const TMatrix3x4<TFrom>& InMatrix)
+constexpr TMatrix3x4<TTo> MatrixCast (const TMatrix3x4<TFrom>& InMatrix)
 {
 	TMatrix3x4<TTo> result;
 	for (uint32 row = 0u; row < 3u; ++row)

@@ -81,7 +81,7 @@ void CIniFile::Parse (FStringView Text)
 			// iterating GetSections sees it.
 			if (FindSection(currentSection) == nullptr)
 			{
-				Sections.push_back(SSection{ FString(currentSection), {} });
+				Sections.push_back(SSection { FString(currentSection), {} });
 			}
 			continue;
 		}
@@ -167,7 +167,7 @@ void CIniFile::Set (FStringView Section, FStringView Key, FStringView Value)
 	SSection* section = FindSection(Section);
 	if (section == nullptr)
 	{
-		Sections.push_back(SSection{ FString(Section), {} });
+		Sections.push_back(SSection { FString(Section), {} });
 		section = &Sections.back();
 	}
 
@@ -180,7 +180,7 @@ void CIniFile::Set (FStringView Section, FStringView Key, FStringView Value)
 		}
 	}
 
-	section->Entries.push_back(SEntry{ FString(Key), FString(Value) });
+	section->Entries.push_back(SEntry { FString(Key), FString(Value) });
 }
 
 

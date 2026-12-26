@@ -31,6 +31,7 @@ class CCookMembers;
 class CRegistryView;
 struct SCookedTagsList;
 
+
 struct SCookedKey
 {
 	FString Name;
@@ -40,6 +41,7 @@ struct SCookedKey
 	bool operator== (const SCookedKey&) const = default;
 };
 
+
 /**
  * The keys that ship, by type: the executable's own - a field or a computed tag with meta::CookTag, of a row type only with
  * meta::CookRowTags - and those Cook.CookedTags lists, which a derived type has from its base as it has the key itself.
@@ -48,23 +50,26 @@ struct SCookedKeys
 {
 	struct SType
 	{
-		std::vector<SCookedKey> Keys;       // in the type's key order
-		bool bLabels = false;               // $Labels is listed
-		bool bBound = false;                // a record type of this process
-		bool bPrimary = false;              // its assets have primary names ($PrimaryName)
-		bool bRowTags = false;              // a row type with meta::CookRowTags: its tables have columns, if only $Name's
+		std::vector<SCookedKey> Keys;   // in the type's key order
+		bool bLabels = false;           // $Labels is listed
+		bool bBound = false;            // a record type of this process
+		bool bPrimary = false;          // its assets have primary names ($PrimaryName)
+		bool bRowTags = false;          // a row type with meta::CookRowTags: its tables have columns, if only $Name's
 
 		[[nodiscard]] bool IsEmpty () const noexcept { return Keys.empty() && !bLabels; }
 		bool operator== (const SType&) const = default;
 	};
 
-	std::vector<SType> Types;               // by TypeId
+
+	std::vector<SType> Types;   // by TypeId
 
 	bool operator== (const SCookedKeys&) const = default;
 };
 
+
 // Listed: the rule files' (CRulesEngine::GetCookedTags).
 [[nodiscard]] FRT_CORE_API SCookedKeys MakeCookedKeys (std::span<const SCookedTagsList> Listed);
+
 
 struct SCatalogColumnData
 {
@@ -77,6 +82,7 @@ struct SCatalogColumnData
 	std::vector<uint64> Pool;
 };
 
+
 struct SCatalogTableData
 {
 	reflect::TypeId Type = reflect::InvalidTypeId;
@@ -84,10 +90,11 @@ struct SCatalogTableData
 	bool bRowColumns = false;
 	std::vector<uint64> Ids;
 	std::vector<uint64> SubAssets;
-	std::vector<uint64> Files;              // type tables: the id of the asset whose file holds the row's (not in the view)
+	std::vector<uint64> Files;   // type tables: the id of the asset whose file holds the row's (not in the view)
 	std::vector<SCatalogColumnData> Columns;
 	std::vector<SCatalogKeyId> KeyIds;
 };
+
 
 // A view and the memory it points into. May be moved, not copied.
 struct SCatalogViewData
@@ -99,6 +106,7 @@ struct SCatalogViewData
 		SDiagnostic Diagnostic;
 	};
 
+
 	SCatalogViewData () = default;
 	SCatalogViewData (SCatalogViewData&&) noexcept = default;
 	SCatalogViewData& operator= (SCatalogViewData&&) noexcept = default;
@@ -106,18 +114,25 @@ struct SCatalogViewData
 	std::vector<SCatalogTableData> Types;   // by type name
 	std::vector<SCatalogTableData> Rows;    // by Owner
 	std::vector<char> Strings;
-	std::vector<SError> Errors;             // by subject, then message; empty: every record was settled
-	SCatalogView View;                      // into the above; Revision counts the builds that made a table: types change one with no commit
+	std::vector<SError> Errors;   // by subject, then message; empty: every record was settled
+	SCatalogView View;            // into the above; Revision counts the builds that made a table: types change one with no commit
 
 	// The tables made so far, whole and by UpdateCatalogView.
 	uint32 TypeTablesBuilt = 0u;
 	uint32 RowTablesBuilt = 0u;
 
+
 	// What UpdateCatalogView needs of the build before it.
-	struct SInterned { uint64 Hash = 0u; uint32 Offset = 0u; };
-	std::vector<SInterned> Interned;        // open addressing by Hash; Offset ~0u: free
+	struct SInterned
+	{
+		uint64 Hash = 0u;
+		uint32 Offset = 0u;
+	};
+
+
+	std::vector<SInterned> Interned;   // open addressing by Hash; Offset ~0u: free
 	uint32 InternedCount = 0u;
-	size_t WholeStringBytes = 0u;           // Strings' size after the last whole build
+	size_t WholeStringBytes = 0u;                     // Strings' size after the last whole build
 	std::vector<std::pair<uint64, uint64>> Aliases;   // ascending: an alias's id, the id it stands for
 
 	// View's own arrays.
@@ -126,7 +141,12 @@ struct SCatalogViewData
 	std::vector<SCatalogTable> ViewRows;
 };
 
-FRT_CORE_API void BuildCatalogView (const CRegistryView& View, CCookMembers& Members, const SCookedKeys& Keys, SCatalogViewData& Out);
+
+FRT_CORE_API void BuildCatalogView (
+	const CRegistryView& View,
+	CCookMembers& Members,
+	const SCookedKeys& Keys,
+	SCatalogViewData& Out);
 
 /**
  * Brings InOut, built with the same Keys, target and rule files, to View: only the tables of the types that a changed file has
@@ -134,6 +154,10 @@ FRT_CORE_API void BuildCatalogView (const CRegistryView& View, CCookMembers& Mem
  * were added, changed or removed since (CAssetRegistry::ForEachChangeSince). A change of aliases, and strings mostly of
  * tables that are gone, build everything again.
  */
-FRT_CORE_API void UpdateCatalogView (const CRegistryView& View, CCookMembers& Members, const SCookedKeys& Keys, std::span<const SAssetId64> ChangedFiles,
+FRT_CORE_API void UpdateCatalogView (
+	const CRegistryView& View,
+	CCookMembers& Members,
+	const SCookedKeys& Keys,
+	std::span<const SAssetId64> ChangedFiles,
 	SCatalogViewData& InOut);
 }

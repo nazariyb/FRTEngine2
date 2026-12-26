@@ -31,6 +31,7 @@ FString JoinFieldPath (FStringView Parent, FStringView Child)
 	return path;
 }
 
+
 class CSchemaFreeScan
 {
 public:
@@ -69,7 +70,14 @@ public:
 	}
 
 private:
-	void Report (ESeverity Severity, const HDataNode& Node, FStringView FieldPath, FString Message, uint32 Line = 0u, uint32 Column = 0u, uint32 Code = 0u)
+	void Report (
+		ESeverity Severity,
+		const HDataNode& Node,
+		FStringView FieldPath,
+		FString Message,
+		uint32 Line = 0u,
+		uint32 Column = 0u,
+		uint32 Code = 0u)
 	{
 		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, std::move(Message), Code);
 		diagnostic.Line = Line != 0u ? Line : Node.GetLine();
@@ -87,14 +95,16 @@ private:
 		{
 			return 0u;
 		}
-		const std::optional<importers::CTableRowIds::SRowId> rowId = RowIds.AssignId(Row.Key, Row.KeyLine, Row.KeyColumn,
-			Row.Value.IsMap() ? Row.Value.FindChild(NativeIdKey) : HDataNode(), FieldPath, In, Out.Diagnostics);
+		const std::optional<importers::CTableRowIds::SRowId> rowId = RowIds.AssignId(
+			Row.Key, Row.KeyLine, Row.KeyColumn, Row.Value.IsMap() ? Row.Value.FindChild(NativeIdKey) : HDataNode(),
+			FieldPath, In, Out.Diagnostics);
 		if (!rowId.has_value())
 		{
 			return 0u;
 		}
 		const uint64 subId = rowId->SubId;
-		const ERecordFlags flags = ERecordFlags::Schemaless | (rowId->bPinned ? ERecordFlags::PinnedId : ERecordFlags::None);
+		const ERecordFlags flags =
+			ERecordFlags::Schemaless | (rowId->bPinned ? ERecordFlags::PinnedId : ERecordFlags::None);
 		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 		sub.Label = FString(Row.Key);
 		sub.SubId = subId;
@@ -136,7 +146,9 @@ private:
 		}
 		if (!node.IsScalar())
 		{
-			Report(ESeverity::Warning, node, FieldPath, FString::Format("the reference's '{}' is not text: the reference is not recorded", Key));
+			Report(
+				ESeverity::Warning, node, FieldPath,
+				FString::Format("the reference's '{}' is not text: the reference is not recorded", Key));
 			bMalformed = true;
 			return std::nullopt;
 		}
@@ -155,7 +167,9 @@ private:
 		const HDataNode guidNode = Map.FindChild(AssetKey);
 		if (!guid || !guid->IsValid())
 		{
-			Report(ESeverity::Warning, guidNode, FieldPath, FString::Format("'{}' is not an asset GUID: the reference is not recorded", *guidText));
+			Report(
+				ESeverity::Warning, guidNode, FieldPath,
+				FString::Format("'{}' is not an asset GUID: the reference is not recorded", *guidText));
 			return;
 		}
 
@@ -191,8 +205,11 @@ private:
 			}
 			if (!subId)
 			{
-				Report(ESeverity::Warning, Map.FindChild("sub"), FieldPath,
-					FString::Format("the sub-asset '{}' is neither a label (kind:name) nor $ and 16 hex digits: the reference is not recorded", *sub));
+				Report(
+					ESeverity::Warning, Map.FindChild("sub"), FieldPath,
+					FString::Format(
+						"the sub-asset '{}' is neither a label (kind:name) nor $ and 16 hex digits: the reference is not recorded",
+						*sub));
 				return;
 			}
 			edge.Target.SubId = *subId != 0u ? *subId : 1u;
@@ -205,8 +222,10 @@ private:
 				subId = importers::ParseRowIdPin(*rowId);
 				if (!subId)
 				{
-					Report(ESeverity::Warning, Map.FindChild("id"), FieldPath,
-						FString::Format("the row id '{}' is not $ and 16 hex digits: the reference is not recorded", *rowId));
+					Report(
+						ESeverity::Warning, Map.FindChild("id"), FieldPath,
+						FString::Format(
+							"the row id '{}' is not $ and 16 hex digits: the reference is not recorded", *rowId));
 					return;
 				}
 			}
@@ -225,7 +244,9 @@ private:
 			}
 			else
 			{
-				Report(ESeverity::Warning, Map.FindChild("path"), FieldPath, FString::Format("the path hint '{}' is not a mount path: it is ignored", *hint));
+				Report(
+					ESeverity::Warning, Map.FindChild("path"), FieldPath,
+					FString::Format("the path hint '{}' is not a mount path: it is ignored", *hint));
 			}
 		}
 		Out.Edges.push_back(std::move(edge));

@@ -36,6 +36,7 @@ struct SSafetySwitches
 	bool bGuestProcesses = false;         // opt-in; a second process runs read-only instead of exiting (§5.9)
 };
 
+
 struct SAssetEditorSettings
 {
 	bool bWaitForVcs = true;              // hold automatic repairs while the VCS provider is busy, and for VcsSettleMs after

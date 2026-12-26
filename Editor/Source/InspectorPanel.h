@@ -21,6 +21,7 @@ namespace frt
 class CEngine;
 }
 
+
 namespace frt::assets
 {
 class CDataView;
@@ -33,16 +34,17 @@ namespace frt::editor
 // What the inspector shows: a data asset, or one row of a table, named as the registry names it.
 struct SInspectorTarget
 {
-	assets::SAssetId Id;                 // a row's has its SubId
-	FString MountPath;                   // the document's file
-	FString RowKey;                      // a row's key; empty for a data asset
+	assets::SAssetId Id;                             // a row's has its SubId
+	FString MountPath;                               // the document's file
+	FString RowKey;                                  // a row's key; empty for a data asset
 	reflect::TypeId Type = reflect::InvalidTypeId;   // the value's type (a row's row type)
-	bool bCsv = false;                   // a row of a CSV table: shown read-only
+	bool bCsv = false;                               // a row of a CSV table: shown read-only
 
 	[[nodiscard]] bool IsValid () const noexcept { return Id.IsValid(); }
 	// The record's mount path ("<file>#<row>" for a row).
 	[[nodiscard]] FString GetRecordPath () const;
 };
+
 
 /**
  * Asking the inspector to show something, from the panels that select (the Data Browser's row, the Asset problems panel's
@@ -56,7 +58,9 @@ void InspectPath (FStringView MountPath);
 // Whether the inspector shows Id now (the Data Browser marks that row selected).
 [[nodiscard]] bool IsInspected (const assets::SAssetId& Id) noexcept;
 // The target a record names, when it is a data asset or a row of a table.
-[[nodiscard]] std::optional<SInspectorTarget> MakeInspectorTarget (const assets::CRegistryView& View, assets::SRecordId Record);
+[[nodiscard]] std::optional<SInspectorTarget> MakeInspectorTarget (
+	const assets::CRegistryView& View,
+	assets::SRecordId Record);
 
 
 /**
@@ -69,17 +73,20 @@ void InspectPath (FStringView MountPath);
 class CEditorDocumentHost final : public assets::IDataDocumentHost
 {
 public:
-	explicit CEditorDocumentHost (CEngine& InEngine) noexcept : Engine(InEngine) {}
+	explicit CEditorDocumentHost (CEngine& InEngine) noexcept
+		: Engine(InEngine)
+	{}
 
-	[[nodiscard]] const assets::CMountTable* GetMounts () override;
-	[[nodiscard]] assets::SDocumentWriteAccess GetWriteAccess (FStringView MountPath) override;
-	[[nodiscard]] jobs::CWorkerPool* GetWorkerPool () override;
-	void BeforeWrite (const assets::SAssetOp& Op) override;
-	void AfterWrite (const assets::SAssetOp& Op) override;
+	[[nodiscard]] virtual const assets::CMountTable* GetMounts () override;
+	[[nodiscard]] virtual assets::SDocumentWriteAccess GetWriteAccess (FStringView MountPath) override;
+	[[nodiscard]] virtual jobs::CWorkerPool* GetWorkerPool () override;
+	virtual void BeforeWrite (const assets::SAssetOp& Op) override;
+	virtual void AfterWrite (const assets::SAssetOp& Op) override;
 
 private:
 	CEngine& Engine;
 };
+
 
 /**
  * Typed text as a reference (ui::IReferenceTextResolver) through the registry's live view: a mount path with an optional
@@ -89,14 +96,22 @@ private:
 class CRegistryReferenceResolver final : public ui::IReferenceTextResolver
 {
 public:
-	explicit CRegistryReferenceResolver (CEngine& InEngine) noexcept : Engine(InEngine) {}
+	explicit CRegistryReferenceResolver (CEngine& InEngine) noexcept
+		: Engine(InEngine)
+	{}
 
-	bool Resolve (FStringView Text, reflect::TypeId Target, bool bRow, assets::SArchiveRef& Out, FString& OutError) const override;
-	[[nodiscard]] FString Describe (const assets::SArchiveRef& Ref) const override;
+	virtual bool Resolve (
+		FStringView Text,
+		reflect::TypeId Target,
+		bool bRow,
+		assets::SArchiveRef& Out,
+		FString& OutError) const override;
+	[[nodiscard]] virtual FString Describe (const assets::SArchiveRef& Ref) const override;
 
 private:
 	CEngine& Engine;
 };
+
 
 /**
  * The inspector (design §12.3, M6 piece J6): the data asset, or the one row of a `.frt` table, chosen in the Data Browser
@@ -152,9 +167,9 @@ private:
 	FString OpenError;
 	std::vector<SDiagnostic> Problems;
 	uint64 ProblemsRevision = ~0ull;
-	uint64 ReconciledRevision = ~0ull;                // the registry revision ReconcileDocuments last ran at
-	uint32 ReconciledCount = 0u;                      // how many documents were open then
-	uint64 ReconciledDocumentRevision = 0u;           // the newest document revision then
+	uint64 ReconciledRevision = ~0ull;        // the registry revision ReconcileDocuments last ran at
+	uint32 ReconciledCount = 0u;              // how many documents were open then
+	uint64 ReconciledDocumentRevision = 0u;   // the newest document revision then
 	bool bFocusNextDraw = false;
 	bool bWasVisible = false;
 };

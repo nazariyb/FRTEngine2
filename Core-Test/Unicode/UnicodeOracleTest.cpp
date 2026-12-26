@@ -28,19 +28,19 @@ namespace
 {
 // ICU's C API as icu.dll exports it: unversioned names, UChar32 = int32, UBool one byte,
 // UVersionInfo = uint8[4].
-using CharTypeFunction = int8 (*) (int32);
-using CaseFunction = int32 (*) (int32);
-using FoldFunction = int32 (*) (int32, uint32);
-using PropertyFunction = int8 (*) (int32);
-using BinaryPropertyFunction = int8 (*) (int32, int32);
-using VersionFunction = void (*) (uint8*);
+using CharTypeFunction = int8 (*)(int32);
+using CaseFunction = int32 (*)(int32);
+using FoldFunction = int32 (*)(int32, uint32);
+using PropertyFunction = int8 (*)(int32);
+using BinaryPropertyFunction = int8 (*)(int32, int32);
+using VersionFunction = void (*)(uint8*);
 
-constexpr int8 IcuUnassigned = 0;          // U_UNASSIGNED (UCharCategory)
-constexpr uint32 IcuFoldCaseDefault = 0u;  // U_FOLD_CASE_DEFAULT
+constexpr int8 IcuUnassigned = 0;           // U_UNASSIGNED (UCharCategory)
+constexpr uint32 IcuFoldCaseDefault = 0u;   // U_FOLD_CASE_DEFAULT
 // UProperty values (uchar.h).
-constexpr int32 IcuAlphabetic = 0;         // UCHAR_ALPHABETIC
-constexpr int32 IcuLowercase = 22;         // UCHAR_LOWERCASE
-constexpr int32 IcuUppercase = 30;         // UCHAR_UPPERCASE
+constexpr int32 IcuAlphabetic = 0;   // UCHAR_ALPHABETIC
+constexpr int32 IcuLowercase = 22;   // UCHAR_LOWERCASE
+constexpr int32 IcuUppercase = 30;   // UCHAR_UPPERCASE
 
 // UCharCategory, in ICU's order (uchar.h), as EGeneralCategory.
 constexpr EGeneralCategory IcuCategories[] = {
@@ -65,6 +65,7 @@ enum class EProperty : uint8
 	Lowercase,
 };
 
+
 // What Unicode itself changed, after the Unicode 15.1 of the icu.dll these were found with, for
 // characters both versions have: a newer icu.dll agrees with the tables on them, an older one does
 // not. Short by design - every other difference is a parsing bug - and growing only with a Unicode
@@ -75,6 +76,7 @@ struct SKnownChange
 	char32_t First;
 	char32_t Last;
 };
+
 
 constexpr SKnownChange KnownChanges[] = {
 	{ EProperty::Category, 0x0295, 0x0295 },     // Ll -> Lo,
@@ -107,6 +109,7 @@ bool IsKnownChange (EProperty Property, char32_t C)
 	}
 	return false;
 }
+
 
 struct SIcu
 {
@@ -154,11 +157,9 @@ struct SIcu
 			&& IsWhiteSpace != nullptr && HasBinaryProperty != nullptr && GetUnicodeVersion != nullptr;
 	}
 
-	bool IsAssigned (char32_t C) const
-	{
-		return CharType(static_cast<int32>(C)) != IcuUnassigned;
-	}
+	bool IsAssigned (char32_t C) const { return CharType(static_cast<int32>(C)) != IcuUnassigned; }
 };
+
 
 bool IsAssignedInOurs (char32_t C)
 {
@@ -173,11 +174,12 @@ bool IsNewInOneVersion (const SIcu& Icu, char32_t Ours, char32_t Theirs)
 	return (IsAssignedInOurs(Ours) && !Icu.IsAssigned(Ours)) || (Icu.IsAssigned(Theirs) && !IsAssignedInOurs(Theirs));
 }
 
+
 struct SComparison
 {
 	const char* Name = nullptr;
 	uint32 Mismatches = 0;
-	uint32 Skipped = 0;      // results new in one of the two versions
+	uint32 Skipped = 0;   // results new in one of the two versions
 
 	void Compare (const SIcu& Icu, char32_t C, char32_t Ours, char32_t Theirs)
 	{
@@ -217,9 +219,9 @@ TEST(UnicodeOracleTest, CaseMappingsAndWhiteSpaceMatchWindowsIcu)
 	{
 		icu.GetVersion(icuVersion);
 	}
-	std::printf("[   INFO   ] icu.dll: ICU %u.%u, Unicode %u.%u.%u; tables: Unicode %s\n",
-		icuVersion[0], icuVersion[1], unicodeVersion[0], unicodeVersion[1], unicodeVersion[2],
-		unicode::GetUnicodeVersion());
+	std::printf(
+		"[   INFO   ] icu.dll: ICU %u.%u, Unicode %u.%u.%u; tables: Unicode %s\n", icuVersion[0], icuVersion[1],
+		unicodeVersion[0], unicodeVersion[1], unicodeVersion[2], unicode::GetUnicodeVersion());
 
 	// The skip rule itself: U+FDD0, a noncharacter, is unassigned in every version, so a mapping into it
 	// must count as a mismatch.
@@ -228,9 +230,9 @@ TEST(UnicodeOracleTest, CaseMappingsAndWhiteSpaceMatchWindowsIcu)
 	EXPECT_FALSE(IsNewInOneVersion(icu, Noncharacter, U'A'));
 	EXPECT_FALSE(IsNewInOneVersion(icu, U'A', Noncharacter));
 
-	SComparison upper{ "ToUpper" };
-	SComparison lower{ "ToLower" };
-	SComparison fold{ "FoldCase" };
+	SComparison upper { "ToUpper" };
+	SComparison lower { "ToLower" };
+	SComparison fold { "FoldCase" };
 	uint32 whiteSpaceMismatches = 0;
 	uint32 compared = 0;
 
@@ -255,8 +257,9 @@ TEST(UnicodeOracleTest, CaseMappingsAndWhiteSpaceMatchWindowsIcu)
 		}
 	}
 
-	std::printf("[   INFO   ] %u code points compared; skipped as new in one version: upper %u, lower %u, fold %u\n",
-		compared, upper.Skipped, lower.Skipped, fold.Skipped);
+	std::printf(
+		"[   INFO   ] %u code points compared; skipped as new in one version: upper %u, lower %u, fold %u\n", compared,
+		upper.Skipped, lower.Skipped, fold.Skipped);
 
 	// Unicode 10 already had ~137 000 assigned code points; anything far below means a broken lookup.
 	EXPECT_GT(compared, 250000u);
@@ -312,12 +315,14 @@ TEST(UnicodeOracleTest, CategoriesAndDerivedPropertiesMatchWindowsIcu)
 
 		const int32 icuC = static_cast<int32>(c);
 		check(EProperty::Category, "GetGeneralCategory", c, unicode::GetGeneralCategory(c), IcuCategories[icuType]);
-		check(EProperty::Alphabetic, "IsAlpha", c, unicode::IsAlpha(c), icu.HasBinaryProperty(icuC, IcuAlphabetic) != 0);
+		check(
+			EProperty::Alphabetic, "IsAlpha", c, unicode::IsAlpha(c), icu.HasBinaryProperty(icuC, IcuAlphabetic) != 0);
 		check(EProperty::Uppercase, "IsUpper", c, unicode::IsUpper(c), icu.HasBinaryProperty(icuC, IcuUppercase) != 0);
 		check(EProperty::Lowercase, "IsLower", c, unicode::IsLower(c), icu.HasBinaryProperty(icuC, IcuLowercase) != 0);
 	}
 
-	std::printf("[   INFO   ] %u code points compared; known Unicode changes since icu.dll's version: %u\n", compared, known);
+	std::printf(
+		"[   INFO   ] %u code points compared; known Unicode changes since icu.dll's version: %u\n", compared, known);
 	EXPECT_GT(compared, 250000u);
 	EXPECT_EQ(mismatches, 0u);
 }

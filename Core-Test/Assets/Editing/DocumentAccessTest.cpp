@@ -38,6 +38,7 @@ struct SStats
 	float Speed = 1.5f;
 };
 
+
 // Two tag columns and five slow ones (NotSearchable: no tag reaches them).
 struct SNoteItem
 {
@@ -50,6 +51,7 @@ struct SNoteItem
 	FString Notes = FString("none");
 };
 
+
 struct SNoteRow
 {
 	int32 Damage = 1;
@@ -57,6 +59,7 @@ struct SNoteRow
 	SStats Stats;
 };
 }
+
 
 FRT_DECLARE_TYPE(accesstest::SStats, "AccessTest.Stats");
 FRT_DECLARE_TYPE(accesstest::SNoteItem, "AccessTest.NoteItem");
@@ -88,16 +91,25 @@ namespace
 class CReadHost final : public IDataDocumentHost
 {
 public:
-	explicit CReadHost (const CAssetRegistry& InRegistry) : Registry(InRegistry) {}
-	const CMountTable* GetMounts () override { return &Registry.GetMounts(); }
-	SDocumentWriteAccess GetWriteAccess (FStringView) override { return { nullptr, "the test reads only" }; }
+	explicit CReadHost (const CAssetRegistry& InRegistry)
+		: Registry(InRegistry)
+	{}
+
+	virtual const CMountTable* GetMounts () override { return &Registry.GetMounts(); }
+	virtual SDocumentWriteAccess GetWriteAccess (FStringView) override { return { nullptr, "the test reads only" }; }
 
 	const CAssetRegistry& Registry;
 };
 
+
 bool Settle (jobs::CWorkerPool& Pool, CAssetRegistry& Registry)
 {
-	return test::WaitUntil([&] { Pool.PumpCompletions(); Registry.Pump(); return Registry.IsIdle(); }, std::chrono::seconds(60));
+	return test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		Registry.Pump();
+		return Registry.IsIdle();
+	}, std::chrono::seconds(60));
 }
 
 // Every row of View's query: each non-system column's cell equals the accessor's value of that field. Returns the cells
@@ -144,15 +156,19 @@ uint32 CompareWithCells (CDataView& View, const CRegistryView& Live, CDocumentSe
 TEST(DocumentAccessTest, TheAccessorsValuesEqualTheDataBrowsersCellsForDataAssetsAndRows)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types { test::TypeDescOf<accesstest::SNoteItem>(), test::TypeDescOf<accesstest::SNoteRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<accesstest::SNoteItem>(), test::TypeDescOf<accesstest::SNoteRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const test::rules::CRulesTree tree("Інспектор і таблиця");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	tree.WriteProjectContent("Дані/Ящик.frt",
+	tree.WriteProjectContent(
+		"Дані/Ящик.frt",
 		"$type: AccessTest.NoteItem\nCount: 3\nLabel: Ящик\nStats: { Health: 20 }\nAmmo: [1, 2]\nTags: { heavy: 1 }\nNotes: own\n");
 	tree.WriteProjectContent("Дані/Порожній.frt", "$type: AccessTest.NoteItem\n");
-	tree.WriteProjectContent("Дані/Нотатки.frt",
+	tree.WriteProjectContent(
+		"Дані/Нотатки.frt",
 		"$type: frt.DataTable\n$rowType: AccessTest.NoteRow\nDefaults:\n  Notes: from defaults\n  Stats: { Speed: 3 }\nRows:\n"
 		"  Own: { Notes: own text, Damage: 4 }\n  Inherits: { Damage: 2 }\n  Bare: ~\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
@@ -175,7 +191,8 @@ TEST(DocumentAccessTest, TheAccessorsValuesEqualTheDataBrowsersCellsForDataAsset
 		assets.ShowColumn(column.Key.View(), true);
 	}
 	ASSERT_TRUE(assets.Update(registry.Live(), &registry.GetMounts()));
-	EXPECT_EQ(CompareWithCells(assets, registry.Live(), documents), 2u * 7u) << "two tag and five slow columns, two assets";
+	EXPECT_EQ(CompareWithCells(assets, registry.Live(), documents), 2u * 7u)
+		<< "two tag and five slow columns, two assets";
 
 	CDataView rows;
 	rows.SetQuery("rows type:AccessTest.NoteRow");
@@ -216,7 +233,8 @@ TEST(DocumentAccessTest, TheAccessorsValuesEqualTheDataBrowsersCellsForDataAsset
 	}));
 	EXPECT_TRUE(bSawHealth);
 	uint32 present = 0u;
-	EXPECT_TRUE(ownAccess.ForEachField("", [&] (const reflect::SReflectedField& Field) { present += Field.bPresent ? 1u : 0u; }));
+	EXPECT_TRUE(ownAccess.ForEachField(
+		"", [&] (const reflect::SReflectedField& Field) { present += Field.bPresent ? 1u : 0u; }));
 	EXPECT_EQ(present, 2u);
 	registry.ShutDown();
 }

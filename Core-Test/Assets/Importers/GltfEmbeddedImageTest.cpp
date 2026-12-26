@@ -64,7 +64,12 @@ std::vector<uint8> MakeTexels ()
 	std::vector<uint8> texels;
 	for (uint32 i = 0u; i < ImageSide * ImageSide; ++i)
 	{
-		texels.insert(texels.end(), { static_cast<uint8>(16u * i), static_cast<uint8>(255u - 9u * i), static_cast<uint8>(40u + 7u * i), static_cast<uint8>(200u + i) });
+		texels.insert(
+			texels.end(),
+			{
+				static_cast<uint8>(16u * i), static_cast<uint8>(255u - 9u * i), static_cast<uint8>(40u + 7u * i),
+				static_cast<uint8>(200u + i)
+			});
 	}
 	return texels;
 }
@@ -95,14 +100,23 @@ std::vector<uint8> MakeGlb (std::span<const uint8> Png, FStringView ImageName = 
 		bin.push_back(0u);
 	}
 	uint32 views = 0u;   // the image's buffer view comes after the streams' (one "buffer":0 each)
-	for (uint32 at = json.View().Find("\"buffer\":0"); at != FStringView::NotFound; at = json.View().Find("\"buffer\":0", at + 1u))
+	for (uint32 at = json.View().Find("\"buffer\":0"); at != FStringView::NotFound;
+		at = json.View().Find("\"buffer\":0", at + 1u))
 	{
 		++views;
 	}
 	const FString name = ImageName.IsEmpty() ? FString() : FString::Format("\"name\":\"{}\",", ImageName);
-	json = json.Replace("{\"uri\":\"IMAGE\"}", FString::Format("{{{}\"bufferView\":{},\"mimeType\":\"image/png\"}}", name, views).View())
-		.Replace(FString::Format("{{\"uri\":\"{}\",\"byteLength\":{}}}", desc.BufferUri, streamBytes).View(), FString::Format("{{\"byteLength\":{}}}", bin.size()).View())
-		.Replace("],\"accessors\":[", FString::Format(",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}],\"accessors\":[", imageOffset, Png.size()).View());
+	json = json.Replace(
+		"{\"uri\":\"IMAGE\"}",
+		FString::Format("{{{}\"bufferView\":{},\"mimeType\":\"image/png\"}}", name, views).View())
+		.Replace(
+			FString::Format("{{\"uri\":\"{}\",\"byteLength\":{}}}", desc.BufferUri, streamBytes).View(),
+			FString::Format("{{\"byteLength\":{}}}", bin.size()).View())
+		.Replace(
+			"],\"accessors\":[",
+			FString::Format(
+				",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}],\"accessors\":[", imageOffset, Png.size())
+				.View());
 	std::vector<uint8> chunk(json.View().AsBytes().begin(), json.View().AsBytes().end());
 	while (chunk.size() % 4u != 0u)
 	{
@@ -120,9 +134,10 @@ std::vector<uint8> MakeGlb (std::span<const uint8> Png, FStringView ImageName = 
 	return glb;
 }
 
+
 class GltfEmbeddedImageTest : public CModelProjectTest
-{
-};
+{};
+
 
 /**
  * A build context for Model.Blender's Translate step directly (TranslateBlender): RunTool answers with Export, a canned result
@@ -140,33 +155,67 @@ public:
 		Target.Rhi = "D3D12";
 	}
 
-	std::span<const uint8> ReadSource () override { ++OtherInputs; return {}; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { ++OtherInputs; return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { ++OtherInputs; return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	EInputResult GetIntermediate (FStringView, SBlobView& Out) override { ++OtherInputs; Out = SBlobView {}; return EInputResult::Missing; }
-	bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+	virtual std::span<const uint8> ReadSource () override
+	{
+		++OtherInputs;
+		return {};
+	}
+
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView) override
+	{
+		++OtherInputs;
+		return reflect::InvalidTypeId;
+	}
+
+	virtual SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual EInputResult GetIntermediate (FStringView, SBlobView& Out) override
+	{
+		++OtherInputs;
+		Out = SBlobView {};
+		return EInputResult::Missing;
+	}
+
+	virtual bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
-	EInputResult RunTool (const SToolRequest&, SToolResult& Out) override
+
+	virtual EInputResult RunTool (const SToolRequest&, SToolResult& Out) override
 	{
 		++Runs;
 		Out = Export;
 		return EInputResult::Ok;
 	}
-	bool HasTranslate () const override { return true; }
+
+	virtual bool HasTranslate () const override { return true; }
 
 	SToolResult Export;
 	SBuildAssetInfo Asset;
@@ -198,7 +247,8 @@ TEST_F(GltfEmbeddedImageTest, AGlbsEmbeddedImageBuildsAsItsMaterialsTextureWithT
 
 	CBuildService& service = MakeService();
 	FString failure;
-	ASSERT_EQ(Build(service, IdOf(FString::Format("{}#material:Body", GlbPath).View()), &failure), EEnsureResult::Ready) << failure.CStr();
+	ASSERT_EQ(Build(service, IdOf(FString::Format("{}#material:Body", GlbPath).View()), &failure), EEnsureResult::Ready)
+		<< failure.CStr();
 	const SAssetId64 imageId = IdOf(FString::Format("{}#image:Albedo", GlbPath).View());
 	ASSERT_EQ(Build(service, imageId, &failure), EEnsureResult::Ready) << failure.CStr();
 	const std::vector<std::vector<uint8>> values = ValuesOf(service, imageId);
@@ -207,14 +257,19 @@ TEST_F(GltfEmbeddedImageTest, AGlbsEmbeddedImageBuildsAsItsMaterialsTextureWithT
 	// The material's slot names the model's own image; the Translate's values are the intermediate, then Image:Albedo.
 	const std::optional<SBuildStateEntry> translate = TranslateEntryOf(GlbPath);
 	ASSERT_TRUE(translate.has_value());
-	ASSERT_EQ(translate->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Albedo") }));
-	const std::vector<uint8> bytes = ReadDdcValue(Ddc.GetRoot(), translate->Locations[0]).value_or(std::vector<uint8>());
+	ASSERT_EQ(
+		translate->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Albedo") }));
+	const std::vector<uint8> bytes =
+		ReadDdcValue(Ddc.GetRoot(), translate->Locations[0]).value_or(std::vector<uint8>());
 	SModelIntermediate intermediate;
 	FString error;
 	ASSERT_TRUE(ReadModelIntermediate(bytes, intermediate, error)) << error.CStr();
 	ASSERT_FALSE(intermediate.Materials.empty());
-	EXPECT_EQ(intermediate.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(GlbPath));
-	EXPECT_EQ(intermediate.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:Albedo"));
+	EXPECT_EQ(
+		intermediate.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(GlbPath));
+	EXPECT_EQ(
+		intermediate.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)],
+		FString("image:Albedo"));
 
 	// The texture: Srgb, the PNG's size, mip 0 its texels.
 	ASSERT_FALSE(values.empty());
@@ -266,12 +321,14 @@ TEST_F(GltfEmbeddedImageTest, AnUnnamedEmbeddedImageIsImageHash0AndBuildsThrough
 	const std::optional<SBuildStateEntry> translate = TranslateEntryOf(GlbPath);
 	ASSERT_TRUE(translate.has_value());
 	ASSERT_EQ(translate->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:#0") }));
-	const std::vector<uint8> bytes = ReadDdcValue(Ddc.GetRoot(), translate->Locations[0]).value_or(std::vector<uint8>());
+	const std::vector<uint8> bytes =
+		ReadDdcValue(Ddc.GetRoot(), translate->Locations[0]).value_or(std::vector<uint8>());
 	SModelIntermediate intermediate;
 	FString error;
 	ASSERT_TRUE(ReadModelIntermediate(bytes, intermediate, error)) << error.CStr();
 	ASSERT_FALSE(intermediate.Materials.empty());
-	EXPECT_EQ(intermediate.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:#0"));
+	EXPECT_EQ(
+		intermediate.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:#0"));
 
 	ASSERT_FALSE(values.empty());
 	SCookedTexture header;
@@ -316,9 +373,13 @@ TEST_F(GltfEmbeddedImageTest, ABlenderExportsWrittenImageThatIsNoPngOrJpegIsNoEm
 		desc.Meshes.push_back({ MakeQuad(2.0f * static_cast<float>(material), 1.0f, material) });
 	}
 	std::vector<uint8> buffer;
-	const FString json = WriteGltfJson(desc, buffer).Replace("{\"uri\":\"Hull.png\"}", "{\"name\":\"Hull\",\"uri\":\"Hull.png\"}");
+	const FString json =
+		WriteGltfJson(desc, buffer).Replace("{\"uri\":\"Hull.png\"}", "{\"name\":\"Hull\",\"uri\":\"Hull.png\"}");
 	SToolResult exported;
-	exported.Files.push_back(SToolFile { FString(BlenderExportFileName), std::vector<uint8>(json.View().AsBytes().begin(), json.View().AsBytes().end()) });
+	exported.Files.push_back(SToolFile {
+		FString(BlenderExportFileName),
+		std::vector<uint8>(json.View().AsBytes().begin(), json.View().AsBytes().end())
+	});
 	exported.Files.push_back(SToolFile { FString("export.bin"), buffer });
 	const std::vector<uint8> hull = test::MakePng(ImageSide, ImageSide, MakeTexels());
 	exported.Files.push_back(SToolFile { FString("Hull.png"), hull });
@@ -336,17 +397,23 @@ TEST_F(GltfEmbeddedImageTest, ABlenderExportsWrittenImageThatIsNoPngOrJpegIsNoEm
 	{
 		names.push_back(value.Name);
 	}
-	EXPECT_EQ(names, (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Hull"), FString(ToolLabelsValueName) }))
+	EXPECT_EQ(
+		names,
+		(std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Hull"), FString(ToolLabelsValueName) }))
 		<< "no value of the KTX2's bytes";
 	ASSERT_EQ(context.Diagnostics.size(), 1u) << "one warning for the image, not one per use";
 	EXPECT_EQ(context.Diagnostics[0].Severity, ESeverity::Warning);
-	EXPECT_TRUE(context.Diagnostics[0].Message.Contains("'Sail.ktx2'") && context.Diagnostics[0].Message.Contains("no PNG or JPEG"))
+	EXPECT_TRUE(
+		context.Diagnostics[0].Message.Contains("'Sail.ktx2'")
+		&& context.Diagnostics[0].Message.Contains("no PNG or JPEG"))
 		<< context.Diagnostics[0].Message.CStr();
 
 	// The slots: Hull names the model's own image:Hull; Sail and Mast (and the default material) name no texture.
 	const auto valueOf = [&outputs] (FStringView Name) -> const std::vector<uint8>*
 	{
-		const auto found = std::find_if(outputs.Values.begin(), outputs.Values.end(), [Name] (const SBuildOutputValue& Value) { return Value.Name == Name; });
+		const auto found = std::find_if(
+			outputs.Values.begin(), outputs.Values.end(),
+			[Name] (const SBuildOutputValue& Value) { return Value.Name == Name; });
 		return found != outputs.Values.end() ? &found->Bytes : nullptr;
 	};
 	ASSERT_NE(valueOf(ModelIntermediateValue), nullptr);
@@ -373,7 +440,8 @@ TEST_F(GltfEmbeddedImageTest, ABlenderExportsWrittenImageThatIsNoPngOrJpegIsNoEm
 		if (sub.Label.View().StartsWith("image:"))
 		{
 			++images;
-			EXPECT_EQ(HasAnyFlags(sub.Flags, ERecordFlags::Embedded), sub.Label == FStringView("image:Hull")) << sub.Label.CStr();
+			EXPECT_EQ(HasAnyFlags(sub.Flags, ERecordFlags::Embedded), sub.Label == FStringView("image:Hull"))
+				<< sub.Label.CStr();
 		}
 	}
 	EXPECT_EQ(images, 3u);

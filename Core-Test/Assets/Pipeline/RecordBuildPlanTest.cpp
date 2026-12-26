@@ -71,7 +71,9 @@ SRecordUpsert MakeShip (EImportStatus Status, ERecordFlags Flags, bool bWithPart
 	record.Flags = Flags;
 	if (bWithParts)
 	{
-		record.SubEntries.push_back(SSubEntryDecl { "part:hull", MakeSubId("part:hull"), reflect::core_types::Get().Raw, ERecordFlags::None, {} });
+		record.SubEntries.push_back(SSubEntryDecl {
+			"part:hull", MakeSubId("part:hull"), reflect::core_types::Get().Raw, ERecordFlags::None, {}
+		});
 	}
 	return record;
 }
@@ -81,7 +83,7 @@ SRecordUpsert MakeShip (EImportStatus Status, ERecordFlags Flags, bool bWithPart
 class RecordBuildPlanTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Store.Commit(MakeMountsDelta());
 #if FRT_WITH_DEV_TOOLS
@@ -91,7 +93,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 #if FRT_WITH_DEV_TOOLS
 		if (bRegistered)
@@ -138,9 +140,15 @@ TEST_F(RecordBuildPlanTest, ARecordPlansTheBuildsItsImporterNamesOverItselfAsAna
 	SRegistryDelta delta;
 	delta.FileUpserts.push_back(MakeFile("/Project/Models/Rock.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Models/Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:#flat", MakeSubId("mesh:#flat"), reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Stone", MakeSubId("material:Stone"), reflect::core_types::Get().Material, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Unused", MakeSubId("material:Unused"), reflect::core_types::Get().Material, ERecordFlags::NoBuild, {} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:#flat", MakeSubId("mesh:#flat"), reflect::core_types::Get().Mesh, ERecordFlags::None, {}
+	});
+	model.SubEntries.push_back(SSubEntryDecl {
+		"material:Stone", MakeSubId("material:Stone"), reflect::core_types::Get().Material, ERecordFlags::None, {}
+	});
+	model.SubEntries.push_back(SSubEntryDecl {
+		"material:Unused", MakeSubId("material:Unused"), reflect::core_types::Get().Material, ERecordFlags::NoBuild, {}
+	});
 	delta.RecordUpserts.push_back(std::move(model));
 	Store.Commit(std::move(delta));
 	const CRegistryView& view = Store.Live();
@@ -210,7 +218,9 @@ TEST_F(RecordBuildPlanTest, AnImporterThisBuildDoesNotImplementHasNoBuild)
 		EXPECT_FALSE(plan.bNotYet);
 		EXPECT_EQ(plan.Importer, nullptr);
 		EXPECT_TRUE(plan.Builds.empty());
-		EXPECT_EQ(plan.Failure, FString::Format("its importer '{}' is not available in this build, so it is never built", importer));
+		EXPECT_EQ(
+			plan.Failure,
+			FString::Format("its importer '{}' is not available in this build, so it is never built", importer));
 	}
 }
 
@@ -222,8 +232,8 @@ TEST_F(RecordBuildPlanTest, AnUnavailableToolsRecordHasNoBuildWithImp010)
 	GiveTheImporterATool();
 	Tool.SetMissing("FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
 	CommitShip(MakeShip(EImportStatus::ImporterUnavailable, ERecordFlags::None, true));
-	const FString expected = FString::Format("{}: {}", FormatDiagnosticCode(Imp010),
-		DescribeToolUnavailable(CExternalTools::Get().GetStatus("FakeTool")));
+	const FString expected = FString::Format(
+		"{}: {}", FormatDiagnosticCode(Imp010), DescribeToolUnavailable(CExternalTools::Get().GetStatus("FakeTool")));
 	EXPECT_EQ(expected, "IMP010: FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
 
 	// The main asset, and a sub-asset through its owner, as MakePlan plans each.
@@ -253,7 +263,9 @@ TEST_F(RecordBuildPlanTest, AnUnavailableToolsRecordHasNoBuildWithImp010)
 	SRecordBuildPlan waiting;
 	EXPECT_FALSE(GetRecordBuildPlan(view, Ship, ShipData, waiting));
 	EXPECT_TRUE(waiting.bNoBuild);
-	EXPECT_EQ(waiting.Failure, "IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its "
+	EXPECT_EQ(
+		waiting.Failure,
+		"IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its "
 		"re-analysis");
 
 	// The same record of the importer without a tool: the build meaning is not this one, and it plans as before.
@@ -289,7 +301,8 @@ TEST_F(RecordBuildPlanTest, AnUnavailableRecordWhoseBrokenMetaBlocksItsReAnalysi
 	ASSERT_TRUE(Ship.IsValid());
 	ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));
 	ASSERT_EQ(FindStoredFile(Store.Live(), ShipPath)->MetaState, EMetaState::Broken);
-	ASSERT_TRUE(HasMetaGivenGuid(*FindStoredFile(Store.Live(), ShipPath), ShipPath)) << "the premise: a GUID its meta gave it";
+	ASSERT_TRUE(HasMetaGivenGuid(*FindStoredFile(Store.Live(), ShipPath), ShipPath))
+		<< "the premise: a GUID its meta gave it";
 
 	// The tool missing: its own reason, whatever the meta.
 	Tool.SetMissing("FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
@@ -304,19 +317,27 @@ TEST_F(RecordBuildPlanTest, AnUnavailableRecordWhoseBrokenMetaBlocksItsReAnalysi
 	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").bAvailable);
 	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
 	EXPECT_TRUE(plan.bNoBuild);
-	EXPECT_EQ(plan.Failure, FString::Format("IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, but its meta {}.meta is "
-		"broken and has no last good copy, which blocks its re-analysis until the meta is fixed", ShipPath));
+	EXPECT_EQ(
+		plan.Failure,
+		FString::Format(
+			"IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, but its meta {}.meta is "
+			"broken and has no last good copy, which blocks its re-analysis until the meta is fixed",
+			ShipPath));
 
 	// A last good copy of this file's meta: the re-analysis takes its values, so the record waits for it.
 	SRegistryDelta copy;
 	const FStringView text = "FormatVersion: 1\nGuid: 6c2e4a8b1d3f4e5a9b7c0d1e2f3a4b5c\n";
-	copy.MetaCopies.push_back(SMetaCopy { guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), FString(ShipPath) });
+	copy.MetaCopies.push_back(SMetaCopy {
+		guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), FString(ShipPath)
+	});
 	Store.Commit(std::move(copy));
 	ASSERT_TRUE(Store.Live().FindMetaCopy(guid).has_value());
 	Ship = FindRecord(Store.Live(), ShipPath);   // the commit made a new view
 	ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));
 	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
-	EXPECT_EQ(plan.Failure, "IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its re-analysis");
+	EXPECT_EQ(
+		plan.Failure,
+		"IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its re-analysis");
 #endif
 }
 
@@ -340,14 +361,21 @@ TEST_F(RecordBuildPlanTest, AMetaCopyThatIsNoLastGoodMetaStillNamesTheBrokenMeta
 	delta.RecordUpserts.push_back(std::move(record));
 	Store.Commit(std::move(delta));
 	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").bAvailable);
-	const FString blocked = FString::Format("IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, but its meta {}.meta is "
-		"broken and has no last good copy, which blocks its re-analysis until the meta is fixed", ShipPath);
+	const FString blocked = FString::Format(
+		"IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, but its meta {}.meta is "
+		"broken and has no last good copy, which blocks its re-analysis until the meta is fixed",
+		ShipPath);
 
-	for (const FStringView text : { FStringView("FormatVersion: 1\nGuid: 0f1e2d3c4b5a69788796a5b4c3d2e1f0\n"),
-			FStringView("FormatVersion: 1\nGuid: 6c2e4a8b1d3f4e5a9b7c0d1e2f3a4b5c\nSettings: [ unclosed\n") })
+	for (const FStringView text : {
+		FStringView("FormatVersion: 1\nGuid: 0f1e2d3c4b5a69788796a5b4c3d2e1f0\n"),
+		FStringView("FormatVersion: 1\nGuid: 6c2e4a8b1d3f4e5a9b7c0d1e2f3a4b5c\nSettings: [ unclosed\n")
+	})
 	{
 		SRegistryDelta copy;
-		copy.MetaCopies.push_back(SMetaCopy { guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), FString(ShipPath) });
+		copy.MetaCopies.push_back(SMetaCopy {
+			guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()),
+			FString(ShipPath)
+		});
 		Store.Commit(std::move(copy));
 		ASSERT_TRUE(Store.Live().FindMetaCopy(guid).has_value());
 		Ship = FindRecord(Store.Live(), ShipPath);
@@ -379,19 +407,26 @@ TEST_F(RecordBuildPlanTest, ALabelsPendingRecordWhoseBrokenMetaBlocksItsReAnalys
 	Store.Commit(std::move(delta));
 	Ship = FindRecord(Store.Live(), ShipPath);
 	ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));
-	ASSERT_TRUE(HasMetaGivenGuid(*FindStoredFile(Store.Live(), ShipPath), ShipPath)) << "the premise: a GUID its meta gave it";
+	ASSERT_TRUE(HasMetaGivenGuid(*FindStoredFile(Store.Live(), ShipPath), ShipPath))
+		<< "the premise: a GUID its meta gave it";
 	SRecordBuildPlan plan;
 	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
 	EXPECT_FALSE(plan.bNotYet) << "no wait for good";
 	EXPECT_FALSE(plan.bNoBuild);
-	EXPECT_EQ(plan.Failure, FString::Format("its labels are pending, but its meta {}.meta is broken and has no last good copy, which blocks its "
-		"re-analysis until the meta is fixed", ShipPath));
+	EXPECT_EQ(
+		plan.Failure,
+		FString::Format(
+			"its labels are pending, but its meta {}.meta is broken and has no last good copy, which blocks its "
+			"re-analysis until the meta is fixed",
+			ShipPath));
 
 	// A last good copy of this file's meta: the re-analysis takes its values, so the record waits for its export as any.
 	SRegistryDelta copy;
 	const FStringView text = "FormatVersion: 1\nGuid: 6c2e4a8b1d3f4e5a9b7c0d1e2f3a4b5c\n";
-	copy.MetaCopies.push_back(SMetaCopy { ShipData.Id.Guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()),
-		FString(ShipPath) });
+	copy.MetaCopies.push_back(SMetaCopy {
+		ShipData.Id.Guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()),
+		FString(ShipPath)
+	});
 	Store.Commit(std::move(copy));
 	Ship = FindRecord(Store.Live(), ShipPath);
 	ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));

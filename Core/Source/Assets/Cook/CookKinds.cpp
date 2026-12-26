@@ -18,10 +18,8 @@ ECookKind GetCookKind (const SAssetData& Data) noexcept
 		case EAssetTypeIndex::Model:      // M9a
 		case EAssetTypeIndex::Mesh:       // M9a
 		case EAssetTypeIndex::InputActionMap:
-		case EAssetTypeIndex::InputAction:
-			return ECookKind::Cooked;
-		default:
-			return ECookKind::None;
+		case EAssetTypeIndex::InputAction: return ECookKind::Cooked;
+		default: return ECookKind::None;
 	}
 }
 }

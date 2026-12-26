@@ -44,8 +44,9 @@ namespace
 struct SGeneratorCall
 {
 	FString Call;
-	std::function<graphics::SMesh ()> Make;
+	std::function<graphics::SMesh()> Make;
 };
+
 
 // The templates' distinct generator calls, in the golden's order (ModelKernelGoldenTest's list, the same values).
 std::vector<SGeneratorCall> GetGeneratorCalls ()
@@ -53,15 +54,22 @@ std::vector<SGeneratorCall> GetGeneratorCalls ()
 	using namespace frt::graphics;
 	const auto grid = [] (float Width, float Depth, uint32 CellsWide, uint32 CellsDeep)
 	{
-		return SGeneratorCall { FormatGridCall(Width, Depth, CellsWide, CellsDeep), [=] { return mesh::GenerateGrid(Width, Depth, CellsWide, CellsDeep); } };
+		return SGeneratorCall {
+			FormatGridCall(Width, Depth, CellsWide, CellsDeep),
+			[=] { return mesh::GenerateGrid(Width, Depth, CellsWide, CellsDeep); }
+		};
 	};
 	const auto cube = [] (const Vector3f& Extent, uint32 Subdivisions)
 	{
-		return SGeneratorCall { FormatCubeCall(Extent, Subdivisions), [=] { return mesh::GenerateCube(Extent, Subdivisions); } };
+		return SGeneratorCall {
+			FormatCubeCall(Extent, Subdivisions), [=] { return mesh::GenerateCube(Extent, Subdivisions); }
+		};
 	};
 	const auto sphere = [] (float Radius, uint32 Slices, uint32 Stacks)
 	{
-		return SGeneratorCall { FormatSphereCall(Radius, Slices, Stacks), [=] { return mesh::GenerateSphere(Radius, Slices, Stacks); } };
+		return SGeneratorCall {
+			FormatSphereCall(Radius, Slices, Stacks), [=] { return mesh::GenerateSphere(Radius, Slices, Stacks); }
+		};
 	};
 	const auto quad = [] (float Width, float Depth)
 	{
@@ -73,13 +81,17 @@ std::vector<SGeneratorCall> GetGeneratorCalls ()
 	};
 	const auto portal = [] (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal)
 	{
-		return SGeneratorCall { FormatPortalQuadCall(Edge1, Edge2, Normal), [=] { return mesh::BuildPortalQuad(Edge1, Edge2, Normal); } };
+		return SGeneratorCall {
+			FormatPortalQuadCall(Edge1, Edge2, Normal), [=] { return mesh::BuildPortalQuad(Edge1, Edge2, Normal); }
+		};
 	};
 
 	// DemoGame::BuildWorld's ceiling script.
 	SGeometryScript ceiling;
-	ceiling.Ops.Add({ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::AddBase, Vector2f(0.f, 0.f), Vector2f(5.1f, 3.f) });
-	ceiling.Ops.Add({ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::Cut, Vector2f(-1.5f, 0.f), Vector2f(0.5f, 0.8f) });
+	ceiling.Ops.Add(
+		{ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::AddBase, Vector2f(0.f, 0.f), Vector2f(5.1f, 3.f) });
+	ceiling.Ops.Add(
+		{ SGeometryScript::EShape::Rect, SGeometryScript::EMergeOp::Cut, Vector2f(-1.5f, 0.f), Vector2f(0.5f, 0.8f) });
 
 	std::vector<SGeneratorCall> calls = {
 		// Demo's BuildWorld.
@@ -100,7 +112,8 @@ std::vector<SGeneratorCall> GetGeneratorCalls ()
 	std::vector<SGeneratorCall> distinct;
 	for (SGeneratorCall& call : calls)
 	{
-		if (std::none_of(distinct.begin(), distinct.end(), [&] (const SGeneratorCall& Other) { return Other.Call == call.Call; }))
+		if (std::none_of(
+			distinct.begin(), distinct.end(), [&] (const SGeneratorCall& Other) { return Other.Call == call.Call; }))
 		{
 			distinct.push_back(std::move(call));
 		}
@@ -117,7 +130,9 @@ std::optional<std::vector<std::pair<FString, FString>>> ReadTransientLines ()
 	{
 		return std::nullopt;
 	}
-	const FString text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))).Replace("\r\n", "\n");
+	const FString text =
+		FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			.Replace("\r\n", "\n");
 	std::vector<std::pair<FString, FString>> lines;
 	for (const FStringView line : text.View().Split('\n'))
 	{
@@ -183,7 +198,8 @@ TEST(TransientMeshGoldenTest, EveryTemplateGeneratorCallThroughMakeMeshAndFromMe
 		ASSERT_EQ(model->Materials.size(), 1u) << calls[i].Call.CStr() << ": one material, its own default";
 		const assets::TAssetPtr<graphics::SMesh> mesh = model->Mesh.Resolve();
 		ASSERT_TRUE(mesh.IsReady()) << calls[i].Call.CStr() << ": the model names the transient mesh it registered";
-		EXPECT_EQ(mesh->RtVertices.size(), uint64 { mesh->Vertices.size() } * SRtVertexBytes) << calls[i].Call.CStr() << ": one RT record per vertex";
+		EXPECT_EQ(mesh->RtVertices.size(), uint64 { mesh->Vertices.size() } * SRtVertexBytes)
+			<< calls[i].Call.CStr() << ": one RT record per vertex";
 		EXPECT_EQ(TransientLineOf(calls[i].Call, *mesh.Get()).View(), (*golden)[i].second.View())
 			<< "MeshKernel-Demo.txt's line for " << calls[i].Call.CStr() << " differs from FromMesh's payload";
 		++compared;

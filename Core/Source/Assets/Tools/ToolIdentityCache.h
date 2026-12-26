@@ -40,44 +40,55 @@ inline constexpr FStringLiteral ToolIdentityCacheFileName = "ToolIdentity.cache"
 inline constexpr FStringLiteral ToolIdentityCacheHeader = "# FRT tool identity cache 1";
 inline constexpr uint32 ToolIdentityCacheMaxEntries = 32u;
 
+
 // What a cached version string is valid for.
 struct SToolIdentityKey
 {
-	FString Tool;                    // the code list's name ("Blender")
-	FString Exe;                     // absolute, lexically normal, '/'-separated
+	FString Tool;   // the code list's name ("Blender")
+	FString Exe;    // absolute, lexically normal, '/'-separated
 	uint64 ExeSize = 0u;
 	int64 ExeWriteTime = 0;
-	uint64 ExporterSize = 0u;        // 0 and 0: the exporter file does not exist
+	uint64 ExporterSize = 0u;   // 0 and 0: the exporter file does not exist
 	int64 ExporterWriteTime = 0;
 
 	[[nodiscard]] bool operator== (const SToolIdentityKey&) const = default;
 };
 
+
 struct SToolIdentityEntry
 {
 	SToolIdentityKey Key;
-	FString Version;                 // SToolIdentity::Version as the process's hello made it
+	FString Version;   // SToolIdentity::Version as the process's hello made it
 
 	[[nodiscard]] bool operator== (const SToolIdentityEntry&) const = default;
 };
+
 
 // <DdcRoot>/ToolIdentity.cache.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetToolIdentityCachePath (const std::filesystem::path& DdcRoot);
 
 // Tool's key for Exe and its exporter file, from their stats now; nullopt when Exe is not a file.
-[[nodiscard]] FRT_CORE_API std::optional<SToolIdentityKey> MakeToolIdentityKey (FStringView Tool, const std::filesystem::path& Exe,
+[[nodiscard]] FRT_CORE_API std::optional<SToolIdentityKey> MakeToolIdentityKey (
+	FStringView Tool,
+	const std::filesystem::path& Exe,
 	const std::filesystem::path& Exporter);
 
 // The version cached for Key in CacheFile; nullopt on a miss (no file, another header, no line with exactly this key).
 // Tool names compare ignoring case, executable paths as NTFS compares names.
-[[nodiscard]] FRT_CORE_API std::optional<FString> FindToolIdentity (const std::filesystem::path& CacheFile, const SToolIdentityKey& Key);
+[[nodiscard]] FRT_CORE_API std::optional<FString> FindToolIdentity (
+	const std::filesystem::path& CacheFile,
+	const SToolIdentityKey& Key);
 /**
  * Stores Version for Key in CacheFile: the entry of the same tool and executable is replaced (a hello that differs from
  * the cache updates it), every other entry kept, the oldest dropped past ToolIdentityCacheMaxEntries; then the whole file
  * is written atomically, its directory created when needed. False, with the reason, when a field holds a tab or a line
  * break, or the write failed.
  */
-FRT_CORE_API bool StoreToolIdentity (const std::filesystem::path& CacheFile, const SToolIdentityKey& Key, FStringView Version, FString* OutError = nullptr);
+FRT_CORE_API bool StoreToolIdentity (
+	const std::filesystem::path& CacheFile,
+	const SToolIdentityKey& Key,
+	FStringView Version,
+	FString* OutError = nullptr);
 
 // The file's codec, for tests: the entries of Text (lines that do not parse skipped; none without the header), and the
 // text of Entries (the header, then one line each, LF-terminated).

@@ -27,6 +27,7 @@ namespace frt::assets
 {
 class CCookedRegistry;
 
+
 class FRT_CORE_API CLooseChunkSource final : public IChunkSource
 {
 public:
@@ -34,14 +35,14 @@ public:
 	// Registry mounted. A relative one is made absolute here, against the current directory now: OpenFile's paths are
 	// absolute, as IChunkSource promises, whatever the current directory is when a worker opens them.
 	CLooseChunkSource (const CCookedRegistry& Registry, const std::filesystem::path& ContentDir);
-	~CLooseChunkSource () override;
+	virtual ~CLooseChunkSource () override;
 
 	CLooseChunkSource (const CLooseChunkSource&) = delete;
 	CLooseChunkSource& operator= (const CLooseChunkSource&) = delete;
 
-	[[nodiscard]] bool Resolve (const SIoChunkId& Id, SIoChunkLocation& Out) const override;
-	[[nodiscard]] bool OpenFile (uint32 FileIndex, FString& OutPath) const override;
-	[[nodiscard]] uint32 GetChunkCount (SAssetId64 Asset) const override;
+	[[nodiscard]] virtual bool Resolve (const SIoChunkId& Id, SIoChunkLocation& Out) const override;
+	[[nodiscard]] virtual bool OpenFile (uint32 FileIndex, FString& OutPath) const override;
+	[[nodiscard]] virtual uint32 GetChunkCount (SAssetId64 Asset) const override;
 
 	[[nodiscard]] const std::filesystem::path& GetContentDir () const noexcept { return ContentDir; }
 

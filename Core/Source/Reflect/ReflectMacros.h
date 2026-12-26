@@ -72,6 +72,7 @@ inline constexpr uint32 MaxAttributeNames = 8u;
 inline constexpr uint32 MaxUpgrades = 32u;
 inline constexpr uint32 MaxComputedTags = 32u;
 
+
 // A short list of names an attribute carries (FormerNames("A", "B")): the non-empty ones, in order.
 struct SNameList
 {
@@ -79,8 +80,16 @@ struct SNameList
 	uint32 Count = 0u;
 };
 
-constexpr SNameList MakeNameList (FStringLiteral A, FStringLiteral B, FStringLiteral C, FStringLiteral D, FStringLiteral E,
-	FStringLiteral F, FStringLiteral G, FStringLiteral H) noexcept
+
+constexpr SNameList MakeNameList (
+	FStringLiteral A,
+	FStringLiteral B,
+	FStringLiteral C,
+	FStringLiteral D,
+	FStringLiteral E,
+	FStringLiteral F,
+	FStringLiteral G,
+	FStringLiteral H) noexcept
 {
 	SNameList list;
 	const FStringLiteral all[MaxAttributeNames] = { A, B, C, D, E, F, G, H };
@@ -106,46 +115,153 @@ struct TFlagAttr
 	static constexpr EFieldFlags Value = Flag;
 };
 
-struct SPrimaryAttr { FStringLiteral Alias; };
-struct SVersionAttr { uint32 Version = 1u; };
-struct SUpgradeAttr { SUpgradeStep Step; };
-struct SFormerTypeNamesAttr { reflect::detail::SNameList List; };
-struct SFormerNamesAttr { reflect::detail::SNameList List; };
-struct SRangeAttr { double Min = NoLimit; double Max = NoLimit; };
-enum class ETextAttr : uint8 { Tooltip, DisplayName, Category, Unit };
+
+struct SPrimaryAttr
+{
+	FStringLiteral Alias;
+};
+
+
+struct SVersionAttr
+{
+	uint32 Version = 1u;
+};
+
+
+struct SUpgradeAttr
+{
+	SUpgradeStep Step;
+};
+
+
+struct SFormerTypeNamesAttr
+{
+	reflect::detail::SNameList List;
+};
+
+
+struct SFormerNamesAttr
+{
+	reflect::detail::SNameList List;
+};
+
+
+struct SRangeAttr
+{
+	double Min = NoLimit;
+	double Max = NoLimit;
+};
+
+
+enum class ETextAttr : uint8
+{
+	Tooltip,
+	DisplayName,
+	Category,
+	Unit
+};
+
+
 template <ETextAttr Which>
-struct TTextAttr { FStringLiteral Text; };
-struct SBundleAttr { FStringLiteral Name; };
-struct SAllowedTypesAttr { reflect::detail::SNameList List; };
-struct SUiAttr { EUiHint Hint = EUiHint::Default; double UiMin = NoLimit; double UiMax = NoLimit; double Step = 0.0; };
-struct SKeyedAttr { FStringLiteral KeyField; };
-struct SNameAttr { FStringLiteral Name; };
-struct SRoleAttr { ETypeRole Role = ETypeRole::Plain; };
+struct TTextAttr
+{
+	FStringLiteral Text;
+};
+
+
+struct SBundleAttr
+{
+	FStringLiteral Name;
+};
+
+
+struct SAllowedTypesAttr
+{
+	reflect::detail::SNameList List;
+};
+
+
+struct SUiAttr
+{
+	EUiHint Hint = EUiHint::Default;
+	double UiMin = NoLimit;
+	double UiMax = NoLimit;
+	double Step = 0.0;
+};
+
+
+struct SKeyedAttr
+{
+	FStringLiteral KeyField;
+};
+
+
+struct SNameAttr
+{
+	FStringLiteral Name;
+};
+
+
+struct SRoleAttr
+{
+	ETypeRole Role = ETypeRole::Plain;
+};
+
+
 template <typename TBase>
-struct TBaseAttr { FStringLiteral Name; };
+struct TBaseAttr
+{
+	FStringLiteral Name;
+};
+
 
 // meta::Validate: TValue is the value type the function takes (void: the untyped form, any value).
 template <typename TValue>
-struct TValidateAttr { bool (*Function) (const void* Value, SValidateContext& Ctx) = nullptr; };
+struct TValidateAttr
+{
+	bool (*Function)(const void* Value, SValidateContext& Ctx) = nullptr;
+};
+
 
 // meta::ComputedTag: TObject is the struct the function reads.
 template <typename TObject>
-struct TComputedTagAttr { SComputedTagDesc Desc; };
+struct TComputedTagAttr
+{
+	SComputedTagDesc Desc;
+};
+
 
 template <auto Function>
 struct TValidateTrampoline;
 
-template <typename TValue, bool (*Function) (const TValue&, SValidateContext&)>
+
+template <typename TValue, bool (*Function)(const TValue&, SValidateContext&)>
 struct TValidateTrampoline<Function>
 {
 	using Value = TValue;
-	static bool Call (const void* Object, SValidateContext& Ctx) { return Function(*static_cast<const TValue*>(Object), Ctx); }
+
+	static bool Call (const void* Object, SValidateContext& Ctx)
+	{
+		return Function(*static_cast<const TValue*>(Object), Ctx);
+	}
 };
 
+
 template <typename T>
-struct TRemoveOptional { using Type = T; static constexpr bool bOptional = false; };
+struct TRemoveOptional
+{
+	using Type = T;
+	static constexpr bool bOptional = false;
+};
+
+
 template <typename T>
-struct TRemoveOptional<std::optional<T>> { using Type = T; static constexpr bool bOptional = true; };
+struct TRemoveOptional<std::optional<T>>
+{
+	using Type = T;
+	static constexpr bool bOptional = true;
+};
+
 
 template <typename T>
 inline constexpr bool IsAssetReference = false;
@@ -164,7 +280,8 @@ void ToComputedValue (const TValue& Value, SComputedValue& Out)
 	}
 	else if constexpr (std::is_integral_v<TValue>)
 	{
-		Out.Bits = std::is_signed_v<TValue> ? static_cast<uint64>(static_cast<int64>(Value)) : static_cast<uint64>(Value);
+		Out.Bits =
+			std::is_signed_v<TValue> ? static_cast<uint64>(static_cast<int64>(Value)) : static_cast<uint64>(Value);
 	}
 	else if constexpr (std::is_floating_point_v<TValue>)
 	{
@@ -173,7 +290,8 @@ void ToComputedValue (const TValue& Value, SComputedValue& Out)
 	else if constexpr (std::is_enum_v<TValue>)
 	{
 		using U = std::underlying_type_t<TValue>;
-		Out.Bits = std::is_signed_v<U> ? static_cast<uint64>(static_cast<int64>(static_cast<U>(Value)))
+		Out.Bits = std::is_signed_v<U>
+			? static_cast<uint64>(static_cast<int64>(static_cast<U>(Value)))
 			: static_cast<uint64>(static_cast<U>(Value));
 	}
 	else if constexpr (std::is_same_v<TValue, FString>)
@@ -190,8 +308,9 @@ void ToComputedValue (const TValue& Value, SComputedValue& Out)
 template <typename TValue>
 constexpr void CheckComputedResult () noexcept
 {
-	static_assert(std::is_arithmetic_v<TValue> || std::is_enum_v<TValue> || std::is_same_v<TValue, FString>
-		|| IsAssetReference<TValue>,
+	static_assert(
+		std::is_arithmetic_v<TValue> || std::is_enum_v<TValue> || std::is_same_v<TValue, FString>
+			|| IsAssetReference<TValue>,
 		"a computed tag returns bool, an integer, a float, an enum, FString or an asset reference (never a row reference, "
 		"whose 16 bytes do not fit SComputedValue in M5), or std::optional of one (empty: no value)");
 }
@@ -199,7 +318,8 @@ constexpr void CheckComputedResult () noexcept
 template <auto Function>
 struct TComputedTag;
 
-template <typename TObject, typename TResult, TResult (*Function) (const TObject&)>
+
+template <typename TObject, typename TResult, TResult (*Function)(const TObject&)>
 struct TComputedTag<Function>
 {
 	using Object = TObject;
@@ -226,6 +346,7 @@ struct TComputedTag<Function>
 	static constexpr const STypeDesc* Result = (CheckComputedResult<Value>(), TTypeDescOf<Value>::Value);
 };
 
+
 template <typename TObject>
 constexpr void ApplyComputedTagAttr (SComputedTagDesc& Desc, TFlagAttr<EFieldFlags::CookTag>) noexcept
 {
@@ -251,6 +372,7 @@ constexpr void ApplyComputedTagAttr (SComputedTagDesc& Desc, TTextAttr<ETextAttr
 }
 }
 
+
 // ---- Flags (fields; Flow also on a type) ----
 inline constexpr detail::TFlagAttr<EFieldFlags::CookTag> CookTag {};
 inline constexpr detail::TFlagAttr<EFieldFlags::Required> Required {};
@@ -274,18 +396,38 @@ inline constexpr detail::SRoleAttr DataAsset { ETypeRole::DataAsset };
 inline constexpr detail::SRoleAttr TableRow { ETypeRole::TableRow };
 inline constexpr detail::SRoleAttr ImporterSettings { ETypeRole::ImporterSettings };
 
-[[nodiscard]] constexpr detail::SRoleAttr Role (ETypeRole Value) noexcept { return { Value }; }
+[[nodiscard]] constexpr detail::SRoleAttr Role (ETypeRole Value) noexcept
+{
+	return { Value };
+}
+
 // Primary("Weapon"): the type's assets are primary, found as Weapon:<Name> (§10); implies the DataAsset role.
-[[nodiscard]] constexpr detail::SPrimaryAttr Primary (FStringLiteral Alias) noexcept { return { Alias }; }
-[[nodiscard]] constexpr detail::SVersionAttr Version (uint32 Value) noexcept { return { Value }; }
+[[nodiscard]] constexpr detail::SPrimaryAttr Primary (FStringLiteral Alias) noexcept
+{
+	return { Alias };
+}
+
+[[nodiscard]] constexpr detail::SVersionAttr Version (uint32 Value) noexcept
+{
+	return { Value };
+}
+
 // Upgrade(From, &Fn): Fn turns a From tree into From + 1 (§6.6).
-[[nodiscard]] constexpr detail::SUpgradeAttr Upgrade (uint32 From, bool (*Function) (SUpgradeContext&, SDataNodeRef)) noexcept
+[[nodiscard]] constexpr detail::SUpgradeAttr Upgrade (
+	uint32 From,
+	bool (*Function)(SUpgradeContext&, SDataNodeRef)) noexcept
 {
 	return { SUpgradeStep { From, Function } };
 }
 
-[[nodiscard]] constexpr detail::SFormerTypeNamesAttr FormerTypeNames (FStringLiteral A, FStringLiteral B = {},
-	FStringLiteral C = {}, FStringLiteral D = {}, FStringLiteral E = {}, FStringLiteral F = {}, FStringLiteral G = {},
+[[nodiscard]] constexpr detail::SFormerTypeNamesAttr FormerTypeNames (
+	FStringLiteral A,
+	FStringLiteral B = {},
+	FStringLiteral C = {},
+	FStringLiteral D = {},
+	FStringLiteral E = {},
+	FStringLiteral F = {},
+	FStringLiteral G = {},
 	FStringLiteral H = {}) noexcept
 {
 	return { reflect::detail::MakeNameList(A, B, C, D, E, F, G, H) };
@@ -304,46 +446,92 @@ template <auto Function, typename... TAttrs>
 [[nodiscard]] constexpr auto ComputedTag (FStringLiteral Key, TAttrs... Attrs) noexcept
 {
 	using TTag = detail::TComputedTag<Function>;
-	detail::TComputedTagAttr<typename TTag::Object> attr { SComputedTagDesc { Key, TTag::Result, &TTag::Compute,
-		EFieldFlags::None, {} } };
+	detail::TComputedTagAttr<typename TTag::Object> attr { SComputedTagDesc {
+		Key, TTag::Result, &TTag::Compute, EFieldFlags::None, {}
+	} };
 	(detail::ApplyComputedTagAttr<typename TTag::Object>(attr.Desc, Attrs), ...);
 	return attr;
 }
 
 // ---- Field attributes (DisplayName, Tooltip, Category and Validate also on a type) ----
-[[nodiscard]] constexpr detail::SFormerNamesAttr FormerNames (FStringLiteral A, FStringLiteral B = {},
-	FStringLiteral C = {}, FStringLiteral D = {}, FStringLiteral E = {}, FStringLiteral F = {}, FStringLiteral G = {},
+[[nodiscard]] constexpr detail::SFormerNamesAttr FormerNames (
+	FStringLiteral A,
+	FStringLiteral B = {},
+	FStringLiteral C = {},
+	FStringLiteral D = {},
+	FStringLiteral E = {},
+	FStringLiteral F = {},
+	FStringLiteral G = {},
 	FStringLiteral H = {}) noexcept
 {
 	return { reflect::detail::MakeNameList(A, B, C, D, E, F, G, H) };
 }
 
-[[nodiscard]] constexpr detail::SRangeAttr Range (double Min, double Max) noexcept { return { Min, Max }; }
-[[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Tooltip> Tooltip (FStringLiteral Text) noexcept { return { Text }; }
+[[nodiscard]] constexpr detail::SRangeAttr Range (double Min, double Max) noexcept
+{
+	return { Min, Max };
+}
+
+[[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Tooltip> Tooltip (FStringLiteral Text) noexcept
+{
+	return { Text };
+}
+
 [[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::DisplayName> DisplayName (FStringLiteral Text) noexcept
 {
 	return { Text };
 }
-[[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Category> Category (FStringLiteral Text) noexcept { return { Text }; }
-[[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Unit> Unit (FStringLiteral Text) noexcept { return { Text }; }
+
+[[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Category> Category (FStringLiteral Text) noexcept
+{
+	return { Text };
+}
+
+[[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Unit> Unit (FStringLiteral Text) noexcept
+{
+	return { Text };
+}
+
 // Bundle("UI"): on a soft reference, a container of them, or a struct field whose soft references inherit it (§10.3);
 // never on a hard reference, which always loads with its owner.
-[[nodiscard]] constexpr detail::SBundleAttr Bundle (FStringLiteral Name) noexcept { return { Name }; }
-[[nodiscard]] constexpr detail::SAllowedTypesAttr AllowedTypes (FStringLiteral A, FStringLiteral B = {},
-	FStringLiteral C = {}, FStringLiteral D = {}, FStringLiteral E = {}, FStringLiteral F = {}, FStringLiteral G = {},
+[[nodiscard]] constexpr detail::SBundleAttr Bundle (FStringLiteral Name) noexcept
+{
+	return { Name };
+}
+
+[[nodiscard]] constexpr detail::SAllowedTypesAttr AllowedTypes (
+	FStringLiteral A,
+	FStringLiteral B = {},
+	FStringLiteral C = {},
+	FStringLiteral D = {},
+	FStringLiteral E = {},
+	FStringLiteral F = {},
+	FStringLiteral G = {},
 	FStringLiteral H = {}) noexcept
 {
 	return { reflect::detail::MakeNameList(A, B, C, D, E, F, G, H) };
 }
-[[nodiscard]] constexpr detail::SUiAttr Ui (EUiHint Hint, double UiMin = NoLimit, double UiMax = NoLimit,
+
+[[nodiscard]] constexpr detail::SUiAttr Ui (
+	EUiHint Hint,
+	double UiMin = NoLimit,
+	double UiMax = NoLimit,
 	double Step = 0.0) noexcept
 {
 	return { Hint, UiMin, UiMax, Step };
 }
+
 // Keyed("Name"): a TArray of structs written as a mapping keyed by that field, sorted (§6.3.3).
-[[nodiscard]] constexpr detail::SKeyedAttr Keyed (FStringLiteral KeyField) noexcept { return { KeyField }; }
+[[nodiscard]] constexpr detail::SKeyedAttr Keyed (FStringLiteral KeyField) noexcept
+{
+	return { KeyField };
+}
+
 // Name("albedo"): the serialized name, when it is not the member's.
-[[nodiscard]] constexpr detail::SNameAttr Name (FStringLiteral Serialized) noexcept { return { Serialized }; }
+[[nodiscard]] constexpr detail::SNameAttr Name (FStringLiteral Serialized) noexcept
+{
+	return { Serialized };
+}
 
 // Validate<&Fn>(): Fn(const TValue&, SValidateContext&) checks the field's value (or, on a type, the object).
 template <auto Function>
@@ -354,7 +542,7 @@ template <auto Function>
 }
 
 // Validate(&Fn) with Fn(const void* Value, SValidateContext&): the untyped form.
-[[nodiscard]] constexpr detail::TValidateAttr<void> Validate (bool (*Function) (const void*, SValidateContext&)) noexcept
+[[nodiscard]] constexpr detail::TValidateAttr<void> Validate (bool (*Function)(const void*, SValidateContext&)) noexcept
 {
 	return { Function };
 }
@@ -378,12 +566,13 @@ struct STypeAttrs
 	SNameList FormerTypeNames;
 	SComputedTagDesc ComputedTags[MaxComputedTags] = {};
 	uint32 ComputedTagCount = 0u;
-	bool (*Validate) (const void* Object, SValidateContext& Ctx) = nullptr;
+	bool (*Validate)(const void* Object, SValidateContext& Ctx) = nullptr;
 	bool bHasMeta = false;
 #if FRT_WITH_EDITOR_DATA
 	SFieldMeta Meta;
 #endif
 };
+
 
 // One FRT_FIELD or FRT_TRANSIENT as written; MakeFieldDescs turns the list into the descriptor's SFieldDesc array.
 struct SFieldSpec
@@ -394,13 +583,14 @@ struct SFieldSpec
 	EFieldFlags Flags = EFieldFlags::None;
 	FStringLiteral Bundle;
 	SNameList FormerNames;
-	FStringLiteral KeyField;          // meta::Keyed, in every configuration
+	FStringLiteral KeyField;   // meta::Keyed, in every configuration
 	bool bHasMeta = false;
 #if FRT_WITH_EDITOR_DATA
 	SFieldMeta Meta;
 	SNameList AllowedTypes;
 #endif
 };
+
 
 template <typename TSelf, typename TAttr>
 constexpr void ApplyTypeAttr (STypeAttrs& /*Attrs*/, const TAttr& /*Attr*/) noexcept
@@ -454,21 +644,24 @@ constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TFlagAttr<EFieldF
 template <typename TSelf, typename TBase>
 constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TBaseAttr<TBase> Attr) noexcept
 {
-	static_assert(std::is_base_of_v<TBase, TSelf> && !std::is_same_v<TBase, TSelf>, "meta::Base<B>: B is not a base of the type");
+	static_assert(
+		std::is_base_of_v<TBase, TSelf> && !std::is_same_v<TBase, TSelf>, "meta::Base<B>: B is not a base of the type");
 	Attrs.BaseName = Attr.Name;
 }
 
 template <typename TSelf, typename TObject>
 constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TComputedTagAttr<TObject> Attr) noexcept
 {
-	static_assert(std::is_base_of_v<TObject, TSelf>, "meta::ComputedTag<&Fn>: Fn must take the reflected type (or a base)");
+	static_assert(
+		std::is_base_of_v<TObject, TSelf>, "meta::ComputedTag<&Fn>: Fn must take the reflected type (or a base)");
 	Attrs.ComputedTags[Attrs.ComputedTagCount++] = Attr.Desc;   // MakeTypeAttrs asserts the count
 }
 
 template <typename TSelf, typename TValue>
 constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TValidateAttr<TValue> Attr) noexcept
 {
-	static_assert(std::is_void_v<TValue> || std::is_base_of_v<TValue, TSelf>,
+	static_assert(
+		std::is_void_v<TValue> || std::is_base_of_v<TValue, TSelf>,
 		"meta::Validate<&Fn> on a type: Fn must take the reflected type (or a base)");
 	Attrs.Validate = Attr.Function;
 }
@@ -512,8 +705,10 @@ inline constexpr uint32 ComputedTagAttrCount = (0u + ... + (IsComputedTagAttr<TA
 template <typename TSelf, typename... TAttrs>
 constexpr STypeAttrs MakeTypeAttrs (TAttrs... Attrs) noexcept
 {
-	static_assert(UpgradeAttrCount<TAttrs...> <= MaxUpgrades, "a reflected type lists more than 32 meta::Upgrade attributes");
-	static_assert(ComputedTagAttrCount<TAttrs...> <= MaxComputedTags,
+	static_assert(
+		UpgradeAttrCount<TAttrs...> <= MaxUpgrades, "a reflected type lists more than 32 meta::Upgrade attributes");
+	static_assert(
+		ComputedTagAttrCount<TAttrs...> <= MaxComputedTags,
 		"a reflected type lists more than 32 meta::ComputedTag attributes");
 	STypeAttrs attrs;
 	(ApplyTypeAttr<TSelf>(attrs, Attrs), ...);
@@ -565,16 +760,20 @@ constexpr void ApplyFieldAttr (SFieldSpec& /*Spec*/, const TAttr& /*Attr*/) noex
 template <typename TField, EFieldFlags Flag>
 constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::TFlagAttr<Flag>) noexcept
 {
-	static_assert(Flag != EFieldFlags::TagAsName || std::is_same_v<TField, FString> || IsStringArray<TField>,
+	static_assert(
+		Flag != EFieldFlags::TagAsName || std::is_same_v<TField, FString> || IsStringArray<TField>,
 		"meta::TagAsName: only on FString or TArray<FString> fields");
-	static_assert(Flag != EFieldFlags::CookRowTags, "meta::CookRowTags is a TableRow type's attribute (meta::CookTag marks a field)");
+	static_assert(
+		Flag != EFieldFlags::CookRowTags,
+		"meta::CookRowTags is a TableRow type's attribute (meta::CookTag marks a field)");
 	Spec.Flags |= Flag;
 }
 
 template <typename TField>
 constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::SBundleAttr Attr) noexcept
 {
-	static_assert(IsBundleField<TField>,
+	static_assert(
+		IsBundleField<TField>,
 		"meta::Bundle: only on a soft reference (TSoftAssetRef, TSoftRowRef), a container of them, or a struct field whose soft "
 		"references inherit it; a hard reference always loads with its owner");
 	Spec.Bundle = Attr.Name;
@@ -663,14 +862,16 @@ constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::SUiAttr Attr) noe
 template <typename TField>
 constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::SKeyedAttr Attr) noexcept
 {
-	static_assert(IsStructArray<TField>, "meta::Keyed: only on a TArray of structs (keyed by one of its string fields)");
+	static_assert(
+		IsStructArray<TField>, "meta::Keyed: only on a TArray of structs (keyed by one of its string fields)");
 	Spec.KeyField = Attr.KeyField;
 }
 
 template <typename TField, typename TValue>
 constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::TValidateAttr<TValue> Attr) noexcept
 {
-	static_assert(std::is_void_v<TValue> || std::is_same_v<TValue, TField>,
+	static_assert(
+		std::is_void_v<TValue> || std::is_same_v<TValue, TField>,
 		"meta::Validate<&Fn> on a field: Fn must take the field's type");
 #if FRT_WITH_EDITOR_DATA
 	Spec.bHasMeta = true;
@@ -697,7 +898,8 @@ constexpr SFieldSpec MakeTransientSpec (FStringLiteral Name, size_t Offset) noex
 {
 	SFieldSpec spec;
 	spec.Name = Name;
-	spec.Type = &OpaqueTypeDesc<static_cast<uint32>(sizeof(TMember)), static_cast<uint32>(alignof(TMember)),
+	spec.Type = &OpaqueTypeDesc<
+		static_cast<uint32>(sizeof(TMember)), static_cast<uint32>(alignof(TMember)),
 		std::is_trivially_destructible_v<TMember>>;
 	spec.Offset = static_cast<uint32>(Offset);
 	spec.Flags = EFieldFlags::Transient;
@@ -713,25 +915,40 @@ constexpr SFieldMeta MakeFieldMeta (const SFieldSpec& Spec) noexcept
 }
 
 template <size_t N, size_t... I>
-constexpr std::array<SFieldMeta, sizeof...(I)> MakeFieldMetas (const SFieldSpec (&Specs)[N], std::index_sequence<I...>) noexcept
+constexpr std::array<SFieldMeta, sizeof...(I)> MakeFieldMetas (
+	const SFieldSpec (&Specs)[N],
+	std::index_sequence<I...>) noexcept
 {
 	return { MakeFieldMeta(Specs[I])... };
 }
 
 template <size_t N, size_t... I>
-constexpr std::array<SFieldDesc, sizeof...(I)> MakeFieldDescs (const SFieldSpec (&Specs)[N],
-	const std::array<SFieldMeta, sizeof...(I)>& Metas, std::index_sequence<I...>) noexcept
+constexpr std::array<SFieldDesc, sizeof...(I)> MakeFieldDescs (
+	const SFieldSpec (&Specs)[N],
+	const std::array<SFieldMeta, sizeof...(I)>& Metas,
+	std::index_sequence<I...>) noexcept
 {
-	return { SFieldDesc { Specs[I].Name, Specs[I].Type, Specs[I].Offset, Specs[I].Flags, Specs[I].Bundle,
-		std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count),
-		Specs[I].bHasMeta ? &Metas[I] : nullptr, Specs[I].KeyField }... };
+	return {
+		SFieldDesc {
+			Specs[I].Name, Specs[I].Type, Specs[I].Offset, Specs[I].Flags, Specs[I].Bundle,
+			std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count),
+			Specs[I].bHasMeta ? &Metas[I] : nullptr, Specs[I].KeyField
+		}...
+	};
 }
 #else
 template <size_t N, size_t... I>
-constexpr std::array<SFieldDesc, sizeof...(I)> MakeFieldDescs (const SFieldSpec (&Specs)[N], std::index_sequence<I...>) noexcept
+constexpr std::array<SFieldDesc, sizeof...(I)> MakeFieldDescs (
+	const SFieldSpec (&Specs)[N],
+	std::index_sequence<I...>) noexcept
 {
-	return { SFieldDesc { Specs[I].Name, Specs[I].Type, Specs[I].Offset, Specs[I].Flags, Specs[I].Bundle,
-		std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count), nullptr, Specs[I].KeyField }... };
+	return {
+		SFieldDesc {
+			Specs[I].Name, Specs[I].Type, Specs[I].Offset, Specs[I].Flags, Specs[I].Bundle,
+			std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count), nullptr,
+			Specs[I].KeyField
+		}...
+	};
 }
 #endif
 
@@ -769,11 +986,13 @@ constexpr STypeDesc MakeStructDesc (const STypeAttrs& Attrs, const std::array<SF
 template <typename T>
 struct TReflectBody;
 
+
 // FRT_REFLECT_END finds the type FRT_REFLECT_STRUCT opened through a declaration keyed by __COUNTER__ (it takes no
 // argument): one internal function declaration per struct, never defined, only named inside decltype.
 template <int N>
 struct TReflectCounter
 {};
+
 
 template <typename... T>
 bool RegisterTypeList (const STypeRegistrar& Registrar)
@@ -818,13 +1037,13 @@ bool RegisterTypeList (const STypeRegistrar& Registrar)
 			::frt::reflect::detail::MakeTransientSpec<decltype(Self::Member)>(::frt::FStringLiteral(#Member), offsetof(Self, Member)),
 
 #if FRT_WITH_EDITOR_DATA
-	#define FRT_DETAIL_REFLECT_FIELDS\
+#define FRT_DETAIL_REFLECT_FIELDS\
 		static constexpr auto Metas = ::frt::reflect::detail::MakeFieldMetas(Specs,\
 			::std::make_index_sequence<::std::size(Specs) - 1u>());\
 		static constexpr auto Fields = ::frt::reflect::detail::MakeFieldDescs(Specs, Metas,\
 			::std::make_index_sequence<::std::size(Specs) - 1u>());
 #else
-	#define FRT_DETAIL_REFLECT_FIELDS\
+#define FRT_DETAIL_REFLECT_FIELDS\
 		static constexpr auto Fields = ::frt::reflect::detail::MakeFieldDescs(Specs,\
 			::std::make_index_sequence<::std::size(Specs) - 1u>());
 #endif

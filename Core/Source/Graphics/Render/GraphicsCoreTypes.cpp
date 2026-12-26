@@ -8,8 +8,16 @@ namespace frt::graphics
 {
 // ---- Time-of-day → sky parameters ----
 
-static float Saturate (float V) { return V < 0.0f ? 0.0f : (V > 1.0f ? 1.0f : V); }
-static float Lerp (float A, float B, float T) { return A + (B - A) * T; }
+static float Saturate (float V)
+{
+	return V < 0.0f ? 0.0f : (V > 1.0f ? 1.0f : V);
+}
+
+static float Lerp (float A, float B, float T)
+{
+	return A + (B - A) * T;
+}
+
 static SColor LerpColor (const SColor& A, const SColor& B, float T)
 {
 	return SColor(Lerp(A.R, B.R, T), Lerp(A.G, B.G, T), Lerp(A.B, B.B, T), Lerp(A.A, B.A, T));
@@ -28,10 +36,7 @@ void ComputeSkyFromTimeOfDay (float TimeOfDay, SSkyConstants& Out)
 
 	const float horizontalLen = std::sqrt(math::Max(0.0f, 1.0f - elevation * elevation));
 	// Sun direction points FROM sun TO scene → invert vertical.
-	Out.SunDirection = Vector3f(
-		horizontalLen * std::cos(azimuth),
-		-elevation,
-		horizontalLen * std::sin(azimuth));
+	Out.SunDirection = Vector3f(horizontalLen * std::cos(azimuth), -elevation, horizontalLen * std::sin(azimuth));
 
 	// Day-night blend: 0 at night, 1 around midday.
 	const float dayness = Saturate(elevation);
@@ -45,12 +50,12 @@ void ComputeSkyFromTimeOfDay (float TimeOfDay, SSkyConstants& Out)
 
 	// Sky tint: deep night at low elevation, blue-ish at noon, warm at sunrise/sunset.
 	const SColor nightZenith = SColor(0.01f, 0.01f, 0.04f);
-	const SColor noonZenith  = SColor(0.10f, 0.20f, 0.45f);
+	const SColor noonZenith = SColor(0.10f, 0.20f, 0.45f);
 	Out.SkyZenithColor = LerpColor(nightZenith, noonZenith, dayness);
 
 	const SColor nightHorizon = SColor(0.02f, 0.02f, 0.05f);
-	const SColor duskHorizon  = SColor(0.55f, 0.30f, 0.15f);
-	const SColor noonHorizon  = SColor(0.40f, 0.45f, 0.55f);
+	const SColor duskHorizon = SColor(0.55f, 0.30f, 0.15f);
+	const SColor noonHorizon = SColor(0.40f, 0.45f, 0.55f);
 	const float duskness = horizonness * math::Max(0.0f, math::Min(1.0f, dayness * 4.0f));
 	Out.SkyHorizonColor = LerpColor(nightHorizon, LerpColor(noonHorizon, duskHorizon, duskness), dayness);
 

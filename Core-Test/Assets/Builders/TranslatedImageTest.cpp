@@ -27,19 +27,24 @@ TEST(TranslatedImageTest, AWrittenImageReadsBackWithItsSpaceAndItsBytes)
 {
 	const std::vector<uint8> texels = { 10u, 20u, 30u, 255u, 40u, 50u, 60u, 128u, 70u, 80u, 90u, 0u, 1u, 2u, 3u, 4u };
 	const std::vector<uint8> png = test::MakePng(2u, 2u, texels);
-	for (const ETranslatedImageSpace space : { ETranslatedImageSpace::FromSettings, ETranslatedImageSpace::Srgb, ETranslatedImageSpace::Linear,
-		ETranslatedImageSpace::Normal })
+	for (const ETranslatedImageSpace space : {
+		ETranslatedImageSpace::FromSettings, ETranslatedImageSpace::Srgb, ETranslatedImageSpace::Linear,
+		ETranslatedImageSpace::Normal
+	})
 	{
 		SCOPED_TRACE(static_cast<int>(space));
 		std::vector<uint8> value = { 0xAAu };   // appended to what is there
 		WriteTranslatedImage(space, png, value);
 		ASSERT_EQ(value.size(), 1u + TranslatedImageHeaderBytes + png.size());
-		EXPECT_EQ(std::vector<uint8>(value.begin() + 1, value.begin() + 9), (std::vector<uint8> { 'F', 'R', 'I', 'M', 1u, static_cast<uint8>(space), 0u, 0u }));
+		EXPECT_EQ(
+			std::vector<uint8>(value.begin() + 1, value.begin() + 9),
+			(std::vector<uint8> { 'F', 'R', 'I', 'M', 1u, static_cast<uint8>(space), 0u, 0u }));
 		const std::optional<STranslatedImage> read = ReadTranslatedImage(std::span<const uint8>(value).subspan(1u));
 		ASSERT_TRUE(read.has_value());
 		EXPECT_EQ(read->Space, space);
 		EXPECT_EQ(std::vector<uint8>(read->Image.begin(), read->Image.end()), png);
-		EXPECT_EQ(read->Image.data(), value.data() + 1u + TranslatedImageHeaderBytes) << "a view of the value, not a copy";
+		EXPECT_EQ(read->Image.data(), value.data() + 1u + TranslatedImageHeaderBytes)
+			<< "a view of the value, not a copy";
 		STextureImage image;
 		FString error;
 		ASSERT_TRUE(DecodeTextureImage(read->Image, image, error)) << error.CStr();
@@ -61,7 +66,8 @@ TEST(TranslatedImageTest, TheColourSpacesArePinnedAndMapOntoTheTextureSpaces)
 	EXPECT_EQ(static_cast<uint8>(ETranslatedImageSpace::Linear), 2u);
 	EXPECT_EQ(static_cast<uint8>(ETranslatedImageSpace::Normal), 3u);
 	EXPECT_EQ(ToTextureColorSpace(ETranslatedImageSpace::FromSettings), std::nullopt);
-	for (const ETextureColorSpace space : { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
+	for (const ETextureColorSpace space :
+		{ ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
 	{
 		EXPECT_EQ(ToTextureColorSpace(ToTranslatedImageSpace(space)), space);
 	}
@@ -76,7 +82,8 @@ TEST(TranslatedImageTest, ABadHeaderIsRefused)
 	ASSERT_TRUE(ReadTranslatedImage(good).has_value());
 	for (size_t size = 0u; size < TranslatedImageHeaderBytes; ++size)
 	{
-		EXPECT_FALSE(ReadTranslatedImage(std::span<const uint8>(good.data(), size)).has_value()) << "shorter than the header: " << size;
+		EXPECT_FALSE(ReadTranslatedImage(std::span<const uint8>(good.data(), size)).has_value())
+			<< "shorter than the header: " << size;
 	}
 	const auto refused = [&good] (size_t At, uint8 Byte)
 	{

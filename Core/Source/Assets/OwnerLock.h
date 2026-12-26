@@ -42,14 +42,15 @@ namespace frt::assets
 struct SLockOwner
 {
 	uint32 ProcessId = 0u;
-	FString Executable;     // its full path, as the OS reports it
-	FString StartTime;      // UTC, ISO 8601 to the second: "2026-10-24T09:41:07Z"
+	FString Executable;   // its full path, as the OS reports it
+	FString StartTime;    // UTC, ISO 8601 to the second: "2026-10-24T09:41:07Z"
 
 	// "Editor-Development-Default.exe, pid 1234, started 2026-10-24 09:41:07 UTC": what a refusal shows.
 	[[nodiscard]] FRT_CORE_API FString Describe () const;
 
 	[[nodiscard]] bool operator== (const SLockOwner& Other) const = default;
 };
+
 
 // <MountRoot>/Local/Assets/Owner.lock (GetMountAssetsLocalDir).
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetOwnerLockPath (const std::filesystem::path& MountRoot);
@@ -76,6 +77,8 @@ struct SLockOwner
  * user still sees something. Never empty in that case. On any other failure *OutOwner is empty and
  * *OutError says why (a caller reports that as an internal error, not as "owned").
  */
-[[nodiscard]] FRT_CORE_API std::optional<platform::CExclusiveFileLock> TryTakeOwnerLock (const std::filesystem::path& Root,
-	FString* OutOwner, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<platform::CExclusiveFileLock> TryTakeOwnerLock (
+	const std::filesystem::path& Root,
+	FString* OutOwner,
+	FString* OutError = nullptr);
 }

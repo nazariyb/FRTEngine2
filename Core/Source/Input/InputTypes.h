@@ -281,7 +281,7 @@ struct SMouseWheelEventData
 {
 	SInputEventHeader Header;
 	float Delta = 0.0f;
-	bool bHorizontal = false;          // a tilt wheel (WM_MOUSEHWHEEL), not the vertical wheel
+	bool bHorizontal = false;   // a tilt wheel (WM_MOUSEHWHEEL), not the vertical wheel
 	Vector2f Position = {};
 };
 
@@ -328,7 +328,7 @@ struct SButtonState
 	uint8 PressCount = 0u;
 	uint8 ReleaseCount = 0u;
 	FRT_STRUCT_PADDING(1);
-	double LastPressedTime = 0.0;          // CInputSystem's clock
+	double LastPressedTime = 0.0;   // CInputSystem's clock
 	double LastReleasedTime = 0.0;
 };
 
@@ -345,8 +345,8 @@ struct SMouseState
 	Vector2f Position = {};
 	Vector2f Delta = {};
 	Vector2f RawDelta = {};
-	float WheelDelta = 0.0f;           // vertical, notches, positive away from the user
-	float WheelDeltaX = 0.0f;          // horizontal (tilt), notches, positive to the right
+	float WheelDelta = 0.0f;    // vertical, notches, positive away from the user
+	float WheelDeltaX = 0.0f;   // horizontal (tilt), notches, positive to the right
 };
 
 
@@ -478,8 +478,7 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::input::KeyCode, NumpadDecimal),
 	FRT_ENUM_ENTRY(frt::input::KeyCode, NonUSBackslash),
 	FRT_ENUM_ENTRY(frt::input::KeyCode, IntlRo),
-	FRT_ENUM_ENTRY(frt::input::KeyCode, IntlYen)
-);
+	FRT_ENUM_ENTRY(frt::input::KeyCode, IntlYen));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::input::EMouseButton,
@@ -487,5 +486,4 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::input::EMouseButton, Right),
 	FRT_ENUM_ENTRY(frt::input::EMouseButton, Middle),
 	FRT_ENUM_ENTRY(frt::input::EMouseButton, X1),
-	FRT_ENUM_ENTRY(frt::input::EMouseButton, X2)
-);
+	FRT_ENUM_ENTRY(frt::input::EMouseButton, X2));

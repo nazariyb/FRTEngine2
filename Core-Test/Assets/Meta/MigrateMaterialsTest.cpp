@@ -76,21 +76,26 @@ constexpr FStringLiteral OtherGuid = "2c0c2d3e4f5a46b7889900aabbccdd05";
 constexpr FStringLiteral ChildGuid = "3d0c2d3e4f5a46b7889900aabbccdd06";
 
 // v2: a relative texture path and a name.
-constexpr FStringLiteral StoneBytes = "version: 2\nname: Камінь\n\nshaders:\n  vertex: VertexShader\n  pixel: PixelShader\n\n"
+constexpr FStringLiteral StoneBytes =
+	"version: 2\nname: Камінь\n\nshaders:\n  vertex: VertexShader\n  pixel: PixelShader\n\n"
 	"albedo:\n  texture: ../Textures/Rock.png\n\nroughness: 0.5\n";
-constexpr FStringLiteral StoneV4 = "version: 4\nname: Камінь\n$type: frt.Material\n$version: 4\nalbedo:\n"
+constexpr FStringLiteral StoneV4 =
+	"version: 4\nname: Камінь\n$type: frt.Material\n$version: 4\nalbedo:\n"
 	"  texture: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01, path: /Project/Textures/Rock.png }\nroughness: 0.5\n";
-constexpr FStringLiteral StoneFrt = "$type: frt.Material\n$version: 4\nalbedo:\n"
+constexpr FStringLiteral StoneFrt =
+	"$type: frt.Material\n$version: 4\nalbedo:\n"
 	"  texture: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01, path: /Project/Textures/Rock.png }\nroughness: 0.5\n";
 
 // v3 with every key Sponza's writer wrote: empty textures, the raster keys, `blend.enable: true`, an alpha word in another case.
-constexpr FStringLiteral MossyBytes = "version: 3\nname: Mossy\nshaders:\n  vertex: VertexShader\n  pixel: PixelShader\n"
+constexpr FStringLiteral MossyBytes =
+	"version: 3\nname: Mossy\nshaders:\n  vertex: VertexShader\n  pixel: PixelShader\n"
 	"albedo:\n  color: {r: 0.588, g: 0.588, b: 0.588, a: 1}\n  texture: \"\"\nmetallic: 0\nroughness: 1\n"
 	"emissive:\n  color: {r: 0, g: 0, b: 0, a: 1}\n  intensity: 0\n  texture: \"\"\nmetallicRoughnessTexture: \"\"\n"
 	"normal:\n  texture: ../Textures/Moss.png\n  scale: 1\nocclusion:\n  texture: \"\"\n  strength: 1\n"
 	"alpha:\n  mode: Mask\n  cutoff: 0.5\ndoubleSided: true\nspecular:\n  factor: 1\n  ior: 1.5\n  transmission: 0\n"
 	"depth:\n  enable: true\n  write: true\n  func: less\ncull: front\nblend:\n  enable: true\n";
-constexpr FStringLiteral MossyV4 = "version: 4\nname: Mossy\n$type: frt.Material\n$version: 4\n"
+constexpr FStringLiteral MossyV4 =
+	"version: 4\nname: Mossy\n$type: frt.Material\n$version: 4\n"
 	"albedo:\n  color: [ 0.588, 0.588, 0.588, 1 ]\n  texture: null\nmetallic: 0\nroughness: 1\n"
 	"emissive:\n  color: [ 0, 0, 0, 1 ]\n  intensity: 0\n  texture: null\nmetallicRoughnessTexture: null\n"
 	"normal:\n  texture: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd02, path: /Project/Textures/Moss.png }\n  scale: 1\n"
@@ -98,12 +103,15 @@ constexpr FStringLiteral MossyV4 = "version: 4\nname: Mossy\n$type: frt.Material
 	"specular:\n  factor: 1\n  ior: 1.5\n  transmission: 0\n";
 
 // A partial colour (no alpha), as Blank's Light and Demo's light_mat0 are.
-constexpr FStringLiteral GlowBytes = "version: 2\nname: Glow\n\nemissive:\n  color: { r: 1.0, g: 0.85, b: 0.6 }\n  intensity: 40\n";
-constexpr FStringLiteral GlowV4 = "version: 4\nname: Glow\n$type: frt.Material\n$version: 4\nemissive:\n  color: [ 1, 0.85, 0.6, 1 ]\n"
+constexpr FStringLiteral GlowBytes =
+	"version: 2\nname: Glow\n\nemissive:\n  color: { r: 1.0, g: 0.85, b: 0.6 }\n  intensity: 40\n";
+constexpr FStringLiteral GlowV4 =
+	"version: 4\nname: Glow\n$type: frt.Material\n$version: 4\nemissive:\n  color: [ 1, 0.85, 0.6, 1 ]\n"
 	"  intensity: 40\n";
 
 // v3 nulls: the runtime's reader skipped each, so each decides nothing and is left out.
-constexpr FStringLiteral NullsBytes = "version: 3\nname: Nulls\nalbedo:\n  texture:\nroughness: ~\nemissive:\nnormal:\n  texture: Null\n"
+constexpr FStringLiteral NullsBytes =
+	"version: 3\nname: Nulls\nalbedo:\n  texture:\nroughness: ~\nemissive:\nnormal:\n  texture: Null\n"
 	"metallic: 0.25\n";
 constexpr FStringLiteral NullsV4 = "version: 4\nname: Nulls\n$type: frt.Material\n$version: 4\nmetallic: 0.25\n";
 
@@ -111,7 +119,10 @@ constexpr FStringLiteral NullsV4 = "version: 4\nname: Nulls\n$type: frt.Material
 FString MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -130,8 +141,11 @@ FString MakePng (uint32 Size)
 FString ReadText (const std::filesystem::path& Path)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
-	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+	return bytes.has_value()
+		? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+		: FString();
 }
+
 
 // Every file below Root: its bytes and modification time.
 struct SFileState
@@ -141,6 +155,7 @@ struct SFileState
 
 	[[nodiscard]] bool operator== (const SFileState& Other) const = default;
 };
+
 
 std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem::path& Root)
 {
@@ -160,6 +175,7 @@ std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem
 	return files;
 }
 
+
 // A project whose Content holds two textures with metas, and whatever materials a test adds.
 class CMaterialProject
 {
@@ -175,10 +191,7 @@ public:
 	[[nodiscard]] std::filesystem::path Content () const { return Tree.Tree.ProjectContent(); }
 	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Content() / Relative.ToPath(); }
 
-	void Write (FStringView Relative, FStringView Bytes) const
-	{
-		test::rules::WriteFile(Abs(Relative), Bytes);
-	}
+	void Write (FStringView Relative, FStringView Bytes) const { test::rules::WriteFile(Abs(Relative), Bytes); }
 
 	void WriteAsset (FStringView Relative, FStringView Bytes, FStringView Guid, FStringView MetaRest = {}) const
 	{
@@ -187,6 +200,7 @@ public:
 	}
 
 	[[nodiscard]] FString Read (FStringView Relative) const { return ReadText(Abs(Relative)); }
+
 	[[nodiscard]] bool Exists (FStringView Relative) const
 	{
 		std::error_code ec;
@@ -203,6 +217,7 @@ public:
 	CRulesTree Tree;
 };
 
+
 jobs::SWorkerPoolDesc MakePoolDesc ()
 {
 	jobs::SWorkerPoolDesc desc;
@@ -211,12 +226,13 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	return desc;
 }
 
+
 class CCollectedOutput final : public IMigrateOutput
 {
 public:
-	void Print (FStringView Line) override { Lines.emplace_back(Line); }
-	void PrintJson (const json::CJsonObject& Object) override { Json.push_back(Object.ToString()); }
-	void PrintError (FStringView Line) override { Errors.emplace_back(Line); }
+	virtual void Print (FStringView Line) override { Lines.emplace_back(Line); }
+	virtual void PrintJson (const json::CJsonObject& Object) override { Json.push_back(Object.ToString()); }
+	virtual void PrintError (FStringView Line) override { Errors.emplace_back(Line); }
 
 	[[nodiscard]] bool Has (FStringView Text) const
 	{
@@ -238,6 +254,7 @@ public:
 	std::vector<FString> Json;
 	std::vector<FString> Errors;
 };
+
 
 /**
  * The registry `migrate` opens in AssetTool: a lifecycle of its own with a provider on /Project (the recording one unless a
@@ -270,10 +287,7 @@ public:
 		bDryRun = !bWriter;
 	}
 
-	~CMigrateRig ()
-	{
-		Registry->ShutDown();
-	}
+	~CMigrateRig () { Registry->ShutDown(); }
 
 	CMigrateRig (const CMigrateRig&) = delete;
 	CMigrateRig& operator= (const CMigrateRig&) = delete;
@@ -287,15 +301,23 @@ public:
 		context.OwnMounts = OwnMounts;
 		context.Registry = Registry.get();
 		context.Provider = ProviderInUse;
-		context.Writer = Registry->GetRepairs() != nullptr ? Registry->GetRepairs()->GetWriterOf(ProjectMountId) : nullptr;
+		context.Writer =
+			Registry->GetRepairs() != nullptr ? Registry->GetRepairs()->GetWriterOf(ProjectMountId) : nullptr;
 		context.bDryRun = bDryRun;
 		context.MaterialUseFiles = Uses;
 		context.Output = &Output;
 		return context;
 	}
 
-	[[nodiscard]] SMigrateResult Refs (std::span<const std::filesystem::path> Uses = {}) { return MigrateMaterialRefs(Context(Uses)); }
-	[[nodiscard]] SMigrateResult Documents (std::span<const std::filesystem::path> Uses = {}) { return MigrateDocumentsMaterial(Context(Uses)); }
+	[[nodiscard]] SMigrateResult Refs (std::span<const std::filesystem::path> Uses = {})
+	{
+		return MigrateMaterialRefs(Context(Uses));
+	}
+
+	[[nodiscard]] SMigrateResult Documents (std::span<const std::filesystem::path> Uses = {})
+	{
+		return MigrateDocumentsMaterial(Context(Uses));
+	}
 
 	// The record a mount path resolves to now (through FormerPaths too), as the registry reads the disk after the step.
 	[[nodiscard]] std::optional<SAssetData> Resolve (FStringView MountPath) const
@@ -319,17 +341,21 @@ public:
 	bool bDryRun = false;
 };
 
+
 // What a result says, for failure messages.
 FString Describe (const SMigrateResult& Result)
 {
-	FString text = FString::Format("changed {}, complete {}, error '{}'", Result.Changed, Result.bComplete, Result.Error);
+	FString text =
+		FString::Format("changed {}, complete {}, error '{}'", Result.Changed, Result.bComplete, Result.Error);
 	for (const FString& refused : Result.Refused)
 	{
 		text += FString::Format("\n  refused {}", refused);
 	}
 	for (const SDiagnostic& problem : Result.Problems)
 	{
-		text += FString::Format("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+		text += FString::Format(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath,
+			problem.Message);
 	}
 	return text;
 }
@@ -347,7 +373,11 @@ const SDiagnostic* FindProblem (const SMigrateResult& Result, FStringView Subjec
 }
 
 // A recording (format v1) of one use of the material at MaterialPath (GUID Guid) by a model, with Default as its default.
-std::filesystem::path WriteRecording (const CMaterialProject& Project, FStringView Name, FStringView Guid, FStringView MaterialPath,
+std::filesystem::path WriteRecording (
+	const CMaterialProject& Project,
+	FStringView Name,
+	FStringView Guid,
+	FStringView MaterialPath,
 	const graphics::SMaterialFields& Default)
 {
 	graphics::SMaterialUse use;
@@ -383,12 +413,16 @@ TEST(MigrateMaterials, MaterialRefsWritesTheHeaderOverTheCanonicalBodyAndASecond
 		EXPECT_TRUE(result.Refused.empty());
 		EXPECT_EQ(project.Read("Materials/Камінь.frtmat.yml"), StoneV4);
 		EXPECT_EQ(project.Read("Materials/Mossy.frtmat.yml"), MossyV4);
-		EXPECT_EQ(project.ReadMeta("Materials/Камінь.frtmat.yml")->Guid.ToString(), StoneGuid) << "the meta is untouched";
+		EXPECT_EQ(project.ReadMeta("Materials/Камінь.frtmat.yml")->Guid.ToString(), StoneGuid)
+			<< "the meta is untouched";
 		EXPECT_TRUE(rig.Output.Has("comparing over SMaterial{} alone")) << rig.Output.Joined().CStr();
 		EXPECT_TRUE(rig.Output.Has("Mossy.frtmat.yml: blend.enable was true")) << rig.Output.Joined().CStr();
-		EXPECT_TRUE(rig.Output.Has("converted  /Project/Materials/Камінь.frtmat.yml (v2 -> v4")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("converted  /Project/Materials/Камінь.frtmat.yml (v2 -> v4"))
+			<< rig.Output.Joined().CStr();
 		ASSERT_EQ(rig.Output.Json.size(), 2u) << "one record per file written";
-		EXPECT_TRUE(rig.Output.Json[0].Contains("\"kind\":\"material\"") && rig.Output.Json[0].Contains("\"dryRun\":false")) << rig.Output.Json[0].CStr();
+		EXPECT_TRUE(
+			rig.Output.Json[0].Contains("\"kind\":\"material\"") && rig.Output.Json[0].Contains("\"dryRun\":false"))
+			<< rig.Output.Json[0].CStr();
 		const std::vector<CRecordingVcsProvider::SCall> writes = rig.Vcs.GetWriteCalls();
 		ASSERT_EQ(writes.size(), 1u) << "one op";
 		EXPECT_EQ(writes[0].Name, "CheckOut");
@@ -418,7 +452,8 @@ TEST(MigrateMaterials, AV3NullIsLeftOutAndTheCompareAgreesWithTheRuntimesReadUnd
 	imported.Roughness = 0.3f;
 	imported.Emissive = SColor(0.5f, 0.25f, 0.125f, 1.0f);
 	imported.EmissiveIntensity = 2.0f;
-	const std::filesystem::path recording = WriteRecording(project, "Nulls-uses.txt", OtherGuid, "/Project/Materials/Nulls.frtmat.yml", imported);
+	const std::filesystem::path recording =
+		WriteRecording(project, "Nulls-uses.txt", OtherGuid, "/Project/Materials/Nulls.frtmat.yml", imported);
 	const std::filesystem::path uses[] = { recording };
 
 	CMigrateRig rig(project, true);
@@ -450,8 +485,13 @@ TEST(MigrateMaterials, RefusedFilesAreLeftAsTheyAreWhileTheOthersAreConvertedAnd
 		EXPECT_FALSE(result.bComplete);
 		EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
 		EXPECT_TRUE(result.Error.IsEmpty()) << Describe(result).CStr();
-		EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Materials/Glow.frtmat.yml", "/Project/Materials/Lost.frtmat.yml",
-			"/Project/Materials/Noted.frtmat.yml" })) << Describe(result).CStr();
+		EXPECT_EQ(
+			result.Refused,
+			(std::vector<FString> {
+				"/Project/Materials/Glow.frtmat.yml", "/Project/Materials/Lost.frtmat.yml",
+				"/Project/Materials/Noted.frtmat.yml"
+			}))
+			<< Describe(result).CStr();
 		const SDiagnostic* comments = FindProblem(result, "/Project/Materials/Noted.frtmat.yml");
 		ASSERT_NE(comments, nullptr);
 		EXPECT_TRUE(comments->Message.Contains("comments")) << comments->Message.CStr();
@@ -467,14 +507,16 @@ TEST(MigrateMaterials, RefusedFilesAreLeftAsTheyAreWhileTheOthersAreConvertedAnd
 		EXPECT_EQ(project.Read("Materials/Glow.frtmat.yml"), GlowBytes);
 		EXPECT_EQ(project.Read("Materials/Камінь.frtmat.yml"), StoneV4);
 	}
-	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", graphics::SMaterialFields());
+	const std::filesystem::path recording = WriteRecording(
+		project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", graphics::SMaterialFields());
 	const std::filesystem::path uses[] = { recording };
 	CMigrateRig rig(project, true);
 	ASSERT_TRUE(rig.bOpened);
 	const SMigrateResult result = rig.Refs(uses);
 	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
 	EXPECT_EQ(project.Read("Materials/Glow.frtmat.yml"), GlowV4);
-	EXPECT_TRUE(rig.Output.Has("completed  /Project/Materials/Glow.frtmat.yml: emissive.color")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("completed  /Project/Materials/Glow.frtmat.yml: emissive.color"))
+		<< rig.Output.Joined().CStr();
 	EXPECT_EQ(result.Refused.size(), 2u) << "the comments and the missing texture still need a person";
 }
 
@@ -496,7 +538,9 @@ TEST(MigrateMaterials, AValueTheTypedReadRefusesRefusesThatFileAloneUnderEitherS
 	EXPECT_FALSE(refs.bComplete);
 	EXPECT_TRUE(refs.Error.IsEmpty()) << Describe(refs).CStr();
 	EXPECT_EQ(refs.Changed, 1u) << Describe(refs).CStr();
-	EXPECT_EQ(refs.Refused, (std::vector<FString> { "/Project/Materials/Quoted.frtmat.yml", "/Project/Materials/Shiny.frtmat.yml" }))
+	EXPECT_EQ(
+		refs.Refused,
+		(std::vector<FString> { "/Project/Materials/Quoted.frtmat.yml", "/Project/Materials/Shiny.frtmat.yml" }))
 		<< Describe(refs).CStr();
 	const SDiagnostic* number = FindProblem(refs, "/Project/Materials/Quoted.frtmat.yml", "roughness");
 	ASSERT_NE(number, nullptr) << Describe(refs).CStr();
@@ -516,9 +560,12 @@ TEST(MigrateMaterials, AValueTheTypedReadRefusesRefusesThatFileAloneUnderEitherS
 	EXPECT_FALSE(documents.bComplete);
 	EXPECT_TRUE(documents.Error.IsEmpty()) << Describe(documents).CStr();
 	EXPECT_EQ(documents.Changed, 1u) << Describe(documents).CStr();
-	EXPECT_EQ(documents.Refused, (std::vector<FString> { "/Project/Materials/Quoted.frtmat.yml", "/Project/Materials/Shiny.frtmat.yml" }))
+	EXPECT_EQ(
+		documents.Refused,
+		(std::vector<FString> { "/Project/Materials/Quoted.frtmat.yml", "/Project/Materials/Shiny.frtmat.yml" }))
 		<< Describe(documents).CStr();
-	ASSERT_NE(FindProblem(documents, "/Project/Materials/Shiny.frtmat.yml", "doubleSided"), nullptr) << Describe(documents).CStr();
+	ASSERT_NE(FindProblem(documents, "/Project/Materials/Shiny.frtmat.yml", "doubleSided"), nullptr)
+		<< Describe(documents).CStr();
 	EXPECT_EQ(project.Read("Materials/Shiny.frtmat.yml"), yesV4);
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 }
@@ -533,7 +580,8 @@ TEST(MigrateMaterials, ARecordedDefaultTheFileIsSilentOnChangesTheCompareAndADif
 	project.WriteAsset("Materials/Glow.frtmat.yml", GlowBytes, ChildGuid);
 	graphics::SMaterialFields translucent;
 	translucent.Emissive = SColor(0.0f, 0.0f, 0.0f, 0.5f);
-	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", translucent);
+	const std::filesystem::path recording =
+		WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", translucent);
 	const std::filesystem::path uses[] = { recording };
 	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
 	{
@@ -544,7 +592,8 @@ TEST(MigrateMaterials, ARecordedDefaultTheFileIsSilentOnChangesTheCompareAndADif
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(result.Error.Contains("Glow.frtmat.yml")) << result.Error.CStr();
 		EXPECT_TRUE(result.Error.Contains("Emissive")) << result.Error.CStr();
-		EXPECT_TRUE(result.Error.Contains("the default recorded for /Project/Materials/Glow.frtmat.yml")) << result.Error.CStr();
+		EXPECT_TRUE(result.Error.Contains("the default recorded for /Project/Materials/Glow.frtmat.yml"))
+			<< result.Error.CStr();
 		EXPECT_TRUE(result.Error.Contains("nothing in /Project was written")) << result.Error.CStr();
 		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 		EXPECT_EQ(SnapshotFiles(project.Root()), before);
@@ -565,7 +614,9 @@ TEST(MigrateMaterials, ARecordedDefaultTheFileIsSilentOnChangesTheCompareAndADif
 TEST(MigrateMaterials, ATexturePathThatIsAnotherFilesFormerPathDiffersFromTheRuntimesReadAndAbortsTheRoot)
 {
 	CMaterialProject project("Колишній шлях");
-	project.WriteAsset("Textures/Lichen.png", MakePng(6u), "1b0c2d3e4f5a46b7889900aabbccdd09", "FormerPaths: [ /Project/Old/Lichen.png ]\n");
+	project.WriteAsset(
+		"Textures/Lichen.png", MakePng(6u), "1b0c2d3e4f5a46b7889900aabbccdd09",
+		"FormerPaths: [ /Project/Old/Lichen.png ]\n");
 	project.WriteAsset("Materials/Amber.frtmat.yml", "version: 2\nroughness: 0.5\n", StoneGuid);
 	project.WriteAsset("Materials/Moved.frtmat.yml", "version: 2\nalbedo:\n  texture: ../Old/Lichen.png\n", OtherGuid);
 	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
@@ -594,11 +645,14 @@ TEST(MigrateMaterials, ADryRunOfEitherStepWritesNothingAndPrintsThePlan)
 	const SMigrateResult refs = rig.Refs();
 	EXPECT_TRUE(refs.bComplete) << Describe(refs).CStr();
 	EXPECT_EQ(refs.Changed, 1u) << "Mossy is at v4 already";
-	EXPECT_TRUE(rig.Output.Has("would convert  /Project/Materials/Камінь.frtmat.yml (v2 -> v4")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("would convert  /Project/Materials/Камінь.frtmat.yml (v2 -> v4"))
+		<< rig.Output.Joined().CStr();
 	const SMigrateResult documents = rig.Documents();
 	EXPECT_EQ(documents.Changed, 1u) << Describe(documents).CStr();
-	EXPECT_EQ(documents.Refused, (std::vector<FString> { "/Project/Materials/Камінь.frtmat.yml" })) << "below v4 until material-refs ran";
-	EXPECT_TRUE(rig.Output.Has("would rename  /Project/Materials/Mossy.frtmat.yml -> /Project/Materials/Mossy.frt")) << rig.Output.Joined().CStr();
+	EXPECT_EQ(documents.Refused, (std::vector<FString> { "/Project/Materials/Камінь.frtmat.yml" }))
+		<< "below v4 until material-refs ran";
+	EXPECT_TRUE(rig.Output.Has("would rename  /Project/Materials/Mossy.frtmat.yml -> /Project/Materials/Mossy.frt"))
+		<< rig.Output.Joined().CStr();
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
 }
@@ -612,8 +666,10 @@ TEST(MigrateMaterials, DocumentsRenamesFileAndMetaInOneMoveKeepsTheGuidWritesThe
 	CMaterialProject project("Документи матеріалів");
 	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneBytes, StoneGuid);
 	project.WriteAsset("Materials/Duck_mat0.frtmat.yml", "version: 2\nname: blinn3-fx\nroughness: 0.9\n", MossyGuid);
-	const FString child = FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Materials/Камінь.frtmat.yml }}\n"
-		"roughness: 0.25\n", StoneGuid);
+	const FString child = FString::Format(
+		"$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Materials/Камінь.frtmat.yml }}\n"
+		"roughness: 0.25\n",
+		StoneGuid);
 	project.WriteAsset("Materials/Child.frt", child, ChildGuid);
 	{
 		CMigrateRig rig(project, true);
@@ -633,11 +689,15 @@ TEST(MigrateMaterials, DocumentsRenamesFileAndMetaInOneMoveKeepsTheGuidWritesThe
 		ASSERT_TRUE(meta.has_value());
 		EXPECT_EQ(meta->Guid.ToString(), StoneGuid);
 		EXPECT_EQ(meta->FormerPaths, (std::vector<FString> { "/Project/Materials/Камінь.frtmat.yml" }));
-		EXPECT_EQ(project.Read("Materials/Child.frt"), child.Replace("/Project/Materials/Камінь.frtmat.yml", "/Project/Materials/Камінь.frt"));
-		EXPECT_TRUE(rig.Output.Has("Duck_mat0.frtmat.yml: its name: 'blinn3-fx' is not its stem 'Duck_mat0'")) << rig.Output.Joined().CStr();
+		EXPECT_EQ(
+			project.Read("Materials/Child.frt"),
+			child.Replace("/Project/Materials/Камінь.frtmat.yml", "/Project/Materials/Камінь.frt"));
+		EXPECT_TRUE(rig.Output.Has("Duck_mat0.frtmat.yml: its name: 'blinn3-fx' is not its stem 'Duck_mat0'"))
+			<< rig.Output.Joined().CStr();
 		EXPECT_FALSE(rig.Output.Has("Камінь.frtmat.yml: its name:")) << "its name is its stem";
 		EXPECT_TRUE(rig.Output.Has("refreshed  /Project/Materials/Child.frt")) << rig.Output.Joined().CStr();
-		EXPECT_TRUE(rig.Output.Has("renamed  /Project/Materials/Камінь.frtmat.yml -> /Project/Materials/Камінь.frt")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("renamed  /Project/Materials/Камінь.frtmat.yml -> /Project/Materials/Камінь.frt"))
+			<< rig.Output.Joined().CStr();
 
 		uint32 moves = 0u;
 		for (const CRecordingVcsProvider::SCall& call : rig.Vcs.GetWriteCalls())
@@ -646,8 +706,11 @@ TEST(MigrateMaterials, DocumentsRenamesFileAndMetaInOneMoveKeepsTheGuidWritesThe
 			{
 				++moves;
 				ASSERT_EQ(call.Files.size(), 8u) << "from and to of two files and two metas";
-				EXPECT_TRUE(call.Files[0].EndsWith("Duck_mat0.frtmat.yml") && call.Files[1].EndsWith("Duck_mat0.frt")) << call.Files[0].CStr();
-				EXPECT_TRUE(call.Files[2].EndsWith("Duck_mat0.frtmat.yml.meta") && call.Files[3].EndsWith("Duck_mat0.frt.meta")) << call.Files[2].CStr();
+				EXPECT_TRUE(call.Files[0].EndsWith("Duck_mat0.frtmat.yml") && call.Files[1].EndsWith("Duck_mat0.frt"))
+					<< call.Files[0].CStr();
+				EXPECT_TRUE(
+					call.Files[2].EndsWith("Duck_mat0.frtmat.yml.meta") && call.Files[3].EndsWith("Duck_mat0.frt.meta"))
+					<< call.Files[2].CStr();
 			}
 		}
 		EXPECT_EQ(moves, 1u) << "one Move call for every file and meta";
@@ -680,8 +743,10 @@ TEST(MigrateMaterials, AReferrerTooLargeForOneJournalStepKeepsItsHintWhileTheMat
 	CMaterialProject project("Завеликий документ");
 	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneV4, StoneGuid);
 	// An unknown key holds the bulk: kept verbatim by the rewrite, so the refreshed document stays past the limit.
-	const FString big = FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Materials/Камінь.frtmat.yml }}\n"
-		"Bulk: {}\n", StoneGuid, FString::Repeat("xxxxxxxxxxxxxxxx", 1024u * 1024u + 4096u));
+	const FString big = FString::Format(
+		"$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Materials/Камінь.frtmat.yml }}\n"
+		"Bulk: {}\n",
+		StoneGuid, FString::Repeat("xxxxxxxxxxxxxxxx", 1024u * 1024u + 4096u));
 	project.WriteAsset("Materials/Big.frt", big, ChildGuid);
 	CMigrateRig rig(project, true);
 	ASSERT_TRUE(rig.bOpened);
@@ -694,7 +759,8 @@ TEST(MigrateMaterials, AReferrerTooLargeForOneJournalStepKeepsItsHintWhileTheMat
 	const SDiagnostic* tooLarge = FindProblem(result, "/Project/Materials/Big.frt");
 	ASSERT_NE(tooLarge, nullptr) << Describe(result).CStr();
 	EXPECT_EQ(tooLarge->Severity, ESeverity::Warning);
-	EXPECT_TRUE(tooLarge->Message.Contains("past the 16 MiB the operation journal holds in one step")) << tooLarge->Message.CStr();
+	EXPECT_TRUE(tooLarge->Message.Contains("past the 16 MiB the operation journal holds in one step"))
+		<< tooLarge->Message.CStr();
 	EXPECT_TRUE(tooLarge->Message.Contains("keep their old paths")) << tooLarge->Message.CStr();
 	EXPECT_FALSE(rig.Output.Has("Big.frt")) << rig.Output.Joined().CStr();
 	EXPECT_TRUE(project.Read("Materials/Big.frt") == big) << "the referrer is left as it was";
@@ -714,11 +780,15 @@ TEST(MigrateMaterials, DocumentsRefusesAFileBelowV4AndOneWhoseFrtExistsNamingBot
 	const SMigrateResult result = rig.Documents();
 	EXPECT_FALSE(result.bComplete);
 	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
-	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Materials/Glow.frtmat.yml", "/Project/Materials/Mossy.frtmat.yml" }))
+	EXPECT_EQ(
+		result.Refused,
+		(std::vector<FString> { "/Project/Materials/Glow.frtmat.yml", "/Project/Materials/Mossy.frtmat.yml" }))
 		<< Describe(result).CStr();
 	const SDiagnostic* taken = FindProblem(result, "/Project/Materials/Mossy.frtmat.yml");
 	ASSERT_NE(taken, nullptr);
-	EXPECT_TRUE(taken->Message.Contains("/Project/Materials/Mossy.frtmat.yml") && taken->Message.Contains("/Project/Materials/Mossy.frt,"))
+	EXPECT_TRUE(
+		taken->Message.Contains("/Project/Materials/Mossy.frtmat.yml")
+		&& taken->Message.Contains("/Project/Materials/Mossy.frt,"))
 		<< taken->Message.CStr();
 	const SDiagnostic* below = FindProblem(result, "/Project/Materials/Glow.frtmat.yml");
 	ASSERT_NE(below, nullptr);
@@ -743,7 +813,8 @@ TEST(MigrateMaterials, DocumentsRefusesAV4HeaderFileWithACommentAndStillRenamesT
 	const SMigrateResult result = rig.Documents();
 	EXPECT_FALSE(result.bComplete);
 	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
-	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Materials/Mossy.frtmat.yml" })) << Describe(result).CStr();
+	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Materials/Mossy.frtmat.yml" }))
+		<< Describe(result).CStr();
 	const SDiagnostic* comments = FindProblem(result, "/Project/Materials/Mossy.frtmat.yml");
 	ASSERT_NE(comments, nullptr) << Describe(result).CStr();
 	EXPECT_TRUE(comments->Message.Contains("comments")) << comments->Message.CStr();
@@ -769,8 +840,10 @@ TEST(MigrateMaterials, AMoveTheVcsRefusesIsVcs002AndWritesNothing)
 	const SMigrateResult result = rig.Documents();
 	EXPECT_FALSE(result.bComplete);
 	EXPECT_EQ(result.Refused.size(), 2u) << Describe(result).CStr();
-	EXPECT_TRUE(std::any_of(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Vcs002; }))
-		<< Describe(result).CStr();
+	EXPECT_TRUE(std::any_of(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& Problem)
+	{
+		return Problem.Code == Vcs002;
+	})) << Describe(result).CStr();
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
 	EXPECT_FALSE(rig.Output.Has(".frtmat.yml -> ")) << rig.Output.Joined().CStr();
 	EXPECT_EQ(rig.Output.Json.size(), 0u);
@@ -801,11 +874,15 @@ TEST(MigrateMaterials, DocumentsRenamesThroughGitSoGitFindsEachMaterialAndItsMet
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 	// Git's provider renames plainly (`git mv` only for a case-only rename, M4), and git finds each rename by its content.
 	ASSERT_EQ(test::RunGit(*git, repository, { "add", "-A", "--", "Content" }).ExitCode, 0);
-	const test::SProcessResult status = test::RunGit(*git, repository, { "diff", "--cached", "--name-status", "-M20%" });
+	const test::SProcessResult status =
+		test::RunGit(*git, repository, { "diff", "--cached", "--name-status", "-M20%" });
 	ASSERT_EQ(status.ExitCode, 0) << status.Errors.CStr();
-	EXPECT_TRUE(status.Output.Contains("Content/Materials/Камінь.frtmat.yml.meta\tContent/Materials/Камінь.frt.meta")) << status.Output.CStr();
-	EXPECT_TRUE(status.Output.Contains("Content/Materials/Камінь.frtmat.yml\tContent/Materials/Камінь.frt\n")) << status.Output.CStr();
-	EXPECT_FALSE(status.Output.Contains("\nD\t") || status.Output.StartsWith("D\t")) << "no file deleted: " << status.Output.CStr();
+	EXPECT_TRUE(status.Output.Contains("Content/Materials/Камінь.frtmat.yml.meta\tContent/Materials/Камінь.frt.meta"))
+		<< status.Output.CStr();
+	EXPECT_TRUE(status.Output.Contains("Content/Materials/Камінь.frtmat.yml\tContent/Materials/Камінь.frt\n"))
+		<< status.Output.CStr();
+	EXPECT_FALSE(status.Output.Contains("\nD\t") || status.Output.StartsWith("D\t"))
+		<< "no file deleted: " << status.Output.CStr();
 }
 
 // Under the None provider (no VCS: plain file operations) both steps write the same files: the legacy material becomes its
@@ -859,8 +936,10 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 		CMigrateRig rig(project, true);
 		EXPECT_TRUE(rig.bOpened);
 		const SMigratePlan plan = PlanMigrations({}, project.Root());
-		EXPECT_TRUE(plan.Error.IsEmpty() && plan.InternalError.IsEmpty() && plan.UsageError.IsEmpty()) << plan.Error.CStr() << plan.InternalError.CStr();
-		return RunMigrations(plan.Steps, rig.Context(), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
+		EXPECT_TRUE(plan.Error.IsEmpty() && plan.InternalError.IsEmpty() && plan.UsageError.IsEmpty())
+			<< plan.Error.CStr() << plan.InternalError.CStr();
+		return RunMigrations(
+			plan.Steps, rig.Context(), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
 		{
 			Results.push_back(Result);
 		});
@@ -874,8 +953,10 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 	EXPECT_EQ(first[3].Changed, 0u) << Describe(first[3]).CStr();
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 	FString after;
-	const FString all[] = { FString("documents.input"), FString("documents.material"), FString("material-refs"), FString("metas"),
-		FString("model-materials"), FString("texture-colorspaces") };
+	const FString all[] = {
+		FString("documents.input"), FString("documents.material"), FString("material-refs"), FString("metas"),
+		FString("model-materials"), FString("texture-colorspaces")
+	};
 	ASSERT_TRUE(EmitMigrations(all, after));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), after);
 
@@ -890,7 +971,8 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 		CMigrateRig rig(project, true);
 		ASSERT_TRUE(rig.bOpened);
 		uint32 changed = ~0u;
-		EXPECT_TRUE(RunMigrations(steps, rig.Context(), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
+		EXPECT_TRUE(RunMigrations(
+			steps, rig.Context(), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
 		{
 			changed = Result.Changed;
 		})) << "a named step runs again";
@@ -918,7 +1000,8 @@ TEST(MigrateMaterials, ARootWithNoLegacyMaterialIsCompleteWithNothingChanged)
 
 TEST(MigrateMaterials, IsADevTool)
 {
-	GTEST_SKIP() << "the material migrations, their compare and the recording reader are dev tools (FRT_WITH_DEV_TOOLS)";
+	GTEST_SKIP()
+		<< "the material migrations, their compare and the recording reader are dev tools (FRT_WITH_DEV_TOOLS)";
 }
 
 #endif

@@ -65,6 +65,7 @@ void SetCharge (HAsset Slot, uint64 Bytes) noexcept
 	}
 }
 
+
 class CTextureType final : public IAssetType
 {
 public:
@@ -75,9 +76,9 @@ public:
 		Info.Runtime = this;
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
@@ -96,7 +97,10 @@ public:
 		}
 		if (In.Chunks.size() != static_cast<size_t>(container.BulkCount) + 1u)
 		{
-			return FailDecode(Out, FString::Format("{} bulk chunk(s) were read, its header names {}", In.Chunks.size() - 1u, container.BulkCount));
+			return FailDecode(
+				Out,
+				FString::Format(
+					"{} bulk chunk(s) were read, its header names {}", In.Chunks.size() - 1u, container.BulkCount));
 		}
 		for (uint32 i = 0u; i < container.BulkCount; ++i)
 		{
@@ -104,7 +108,10 @@ public:
 			const uint64 expected = container.GetBulk(i).RawSize;
 			if (!block.IsValid() || block.GetSize() != expected)
 			{
-				return FailDecode(Out, FString::Format("bulk chunk {} holds {} bytes, its header says {}", i + 1u, block.GetSize(), expected));
+				return FailDecode(
+					Out,
+					FString::Format(
+						"bulk chunk {} holds {} bytes, its header says {}", i + 1u, block.GetSize(), expected));
 			}
 		}
 		// Every block through as it is: the Header for Finalize, then the bulk, which the pool writes from and frees.
@@ -113,7 +120,7 @@ public:
 		return EDecodeResult::Ok;
 	}
 
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		ITexturePool* const pool = InstalledPool;
 		if (pool == nullptr)
@@ -150,7 +157,8 @@ public:
 		payload->FootprintBytes = texture.FootprintBytes;
 
 		// The bulk blocks, the Header left behind (the payload copied what it needs): the pool owns them now.
-		std::vector<SAssetHeapBlock> bulk(std::make_move_iterator(In.Blocks.begin() + 1), std::make_move_iterator(In.Blocks.end()));
+		std::vector<SAssetHeapBlock> bulk(
+			std::make_move_iterator(In.Blocks.begin() + 1), std::make_move_iterator(In.Blocks.end()));
 		In.Blocks.clear();
 		SetCharge(Context.Slot, payload->FootprintBytes);
 		pool->Admit(Context.Owner, Context.IssueOrder, *payload, texture.Mips, std::move(bulk));
@@ -158,7 +166,7 @@ public:
 		return EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, SUnloadContext& Context) const override
+	virtual void Unload (void* Payload, SUnloadContext& Context) const override
 	{
 		if (Payload == nullptr)
 		{
@@ -168,7 +176,8 @@ public:
 		{
 			// The slot holds the new payload now: its charge is the new texture's.
 			const CSlotTable* const table = CSlotTable::GetCurrent();
-			const auto* const now = table != nullptr ? static_cast<const graphics::STexture*>(table->GetPayload(Context.Slot)) : nullptr;
+			const auto* const now =
+				table != nullptr ? static_cast<const graphics::STexture*>(table->GetPayload(Context.Slot)) : nullptr;
 			SetCharge(Context.Slot, now != nullptr ? now->FootprintBytes : 0u);
 		}
 		else
@@ -193,16 +202,19 @@ public:
 		memory::DestroyUnmanaged(Payload);
 	}
 
-	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		// Loading and Failed alike: whether a texture is on the GPU is the pool's state, not the payload's.
 		static const graphics::STexture placeholder {};
 		return &placeholder;
 	}
 
-	IResidencyPool* GetPool () const override { return InstalledPool; }
+	virtual IResidencyPool* GetPool () const override { return InstalledPool; }
 
-	uint64 GetReloadCost (const void* Payload) const override
+	virtual uint64 GetReloadCost (const void* Payload) const override
 	{
 		return Payload != nullptr ? static_cast<const graphics::STexture*>(Payload)->FootprintBytes : 0u;
 	}

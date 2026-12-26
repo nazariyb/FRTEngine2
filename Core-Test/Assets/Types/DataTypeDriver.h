@@ -27,15 +27,16 @@ struct SDriveResult
 	assets::EDecodeResult Decode = assets::EDecodeResult::Failed;
 	assets::EFinalizeResult Finalize = assets::EFinalizeResult::Failed;
 	void* Payload = nullptr;
-	bool bWorkerPayload = false;     // Decode built the payload
+	bool bWorkerPayload = false;         // Decode built the payload
 	bool bPayloadInFirstBlock = false;   // ... inside Blocks[0] (SDecodeOutput's contract)
-	uint32 DecodedBlocks = 0u;       // SDecodeOutput::Blocks.size()
+	uint32 DecodedBlocks = 0u;           // SDecodeOutput::Blocks.size()
 	uint32 Continues = 0u;
 	uint32 ErrorCode = 0u;
 	FString ErrorText;
 	assets::HAsset Slot;
 	std::vector<assets::SAssetHeapBlock> Chunks;   // the chunks as the decoder saw them
 };
+
 
 class CTypeDriver
 {
@@ -65,8 +66,14 @@ public:
 	 * Decodes and finalizes Chunks as an asset of Id (its slot created with the type's Loading placeholder). Canonical import
 	 * ids are MakeAssetId64 of the authored id unless Aliases maps it. The payload stays loaded until Unload or the end.
 	 */
-	SDriveResult Load (const assets::IAssetType& Type, std::span<const std::vector<uint8>> Chunks, const assets::SAssetId& Id,
-		assets::EAssetTypeIndex AssetType, reflect::TypeId DataType, reflect::TypeId RowType, bool bDeterministic = true)
+	SDriveResult Load (
+		const assets::IAssetType& Type,
+		std::span<const std::vector<uint8>> Chunks,
+		const assets::SAssetId& Id,
+		assets::EAssetTypeIndex AssetType,
+		reflect::TypeId DataType,
+		reflect::TypeId RowType,
+		bool bDeterministic = true)
 	{
 		SDriveResult result;
 		assets::SSlotInit init;
@@ -108,7 +115,7 @@ public:
 
 		assets::SFinalizeContext context;
 		context.Slot = result.Slot;
-		context.Owner = result.Slot;   // no reload: the load's own slot (decision 19)
+		context.Owner = result.Slot;                                      // no reload: the load's own slot (decision 19)
 		context.IssueOrder = assets::SIssueOrder { ++IssuedLoads, 0u };   // one request per Load, in Load order
 		context.Id = init.Id64;
 		context.AssetType = AssetType;
@@ -135,7 +142,8 @@ public:
 			if (out.WorkerPayload != nullptr)
 			{
 				// Discarded before Finalize adopted it: Unload, then the blocks (the pipeline's order).
-				assets::SUnloadContext unload = MakeUnloadContext(SLoaded { &Type, result.Slot, init.Id64, AssetType, DataType });
+				assets::SUnloadContext unload =
+					MakeUnloadContext(SLoaded { &Type, result.Slot, init.Id64, AssetType, DataType });
 				Type.Unload(out.WorkerPayload, unload);
 				out.WorkerPayload = nullptr;
 			}
@@ -149,7 +157,9 @@ public:
 	}
 
 	// Chunks in CAssetHeap blocks (the reader's class Test), each block exactly its chunk: an empty chunk is an empty block.
-	[[nodiscard]] static std::vector<assets::SAssetHeapBlock> MakeChunks (std::span<const std::vector<uint8>> Chunks, assets::EAssetTypeIndex AssetType)
+	[[nodiscard]] static std::vector<assets::SAssetHeapBlock> MakeChunks (
+		std::span<const std::vector<uint8>> Chunks,
+		assets::EAssetTypeIndex AssetType)
 	{
 		std::vector<assets::SAssetHeapBlock> blocks;
 		for (const std::vector<uint8>& chunk : Chunks)
@@ -157,7 +167,8 @@ public:
 			assets::SAssetHeapBlock block;
 			if (!chunk.empty())
 			{
-				block = assets::CAssetHeap::Get().Allocate(chunk.size(), 64u,
+				block = assets::CAssetHeap::Get().Allocate(
+					chunk.size(), 64u,
 					assets::SAssetHeapTag { assets::EAssetHeapClass::Test, static_cast<uint16>(AssetType), 0u });
 				std::copy(chunk.begin(), chunk.end(), static_cast<uint8*>(block.GetData()));
 			}
@@ -167,7 +178,10 @@ public:
 	}
 
 	// Type's Decode of In on the driver's worker (DecodeThread records it), into Out.
-	assets::EDecodeResult Decode (const assets::IAssetType& Type, const assets::SDecodeInput& In, assets::SDecodeOutput& Out)
+	assets::EDecodeResult Decode (
+		const assets::IAssetType& Type,
+		const assets::SDecodeInput& In,
+		assets::SDecodeOutput& Out)
 	{
 		assets::EDecodeResult decoded = assets::EDecodeResult::Failed;
 		bool bDone = false;
@@ -209,6 +223,7 @@ private:
 		return found != driver.Aliases.end() ? found->second : authored;
 	}
 
+
 	// A payload Load made: its type, and the slot and identity its Unload is told.
 	struct SLoaded
 	{
@@ -218,6 +233,7 @@ private:
 		assets::EAssetTypeIndex AssetType = assets::EAssetTypeIndex::Invalid;
 		reflect::TypeId DataType = reflect::InvalidTypeId;
 	};
+
 
 	[[nodiscard]] static assets::SUnloadContext MakeUnloadContext (const SLoaded& Loaded)
 	{

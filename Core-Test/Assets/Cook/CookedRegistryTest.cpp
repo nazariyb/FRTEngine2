@@ -82,6 +82,7 @@ struct SDevOnly
 	int32 Value = 1;
 };
 
+
 // The type the records of the remap test have, registered in both processes.
 struct SRemapped
 {
@@ -89,23 +90,88 @@ struct SRemapped
 	float Scale = 0.5f;
 };
 
+
 // One type as this executable has it, and as others of the same layout have it: with a key less or more to cook.
-struct SKeyed { int32 Level = 1; int32 Price = 2; };
-struct SKeyedLess { int32 Level = 1; int32 Price = 2; };
-struct SKeyedMore { int32 Level = 1; int32 Price = 2; };
-struct SKeyedNoSum { int32 Level = 1; int32 Price = 2; };
-struct SKeyedDevSum { int32 Level = 1; int32 Price = 2; };
-struct SKeyedRealSum { int32 Level = 1; int32 Price = 2; };
-struct SKeyedPrimary { int32 Level = 1; int32 Price = 2; };
-struct SKeyedRow { int32 Points = 1; };
+struct SKeyed
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedLess
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedMore
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedNoSum
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedDevSum
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedRealSum
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedPrimary
+{
+	int32 Level = 1;
+	int32 Price = 2;
+};
+
+
+struct SKeyedRow
+{
+	int32 Points = 1;
+};
+
+
 // Another type with a cooked key, which only one of two executables has.
-struct SKeyedOther { int32 Rank = 1; };
-struct SKeyedRowPlain { int32 Points = 1; };
+struct SKeyedOther
+{
+	int32 Rank = 1;
+};
+
+
+struct SKeyedRowPlain
+{
+	int32 Points = 1;
+};
+
 
 template <typename T>
-int32 Sum (const T& Item) { return Item.Level + Item.Price; }
+int32 Sum (const T& Item)
+{
+	return Item.Level + Item.Price;
+}
+
 template <typename T>
-double RealSum (const T& Item) { return Item.Level + Item.Price; }
+double RealSum (const T& Item)
+{
+	return Item.Level + Item.Price;
+}
+
 
 // The mount benchmark's asset and row type: six cooked keys each.
 struct SBenchItem
@@ -118,8 +184,11 @@ struct SBenchItem
 	FString Maker;
 };
 
-struct SBenchItemRow : SBenchItem {};
+
+struct SBenchItemRow : SBenchItem
+{};
 }
+
 
 FRT_DECLARE_TYPE(cookedregistrytest::SDevOnly, "CookTest.DevOnly");
 FRT_REFLECT_STRUCT(cookedregistrytest::SDevOnly, meta::DataAsset)
@@ -133,19 +202,28 @@ FRT_REFLECT_STRUCT(cookedregistrytest::SRemapped, meta::DataAsset)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyed, "CookTest.Keyed");
-FRT_REFLECT_STRUCT(cookedregistrytest::SKeyed, meta::DataAsset, meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyed>>("Sum", meta::CookTag))
+FRT_REFLECT_STRUCT(
+	cookedregistrytest::SKeyed,
+	meta::DataAsset,
+	meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyed>>("Sum", meta::CookTag))
 	FRT_FIELD(Level, meta::CookTag)
 	FRT_FIELD(Price)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyedLess, "CookTest.Keyed");
-FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedLess, meta::DataAsset, meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedLess>>("Sum", meta::CookTag))
+FRT_REFLECT_STRUCT(
+	cookedregistrytest::SKeyedLess,
+	meta::DataAsset,
+	meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedLess>>("Sum", meta::CookTag))
 	FRT_FIELD(Level)
 	FRT_FIELD(Price)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyedMore, "CookTest.Keyed");
-FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedMore, meta::DataAsset, meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedMore>>("Sum", meta::CookTag))
+FRT_REFLECT_STRUCT(
+	cookedregistrytest::SKeyedMore,
+	meta::DataAsset,
+	meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedMore>>("Sum", meta::CookTag))
 	FRT_FIELD(Level, meta::CookTag)
 	FRT_FIELD(Price, meta::CookTag)
 FRT_REFLECT_END()
@@ -157,19 +235,28 @@ FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedNoSum, meta::DataAsset)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyedDevSum, "CookTest.Keyed");
-FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedDevSum, meta::DataAsset, meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedDevSum>>("Sum"))
+FRT_REFLECT_STRUCT(
+	cookedregistrytest::SKeyedDevSum,
+	meta::DataAsset,
+	meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedDevSum>>("Sum"))
 	FRT_FIELD(Level, meta::CookTag)
 	FRT_FIELD(Price)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyedRealSum, "CookTest.Keyed");
-FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedRealSum, meta::DataAsset, meta::ComputedTag<&cookedregistrytest::RealSum<cookedregistrytest::SKeyedRealSum>>("Sum", meta::CookTag))
+FRT_REFLECT_STRUCT(
+	cookedregistrytest::SKeyedRealSum,
+	meta::DataAsset,
+	meta::ComputedTag<&cookedregistrytest::RealSum<cookedregistrytest::SKeyedRealSum>>("Sum", meta::CookTag))
 	FRT_FIELD(Level, meta::CookTag)
 	FRT_FIELD(Price)
 FRT_REFLECT_END()
 
 FRT_DECLARE_TYPE(cookedregistrytest::SKeyedPrimary, "CookTest.Keyed");
-FRT_REFLECT_STRUCT(cookedregistrytest::SKeyedPrimary, meta::Primary("TestKeyed"), meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedPrimary>>("Sum", meta::CookTag))
+FRT_REFLECT_STRUCT(
+	cookedregistrytest::SKeyedPrimary,
+	meta::Primary("TestKeyed"),
+	meta::ComputedTag<&cookedregistrytest::Sum<cookedregistrytest::SKeyedPrimary>>("Sum", meta::CookTag))
 	FRT_FIELD(Level, meta::CookTag)
 	FRT_FIELD(Price)
 FRT_REFLECT_END()
@@ -257,10 +344,14 @@ SCookedRegistryDesc MakeSyntheticRegistry (uint32 Count, ETarget Target = GetCur
 		record.DebugName = PathOf(i);
 		record.Paths = { PathOf(i), FString::Format("/Project/Old/Ресурс {}.bin", i) };
 		const FString header = FString::Format("header {}", i);
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, header.Len(), header.Len(),
-			hash::HashContent(header.View().AsBytes()) });
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Raw, EChunkCodec::Zstd, LooseChunkAlignment, 50u + i % 7u, 4000u + i,
-			hash::HashContent(FString::Format("data {}", i).View().AsBytes()) });
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Header, EChunkCodec::None, 0u, header.Len(), header.Len(),
+			hash::HashContent(header.View().AsBytes())
+		});
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Raw, EChunkCodec::Zstd, LooseChunkAlignment, 50u + i % 7u, 4000u + i,
+			hash::HashContent(FString::Format("data {}", i).View().AsBytes())
+		});
 		if (i > 0u)
 		{
 			record.HardDependencies.emplace_back(IdOf(i - 1u), (i % 3u) == 0u);
@@ -289,7 +380,8 @@ std::vector<uint8> Write (const SCookedRegistryDesc& Desc, hash::SContentHash* O
 // The section's bytes as the file's table names them.
 std::span<const uint8> SectionOf (std::span<const uint8> File, ECookedSection Section)
 {
-	const uint8* entry = File.data() + cooked_registry::HeaderFixedBytes + static_cast<uint32>(Section) * cooked_registry::SectionEntryBytes;
+	const uint8* entry = File.data() + cooked_registry::HeaderFixedBytes
+		+ static_cast<uint32>(Section) * cooked_registry::SectionEntryBytes;
 	uint64 offset = 0u;
 	uint64 size = 0u;
 	std::memcpy(&offset, entry + 8, 8u);
@@ -308,7 +400,8 @@ void FixHeaderHash (std::vector<uint8>& File)
 // Rewrites a section's checksum in the table, then the header's, after a test edited the section's bytes.
 void FixSectionHash (std::vector<uint8>& File, ECookedSection Section)
 {
-	uint8* entry = File.data() + cooked_registry::HeaderFixedBytes + static_cast<uint32>(Section) * cooked_registry::SectionEntryBytes;
+	uint8* entry = File.data() + cooked_registry::HeaderFixedBytes
+		+ static_cast<uint32>(Section) * cooked_registry::SectionEntryBytes;
 	const std::span<const uint8> bytes = SectionOf(File, Section);
 	const uint64 hash = hash::Xxh3_64(bytes);
 	std::memcpy(entry + 24, &hash, 8u);
@@ -321,6 +414,7 @@ void FixCookId (std::vector<uint8>& File)
 	const hash::SContentHash cookId = hash::HashContent(SectionOf(File, ECookedSection::Chunks));
 	std::memcpy(File.data() + 48, cookId.Bytes, hash::SContentHash::Size);
 }
+
 
 /**
  * A registry with every section filled, and the view it is written from: Count relics (a primary type with a cooked key of
@@ -350,11 +444,20 @@ public:
 		for (uint32 i = 0u; i < Count; ++i)
 		{
 			AddRecord(GearOf(i), Types.Gear, FString::Format("/Project/Спорядження/Обладунок {}.frt", i));
-			View.AddAsset(Types.Gear, { MakeAssetId64(GearOf(i)), FString::Format("Обладунок_{:02}", i),
-				{ { "Armor", { STagValue::FromInt64(static_cast<int64>(i) - 3) } }, { "Weight", { STagValue::FromDouble(0.5 * i) } },
-				{ "Vendor", { STagValue::FromName(i % 2u == 0u ? "Кузня" : "Smithy") } } } });
+			View.AddAsset(
+				Types.Gear,
+				{
+					MakeAssetId64(GearOf(i)),
+					FString::Format("Обладунок_{:02}", i),
+					{
+						{ "Armor", { STagValue::FromInt64(static_cast<int64>(i) - 3) } },
+						{ "Weight", { STagValue::FromDouble(0.5 * i) } },
+						{ "Vendor", { STagValue::FromName(i % 2u == 0u ? "Кузня" : "Smithy") } }
+					}
+				});
 
-			SCookedRecordDesc& relic = AddRecord(RelicOf(i), Types.Relic, FString::Format("/Project/Реліквії/Корона {}.frt", i));
+			SCookedRecordDesc& relic =
+				AddRecord(RelicOf(i), Types.Relic, FString::Format("/Project/Реліквії/Корона {}.frt", i));
 			relic.PrimaryAlias = "TestRelic";
 			relic.PrimaryName = RelicName(i);
 			relic.Flags = cooked_registry::RecordFlagPrimary;
@@ -362,10 +465,16 @@ public:
 			{
 				relic.FormerNames = { FString::Format("Старий_{}", i), relic.PrimaryName.ToUpper() };   // the second is its own under the fold
 			}
-			relic.Bundles = { { "UI", { MakeAssetId64(GearOf(i)), MakeAssetId64(GearOf(0u)), MakeAssetId64(GearOf(i)) } }, { "Світ", {} } };
+			relic.Bundles = {
+				{ "UI", { MakeAssetId64(GearOf(i)), MakeAssetId64(GearOf(0u)), MakeAssetId64(GearOf(i)) } },
+				{ "Світ", {} }
+			};
 			relic.HardDependencies = { { MakeAssetId64(GearOf(i)), false } };
-			test::CHandCatalogView::FValues values = { { "bCursed", { STagValue::FromBool(i % 2u == 0u) } },
-				{ "Holder", { test::CHandCatalogView::Ref(MakeAssetId64(GearOf(i))) } }, { "Element", { test::CHandCatalogView::Enum(i % 3u) } } };
+			test::CHandCatalogView::FValues values = {
+				{ "bCursed", { STagValue::FromBool(i % 2u == 0u) } },
+				{ "Holder", { test::CHandCatalogView::Ref(MakeAssetId64(GearOf(i))) } },
+				{ "Element", { test::CHandCatalogView::Enum(i % 3u) } }
+			};
 			if (i % 4u != 3u)
 			{
 				values.push_back({ "Title", { STagValue::FromString(FString::Format("Корона {}", i % 5u)) } });
@@ -381,7 +490,9 @@ public:
 				traits.push_back(STagValue::FromName(t == 0u ? "Давній" : "Bright"));
 			}
 			values.push_back({ "Traits", traits });
-			View.AddAsset(Types.Relic, { MakeAssetId64(RelicOf(i)), FString::Format("Корона {}", i), values, false, RelicName(i) });
+			View.AddAsset(
+				Types.Relic,
+				{ MakeAssetId64(RelicOf(i)), FString::Format("Корона {}", i), values, false, RelicName(i) });
 		}
 		View.AddType(Types.Helmet);   // cooked keys and no asset: a query over every gear asks for its keys too
 		View.AddType(Types.Shield);
@@ -390,15 +501,22 @@ public:
 		for (uint32 t = 0u; t < 4u; ++t)
 		{
 			const reflect::TypeId rowType = t < 2u ? Types.StatRow : Types.PlainRow;
-			SCookedRecordDesc& table = AddRecord(TableOf(t), tableType, FString::Format("/Project/Таблиці/Таблиця {}.frt", t));
+			SCookedRecordDesc& table =
+				AddRecord(TableOf(t), tableType, FString::Format("/Project/Таблиці/Таблиця {}.frt", t));
 			table.AssetType = "frt.DataTable";
 			table.RowType = FString(GetTypeName(rowType));
 			View.AddAsset(tableType, { MakeAssetId64(TableOf(t)), FString::Format("Таблиця_{}", t), {} });
 			View.AddTable(MakeAssetId64(TableOf(t)), rowType);
 			for (uint32 r = 0u; r < (t % 2u == 0u ? RowCount : 0u); ++r)
 			{
-				View.AddRow(MakeAssetId64(TableOf(t)), RowKey(r), { { "Points", { STagValue::FromInt64(r) } }, { "Ratio", { STagValue::FromDouble(1.0 / (r + 1u)) } },
-					{ "Title", { STagValue::FromString(FString::Format("Рядок {}", r % 4u)) } } }, r % 7u == 0u ? 1000u + r : 0u);
+				View.AddRow(
+					MakeAssetId64(TableOf(t)), RowKey(r),
+					{
+						{ "Points", { STagValue::FromInt64(r) } },
+						{ "Ratio", { STagValue::FromDouble(1.0 / (r + 1u)) } },
+						{ "Title", { STagValue::FromString(FString::Format("Рядок {}", r % 4u)) } }
+					},
+					r % 7u == 0u ? 1000u + r : 0u);
 			}
 		}
 		Desc.Types.push_back(*DescribeCookedReflectedType(Types.StatRow));
@@ -410,8 +528,13 @@ public:
 	[[nodiscard]] static SAssetId GearOf (uint32 I) { return SAssetId { MakeTestGuid(I, 0x6EA8u), 0u }; }
 	[[nodiscard]] static SAssetId Handle () { return SAssetId { GearOf(0u).Guid, MakeSubId("part:Handle") }; }
 	[[nodiscard]] static SAssetId TableOf (uint32 T) { return SAssetId { MakeTestGuid(T, 0x7AB1Eu), 0u }; }
+
 	// Not in the order of their ids, nor of their names' bytes.
-	[[nodiscard]] static FString RelicName (uint32 I) { return FString::Format("{}_{:02}", I % 2u == 0u ? "корона" : "Корона", I); }
+	[[nodiscard]] static FString RelicName (uint32 I)
+	{
+		return FString::Format("{}_{:02}", I % 2u == 0u ? "корона" : "Корона", I);
+	}
+
 	[[nodiscard]] static FString RowKey (uint32 R) { return FString::Format("Row_{}", R); }
 
 	test::catalog::CCatalogTestTypes Types;
@@ -427,13 +550,19 @@ private:
 		record.Type = FString(GetTypeName(Type));
 		record.DebugName = Path;
 		record.Paths = { std::move(Path) };
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, 8u, 8u, hash::HashContent(FString("payload!").View().AsBytes()) });
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Header, EChunkCodec::None, 0u, 8u, 8u, hash::HashContent(FString("payload!").View().AsBytes())
+		});
 		return record;
 	}
 };
 
+
 // A refusal: LOAD005, a message containing Expected, and nothing mounted.
-::testing::AssertionResult Refuses (std::vector<uint8> Bytes, FStringView Expected, std::optional<ETarget> Target = GetCurrentTarget())
+::testing::AssertionResult Refuses (
+	std::vector<uint8> Bytes,
+	FStringView Expected,
+	std::optional<ETarget> Target = GetCurrentTarget())
 {
 	CCookedRegistry registry;
 	SCookedMountOptions options;
@@ -443,7 +572,8 @@ private:
 	{
 		return ::testing::AssertionFailure() << "it mounted";
 	}
-	if (error.Code != Load005 || !error.Message.View().Contains(Expected) || registry.IsMounted() || registry.GetRecordCount() != 0u)
+	if (error.Code != Load005 || !error.Message.View().Contains(Expected) || registry.IsMounted()
+		|| registry.GetRecordCount() != 0u)
 	{
 		return ::testing::AssertionFailure() << FormatDiagnosticCode(error.Code).CStr() << " " << error.Message.CStr();
 	}
@@ -504,7 +634,8 @@ TEST(CookedRegistryTest, AWrittenRegistryMountsAndAnswersEveryCatalogQueryAsDesc
 		EXPECT_EQ(registry.ResolveAlias(IdOf(i)), IdOf(i));
 
 		std::vector<std::pair<SAssetId64, bool>> dependencies;
-		registry.ForEachHardDependency(IdOf(i), [&] (SAssetId64 Target, bool bRow) { dependencies.emplace_back(Target, bRow); });
+		registry.ForEachHardDependency(
+			IdOf(i), [&] (SAssetId64 Target, bool bRow) { dependencies.emplace_back(Target, bRow); });
 		if (i == 0u)
 		{
 			EXPECT_TRUE(dependencies.empty());
@@ -548,7 +679,8 @@ TEST(CookedRegistryTest, AWrittenRegistryMountsAndAnswersEveryCatalogQueryAsDesc
 	SIoChunkLocation header;
 	SIoChunkLocation data;
 	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(IdOf(9u), 0u, EIoChunkKind::Header), header));
-	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(IdOf(9u), 1u, EIoChunkKind::Bulk), data)) << "identity ignores the kind hint";
+	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(IdOf(9u), 1u, EIoChunkKind::Bulk), data))
+		<< "identity ignores the kind hint";
 	EXPECT_EQ(header.FileIndex, first);
 	EXPECT_EQ(data.FileIndex, first);
 	EXPECT_EQ(header.Offset, 0u);
@@ -573,7 +705,10 @@ TEST(CookedRegistryTest, AWrittenRegistryMountsAndAnswersEveryCatalogQueryAsDesc
 	FString relativePath;
 	ASSERT_TRUE(relative.OpenFile(header.FileIndex, relativePath));
 	EXPECT_TRUE(relativePath.ToPath().is_absolute()) << relativePath.CStr();
-	EXPECT_EQ(relativePath, FString::FromPath((std::filesystem::current_path() / relativeContent / GetLooseChunkPath(IdOf(9u)).ToPath()).make_preferred()));
+	EXPECT_EQ(
+		relativePath,
+		FString::FromPath((std::filesystem::current_path() / relativeContent / GetLooseChunkPath(IdOf(9u)).ToPath())
+			.make_preferred()));
 
 	// The dump is deterministic and names every record.
 	FString dumpA;
@@ -592,15 +727,22 @@ TEST(CookedRegistryTest, ARowResolvesByItsKeyAPinnedRowThroughItsKeyAliasAndAKey
 	// Вікно's derived id while Вікно itself is pinned elsewhere, and an imported sub-asset's label.
 	const SGuid tableGuid = MakeTestGuid(100u);
 	const uint64 wallOld = MakeSubId("row:Колона");
-	const std::vector<std::pair<FString, uint64>> rows = { { "Підлога", MakeSubId("row:Підлога") }, { "Стіна", wallOld },
-		{ "Вікно", 0x0123456789ABCDEFull }, { "Двері", MakeSubId("row:Вікно") }, { "mip:0", MakeSubId("mip:0") } };
+	const std::vector<std::pair<FString, uint64>> rows = {
+		{ "Підлога", MakeSubId("row:Підлога") },
+		{ "Стіна", wallOld },
+		{ "Вікно", 0x0123456789ABCDEFull },
+		{ "Двері", MakeSubId("row:Вікно") },
+		{ "mip:0", MakeSubId("mip:0") }
+	};
 	std::vector<std::pair<SAssetId64, SAssetId64>> aliases;
 	AppendRowKeyAliases(tableGuid, rows, aliases);
 	const auto rowId = [&] (uint64 SubId) { return MakeAssetId64(SAssetId { tableGuid, SubId }); };
 	const std::vector<std::pair<SAssetId64, SAssetId64>> expected = {
 		{ rowId(MakeSubId("row:Стіна")), rowId(wallOld) },
-		{ rowId(MakeSubId("row:Двері")), rowId(MakeSubId("row:Вікно")) } };
-	EXPECT_EQ(aliases, expected) << "a derived row, a ':' label and a key whose derived id is another row's id get none";
+		{ rowId(MakeSubId("row:Двері")), rowId(MakeSubId("row:Вікно")) }
+	};
+	EXPECT_EQ(aliases, expected)
+		<< "a derived row, a ':' label and a key whose derived id is another row's id get none";
 
 	const test::catalog::CCatalogTestTypes types;
 	ASSERT_TRUE(types.IsRegistered());
@@ -639,10 +781,13 @@ TEST(CookedRegistryTest, ARowResolvesByItsKeyAPinnedRowThroughItsKeyAliasAndAKey
 	ASSERT_TRUE(registry.MountBytes(Write(desc), options, "test.bin", &error)) << error.Message.CStr();
 
 	EXPECT_EQ(registry.ResolveRow(tableId, "Підлога"), rowId(MakeSubId("row:Підлога")));
-	EXPECT_EQ(registry.ResolveRow(tableId, "Стіна"), rowId(wallOld)) << "a renamed or pinned row by its key, as FindTableRow finds it";
+	EXPECT_EQ(registry.ResolveRow(tableId, "Стіна"), rowId(wallOld))
+		<< "a renamed or pinned row by its key, as FindTableRow finds it";
 	EXPECT_EQ(registry.ResolveRow(tableId, "Двері"), rowId(MakeSubId("row:Вікно")));
-	EXPECT_EQ(registry.ResolveRow(tableId, "Вікно"), rowId(0x0123456789ABCDEFull)) << "a key's own row, though another has the id it would derive";
-	EXPECT_EQ(registry.ResolveRow(tableId, "Колона"), rowId(wallOld)) << "a key no row has: the row whose id it derives, which was called so";
+	EXPECT_EQ(registry.ResolveRow(tableId, "Вікно"), rowId(0x0123456789ABCDEFull))
+		<< "a key's own row, though another has the id it would derive";
+	EXPECT_EQ(registry.ResolveRow(tableId, "Колона"), rowId(wallOld))
+		<< "a key no row has: the row whose id it derives, which was called so";
 	EXPECT_FALSE(registry.ResolveRow(tableId, "підлога").has_value()) << "row keys are case-sensitive";
 	EXPECT_FALSE(registry.ResolveRow(tableId, "Дах").has_value()) << "a key of no row";
 	EXPECT_FALSE(registry.ResolveRow(tableId, "mip:0").has_value()) << "a ':' label is no row key";
@@ -691,7 +836,8 @@ TEST(CookedRegistryTest, TheMountRefusesABadChecksumAWrongTargetACookIdMismatchA
 		other.Target = GetCurrentTarget() == ETarget::Win64_D3D12 ? ETarget::Win64_Headless : ETarget::Win64_D3D12;
 		EXPECT_TRUE(Refuses(Write(other), FString::Format("was cooked for {}", GetTargetDesc(other.Target).Name)));
 		CCookedRegistry anyTarget;
-		EXPECT_TRUE(anyTarget.MountBytes(Write(other), SCookedMountOptions {}, "test.bin")) << "a tool that names no target mounts either";
+		EXPECT_TRUE(anyTarget.MountBytes(Write(other), SCookedMountOptions {}, "test.bin"))
+			<< "a tool that names no target mounts either";
 	}
 	// A CookId CHUNKS does not hash to (the header otherwise consistent).
 	{
@@ -717,7 +863,8 @@ TEST(CookedRegistryTest, TheMountRefusesABadChecksumAWrongTargetACookIdMismatchA
 		SCookedMountOptions names;
 		names.bRemapTypes = false;
 		CCookedRegistry registry;
-		EXPECT_TRUE(registry.MountBytes(Write(changed), names, "test.bin")) << "a dump reads the names without remapping";
+		EXPECT_TRUE(registry.MountBytes(Write(changed), names, "test.bin"))
+			<< "a dump reads the names without remapping";
 	}
 	// A missing file is LOAD005 too.
 	{
@@ -785,12 +932,17 @@ TEST(CookedRegistryTest, TheTablesOfQueriesAreTheViewTheyWereWrittenFromAndTheOt
 	EXPECT_TRUE(test::IsSameView(*source.Desc.View, view));
 	const uint64 revision = view.Revision;
 	ASSERT_TRUE(registry.MountBytes(bytes, options, "test.bin"));
-	EXPECT_NE(registry.GetView()->Revision, revision) << "whoever keeps something of the last mount's view sees that it is gone";
+	EXPECT_NE(registry.GetView()->Revision, revision)
+		<< "whoever keeps something of the last mount's view sees that it is gone";
 
 	// A query answers the same over both, whichever holds the strings.
-	for (const FStringView text : { FStringView("type:CatalogTest.Relic Power>=0.5 order:Title"), FStringView("type:CatalogTest.Relic Traits:давній"),
-		FStringView("type:CatalogTest.Gear Vendor:КУЗНЯ order:Weight desc limit:3"), FStringView("type:CatalogTest.Relic Element:Fire bCursed:false"),
-		FStringView("rows type:CatalogTest.StatRow Points>=7 order:Title desc") })
+	for (const FStringView text : {
+		FStringView("type:CatalogTest.Relic Power>=0.5 order:Title"),
+		FStringView("type:CatalogTest.Relic Traits:давній"),
+		FStringView("type:CatalogTest.Gear Vendor:КУЗНЯ order:Weight desc limit:3"),
+		FStringView("type:CatalogTest.Relic Element:Fire bCursed:false"),
+		FStringView("rows type:CatalogTest.StatRow Points>=7 order:Title desc")
+	})
 	{
 		const std::optional<SAssetQuery> query = SAssetQuery::Parse(text, &error);
 		ASSERT_TRUE(query.has_value()) << error.Message.CStr();
@@ -815,16 +967,22 @@ TEST(CookedRegistryTest, TheTablesOfQueriesAreTheViewTheyWereWrittenFromAndTheOt
 	// Rows by their keys: a table's of either kind, an empty table's none.
 	const auto rowOf = [] (uint32 T, uint32 R)
 	{
-		return MakeAssetId64(SAssetId { CQueryableRegistry::TableOf(T).Guid, R % 7u == 0u ? 1000u + R : MakeRowId(CQueryableRegistry::RowKey(R)) });
+		return MakeAssetId64(SAssetId {
+			CQueryableRegistry::TableOf(T).Guid, R % 7u == 0u ? 1000u + R : MakeRowId(CQueryableRegistry::RowKey(R))
+		});
 	};
 	for (const uint32 table : { 0u, 2u })
 	{
 		for (uint32 r = 0u; r < CQueryableRegistry::RowCount; ++r)
 		{
-			EXPECT_EQ(registry.ResolveRow(MakeAssetId64(CQueryableRegistry::TableOf(table)), CQueryableRegistry::RowKey(r)), rowOf(table, r)) << table << " " << r;
+			EXPECT_EQ(
+				registry.ResolveRow(MakeAssetId64(CQueryableRegistry::TableOf(table)), CQueryableRegistry::RowKey(r)),
+				rowOf(table, r))
+				<< table << " " << r;
 		}
 		EXPECT_FALSE(registry.ResolveRow(MakeAssetId64(CQueryableRegistry::TableOf(table)), "Row_99").has_value());
-		EXPECT_FALSE(registry.ResolveRow(MakeAssetId64(CQueryableRegistry::TableOf(table + 1u)), "Row_1").has_value()) << "an empty table";
+		EXPECT_FALSE(registry.ResolveRow(MakeAssetId64(CQueryableRegistry::TableOf(table + 1u)), "Row_1").has_value())
+			<< "an empty table";
 	}
 	const std::optional<SCatalogEntry> emptyTable = registry.Find(MakeAssetId64(CQueryableRegistry::TableOf(3u)));
 	ASSERT_TRUE(emptyTable.has_value());
@@ -832,22 +990,28 @@ TEST(CookedRegistryTest, TheTablesOfQueriesAreTheViewTheyWereWrittenFromAndTheOt
 
 	// Primary names, with their old ones, which are no names of their own.
 	std::vector<std::pair<FString, SAssetId64>> listed;
-	registry.ForEachPrimary("testrelic", [&listed] (FStringView Name, SAssetId64 Id) { listed.emplace_back(FString(Name), Id); });
+	registry.ForEachPrimary(
+		"testrelic", [&listed] (FStringView Name, SAssetId64 Id) { listed.emplace_back(FString(Name), Id); });
 	ASSERT_EQ(listed.size(), Count);
 	for (uint32 i = 0u; i < Count; ++i)
 	{
 		const SAssetId64 relic = MakeAssetId64(CQueryableRegistry::RelicOf(i));
 		EXPECT_EQ(listed[i], std::pair(CQueryableRegistry::RelicName(i), relic)) << "by the folded name: " << i;
 		EXPECT_EQ(registry.ResolvePrimary("TestRelic", CQueryableRegistry::RelicName(i)), relic);
-		EXPECT_EQ(registry.ResolvePrimary("TestRelic", FString::Format("СТАРИЙ_{}", i)), i % 3u == 0u ? std::optional(relic) : std::nullopt);
+		EXPECT_EQ(
+			registry.ResolvePrimary("TestRelic", FString::Format("СТАРИЙ_{}", i)),
+			i % 3u == 0u ? std::optional(relic) : std::nullopt);
 		SPrimaryAssetId primary;
 		ASSERT_TRUE(registry.GetPrimaryId(relic, primary));
 		EXPECT_EQ(primary.Name, CQueryableRegistry::RelicName(i));
-		EXPECT_EQ(primary, SPrimaryAssetId::Parse(FString::Format("TestRelic:{}", CQueryableRegistry::RelicName(i)).View()));
+		EXPECT_EQ(
+			primary, SPrimaryAssetId::Parse(FString::Format("TestRelic:{}", CQueryableRegistry::RelicName(i)).View()));
 		// Bundles: under the fold, each member once and by its id; one that has none is still one.
 		std::vector<SAssetId64> members;
 		const auto collect = [&members] (SAssetId64 Member) { members.push_back(Member); };
-		std::vector<SAssetId64> expected { MakeAssetId64(CQueryableRegistry::GearOf(0u)), MakeAssetId64(CQueryableRegistry::GearOf(i)) };
+		std::vector<SAssetId64> expected {
+			MakeAssetId64(CQueryableRegistry::GearOf(0u)), MakeAssetId64(CQueryableRegistry::GearOf(i))
+		};
 		std::sort(expected.begin(), expected.end());
 		expected.erase(std::unique(expected.begin(), expected.end()), expected.end());
 		EXPECT_TRUE(registry.ForEachBundleMember(relic, "ui", collect));
@@ -858,7 +1022,11 @@ TEST(CookedRegistryTest, TheTablesOfQueriesAreTheViewTheyWereWrittenFromAndTheOt
 		EXPECT_TRUE(members.empty());
 	}
 	SPrimaryAssetId none;
-	for (const SAssetId64 id : { MakeAssetId64(CQueryableRegistry::GearOf(1u)), MakeAssetId64(CQueryableRegistry::Handle()), SAssetId64 { 12345u } })
+	for (const SAssetId64 id : {
+		MakeAssetId64(CQueryableRegistry::GearOf(1u)),
+		MakeAssetId64(CQueryableRegistry::Handle()),
+		SAssetId64 { 12345u }
+	})
 	{
 		EXPECT_FALSE(registry.GetPrimaryId(id, none));
 		EXPECT_FALSE(registry.ForEachBundleMember(id, "UI", [] (SAssetId64) {}));
@@ -868,12 +1036,20 @@ TEST(CookedRegistryTest, TheTablesOfQueriesAreTheViewTheyWereWrittenFromAndTheOt
 	FString dump;
 	registry.DumpText(dump);
 	const SAssetId64 relic0 = MakeAssetId64(CQueryableRegistry::RelicOf(0u));
-	for (const FString& line : { FString::Format("  TestRelic:корона_00 -> {:016x} (by a former name, {:016x})\n", relic0.Value, HashCookedText("Старий_0")),
-		FString::Format("  {:016x} UI: {:016x}\n", relic0.Value, MakeAssetId64(CQueryableRegistry::GearOf(0u)).Value), FString::Format("  {:016x} Світ:\n", relic0.Value),
-		FString::Format("  CatalogTest.Relic: {} assets\n", Count), FString(" Traits:Name[]"), FString(" Traits=Давній Traits=Bright"), FString(" Power=0.25"),
-		FString::Format("  {:016x} CatalogTest.StatRow: 30 rows\n", MakeAssetId64(CQueryableRegistry::TableOf(0u)).Value),
-		FString::Format("  {:016x} CatalogTest.PlainRow: 0 rows\n      ids alone\n", MakeAssetId64(CQueryableRegistry::TableOf(3u)).Value),
-		FString::Format("      key {:016x} -> 00000000000003e8\n", MakeRowId("Row_0")) })
+	for (const FString& line : {
+		FString::Format(
+			"  TestRelic:корона_00 -> {:016x} (by a former name, {:016x})\n", relic0.Value, HashCookedText("Старий_0")),
+		FString::Format("  {:016x} UI: {:016x}\n", relic0.Value, MakeAssetId64(CQueryableRegistry::GearOf(0u)).Value),
+		FString::Format("  {:016x} Світ:\n", relic0.Value),
+		FString::Format("  CatalogTest.Relic: {} assets\n", Count), FString(" Traits:Name[]"),
+		FString(" Traits=Давній Traits=Bright"), FString(" Power=0.25"),
+		FString::Format(
+			"  {:016x} CatalogTest.StatRow: 30 rows\n", MakeAssetId64(CQueryableRegistry::TableOf(0u)).Value),
+		FString::Format(
+			"  {:016x} CatalogTest.PlainRow: 0 rows\n      ids alone\n",
+			MakeAssetId64(CQueryableRegistry::TableOf(3u)).Value),
+		FString::Format("      key {:016x} -> 00000000000003e8\n", MakeRowId("Row_0"))
+	})
 	{
 		EXPECT_TRUE(dump.Contains(line.View())) << line.CStr();
 	}
@@ -890,7 +1066,8 @@ TEST(CookedRegistryTest, TheTablesOfQueriesAreTheViewTheyWereWrittenFromAndTheOt
 	EXPECT_TRUE(dump.Contains("CatalogTest.PlainRow: 0 rows"));
 
 	// A file written without a view: no table, and an empty view rather than none.
-	ASSERT_TRUE(registry.MountBytes(Write(MakeSyntheticRegistry(2u)), options, "test.bin", &error)) << error.Message.CStr();
+	ASSERT_TRUE(registry.MountBytes(Write(MakeSyntheticRegistry(2u)), options, "test.bin", &error))
+		<< error.Message.CStr();
 	ASSERT_NE(registry.GetView(), nullptr);
 	EXPECT_TRUE(registry.GetView()->Types.empty() && registry.GetView()->Rows.empty());
 }
@@ -912,7 +1089,9 @@ TEST(CookedRegistryTest, TheWriterAndTheMountRefuseBundlesNamesAndTablesThatDoNo
 	};
 	const auto relicOf = [] (SCookedRegistryDesc& Desc, uint32 I) -> SCookedRecordDesc&
 	{
-		return *std::find_if(Desc.Records.begin(), Desc.Records.end(), [I] (const SCookedRecordDesc& Record) { return Record.Id == CQueryableRegistry::RelicOf(I); });
+		return *std::find_if(
+			Desc.Records.begin(), Desc.Records.end(),
+			[I] (const SCookedRecordDesc& Record) { return Record.Id == CQueryableRegistry::RelicOf(I); });
 	};
 	{
 		SCookedRegistryDesc desc = source.Desc;
@@ -945,7 +1124,9 @@ TEST(CookedRegistryTest, TheWriterAndTheMountRefuseBundlesNamesAndTablesThatDoNo
 	// Another view's tables: the file is written, and the mount compares them with its records.
 	{
 		SCookedRegistryDesc desc = source.Desc;
-		desc.Records.erase(std::find_if(desc.Records.begin(), desc.Records.end(), [] (const SCookedRecordDesc& Record) { return Record.Id == CQueryableRegistry::Handle(); }));
+		desc.Records.erase(std::find_if(
+			desc.Records.begin(), desc.Records.end(),
+			[] (const SCookedRecordDesc& Record) { return Record.Id == CQueryableRegistry::Handle(); }));
 		EXPECT_TRUE(Refuses(Write(desc), "has a TYPETABLES section"));
 	}
 	{
@@ -955,7 +1136,9 @@ TEST(CookedRegistryTest, TheWriterAndTheMountRefuseBundlesNamesAndTablesThatDoNo
 		more.Paths.clear();
 		more.PrimaryName.Clear();
 		desc.Records.push_back(more);
-		EXPECT_TRUE(Refuses(Write(desc), FString::Format("has a TYPETABLES section without the record {:016x}", MakeAssetId64(more.Id).Value)));
+		EXPECT_TRUE(Refuses(
+			Write(desc),
+			FString::Format("has a TYPETABLES section without the record {:016x}", MakeAssetId64(more.Id).Value)));
 	}
 	{
 		SCookedRegistryDesc desc = source.Desc;
@@ -965,7 +1148,8 @@ TEST(CookedRegistryTest, TheWriterAndTheMountRefuseBundlesNamesAndTablesThatDoNo
 	}
 	source.View.AddAsset(source.Types.Helmet, { SAssetId64 { 77u }, "Шолом", {} });
 	source.Desc.View = &source.View.Finish();
-	EXPECT_TRUE(Refuses(Write(source.Desc), "has a TYPETABLES section with 1 assets of CatalogTest.Helmet, and 0 records"));
+	EXPECT_TRUE(
+		Refuses(Write(source.Desc), "has a TYPETABLES section with 1 assets of CatalogTest.Helmet, and 0 records"));
 }
 
 
@@ -981,7 +1165,10 @@ std::vector<uint8> WriteKeyed ()
 	const bool bRow = reflect::CTypeRegistry::Get().Get(type)->Role == reflect::ETypeRole::TableRow;
 	SCookedRegistryDesc desc;
 	desc.Target = GetCurrentTarget();
-	desc.Types = { *DescribeCookedAssetType(EAssetTypeIndex::DataAsset), *DescribeCookedAssetType(EAssetTypeIndex::DataTable), *DescribeCookedReflectedType(type) };
+	desc.Types = {
+		*DescribeCookedAssetType(EAssetTypeIndex::DataAsset), *DescribeCookedAssetType(EAssetTypeIndex::DataTable),
+		*DescribeCookedReflectedType(type)
+	};
 	SCookedRecordDesc& record = desc.Records.emplace_back();
 	record.Id = SAssetId { MakeTestGuid(1u, 0x4E1Eu), 0u };
 	record.AssetType = bRow ? "frt.DataTable" : "frt.DataAsset";
@@ -1010,19 +1197,24 @@ template <typename THere>
 }
 }
 
+
 TEST(CookedRegistryTest, TheMountRefusesATableWhoseKeysThisExecutableDoesNotCook)
 {
 	using namespace cookedregistrytest;
 	const std::vector<uint8> keyed = WriteKeyed<SKeyed>();
-	EXPECT_TRUE(RefusesKeyed<SKeyedLess>(keyed, "was cooked with other query keys of CookTest.Keyed than this executable's: Level is not cooked here"));
+	EXPECT_TRUE(RefusesKeyed<SKeyedLess>(
+		keyed, "was cooked with other query keys of CookTest.Keyed than this executable's: Level is not cooked here"));
 	EXPECT_TRUE(RefusesKeyed<SKeyedMore>(keyed, "it has no Price, which is cooked here"));
 	EXPECT_TRUE(RefusesKeyed<SKeyedNoSum>(keyed, "Sum is no key here"));
 	EXPECT_TRUE(RefusesKeyed<SKeyedDevSum>(keyed, "Sum is not cooked here"));
 	EXPECT_TRUE(RefusesKeyed<SKeyedRealSum>(keyed, "Sum is Int64 there and Double here"));
 	EXPECT_TRUE(RefusesKeyed<SKeyedPrimary>(keyed, "its assets are primary here"));
 	EXPECT_TRUE(RefusesKeyed<SKeyed>(WriteKeyed<SKeyedPrimary>(), "its assets are not primary here"));
-	EXPECT_TRUE(RefusesKeyed<SKeyedRowPlain>(WriteKeyed<SKeyedRow>(), "of CookTest.KeyedRow than this executable's: it has the rows', which are not cooked here"));
-	EXPECT_TRUE(RefusesKeyed<SKeyedRow>(WriteKeyed<SKeyedRowPlain>(), "it has none for the rows, which meta::CookRowTags cooks here"));
+	EXPECT_TRUE(RefusesKeyed<SKeyedRowPlain>(
+		WriteKeyed<SKeyedRow>(),
+		"of CookTest.KeyedRow than this executable's: it has the rows', which are not cooked here"));
+	EXPECT_TRUE(RefusesKeyed<SKeyedRow>(
+		WriteKeyed<SKeyedRowPlain>(), "it has none for the rows, which meta::CookRowTags cooks here"));
 	// The same type again, under another TypeId perhaps; and a tool that remaps nothing reads any of them.
 	const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>() };
 	CCookedRegistry registry;
@@ -1050,7 +1242,10 @@ TEST(CookedRegistryTest, ACookedTypeThatThisExecutableDoesNotHaveIsPassedOverWhe
 		const reflect::TypeId otherType = test::CScopedTestTypes::Find<SKeyedOther>();
 		SCookedRegistryDesc desc;
 		desc.Target = GetCurrentTarget();
-		desc.Types = { *DescribeCookedAssetType(EAssetTypeIndex::DataAsset), *DescribeCookedReflectedType(keyedType), *DescribeCookedReflectedType(otherType) };
+		desc.Types = {
+			*DescribeCookedAssetType(EAssetTypeIndex::DataAsset), *DescribeCookedReflectedType(keyedType),
+			*DescribeCookedReflectedType(otherType)
+		};
 		test::CHandCatalogView view;
 		const auto add = [&] (const SAssetId& Id, reflect::TypeId Type, FStringView Key)
 		{
@@ -1076,12 +1271,16 @@ TEST(CookedRegistryTest, ACookedTypeThatThisExecutableDoesNotHaveIsPassedOverWhe
 	options.Target = GetCurrentTarget();
 	ASSERT_TRUE(registry.MountBytes(without, options, "test.bin", &error)) << error.Message.CStr();
 	// The file has the type and its table, the view has neither.
-	EXPECT_TRUE(std::any_of(registry.GetTypes().begin(), registry.GetTypes().end(),
-		[] (const SCookedType& Type) { return Type.Name == "CookTest.KeyedOther" && Type.Type == reflect::InvalidTypeId; }));
+	EXPECT_TRUE(std::any_of(registry.GetTypes().begin(), registry.GetTypes().end(), [] (const SCookedType& Type)
+	{
+		return Type.Name == "CookTest.KeyedOther" && Type.Type == reflect::InvalidTypeId;
+	}));
 	ASSERT_EQ(registry.GetView()->Types.size(), 1u);
 	EXPECT_EQ(registry.GetView()->Types[0].Type, test::CScopedTestTypes::Find<SKeyed>());
 	std::vector<SAssetId64> found;
-	ASSERT_TRUE(RunCatalogQuery(*registry.GetView(), registry, *SAssetQuery::Parse("type:CookTest.Keyed Level=5"), found, error)) << error.Message.CStr();
+	ASSERT_TRUE(RunCatalogQuery(
+		*registry.GetView(), registry, *SAssetQuery::Parse("type:CookTest.Keyed Level=5"), found, error))
+		<< error.Message.CStr();
 	EXPECT_EQ(found, std::vector<SAssetId64> { MakeAssetId64(item) });
 	FString dump;
 	registry.DumpText(dump);
@@ -1098,29 +1297,38 @@ TEST(CookedRegistryTest, TheMountRefusesACookWithoutTheTableOfATypeThatThisExecu
 	const std::vector<uint8> rows = WriteKeyed<SKeyedRow>();
 	const std::vector<uint8> noView = Write(MakeSyntheticRegistry(2u));
 	{
-		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRow>(), test::TypeDescOf<SKeyedOther>() };
+		const test::CScopedTestTypes types {
+			test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRow>(), test::TypeDescOf<SKeyedOther>()
+		};
 		ASSERT_TRUE(types.IsRegistered());
 		EXPECT_TRUE(Refuses(rows, "was cooked with other query keys of CookTest.Keyed"));
 	}
 	{
 		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedOther>() };
 		ASSERT_TRUE(types.IsRegistered());
-		EXPECT_TRUE(Refuses(keyed, "was cooked with other query keys of CookTest.KeyedOther than this executable's: it has no Rank, which is cooked here"));
+		EXPECT_TRUE(Refuses(
+			keyed,
+			"was cooked with other query keys of CookTest.KeyedOther than this executable's: it has no Rank, which is cooked here"));
 		EXPECT_TRUE(Refuses(keyed, "; package the game again (FRT.bat package)"));
 		CCookedRegistry registry;
 		SDiagnostic error;
 		SCookedMountOptions options;
 		options.Target = GetCurrentTarget();
-		EXPECT_TRUE(registry.MountBytes(noView, options, "test.bin", &error)) << "written without a view: " << error.Message.CStr();
+		EXPECT_TRUE(registry.MountBytes(noView, options, "test.bin", &error))
+			<< "written without a view: " << error.Message.CStr();
 	}
 	{
 		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRow>() };
 		ASSERT_TRUE(types.IsRegistered());
-		EXPECT_TRUE(Refuses(keyed, "of CookTest.KeyedRow than this executable's: it has none for the rows, which meta::CookRowTags cooks here"));
+		EXPECT_TRUE(Refuses(
+			keyed,
+			"of CookTest.KeyedRow than this executable's: it has none for the rows, which meta::CookRowTags cooks here"));
 	}
 	{
 		// Keys that no cook has are none to miss.
-		const test::CScopedTestTypes types { test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRowPlain>(), test::TypeDescOf<SRemapped>() };
+		const test::CScopedTestTypes types {
+			test::TypeDescOf<SKeyed>(), test::TypeDescOf<SKeyedRowPlain>(), test::TypeDescOf<SRemapped>()
+		};
 		ASSERT_TRUE(types.IsRegistered());
 		CCookedRegistry registry;
 		SDiagnostic error;
@@ -1152,15 +1360,24 @@ TEST(CookedRegistryTest, TheMountRefusesTypesOutOfOrderAndFormerNamesThatAreNotE
 	uint32 withNames = 0u;
 	for (const SCookedType& type : registry.GetTypes())
 	{
-		EXPECT_EQ(type.FormerNames.size(), type.Kind == ECookedTypeKind::Reflected && type.Name != "CatalogTest.Helmet" && type.Name != "CatalogTest.Shield" ? 2u : 0u)
+		EXPECT_EQ(
+			type.FormerNames.size(),
+			type.Kind == ECookedTypeKind::Reflected && type.Name != "CatalogTest.Helmet"
+					&& type.Name != "CatalogTest.Shield"
+				? 2u
+				: 0u)
 			<< FString(type.Name).CStr();
 		withNames += type.FormerNames.empty() ? 0u : 1u;
 	}
 	ASSERT_GE(withNames, 4u);
-	const auto typesOf = [] (std::vector<uint8>& Bytes) { return const_cast<uint8*>(SectionOf(Bytes, ECookedSection::Types).data()); };
+	const auto typesOf = [] (std::vector<uint8>& Bytes)
+	{
+		return const_cast<uint8*>(SectionOf(Bytes, ECookedSection::Types).data());
+	};
 	// The entries of two relatives of one kind, side by side: the records of each would be the other's.
 	const std::span<const SCookedType> types = registry.GetTypes();
-	const auto gear = std::find_if(types.begin(), types.end(), [] (const SCookedType& Type) { return Type.Name == "CatalogTest.Gear"; });
+	const auto gear = std::find_if(
+		types.begin(), types.end(), [] (const SCookedType& Type) { return Type.Name == "CatalogTest.Gear"; });
 	ASSERT_NE(gear, types.end());
 	const size_t gearAt = static_cast<size_t>(gear - types.begin()) * cooked_registry::TypeEntryBytes;
 	{
@@ -1181,8 +1398,10 @@ TEST(CookedRegistryTest, TheMountRefusesTypesOutOfOrderAndFormerNamesThatAreNotE
 	};
 	uint32 first = 0u;
 	std::memcpy(&first, SectionOf(good, ECookedSection::Types).data() + gearAt + 20, 4u);
-	EXPECT_TRUE(Refuses(formerOf(first + 2u, 2u), "the former names of CatalogTest.Gear are not where they belong")) << "the next type's";
-	EXPECT_TRUE(Refuses(formerOf(first, 3u), "malformed TYPES section: the former names of")) << "one of the next type's too";
+	EXPECT_TRUE(Refuses(formerOf(first + 2u, 2u), "the former names of CatalogTest.Gear are not where they belong"))
+		<< "the next type's";
+	EXPECT_TRUE(Refuses(formerOf(first, 3u), "malformed TYPES section: the former names of"))
+		<< "one of the next type's too";
 	EXPECT_TRUE(Refuses(formerOf(first, 1u), "malformed TYPES section: the former names of")) << "one is nobody's";
 	{
 		// The last type's: nothing comes after it that would be out of place.
@@ -1210,13 +1429,15 @@ public:
 	{
 		bReady = Memory != nullptr && platform::CommitVirtual(Memory, Committed);
 	}
+
 	~CGuardedFile () { platform::ReleaseVirtual(Memory, Committed + platform::GetPageSize()); }
 	CGuardedFile (const CGuardedFile&) = delete;
 	CGuardedFile& operator= (const CGuardedFile&) = delete;
 
 	[[nodiscard]] std::span<const uint8> Put (const std::vector<uint8>& File)
 	{
-		const uint64 aligned = (Size + cooked_registry::SectionAlignment - 1u) / cooked_registry::SectionAlignment * cooked_registry::SectionAlignment;
+		const uint64 aligned = (Size + cooked_registry::SectionAlignment - 1u) / cooked_registry::SectionAlignment
+			* cooked_registry::SectionAlignment;
 		uint8* const begin = Memory + (Committed - aligned);
 		std::memcpy(begin, File.data(), Size);
 		return { begin, Size };
@@ -1229,6 +1450,7 @@ private:
 	uint64 Committed;
 	uint8* Memory;
 };
+
 
 // Whether the mounted file's view points into its own sections alone.
 [[nodiscard]] bool LiesInItsSections (const SCatalogView& View, std::span<const uint8> File)
@@ -1243,8 +1465,10 @@ private:
 	{
 		for (const SCatalogTable& table : tables)
 		{
-			const ECookedSection section = table.Owner.IsValid() ? ECookedSection::RowTables : ECookedSection::TypeTables;
-			if (!inside(table.Ids, section) || (table.Owner.IsValid() ? !inside(table.KeyIds, section) : !inside(table.SubAssets, section)))
+			const ECookedSection section =
+				table.Owner.IsValid() ? ECookedSection::RowTables : ECookedSection::TypeTables;
+			if (!inside(table.Ids, section)
+				|| (table.Owner.IsValid() ? !inside(table.KeyIds, section) : !inside(table.SubAssets, section)))
 			{
 				return false;
 			}
@@ -1268,15 +1492,25 @@ SCookedRegistryDesc MakeHostileSource (const CQueryableRegistry& Source)
 	SCookedRegistryDesc desc = Source.Desc;
 	for (SCookedRecordDesc& record : desc.Records)
 	{
-		record.Paths.push_back(FString::Format("/Project/Старе{}", record.Paths.front().View().RightChop(FStringView("/Project").Len())));
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Raw, EChunkCodec::Zstd, LooseChunkAlignment, 50u, 4000u, hash::HashContent(record.DebugName.View().AsBytes()) });
+		record.Paths.push_back(
+			FString::Format("/Project/Старе{}", record.Paths.front().View().RightChop(FStringView("/Project").Len())));
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Raw, EChunkCodec::Zstd, LooseChunkAlignment, 50u, 4000u,
+			hash::HashContent(record.DebugName.View().AsBytes())
+		});
 	}
 	desc.Records.front().HardDependencies.emplace_back(MakeAssetId64(CQueryableRegistry::TableOf(0u)), true);
-	desc.Aliases = { { MakeAssetId64(SAssetId { MakeTestGuid(1u, 0xA11Au), 0u }), MakeAssetId64(CQueryableRegistry::RelicOf(1u)) },
+	desc.Aliases = {
+		{ MakeAssetId64(SAssetId { MakeTestGuid(1u, 0xA11Au), 0u }), MakeAssetId64(CQueryableRegistry::RelicOf(1u)) },
 		{ MakeAssetId64(SAssetId { MakeTestGuid(2u, 0xA11Au), 0u }), MakeAssetId64(CQueryableRegistry::TableOf(0u)) },
-		{ MakeAssetId64(SAssetId { MakeTestGuid(2u, 0xA11Au), 1000u }), MakeAssetId64(SAssetId { CQueryableRegistry::TableOf(0u).Guid, 1000u }) } };
+		{
+			MakeAssetId64(SAssetId { MakeTestGuid(2u, 0xA11Au), 1000u }),
+			MakeAssetId64(SAssetId { CQueryableRegistry::TableOf(0u).Guid, 1000u })
+		}
+	};
 	return desc;
 }
+
 
 // Mounts hostile files and reads all that a game or a tool can ask of the ones that mount.
 class CHostileReader
@@ -1285,8 +1519,12 @@ public:
 	explicit CHostileReader (size_t FileSize)
 		: Guarded(FileSize)
 	{
-		for (const FStringView text : { FStringView("type:CatalogTest.Relic Title:корона order:Power desc"), FStringView("type:CatalogTest.Gear Vendor!=smithy order:Vendor"),
-			FStringView("type:CatalogTest.Relic Traits:bright order:$PrimaryName"), FStringView("rows type:CatalogTest.StatRow Points>=3 order:Title") })
+		for (const FStringView text : {
+			FStringView("type:CatalogTest.Relic Title:корона order:Power desc"),
+			FStringView("type:CatalogTest.Gear Vendor!=smithy order:Vendor"),
+			FStringView("type:CatalogTest.Relic Traits:bright order:$PrimaryName"),
+			FStringView("rows type:CatalogTest.StatRow Points>=3 order:Title")
+		})
 		{
 			Queries.push_back(*SAssetQuery::Parse(text));
 		}
@@ -1318,17 +1556,21 @@ public:
 		{
 			std::vector<SAssetId64> ids;
 			std::vector<SRowKey> rows;
-			bAnswered = query.Records == ERecordScope::Rows ? RunCatalogQuery(*registry.GetView(), registry, query, rows, ignored)
+			bAnswered = query.Records == ERecordScope::Rows
+				? RunCatalogQuery(*registry.GetView(), registry, query, rows, ignored)
 				: RunCatalogQuery(*registry.GetView(), registry, query, ids, ignored);
 			Answers += ids.size() + rows.size();
-			ASSERT_TRUE(Mounted > 1u || (bAnswered && ids.size() + rows.size() > 0u)) << "the good file: " << ignored.Message.CStr();
+			ASSERT_TRUE(Mounted > 1u || (bAnswered && ids.size() + rows.size() > 0u))
+				<< "the good file: " << ignored.Message.CStr();
 		}
-		registry.ForEachPrimary("TestRelic", [&] (FStringView Name, SAssetId64 Id) { Answers += Name.Len() + Id.Value % 2u; });
+		registry.ForEachPrimary(
+			"TestRelic", [&] (FStringView Name, SAssetId64 Id) { Answers += Name.Len() + Id.Value % 2u; });
 		for (const uint64 id : registry.GetIds())
 		{
 			SPrimaryAssetId primary;
 			Answers += registry.GetPrimaryId(SAssetId64 { id }, primary) ? primary.Name.Len() : 0u;
-			registry.ForEachBundleMember(SAssetId64 { id }, "UI", [&] (SAssetId64 Member) { Answers += Member.Value % 2u; });
+			registry.ForEachBundleMember(
+				SAssetId64 { id }, "UI", [&] (SAssetId64 Member) { Answers += Member.Value % 2u; });
 			Answers += registry.ResolveRow(SAssetId64 { id }, "Row_7").has_value() ? 1u : 0u;
 		}
 		if (Mounted % 8u == 1u)
@@ -1359,13 +1601,18 @@ private:
 			const SAssetId64 id { Registry.GetIds()[r] };
 			const std::optional<SCatalogEntry> entry = Registry.Find(id);
 			const std::optional<SAssetId> asset = Registry.FindAssetId(id);
-			ASSERT_TRUE(entry && entry->Index == r && asset && MakeAssetId64(*asset) == id && Registry.ResolveAlias(id) == id) << "record " << r;
+			ASSERT_TRUE(
+				entry && entry->Index == r && asset && MakeAssetId64(*asset) == id && Registry.ResolveAlias(id) == id)
+				<< "record " << r;
 			const auto [first, count] = Registry.GetChunkRange(r);
-			ASSERT_TRUE(count <= chunks.size() && first <= chunks.size() - count) << "record " << r << ": chunks " << first << ", " << count;
+			ASSERT_TRUE(count <= chunks.size() && first <= chunks.size() - count)
+				<< "record " << r << ": chunks " << first << ", " << count;
 			for (uint32 c = first; c < first + count; ++c)
 			{
 				SIoChunkLocation location;
-				ASSERT_TRUE(chunks[c].Id.GetAssetId() == id && Registry.FindChunk(chunks[c].Id) == std::optional<uint32>(c)) << "chunk " << c;
+				ASSERT_TRUE(
+					chunks[c].Id.GetAssetId() == id && Registry.FindChunk(chunks[c].Id) == std::optional<uint32>(c))
+					<< "chunk " << c;
 				ASSERT_TRUE(source.Resolve(chunks[c].Id, location) && location.FileIndex == first) << "chunk " << c;
 			}
 			chunkCount += count;
@@ -1376,7 +1623,8 @@ private:
 			});
 			const FStringView name = Registry.GetDebugNameOf(r);
 			const uint8* const text = reinterpret_cast<const uint8*>(name.GetData());
-			ASSERT_TRUE(name.IsEmpty() || (text >= names.data() && text + name.Len() <= names.data() + names.size())) << "the name of record " << r;
+			ASSERT_TRUE(name.IsEmpty() || (text >= names.data() && text + name.Len() <= names.data() + names.size()))
+				<< "the name of record " << r;
 			FString copy;
 			Registry.GetDebugName(id, copy);
 			Answers += copy.Len();
@@ -1394,9 +1642,13 @@ private:
 		{
 			Answers += Registry.Find(Registry.GetPath(i).second) ? 1u : 0u;
 		}
-		for (const FStringView path : { FStringView("/Project/Реліквії/Корона 1.frt"), FStringView("/Project/Старе/Реліквії/Корона 2.frt"),
-			FStringView("/Project/Спорядження/Обладунок 0.frt#part:Handle"), FStringView("/Project/Спорядження/Обладунок 0.frt#PART:handle"),
-			FStringView("/Project/Таблиці/Таблиця 0.frt#Row_7"), FStringView("/Project/Старе/Таблиці/Таблиця 0.frt#Row_8") })
+		for (const FStringView path : {
+			FStringView("/Project/Реліквії/Корона 1.frt"), FStringView("/Project/Старе/Реліквії/Корона 2.frt"),
+			FStringView("/Project/Спорядження/Обладунок 0.frt#part:Handle"),
+			FStringView("/Project/Спорядження/Обладунок 0.frt#PART:handle"),
+			FStringView("/Project/Таблиці/Таблиця 0.frt#Row_7"),
+			FStringView("/Project/Старе/Таблиці/Таблиця 0.frt#Row_8")
+		})
 		{
 			const std::optional<SAssetId64> found = Registry.ResolvePath(path);
 			Answers += found && Registry.Find(*found) ? 1u : 0u;
@@ -1408,10 +1660,15 @@ private:
 	std::vector<SAssetQuery> Queries;
 };
 
-constexpr ECookedSection HostileSections[] = { ECookedSection::Ids, ECookedSection::Records, ECookedSection::Chunks, ECookedSection::HardDeps,
-	ECookedSection::Aliases, ECookedSection::Paths, ECookedSection::Names, ECookedSection::Bundles, ECookedSection::Types, ECookedSection::TypeTables, ECookedSection::RowTables, ECookedSection::Primary,
-	ECookedSection::Strings };
+
+constexpr ECookedSection HostileSections[] = {
+	ECookedSection::Ids, ECookedSection::Records, ECookedSection::Chunks, ECookedSection::HardDeps,
+	ECookedSection::Aliases, ECookedSection::Paths, ECookedSection::Names, ECookedSection::Bundles,
+	ECookedSection::Types, ECookedSection::TypeTables, ECookedSection::RowTables, ECookedSection::Primary,
+	ECookedSection::Strings
+};
 }
+
 
 TEST(CookedRegistryTest, AFileWithAnyOffsetOrCountChangedIsRefusedOrReadWithinItsBytes)
 {
@@ -1426,8 +1683,10 @@ TEST(CookedRegistryTest, AFileWithAnyOffsetOrCountChangedIsRefusedOrReadWithinIt
 	{
 		uint32 value = 0u;
 		std::memcpy(&value, good.data() + At, Width);
-		for (uint32 other : { 0u, 1u, 7u, value + 1u, value - 1u, value + 8u, value - 8u, value + 48u, value * 2u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFF8u, 0xFFFFFFFFu,
-			static_cast<uint32>(good.size()) })
+		for (uint32 other : {
+			0u, 1u, 7u, value + 1u, value - 1u, value + 8u, value - 8u, value + 48u, value * 2u, 0x7FFFFFFFu,
+			0x80000000u, 0xFFFFFFF8u, 0xFFFFFFFFu, static_cast<uint32>(good.size())
+		})
 		{
 			other &= Width == 2u ? 0xFFFFu : 0xFFFFFFFFu;
 			if (other == value)
@@ -1497,24 +1756,34 @@ TEST(CookedRegistryTest, AFileWithAnyOffsetOrCountChangedIsRefusedOrReadWithinIt
 	}
 	// The records' and the chunks' counts as the header and the sections have them, which agree: the sections' sizes are left to
 	// say that there are no more.
-	for (const auto& [fixed, first, last] : { std::tuple(72u, ECookedSection::Ids, ECookedSection::Records), std::tuple(80u, ECookedSection::Chunks, ECookedSection::Chunks) })
+	for (const auto& [fixed, first, last] : {
+		std::tuple(72u, ECookedSection::Ids, ECookedSection::Records),
+		std::tuple(80u, ECookedSection::Chunks, ECookedSection::Chunks)
+	})
 	{
 		uint32 value = 0u;
 		std::memcpy(&value, good.data() + fixed, 4u);
-		for (const uint32 other : { 0u, value - 1u, value + 1u, value + 2u, value * 2u, 0x10000000u, 0x7FFFFFFFu, 0xFFFFFFFFu })
+		for (const uint32 other :
+			{ 0u, value - 1u, value + 1u, value + 2u, value * 2u, 0x10000000u, 0x7FFFFFFFu, 0xFFFFFFFFu })
 		{
 			std::vector<uint8> bytes = good;
 			std::memcpy(bytes.data() + fixed, &other, 4u);
 			for (const ECookedSection kind : { first, last })
 			{
-				std::memcpy(bytes.data() + cooked_registry::HeaderFixedBytes + static_cast<uint32>(kind) * cooked_registry::SectionEntryBytes + 4u, &other, 4u);
+				std::memcpy(
+					bytes.data() + cooked_registry::HeaderFixedBytes
+						+ static_cast<uint32>(kind) * cooked_registry::SectionEntryBytes + 4u,
+					&other, 4u);
 			}
 			FixHeaderHash(bytes);
 			reader.Read(bytes);
-			ASSERT_FALSE(HasFatalFailure()) << "the header's u32 at " << fixed << " and its sections': " << value << " -> " << other;
+			ASSERT_FALSE(HasFatalFailure())
+				<< "the header's u32 at " << fixed << " and its sections': " << value << " -> " << other;
 		}
 	}
-	std::printf("[hostile] %u changed fields: %u refused, %u read\n", reader.Refused + reader.Mounted, reader.Refused, reader.Mounted);
+	std::printf(
+		"[hostile] %u changed fields: %u refused, %u read\n", reader.Refused + reader.Mounted, reader.Refused,
+		reader.Mounted);
 	EXPECT_GT(reader.Refused, reader.Mounted);
 	EXPECT_NE(reader.Answers, 0u);
 }
@@ -1564,7 +1833,8 @@ TEST(CookedRegistryTest, ACookedSubAssetIsARecordWithItsOwnChunksAndItsOwnFileHa
 	const SAssetId variant { texture.Guid, MakeSubId("variant:Linear") };
 	SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
 	desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::Texture));
-	const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
+	const std::optional<SCookedTypeDesc> reflected =
+		DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
 	ASSERT_TRUE(reflected.has_value());
 	desc.Types.push_back(*reflected);
 	const auto add = [&] (const SAssetId& Id, std::vector<FString> Paths, FStringView Header, FStringView Bulk)
@@ -1575,12 +1845,17 @@ TEST(CookedRegistryTest, ACookedSubAssetIsARecordWithItsOwnChunksAndItsOwnFileHa
 		record.Type = reflected->Name;
 		record.DebugName = Paths.front();
 		record.Paths = std::move(Paths);
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, Header.Len(), Header.Len(), hash::HashContent(Header.AsBytes()) });
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Bulk, EChunkCodec::None, LooseChunkAlignment, Bulk.Len(), Bulk.Len(),
-			hash::HashContent(Bulk.AsBytes()) });
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Header, EChunkCodec::None, 0u, Header.Len(), Header.Len(), hash::HashContent(Header.AsBytes())
+		});
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Bulk, EChunkCodec::None, LooseChunkAlignment, Bulk.Len(), Bulk.Len(),
+			hash::HashContent(Bulk.AsBytes())
+		});
 	};
 	// The variant listed first: the writer orders records by id, whatever the description's order.
-	add(variant, { FString::Format("{}#variant:Linear", File), FString::Format("{}#variant:Linear", Former) }, "variant header", "variant mips");
+	add(variant, { FString::Format("{}#variant:Linear", File), FString::Format("{}#variant:Linear", Former) },
+		"variant header", "variant mips");
 	add(texture, { FString(File), FString(Former) }, "texture header", "texture mips");
 	const std::vector<uint8> bytes = Write(desc);
 	ASSERT_FALSE(bytes.empty());
@@ -1618,7 +1893,8 @@ TEST(CookedRegistryTest, ACookedSubAssetIsARecordWithItsOwnChunksAndItsOwnFileHa
 	ASSERT_TRUE(source.OpenFile(header.FileIndex, variantFile));
 	ASSERT_TRUE(source.OpenFile(textureHeader.FileIndex, textureFile));
 	EXPECT_NE(variantFile, textureFile);
-	EXPECT_TRUE(variantFile.View().EndsWith(FString::Format("{:016x}.chunk", variantId.Value).View())) << variantFile.CStr();
+	EXPECT_TRUE(variantFile.View().EndsWith(FString::Format("{:016x}.chunk", variantId.Value).View()))
+		<< variantFile.CStr();
 
 	// PATHS: "file#label" (the fold too) and a former path with the label; the file itself; a label it does not have, or a
 	// row key's form, resolves to nothing - a texture is no table.
@@ -1631,7 +1907,9 @@ TEST(CookedRegistryTest, ACookedSubAssetIsARecordWithItsOwnChunksAndItsOwnFileHa
 
 	FString dump;
 	registry.DumpText(dump);
-	EXPECT_TRUE(dump.Contains(FString::Format("{:016x} {{{}}}#{:016x} frt.Texture", variantId.Value, variant.Guid.ToString(), variant.SubId).View()))
+	EXPECT_TRUE(dump.Contains(
+		FString::Format("{:016x} {{{}}}#{:016x} frt.Texture", variantId.Value, variant.Guid.ToString(), variant.SubId)
+			.View()))
 		<< dump.CStr();
 	EXPECT_TRUE(dump.Contains("cooked registry: format 3, ")) << dump.CStr();
 }
@@ -1648,7 +1926,8 @@ TEST(CookedRegistryTest, ASubAssetsPathResolvesByTheIdItsLabelGivesAndThenByItsO
 	const SGuid alone = MakeTestGuid(2u, 0x5AB5u);
 	SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
 	desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::Texture));
-	const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
+	const std::optional<SCookedTypeDesc> reflected =
+		DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
 	ASSERT_TRUE(reflected.has_value());
 	desc.Types.push_back(*reflected);
 	const auto add = [&] (const SGuid& Guid, FStringView IdLabel, std::vector<FString> Paths)
@@ -1665,9 +1944,11 @@ TEST(CookedRegistryTest, ASubAssetsPathResolvesByTheIdItsLabelGivesAndThenByItsO
 	const std::optional<SAssetId64> oak = add(file, "material:Oak", { FString::Format("{}#material:Oak", File) });
 	const std::optional<SAssetId64> secondOak = add(file, "material:Oak#2", {});
 	const std::optional<SAssetId64> secondSmallOak = add(file, "material:oak#2", {});
-	const std::optional<SAssetId64> renamed = add(file, "material:Before", { FString::Format("{}#material:Now", File) });
+	const std::optional<SAssetId64> renamed =
+		add(file, "material:Before", { FString::Format("{}#material:Now", File) });
 	const std::optional<SAssetId64> bark = add(alone, "material:Bark", { FString::Format("{}#material:Bark", Alone) });
-	const std::optional<SAssetId64> renamedBark = add(alone, "material:Before", { FString::Format("{}#material:Now", Alone) });
+	const std::optional<SAssetId64> renamedBark =
+		add(alone, "material:Before", { FString::Format("{}#material:Now", Alone) });
 	const std::vector<uint8> bytes = Write(desc);
 	ASSERT_FALSE(bytes.empty());
 	CCookedRegistry registry;
@@ -1715,7 +1996,8 @@ TEST(CookedRegistryTest, ARegistryOfAnotherFormatIsRefusedWithLoad005NamingFrtBa
 	{
 		std::memcpy(bytes.data() + 8, &older, 4u);
 		FixHeaderHash(bytes);
-		EXPECT_TRUE(Refuses(bytes, FString::Format("has format version {}, an older cook's; this executable reads version 3", older)));
+		EXPECT_TRUE(Refuses(
+			bytes, FString::Format("has format version {}, an older cook's; this executable reads version 3", older)));
 		EXPECT_TRUE(Refuses(bytes, "(FRT.bat package)"));
 	}
 	// A newer format is refused too, without the advice: this executable is the older one.
@@ -1751,7 +2033,8 @@ int RunCookedRegistryRemap (std::span<const FString> Arguments)
 		return 3;
 	}
 	const std::optional<SCatalogEntry> entry = registry.Find(SAssetId64 { registry.GetIds()[0] });
-	std::printf("type=%u found=%u\n", static_cast<unsigned>(test::CScopedTestTypes::Find<cookedregistrytest::SRemapped>()),
+	std::printf(
+		"type=%u found=%u\n", static_cast<unsigned>(test::CScopedTestTypes::Find<cookedregistrytest::SRemapped>()),
 		static_cast<unsigned>(entry ? entry->Type : reflect::InvalidTypeId));
 	return 0;
 }
@@ -1759,11 +2042,14 @@ int RunCookedRegistryRemap (std::span<const FString> Arguments)
 const bool GRemapChildRegistered = test::RegisterChildMode("cooked-registry-remap", &RunCookedRegistryRemap);
 }
 
+
 TEST(CookedRegistryTest, AMountInAChildProcessRemapsTypesByNameAndRefusesAChangedSchemaHash)
 {
 	ASSERT_TRUE(GRemapChildRegistered);
 	// The cooking process: a dev-only type first, so CookTest.Remapped's TypeId here differs from the child's.
-	const test::CScopedTestTypes types { test::TypeDescOf<cookedregistrytest::SDevOnly>(), test::TypeDescOf<cookedregistrytest::SRemapped>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<cookedregistrytest::SDevOnly>(), test::TypeDescOf<cookedregistrytest::SRemapped>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId cookType = test::CScopedTestTypes::Find<cookedregistrytest::SRemapped>();
 	ASSERT_NE(cookType, reflect::InvalidTypeId);
@@ -1778,7 +2064,9 @@ TEST(CookedRegistryTest, AMountInAChildProcessRemapsTypesByNameAndRefusesAChange
 		record.Id = SAssetId { MakeTestGuid(i, 0xC41Du), 0u };
 		record.AssetType = "frt.DataAsset";
 		record.Type = "CookTest.Remapped";
-		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, 8u, 8u, hash::HashContent(FString("payload!").View().AsBytes()) });
+		record.Chunks.push_back(SCookedChunkDesc {
+			EIoChunkKind::Header, EChunkCodec::None, 0u, 8u, 8u, hash::HashContent(FString("payload!").View().AsBytes())
+		});
 	}
 	const std::filesystem::path dir = MakeTempDir("перепризначення");
 	const std::filesystem::path good = dir / "Good" / CookedRegistryFileName.ToPath();
@@ -1788,21 +2076,28 @@ TEST(CookedRegistryTest, AMountInAChildProcessRemapsTypesByNameAndRefusesAChange
 	ASSERT_TRUE(platform::WriteFileBytes(changed, Write(desc)));
 
 	const std::filesystem::path self = platform::GetExecutablePath();
-	const test::SProcessResult remapped = test::RunProcess(self, std::vector<FString> { FString(test::ChildModeSwitch) + "cooked-registry-remap",
-		FString::FromPath(good) }, {}, std::chrono::seconds(60));
+	const test::SProcessResult remapped = test::RunProcess(
+		self,
+		std::vector<FString> { FString(test::ChildModeSwitch) + "cooked-registry-remap", FString::FromPath(good) }, {},
+		std::chrono::seconds(60));
 	ASSERT_EQ(remapped.ExitCode, 0) << remapped.Output.CStr() << remapped.Errors.CStr();
 	// "type=<n> found=<m>".
 	const FStringView output = remapped.Output.View().TrimStartAndEnd();
 	const uint32 space = output.Find(' ');
-	ASSERT_TRUE(output.StartsWith("type=") && space != FStringView::NotFound && output.RightChop(space + 1u).StartsWith("found="))
+	ASSERT_TRUE(
+		output.StartsWith("type=") && space != FStringView::NotFound
+		&& output.RightChop(space + 1u).StartsWith("found="))
 		<< remapped.Output.CStr();
 	const unsigned childType = static_cast<unsigned>(output.Mid(5u, space - 5u).ToInt64().value_or(-1));
 	const unsigned found = static_cast<unsigned>(output.RightChop(space + 7u).ToInt64().value_or(-2));
-	EXPECT_NE(childType, static_cast<unsigned>(cookType)) << "the child must assign another TypeId, or the remap proves nothing";
+	EXPECT_NE(childType, static_cast<unsigned>(cookType))
+		<< "the child must assign another TypeId, or the remap proves nothing";
 	EXPECT_EQ(found, childType) << "TYPES remapped by name onto the child's own TypeId";
 
-	const test::SProcessResult refused = test::RunProcess(self, std::vector<FString> { FString(test::ChildModeSwitch) + "cooked-registry-remap",
-		FString::FromPath(changed) }, {}, std::chrono::seconds(60));
+	const test::SProcessResult refused = test::RunProcess(
+		self,
+		std::vector<FString> { FString(test::ChildModeSwitch) + "cooked-registry-remap", FString::FromPath(changed) },
+		{}, std::chrono::seconds(60));
 	EXPECT_EQ(refused.ExitCode, 3) << refused.Output.CStr() << refused.Errors.CStr();
 	EXPECT_TRUE(refused.Output.Contains("LOAD005")) << refused.Output.CStr();
 	EXPECT_TRUE(refused.Output.Contains("CookTest.Remapped")) << refused.Output.CStr();
@@ -1840,9 +2135,14 @@ std::vector<uint8> WriteBenchmarkRegistry (uint32 Count, uint32 Rows, uint32& Ou
 	delta.Mounts.push_back(SMountUpsert { "Project", false, ProjectMountId });
 	const auto tags = [] (uint32 I)
 	{
-		return std::vector<STagDecl> { { "Level", STagValue::FromInt64(I % 100u) }, { "Price", STagValue::FromInt64(I * 7) }, { "Weight", STagValue::FromDouble(0.5 * I) },
-			{ "bRare", STagValue::FromBool(I % 5u == 0u) }, { "Title", STagValue::FromString(FString::Format("Item of kind {}", I % 200u)) },
-			{ "Maker", STagValue::FromName(FString::Format("Maker{}", I % 20u)) } };
+		return std::vector<STagDecl> {
+			{ "Level", STagValue::FromInt64(I % 100u) },
+			{ "Price", STagValue::FromInt64(I * 7) },
+			{ "Weight", STagValue::FromDouble(0.5 * I) },
+			{ "bRare", STagValue::FromBool(I % 5u == 0u) },
+			{ "Title", STagValue::FromString(FString::Format("Item of kind {}", I % 200u)) },
+			{ "Maker", STagValue::FromName(FString::Format("Maker{}", I % 20u)) }
+		};
 	};
 	const auto add = [&delta] (const FString& Path, const SGuid& Guid, reflect::TypeId Type) -> SRecordUpsert&
 	{
@@ -1870,7 +2170,8 @@ std::vector<uint8> WriteBenchmarkRegistry (uint32 Count, uint32 Rows, uint32& Ou
 		for (uint32 r = 0u; r < (std::min)(RowsPerTable, Rows - t * RowsPerTable); ++r)
 		{
 			const FString key = FString::Format("Row_{:03}", r);
-			record.SubEntries.emplace_back(SSubEntryDecl { key, MakeRowId(key), row }).Tags = tags(t * RowsPerTable + r);
+			record.SubEntries.emplace_back(SSubEntryDecl { key, MakeRowId(key), row }).Tags =
+				tags(t * RowsPerTable + r);
 		}
 	}
 	CRegistryStore store;
@@ -1892,9 +2193,16 @@ std::vector<uint8> WriteBenchmarkRegistry (uint32 Count, uint32 Rows, uint32& Ou
 
 // The cooked-registry mount at start-up (§8.1 step 6): Mount (the file read whole, every check, the TYPES remap, the view)
 // timed, median of five. GuardMs < 0: a design target only.
-void RunMountBenchmark (uint32 NominalAssets, uint32 NominalRows, const char* Name, double SpecMs, double GuardMs = -1.0)
+void RunMountBenchmark (
+	uint32 NominalAssets,
+	uint32 NominalRows,
+	const char* Name,
+	double SpecMs,
+	double GuardMs = -1.0)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<cookedregistrytest::SBenchItem>(), test::TypeDescOf<cookedregistrytest::SBenchItemRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<cookedregistrytest::SBenchItem>(), test::TypeDescOf<cookedregistrytest::SBenchItemRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const uint32 count = bench::FixtureSize(NominalAssets);
 	const uint32 rows = bench::FixtureSize(NominalRows);
@@ -1916,13 +2224,15 @@ void RunMountBenchmark (uint32 NominalAssets, uint32 NominalRows, const char* Na
 		ASSERT_EQ(registry.GetView()->Rows.size(), records - count);
 	}
 	std::sort(times.begin(), times.end());
-	bench::CheckBudget("[i6]", Name, times[times.size() / 2u],
+	bench::CheckBudget(
+		"[i6]", Name, times[times.size() / 2u],
 		bench::SBudget { .Spec = SpecMs, .Release = GuardMs, .Development = GuardMs }, "ms",
 		FString::Format("({} records, {} rows, {} bytes)", records, rows, bytes.size()).CStr());
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
 }
 }
+
 
 TEST(CookedRegistryTest, ThousandRecordsMountWithinTheDesignTarget)
 {

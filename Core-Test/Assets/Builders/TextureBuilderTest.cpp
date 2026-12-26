@@ -116,7 +116,9 @@ namespace
 // The Texture row's GUID (Assets/BuilderVersions.inl): a change of what the builder makes comes with a new one.
 constexpr FStringLiteral TextureRowGuid = "be9af95b73a34e3bb11b71e90bddc0a9";
 
-constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
+constexpr ETextureColorSpace Spaces[] = {
+	ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal
+};
 
 
 // ---------------- Images, written by the test ----------------
@@ -174,7 +176,8 @@ std::vector<uint8> MakePng (uint32 Width, uint32 Height, std::span<const uint8> 
 		zlib.push_back(at + length == raw.size() ? 1u : 0u);
 		AppendLe(zlib, length, 2u);
 		AppendLe(zlib, ~length & 0xFFFFu, 2u);
-		zlib.insert(zlib.end(), raw.begin() + static_cast<ptrdiff_t>(at), raw.begin() + static_cast<ptrdiff_t>(at + length));
+		zlib.insert(
+			zlib.end(), raw.begin() + static_cast<ptrdiff_t>(at), raw.begin() + static_cast<ptrdiff_t>(at + length));
 		at += length;
 		if (length == 0u)
 		{
@@ -305,6 +308,7 @@ SResolvedSettings SpaceSettings (ETextureColorSpace Space)
 	return MakeSettings({ { "ColorSpace", GetTextureColorSpaceName(Space) } });
 }
 
+
 // A build context over Source for the asset at MountPath (a `#label` suffix and a SubId for a sub-asset), recording what
 // the builder reads; IsCancelled answers true from poll CancelAfter + 1 on (never when negative).
 class CTextureContext final : public IBuildContext
@@ -312,36 +316,88 @@ class CTextureContext final : public IBuildContext
 public:
 	CTextureContext (std::vector<uint8> InSource, FStringView Label = FStringView())
 		: Source(std::move(InSource))
-		, Path(Label.IsEmpty() ? FString("/Project/Текстури/Камінь.png") : FString::Format("/Project/Текстури/Камінь.png#{}", Label))
+		, Path(
+			Label.IsEmpty()
+				? FString("/Project/Текстури/Камінь.png")
+				: FString::Format("/Project/Текстури/Камінь.png#{}", Label))
 	{
-		Asset.Id = SAssetId { *SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"), Label.IsEmpty() ? 0u : MakeSubId(Label) };
+		Asset.Id =
+			SAssetId { *SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"), Label.IsEmpty() ? 0u : MakeSubId(Label) };
 		Asset.Id64 = MakeAssetId64(Asset.Id);
 		Asset.MountPath = Path.View();
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
-	std::span<const uint8> ReadSource () override { ++SourceReads; return Source; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { ++OtherInputs; return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { ++OtherInputs; return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { ++OtherInputs; return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { ++OtherInputs; return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { ++OtherInputs; return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { ++Polls; return CancelAfter >= 0 && Polls > static_cast<uint32>(CancelAfter); }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	virtual std::span<const uint8> ReadSource () override
+	{
+		++SourceReads;
+		return Source;
+	}
+
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView) override
+	{
+		++OtherInputs;
+		return reflect::InvalidTypeId;
+	}
+
+	virtual SAssetId ResolvePath (FStringView, FStringView) override
+	{
+		++OtherInputs;
+		return SAssetId {};
+	}
+
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override
+	{
+		++OtherInputs;
+		return 0u;
+	}
+
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return false;
+	}
+
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+
+	virtual bool IsCancelled () const override
+	{
+		++Polls;
+		return CancelAfter >= 0 && Polls > static_cast<uint32>(CancelAfter);
+	}
+
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
 	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap. M9c (decision 11): a
 	// builder whose record has no Translate step never asks for an intermediate, so a call counts as another input.
-	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	virtual EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
 	{
 		++OtherInputs;
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
@@ -349,15 +405,12 @@ public:
 	}
 
 	// M9c (decision 50): no tool runs here, and the record has no Translate step.
-	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	virtual EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
 	{
 		return EInputResult::Missing;
 	}
 
-	bool HasTranslate () const override
-	{
-		return false;
-	}
+	virtual bool HasTranslate () const override { return false; }
 
 	std::vector<uint8> Source;
 	FString Path;
@@ -370,12 +423,14 @@ public:
 	int32 CancelAfter = -1;
 };
 
+
 struct SDirect
 {
 	EBuildResult Result = EBuildResult::Failed;
 	SBuildOutputs Out;
 	std::vector<SDiagnostic> Diagnostics;
 };
+
 
 SDirect BuildDirect (std::vector<uint8> Source, const SResolvedSettings& Settings, FStringView Label = FStringView())
 {
@@ -393,7 +448,9 @@ FString Describe (const std::vector<SDiagnostic>& Diagnostics)
 	FString text;
 	for (const SDiagnostic& diagnostic : Diagnostics)
 	{
-		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(diagnostic.Code), diagnostic.Subject, diagnostic.FieldPath, diagnostic.Message);
+		text.AppendFormat(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(diagnostic.Code), diagnostic.Subject, diagnostic.FieldPath,
+			diagnostic.Message);
 	}
 	return text;
 }
@@ -411,7 +468,10 @@ STextureMips KernelMips (std::span<const uint8> File, ETextureColorSpace Space, 
 
 std::vector<uint32> BitsOf (const float (&Color)[4])
 {
-	return { std::bit_cast<uint32>(Color[0]), std::bit_cast<uint32>(Color[1]), std::bit_cast<uint32>(Color[2]), std::bit_cast<uint32>(Color[3]) };
+	return {
+		std::bit_cast<uint32>(Color[0]), std::bit_cast<uint32>(Color[1]), std::bit_cast<uint32>(Color[2]),
+		std::bit_cast<uint32>(Color[3])
+	};
 }
 
 /**
@@ -419,7 +479,10 @@ std::vector<uint32> BitsOf (const float (&Color)[4])
  * (a band's rows) copied to the footprint's offset at its pitch (ComputeTextureFootprints gives offsets and pitches; the WARP
  * test proves them D3D12's). What the builder's value must equal byte for byte, padding included.
  */
-std::vector<uint8> LayOut (const STexturePlan& Plan, const STextureChunk& Chunk, const std::vector<std::vector<uint8>>& Tight)
+std::vector<uint8> LayOut (
+	const STexturePlan& Plan,
+	const STextureChunk& Chunk,
+	const std::vector<std::vector<uint8>>& Tight)
 {
 	std::vector<uint8> out(static_cast<size_t>(Chunk.RawSize), 0u);
 	std::vector<STextureFootprint> footprints(Chunk.MipCount);
@@ -434,10 +497,13 @@ std::vector<uint8> LayOut (const STexturePlan& Plan, const STextureChunk& Chunk,
 			const size_t at = static_cast<size_t>(footprint.Offset) + static_cast<size_t>(row) * footprint.RowPitch;
 			if (at + footprint.RowBytes > out.size())
 			{
-				ADD_FAILURE() << "row " << row << " of mip " << Chunk.Mip + i << " lies past the chunk's " << out.size() << " bytes";
+				ADD_FAILURE() << "row " << row << " of mip " << Chunk.Mip + i << " lies past the chunk's " << out.size()
+					<< " bytes";
 				return out;
 			}
-			std::memcpy(out.data() + at, Tight[Chunk.Mip + i].data() + static_cast<size_t>(first + row) * footprint.RowBytes, footprint.RowBytes);
+			std::memcpy(
+				out.data() + at, Tight[Chunk.Mip + i].data() + static_cast<size_t>(first + row) * footprint.RowBytes,
+				footprint.RowBytes);
 		}
 	}
 	return out;
@@ -448,7 +514,10 @@ std::vector<uint8> LayOut (const STexturePlan& Plan, const STextureChunk& Chunk,
  * the names (when Names is given), the header's payload, every chunk's size and bytes (LayOut), and each mip taken back out
  * of the layout (ReadTextureMipTight). Returns the plan.
  */
-STexturePlan ExpectTexture (std::span<const std::vector<uint8>> Values, const std::vector<FString>* Names, const STextureMips& Mips,
+STexturePlan ExpectTexture (
+	std::span<const std::vector<uint8>> Values,
+	const std::vector<FString>* Names,
+	const STextureMips& Mips,
 	ETextureColorSpace Space)
 {
 	STexturePlan plan;
@@ -467,7 +536,8 @@ STexturePlan ExpectTexture (std::span<const std::vector<uint8>> Values, const st
 	EXPECT_EQ(header.Height, Mips.Height);
 	EXPECT_EQ(header.GetMipCount(), Mips.Mips.size());
 	EXPECT_EQ(header.ArraySize, 1u);
-	EXPECT_EQ(std::vector<uint32>(std::begin(header.MeanColorBits), std::end(header.MeanColorBits)), BitsOf(Mips.MeanColor))
+	EXPECT_EQ(
+		std::vector<uint32>(std::begin(header.MeanColorBits), std::end(header.MeanColorBits)), BitsOf(Mips.MeanColor))
 		<< "the mean colour's bits are the kernel's";
 	uint64 tight = 0u;
 	for (const std::vector<uint8>& mip : Mips.Mips)
@@ -475,7 +545,9 @@ STexturePlan ExpectTexture (std::span<const std::vector<uint8>> Values, const st
 		tight += mip.size();
 	}
 	EXPECT_EQ(header.TightBytes, tight);
-	EXPECT_EQ(header.FootprintBytes, ComputeTextureFootprints(Mips.Width, Mips.Height, 0u, static_cast<uint32>(Mips.Mips.size()), {}));
+	EXPECT_EQ(
+		header.FootprintBytes,
+		ComputeTextureFootprints(Mips.Width, Mips.Height, 0u, static_cast<uint32>(Mips.Mips.size()), {}));
 	std::vector<std::span<const uint8>> bulk;
 	for (size_t i = 0u; i < plan.Chunks.size(); ++i)
 	{
@@ -485,10 +557,11 @@ STexturePlan ExpectTexture (std::span<const std::vector<uint8>> Values, const st
 		{
 			EXPECT_EQ((*Names)[i + 1u], GetTextureChunkName(chunk));
 		}
-		EXPECT_EQ(value.size(), chunk.RawSize) << GetTextureChunkName(chunk).CStr() << ": a chunk is its footprint total";
+		EXPECT_EQ(value.size(), chunk.RawSize)
+			<< GetTextureChunkName(chunk).CStr() << ": a chunk is its footprint total";
 		EXPECT_LE(value.size(), TextureChunkMaxBytes);
-		EXPECT_TRUE(value == LayOut(plan, chunk, Mips.Mips)) << GetTextureChunkName(chunk).CStr()
-			<< ": not the kernel's rows at the footprints, padding zero";
+		EXPECT_TRUE(value == LayOut(plan, chunk, Mips.Mips))
+			<< GetTextureChunkName(chunk).CStr() << ": not the kernel's rows at the footprints, padding zero";
 		bulk.emplace_back(value);
 	}
 	for (uint32 mip = 0u; mip < plan.MipCount; ++mip)
@@ -523,12 +596,14 @@ std::vector<FString> NamesOf (const SBuildOutputs& Out)
 
 // ---------------- A KeyBlob read back (the format of Assets/KeyWriter.h) ----------------
 
+
 struct SKeyField
 {
-	FString Path;                 // "Settings.ColorSpace"
+	FString Path;   // "Settings.ColorSpace"
 	EKeyFieldType Type = EKeyFieldType::Str;
-	std::vector<uint8> Value;     // after any length prefix; empty for a record
+	std::vector<uint8> Value;   // after any length prefix; empty for a record
 };
+
 
 bool ReadVarint (std::span<const uint8> Bytes, size_t& Position, uint64& Out)
 {
@@ -571,39 +646,39 @@ bool DecodeRecord (std::span<const uint8> Bytes, size_t& Position, FStringView P
 		uint64 size = 0u;
 		switch (field.Type)
 		{
-		case EKeyFieldType::Str:
-		case EKeyFieldType::Enum:
-		case EKeyFieldType::Bytes:
-			if (!ReadVarint(Bytes, Position, size))
+			case EKeyFieldType::Str:
+			case EKeyFieldType::Enum:
+			case EKeyFieldType::Bytes:
+				if (!ReadVarint(Bytes, Position, size))
+				{
+					return false;
+				}
+				break;
+			case EKeyFieldType::Guid: size = 16u; break;
+			case EKeyFieldType::Hash160: size = 20u; break;
+			case EKeyFieldType::U64:
+			case EKeyFieldType::I64:
+			case EKeyFieldType::F64: size = 8u; break;
+			case EKeyFieldType::F32: size = 4u; break;
+			case EKeyFieldType::Bool: size = 1u; break;
+			case EKeyFieldType::Record:
 			{
-				return false;
+				const FString path = field.Path;
+				Out.push_back(std::move(field));
+				if (!DecodeRecord(Bytes, Position, path.View(), Out))
+				{
+					return false;
+				}
+				continue;
 			}
-			break;
-		case EKeyFieldType::Guid: size = 16u; break;
-		case EKeyFieldType::Hash160: size = 20u; break;
-		case EKeyFieldType::U64:
-		case EKeyFieldType::I64:
-		case EKeyFieldType::F64: size = 8u; break;
-		case EKeyFieldType::F32: size = 4u; break;
-		case EKeyFieldType::Bool: size = 1u; break;
-		case EKeyFieldType::Record:
-		{
-			const FString path = field.Path;
-			Out.push_back(std::move(field));
-			if (!DecodeRecord(Bytes, Position, path.View(), Out))
-			{
-				return false;
-			}
-			continue;
-		}
-		default:
-			return false;
+			default: return false;
 		}
 		if (Position + size > Bytes.size())
 		{
 			return false;
 		}
-		field.Value.assign(Bytes.begin() + static_cast<ptrdiff_t>(Position), Bytes.begin() + static_cast<ptrdiff_t>(Position + size));
+		field.Value.assign(
+			Bytes.begin() + static_cast<ptrdiff_t>(Position), Bytes.begin() + static_cast<ptrdiff_t>(Position + size));
 		Position += static_cast<size_t>(size);
 		Out.push_back(std::move(field));
 	}
@@ -622,17 +697,17 @@ FStringLiteral TypeName (EKeyFieldType Type)
 {
 	switch (Type)
 	{
-	case EKeyFieldType::Str: return "Str";
-	case EKeyFieldType::Guid: return "Guid";
-	case EKeyFieldType::Record: return "Record";
-	case EKeyFieldType::Hash160: return "Hash160";
-	case EKeyFieldType::U64: return "U64";
-	case EKeyFieldType::I64: return "I64";
-	case EKeyFieldType::Bool: return "Bool";
-	case EKeyFieldType::F32: return "F32";
-	case EKeyFieldType::F64: return "F64";
-	case EKeyFieldType::Enum: return "Enum";
-	case EKeyFieldType::Bytes: return "Bytes";
+		case EKeyFieldType::Str: return "Str";
+		case EKeyFieldType::Guid: return "Guid";
+		case EKeyFieldType::Record: return "Record";
+		case EKeyFieldType::Hash160: return "Hash160";
+		case EKeyFieldType::U64: return "U64";
+		case EKeyFieldType::I64: return "I64";
+		case EKeyFieldType::Bool: return "Bool";
+		case EKeyFieldType::F32: return "F32";
+		case EKeyFieldType::F64: return "F64";
+		case EKeyFieldType::Enum: return "Enum";
+		case EKeyFieldType::Bytes: return "Bytes";
 	}
 	return "?";
 }
@@ -646,7 +721,10 @@ std::vector<FString> DescribeFields (const std::vector<SKeyField>& Fields)
 		FString line = FString::Format("{} {}", field.Path, TypeName(field.Type));
 		if (field.Type == EKeyFieldType::Str || field.Type == EKeyFieldType::Enum)
 		{
-			line.AppendFormat("={}", FStringView(reinterpret_cast<const char*>(field.Value.data()), static_cast<uint32>(field.Value.size())));
+			line.AppendFormat(
+				"={}",
+				FStringView(
+					reinterpret_cast<const char*>(field.Value.data()), static_cast<uint32>(field.Value.size())));
 		}
 		lines.push_back(std::move(line));
 	}
@@ -706,7 +784,8 @@ TEST(TextureBuilderTest, EachSpacesChunksAreTheKernelsMipsInTheFootprintLayoutAn
 		EXPECT_TRUE(direct.Diagnostics.empty()) << Describe(direct.Diagnostics).CStr();
 		EXPECT_TRUE(direct.Out.Tags.empty()) << "no registry tag before M11 (decision 14)";
 		const std::vector<FString> names = NamesOf(direct.Out);
-		EXPECT_EQ(names, (std::vector<FString> { "Header", "Mip0", "Mip1", "Tail" })) << "300x200: mips 0 and 1 have chunks of their own";
+		EXPECT_EQ(names, (std::vector<FString> { "Header", "Mip0", "Mip1", "Tail" }))
+			<< "300x200: mips 0 and 1 have chunks of their own";
 		ASSERT_FALSE(direct.Out.Values.empty());
 		EXPECT_EQ(direct.Out.Values[0].Destination, EOutputDestination::Cpu);
 		for (size_t i = 1u; i < direct.Out.Values.size(); ++i)
@@ -756,7 +835,9 @@ TEST(TextureBuilderTest, A2049x2048TgaGivesTwoBandsWhoseRowsReassembleTheMip)
 		{
 			const uint8* at = band->data() + static_cast<size_t>(row) * pitch;
 			reassembled.insert(reassembled.end(), at, at + rowBytes);
-			EXPECT_TRUE(row + 1u == rows || std::all_of(at + rowBytes, at + pitch, [] (uint8 Byte) { return Byte == 0u; })) << "row padding zero";
+			EXPECT_TRUE(
+				row + 1u == rows || std::all_of(at + rowBytes, at + pitch, [] (uint8 Byte) { return Byte == 0u; }))
+				<< "row padding zero";
 		}
 	}
 	EXPECT_TRUE(reassembled == texels) << "the bands' rows reassemble mip 0";
@@ -768,7 +849,8 @@ TEST(TextureBuilderTest, A2049x2048TgaGivesTwoBandsWhoseRowsReassembleTheMip)
 	EXPECT_EQ(header.Mips[0].RowsPerBand, rowsPerBand);
 	EXPECT_EQ(header.Mips[0].FirstBulk, 0u);
 	EXPECT_EQ(header.Mips[1].FirstBulk, 2u);
-	(void)ExpectTexture(ValuesOf(direct.Out), &names, KernelMips(tga, ETextureColorSpace::Srgb), ETextureColorSpace::Srgb);
+	(void)ExpectTexture(
+		ValuesOf(direct.Out), &names, KernelMips(tga, ETextureColorSpace::Srgb), ETextureColorSpace::Srgb);
 }
 
 // Decision 23: every mip of a 64x64 image has a footprint under 64 KiB, so it is a Header and one Tail.
@@ -782,7 +864,8 @@ TEST(TextureBuilderTest, A64x64ImageIsAHeaderAndATailOnly)
 	ASSERT_EQ(direct.Out.Values.size(), 2u);
 	EXPECT_EQ(direct.Out.Values[1].Bytes.size(), ComputeTextureFootprints(64u, 64u, 0u, 7u, {}));
 	const std::vector<FString> names = NamesOf(direct.Out);
-	(void)ExpectTexture(ValuesOf(direct.Out), &names, KernelMips(png, ETextureColorSpace::Srgb), ETextureColorSpace::Srgb);
+	(void)ExpectTexture(
+		ValuesOf(direct.Out), &names, KernelMips(png, ETextureColorSpace::Srgb), ETextureColorSpace::Srgb);
 }
 
 // Decision 22: MaxSize drops whole top mips of the full box chain until mip 0 fits on both axes (no resize filter), so
@@ -803,7 +886,8 @@ TEST(TextureBuilderTest, MaxSizeStartsAtTheChainsMipThatFitsAndMipsNoneKeepsMip0
 	EXPECT_EQ(header.Width, 512u);
 	EXPECT_EQ(header.Height, 512u);
 	EXPECT_EQ(header.GetMipCount(), 10u);
-	EXPECT_EQ(std::vector<uint32>(std::begin(header.MeanColorBits), std::end(header.MeanColorBits)), BitsOf(full.MeanColor));
+	EXPECT_EQ(
+		std::vector<uint32>(std::begin(header.MeanColorBits), std::end(header.MeanColorBits)), BitsOf(full.MeanColor));
 	STextureMips expected;
 	expected.Width = 512u;
 	expected.Height = 512u;
@@ -829,7 +913,8 @@ TEST(TextureBuilderTest, MaxSizeStartsAtTheChainsMipThatFitsAndMipsNoneKeepsMip0
 	ASSERT_TRUE(ReadCookedTextureHeader(one.Out.Values[0].Bytes, header, error)) << error.CStr();
 	EXPECT_EQ(header.GetMipCount(), 1u);
 	EXPECT_EQ(header.Width, 1024u);
-	EXPECT_EQ(std::vector<uint32>(std::begin(header.MeanColorBits), std::end(header.MeanColorBits)), BitsOf(full.MeanColor))
+	EXPECT_EQ(
+		std::vector<uint32>(std::begin(header.MeanColorBits), std::end(header.MeanColorBits)), BitsOf(full.MeanColor))
 		<< "the mean colour is the full chain's";
 	STextureMips mip0;
 	mip0.Width = 1024u;
@@ -850,8 +935,8 @@ TEST(TextureBuilderTest, AVariantSubAssetBuildsInItsLabelsSpace)
 		const SDirect direct = BuildDirect(png, SpaceSettings(ETextureColorSpace::Srgb), TextureVariantLabel(space));
 		ASSERT_EQ(direct.Result, EBuildResult::Ok) << Describe(direct.Diagnostics).CStr();
 		const SDirect main = BuildDirect(png, SpaceSettings(space));
-		EXPECT_TRUE(ValuesOf(direct.Out) == ValuesOf(main.Out)) << TextureVariantLabel(space).ToStdString()
-			<< " builds as the main asset in that space";
+		EXPECT_TRUE(ValuesOf(direct.Out) == ValuesOf(main.Out))
+			<< TextureVariantLabel(space).ToStdString() << " builds as the main asset in that space";
 	}
 }
 
@@ -870,15 +955,39 @@ TEST(TextureBuilderTest, BadSettingsAnUndecodableImageATooLargeImageAndAStrangeS
 		FStringView Message;
 	};
 	const SCase cases[] = {
-		{ "a negative MaxSize", png, MakeSettings({ { "MaxSize", "-1" } }), {}, "Settings.MaxSize", "MaxSize '-1' is no size" },
-		{ "an unknown Mips", png, MakeSettings({ { "Mips", "Kaiser" } }), {}, "Settings.Mips", "Mips 'Kaiser' is neither Box nor None" },
-		{ "an unknown Compression", png, MakeSettings({ { "Compression", "Bc7" } }), {}, "Settings.Compression", "Compression 'Bc7'" },
-		{ "an unknown ColorSpace", png, MakeSettings({ { "ColorSpace", "Purple" } }), {}, "Settings.ColorSpace", "ColorSpace 'Purple'" },
-		{ "bytes no image", { 'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e' }, MakeSettings(), {}, "",
-			"stb_image cannot decode the image" },
+		{
+			"a negative MaxSize", png, MakeSettings({ { "MaxSize", "-1" } }), {}, "Settings.MaxSize",
+			"MaxSize '-1' is no size"
+		},
+		{
+			"an unknown Mips", png, MakeSettings({ { "Mips", "Kaiser" } }), {}, "Settings.Mips",
+			"Mips 'Kaiser' is neither Box nor None"
+		},
+		{
+			"an unknown Compression", png, MakeSettings({ { "Compression", "Bc7" } }), {}, "Settings.Compression",
+			"Compression 'Bc7'"
+		},
+		{
+			"an unknown ColorSpace", png, MakeSettings({ { "ColorSpace", "Purple" } }), {}, "Settings.ColorSpace",
+			"ColorSpace 'Purple'"
+		},
+		{
+			"bytes no image",
+			{ 'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e' },
+			MakeSettings(),
+			{},
+			"",
+			"stb_image cannot decode the image"
+		},
 		{ "an empty file", {}, MakeSettings(), {}, "", "stb_image cannot decode 0 bytes" },
-		{ "16385 texels wide", MakeTga(16385u, 1u, MakeNoise(16385u, 1u, 7u)), MakeSettings(), {}, "", "larger than 16384 on a side" },
-		{ "a sub-asset of another label", png, MakeSettings(), "mesh:Other", "", "sub-asset 'mesh:Other' is no variant" },
+		{
+			"16385 texels wide", MakeTga(16385u, 1u, MakeNoise(16385u, 1u, 7u)), MakeSettings(), {}, "",
+			"larger than 16384 on a side"
+		},
+		{
+			"a sub-asset of another label", png, MakeSettings(), "mesh:Other", "",
+			"sub-asset 'mesh:Other' is no variant"
+		},
 	};
 	for (const SCase& c : cases)
 	{
@@ -907,10 +1016,12 @@ TEST(TextureBuilderTest, ATooLargeImageFailsBeforeItsMipsUnlessMaxSizeCutsItToFi
 		SCOPED_TRACE(maxSize.ToStdString());
 		CTextureContext context(tga);
 		SBuildOutputs out;
-		EXPECT_EQ(GetTextureBuilder().Build(context, MakeSettings({ { "MaxSize", maxSize } }), out), EBuildResult::Failed);
+		EXPECT_EQ(
+			GetTextureBuilder().Build(context, MakeSettings({ { "MaxSize", maxSize } }), out), EBuildResult::Failed);
 		ASSERT_EQ(context.Diagnostics.size(), 1u) << Describe(context.Diagnostics).CStr();
 		EXPECT_EQ(context.Diagnostics[0].Code, Build001);
-		EXPECT_TRUE(context.Diagnostics[0].Message.Contains("a 16385x1 texture is larger than 16384 on a side")) << context.Diagnostics[0].Message.CStr();
+		EXPECT_TRUE(context.Diagnostics[0].Message.Contains("a 16385x1 texture is larger than 16384 on a side"))
+			<< context.Diagnostics[0].Message.CStr();
 		EXPECT_EQ(context.Polls, 2u) << "polled before the read and after the decode, then refused: not after the mips";
 		EXPECT_TRUE(out.Values.empty());
 	}
@@ -936,14 +1047,16 @@ TEST(TextureBuilderTest, IsCancelledIsPolledBetweenChunksAndACancelAtAnyPollRetu
 		SBuildOutputs out;
 		ASSERT_EQ(GetTextureBuilder().Build(context, MakeSettings(), out), EBuildResult::Ok);
 		polls = context.Polls;
-		EXPECT_GE(polls, 3u + 3u) << "before the read, after the decode, after the mips, and before each of the 3 chunks";
+		EXPECT_GE(polls, 3u + 3u)
+			<< "before the read, after the decode, after the mips, and before each of the 3 chunks";
 	}
 	for (uint32 cancelAt = 0u; cancelAt < polls; ++cancelAt)
 	{
 		CTextureContext context(png);
 		context.CancelAfter = static_cast<int32>(cancelAt);
 		SBuildOutputs out;
-		EXPECT_EQ(GetTextureBuilder().Build(context, MakeSettings(), out), EBuildResult::Cancelled) << "cancelled at poll " << cancelAt;
+		EXPECT_EQ(GetTextureBuilder().Build(context, MakeSettings(), out), EBuildResult::Cancelled)
+			<< "cancelled at poll " << cancelAt;
 		EXPECT_TRUE(context.Diagnostics.empty());
 	}
 }
@@ -957,7 +1070,8 @@ TEST(TextureBuilderTest, TheKeySchemaIsFrozenEachFieldOutAtItsBaselineAndVariant
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	EXPECT_TRUE(KeySettingsOf(MakeSettings()).empty()) << "every field at its baseline: an empty Settings record";
 	EXPECT_TRUE(KeySettingsOf(SResolvedSettings {}).empty()) << "no settings resolved: the defaults, an empty record";
-	EXPECT_TRUE(KeySettingsOf(MakeSettings({ { "Variants", "Linear Normal" } })).empty()) << "Variants is never a key field";
+	EXPECT_TRUE(KeySettingsOf(MakeSettings({ { "Variants", "Linear Normal" } })).empty())
+		<< "Variants is never a key field";
 
 	struct SField
 	{
@@ -973,24 +1087,32 @@ TEST(TextureBuilderTest, TheKeySchemaIsFrozenEachFieldOutAtItsBaselineAndVariant
 		{ "MaxSize", "I64", "0", "512" },
 		{ "Mips", "Enum", "Box", "None" },
 	};
-	std::initializer_list<std::pair<FStringView, FStringView>> all = { { Golden[0].Field, Golden[0].Other }, { Golden[1].Field, Golden[1].Other }, { Golden[2].Field, Golden[2].Other },
-		{ Golden[3].Field, Golden[3].Other }, { "Variants", "Linear" } };
+	std::initializer_list<std::pair<FStringView, FStringView>> all = {
+		{ Golden[0].Field, Golden[0].Other },
+		{ Golden[1].Field, Golden[1].Other },
+		{ Golden[2].Field, Golden[2].Other },
+		{ Golden[3].Field, Golden[3].Other },
+		{ "Variants", "Linear" }
+	};
 	const std::vector<FString> written = KeySettingsOf(MakeSettings(all));
 	ASSERT_EQ(written.size(), std::size(Golden));
 	for (size_t i = 0u; i < std::size(Golden); ++i)
 	{
 		const SField& field = Golden[i];
-		const FString expected = field.Type == FStringView("I64") ? FString::Format("{} {}", field.Field, field.Type)
+		const FString expected = field.Type == FStringView("I64")
+			? FString::Format("{} {}", field.Field, field.Type)
 			: FString::Format("{} {}={}", field.Field, field.Type, field.Other);
 		EXPECT_EQ(written[i], expected);
-		EXPECT_TRUE(KeySettingsOf(MakeSettings({ { field.Field, field.Baseline } })).empty()) << FString(field.Field).CStr() << " at its baseline";
+		EXPECT_TRUE(KeySettingsOf(MakeSettings({ { field.Field, field.Baseline } })).empty())
+			<< FString(field.Field).CStr() << " at its baseline";
 		EXPECT_EQ(KeySettingsOf(MakeSettings({ { field.Field, field.Other } })), std::vector<FString> { expected });
 	}
 	{
 		CKeyWriter key;
 		key.WriteI64("MaxSize", 512);
 		CKeyWriter texture;
-		GetTextureBuilder().WriteKeySettings(MakeSettings({ { "MaxSize", "512" } }), STargetView { "D3D12", "Win64-D3D12" }, texture);
+		GetTextureBuilder().WriteKeySettings(
+			MakeSettings({ { "MaxSize", "512" } }), STargetView { "D3D12", "Win64-D3D12" }, texture);
 		EXPECT_EQ(texture.Finish(), key.Finish()) << "MaxSize as a signed 64-bit integer";
 	}
 
@@ -1015,10 +1137,13 @@ TEST(TextureBuilderTest, TheKeySchemaIsFrozenEachFieldOutAtItsBaselineAndVariant
 	}
 	// 5 fields, by name: BuildSystem = the build system's GUID; Builder = "Texture"; Settings = an empty record; Target =
 	// { Rhi = "D3D12" }; Version = the Texture row's GUID.
-	const FString golden = FString::Format("05" "020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235" "01074275696c646572" "0754657874757265"
-		"030853657474696e6773" "00" "0306546172676574" "01" "0103526869" "054433443132" "020756657273696f6e" "{}", FStringView(TextureRowGuid));
+	const FString golden = FString::Format(
+		"05" "020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235" "01074275696c646572" "0754657874757265"
+		"030853657474696e6773" "00" "0306546172676574" "01" "0103526869" "054433443132" "020756657273696f6e" "{}",
+		FStringView(TextureRowGuid));
 	EXPECT_EQ(hex, golden) << hex.CStr();
 }
+
 
 namespace
 {
@@ -1035,13 +1160,15 @@ FString HashFixedBuilds ()
 		EXPECT_EQ(direct.Result, EBuildResult::Ok) << Describe(direct.Diagnostics).CStr();
 		for (const SBuildOutputValue& value : direct.Out.Values)
 		{
-			hasher.Update(std::span<const uint8>(reinterpret_cast<const uint8*>(value.Name.GetData()), value.Name.Len()));
+			hasher.Update(
+				std::span<const uint8>(reinterpret_cast<const uint8*>(value.Name.GetData()), value.Name.Len()));
 			hasher.Update(std::span<const uint8>(value.Bytes));
 		}
 	}
 	return hasher.Finalize().ToString();
 }
 }
+
 
 // The DDC is shared by every configuration on the machine, and a key holds no configuration: a value a Debug host builds
 // and one a Development host builds must be the same bytes, or the two would serve each other's (§7.7). Both suites build
@@ -1057,10 +1184,13 @@ TEST(TextureBuilderTest, TheSameImageBuildsTheSameBytesInDebugAndDevelopment)
 
 // ---------------- Through the build service ----------------
 
+
 namespace
 {
 constexpr const char* ImageGuid = "0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d";
-constexpr const char* OtherGuids[] = { "1b2c3d4e5f604b7c9d8e0f1a2b3c4d5e", "2c3d4e5f60714c8dae9f102b3c4d5e6f", "3d4e5f6071824d9ebfa0213c4d5e6f70" };
+constexpr const char* OtherGuids[] = {
+	"1b2c3d4e5f604b7c9d8e0f1a2b3c4d5e", "2c3d4e5f60714c8dae9f102b3c4d5e6f", "3d4e5f6071824d9ebfa0213c4d5e6f70"
+};
 constexpr FStringLiteral ImageRelative = "Текстури/Камінь.png";
 constexpr FStringLiteral ImagePath = "/Project/Текстури/Камінь.png";
 constexpr FStringLiteral ImageFolder = "/Project/Текстури";
@@ -1077,7 +1207,8 @@ SAssetId64 IdOf (const char* Guid, FStringView Label = FStringView())
 
 std::vector<uint8> TextBytes (FStringView Text)
 {
-	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+	return std::vector<uint8>(
+		reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 }
 
 // The builder's runs per step (the service's ReadSource hook), by the step's asset text ("<guid>" or "<guid>#<sub>").
@@ -1115,10 +1246,11 @@ uint32 TotalRuns ()
 	return total;
 }
 
+
 class TextureBuildServiceTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the Texture builder and the build service are dev tools: Release builds no asset";
@@ -1132,7 +1264,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Services.clear();
 		Chunks.clear();
@@ -1164,14 +1296,22 @@ protected:
 	}
 
 	// An image and its meta: its GUID, and Settings when given ("ColorSpace: Linear\n", one key a line).
-	static void WriteImage (const test::rules::CRulesTree& In, FStringView Relative, const char* Guid, std::span<const uint8> Bytes,
+	static void WriteImage (
+		const test::rules::CRulesTree& In,
+		FStringView Relative,
+		const char* Guid,
+		std::span<const uint8> Bytes,
 		FStringView Settings = FStringView())
 	{
 		WriteFile(In, Relative, Bytes);
 		WriteMeta(In, Relative, Guid, Settings);
 	}
 
-	static void WriteMeta (const test::rules::CRulesTree& In, FStringView Relative, const char* Guid, FStringView Settings)
+	static void WriteMeta (
+		const test::rules::CRulesTree& In,
+		FStringView Relative,
+		const char* Guid,
+		FStringView Settings)
 	{
 		FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", Guid);
 		if (!Settings.IsEmpty())
@@ -1197,7 +1337,12 @@ protected:
 		CAssetRegistry& registry = *Registries.back();
 		registry.Start();
 		EXPECT_TRUE(registry.WaitForInitialScan(60.0));
-		EXPECT_TRUE(test::WaitUntil([&] { Pool->PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_TRUE(test::WaitUntil([&]
+		{
+			Pool->PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)));
 		return registry;
 	}
 
@@ -1216,14 +1361,16 @@ protected:
 		ASSERT_TRUE(Registries[Registry]->ScanPathsSynchronous(paths, 60.0));
 	}
 
+
 	struct SServiceOptions
 	{
-		bool bState = true;   // false: no StateRoot, every entry in memory
-		bool bWriter = true;  // false: a read-only run over the owner's BuildState, which it never appends
+		bool bState = true;    // false: no StateRoot, every entry in memory
+		bool bWriter = true;   // false: a read-only run over the owner's BuildState, which it never appends
 		ETarget Target = ETarget::Win64_D3D12;
 		float VerifyPercent = 0.0f;
 		size_t Registry = 0u;
 	};
+
 
 	CBuildService& MakeService (const SServiceOptions& Options)
 	{
@@ -1274,13 +1421,15 @@ protected:
 		}
 		for (const SDdcValueLocation& location : *locations)
 		{
-			const std::optional<std::vector<uint8>> file = platform::ReadFileBytes(Ddc.GetRoot() / location.File.View().ToPath());
+			const std::optional<std::vector<uint8>> file =
+				platform::ReadFileBytes(Ddc.GetRoot() / location.File.View().ToPath());
 			if (!file || location.Offset + location.StoredSize > file->size())
 			{
 				ADD_FAILURE() << location.File.CStr() << " cannot be read";
 				return {};
 			}
-			std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(location.Offset),
+			std::vector<uint8> stored(
+				file->begin() + static_cast<ptrdiff_t>(location.Offset),
 				file->begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
 			if (location.Codec == EChunkCodec::Zstd)
 			{
@@ -1381,23 +1530,30 @@ TEST_F(TextureBuildServiceTest, AVariantStoresTheSameMip0BytesAsOneValueAndItsOw
 	ASSERT_EQ(Build(service, main), EEnsureResult::Ready) << Failure(service, main).CStr();
 	const uint64 skippedBefore = Ddc.GetCounters().ValueWritesSkipped;
 	ASSERT_EQ(Build(service, variant), EEnsureResult::Ready) << Failure(service, variant).CStr();
-	const std::vector<SDdcValueLocation> mainAt = service.GetLocations(main).value_or(std::vector<SDdcValueLocation> {});
-	const std::vector<SDdcValueLocation> variantAt = service.GetLocations(variant).value_or(std::vector<SDdcValueLocation> {});
+	const std::vector<SDdcValueLocation> mainAt =
+		service.GetLocations(main).value_or(std::vector<SDdcValueLocation> {});
+	const std::vector<SDdcValueLocation> variantAt =
+		service.GetLocations(variant).value_or(std::vector<SDdcValueLocation> {});
 	ASSERT_EQ(mainAt.size(), 4u) << "Header, Mip0, Mip1, Tail";
 	ASSERT_EQ(variantAt.size(), 4u);
 	EXPECT_TRUE(mainAt[1].File.View().StartsWith("Values/")) << mainAt[1].File.CStr() << ": a value file of its own";
 	EXPECT_EQ(mainAt[1], variantAt[1]) << "one Mip0 value: the same file, offset, sizes and hash";
-	EXPECT_GE(Ddc.GetCounters().ValueWritesSkipped, skippedBefore + 1u) << "the variant's store found Mip0's file there";
+	EXPECT_GE(Ddc.GetCounters().ValueWritesSkipped, skippedBefore + 1u)
+		<< "the variant's store found Mip0's file there";
 	EXPECT_NE(mainAt[2].RawHash, variantAt[2].RawHash) << "the variant's mip 1 is its own";
 	EXPECT_NE(mainAt[0].RawHash, variantAt[0].RawHash) << "and so is its header";
-	(void)ExpectTexture(ReadValues(service, variant), nullptr, KernelMips(png, ETextureColorSpace::Normal), ETextureColorSpace::Normal);
-	(void)ExpectTexture(ReadValues(service, main), nullptr, KernelMips(png, ETextureColorSpace::Srgb), ETextureColorSpace::Srgb);
+	(void)ExpectTexture(
+		ReadValues(service, variant), nullptr, KernelMips(png, ETextureColorSpace::Normal), ETextureColorSpace::Normal);
+	(void)ExpectTexture(
+		ReadValues(service, main), nullptr, KernelMips(png, ETextureColorSpace::Srgb), ETextureColorSpace::Srgb);
 }
 
 // §7.4: the key changes exactly when the output could. ColorSpace, Mips and MaxSize each change the StaticKey (and appear
 // in the KeyBlob's Settings), the label does (a variant step's KeyBlob holds it), the builder's GUID does (the Version field)
 // and the source does; Variants does not (it decides which steps exist), nor does a file the step does not read.
-TEST_F(TextureBuildServiceTest, TheKeyFollowsColorSpaceMipsMaxSizeTheLabelTheGuidAndTheSourceButNotVariantsOrAnUnrelatedFile)
+TEST_F(
+	TextureBuildServiceTest,
+	TheKeyFollowsColorSpaceMipsMaxSizeTheLabelTheGuidAndTheSourceButNotVariantsOrAnUnrelatedFile)
 {
 	const std::vector<uint8> png = NoisePng(64u, 64u, 12u);
 	WriteImage(*Tree, ImageRelative, ImageGuid, png);
@@ -1408,8 +1564,13 @@ TEST_F(TextureBuildServiceTest, TheKeyFollowsColorSpaceMipsMaxSizeTheLabelTheGui
 	ASSERT_FALSE(base->KeyBlob.empty());
 	EXPECT_EQ(MakeStaticKey(base->KeyBlob), base->StaticKey);
 	std::vector<FString> fields = DescribeFields(DecodeKeyBlob(base->KeyBlob));
-	EXPECT_EQ(fields, (std::vector<FString> { "BuildSystem Guid", "Builder Str=Texture", "Settings Record", "Source Record", "Source.Hash Hash160",
-		"Source.Size U64", "Target Record", "Target.Rhi Str=D3D12", "Version Guid" })) << "every setting at its baseline: none written";
+	EXPECT_EQ(
+		fields,
+		(std::vector<FString> {
+			"BuildSystem Guid", "Builder Str=Texture", "Settings Record", "Source Record", "Source.Hash Hash160",
+			"Source.Size U64", "Target Record", "Target.Rhi Str=D3D12", "Version Guid"
+		}))
+		<< "every setting at its baseline: none written";
 
 	// Each setting, set in the meta: another StaticKey, and the field in the KeyBlob.
 	const std::pair<FStringView, FStringView> edits[] = {
@@ -1439,7 +1600,8 @@ TEST_F(TextureBuildServiceTest, TheKeyFollowsColorSpaceMipsMaxSizeTheLabelTheGui
 	ASSERT_TRUE(variant.has_value());
 	EXPECT_NE(variant->StaticKey, base->StaticKey);
 	fields = DescribeFields(DecodeKeyBlob(variant->KeyBlob));
-	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Linear")), fields.end()) << "the label is in the key";
+	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Linear")), fields.end())
+		<< "the label is in the key";
 	EXPECT_EQ(variant->Step.Label, FStringView("variant:Linear"));
 
 	// The builder's GUID: the Version field holds the Texture row's, and another GUID is another StaticKey.
@@ -1487,7 +1649,8 @@ TEST_F(TextureBuildServiceTest, AVariantStepIsKeyedByItsLabelAndCarriesTheFilesC
 	const std::optional<SBuildStateEntry> linear = BuildAndRecord(variant);
 	ASSERT_TRUE(linear.has_value());
 	std::vector<FString> fields = DescribeFields(DecodeKeyBlob(linear->KeyBlob));
-	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Normal")), fields.end()) << "the variant's space";
+	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Normal")), fields.end())
+		<< "the variant's space";
 	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Settings.ColorSpace Enum=Linear")), fields.end())
 		<< "the file's ColorSpace, not the variant's";
 
@@ -1498,12 +1661,15 @@ TEST_F(TextureBuildServiceTest, AVariantStepIsKeyedByItsLabelAndCarriesTheFilesC
 	ASSERT_TRUE(srgb.has_value());
 	EXPECT_NE(srgb->StaticKey, linear->StaticKey);
 	fields = DescribeFields(DecodeKeyBlob(srgb->KeyBlob));
-	EXPECT_TRUE(std::none_of(fields.begin(), fields.end(), [] (const FString& Field) { return Field.View().StartsWith("Settings.ColorSpace"); }));
+	EXPECT_TRUE(std::none_of(
+		fields.begin(), fields.end(),
+		[] (const FString& Field) { return Field.View().StartsWith("Settings.ColorSpace"); }));
 	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Normal")), fields.end());
 	ASSERT_EQ(srgb->Locations.size(), linear->Locations.size());
 	for (size_t i = 0u; i < srgb->Locations.size(); ++i)
 	{
-		EXPECT_EQ(srgb->Locations[i].RawHash, linear->Locations[i].RawHash) << "value " << i << ": a Normal variant's bytes either way";
+		EXPECT_EQ(srgb->Locations[i].RawHash, linear->Locations[i].RawHash)
+			<< "value " << i << ": a Normal variant's bytes either way";
 	}
 }
 
@@ -1562,8 +1728,8 @@ TEST_F(TextureBuildServiceTest, Win64HeadlessBuildsNothing)
 // (Demo's smallest, read from the checkout and written into the scratch project) - neither finds a difference (BUILD002).
 TEST_F(TextureBuildServiceTest, TheDeterminismCheckAndDdcVerifyOverFourImagesReportNoBuild002)
 {
-	const std::optional<std::vector<uint8>> jpeg = platform::ReadFileBytes(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models"
-		/ "Sponza" / "16885566240357350108.jpg");
+	const std::optional<std::vector<uint8>> jpeg = platform::ReadFileBytes(
+		paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Sponza" / "16885566240357350108.jpg");
 	ASSERT_TRUE(jpeg.has_value()) << "Demo's committed JPEG";
 	WriteImage(*Tree, "Текстури/А.png", ImageGuid, NoisePng(300u, 200u, 15u));
 	WriteImage(*Tree, "Текстури/Б.tga", OtherGuids[0], MakeTga(256u, 256u, MakeNoise(256u, 256u, 16u)));
@@ -1614,7 +1780,8 @@ TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourc
 	ASSERT_NE(importer, nullptr);
 	ASSERT_NE(importer->GetSettings(), nullptr);
 	ASSERT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant) << "every frt.TextureSettings field is Analyze-relevant";
-	WriteImage(*Tree, ImageRelative, ImageGuid, NoisePng(96u, 64u, 18u), "ColorSpace: Linear\nMaxSize: 32\nVariants: Normal");
+	WriteImage(
+		*Tree, ImageRelative, ImageGuid, NoisePng(96u, 64u, 18u), "ColorSpace: Linear\nMaxSize: 32\nVariants: Normal");
 	StartRegistry();
 	const SAssetId64 ids[] = { IdOf(ImageGuid), IdOf(ImageGuid, "variant:Normal") };
 
@@ -1637,7 +1804,8 @@ TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourc
 			ASSERT_TRUE(entry.has_value());
 			EXPECT_NE(entry->AnalyzeStamp, 0u) << "the entry carries the stamp it was built for";
 			const std::vector<FString> fields = DescribeFields(DecodeKeyBlob(entry->KeyBlob));
-			EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Settings.ColorSpace Enum=Linear")), fields.end());
+			EXPECT_NE(
+				std::find(fields.begin(), fields.end(), FString("Settings.ColorSpace Enum=Linear")), fields.end());
 			EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Settings.MaxSize I64")), fields.end());
 		}
 	}
@@ -1657,7 +1825,8 @@ TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourc
 		for (size_t i = 0u; i < std::size(ids); ++i)
 		{
 			SCOPED_TRACE(i == 0u ? "the image" : "its variant:Normal");
-			EXPECT_EQ(warm.Ensure(ids[i], EBuildPriority::Visible), EEnsureResult::Ready) << "from Ensure itself: " << Failure(warm, ids[i]).CStr();
+			EXPECT_EQ(warm.Ensure(ids[i], EBuildPriority::Visible), EEnsureResult::Ready)
+				<< "from Ensure itself: " << Failure(warm, ids[i]).CStr();
 			EXPECT_EQ(warm.GetLocations(ids[i]), std::optional<std::vector<SDdcValueLocation>>(built[i]));
 			const SBuildServiceCounters counters = warm.GetCounters();
 			EXPECT_EQ(counters.StateHits, i + 1u) << "+1: the main thread's fast path";
@@ -1680,6 +1849,7 @@ TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourc
 
 // ---------------- M9c: the translated image and the PSD reader (decisions 9-11, 46) ----------------
 
+
 namespace
 {
 // A build context of a record that has a Translate step (HasTranslate): GetIntermediate answers from Values (by name; a name
@@ -1689,29 +1859,76 @@ namespace
 class CTranslatedContext final : public IBuildContext
 {
 public:
-	explicit CTranslatedContext (FStringView Label = FStringView(), FStringView File = "/Project/Моделі/Камінь.kra", FStringView IdLabel = FStringView())
+	explicit CTranslatedContext (
+		FStringView Label = FStringView(),
+		FStringView File = "/Project/Моделі/Камінь.kra",
+		FStringView IdLabel = FStringView())
 		: Path(Label.IsEmpty() ? FString(File) : FString::Format("{}#{}", File, Label))
 	{
-		Asset.Id = SAssetId { *SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"), Label.IsEmpty() ? 0u : MakeSubId(IdLabel.IsEmpty() ? Label : IdLabel) };
+		Asset.Id = SAssetId {
+			*SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"),
+			Label.IsEmpty() ? 0u : MakeSubId(IdLabel.IsEmpty() ? Label : IdLabel)
+		};
 		Asset.Id64 = MakeAssetId64(Asset.Id);
 		Asset.MountPath = Path.View();
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
-	std::span<const uint8> ReadSource () override { ++SourceReads; return {}; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { ++OtherInputs; return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { ++OtherInputs; return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { ++OtherInputs; return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { ++OtherInputs; return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { ++OtherInputs; return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { ++OtherInputs; return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
+	virtual std::span<const uint8> ReadSource () override
+	{
+		++SourceReads;
+		return {};
+	}
+
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual reflect::TypeId GetType (FStringView) override
+	{
+		++OtherInputs;
+		return reflect::InvalidTypeId;
+	}
+
+	virtual SAssetId ResolvePath (FStringView, FStringView) override
+	{
+		++OtherInputs;
+		return SAssetId {};
+	}
+
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override
+	{
+		++OtherInputs;
+		return 0u;
+	}
+
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override
+	{
+		++OtherInputs;
+		return false;
+	}
+
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
 		Asked.emplace_back(Value);
 		Out = SBlobView {};
@@ -1730,14 +1947,21 @@ public:
 		}
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
-	EInputResult RunTool (const SToolRequest&, SToolResult&) override { ++OtherInputs; return EInputResult::Missing; }
-	bool HasTranslate () const override { return true; }
+
+	virtual EInputResult RunTool (const SToolRequest&, SToolResult&) override
+	{
+		++OtherInputs;
+		return EInputResult::Missing;
+	}
+
+	virtual bool HasTranslate () const override { return true; }
 
 	FString Path;
 	SBuildAssetInfo Asset;
@@ -1749,6 +1973,7 @@ public:
 	uint32 SourceReads = 0u;
 	uint32 OtherInputs = 0u;
 };
+
 
 std::vector<uint8> Translated (ETranslatedImageSpace Space, std::span<const uint8> Image)
 {
@@ -1762,7 +1987,8 @@ SDirect BuildTranslated (CTranslatedContext& Context, const SResolvedSettings& S
 	SDirect direct;
 	direct.Result = GetTextureBuilder().Build(Context, Settings, direct.Out);
 	direct.Diagnostics = Context.Diagnostics;
-	EXPECT_EQ(Context.SourceReads, 0u) << "a record with a Translate step builds its translated image, never its source";
+	EXPECT_EQ(Context.SourceReads, 0u)
+		<< "a record with a Translate step builds its translated image, never its source";
 	EXPECT_EQ(Context.OtherInputs, 0u);
 	return direct;
 }
@@ -1798,6 +2024,7 @@ std::vector<uint8> PsdTexels (const test::SPsdSpec& Spec)
 }
 }
 
+
 // Decision 11: a record with a Translate step builds `Image` - FromSettings: with the record's settings, for the image and
 // each variant (its label's space) - and never reads its source.
 TEST(TextureBuilderTest, ARecordWithATranslateStepBuildsItsImageWithTheRecordsSettings)
@@ -1809,7 +2036,8 @@ TEST(TextureBuilderTest, ARecordWithATranslateStepBuildsItsImageWithTheRecordsSe
 	{
 		SCOPED_TRACE(label.IsEmpty() ? "the image" : "variant:Normal");
 		CTranslatedContext context(label);
-		context.Values.emplace_back(FString(TranslatedImageValueName), Translated(ETranslatedImageSpace::FromSettings, png));
+		context.Values.emplace_back(
+			FString(TranslatedImageValueName), Translated(ETranslatedImageSpace::FromSettings, png));
 		const SDirect translated = BuildTranslated(context, settings);
 		ASSERT_EQ(translated.Result, EBuildResult::Ok) << Describe(translated.Diagnostics).CStr();
 		EXPECT_EQ(context.Asked, (std::vector<FString> { FString("Image") }));
@@ -1826,7 +2054,8 @@ TEST(TextureBuilderTest, AnEmbeddedImageBuildsInItsHeadersSpaceWithTheTextureDef
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	const std::vector<uint8> png = NoisePng(40u, 24u, 31u);
-	const SResolvedSettings offBaselines = MakeSettings({ { "ColorSpace", "Linear" }, { "Mips", "None" }, { "MaxSize", "8" } });
+	const SResolvedSettings offBaselines =
+		MakeSettings({ { "ColorSpace", "Linear" }, { "Mips", "None" }, { "MaxSize", "8" } });
 	for (const ETextureColorSpace space : Spaces)
 	{
 		for (const SResolvedSettings& settings : { GltfSettings(), offBaselines })
@@ -1838,14 +2067,16 @@ TEST(TextureBuilderTest, AnEmbeddedImageBuildsInItsHeadersSpaceWithTheTextureDef
 			ASSERT_EQ(translated.Result, EBuildResult::Ok) << Describe(translated.Diagnostics).CStr();
 			EXPECT_EQ(context.Asked, (std::vector<FString> { FString("Image:Rock_d") }));
 			const SDirect defaults = BuildDirect(png, SpaceSettings(space));
-			EXPECT_TRUE(ValuesOf(translated.Out) == ValuesOf(defaults.Out)) << "the Texture defaults in the header's space";
+			EXPECT_TRUE(ValuesOf(translated.Out) == ValuesOf(defaults.Out))
+				<< "the Texture defaults in the header's space";
 		}
 	}
 	CTranslatedContext context("image:Rock_d");
 	context.Values.emplace_back(MakeImageValueName("Rock_d"), Translated(ETranslatedImageSpace::FromSettings, png));
 	const SDirect fromSettings = BuildTranslated(context, GltfSettings());
 	ASSERT_EQ(fromSettings.Result, EBuildResult::Ok) << Describe(fromSettings.Diagnostics).CStr();
-	EXPECT_TRUE(ValuesOf(fromSettings.Out) == ValuesOf(BuildDirect(png, MakeSettings()).Out)) << "a model's settings name no Texture field";
+	EXPECT_TRUE(ValuesOf(fromSettings.Out) == ValuesOf(BuildDirect(png, MakeSettings()).Out))
+		<< "a model's settings name no Texture field";
 }
 
 // The step's label (M9c's cross-piece fix texture-1): a file name and a label may both hold '#' - an unnamed glTF image is
@@ -1873,8 +2104,14 @@ TEST(TextureBuilderTest, ALabelOrAFileNameHoldingAHashStillNamesItsEmbeddedImage
 		{ "a name's second use", "/Project/Моделі/Вбудоване.glb", "image:Albedo#2", {} },
 		{ "a file name holding '#'", "/Project/Моделі/Камінь #2.glb", "image:Albedo", {} },
 		{ "both", "/Project/Моделі/#Камінь#2.glb", "image:#1", {} },
-		{ "a renamed image, which keeps an older label's id", "/Project/Моделі/Камінь #2.glb", "image:Rock#2", "image:Old" },
-		{ "a renamed image whose label holds \"#image:\"", "/Project/Моделі/Камінь #2.glb", "image:Panel#image:Detail", "image:Old" },
+		{
+			"a renamed image, which keeps an older label's id", "/Project/Моделі/Камінь #2.glb", "image:Rock#2",
+			"image:Old"
+		},
+		{
+			"a renamed image whose label holds \"#image:\"", "/Project/Моделі/Камінь #2.glb",
+			"image:Panel#image:Detail", "image:Old"
+		},
 	};
 	for (const auto& c : cases)
 	{
@@ -1950,7 +2187,9 @@ TEST(TextureBuilderTest, APsdSourceBuildsThroughThePsdReaderAndAnUnsupportedOneI
 TEST_F(TextureBuildServiceTest, AKritaRecordsStepsGiveTheBytesAPngRecordOfTheSamePngGives)
 {
 	const std::vector<uint8> png = NoisePng(120u, 80u, 33u);
-	WriteImage(*Tree, "Текстури/Камінь.kra", ImageGuid, test::MakeKra(png, test::EZipEncoding::FixedHuffman), "ColorSpace: Linear\nVariants: Normal");
+	WriteImage(
+		*Tree, "Текстури/Камінь.kra", ImageGuid, test::MakeKra(png, test::EZipEncoding::FixedHuffman),
+		"ColorSpace: Linear\nVariants: Normal");
 	WriteImage(*Tree, "Текстури/Плитка.png", OtherGuids[0], png, "ColorSpace: Linear\nVariants: Normal");
 	StartRegistry();
 	CBuildService& service = MakeService();
@@ -2023,7 +2262,8 @@ TEST_F(TextureBuildServiceTest, APsdRecordBuildsThePngRecordsBytesOfTheSameTexel
 	StartRegistry();
 	CBuildService& service = MakeService();
 	ASSERT_EQ(Build(service, IdOf(ImageGuid)), EEnsureResult::Ready) << Failure(service, IdOf(ImageGuid)).CStr();
-	ASSERT_EQ(Build(service, IdOf(OtherGuids[0])), EEnsureResult::Ready) << Failure(service, IdOf(OtherGuids[0])).CStr();
+	ASSERT_EQ(Build(service, IdOf(OtherGuids[0])), EEnsureResult::Ready)
+		<< Failure(service, IdOf(OtherGuids[0])).CStr();
 	EXPECT_TRUE(ReadValues(service, IdOf(ImageGuid)) == ReadValues(service, IdOf(OtherGuids[0])));
 	EXPECT_EQ(service.GetCounters().Translated, 0u) << "Texture.Psd has no Translate step";
 }

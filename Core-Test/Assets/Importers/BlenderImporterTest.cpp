@@ -167,17 +167,19 @@ FString MakeExportJson (bool bSail, std::vector<uint8>& OutBuffer, float HullX =
 	}
 	desc.Meshes.push_back({ MakeQuad(HullX, 1.0f, 0) });
 	desc.Meshes.push_back({ MakeQuad(2.0f, 1.0f, 1) });
-	return WriteGltfJson(desc, OutBuffer).Replace("{\"uri\":\"Hull.png\"}", "{\"name\":\"Hull\",\"uri\":\"Hull.png\"}")
+	return WriteGltfJson(desc, OutBuffer)
+		.Replace("{\"uri\":\"Hull.png\"}", "{\"name\":\"Hull\",\"uri\":\"Hull.png\"}")
 		.Replace("{\"uri\":\"Sail.png\"}", "{\"name\":\"Sail\",\"uri\":\"Sail.png\"}");
 }
+
 
 // One reading of a record: what Analyze gave it, as the registry holds it.
 struct SRecordReading
 {
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	ERecordFlags Flags = ERecordFlags::None;
-	std::map<FString, ERecordFlags> Subs;                               // label -> flags
-	std::vector<std::tuple<FString, FString, EDepFlags, FString>> Edges; // from label ("" the record), target path, flags, field
+	std::map<FString, ERecordFlags> Subs;                                  // label -> flags
+	std::vector<std::tuple<FString, FString, EDepFlags, FString>> Edges;   // from label ("" the record), target path, flags, field
 	std::vector<FString> Companions;
 	std::map<FString, STagValue> Tags;
 	std::vector<SDiagnostic> Problems;
@@ -185,12 +187,15 @@ struct SRecordReading
 
 	[[nodiscard]] bool HasEdge (FStringView From, FStringView Target, EDepFlags EdgeFlags, FStringView Field) const
 	{
-		return std::find(Edges.begin(), Edges.end(), std::make_tuple(FString(From), FString(Target), EdgeFlags, FString(Field))) != Edges.end();
+		return std::find(
+			Edges.begin(), Edges.end(),
+			std::make_tuple(FString(From), FString(Target), EdgeFlags, FString(Field))) != Edges.end();
 	}
 
 	[[nodiscard]] FString Describe () const
 	{
-		FString text = FString::Format("status {} flags {:x}; subs:", static_cast<uint32>(Status), static_cast<uint32>(Flags));
+		FString text =
+			FString::Format("status {} flags {:x}; subs:", static_cast<uint32>(Status), static_cast<uint32>(Flags));
 		for (const auto& [label, flags] : Subs)
 		{
 			text.AppendFormat(" {}({:x})", label, static_cast<uint32>(flags));
@@ -209,10 +214,11 @@ struct SRecordReading
 	}
 };
 
+
 class BlenderImporterTest : public CModelProjectTest
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		CModelProjectTest::SetUp();
 		if (IsSkipped() || HasFatalFailure())
@@ -225,7 +231,7 @@ protected:
 		CExternalTools::Get().SetToolForTest(&Tool);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Resolver.reset();
 		CModelProjectTest::TearDown();
@@ -268,7 +274,9 @@ protected:
 		{
 			return ::testing::AssertionFailure() << "pending labels did not resolve";
 		}
-		return Settle() ? ::testing::AssertionSuccess() : ::testing::AssertionFailure() << "the registry did not settle";
+		return Settle()
+			? ::testing::AssertionSuccess()
+			: ::testing::AssertionFailure() << "the registry did not settle";
 	}
 
 	// The file at MountPath scanned (a new, changed or removed file committed), then analyzed again when it is there, committed.
@@ -287,8 +295,10 @@ protected:
 	{
 		const std::filesystem::path ship = platform::NormalizePath(ContentPath(ShipRelative));
 		const std::vector<SToolRequest> requests = Tool.GetRequests();
-		return static_cast<uint32>(std::count_if(requests.begin(), requests.end(),
-			[&ship] (const SToolRequest& Request) { return platform::NormalizePath(Request.Source.ToPath()) == ship; }));
+		return static_cast<uint32>(std::count_if(requests.begin(), requests.end(), [&ship] (const SToolRequest& Request)
+		{
+			return platform::NormalizePath(Request.Source.ToPath()) == ship;
+		}));
 	}
 
 	[[nodiscard]] SRecordReading Read (FStringView MountPath) const
@@ -317,12 +327,14 @@ protected:
 		view.ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 		{
 			const auto from = labels.find(Edge.FromSub);
-			reading.Edges.emplace_back(Edge.FromSub == 0u ? FString() : from != labels.end() ? from->second : FString("?"), FString(Edge.TargetPath),
-				Edge.Flags & ~EDepFlags::Unresolved, FString(Edge.FieldPath));
+			reading.Edges.emplace_back(
+				Edge.FromSub == 0u ? FString() : from != labels.end() ? from->second : FString("?"),
+				FString(Edge.TargetPath), Edge.Flags & ~EDepFlags::Unresolved, FString(Edge.FieldPath));
 		});
 		view.ForEachCompanion(*record, [&] (FStringView Path) { reading.Companions.emplace_back(Path); });
 		view.ForEachTag(*record, [&] (FStringView Key, const STagValue& Value) { reading.Tags[FString(Key)] = Value; });
-		view.ForEachDiagnostic(*record, [&] (const SDiagnostic& Diagnostic) { reading.Problems.push_back(Diagnostic); });
+		view.ForEachDiagnostic(
+			*record, [&] (const SDiagnostic& Diagnostic) { reading.Problems.push_back(Diagnostic); });
 		return reading;
 	}
 
@@ -355,12 +367,15 @@ protected:
 		test::SFakeToolExport exported;
 		exported.Files.push_back(SToolFile { FString(BlenderExportFileName), BytesOf(json.View()) });
 		exported.Files.push_back(SToolFile { FString("export.bin"), buffer });
-		exported.Files.push_back(SToolFile { FString("Hull.png"), platform::ReadFileBytes(ContentPath(HullRelative)).value_or(std::vector<uint8>()) });
+		exported.Files.push_back(SToolFile {
+			FString("Hull.png"), platform::ReadFileBytes(ContentPath(HullRelative)).value_or(std::vector<uint8>())
+		});
 		if (bSail)
 		{
 			exported.Files.push_back(SToolFile { FString("Sail.png"), MakeColourPng(200u, 100u, 50u) });
 		}
-		exported.PassThrough.push_back(SToolPassThrough { FString("Hull.png"), FString::FromPath(ContentPath(HullRelative)), FString() });
+		exported.PassThrough.push_back(
+			SToolPassThrough { FString("Hull.png"), FString::FromPath(ContentPath(HullRelative)), FString() });
 		exported.Inputs = { ContentPath(LibRelative), ContentPath(HullRelative), ContentPath(CacheRelative) };
 		for (std::filesystem::path& path : Extra)
 		{
@@ -378,12 +393,15 @@ protected:
 		const std::optional<platform::SFileStat> stat = platform::Stat(ContentPath(Relative));
 		EXPECT_TRUE(stat.has_value());
 		std::vector<SDiagnostic> ignored;
-		const std::shared_ptr<const SScanScope> scope = Registry->GetRules().OpenFolderScope(GetMountPathParent(MountPath), ignored);
+		const std::shared_ptr<const SScanScope> scope =
+			Registry->GetRules().OpenFolderScope(GetMountPathParent(MountPath), ignored);
 		EXPECT_NE(scope, nullptr);
-		const SEffectiveFileSettings settings = scope ? Registry->GetRules().ResolveFile(*scope, MountPath, {}, false) : SEffectiveFileSettings {};
-		return MakeToolLabelKey(FindImporter("Model.Blender")->AnalyzeVersion, version, CExternalTools::Get().GetStatus("Blender").ScriptHash,
-			settings.Settings.AnalyzeHash, MountPath, stat ? stat->Identity : platform::SFileIdentity {}, stat ? stat->Size : 0u,
-			stat ? stat->LastWriteTime : 0);
+		const SEffectiveFileSettings settings =
+			scope ? Registry->GetRules().ResolveFile(*scope, MountPath, {}, false) : SEffectiveFileSettings {};
+		return MakeToolLabelKey(
+			FindImporter("Model.Blender")->AnalyzeVersion, version,
+			CExternalTools::Get().GetStatus("Blender").ScriptHash, settings.Settings.AnalyzeHash, MountPath,
+			stat ? stat->Identity : platform::SFileIdentity {}, stat ? stat->Size : 0u, stat ? stat->LastWriteTime : 0);
 	}
 
 	// The latest BuildState entry of the Translate step of the model at ModelPath (services ended: their logs closed).
@@ -417,6 +435,7 @@ protected:
 	std::optional<CPendingLabels> Resolver;
 };
 
+
 constexpr EDepFlags OwnEdge = EDepFlags::Hard | EDepFlags::Declared;
 constexpr EDepFlags PathEdge = EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared;
 constexpr EDepFlags UpstreamEdge = EDepFlags::Build | EDepFlags::Declared;
@@ -445,7 +464,8 @@ TEST_F(BlenderImporterTest, WithoutBlenderAHeaderIsImporterUnavailableWithImp010
 	EXPECT_EQ(ship.Tags.count(FString("MeshCount")), 0u) << "a record without labels publishes BlenderVersion alone";
 	const FString why = DescribeToolUnavailable(CExternalTools::Get().GetStatus("Blender"));
 	ASSERT_FALSE(why.IsEmpty());
-	const auto imp010 = std::find_if(ship.Problems.begin(), ship.Problems.end(), [] (const SDiagnostic& D) { return D.Code == Imp010; });
+	const auto imp010 = std::find_if(
+		ship.Problems.begin(), ship.Problems.end(), [] (const SDiagnostic& D) { return D.Code == Imp010; });
 	ASSERT_NE(imp010, ship.Problems.end()) << ship.Describe().CStr();
 	EXPECT_EQ(imp010->Severity, ESeverity::Warning);
 	EXPECT_EQ(imp010->Message, why);
@@ -508,26 +528,42 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 	};
 	EXPECT_EQ(ship.Subs, subs) << ship.Describe().CStr();
 	// The model's import table (R-5): its own mesh and materials, Hard, from the record, as Model.Gltf's.
-	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#mesh:#flat", ShipPath).View(), OwnEdge, "meshes")) << ship.Describe().CStr();
-	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:Hull", ShipPath).View(), OwnEdge, "materials.0")) << ship.Describe().CStr();
-	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:Sail", ShipPath).View(), OwnEdge, "materials.1")) << ship.Describe().CStr();
-	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:#default", ShipPath).View(), OwnEdge, "materials")) << ship.Describe().CStr();
+	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#mesh:#flat", ShipPath).View(), OwnEdge, "meshes"))
+		<< ship.Describe().CStr();
+	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:Hull", ShipPath).View(), OwnEdge, "materials.0"))
+		<< ship.Describe().CStr();
+	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:Sail", ShipPath).View(), OwnEdge, "materials.1"))
+		<< ship.Describe().CStr();
+	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:#default", ShipPath).View(), OwnEdge, "materials"))
+		<< ship.Describe().CStr();
 	// The pass-through image names its texture's record; the written one is the model's own.
 	EXPECT_TRUE(ship.HasEdge("image:Hull", HullPath, PathEdge, "images.0.uri")) << ship.Describe().CStr();
 	// The reported inputs: the library (claimed) an upstream edge from the record and from each sub-entry with a build (not the
 	// external image:Hull), the missing cache (claimed by nobody) a companion, the pass-through texture neither (its image
 	// entry's edge).
-	for (const FStringView from : { "", "mesh:#flat", "material:#default", "mesh:#0", "mesh:#1", "material:Hull", "material:Sail", "image:Sail" })
+	for (const FStringView from : {
+		"", "mesh:#flat", "material:#default", "mesh:#0", "mesh:#1", "material:Hull", "material:Sail", "image:Sail"
+	})
 	{
-		EXPECT_TRUE(ship.HasEdge(from, LibPath, UpstreamEdge, "Blender.Inputs.0")) << FString(from).CStr() << ": " << ship.Describe().CStr();
+		EXPECT_TRUE(ship.HasEdge(from, LibPath, UpstreamEdge, "Blender.Inputs.0"))
+			<< FString(from).CStr() << ": " << ship.Describe().CStr();
 	}
-	EXPECT_FALSE(ship.HasEdge("image:Hull", LibPath, UpstreamEdge, "Blender.Inputs.0")) << "an external image has no build";
-	EXPECT_EQ(std::count_if(ship.Edges.begin(), ship.Edges.end(), [] (const auto& Edge) { return std::get<1>(Edge) == FString(LibPath); }), 8)
+	EXPECT_FALSE(ship.HasEdge("image:Hull", LibPath, UpstreamEdge, "Blender.Inputs.0"))
+		<< "an external image has no build";
+	EXPECT_EQ(
+		std::count_if(
+			ship.Edges.begin(), ship.Edges.end(),
+			[] (const auto& Edge) { return std::get<1>(Edge) == FString(LibPath); }),
+		8)
 		<< ship.Describe().CStr();
 	EXPECT_EQ(ship.Companions, std::vector<FString> { FString(CachePath) });
-	const std::map<FString, STagValue> tags { { FString("MeshCount"), STagValue::FromInt64(2) }, { FString("MaterialCount"), STagValue::FromInt64(2) },
-		{ FString("ImageCount"), STagValue::FromInt64(2) }, { FString("VertexCount"), STagValue::FromInt64(8) },
-		{ FString("TriangleCount"), STagValue::FromInt64(4) }, { FString("BlenderVersion"), STagValue::FromName("5.3") },
+	const std::map<FString, STagValue> tags {
+		{ FString("MeshCount"), STagValue::FromInt64(2) },
+		{ FString("MaterialCount"), STagValue::FromInt64(2) },
+		{ FString("ImageCount"), STagValue::FromInt64(2) },
+		{ FString("VertexCount"), STagValue::FromInt64(8) },
+		{ FString("TriangleCount"), STagValue::FromInt64(4) },
+		{ FString("BlenderVersion"), STagValue::FromName("5.3") },
 	};
 	EXPECT_EQ(ship.Tags, tags);
 
@@ -546,9 +582,11 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 	ASSERT_NE(scope, nullptr);
 	const SEffectiveFileSettings settings = Registry->GetRules().ResolveFile(*scope, ShipPath, {}, false);
 	const uint64 analyzeHash = settings.Settings.AnalyzeHash;   // the settings' own: no filter hash folded in (unavailable-1)
-	ASSERT_NE(Registry->GetRules().GetAnalyzeFilterHash(*scope), 0u) << "the case's premise: a filter hash the stamp folds in";
-	const hash::SContentHash key = MakeToolLabelKey(importer.AnalyzeVersion, version, CExternalTools::Get().GetStatus("Blender").ScriptHash,
-		analyzeHash, ShipPath, stat->Identity, stat->Size, stat->LastWriteTime);
+	ASSERT_NE(Registry->GetRules().GetAnalyzeFilterHash(*scope), 0u)
+		<< "the case's premise: a filter hash the stamp folds in";
+	const hash::SContentHash key = MakeToolLabelKey(
+		importer.AnalyzeVersion, version, CExternalTools::Get().GetStatus("Blender").ScriptHash, analyzeHash, ShipPath,
+		stat->Identity, stat->Size, stat->LastWriteTime);
 	SToolLabelRecord record;
 	ASSERT_TRUE(ReadToolLabels(Ddc, key, record));
 	ASSERT_EQ(record.Inputs.size(), 1u);
@@ -585,7 +623,8 @@ TEST_F(BlenderImporterTest, AnInputsEditOrCreationIsAMissAndAPassThroughRepaintI
 	Reanalyze(CachePath);
 	Reanalyze(ShipPath);
 	ship = Read(ShipPath);
-	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "a missing input created: " << ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "a missing input created: " << ship.Describe().CStr();
 	EXPECT_EQ(ship.Subs.size(), 8u) << "the registry keeps the labels while they wait (decision 30)";
 	ASSERT_TRUE(platform::RemoveFile(ContentPath(CacheRelative)));
 	Reanalyze(CachePath);
@@ -597,7 +636,8 @@ TEST_F(BlenderImporterTest, AnInputsEditOrCreationIsAMissAndAPassThroughRepaintI
 	Reanalyze(LibPath);
 	Reanalyze(ShipPath);
 	ship = Read(ShipPath);
-	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the library edited: " << ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "the library edited: " << ship.Describe().CStr();
 	EXPECT_EQ(Tool.GetRuns(), runs) << "Analyze never runs the tool";
 	EXPECT_EQ(Tool.GetStarts(), starts) << "Analyze never starts the tool";
 }
@@ -622,11 +662,14 @@ TEST_F(BlenderImporterTest, AMovedBlendIsAMissNotAHitNamingItsOldFoldersInputs)
 	ASSERT_TRUE(Resolve());
 	const auto namesTexture = [] (const SRecordReading& Reading)
 	{
-		return std::any_of(Reading.Edges.begin(), Reading.Edges.end(), [] (const auto& Edge) { return std::get<1>(Edge) == FString(TexPath); });
+		return std::any_of(
+			Reading.Edges.begin(), Reading.Edges.end(),
+			[] (const auto& Edge) { return std::get<1>(Edge) == FString(TexPath); });
 	};
 	SRecordReading ship = Read(ShipPath);
 	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
-	ASSERT_TRUE(namesTexture(ship)) << "the premise: the export reported the texture beside it: " << ship.Describe().CStr();
+	ASSERT_TRUE(namesTexture(ship)) << "the premise: the export reported the texture beside it: "
+		<< ship.Describe().CStr();
 	EXPECT_EQ(ShipExports(), 1u);
 	EndAll();   // no resolver from here on: Analyze alone
 
@@ -637,11 +680,15 @@ TEST_F(BlenderImporterTest, AMovedBlendIsAMissNotAHitNamingItsOldFoldersInputs)
 	std::filesystem::create_directories(ContentPath(MovedRelative).parent_path(), ec);
 	FString error;
 	ASSERT_TRUE(test::RenameWithRetry(ContentPath(ShipRelative), ContentPath(MovedRelative), &error)) << error.CStr();
-	ASSERT_TRUE(test::RenameWithRetry(ContentPath(FString::Format("{}.meta", ShipRelative).View()),
-		ContentPath(FString::Format("{}.meta", MovedRelative).View()), &error)) << error.CStr();
+	ASSERT_TRUE(test::RenameWithRetry(
+		ContentPath(FString::Format("{}.meta", ShipRelative).View()),
+		ContentPath(FString::Format("{}.meta", MovedRelative).View()), &error))
+		<< error.CStr();
 	const std::optional<platform::SFileStat> after = platform::Stat(ContentPath(MovedRelative));
 	ASSERT_TRUE(after.has_value());
-	ASSERT_TRUE(after->Identity == before->Identity && after->Size == before->Size && after->LastWriteTime == before->LastWriteTime)
+	ASSERT_TRUE(
+		after->Identity == before->Identity && after->Size == before->Size
+		&& after->LastWriteTime == before->LastWriteTime)
 		<< "the premise: a move keeps the file's identity and stat";
 	Reanalyze(ShipPath);
 	Reanalyze(MovedPath);
@@ -649,8 +696,8 @@ TEST_F(BlenderImporterTest, AMovedBlendIsAMissNotAHitNamingItsOldFoldersInputs)
 	ship = Read(MovedPath);
 	ASSERT_TRUE(ship.bFound);
 	EXPECT_EQ(ship.Status, EImportStatus::Analyzed) << ship.Describe().CStr();
-	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "moved: its relative references resolve elsewhere now: "
-		<< ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "moved: its relative references resolve elsewhere now: " << ship.Describe().CStr();
 	EXPECT_EQ(ShipExports(), 1u) << "Analyze never exports";
 }
 
@@ -690,7 +737,8 @@ TEST_F(BlenderImporterTest, AValidationEditWithBlenderMissingKeepsALabelledRecor
 	ship = Read(ShipPath);
 	ASSERT_EQ(ship.Status, EImportStatus::ImporterUnavailable) << ship.Describe().CStr();
 	EXPECT_EQ(ship.Subs.size(), 8u) << "the Validation edit, Blender missing: " << ship.Describe().CStr();
-	const auto imp010 = std::find_if(ship.Problems.begin(), ship.Problems.end(), [] (const SDiagnostic& D) { return D.Code == Imp010; });
+	const auto imp010 = std::find_if(
+		ship.Problems.begin(), ship.Problems.end(), [] (const SDiagnostic& D) { return D.Code == Imp010; });
 	ASSERT_NE(imp010, ship.Problems.end()) << ship.Describe().CStr();
 	EXPECT_EQ(imp010->Severity, ESeverity::Info) << "lowered by the project's Validation";
 	EXPECT_EQ(Tool.GetRuns(), runs) << "Analyze never runs the tool";
@@ -721,8 +769,8 @@ TEST_F(BlenderImporterTest, ResolveNowAnalyzesAgainARecordWhoseInputChangedSince
 	SetShipExport(false);
 	StartRegistryWithDdc(true);
 	SRecordReading ship = Read(ShipPath);
-	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the premise: the snapshot's labels, kept by the fast path: "
-		<< ship.Describe().CStr();
+	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "the premise: the snapshot's labels, kept by the fast path: " << ship.Describe().CStr();
 	ASSERT_EQ(ship.Subs.count(FString("image:Sail")), 1u) << ship.Describe().CStr();
 
 	StartService();
@@ -755,7 +803,8 @@ TEST_F(BlenderImporterTest, ALibrarysCommitInALiveHostMakesTheShipThatReadsItPen
 	SetShipExport(false);
 	Reanalyze(LibPath);
 	SRecordReading ship = Read(ShipPath);
-	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the library's commit: " << ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "the library's commit: " << ship.Describe().CStr();
 	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u);
 	Reanalyze(LibPath);   // committed again, the same stat
 	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u) << "asked once per stat of the input";
@@ -767,6 +816,7 @@ TEST_F(BlenderImporterTest, ALibrarysCommitInALiveHostMakesTheShipThatReadsItPen
 	EXPECT_EQ(ship.Subs.count(FString("image:Sail")), 0u) << ship.Describe().CStr();
 	EndAll();
 }
+
 
 namespace
 {
@@ -780,18 +830,22 @@ struct SEvictShipLabels
 	hash::SContentHash Key;
 	std::atomic<uint32> Evicted { 0u };   // records there to delete
 };
+
+
 SEvictShipLabels GEvictShipLabels;
 
 void EvictShipLabels (FStringView MountPath)
 {
 	SToolLabelRecord record;
-	if (GEvictShipLabels.bOn.load(std::memory_order_acquire) && MountPath == ShipPath && ReadToolLabels(*GEvictShipLabels.Ddc, GEvictShipLabels.Key, record)
+	if (GEvictShipLabels.bOn.load(std::memory_order_acquire) && MountPath == ShipPath
+		&& ReadToolLabels(*GEvictShipLabels.Ddc, GEvictShipLabels.Key, record)
 		&& GEvictShipLabels.Ddc->DeleteRecord(CTreeCache::Bucket, GEvictShipLabels.Key))
 	{
 		GEvictShipLabels.Evicted.fetch_add(1u, std::memory_order_acq_rel);
 	}
 }
 }
+
 
 // The cross-piece review's N1: a first import whose export succeeds but whose re-analysis never finds the labels (the record
 // evicted before each Analyze of the ship) used to leave ResolveNow returning with no word, and every ensure of the record
@@ -867,14 +921,18 @@ struct SSaveLibraryOnce
 	std::filesystem::path Library;
 	std::atomic<uint32> Saved { 0u };
 };
+
+
 SSaveLibraryOnce GSaveLibrary;
 
 void SaveTheLibraryBeforeTheShipsReanalysis (FStringView MountPath)
 {
 	SToolLabelRecord record;
-	if (MountPath == ShipPath && GSaveLibrary.bOn.load(std::memory_order_acquire) && ReadToolLabels(*GSaveLibrary.Ddc, GSaveLibrary.Key, record)
+	if (MountPath == ShipPath && GSaveLibrary.bOn.load(std::memory_order_acquire)
+		&& ReadToolLabels(*GSaveLibrary.Ddc, GSaveLibrary.Key, record)
 		&& GSaveLibrary.bOn.exchange(false, std::memory_order_acq_rel)
-		&& platform::WriteFileBytes(GSaveLibrary.Library, MakeBlend(503u, "the library's blocks, saved while the ship's labels were read")))
+		&& platform::WriteFileBytes(
+			GSaveLibrary.Library, MakeBlend(503u, "the library's blocks, saved while the ship's labels were read")))
 	{
 		GSaveLibrary.Saved.fetch_add(1u, std::memory_order_acq_rel);
 	}
@@ -890,6 +948,7 @@ void HoldTheShipsAnalyze (FStringView MountPath)
 		std::this_thread::sleep_for(std::chrono::milliseconds(800));
 	}
 }
+
 
 // A case's analyze hook, off and removed however the case ends.
 struct SAnalyzeHookScope
@@ -908,8 +967,10 @@ struct SAnalyzeHookScope
 	}
 };
 
+
 constexpr FStringView LabelsNotFoundText = "its export succeeded but its labels were not found by its re-analysis";
 }
+
 
 // The XF3 review's label lens 1 (its scenario A): the library is saved after the ship's export read it and before the
 // re-analysis the hook asked statted it, so that re-analysis misses - the label record's stamp of the library is the old one.
@@ -960,14 +1021,15 @@ TEST_F(BlenderImporterTest, ALabelledShipWithNoSubEntryThatItsLibrarysCommitMade
 	CBuildService& service = StartService();
 	ASSERT_TRUE(Resolve());
 	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
-	ASSERT_TRUE(Read(ShipPath).Subs.empty()) << "the premise, every sub-entry filtered: " << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Read(ShipPath).Subs.empty())
+		<< "the premise, every sub-entry filtered: " << Read(ShipPath).Describe().CStr();
 	ASSERT_EQ(ShipExports(), 1u);
 
 	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
 	SetShipExport(false);
 	Reanalyze(LibPath);
-	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise, its library's commit: "
-		<< Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending))
+		<< "the premise, its library's commit: " << Read(ShipPath).Describe().CStr();
 	const SAssetId64 id = IdOf(ShipPath);
 	EXPECT_NE(service.Ensure(id, EBuildPriority::Escalated), EEnsureResult::Failed) << Failure(service, id).CStr();
 	ASSERT_TRUE(Resolve());
@@ -999,11 +1061,13 @@ TEST_F(BlenderImporterTest, ARetryOfAPersistentLabelMissExportsItOnceMore)
 	EXPECT_TRUE(Resolver->ResolveNow(60.0));
 	ASSERT_TRUE(Settle());
 	const SAssetId64 id = IdOf(ShipPath);
-	ASSERT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed) << "the premise: N1";
+	ASSERT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed)
+		<< "the premise: N1";
 
 	GEvictShipLabels.bOn.store(false, std::memory_order_release);
 	service.Retry(id);
-	EXPECT_NE(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << Failure(service, id).CStr();
+	EXPECT_NE(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed)
+		<< Failure(service, id).CStr();
 	ASSERT_TRUE(Settle());   // the re-analysis its export's commit asked
 	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
 	FString failure;
@@ -1030,7 +1094,8 @@ TEST_F(BlenderImporterTest, APersistentLabelMissOfAShipThatKeptItsLabelsFailsIts
 	SetShipExport(false);
 	Reanalyze(LibPath);
 	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
-	ASSERT_EQ(Read(ShipPath).Subs.count(FString("mesh:#flat")), 1u) << "the premise, its labels kept: " << Read(ShipPath).Describe().CStr();
+	ASSERT_EQ(Read(ShipPath).Subs.count(FString("mesh:#flat")), 1u)
+		<< "the premise, its labels kept: " << Read(ShipPath).Describe().CStr();
 	GEvictShipLabels.Ddc = &Ddc;
 	GEvictShipLabels.Key = LabelKeyOf(ShipPath, ShipRelative);
 	GEvictShipLabels.Evicted.store(0u);
@@ -1123,7 +1188,8 @@ TEST_F(BlenderImporterTest, AChangeSetTheRingCannotListAnalyzesEveryBlenderRecor
 	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
 	SetShipExport(false);
 	StartRegistryWithDdc(true);
-	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise: the snapshot's labels, kept by the fast path";
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending))
+		<< "the premise: the snapshot's labels, kept by the fast path";
 	StartService();
 	const uint64 asked = Resolver->GetCounters().InputsChanged;
 	SAssetChangeSet back;
@@ -1138,7 +1204,8 @@ TEST_F(BlenderImporterTest, AChangeSetTheRingCannotListAnalyzesEveryBlenderRecor
 	EXPECT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
 	ASSERT_TRUE(Resolve());
 	EXPECT_EQ(ShipExports(), 2u);
-	EXPECT_EQ(Read(ShipPath).Subs.count(FString("image:Sail")), 0u) << "the new label set: " << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(Read(ShipPath).Subs.count(FString("image:Sail")), 0u)
+		<< "the new label set: " << Read(ShipPath).Describe().CStr();
 	EndAll();
 }
 
@@ -1179,24 +1246,32 @@ TEST_F(BlenderImporterTest, AShipWhoseMetaBrokeIsExportedWithItsLastGoodMetasSet
 	ASSERT_TRUE(Resolve());
 	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
 
-	WriteContent(FString::Format("{}.meta", ShipRelative).View(), FString::Format("FormatVersion: 1\nGuid: {}\nSettings: [ ApplyModifiers\n",
-		ShipGuid).View());
+	WriteContent(
+		FString::Format("{}.meta", ShipRelative).View(),
+		FString::Format("FormatVersion: 1\nGuid: {}\nSettings: [ ApplyModifiers\n", ShipGuid).View());
 	Reanalyze(ShipPath);
-	ASSERT_EQ(FindStoredFile(Registry->Live(), ShipPath)->MetaState, EMetaState::Broken) << "the premise: the meta broken";
+	ASSERT_EQ(FindStoredFile(Registry->Live(), ShipPath)->MetaState, EMetaState::Broken)
+		<< "the premise: the meta broken";
 	WriteBytes(ShipRelative, MakeBlend(503u, "REND fake blocks, saved again"));
 	Reanalyze(ShipPath);
-	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise, saved: " << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending))
+		<< "the premise, saved: " << Read(ShipPath).Describe().CStr();
 	ASSERT_TRUE(Resolve());
 	EXPECT_EQ(ShipExports(), 2u);
 	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 0u);
 	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
 	const std::vector<SToolRequest> requests = Tool.GetRequests();
 	const std::filesystem::path ship = platform::NormalizePath(ContentPath(ShipRelative));
-	const auto last = std::find_if(requests.rbegin(), requests.rend(),
+	const auto last = std::find_if(
+		requests.rbegin(), requests.rend(),
 		[&ship] (const SToolRequest& Request) { return platform::NormalizePath(Request.Source.ToPath()) == ship; });
 	ASSERT_NE(last, requests.rend());
-	EXPECT_NE(std::find(last->Settings.begin(), last->Settings.end(), std::pair<FString, FString>(FString("ApplyModifiers"), FString("false"))),
-		last->Settings.end()) << "the last good meta's settings";
+	EXPECT_NE(
+		std::find(
+			last->Settings.begin(), last->Settings.end(),
+			std::pair<FString, FString>(FString("ApplyModifiers"), FString("false"))),
+		last->Settings.end())
+		<< "the last good meta's settings";
 	EndAll();
 }
 
@@ -1218,7 +1293,8 @@ TEST_F(BlenderImporterTest, AnEditOfAnInputInAnotherMountIsAMissWithNoProcessMou
 	ASSERT_TRUE(Resolve());
 	SRecordReading ship = Read(ShipPath);
 	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
-	ASSERT_NE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(EngineCachePath)), ship.Companions.end())
+	ASSERT_NE(
+		std::find(ship.Companions.begin(), ship.Companions.end(), FString(EngineCachePath)), ship.Companions.end())
 		<< "the premise: the export reported the /Engine input";
 	EXPECT_EQ(ShipExports(), 1u);
 	EndAll();   // no resolver: Analyze alone
@@ -1226,7 +1302,8 @@ TEST_F(BlenderImporterTest, AnEditOfAnInputInAnotherMountIsAMissWithNoProcessMou
 	Tree->WriteEngineContent(EngineCacheRelative, "an Alembic cache the engine ships, baked again");
 	Reanalyze(ShipPath);
 	ship = Read(ShipPath);
-	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the /Engine input edited: " << ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "the /Engine input edited: " << ship.Describe().CStr();
 
 	StartService();
 	ASSERT_TRUE(Resolve());
@@ -1254,7 +1331,8 @@ TEST_F(BlenderImporterTest, AnInputInAMountTheRegistryNoLongerHasIsAMiss)
 	ASSERT_TRUE(Resolve());
 	SRecordReading ship = Read(ShipPath);
 	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
-	ASSERT_NE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(PluginCachePath)), ship.Companions.end())
+	ASSERT_NE(
+		std::find(ship.Companions.begin(), ship.Companions.end(), FString(PluginCachePath)), ship.Companions.end())
 		<< "the premise: the export reported the plugin's input: " << ship.Describe().CStr();
 	EXPECT_EQ(ShipExports(), 1u);
 	EndAll();
@@ -1269,7 +1347,8 @@ TEST_F(BlenderImporterTest, AnInputInAMountTheRegistryNoLongerHasIsAMiss)
 	ASSERT_EQ(Registry->GetMounts().Find(FStringView("Plugin.Кеші")), nullptr) << "the premise: the plugin is no mount";
 	Reanalyze(ShipPath);
 	ship = Read(ShipPath);
-	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "an input of a removed mount: " << ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending))
+		<< "an input of a removed mount: " << ship.Describe().CStr();
 
 	// Exported again, now without the plugin's file: labels, and no input of a mount the registry lacks.
 	SetShipExport();
@@ -1278,7 +1357,9 @@ TEST_F(BlenderImporterTest, AnInputInAMountTheRegistryNoLongerHasIsAMiss)
 	EXPECT_EQ(ShipExports(), 2u) << "the export asked again";
 	ship = Read(ShipPath);
 	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
-	EXPECT_TRUE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(PluginCachePath)) == ship.Companions.end()) << ship.Describe().CStr();
+	EXPECT_TRUE(
+		std::find(ship.Companions.begin(), ship.Companions.end(), FString(PluginCachePath)) == ship.Companions.end())
+		<< ship.Describe().CStr();
 	EndAll();
 }
 
@@ -1306,10 +1387,13 @@ TEST_F(BlenderImporterTest, TheTranslateWritesAGltfsIntermediateItsLabelTableAnd
 
 	const std::optional<SBuildStateEntry> translated = BlenderTranslateEntryOf(ShipPath);
 	ASSERT_TRUE(translated.has_value());
-	EXPECT_EQ(translated->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString(ToolLabelsValueName) }));
+	EXPECT_EQ(
+		translated->ValueNames,
+		(std::vector<FString> { FString(ModelIntermediateValue), FString(ToolLabelsValueName) }));
 	const std::optional<std::vector<uint8>> intermediate = ValueOf(*translated, ModelIntermediateValue);
 	ASSERT_TRUE(intermediate.has_value());
-	EXPECT_EQ(*intermediate, IntermediateOf("/Project/Текстури/Same.gltf")) << "the intermediate a .gltf of the same files writes";
+	EXPECT_EQ(*intermediate, IntermediateOf("/Project/Текстури/Same.gltf"))
+		<< "the intermediate a .gltf of the same files writes";
 
 	// The label table: DescribeGltfLabels over the canned JSON, the pass-through image an external one naming its texture.
 	const std::optional<std::vector<uint8>> labels = ValueOf(*translated, ToolLabelsValueName);
@@ -1332,7 +1416,8 @@ TEST_F(BlenderImporterTest, TheTranslateWritesAGltfsIntermediateItsLabelTableAnd
 		return paths;
 	};
 	SAnalyzeResult described;
-	DescribeGltfLabels(*document, SGltfLabelResolver { model, resolveUri, [] (FStringView) { return true; } }, described);
+	DescribeGltfLabels(
+		*document, SGltfLabelResolver { model, resolveUri, [] (FStringView) { return true; } }, described);
 	ASSERT_EQ(read.SubEntries.size(), described.SubEntries.size());
 	for (size_t i = 0u; i < read.SubEntries.size(); ++i)
 	{
@@ -1369,15 +1454,21 @@ TEST_F(BlenderImporterTest, TheTranslateWritesAGltfsIntermediateItsLabelTableAnd
 		Rescan({ ShipPath });
 		CBuildService& again = StartService();
 		ASSERT_TRUE(Resolve());
-		ASSERT_EQ(Build(again, IdOf(FString::Format("{}#image:Sail", ShipPath).View()), &failure), EEnsureResult::Ready) << failure.CStr();
+		ASSERT_EQ(Build(again, IdOf(FString::Format("{}#image:Sail", ShipPath).View()), &failure), EEnsureResult::Ready)
+			<< failure.CStr();
 		EndAll();
 	}
 	const std::optional<SBuildStateEntry> sail = BlenderTranslateEntryOf(ShipPath);
 	ASSERT_TRUE(sail.has_value());
-	EXPECT_EQ(sail->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Sail"), FString(ToolLabelsValueName) }));
+	EXPECT_EQ(
+		sail->ValueNames,
+		(std::vector<FString> {
+			FString(ModelIntermediateValue), FString("Image:Sail"), FString(ToolLabelsValueName)
+		}));
 	SModelIntermediate decoded;
 	const std::optional<std::vector<uint8>> sailIntermediate = ValueOf(*sail, ModelIntermediateValue);
-	ASSERT_TRUE(sailIntermediate.has_value() && ReadModelIntermediate(*sailIntermediate, decoded, error)) << error.CStr();
+	ASSERT_TRUE(sailIntermediate.has_value() && ReadModelIntermediate(*sailIntermediate, decoded, error))
+		<< error.CStr();
 	ASSERT_EQ(decoded.Materials.size(), 3u);
 	const SModelMaterial& hull = decoded.Materials[0];
 	const SModelMaterial& sailMaterial = decoded.Materials[1];
@@ -1450,7 +1541,8 @@ TEST_F(BlenderImporterTest, AnOutsideInputIsImp012AndALibrarysEditOrACreatedInpu
 // failing with IsSettingsSchemaOf reduced to pointer equality.)
 TEST_F(BlenderImporterTest, TheSettingsReachTheRequestByNameAndModelGltfRulesApplyToABlend)
 {
-	Tree->WriteProjectRules("FormatVersion: 1\nPresets:\n  Model.Gltf/Big: { ScaleFactor: 2 }\nRules:\n"
+	Tree->WriteProjectRules(
+		"FormatVersion: 1\nPresets:\n  Model.Gltf/Big: { ScaleFactor: 2 }\nRules:\n"
 		"  - { Match: \"*.blend\", Preset: Model.Gltf/Big }\n"
 		"  - { Match: \"*.blend\", For: Model.Gltf, Settings: { Tangents: Import } }\n"
 		"  - { Match: \"*.blend\", For: Model.Blender, Settings: { Scene: Main, ApplyModifiers: false } }\n"
@@ -1469,7 +1561,8 @@ TEST_F(BlenderImporterTest, TheSettingsReachTheRequestByNameAndModelGltfRulesApp
 
 	const std::vector<SToolRequest> requests = Tool.GetRequests();
 	const std::filesystem::path ship = platform::NormalizePath(ContentPath(ShipRelative));
-	const auto request = std::find_if(requests.begin(), requests.end(),
+	const auto request = std::find_if(
+		requests.begin(), requests.end(),
 		[&ship] (const SToolRequest& Request) { return platform::NormalizePath(Request.Source.ToPath()) == ship; });
 	ASSERT_NE(request, requests.end());
 	const std::vector<std::pair<FString, FString>> expected {
@@ -1492,10 +1585,12 @@ TEST_F(BlenderImporterTest, TheSettingsReachTheRequestByNameAndModelGltfRulesApp
 	std::vector<SDiagnostic> ignored;
 	const std::shared_ptr<const SScanScope> scope = Registry->GetRules().OpenFolderScope("/Project/Кораблі", ignored);
 	ASSERT_NE(scope, nullptr);
-	const SEffectiveFileSettings plain = Registry->GetRules().ResolveFile(*scope, "/Project/Кораблі/Plain.gltf", {}, false);
+	const SEffectiveFileSettings plain =
+		Registry->GetRules().ResolveFile(*scope, "/Project/Кораблі/Plain.gltf", {}, false);
 	ASSERT_NE(plain.Importer, nullptr);
 	EXPECT_EQ(FStringView(plain.Importer->Name), FStringView("Model.Gltf"));
-	EXPECT_EQ(FindSettingValue(plain.Settings, "ScaleFactor"), "1") << "a For: Model.Blender rule never reaches a .gltf";
+	EXPECT_EQ(FindSettingValue(plain.Settings, "ScaleFactor"), "1")
+		<< "a For: Model.Blender rule never reaches a .gltf";
 	EXPECT_TRUE(FindSettingValue(plain.Settings, "Scene").IsEmpty()) << "no such field in a .gltf's table";
 }
 
@@ -1508,11 +1603,14 @@ TEST_F(BlenderImporterTest, AFileANewerBlenderSavedIsAWarning)
 	StartRegistryWithDdc();
 	const SRecordReading ship = Read(ShipPath);
 	EXPECT_EQ(ship.Status, EImportStatus::Analyzed);
-	const auto newer = std::find_if(ship.Problems.begin(), ship.Problems.end(),
-		[] (const SDiagnostic& D) { return D.Message == "saved by Blender 5.4, newer than the located 5.3: the export may lose data"; });
+	const auto newer = std::find_if(ship.Problems.begin(), ship.Problems.end(), [] (const SDiagnostic& D)
+	{
+		return D.Message == "saved by Blender 5.4, newer than the located 5.3: the export may lose data";
+	});
 	ASSERT_NE(newer, ship.Problems.end()) << ship.Describe().CStr();
 	EXPECT_EQ(newer->Severity, ESeverity::Warning);
-	EXPECT_TRUE(Read("/Project/Кораблі/Older.blend").Problems.empty()) << Read("/Project/Кораблі/Older.blend").Describe().CStr();
+	EXPECT_TRUE(Read("/Project/Кораблі/Older.blend").Problems.empty())
+		<< Read("/Project/Кораблі/Older.blend").Describe().CStr();
 }
 
 // A pass-through image whose source no record answers (a scan rule excludes the texture) names no image in its material's
@@ -1537,17 +1635,23 @@ TEST_F(BlenderImporterTest, APassThroughImageNoRecordAnswersIsNoImageOfTheModel)
 	const SRecordReading ship = Read(ShipPath);
 	ASSERT_EQ(ship.Subs.count(FString("image:Hull")), 1u) << ship.Describe().CStr();
 	EXPECT_EQ(ship.Subs.at(FString("image:Hull")), ERecordFlags::None) << "not Embedded: nothing builds it";
-	EXPECT_TRUE(ship.HasEdge("image:Hull", HullPath, PathEdge, "images.0.uri")) << "it names the file, unresolved: " << ship.Describe().CStr();
+	EXPECT_TRUE(ship.HasEdge("image:Hull", HullPath, PathEdge, "images.0.uri"))
+		<< "it names the file, unresolved: " << ship.Describe().CStr();
 	const std::optional<SBuildStateEntry> translated = BlenderTranslateEntryOf(ShipPath);
 	ASSERT_TRUE(translated.has_value());
-	EXPECT_EQ(translated->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString(ToolLabelsValueName) })) << "no Image:Hull";
+	EXPECT_EQ(
+		translated->ValueNames,
+		(std::vector<FString> { FString(ModelIntermediateValue), FString(ToolLabelsValueName) }))
+		<< "no Image:Hull";
 	SModelIntermediate decoded;
 	FString error;
 	const std::optional<std::vector<uint8>> intermediate = ValueOf(*translated, ModelIntermediateValue);
 	ASSERT_TRUE(intermediate.has_value() && ReadModelIntermediate(*intermediate, decoded, error)) << error.CStr();
 	ASSERT_EQ(decoded.Materials.size(), 3u);
-	EXPECT_TRUE(decoded.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty()) << "no texture in the slot";
-	EXPECT_TRUE(decoded.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty()) << "no image of the model's own";
+	EXPECT_TRUE(decoded.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty())
+		<< "no texture in the slot";
+	EXPECT_TRUE(decoded.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty())
+		<< "no image of the model's own";
 }
 
 // A reported input missing because its path names a folder (frt_export.py's Inputs, and the fake's, count a regular file
@@ -1583,7 +1687,9 @@ TEST_F(BlenderImporterTest, AMetasSubAssetsAreNoProblemWhileTheLabelsWaitAndAreO
 {
 	WriteShip();
 	SetShipExport(true);
-	WriteMeta(ShipRelative, ShipGuid, "SubAssets:\n  Remap:\n    \"material:Hull\": { $asset: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70 }\n"
+	WriteMeta(
+		ShipRelative, ShipGuid,
+		"SubAssets:\n  Remap:\n    \"material:Hull\": { $asset: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70 }\n"
 		"  Renamed:\n    \"material:Sail\": \"material:OldSail\"\n  Overrides:\n    \"image:Hull\": { MaxSize: 64 }\n    \"image:Gone\": { MaxSize: 64 }\n");
 	const auto noSubAsset = [this] ()
 	{
@@ -1601,14 +1707,16 @@ TEST_F(BlenderImporterTest, AMetasSubAssetsAreNoProblemWhileTheLabelsWaitAndAreO
 	StartService();
 	ASSERT_TRUE(Resolve());
 	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
-	EXPECT_EQ(noSubAsset(), 1u) << "the labels known, image:Gone names none of them: " << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(noSubAsset(), 1u) << "the labels known, image:Gone names none of them: "
+		<< Read(ShipPath).Describe().CStr();
 	EndAll();
 
 	Tool.SetMissing();
 	CExternalTools::Get().SetToolForTest(&Tool);
 	Reanalyze(ShipPath);
 	ASSERT_EQ(Read(ShipPath).Status, EImportStatus::ImporterUnavailable);
-	ASSERT_FALSE(Read(ShipPath).Subs.empty()) << "the premise, the label index's hit: " << Read(ShipPath).Describe().CStr();
+	ASSERT_FALSE(Read(ShipPath).Subs.empty())
+		<< "the premise, the label index's hit: " << Read(ShipPath).Describe().CStr();
 	EXPECT_EQ(noSubAsset(), 1u) << "unavailable, the labels known: " << Read(ShipPath).Describe().CStr();
 
 	WriteBytes(ShipRelative, MakeBlend(503u, "saved again while Blender is missing"));
@@ -1627,7 +1735,9 @@ TEST_F(BlenderImporterTest, AnUnavailableHitWhoseSubEntriesTheTypesFilterRemoved
 	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Include: [ frt.Model ]\n");
 	WriteShip();
 	SetShipExport(true);
-	WriteMeta(ShipRelative, ShipGuid, "SubAssets:\n  Overrides:\n    \"image:Sail\": { MaxSize: 64 }\n    \"image:Gone\": { MaxSize: 64 }\n");
+	WriteMeta(
+		ShipRelative, ShipGuid,
+		"SubAssets:\n  Overrides:\n    \"image:Sail\": { MaxSize: 64 }\n    \"image:Gone\": { MaxSize: 64 }\n");
 	const auto noSubAsset = [this] ()
 	{
 		uint32 count = 0u;
@@ -1641,7 +1751,8 @@ TEST_F(BlenderImporterTest, AnUnavailableHitWhoseSubEntriesTheTypesFilterRemoved
 	StartService();
 	ASSERT_TRUE(Resolve());
 	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
-	ASSERT_TRUE(Read(ShipPath).Subs.empty()) << "the premise, every sub-entry filtered: " << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Read(ShipPath).Subs.empty())
+		<< "the premise, every sub-entry filtered: " << Read(ShipPath).Describe().CStr();
 	const uint32 found = noSubAsset();
 	EXPECT_EQ(found, 2u) << "Blender found: " << Read(ShipPath).Describe().CStr();
 	EndAll();
@@ -1655,6 +1766,7 @@ TEST_F(BlenderImporterTest, AnUnavailableHitWhoseSubEntriesTheTypesFilterRemoved
 
 
 // ---------------- A blocking load of a first import (R's R-6) ----------------
+
 
 namespace
 {
@@ -1683,15 +1795,17 @@ struct SBlendLoadTypes
 	[[nodiscard]] bool IsRegistered () const noexcept
 	{
 		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture
-			&& Registry.Get(EAssetTypeIndex::Model).Runtime == &GetModelAssetType() && Registry.Get(EAssetTypeIndex::Mesh).Runtime == &GetMeshAssetType()
+			&& Registry.Get(EAssetTypeIndex::Model).Runtime == &GetModelAssetType()
+			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &GetMeshAssetType()
 			&& Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
 	}
 };
 
+
 class BlenderImporterLoadTest : public BlenderImporterTest
 {
 protected:
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		// The stage's order (M6 decision 50): manager, resolver, service, registry quiesced, catalog, I/O, slots; then the
 		// project's.
@@ -1796,7 +1910,7 @@ protected:
 	uint64 FrameNumber = 0u;
 
 	// Frames of the manager's full Pump (the catalog's and the build service's ticks inside) until Done, at most Seconds.
-	bool FramesUntil (const std::function<bool ()>& Done, double Seconds)
+	bool FramesUntil (const std::function<bool()>& Done, double Seconds)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(Seconds);
 		while (!Done())
@@ -1829,7 +1943,8 @@ TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportBlendModelEndsReady)
 	ASSERT_TRUE(StartRuntime());
 	{
 		const SRecordReading first = Read(ShipPath);
-		ASSERT_TRUE(HasAnyFlags(first.Flags, ERecordFlags::LabelsPending) && first.Subs.empty()) << "a first import: " << first.Describe().CStr();
+		ASSERT_TRUE(HasAnyFlags(first.Flags, ERecordFlags::LabelsPending) && first.Subs.empty())
+			<< "a first import: " << first.Describe().CStr();
 	}
 	const SAssetId64 model = IdOf(ShipPath);
 	const HAsset slot = test::LoadNowWithin(*Manager, model, 60.0);
@@ -1867,7 +1982,8 @@ TEST_F(BlenderImporterLoadTest, ADeterministicBlockingLoadOfAFirstImportBlendMod
 	if (assets::detail::GetState(slot) == EAssetState::Ready)
 	{
 		const auto& payload = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(slot));
-		EXPECT_EQ(payload.Mesh.Handle, Table.Find(IdOf(FString::Format("{}#mesh:#flat", ShipPath).View()))) << "its own mesh:#flat";
+		EXPECT_EQ(payload.Mesh.Handle, Table.Find(IdOf(FString::Format("{}#mesh:#flat", ShipPath).View())))
+			<< "its own mesh:#flat";
 		EXPECT_EQ(payload.Materials.size(), 3u);
 	}
 	EXPECT_EQ(ShipExports(), 1u);
@@ -1900,7 +2016,8 @@ TEST_F(BlenderImporterLoadTest, ALinkedLibrarysEditReloadsTheHeldModelsMesh)
 	SetShipExport(false, {}, 0.5f);
 	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, the hull moved"));
 	Rescan({ LibPath });
-	EXPECT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(mesh) > meshVersion; }, 30.0)) << "the mesh reloaded";
+	EXPECT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(mesh) > meshVersion; }, 30.0))
+		<< "the mesh reloaded";
 	EXPECT_EQ(ShipExports(), 2u) << "the library's edit exported the ship again";
 	EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
 	EXPECT_EQ(assets::detail::GetState(mesh), EAssetState::Ready);

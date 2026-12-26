@@ -32,6 +32,7 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
@@ -40,7 +41,7 @@ namespace
 class CNvrhiCapture final : public nvrhi::IMessageCallback
 {
 public:
-	void message (nvrhi::MessageSeverity Severity, const char* Text) override
+	virtual void message (nvrhi::MessageSeverity Severity, const char* Text) override
 	{
 		if (Severity != nvrhi::MessageSeverity::Info)
 		{
@@ -48,13 +49,17 @@ public:
 		}
 	}
 
+
 	struct SMessage
 	{
 		nvrhi::MessageSeverity Severity;
 		std::string Text;
 	};
+
+
 	std::vector<SMessage> Messages;
 };
+
 
 struct SDebugMessage
 {
@@ -63,14 +68,20 @@ struct SDebugMessage
 	std::string Text;
 };
 
+
 // The debug layer's warnings and errors while the check runs. It may call from a thread of its own.
 class CDebugCapture
 {
 public:
-	static void __stdcall OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id, LPCSTR Description,
+	static void __stdcall OnMessage (
+		D3D12_MESSAGE_CATEGORY,
+		D3D12_MESSAGE_SEVERITY Severity,
+		D3D12_MESSAGE_ID Id,
+		LPCSTR Description,
 		void* Context)
 	{
-		if (Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION && Severity != D3D12_MESSAGE_SEVERITY_ERROR && Severity != D3D12_MESSAGE_SEVERITY_WARNING)
+		if (Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION && Severity != D3D12_MESSAGE_SEVERITY_ERROR
+			&& Severity != D3D12_MESSAGE_SEVERITY_WARNING)
 		{
 			return;
 		}
@@ -91,6 +102,7 @@ private:
 	std::mutex Mutex;
 	std::vector<SDebugMessage> Messages;
 };
+
 
 // The nvrhi errors since the last call, each "<call> call failed, HRESULT = 0x80004005" (E_FAIL) for the calls
 // expected, in that order, and nothing else.
@@ -147,17 +159,20 @@ std::string DescribeDebugMessages (const std::vector<SDebugMessage>& Messages)
 	std::string text;
 	for (const SDebugMessage& message : Messages)
 	{
-		text += (text.empty() ? "" : " | ") + std::string(message.Severity == D3D12_MESSAGE_SEVERITY_WARNING ? "WARNING" : "ERROR") + " #" +
-			std::to_string(int(message.Id)) + ": " + message.Text.substr(0u, 200u);
+		text += (text.empty() ? "" : " | ")
+			+ std::string(message.Severity == D3D12_MESSAGE_SEVERITY_WARNING ? "WARNING" : "ERROR") + " #"
+			+ std::to_string(int(message.Id)) + ": " + message.Text.substr(0u, 200u);
 	}
 	return text;
 }
 }
 
+
 void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 {
 	ID3D12Device* native = static_cast<ID3D12Device*>(Device->getNativeObject(nvrhi::ObjectTypes::D3D12_Device));
-	ID3D12CommandQueue* queue = static_cast<ID3D12CommandQueue*>(Device->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics));
+	ID3D12CommandQueue* queue = static_cast<ID3D12CommandQueue*>(
+		Device->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics));
 	if (!native || !queue)
 	{
 		Report.Check(false, "command list HRESULTs: the D3D12 device and queue under the spike's nvrhi device");
@@ -170,12 +185,15 @@ void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 	const bool bDebugLayer = SUCCEEDED(native->QueryInterface(IID_PPV_ARGS(&infoQueue)));
 	if (bDebugLayer)
 	{
-		if (FAILED(infoQueue->RegisterMessageCallback(&CDebugCapture::OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, &debugCapture, &cookie)))
+		if (FAILED(infoQueue->RegisterMessageCallback(
+			&CDebugCapture::OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, &debugCapture, &cookie)))
 		{
 			Report.Check(false, "command list HRESULTs: a debug-layer message callback of its own registered");
 			return;
 		}
-		D3D12_MESSAGE_SEVERITY denied[] = { D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING };
+		D3D12_MESSAGE_SEVERITY denied[] = {
+			D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING
+		};
 		D3D12_INFO_QUEUE_FILTER filter = {};
 		filter.DenyList.NumSeverities = UINT(sizeof(denied) / sizeof(denied[0]));
 		filter.DenyList.pSeverityList = denied;
@@ -202,7 +220,9 @@ void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 		}
 		if (!device || !capture.Messages.empty())
 		{
-			Report.Check(false, "command list HRESULTs (%s): a device of its own created without a message (%zu)", variant, capture.Messages.size());
+			Report.Check(
+				false, "command list HRESULTs (%s): a device of its own created without a message (%zu)", variant,
+				capture.Messages.size());
 			continue;
 		}
 		std::string reported;
@@ -220,9 +240,10 @@ void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 		device->runGarbageCollection();
 		const bool bCycleQuiet = TakeFailedCalls(capture, {}, reported);
 		const std::vector<SDebugMessage> cycleMessages = debugCapture.Take();
-		Report.Check(pooledList && pooledAllocator && bCycleQuiet && cycleMessages.empty(),
-			"command list HRESULTs (%s): open, close and execute with nothing wrong report nothing (nvrhi: %s; debug layer: %s)", variant,
-			reported.c_str(), DescribeDebugMessages(cycleMessages).c_str());
+		Report.Check(
+			pooledList && pooledAllocator && bCycleQuiet && cycleMessages.empty(),
+			"command list HRESULTs (%s): open, close and execute with nothing wrong report nothing (nvrhi: %s; debug layer: %s)",
+			variant, reported.c_str(), DescribeDebugMessages(cycleMessages).c_str());
 		if (!pooledList || !pooledAllocator)
 		{
 			continue;
@@ -234,22 +255,28 @@ void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 		const HRESULT nativeReset = pooledList->Reset(pooledAllocator.Get(), nullptr);
 		const std::vector<SDebugMessage> nativeResetMessages = debugCapture.Take();
 		commandList->open();
-		const bool bPooled = static_cast<ID3D12GraphicsCommandList*>(commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList)) ==
-			pooledList.Get();
-		const bool bOpenReported = TakeFailedCalls(capture, { "ID3D12CommandAllocator::Reset", "ID3D12GraphicsCommandList::Reset" }, reported);
+		const bool bPooled = static_cast<ID3D12GraphicsCommandList*>(
+			commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList)) == pooledList.Get();
+		const bool bOpenReported =
+			TakeFailedCalls(capture, { "ID3D12CommandAllocator::Reset", "ID3D12GraphicsCommandList::Reset" }, reported);
 		const std::vector<SDebugMessage> openMessages = debugCapture.Take();
-		Report.Check(SUCCEEDED(nativeReset) && nativeResetMessages.empty() && bPooled && bOpenReported &&
-			IsExactly(openMessages, { D3D12_MESSAGE_ID_COMMAND_ALLOCATOR_CANNOT_RESET, D3D12_MESSAGE_ID_COMMAND_LIST_OPEN }, bDebugLayer),
+		Report.Check(
+			SUCCEEDED(nativeReset) && nativeResetMessages.empty() && bPooled && bOpenReported
+				&& IsExactly(
+					openMessages,
+					{ D3D12_MESSAGE_ID_COMMAND_ALLOCATOR_CANNOT_RESET, D3D12_MESSAGE_ID_COMMAND_LIST_OPEN },
+					bDebugLayer),
 			"command list HRESULTs (%s): open() reports the failed Reset of the pooled allocator and of the list, recording since a native "
-			"Reset (the pooled list taken: %s; nvrhi: %s; debug layer: %s)", variant, bPooled ? "yes" : "no", reported.c_str(),
-			DescribeDebugMessages(openMessages).c_str());
+			"Reset (the pooled list taken: %s; nvrhi: %s; debug layer: %s)",
+			variant, bPooled ? "yes" : "no", reported.c_str(), DescribeDebugMessages(openMessages).c_str());
 		// Its Close then succeeds, as the list was recording, and reports nothing: a call that succeeds is not reported.
 		commandList->close();
 		const bool bCloseAfterOpenQuiet = TakeFailedCalls(capture, {}, reported);
 		const std::vector<SDebugMessage> closeAfterOpenMessages = debugCapture.Take();
-		Report.Check(bCloseAfterOpenQuiet && closeAfterOpenMessages.empty(),
-			"command list HRESULTs (%s): close() after that open() succeeds and reports nothing (nvrhi: %s; debug layer: %s)", variant, reported.c_str(),
-			DescribeDebugMessages(closeAfterOpenMessages).c_str());
+		Report.Check(
+			bCloseAfterOpenQuiet && closeAfterOpenMessages.empty(),
+			"command list HRESULTs (%s): close() after that open() succeeds and reports nothing (nvrhi: %s; debug layer: %s)",
+			variant, reported.c_str(), DescribeDebugMessages(closeAfterOpenMessages).c_str());
 		commandList = nullptr;
 		pooledList.Reset();
 		pooledAllocator.Reset();
@@ -258,14 +285,16 @@ void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 		// the debug layer reports as well (#547).
 		commandList = device->createCommandList();
 		commandList->open();
-		ID3D12GraphicsCommandList* active = static_cast<ID3D12GraphicsCommandList*>(commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList));
+		ID3D12GraphicsCommandList* active = static_cast<ID3D12GraphicsCommandList*>(
+			commandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList));
 		const HRESULT nativeClose = active ? active->Close() : E_POINTER;
 		const std::vector<SDebugMessage> nativeCloseMessages = debugCapture.Take();
 		commandList->close();
 		const bool bCloseReported = TakeFailedCalls(capture, { "ID3D12GraphicsCommandList::Close" }, reported);
 		const std::vector<SDebugMessage> closeMessages = debugCapture.Take();
-		Report.Check(SUCCEEDED(nativeClose) && nativeCloseMessages.empty() && bCloseReported &&
-			IsExactly(closeMessages, { D3D12_MESSAGE_ID_COMMAND_LIST_CLOSED }, bDebugLayer),
+		Report.Check(
+			SUCCEEDED(nativeClose) && nativeCloseMessages.empty() && bCloseReported
+				&& IsExactly(closeMessages, { D3D12_MESSAGE_ID_COMMAND_LIST_CLOSED }, bDebugLayer),
 			"command list HRESULTs (%s): close() reports the failed Close of a list closed natively inside the recording (nvrhi: %s; debug layer: %s)",
 			variant, reported.c_str(), DescribeDebugMessages(closeMessages).c_str());
 		commandList = nullptr;
@@ -273,7 +302,8 @@ void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report)
 		device->waitForIdle();
 		device = nullptr;
 		const std::vector<SDebugMessage> releaseMessages = debugCapture.Take();
-		Report.Check(capture.Messages.empty() && releaseMessages.empty(),
+		Report.Check(
+			capture.Messages.empty() && releaseMessages.empty(),
 			"command list HRESULTs (%s): releasing the lists whose calls failed, never executed, and the device reports nothing (nvrhi: %zu; debug layer: %s)",
 			variant, capture.Messages.size(), DescribeDebugMessages(releaseMessages).c_str());
 	}

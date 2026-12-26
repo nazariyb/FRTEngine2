@@ -51,8 +51,10 @@ TEST(PrimaryAssetIdTest, ParseReadsAnAliasAndANameAndTextRoundTrips)
 TEST(PrimaryAssetIdTest, ParseRefusesWhatNamesNoPrimaryAsset)
 {
 	(void)InternPrimaryAlias("PrimaryIdTest.Weapon");
-	for (const char* text : { "", ":", "PrimaryIdTest.Weapon", "PrimaryIdTest.Weapon:", ":Rifle", "PrimaryIdTest.NoSuchAlias:Rifle",
-		"/Project/Weapons/Rifle.frt" })
+	for (const char* text : {
+		"", ":", "PrimaryIdTest.Weapon", "PrimaryIdTest.Weapon:", ":Rifle", "PrimaryIdTest.NoSuchAlias:Rifle",
+		"/Project/Weapons/Rifle.frt"
+	})
 	{
 		EXPECT_FALSE(SPrimaryAssetId::Parse(text).has_value()) << text;
 	}
@@ -64,7 +66,8 @@ TEST(PrimaryAssetIdTest, EqualityFoldsTheNameAndComparesTheAlias)
 	const uint32 armor = InternPrimaryAlias("PrimaryIdTest.Armor");
 	ASSERT_NE(weapon, armor);
 	EXPECT_EQ((SPrimaryAssetId { weapon, "Rifle" }), (SPrimaryAssetId { weapon, "rifle" }));
-	EXPECT_EQ((SPrimaryAssetId { weapon, "ГВИНТІВКА" }), (SPrimaryAssetId { weapon, "гвинтівка" })) << "the portable fold, not ASCII's";
+	EXPECT_EQ((SPrimaryAssetId { weapon, "ГВИНТІВКА" }), (SPrimaryAssetId { weapon, "гвинтівка" }))
+		<< "the portable fold, not ASCII's";
 	EXPECT_NE((SPrimaryAssetId { weapon, "Rifle" }), (SPrimaryAssetId { armor, "Rifle" }));
 	EXPECT_NE((SPrimaryAssetId { weapon, "Rifle" }), (SPrimaryAssetId { weapon, "Rifle2" }));
 }
@@ -141,7 +144,8 @@ TEST(PrimaryAssetIdTest, ReadersNeedNoLockWhileAliasesAreAdded)
 				for (uint32 i = 0u; i < 300u; ++i)
 				{
 					const FString name = FString::Format("PrimaryIdTest.Grow{}", i);
-					if (const std::optional<uint32> found = FindPrimaryAlias(name.View()); found && GetPrimaryAliasName(*found) != name)
+					if (const std::optional<uint32> found = FindPrimaryAlias(name.View());
+						found && GetPrimaryAliasName(*found) != name)
 					{
 						wrong.fetch_add(1u);
 					}

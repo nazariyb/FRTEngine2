@@ -22,6 +22,7 @@ namespace frt::assets
 {
 using namespace query_values;
 
+
 namespace
 {
 [[nodiscard]] FStringView ReadString (const SCatalogView& View, uint32 Offset) noexcept
@@ -87,6 +88,7 @@ namespace
 	return type != nullptr && type->Id == Base;
 }
 
+
 // A shipped asset: its type's table, and its place there.
 struct SShippedAsset
 {
@@ -94,11 +96,15 @@ struct SShippedAsset
 	uint32 Row = 0u;
 };
 
+
 /**
  * The shipped asset with this canonical id, of the type Base or one derived from it if a Base is given. The view is asked and
  * never ICatalog::Find, which is the loader's: a dev catalog compares what the asset loads from after every later commit.
  */
-[[nodiscard]] std::optional<SShippedAsset> FindShippedAsset (const SCatalogView& View, SAssetId64 Id, reflect::TypeId Base = reflect::InvalidTypeId) noexcept
+[[nodiscard]] std::optional<SShippedAsset> FindShippedAsset (
+	const SCatalogView& View,
+	SAssetId64 Id,
+	reflect::TypeId Base = reflect::InvalidTypeId) noexcept
 {
 	for (const SCatalogTable& table : View.Types)
 	{
@@ -121,15 +127,19 @@ struct SShippedAsset
 	const std::optional<uint32> key = FindTagKey(Type, Key);
 	if (key && HasAnyFlags(GetTagKeys(Type)[*key].Flags, ETagFlags::EditorOnly))
 	{
-		return bSeveral ? FString::Format("`{}` of `{}` is EditorOnly, so a package does not have it: narrow the query with `OfType`", Key, type)
+		return bSeveral
+			? FString::Format(
+				"`{}` of `{}` is EditorOnly, so a package does not have it: narrow the query with `OfType`", Key, type)
 			: FString::Format("`{}` of `{}` is EditorOnly: a package does not have it", Key, type);
 	}
 	if (Key.StartsWith('$') || IsEngineType(Type))
 	{
-		return FString::Format("`{}` is not cooked for `{}`: list it under `Cook.CookedTags`{}", Key, type,
+		return FString::Format(
+			"`{}` is not cooked for `{}`: list it under `Cook.CookedTags`{}", Key, type,
 			bSeveral ? ", or narrow the query with `OfType`" : "");
 	}
-	return FString::Format("`{}` is not cooked for `{}`: {}", Key, type,
+	return FString::Format(
+		"`{}` is not cooked for `{}`: {}", Key, type,
 		bSeveral ? "cook it, or narrow the query with `OfType`" : "add `meta::CookTag`");
 }
 
@@ -138,60 +148,63 @@ struct SShippedAsset
 {
 	switch (Column)
 	{
-	case ESystemColumn::Path: return "paths to compare";
-	case ESystemColumn::Folder: return "folders";
-	case ESystemColumn::Size: return "source files";
-	case ESystemColumn::ImportStatus: return "imports";
-	case ESystemColumn::Problems: return "diagnostics";
-	case ESystemColumn::Referencers:
-	case ESystemColumn::Dependencies: return "reference graph";
-	case ESystemColumn::CookRule: return "rule files";
-	case ESystemColumn::Type:
-	case ESystemColumn::Name:
-	case ESystemColumn::Labels:
-	case ESystemColumn::Chunk:
-	case ESystemColumn::PrimaryName:
-		break;
+		case ESystemColumn::Path: return "paths to compare";
+		case ESystemColumn::Folder: return "folders";
+		case ESystemColumn::Size: return "source files";
+		case ESystemColumn::ImportStatus: return "imports";
+		case ESystemColumn::Problems: return "diagnostics";
+		case ESystemColumn::Referencers:
+		case ESystemColumn::Dependencies: return "reference graph";
+		case ESystemColumn::CookRule: return "rule files";
+		case ESystemColumn::Type:
+		case ESystemColumn::Name:
+		case ESystemColumn::Labels:
+		case ESystemColumn::Chunk:
+		case ESystemColumn::PrimaryName: break;
 	}
 	return "";
 }
 
+
 // A comparison of one key, bound to a table's column by its name when the table is scanned.
 struct SKeyTest : SCompiledTest
 {
-	FStringView Key;                            // the type registry's or a system column's name
+	FStringView Key;   // the type registry's or a system column's name
 	ETagType KeyType = ETagType::None;
-	std::optional<ESystemColumn> Column;        // the key is a system column
-	bool bNegate = false;                       // WithoutLabel: the rows that fail the test, an absent value included
+	std::optional<ESystemColumn> Column;   // the key is a system column
+	bool bNegate = false;                  // WithoutLabel: the rows that fail the test, an absent value included
 };
+
 
 // One SAssetQuery (the root or an AnyOf alternative), compiled.
 struct SCatalogNode
 {
-	std::vector<uint8> Allowed;                 // by TypeId: its and its ancestors' type terms, table terms and keys
-	std::vector<uint8> Admitted;                // STypeScope::Admitted
-	std::vector<std::vector<SKeyTest>> TypeTests;   // by TypeId
-	std::vector<SKeyTest> Tests;                // of system columns
-	std::vector<uint64> Ids;                    // assets named by id
-	std::vector<std::pair<uint64, uint64>> RowIds;  // rows named by id, ascending: the table, the row
-	std::vector<uint64> Tables;                 // `table:` terms, ascending
+	std::vector<uint8> Allowed;                      // by TypeId: its and its ancestors' type terms, table terms and keys
+	std::vector<uint8> Admitted;                     // STypeScope::Admitted
+	std::vector<std::vector<SKeyTest>> TypeTests;    // by TypeId
+	std::vector<SKeyTest> Tests;                     // of system columns
+	std::vector<uint64> Ids;                         // assets named by id
+	std::vector<std::pair<uint64, uint64>> RowIds;   // rows named by id, ascending: the table, the row
+	std::vector<uint64> Tables;                      // `table:` terms, ascending
 	std::vector<std::vector<SCatalogNode>> AnyOf;
 	bool bHasIds = false;
 	bool bHasTables = false;
 };
 
+
 struct SCatalogPlan
 {
 	SCatalogNode Root;
 	bool bRows = false;
-	bool bOnlySubAssets = false;                // Records SubAssets
+	bool bOnlySubAssets = false;   // Records SubAssets
 	std::optional<ESystemColumn> OrderColumn;
-	FString OrderKey;                           // a tag key; empty for none
+	FString OrderKey;   // a tag key; empty for none
 	bool bAscending = true;
 };
 
 
 // ---------------- Compiler ----------------
+
 
 class CCatalogQueryCompiler
 {
@@ -200,8 +213,7 @@ public:
 		: View(InView)
 		, Catalog(InCatalog)
 		, Plan(InPlan)
-	{
-	}
+	{}
 
 	bool Compile (const SAssetQuery& Query)
 	{
@@ -211,7 +223,8 @@ public:
 		}
 		if (!Plan.bRows && (Query.Records == ERecordScope::Rows || Query.Records == ERecordScope::All))
 		{
-			return Fail(0u, "the query asks for table rows, which `QueryRows` answers: `Query` answers assets and sub-assets");
+			return Fail(
+				0u, "the query asks for table rows, which `QueryRows` answers: `Query` answers assets and sub-assets");
 		}
 		Plan.bOnlySubAssets = Query.Records == ERecordScope::SubAssets;
 
@@ -255,19 +268,19 @@ private:
 	SQueryError Error;
 	uint32 Code = 0u;
 
+
 	// The shipped rows by an id of the whole asset space: the row's own, or the one its key alone would give (KeyIds).
 	struct SRowIndex
 	{
 		uint32 Searches = 0u;
 		std::unordered_map<uint64, SRowKey> Rows;   // from the second search on
 	};
+
+
 	mutable SRowIndex RowsById;
 	mutable SRowIndex RowsByKeyId;
 
-	bool Fail (uint32 Column, FString Message)
-	{
-		return Error.Set(Column, std::move(Message));
-	}
+	bool Fail (uint32 Column, FString Message) { return Error.Set(Column, std::move(Message)); }
 
 	// The query names something a package does not have.
 	bool FailUncooked (uint32 Column, FString Message)
@@ -278,8 +291,11 @@ private:
 
 	bool FailRows (uint32 Column, reflect::TypeId Type, bool bSeveral)
 	{
-		return FailUncooked(Column, FString::Format("rows of `{}` are not cooked: add `meta::CookRowTags`{}", GetTypeName(Type),
-			bSeveral ? ", or narrow the query with `OfType`" : ""));
+		return FailUncooked(
+			Column,
+			FString::Format(
+				"rows of `{}` are not cooked: add `meta::CookRowTags`{}", GetTypeName(Type),
+				bSeveral ? ", or narrow the query with `OfType`" : ""));
 	}
 
 	[[nodiscard]] static bool IsQueryable (reflect::TypeId Type) { return IsBoundRecordType(Type); }
@@ -307,7 +323,12 @@ private:
 		return types;
 	}
 
-	bool CompileNode (const SAssetQuery& Query, const STypeScope& Parent, uint32 Depth, SCatalogNode& Out, STypeScope& OutScope)
+	bool CompileNode (
+		const SAssetQuery& Query,
+		const STypeScope& Parent,
+		uint32 Depth,
+		SCatalogNode& Out,
+		STypeScope& OutScope)
 	{
 		if (!CheckGroupDepth(Query, Depth, Error) || !CompileEditorScopes(Query))
 		{
@@ -315,8 +336,8 @@ private:
 		}
 		STypeScope scope = Parent;
 		SAssetTypeTerms assetTypes;   // a type table holds one asset type, its type's own: the scope says it all
-		if (!CompileTypeTerms(Query.Types, IsQueryable, scope, assetTypes, nullptr, Error) || !CheckKindOfTypes(Query, scope)
-			|| !CompileTables(Query, scope, Out))
+		if (!CompileTypeTerms(Query.Types, IsQueryable, scope, assetTypes, nullptr, Error)
+			|| !CheckKindOfTypes(Query, scope) || !CompileTables(Query, scope, Out))
 		{
 			return false;
 		}
@@ -369,24 +390,35 @@ private:
 	{
 		if (!Query.Folders.empty())
 		{
-			return FailUncooked(Query.Folders.front().Column, FString::Format("`dir:{}` is an editor scope: a package has no folders",
-				Query.Folders.front().MountPath));
+			return FailUncooked(
+				Query.Folders.front().Column,
+				FString::Format(
+					"`dir:{}` is an editor scope: a package has no folders", Query.Folders.front().MountPath));
 		}
 		if (!Query.TextTerms.empty())
 		{
-			return FailUncooked(Query.TextTerms.front().Column, FString::Format("the text \"{}\" is an editor scope: a package has no paths to search",
-				Query.TextTerms.front().Text));
+			return FailUncooked(
+				Query.TextTerms.front().Column,
+				FString::Format(
+					"the text \"{}\" is an editor scope: a package has no paths to search",
+					Query.TextTerms.front().Text));
 		}
 		if (!Query.Graph.empty())
 		{
 			const SQueryGraph& graph = Query.Graph.front();
-			return FailUncooked(graph.Column, FString::Format("`{}:` is an editor scope: a package has no reference graph",
-				graph.Direction == EQueryGraphDirection::References ? "ref" : "dep"));
+			return FailUncooked(
+				graph.Column,
+				FString::Format(
+					"`{}:` is an editor scope: a package has no reference graph",
+					graph.Direction == EQueryGraphDirection::References ? "ref" : "dep"));
 		}
 		if (!Query.SystemPredicates.empty())
 		{
-			return FailUncooked(Query.SystemPredicates.front().Column, FString::Format("`is:{}` is an editor scope: a package has no registry",
-				GetSystemPredicateName(Query.SystemPredicates.front().Predicate)));
+			return FailUncooked(
+				Query.SystemPredicates.front().Column,
+				FString::Format(
+					"`is:{}` is an editor scope: a package has no registry",
+					GetSystemPredicateName(Query.SystemPredicates.front().Predicate)));
 		}
 		return true;
 	}
@@ -416,9 +448,12 @@ private:
 			bAny = true;
 		}
 		const SQueryType& term = Query.Types.front();
-		return !bAny || Fail(term.Column, Plan.bRows
-			? FString::Format("`{}` is no row type: `QueryRows` answers table rows, `Query` assets", term.Name)
-			: FString::Format("`{}` is a row type: `Query` answers assets, `QueryRows` table rows", term.Name));
+		return !bAny
+			|| Fail(
+				term.Column,
+				Plan.bRows
+					? FString::Format("`{}` is no row type: `QueryRows` answers table rows, `Query` assets", term.Name)
+					: FString::Format("`{}` is a row type: `Query` answers assets, `QueryRows` table rows", term.Name));
 	}
 
 	// ---- What is cooked ----
@@ -472,9 +507,13 @@ private:
 	{
 		if (const FStringLiteral missing = GetMissingOfPackage(SystemColumn); !FStringView(missing).IsEmpty())
 		{
-			return FailUncooked(Column, FString::Format("`{}` is an editor scope: a package has no {}", GetSystemColumnName(SystemColumn), missing));
+			return FailUncooked(
+				Column,
+				FString::Format(
+					"`{}` is an editor scope: a package has no {}", GetSystemColumnName(SystemColumn), missing));
 		}
-		return SystemColumn != ESystemColumn::Labels || CheckCooked(Column, GetSystemColumnName(SystemColumn), Types, bExplicit);
+		return SystemColumn != ESystemColumn::Labels
+			|| CheckCooked(Column, GetSystemColumnName(SystemColumn), Types, bExplicit);
 	}
 
 	bool CompilePredicate (const SQueryPredicate& Predicate, const STypeScope& Scope, SCatalogNode& Out)
@@ -514,7 +553,8 @@ private:
 			OutKey = SScopedKey { found->Name, found->Type, true };
 			return true;
 		};
-		const auto resolveReference = [this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
+		const auto resolveReference =
+			[this] (const STagValue& Value, uint32 Column, FStringView What, uint64& OutId64, SQueryError& OutError)
 		{
 			if (ResolveReference(Value, Column, What, OutId64))
 			{
@@ -539,7 +579,8 @@ private:
 		if (Order.Key.View().StartsWith('$'))
 		{
 			Plan.OrderColumn = FindSystemColumn(Order.Key.View());
-			return Plan.OrderColumn ? CheckSystemColumn(Order.Column, *Plan.OrderColumn, Reachable, Scope.bExplicit)
+			return Plan.OrderColumn
+				? CheckSystemColumn(Order.Column, *Plan.OrderColumn, Reachable, Scope.bExplicit)
 				: Fail(Order.Column, FString::Format("unknown column {} to order by", Order.Key));
 		}
 		Plan.OrderKey = Order.Key;
@@ -547,7 +588,8 @@ private:
 		{
 			return FindTagKey(Type, Order.Key.View()).has_value() && CanBeOfHit(Type, Scope.bExplicit);
 		};
-		return CheckOrderKey(Order, Scope, hasKey, Error) && CheckCooked(Order.Column, Order.Key.View(), Reachable, Scope.bExplicit);
+		return CheckOrderKey(Order, Scope, hasKey, Error)
+			&& CheckCooked(Order.Column, Order.Key.View(), Reachable, Scope.bExplicit);
 	}
 
 	// ---- Assets by id, and by name ----
@@ -591,7 +633,8 @@ private:
 		const SAssetId64 owner = Catalog.ResolveAlias(named);
 		const SCatalogTable* table = owner.IsValid() ? FindCatalogRowTable(View, owner) : nullptr;
 		const std::optional<SRowKey> own = table != nullptr && FindCatalogRow(*table, Id.SubId)
-			? std::optional<SRowKey>(SRowKey { owner, Id.SubId }) : std::nullopt;
+			? std::optional<SRowKey>(SRowKey { owner, Id.SubId })
+			: std::nullopt;
 		if (own && owner == named)
 		{
 			return own;
@@ -654,7 +697,9 @@ private:
 			for (size_t i = 0u; owner && i < count; ++i)
 			{
 				const uint64 id = bKeyIds ? table.KeyIds[i].KeyHash : table.Ids[i];
-				if (!Visit(MakeAssetId64(SAssetId { owner->Guid, id }), SRowKey { table.Owner, bKeyIds ? table.KeyIds[i].RowId : id }))
+				if (!Visit(
+					MakeAssetId64(SAssetId { owner->Guid, id }),
+					SRowKey { table.Owner, bKeyIds ? table.KeyIds[i].RowId : id }))
 				{
 					return;
 				}
@@ -671,7 +716,9 @@ private:
 		}
 		if (!Plan.bRows)
 		{
-			return Fail(Query.Tables.front().Column, "a table's rows are what `QueryRows` answers: `Query` answers assets and sub-assets");
+			return Fail(
+				Query.Tables.front().Column,
+				"a table's rows are what `QueryRows` answers: `Query` answers assets and sub-assets");
 		}
 		std::vector<uint8> types(InOutScope.Types.size(), 0u);
 		for (const SQueryTable& table : Query.Tables)
@@ -688,8 +735,11 @@ private:
 			const SCatalogTable* rows = id.IsValid() ? FindCatalogRowTable(View, id) : nullptr;
 			if (rows == nullptr)
 			{
-				return FailUncooked(table.Column, FString::Format("table:{} names no table that ships",
-					table.Table.IsValid() ? table.Table.Guid.ToString() : table.Name));
+				return FailUncooked(
+					table.Column,
+					FString::Format(
+						"table:{} names no table that ships",
+						table.Table.IsValid() ? table.Table.Guid.ToString() : table.Name));
 			}
 			Out.Tables.push_back(id.Value);
 			if (rows->Type < types.size())
@@ -745,7 +795,13 @@ private:
 	// The row that Key, or the key it was renamed from, names in the shipped asset Table; Text is the literal that says so. The
 	// catalogs find it by either key too, but their answer does not say that the row ships: its id is no asset of the view, and
 	// a dev catalog also answers for a table that does not ship. So the view decides, and a refusal has the same words in both.
-	bool ResolveRowKey (SAssetId64 Table, FStringView Key, FStringView Text, uint32 Column, FStringView What, SAssetId64& Out)
+	bool ResolveRowKey (
+		SAssetId64 Table,
+		FStringView Key,
+		FStringView Text,
+		uint32 Column,
+		FStringView What,
+		SAssetId64& Out)
 	{
 		const SCatalogTable* table = FindCatalogRowTable(View, Table);
 		const std::optional<uint64> row = table != nullptr ? FindCatalogRowId(*table, Key) : std::nullopt;
@@ -773,14 +829,18 @@ private:
 		{
 			if (!Catalog.HasPathLookup())
 			{
-				return FailUncooked(Column, FString::Format("{}:{} is a path, and the package has no paths (`Cook.PathLookup: false`): write Alias:Name",
-					What, Text));
+				return FailUncooked(
+					Column,
+					FString::Format(
+						"{}:{} is a path, and the package has no paths (`Cook.PathLookup: false`): write Alias:Name",
+						What, Text));
 			}
 			found = Catalog.ResolvePath(Text);
 			if (!found || !FindShippedAsset(View, *found))
 			{
 				// "<a table's path>#<row>", split at the last '#' behind which a table that ships is left: a file's name may hold one.
-				for (uint32 split = Text.FindLast('#'); split != FStringView::NotFound && split > 0u; split = Text.FindLast('#', split))
+				for (uint32 split = Text.FindLast('#'); split != FStringView::NotFound && split > 0u;
+					split = Text.FindLast('#', split))
 				{
 					const std::optional<SAssetId64> table = Catalog.ResolvePath(Text.Left(split));
 					if (table && FindShippedAsset(View, *table) && FindCatalogRowTable(View, *table) != nullptr)
@@ -799,7 +859,10 @@ private:
 			{
 				if (!bTable)
 				{
-					return FailUncooked(Column, FString::Format("{}:{} is a bare name, an editor form: write a mount path or Alias:Name", What, Text));
+					return FailUncooked(
+						Column,
+						FString::Format(
+							"{}:{} is a bare name, an editor form: write a mount path or Alias:Name", What, Text));
 				}
 				alias = CAssetTypeRegistry::Get().Get(EAssetTypeIndex::DataTable).PrimaryAlias;
 				name = Text;
@@ -824,15 +887,17 @@ private:
 
 // ---------------- Scan ----------------
 
+
 // A hit as the sort sees it (CompareOrderKeys), with the ids that settle a tie.
 struct SCatalogHit
 {
-	uint64 Id = 0u;                    // the asset, or the row's table
+	uint64 Id = 0u;   // the asset, or the row's table
 	uint64 RowId = 0u;
-	uint64 Bits = 0u;                  // a number, or a text's cell
-	FStringView Text;                  // folded
+	uint64 Bits = 0u;   // a number, or a text's cell
+	FStringView Text;   // folded
 	uint8 Class = OrderAbsent;
 };
+
 
 class CCatalogQueryRunner
 {
@@ -840,14 +905,14 @@ public:
 	CCatalogQueryRunner (const SCatalogView& InView, const SCatalogPlan& InPlan) noexcept
 		: View(InView)
 		, Plan(InPlan)
-	{
-	}
+	{}
 
 	void Run (uint32 Limit, uint32 Offset, std::vector<SCatalogHit>& Out)
 	{
 		for (const SCatalogTable& table : Plan.bRows ? View.Rows : View.Types)
 		{
-			const bool bAllowed = table.Type < Plan.Root.Allowed.size() && Plan.Root.Allowed[table.Type] != 0u && !table.Ids.empty();
+			const bool bAllowed =
+				table.Type < Plan.Root.Allowed.size() && Plan.Root.Allowed[table.Type] != 0u && !table.Ids.empty();
 			if (bAllowed && (!Plan.bRows || table.bRowColumns))
 			{
 				ScanTable(table, Out);
@@ -858,7 +923,8 @@ public:
 		{
 			if (bOrdered)
 			{
-				const int32 compared = CompareOrderKeys(A, B, Plan.bAscending, [this] (const SCatalogHit& Hit) { return GetRawText(Hit); });
+				const int32 compared = CompareOrderKeys(
+					A, B, Plan.bAscending, [this] (const SCatalogHit& Hit) { return GetRawText(Hit); });
 				if (compared != 0)
 				{
 					return compared < 0;
@@ -881,7 +947,7 @@ public:
 	}
 
 private:
-	using FMask = std::vector<uint64>;         // a bit a row of the table
+	using FMask = std::vector<uint64>;   // a bit a row of the table
 
 	const SCatalogView& View;
 	const SCatalogPlan& Plan;
@@ -939,7 +1005,8 @@ private:
 			{
 				name(id);
 			}
-			for (auto it = std::lower_bound(Node.RowIds.begin(), Node.RowIds.end(), std::pair<uint64, uint64>(Table.Owner.Value, 0u));
+			for (auto it = std::lower_bound(
+					Node.RowIds.begin(), Node.RowIds.end(), std::pair<uint64, uint64>(Table.Owner.Value, 0u));
 				it != Node.RowIds.end() && it->first == Table.Owner.Value; ++it)
 			{
 				name(it->second);
@@ -1049,10 +1116,12 @@ private:
 		for (size_t word = 0u; word < words; ++word)
 		{
 			uint64 kept = 0u;
-			for (uint64 remaining = InOutMask[word] & Column.Present[word]; remaining != 0u; remaining &= remaining - 1u)
+			for (uint64 remaining = InOutMask[word] & Column.Present[word]; remaining != 0u;
+				remaining &= remaining - 1u)
 			{
 				const uint32 bit = static_cast<uint32>(std::countr_zero(remaining));
-				const bool bHolds = TestText(Op, literal, ReadString(view, static_cast<uint32>(cells[word * 64u + bit] >> 32u)));
+				const bool bHolds =
+					TestText(Op, literal, ReadString(view, static_cast<uint32>(cells[word * 64u + bit] >> 32u)));
 				kept |= uint64(bHolds ? 1u : 0u) << bit;
 			}
 			InOutMask[word] = kept;
@@ -1061,7 +1130,8 @@ private:
 
 	void ApplyPositive (const SKeyTest& Test, const SCatalogTable& Table, FMask& InOutMask) const
 	{
-		const SCatalogColumn* column = Test.Column == ESystemColumn::Type ? nullptr : FindCatalogColumn(Table, Test.Key);
+		const SCatalogColumn* column =
+			Test.Column == ESystemColumn::Type ? nullptr : FindCatalogColumn(Table, Test.Key);
 		if (column == nullptr)
 		{
 			// $Type is the table's; everything is in chunk 0 as long as a view has no chunks; else no row has a value.
@@ -1069,7 +1139,8 @@ private:
 			const FString folded = bType && Test.Kind == EValueKind::Text ? Fold(GetTypeName(Table.Type)) : FString();
 			ApplyConstant(HoldsForRow(Test.Op, bType || Test.Column == ESystemColumn::Chunk, [&] (EOp Op)
 			{
-				return TestCell(Test, Test.KeyType, Op, bType ? Table.Type : 0u, [&] (uint64) { return folded.View(); });
+				return TestCell(
+					Test, Test.KeyType, Op, bType ? Table.Type : 0u, [&] (uint64) { return folded.View(); });
 			}), InOutMask);
 			return;
 		}
@@ -1089,7 +1160,8 @@ private:
 				if (InOutMask[word] != 0u)
 				{
 					const uint32 base = word * 64u;
-					InOutMask[word] &= TestWord(column->Cells.data() + base, (std::min)(rows - base, 64u), TestValue) & column->Present[word];
+					InOutMask[word] &= TestWord(column->Cells.data() + base, (std::min)(rows - base, 64u), TestValue)
+						& column->Present[word];
 				}
 			}
 		};
@@ -1101,10 +1173,10 @@ private:
 		{
 			switch (Test.Op)
 			{
-			case EOp::Eq: FilterTexts<EOp::Eq>(Test, *column, InOutMask); return;
-			case EOp::Prefix: FilterTexts<EOp::Prefix>(Test, *column, InOutMask); return;
-			case EOp::Contains: FilterTexts<EOp::Contains>(Test, *column, InOutMask); return;
-			default: break;
+				case EOp::Eq: FilterTexts<EOp::Eq>(Test, *column, InOutMask); return;
+				case EOp::Prefix: FilterTexts<EOp::Prefix>(Test, *column, InOutMask); return;
+				case EOp::Contains: FilterTexts<EOp::Contains>(Test, *column, InOutMask); return;
+				default: break;
 			}
 		}
 		// Everything else row by row, only where the mask still holds.
@@ -1123,8 +1195,11 @@ private:
 					{
 						return TestCell(Test, column->Type, Op, column->Cells[row], foldedText);
 					}
-					const std::span<const uint64> values = column->Pool.subspan(column->Ranges[row], column->Ranges[row + 1u] - column->Ranges[row]);
-					return std::any_of(values.begin(), values.end(), [&] (uint64 Cell) { return TestCell(Test, column->Type, Op, Cell, foldedText); });
+					const std::span<const uint64> values =
+						column->Pool.subspan(column->Ranges[row], column->Ranges[row + 1u] - column->Ranges[row]);
+					return std::any_of(
+						values.begin(), values.end(),
+						[&] (uint64 Cell) { return TestCell(Test, column->Type, Op, Cell, foldedText); });
 				});
 				InOutMask[word] &= ~(uint64(bHolds ? 0u : 1u) << bit);
 			}
@@ -1136,7 +1211,7 @@ private:
 	void CollectHits (const SCatalogTable& Table, const FMask& Mask, std::vector<SCatalogHit>& Out)
 	{
 		const SCatalogColumn* column = nullptr;
-		SCatalogHit common;                    // what every hit of the table shares
+		SCatalogHit common;   // what every hit of the table shares
 		if (Plan.OrderColumn == ESystemColumn::Type)
 		{
 			common.Class = OrderText;
@@ -1176,10 +1251,16 @@ private:
 		return Plan.OrderColumn == ESystemColumn::Type ? Hit.Text : GetCatalogText(View, Hit.Bits);
 	}
 
-	std::vector<std::unique_ptr<FString>> FoldedNames;     // the type names hits order by
+	std::vector<std::unique_ptr<FString>> FoldedNames;   // the type names hits order by
 };
 
-bool Run (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, bool bRows, std::vector<SCatalogHit>& Out,
+
+bool Run (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query,
+	bool bRows,
+	std::vector<SCatalogHit>& Out,
 	SDiagnostic& OutError)
 {
 	SCatalogPlan plan;
@@ -1196,7 +1277,11 @@ bool Run (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& 
 }
 
 
-bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SAssetId64>& Out,
+bool RunCatalogQuery (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query,
+	std::vector<SAssetId64>& Out,
 	SDiagnostic& OutError)
 {
 	Out.clear();
@@ -1213,7 +1298,11 @@ bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const S
 	return true;
 }
 
-bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const SAssetQuery& Query, std::vector<SRowKey>& Out,
+bool RunCatalogQuery (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	const SAssetQuery& Query,
+	std::vector<SRowKey>& Out,
 	SDiagnostic& OutError)
 {
 	Out.clear();
@@ -1230,20 +1319,28 @@ bool RunCatalogQuery (const SCatalogView& View, const ICatalog& Catalog, const S
 	return true;
 }
 
-bool ReadCatalogTag (const SCatalogView& View, const ICatalog& Catalog, SAssetId64 Id, reflect::TypeId RecordType, FStringView Key,
-	STagValue& Out, SDiagnostic& OutError)
+bool ReadCatalogTag (
+	const SCatalogView& View,
+	const ICatalog& Catalog,
+	SAssetId64 Id,
+	reflect::TypeId RecordType,
+	FStringView Key,
+	STagValue& Out,
+	SDiagnostic& OutError)
 {
 	OutError = SDiagnostic {};
 	const std::optional<uint32> key = FindTagKey(RecordType, Key);
 	if (!key || !IsCooked(View, RecordType, GetTagKeys(RecordType)[*key].Name))
 	{
 		OutError.Code = Cook004;
-		OutError.Message = key ? DescribeUncooked(RecordType, GetTagKeys(RecordType)[*key].Name, false)
+		OutError.Message = key
+			? DescribeUncooked(RecordType, GetTagKeys(RecordType)[*key].Name, false)
 			: FString::Format("`{}` has no key '{}'", GetTypeName(RecordType), Key);
 		return false;
 	}
 	const std::optional<SShippedAsset> asset = FindShippedAsset(View, Catalog.ResolveAlias(Id), RecordType);
-	const SCatalogColumn* column = asset ? FindCatalogColumn(*asset->Table, GetTagKeys(RecordType)[*key].Name) : nullptr;
+	const SCatalogColumn* column =
+		asset ? FindCatalogColumn(*asset->Table, GetTagKeys(RecordType)[*key].Name) : nullptr;
 	if (column == nullptr || !TestBit(column->Present, asset->Row))
 	{
 		return false;
@@ -1255,13 +1352,15 @@ bool ReadCatalogTag (const SCatalogView& View, const ICatalog& Catalog, SAssetId
 
 const SCatalogTable* FindCatalogTypeTable (const SCatalogView& View, reflect::TypeId Type) noexcept
 {
-	const auto it = std::find_if(View.Types.begin(), View.Types.end(), [Type] (const SCatalogTable& Table) { return Table.Type == Type; });
+	const auto it = std::find_if(
+		View.Types.begin(), View.Types.end(), [Type] (const SCatalogTable& Table) { return Table.Type == Type; });
 	return it != View.Types.end() && Type != reflect::InvalidTypeId ? &*it : nullptr;
 }
 
 const SCatalogTable* FindCatalogRowTable (const SCatalogView& View, SAssetId64 Owner) noexcept
 {
-	const auto it = std::lower_bound(View.Rows.begin(), View.Rows.end(), Owner,
+	const auto it = std::lower_bound(
+		View.Rows.begin(), View.Rows.end(), Owner,
 		[] (const SCatalogTable& Table, SAssetId64 Id) { return Table.Owner < Id; });
 	return it != View.Rows.end() && it->Owner == Owner ? &*it : nullptr;
 }
@@ -1269,13 +1368,16 @@ const SCatalogTable* FindCatalogRowTable (const SCatalogView& View, SAssetId64 O
 std::optional<uint32> FindCatalogRow (const SCatalogTable& Table, uint64 Id) noexcept
 {
 	const auto it = std::lower_bound(Table.Ids.begin(), Table.Ids.end(), Id);
-	return it != Table.Ids.end() && *it == Id ? std::optional<uint32>(static_cast<uint32>(it - Table.Ids.begin())) : std::nullopt;
+	return it != Table.Ids.end() && *it == Id
+		? std::optional<uint32>(static_cast<uint32>(it - Table.Ids.begin()))
+		: std::nullopt;
 }
 
 std::optional<uint64> FindCatalogRowId (const SCatalogTable& Table, FStringView RowKey) noexcept
 {
 	const uint64 hash = MakeRowId(RowKey);
-	const auto it = std::lower_bound(Table.KeyIds.begin(), Table.KeyIds.end(), hash,
+	const auto it = std::lower_bound(
+		Table.KeyIds.begin(), Table.KeyIds.end(), hash,
 		[] (const SCatalogKeyId& Entry, uint64 KeyHash) { return Entry.KeyHash < KeyHash; });
 	if (it != Table.KeyIds.end() && it->KeyHash == hash)
 	{
@@ -1284,7 +1386,11 @@ std::optional<uint64> FindCatalogRowId (const SCatalogTable& Table, FStringView 
 	return FindCatalogRow(Table, hash) ? std::optional<uint64>(hash) : std::nullopt;
 }
 
-void ForEachCatalogValue (const SCatalogView& View, const SCatalogColumn& Column, uint32 Row, TFunctionRef<void (const STagValue& Value)> Visit)
+void ForEachCatalogValue (
+	const SCatalogView& View,
+	const SCatalogColumn& Column,
+	uint32 Row,
+	TFunctionRef<void(const STagValue& Value)> Visit)
 {
 	if (!TestBit(Column.Present, Row))
 	{
@@ -1303,7 +1409,9 @@ void ForEachCatalogValue (const SCatalogView& View, const SCatalogColumn& Column
 
 const SCatalogColumn* FindCatalogColumn (const SCatalogTable& Table, FStringView Name) noexcept
 {
-	const auto it = std::find_if(Table.Columns.begin(), Table.Columns.end(), [Name] (const SCatalogColumn& Column) { return Column.Name == Name; });
+	const auto it = std::find_if(
+		Table.Columns.begin(), Table.Columns.end(),
+		[Name] (const SCatalogColumn& Column) { return Column.Name == Name; });
 	return it != Table.Columns.end() ? &*it : nullptr;
 }
 

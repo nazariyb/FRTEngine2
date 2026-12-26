@@ -46,8 +46,10 @@ std::filesystem::path gMount;   // a folder below its top level, with a non-ASCI
 
 void SetReadOnly (const std::filesystem::path& File, bool bReadOnly)
 {
-	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
-	std::filesystem::permissions(File, write, bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add);
+	const std::filesystem::perms write = std::filesystem::perms::owner_write | std::filesystem::perms::group_write
+		| std::filesystem::perms::others_write;
+	std::filesystem::permissions(
+		File, write, bReadOnly ? std::filesystem::perm_options::remove : std::filesystem::perm_options::add);
 }
 
 [[nodiscard]] uint32 CountWarnings (const test::CLogCapture& Capture)
@@ -60,6 +62,7 @@ void SetReadOnly (const std::filesystem::path& File, bool bReadOnly)
 	return warnings;
 }
 
+
 class VcsProviderTest : public ::testing::Test
 {
 protected:
@@ -70,7 +73,8 @@ protected:
 		{
 			return;
 		}
-		gDir = std::filesystem::temp_directory_path() / FString::Format("FRT Версії 版本 {}", platform::GetCurrentProcessId()).ToPath();
+		gDir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Версії 版本 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(gDir, ec);
 		gRepo = gDir / FStringView("Сховище 仓库").ToPath();
@@ -90,16 +94,18 @@ protected:
 		{
 			std::error_code ec;
 			// Git marks its objects read-only, and remove_all cannot delete those on Windows otherwise.
-			for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(gDir, ec))
+			for (const std::filesystem::directory_entry& entry :
+				std::filesystem::recursive_directory_iterator(gDir, ec))
 			{
 				std::error_code ignored;
-				std::filesystem::permissions(entry.path(), std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ignored);
+				std::filesystem::permissions(
+					entry.path(), std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ignored);
 			}
 			std::filesystem::remove_all(gDir, ec);
 		}
 	}
 
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		if (gGit.empty())
 		{
@@ -108,7 +114,7 @@ protected:
 		ASSERT_TRUE(Git.Detect(FString::FromPath(gMount)));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		if (!gGit.empty())
 		{
@@ -141,10 +147,7 @@ protected:
 	}
 
 	// The porcelain status lines of the mount, as a person would read them.
-	[[nodiscard]] static FString StatusLines ()
-	{
-		return RunGit({ "status", "--porcelain" }).Output;
-	}
+	[[nodiscard]] static FString StatusLines () { return RunGit({ "status", "--porcelain" }).Output; }
 
 	[[nodiscard]] static std::vector<FString> DirectoryNames (const std::filesystem::path& Directory)
 	{
@@ -234,7 +237,8 @@ TEST_F(VcsProviderTest, NothingAboveTheGitCeilingIsARepository)
 		EXPECT_EQ(MakeVcsProvider("Auto", FString::FromPath(scratch))->GetName(), "None");
 		const test::CScopedEnvironment path("PATH", "");
 		EXPECT_EQ(MakeVcsProvider("Auto", FString::FromPath(scratch))->GetName(), "None");
-		EXPECT_EQ(CountWarnings(capture), 0u) << (capture.GetEntries().empty() ? "" : capture.GetEntries()[0].Text.CStr());
+		EXPECT_EQ(CountWarnings(capture), 0u)
+			<< (capture.GetEntries().empty() ? "" : capture.GetEntries()[0].Text.CStr());
 	}
 	const test::CScopedEnvironment ceiling("GIT_CEILING_DIRECTORIES", "");
 	EXPECT_EQ(MakeVcsProvider("Auto", FString::FromPath(scratch))->GetName(), "Git");
@@ -278,7 +282,10 @@ TEST_F(VcsProviderTest, AMountFolderThatDoesNotExistIsInTheRepositoryAboveIt)
 	EXPECT_EQ(staged, std::vector<FString> { files[1] });
 
 	// It goes again, its delete staged: git runs from above, and only what was below the folder is the mount's.
-	ASSERT_EQ(RunGit({ "rm", "-q", "-r", "-f", "--", FString::Format("{}/{}", mountName, FStringView("Ще немає 还没有")) }).ExitCode, 0);
+	ASSERT_EQ(
+		RunGit({ "rm", "-q", "-r", "-f", "--", FString::Format("{}/{}", mountName, FStringView("Ще немає 还没有")) })
+			.ExitCode,
+		0);
 	ASSERT_FALSE(std::filesystem::exists(missing));
 	Write("Elsewhere.png");
 	ASSERT_EQ(RunGit({ "add", "--", mountName + "/Elsewhere.png" }).ExitCode, 0);
@@ -298,7 +305,12 @@ TEST_F(VcsProviderTest, BusyWhileAnyOfTheFilesExistsInTheGitDir)
 
 	// A name ending in '/' is a directory. What `git status` calls an operation in progress is busy, by the same files: a
 	// conflicted revert, a cherry-pick or revert of several commits between steps, a rebase by its directory.
-	const struct { std::vector<FStringView> Names; bool bBusy; bool bRewriting; } cases[] = {
+	const struct
+	{
+		std::vector<FStringView> Names;
+		bool bBusy;
+		bool bRewriting;
+	} cases[] = {
 		{ { "index.lock" }, true, true },
 		{ { "HEAD.lock" }, true, true },
 		{ { "MERGE_HEAD" }, true, false },
@@ -380,7 +392,8 @@ TEST_F(VcsProviderTest, ACommitWaitingForItsMessageHoldsRepairsButNotHotReload)
 	EXPECT_TRUE(Git.IsBusy());
 	EXPECT_FALSE(Git.IsRewritingTree());
 	ASSERT_EQ(CountWarnings(capture), 1u);
-	EXPECT_TRUE(capture.GetEntries()[0].Text.Contains("waiting for its message")) << capture.GetEntries()[0].Text.CStr();
+	EXPECT_TRUE(capture.GetEntries()[0].Text.Contains("waiting for its message"))
+		<< capture.GetEntries()[0].Text.CStr();
 
 	// HEAD.lock is a ref update in progress whatever the message.
 	ASSERT_TRUE(platform::WriteFileText(Git.GetGitDir() / "HEAD.lock", ""));
@@ -437,7 +450,8 @@ TEST_F(VcsProviderTest, ASubmoduleIsARepositoryOfItsOwn)
 	ASSERT_TRUE(platform::WriteFileText(source / "Sub.png", "sub\n"));
 	ASSERT_EQ(test::RunGit(gGit, source, { "add", "--all" }).ExitCode, 0);
 	ASSERT_EQ(test::RunGit(gGit, source, { "commit", "-q", "-m", "Sub" }).ExitCode, 0);
-	const test::SProcessResult added = RunGit({ "-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), "Модуль" });
+	const test::SProcessResult added =
+		RunGit({ "-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), "Модуль" });
 	ASSERT_EQ(added.ExitCode, 0) << added.Errors.CStr();
 
 	const std::filesystem::path root = gRepo / FStringView("Модуль").ToPath();
@@ -472,13 +486,16 @@ TEST_F(VcsProviderTest, ASubmoduleInsideAMountAnswersForItsOwnFiles)
 	ASSERT_EQ(test::RunGit(gGit, source, { "add", "--all" }).ExitCode, 0);
 	ASSERT_EQ(test::RunGit(gGit, source, { "commit", "-q", "-m", "Pack" }).ExitCode, 0);
 	const FString packName = FString::FromPath(gMount.filename()) + FString("/Пакет 包");
-	const test::SProcessResult added = RunGit({ "-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), packName });
+	const test::SProcessResult added =
+		RunGit({ "-c", "protocol.file.allow=always", "submodule", "add", "-q", FString::FromPath(source), packName });
 	ASSERT_EQ(added.ExitCode, 0) << added.Errors.CStr();
 	ASSERT_EQ(RunGit({ "commit", "-q", "-m", "A pack" }).ExitCode, 0);
 	const std::filesystem::path pack = gMount / FStringView("Пакет 包").ToPath();
 
-	const std::vector<FString> files = { FString::FromPath(pack / "Rock.png"), FString::FromPath(pack / "Rock.png.meta"),
-		FString::FromPath(pack / "New.png.meta"), Mounted("Base.png") };
+	const std::vector<FString> files = {
+		FString::FromPath(pack / "Rock.png"), FString::FromPath(pack / "Rock.png.meta"),
+		FString::FromPath(pack / "New.png.meta"), Mounted("Base.png")
+	};
 	std::vector<bool> facts;
 	const SVcsResult factsResult = Git.GetCommittedFacts(files, facts);
 	EXPECT_EQ(factsResult.Error, EVcsError::None) << factsResult.Message.CStr();
@@ -503,7 +520,10 @@ TEST_F(VcsProviderTest, ASubmoduleInsideAMountAnswersForItsOwnFiles)
 	// A pack whose .gitmodules says ignore = untracked (art packs often do), which git status then leaves out: its
 	// files are still asked of it. So are a clean pack's, where a file it ignores is Untracked, not Clean.
 	ASSERT_EQ(test::RunGit(gGit, pack, { "checkout", "--", "Rock.png.meta" }).ExitCode, 0);
-	ASSERT_EQ(RunGit({ "config", "-f", ".gitmodules", FString::Format("submodule.{}.ignore", packName), "untracked" }).ExitCode, 0);
+	ASSERT_EQ(
+		RunGit({ "config", "-f", ".gitmodules", FString::Format("submodule.{}.ignore", packName), "untracked" })
+			.ExitCode,
+		0);
 	ASSERT_EQ(RunGit({ "commit", "-q", "-a", "-m", "Ignore the pack's untracked files" }).ExitCode, 0);
 	const SVcsResult statusResultIgnored = Git.StatusOf(files, status);
 	EXPECT_EQ(statusResultIgnored.Error, EVcsError::None) << statusResultIgnored.Message.CStr();
@@ -511,7 +531,9 @@ TEST_F(VcsProviderTest, ASubmoduleInsideAMountAnswersForItsOwnFiles)
 	EXPECT_EQ(status[2].State, EVcsState::Untracked) << "still VCS003 whatever .gitmodules says";
 	std::filesystem::remove(pack / "New.png.meta");
 	ASSERT_TRUE(platform::WriteFileText(pack / "Scratch.tmp", "scratch\n"));
-	const std::vector<FString> ignored = { FString::FromPath(pack / "Scratch.tmp"), FString::FromPath(pack / "Rock.png") };
+	const std::vector<FString> ignored = {
+		FString::FromPath(pack / "Scratch.tmp"), FString::FromPath(pack / "Rock.png")
+	};
 	EXPECT_EQ(Git.StatusOf(ignored, status).Error, EVcsError::None);
 	EXPECT_EQ(status[0].State, EVcsState::Untracked) << "ignored by the pack, though the pack is clean";
 	EXPECT_EQ(status[1].State, EVcsState::Clean);
@@ -521,7 +543,8 @@ TEST_F(VcsProviderTest, ASubmoduleInsideAMountAnswersForItsOwnFiles)
 	const SVcsMove rename = { FString::FromPath(pack / "Rock.png"), FString::FromPath(pack / "ROCK.png") };
 	const SVcsResult moved = Git.Move(std::span<const SVcsMove>(&rename, 1u));
 	EXPECT_EQ(moved.Error, EVcsError::None) << moved.Message.CStr();
-	const FString packStatus = test::RunGit(gGit, pack, { "-c", "core.quotePath=false", "status", "--porcelain" }).Output;
+	const FString packStatus =
+		test::RunGit(gGit, pack, { "-c", "core.quotePath=false", "status", "--porcelain" }).Output;
 	EXPECT_TRUE(packStatus.Contains("R  Rock.png -> ROCK.png")) << packStatus.CStr();
 	const std::vector<FString> names = DirectoryNames(pack);
 	EXPECT_NE(std::find(names.begin(), names.end(), FString("ROCK.png")), names.end());
@@ -556,14 +579,20 @@ TEST_F(VcsProviderTest, ACaseOnlyMoveOfATrackedPairIsARenameToGit)
 	Write("Case/текстура 纹理.png.meta");
 	CommitAll();
 
-	const SVcsMove moves[] = { { Mounted("Case/tex.png"), Mounted("Case/Tex.png") }, { Mounted("Case/tex.png.meta"), Mounted("Case/Tex.png.meta") },
-		{ Mounted("Case/текстура 纹理.png"), Mounted("Case/Текстура 纹理.png") }, { Mounted("Case/текстура 纹理.png.meta"), Mounted("Case/Текстура 纹理.png.meta") } };
+	const SVcsMove moves[] = {
+		{ Mounted("Case/tex.png"), Mounted("Case/Tex.png") },
+		{ Mounted("Case/tex.png.meta"), Mounted("Case/Tex.png.meta") },
+		{ Mounted("Case/текстура 纹理.png"), Mounted("Case/Текстура 纹理.png") },
+		{ Mounted("Case/текстура 纹理.png.meta"), Mounted("Case/Текстура 纹理.png.meta") }
+	};
 	const SVcsResult result = Git.Move(moves);
 	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
 
 	const FString status = RunGit({ "-c", "core.quotePath=false", "status", "--porcelain" }).Output;
 	EXPECT_TRUE(status.Contains("R  ")) << status.CStr();
-	for (const FStringView name : { "Case/Tex.png\"\n", "Case/Tex.png.meta\"\n", "Case/Текстура 纹理.png\"\n", "Case/Текстура 纹理.png.meta\"\n" })
+	for (const FStringView name : {
+		"Case/Tex.png\"\n", "Case/Tex.png.meta\"\n", "Case/Текстура 纹理.png\"\n", "Case/Текстура 纹理.png.meta\"\n"
+	})
 	{
 		EXPECT_TRUE(status.Contains(name)) << FString(name).CStr() << " not in:\n" << status.CStr();
 	}
@@ -594,7 +623,10 @@ TEST_F(VcsProviderTest, GitMvRefusedOverIndexLockIsBusyAndTheBatchMovesBack)
 	const std::filesystem::path lock = Git.GetGitDir() / "index.lock";
 	ASSERT_TRUE(platform::WriteFileText(lock, ""));
 
-	const SVcsMove moves[] = { { Mounted("Lock/plain.png"), Mounted("Lock/Elsewhere/plain.png") }, { Mounted("Lock/tracked.png"), Mounted("Lock/Tracked.png") } };
+	const SVcsMove moves[] = {
+		{ Mounted("Lock/plain.png"), Mounted("Lock/Elsewhere/plain.png") },
+		{ Mounted("Lock/tracked.png"), Mounted("Lock/Tracked.png") }
+	};
 	const SVcsResult result = Git.Move(moves);
 	std::filesystem::remove(lock);
 
@@ -616,7 +648,10 @@ TEST_F(VcsProviderTest, APlainMoveStagesNothingAndMakesItsFolder)
 	Write("Move/a.png.meta");
 	CommitAll();
 
-	const SVcsMove moves[] = { { Mounted("Move/a.png"), Mounted("Move/Глибше/b.png") }, { Mounted("Move/a.png.meta"), Mounted("Move/Глибше/b.png.meta") } };
+	const SVcsMove moves[] = {
+		{ Mounted("Move/a.png"), Mounted("Move/Глибше/b.png") },
+		{ Mounted("Move/a.png.meta"), Mounted("Move/Глибше/b.png.meta") }
+	};
 	const SVcsResult result = Git.Move(moves);
 	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
 	EXPECT_TRUE(std::filesystem::exists(gMount / FStringView("Move/Глибше/b.png.meta").ToPath()));
@@ -629,15 +664,22 @@ TEST_F(VcsProviderTest, AMoveThatWouldBeRefusedRefusesBeforeAnythingMoves)
 	Write("Refuse/a.png.meta");
 	Write("Refuse/other.png.meta", "another asset's meta\n");
 
-	const SVcsMove occupied[] = { { Mounted("Refuse/a.png"), Mounted("Refuse/other.png") }, { Mounted("Refuse/a.png.meta"), Mounted("Refuse/other.png.meta") } };
+	const SVcsMove occupied[] = {
+		{ Mounted("Refuse/a.png"), Mounted("Refuse/other.png") },
+		{ Mounted("Refuse/a.png.meta"), Mounted("Refuse/other.png.meta") }
+	};
 	SVcsResult result = Git.Move(occupied);
 	EXPECT_EQ(result.Error, EVcsError::Failed);
 	EXPECT_TRUE(result.Message.Contains("other.png.meta")) << result.Message.CStr();
 	EXPECT_TRUE(std::filesystem::exists(gMount / "Refuse" / "a.png"));
 	EXPECT_FALSE(std::filesystem::exists(gMount / "Refuse" / "other.png"));
-	EXPECT_EQ(platform::ReadFileText(gMount / "Refuse" / "other.png.meta").value_or(FString()), "another asset's meta\n");
+	EXPECT_EQ(
+		platform::ReadFileText(gMount / "Refuse" / "other.png.meta").value_or(FString()), "another asset's meta\n");
 
-	const SVcsMove missing[] = { { Mounted("Refuse/a.png"), Mounted("Refuse/b.png") }, { Mounted("Refuse/Немає.meta"), Mounted("Refuse/b.png.meta") } };
+	const SVcsMove missing[] = {
+		{ Mounted("Refuse/a.png"), Mounted("Refuse/b.png") },
+		{ Mounted("Refuse/Немає.meta"), Mounted("Refuse/b.png.meta") }
+	};
 	result = Git.Move(missing);
 	EXPECT_EQ(result.Error, EVcsError::Failed);
 	EXPECT_TRUE(result.Message.Contains("Немає.meta")) << result.Message.CStr();
@@ -715,9 +757,13 @@ TEST_F(VcsProviderTest, StatusTellsEveryStateApart)
 
 	// Three stages of one path, which is what a merge conflict leaves in the index.
 	const FString blob = RunGit({ "rev-parse", "HEAD:" + state + "Clean.png" }).Output.TrimEnd();
-	ASSERT_TRUE(platform::WriteFileText(Git.GetGitDir() / "stages.txt", FString::Format("0 {0}\t{1}Conflict.png\n100644 {2} 1\t{1}Conflict.png\n100644 {2} 2\t{1}Conflict.png\n100644 {2} 3\t{1}Conflict.png\n",
-		"0000000000000000000000000000000000000000", state, blob)));
-	const test::SProcessResult stages = RunGit({ "-c", "alias.stages=!git update-index --index-info < .git/stages.txt", "stages" });
+	ASSERT_TRUE(platform::WriteFileText(
+		Git.GetGitDir() / "stages.txt",
+		FString::Format(
+			"0 {0}\t{1}Conflict.png\n100644 {2} 1\t{1}Conflict.png\n100644 {2} 2\t{1}Conflict.png\n100644 {2} 3\t{1}Conflict.png\n",
+			"0000000000000000000000000000000000000000", state, blob)));
+	const test::SProcessResult stages =
+		RunGit({ "-c", "alias.stages=!git update-index --index-info < .git/stages.txt", "stages" });
 	ASSERT_EQ(stages.ExitCode, 0) << stages.Errors.CStr();
 	std::filesystem::remove(Git.GetGitDir() / "stages.txt");
 
@@ -728,7 +774,11 @@ TEST_F(VcsProviderTest, StatusTellsEveryStateApart)
 	ASSERT_EQ(test::RunGit(gGit, gMount / "State" / "Nested", { "init", "-q" }).ExitCode, 0);
 	ASSERT_EQ(test::RunGit(gGit, gMount / "State" / "Held.ign", { "init", "-q" }).ExitCode, 0);
 
-	const struct { FStringView Name; EVcsState State; } cases[] = {
+	const struct
+	{
+		FStringView Name;
+		EVcsState State;
+	} cases[] = {
 		{ "State/Clean.png", EVcsState::Clean },
 		{ "State/Modified.png", EVcsState::Modified },
 		{ "State/ModifiedStaged.png", EVcsState::Modified },
@@ -770,7 +820,9 @@ TEST_F(VcsProviderTest, AnUnbornHeadMeansNothingIsCommitted)
 
 	CGitVcsProvider unborn;
 	ASSERT_TRUE(unborn.Detect(FString::FromPath(repository / "Content")));
-	const std::vector<FString> files = { FString::FromPath(repository / "Content" / "A.png"), FString::FromPath(repository / "Content" / "B.png") };
+	const std::vector<FString> files = {
+		FString::FromPath(repository / "Content" / "A.png"), FString::FromPath(repository / "Content" / "B.png")
+	};
 	std::vector<bool> facts;
 	const SVcsResult factsResult = unborn.GetCommittedFacts(files, facts);
 	EXPECT_EQ(factsResult.Error, EVcsError::None) << factsResult.Message.CStr();
@@ -801,8 +853,12 @@ TEST_F(VcsProviderTest, GetStagedListsOnlyThisMountsFilesByAbsolutePath)
 	std::vector<FString> staged;
 	const SVcsResult result = Git.GetStaged(staged);
 	EXPECT_EQ(result.Error, EVcsError::None) << result.Message.CStr();
-	EXPECT_EQ(std::set<FString>(staged.begin(), staged.end()),
-		(std::set<FString> { FString::FromPath(gMount / "Staged" / "Gone.png"), FString::FromPath(gMount / "Staged" / FStringView("Змінений.png").ToPath()) }));
+	EXPECT_EQ(
+		std::set<FString>(staged.begin(), staged.end()),
+		(std::set<FString> {
+			FString::FromPath(gMount / "Staged" / "Gone.png"),
+			FString::FromPath(gMount / "Staged" / FStringView("Змінений.png").ToPath())
+		}));
 }
 
 // A pre-commit hook hands its tool GIT_INDEX_FILE, relative as git leaves it or absolute (a worktree, `commit -a`). It belongs
@@ -827,7 +883,8 @@ TEST_F(VcsProviderTest, OnlyTheCommittingRepositoryReadsTheIndexAHookWasGiven)
 	const FString treeMount = FString::FromPath(tree / gMount.filename());
 	const FString baseInTree = FString::FromPath(tree / gMount.filename() / "Base.png");
 	ASSERT_TRUE(platform::WriteFileText(tree / gMount.filename() / "Other.png", "staged in the other work tree\n"));
-	ASSERT_EQ(test::RunGit(gGit, tree, { "add", "--", FString::FromPath(gMount.filename()) + "/Other.png" }).ExitCode, 0);
+	ASSERT_EQ(
+		test::RunGit(gGit, tree, { "add", "--", FString::FromPath(gMount.filename()) + "/Other.png" }).ExitCode, 0);
 
 	for (const FString& index : { FString(".git/index"), FString::FromPath(gRepo / ".git" / "index") })
 	{
@@ -880,7 +937,9 @@ TEST_F(VcsProviderTest, AReadOnlyFileFailsCheckOutAndIsLeftAlone)
 	SetReadOnly(locked, true);
 
 	CNoneVcsProvider none;
-	const std::vector<FString> files = { Mounted("ReadOnly/Open.png"), Mounted("ReadOnly/Locked.png"), Mounted("ReadOnly/Not there yet.png") };
+	const std::vector<FString> files = {
+		Mounted("ReadOnly/Open.png"), Mounted("ReadOnly/Locked.png"), Mounted("ReadOnly/Not there yet.png")
+	};
 	for (IVcsProvider* provider : std::initializer_list<IVcsProvider*> { &Git, &none })
 	{
 		SCOPED_TRACE(FString(provider->GetName()).CStr());
@@ -986,7 +1045,8 @@ TEST_F(VcsProviderTest, NoneAsksNothingAndWarnsOnceOnACaseOnlyRename)
 
 TEST(RecordingVcsProviderTest, RecordsEachCallAsOneEntryAndRefusesOnDemand)
 {
-	const std::filesystem::path dir = std::filesystem::temp_directory_path() / FString::Format("FRT Запис 记录 {}", platform::GetCurrentProcessId()).ToPath();
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Запис 记录 {}", platform::GetCurrentProcessId()).ToPath();
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
 	std::filesystem::create_directories(dir, ec);

@@ -26,15 +26,10 @@ public:
 		FString Line;
 	};
 
-	CLogCapture () noexcept
-	{
-		Previous = log::SetHook(&Capture, this, &PreviousContext);
-	}
 
-	~CLogCapture ()
-	{
-		log::SetHook(Previous, PreviousContext);
-	}
+	CLogCapture () noexcept { Previous = log::SetHook(&Capture, this, &PreviousContext); }
+
+	~CLogCapture () { log::SetHook(Previous, PreviousContext); }
 
 	CLogCapture (const CLogCapture&) = delete;
 	CLogCapture& operator= (const CLogCapture&) = delete;

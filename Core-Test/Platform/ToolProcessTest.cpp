@@ -76,7 +76,7 @@ HANDLE OpenPipeClient (FStringView Name)
 // All of Count bytes, through short reads; false at the end of the pipe or on an error.
 bool ReadAll (HANDLE Pipe, void* Out, uint32 Count)
 {
-	for (uint32 done = 0u; done < Count; )
+	for (uint32 done = 0u; done < Count;)
 	{
 		DWORD got = 0u;
 		if (!ReadFile(Pipe, static_cast<uint8*>(Out) + done, Count - done, &got, nullptr) || got == 0u)
@@ -90,7 +90,7 @@ bool ReadAll (HANDLE Pipe, void* Out, uint32 Count)
 
 bool WriteAll (HANDLE Pipe, const void* Bytes, uint32 Count)
 {
-	for (uint32 done = 0u; done < Count; )
+	for (uint32 done = 0u; done < Count;)
 	{
 		DWORD written = 0u;
 		if (!WriteFile(Pipe, static_cast<const uint8*>(Bytes) + done, Count - done, &written, nullptr) || written == 0u)
@@ -145,7 +145,8 @@ int RunPipeEcho (std::span<const FString> Arguments)
 			break;
 		}
 		std::vector<uint8> payload(length);
-		if (!ReadAll(pipe, payload.data(), length) || !WriteAll(pipe, &length, sizeof(length)) || !WriteAll(pipe, payload.data(), length))
+		if (!ReadAll(pipe, payload.data(), length) || !WriteAll(pipe, &length, sizeof(length))
+			|| !WriteAll(pipe, payload.data(), length))
 		{
 			CloseHandle(pipe);
 			return 11;
@@ -155,6 +156,7 @@ int RunPipeEcho (std::span<const FString> Arguments)
 	WriteTo(STD_OUTPUT_HANDLE, "eof\n");
 	return Arguments[1].View().ToInt32().value_or(99);
 }
+
 const bool bPipeEchoRegistered = test::RegisterChildMode("tool-pipe-echo", &RunPipeEcho);
 
 // "tool-pipe-early <pipe>": opens the pipe at once, says "opened", and reads until its end: a fast tool that connects before
@@ -169,11 +171,11 @@ int RunPipeEarly (std::span<const FString> Arguments)
 	WriteTo(STD_OUTPUT_HANDLE, "opened\n");
 	uint8 byte = 0u;
 	while (ReadAll(pipe, &byte, 1u))
-	{
-	}
+	{}
 	CloseHandle(pipe);
 	return 0;
 }
+
 const bool bPipeEarlyRegistered = test::RegisterChildMode("tool-pipe-early", &RunPipeEarly);
 
 // "tool-spawn-env <names>...": for each name "<name>=<value>" or "<name>!" when it is not set, then "<name>#<n>", the number of
@@ -193,18 +195,26 @@ int RunSpawnEnv (std::span<const FString> Arguments)
 	for (const FString& name : Arguments)
 	{
 		const std::optional<FString> value = platform::GetEnvironmentValue(name);
-		WriteTo(STD_OUTPUT_HANDLE, value.has_value() ? FString::Format("{}={}\n", name, *value) : FString::Format("{}!\n", name));
+		WriteTo(
+			STD_OUTPUT_HANDLE,
+			value.has_value() ? FString::Format("{}={}\n", name, *value) : FString::Format("{}!\n", name));
 		const FWideString wide(name.View());
 		const auto count = std::count_if(names.begin(), names.end(), [&wide] (const std::wstring& Entry)
 		{
-			return CompareStringOrdinal(Entry.c_str(), static_cast<int>(Entry.size()), wide.CStr(), static_cast<int>(wide.Len()), TRUE) == CSTR_EQUAL;
+			return CompareStringOrdinal(
+				Entry.c_str(), static_cast<int>(Entry.size()), wide.CStr(), static_cast<int>(wide.Len()), TRUE)
+				== CSTR_EQUAL;
 		});
 		WriteTo(STD_OUTPUT_HANDLE, FString::Format("{}#{}\n", name, static_cast<int64>(count)));
 	}
 	std::error_code ec;
-	WriteTo(STD_OUTPUT_HANDLE, FString::Format("temp-path={}\n", FString::FromPath(platform::NormalizePath(std::filesystem::temp_directory_path(ec)))));
+	WriteTo(
+		STD_OUTPUT_HANDLE,
+		FString::Format(
+			"temp-path={}\n", FString::FromPath(platform::NormalizePath(std::filesystem::temp_directory_path(ec)))));
 	return 0;
 }
+
 const bool bSpawnEnvRegistered = test::RegisterChildMode("tool-spawn-env", &RunSpawnEnv);
 
 // "tool-spawn-chatty <lines>": "out <i>" on stdout and "err <i>" on stderr for each i below <lines>, in large writes, far
@@ -235,6 +245,7 @@ int RunSpawnChatty (std::span<const FString> Arguments)
 	flush();
 	return 0;
 }
+
 const bool bSpawnChattyRegistered = test::RegisterChildMode("tool-spawn-chatty", &RunSpawnChatty);
 
 // "tool-spawn-sleep <pid file>": says who it is, then outlives any test that does not end it.
@@ -247,6 +258,7 @@ int RunSpawnSleep (std::span<const FString> Arguments)
 	SleepLong();
 	return 0;
 }
+
 const bool bSpawnSleepRegistered = test::RegisterChildMode("tool-spawn-sleep", &RunSpawnSleep);
 
 // "tool-spawn-parent <dir>": says who it is in <dir>/parent.pid, starts a tool-spawn-sleep with plain _wspawnl - no job of
@@ -264,7 +276,8 @@ int RunSpawnParent (std::span<const FString> Arguments)
 	const std::wstring quotedExecutable = L"\"" + executable + L"\"";
 	const FWideString mode(ModeSwitch("tool-spawn-sleep").View());
 	const std::wstring pidFile = L"\"" + (dir / "child.pid").native() + L"\"";
-	const intptr_t child = _wspawnl(_P_NOWAIT, executable.c_str(), quotedExecutable.c_str(), mode.CStr(), pidFile.c_str(), nullptr);
+	const intptr_t child =
+		_wspawnl(_P_NOWAIT, executable.c_str(), quotedExecutable.c_str(), mode.CStr(), pidFile.c_str(), nullptr);
 	if (child == -1)
 	{
 		return 3;
@@ -273,6 +286,7 @@ int RunSpawnParent (std::span<const FString> Arguments)
 	SleepLong();
 	return 0;
 }
+
 const bool bSpawnParentRegistered = test::RegisterChildMode("tool-spawn-parent", &RunSpawnParent);
 
 // "tool-spawn-host <dir>": runs a tool-spawn-parent through SpawnToolProcess and sleeps holding it, for a test to kill: no
@@ -294,16 +308,23 @@ int RunSpawnHost (std::span<const FString> Arguments)
 	SleepLong();
 	return 0;
 }
+
 const bool bSpawnHostRegistered = test::RegisterChildMode("tool-spawn-host", &RunSpawnHost);
 
 // "tool-spawn-job-limits": "job-limits <n>", the limit flags of the job it runs in (its innermost one), or "job-limits none".
 int RunSpawnJobLimits (std::span<const FString>)
 {
 	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-	const bool bInJob = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) != 0;
-	WriteTo(STD_OUTPUT_HANDLE, bInJob ? FString::Format("job-limits {}\n", limits.BasicLimitInformation.LimitFlags) : FString("job-limits none\n"));
+	const bool bInJob =
+		QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) != 0;
+	WriteTo(
+		STD_OUTPUT_HANDLE,
+		bInJob
+			? FString::Format("job-limits {}\n", limits.BasicLimitInformation.LimitFlags)
+			: FString("job-limits none\n"));
 	return 0;
 }
+
 const bool bSpawnJobLimitsRegistered = test::RegisterChildMode("tool-spawn-job-limits", &RunSpawnJobLimits);
 
 // "tool-spawn-null <pipe>": opens the pipe, waits for one byte, then dereferences null with no handler of its own (it never
@@ -324,6 +345,7 @@ int RunSpawnNull (std::span<const FString> Arguments)
 	*nowhere = 1;
 	return 0;
 }
+
 const bool bSpawnNullRegistered = test::RegisterChildMode("tool-spawn-null", &RunSpawnNull);
 
 // "tool-spawn-flood <seconds> [<pid file>]": says who it is in <pid file>, then floods stdout with short lines from two
@@ -345,9 +367,9 @@ int RunSpawnFlood (std::span<const FString> Arguments)
 	{
 		const FString block = FString::Repeat("x\n", 32768u);
 		DWORD written = 0u;
-		while (std::chrono::steady_clock::now() < end && WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), block.CStr(), block.Len(), &written, nullptr))
-		{
-		}
+		while (std::chrono::steady_clock::now() < end
+			&& WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), block.CStr(), block.Len(), &written, nullptr))
+		{}
 	};
 	std::thread floods[2] = { std::thread(floodMain), std::thread(floodMain) };
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -358,6 +380,7 @@ int RunSpawnFlood (std::span<const FString> Arguments)
 	}
 	return 0;
 }
+
 const bool bSpawnFloodRegistered = test::RegisterChildMode("tool-spawn-flood", &RunSpawnFlood);
 
 // "tool-spawn-flood-parent <dir> <seconds>": starts a tool-spawn-flood of <seconds> with plain _wspawnl, so that it floods
@@ -375,8 +398,8 @@ int RunSpawnFloodParent (std::span<const FString> Arguments)
 	const FWideString mode(ModeSwitch("tool-spawn-flood").View());
 	const FWideString seconds(Arguments[1].View());
 	const std::wstring pidFile = L"\"" + (dir / "child.pid").native() + L"\"";
-	const intptr_t child = _wspawnl(_P_NOWAIT, executable.c_str(), quotedExecutable.c_str(), mode.CStr(), seconds.CStr(), pidFile.c_str(),
-		nullptr);
+	const intptr_t child = _wspawnl(
+		_P_NOWAIT, executable.c_str(), quotedExecutable.c_str(), mode.CStr(), seconds.CStr(), pidFile.c_str(), nullptr);
 	if (child == -1)
 	{
 		return 3;
@@ -389,6 +412,7 @@ int RunSpawnFloodParent (std::span<const FString> Arguments)
 	std::this_thread::sleep_for(std::chrono::milliseconds(300));
 	return 5;
 }
+
 const bool bSpawnFloodParentRegistered = test::RegisterChildMode("tool-spawn-flood-parent", &RunSpawnFloodParent);
 
 // "tool-spawn-long-lines": on stdout, lines of the cut's length (64 KiB) and past it, each whole before the next, with a
@@ -409,6 +433,7 @@ int RunSpawnLongLines (std::span<const FString>)
 	WriteTo(STD_OUTPUT_HANDLE, "end");
 	return 0;
 }
+
 const bool bSpawnLongLinesRegistered = test::RegisterChildMode("tool-spawn-long-lines", &RunSpawnLongLines);
 
 std::atomic<uint32> gPipeCounter = 0u;
@@ -432,7 +457,11 @@ platform::SToolProcessDesc MakeDesc (FStringView Mode, std::vector<FString> Argu
 }
 
 // Takes Stream's lines into Lines until one equals Line, or Timeout passes.
-bool WaitForLine (platform::IToolProcess& Process, platform::EToolStream Stream, FStringView Line, std::vector<FString>& Lines,
+bool WaitForLine (
+	platform::IToolProcess& Process,
+	platform::EToolStream Stream,
+	FStringView Line,
+	std::vector<FString>& Lines,
 	std::chrono::milliseconds Timeout = std::chrono::seconds(20))
 {
 	return test::WaitUntil([&]
@@ -457,7 +486,7 @@ FString JoinLines (const std::vector<FString>& Lines)
 FString DescribeRuns (FStringView Line)
 {
 	FString text;
-	for (uint32 at = 0u; at < Line.Len(); )
+	for (uint32 at = 0u; at < Line.Len();)
 	{
 		const uint8 lead = static_cast<uint8>(Line[at]);
 		if (lead >= 0x80u)
@@ -487,11 +516,15 @@ FString DescribeRuns (FStringView Line)
 	return text;
 }
 
+
 // The process's error mode for as long as it exists, then the one before: what a child started meanwhile inherits.
 class CScopedErrorMode
 {
 public:
-	explicit CScopedErrorMode (UINT Mode) : Previous(SetErrorMode(Mode)) {}
+	explicit CScopedErrorMode (UINT Mode)
+		: Previous(SetErrorMode(Mode))
+	{}
+
 	~CScopedErrorMode () { SetErrorMode(Previous); }
 	CScopedErrorMode (const CScopedErrorMode&) = delete;
 	CScopedErrorMode& operator= (const CScopedErrorMode&) = delete;
@@ -499,6 +532,7 @@ public:
 private:
 	UINT Previous;
 };
+
 
 // Variables of this process for as long as it exists (empty afterwards: SetEnvironmentValue's way of dropping one).
 class CScopedVariables
@@ -512,6 +546,7 @@ public:
 			Names.emplace_back(name);
 		}
 	}
+
 	~CScopedVariables ()
 	{
 		for (const FString& name : Names)
@@ -524,19 +559,21 @@ private:
 	std::vector<FString> Names;
 };
 
+
 // A directory of this test's own with a non-ASCII name, gone afterwards.
 class SpawnToolProcessTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Процес 进程 {}", ::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Процес 进程 {}", ::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -554,7 +591,8 @@ TEST_F(SpawnToolProcessTest, ItTalksOverItsPipeAndEndsWithItsExitCode)
 	const std::unique_ptr<platform::IToolPipe> pipe = platform::CreateToolPipe(name, &error);
 	ASSERT_NE(pipe, nullptr) << error.CStr();
 	EXPECT_EQ(pipe->GetName(), name.View());
-	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(MakeDesc("tool-pipe-echo", { name, "7" }), &error);
+	const std::unique_ptr<platform::IToolProcess> process =
+		platform::SpawnToolProcess(MakeDesc("tool-pipe-echo", { name, "7" }), &error);
 	ASSERT_NE(process, nullptr) << error.CStr();
 	EXPECT_NE(process->GetId(), 0u);
 	EXPECT_TRUE(process->IsRunning());
@@ -567,7 +605,9 @@ TEST_F(SpawnToolProcessTest, ItTalksOverItsPipeAndEndsWithItsExitCode)
 		ASSERT_TRUE(pipe->Write(std::span<const uint8>(reinterpret_cast<const uint8*>(&length), sizeof(length))));
 		ASSERT_TRUE(pipe->Write(Payload));
 		uint32 echoedLength = 0u;
-		ASSERT_EQ(pipe->ReadExact(std::span<uint8>(reinterpret_cast<uint8*>(&echoedLength), sizeof(echoedLength)), 20000u), platform::EPipeRead::Ok);
+		ASSERT_EQ(
+			pipe->ReadExact(std::span<uint8>(reinterpret_cast<uint8*>(&echoedLength), sizeof(echoedLength)), 20000u),
+			platform::EPipeRead::Ok);
 		ASSERT_EQ(echoedLength, length);
 		std::vector<uint8> echoed(echoedLength);
 		ASSERT_EQ(pipe->ReadExact(echoed, 20000u), platform::EPipeRead::Ok);
@@ -598,14 +638,29 @@ TEST_F(SpawnToolProcessTest, ItTalksOverItsPipeAndEndsWithItsExitCode)
 
 TEST_F(SpawnToolProcessTest, ItsEnvironmentDropsNamesAndPrefixesInAnyCaseAndSetsTheToolsOwn)
 {
-	const CScopedVariables variables({ { "FRT_SPAWN_PREFIX_A", "a" }, { "frt_spawn_prefix_b", "b" }, { "FRT_SPAWN_EXACT", "точно" },
-		{ "FRT_SPAWN_EXACTLY", "лишається" }, { "FRT_SPAWN_KEEP", "keep 留" }, { "FRT_SPAWN_SET", "old" }, { "FRT_SPAWN_PYPATH", "py" } });
-	platform::SToolProcessDesc desc = MakeDesc("tool-spawn-env", { "FRT_SPAWN_PREFIX_A", "FRT_SPAWN_PREFIX_B", "FRT_SPAWN_EXACT",
-		"FRT_SPAWN_EXACTLY", "FRT_SPAWN_KEEP", "FRT_SPAWN_SET", "FRT_SPAWN_NEW", "FRT_SPAWN_PYPATH", "FRT_SPAWN_PYSEED" });
+	const CScopedVariables variables({
+		{ "FRT_SPAWN_PREFIX_A", "a" },
+		{ "frt_spawn_prefix_b", "b" },
+		{ "FRT_SPAWN_EXACT", "точно" },
+		{ "FRT_SPAWN_EXACTLY", "лишається" },
+		{ "FRT_SPAWN_KEEP", "keep 留" },
+		{ "FRT_SPAWN_SET", "old" },
+		{ "FRT_SPAWN_PYPATH", "py" }
+	});
+	platform::SToolProcessDesc desc = MakeDesc(
+		"tool-spawn-env",
+		{
+			"FRT_SPAWN_PREFIX_A", "FRT_SPAWN_PREFIX_B", "FRT_SPAWN_EXACT", "FRT_SPAWN_EXACTLY", "FRT_SPAWN_KEEP",
+			"FRT_SPAWN_SET", "FRT_SPAWN_NEW", "FRT_SPAWN_PYPATH", "FRT_SPAWN_PYSEED"
+		});
 	// A prefix and a name in another case than the variables'; a variable set replaces the inherited one of its name in any
 	// case; a variable set survives a prefix that would drop it (decision 19: "PYTHON*" unset, PYTHONHASHSEED set).
 	desc.UnsetEnvironment = { "frt_SPAWN_prefix_*", "frt_spawn_exact", "FRT_SPAWN_PY*", "FRT_SPAWN_NOT_THERE*" };
-	desc.SetEnvironment = { { "frt_spawn_set", "нове" }, { "FRT_SPAWN_NEW", "з'явилося 新" }, { "FRT_SPAWN_PYSEED", "0" } };
+	desc.SetEnvironment = {
+		{ "frt_spawn_set", "нове" },
+		{ "FRT_SPAWN_NEW", "з'явилося 新" },
+		{ "FRT_SPAWN_PYSEED", "0" }
+	};
 	FString error;
 	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(desc, &error);
 	ASSERT_NE(process, nullptr) << error.CStr();
@@ -614,7 +669,8 @@ TEST_F(SpawnToolProcessTest, ItsEnvironmentDropsNamesAndPrefixesInAnyCaseAndSets
 	process->TakeLines(platform::EToolStream::Stdout, lines);
 	ASSERT_FALSE(lines.empty());
 	lines.pop_back();   // temp-path, the next test's
-	EXPECT_EQ(JoinLines(lines),
+	EXPECT_EQ(
+		JoinLines(lines),
 		"FRT_SPAWN_PREFIX_A!\nFRT_SPAWN_PREFIX_A#0\n"
 		"FRT_SPAWN_PREFIX_B!\nFRT_SPAWN_PREFIX_B#0\n"
 		"FRT_SPAWN_EXACT!\nFRT_SPAWN_EXACT#0\n"
@@ -645,7 +701,9 @@ TEST_F(SpawnToolProcessTest, ItsTempDirIsTheOperatingSystemsTemporaryDirectory)
 	std::vector<FString> lines;
 	process->TakeLines(platform::EToolStream::Stdout, lines);
 	const FString expected = FString::FromPath(temp);
-	EXPECT_EQ(JoinLines(lines), FString::Format("TEMP={}\nTEMP#1\nTMP={}\nTMP#1\ntemp-path={}\n", expected, expected, expected));
+	EXPECT_EQ(
+		JoinLines(lines),
+		FString::Format("TEMP={}\nTEMP#1\nTMP={}\nTMP#1\ntemp-path={}\n", expected, expected, expected));
 }
 
 TEST_F(SpawnToolProcessTest, RunToolProcessTakesTheSameEnvironment)
@@ -660,9 +718,12 @@ TEST_F(SpawnToolProcessTest, RunToolProcessTakesTheSameEnvironment)
 	desc.TempDir = temp;
 	const platform::SToolProcessResult run = platform::RunToolProcess(desc);
 	EXPECT_EQ(run.ExitCode, 0) << run.Stderr.CStr();
-	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())),
-		FString::Format("FRT_RUN_PREFIX_A!\nFRT_RUN_PREFIX_A#0\nFRT_RUN_KEEP=k\nFRT_RUN_KEEP#1\nFRT_RUN_SET=встановлено\nFRT_RUN_SET#1\n"
-			"temp-path={}\n", FString::FromPath(temp)).View());
+	EXPECT_EQ(
+		FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())),
+		FString::Format(
+			"FRT_RUN_PREFIX_A!\nFRT_RUN_PREFIX_A#0\nFRT_RUN_KEEP=k\nFRT_RUN_KEEP#1\nFRT_RUN_SET=встановлено\nFRT_RUN_SET#1\n"
+			"temp-path={}\n",
+			FString::FromPath(temp)).View());
 }
 
 TEST_F(SpawnToolProcessTest, AToolThatCannotStartSaysWhy)
@@ -696,7 +757,10 @@ TEST_F(SpawnToolProcessTest, AChattyToolNeverBlocksAndItsLastLinesAreKept)
 	ASSERT_EQ(process->WaitExit(60000u), std::optional<int32>(0));
 
 	// The newest 50 of each stream, oldest first; the unended last line once the stream ended; "\r\n" read as "\n".
-	for (const auto [stream, prefix] : { std::pair(platform::EToolStream::Stdout, FStringView("out")), std::pair(platform::EToolStream::Stderr, FStringView("err")) })
+	for (const auto [stream, prefix] : {
+		std::pair(platform::EToolStream::Stdout, FStringView("out")),
+		std::pair(platform::EToolStream::Stderr, FStringView("err"))
+	})
 	{
 		std::vector<FString> expected;
 		for (int32 i = Lines - 49; i < Lines; ++i)
@@ -724,7 +788,8 @@ TEST_F(SpawnToolProcessTest, AStreamThatIsAlwaysReadyNeverStarvesTheOther)
 	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(desc, &error);
 	ASSERT_NE(process, nullptr) << error.CStr();
 	std::vector<FString> lines;
-	EXPECT_TRUE(WaitForLine(*process, platform::EToolStream::Stderr, "marker", lines, std::chrono::seconds(10))) << JoinLines(lines).CStr();
+	EXPECT_TRUE(WaitForLine(*process, platform::EToolStream::Stderr, "marker", lines, std::chrono::seconds(10)))
+		<< JoinLines(lines).CStr();
 	EXPECT_TRUE(process->IsRunning());
 	process->Kill();
 	EXPECT_FALSE(process->IsRunning());
@@ -772,8 +837,8 @@ TEST_F(SpawnToolProcessTest, KillEndsItAndWaitExitSaysSo)
 {
 	const std::filesystem::path pidFile = Dir / "pid.txt";
 	FString error;
-	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(MakeDesc("tool-spawn-sleep",
-		{ FString::FromPath(pidFile) }), &error);
+	const std::unique_ptr<platform::IToolProcess> process =
+		platform::SpawnToolProcess(MakeDesc("tool-spawn-sleep", { FString::FromPath(pidFile) }), &error);
 	ASSERT_NE(process, nullptr) << error.CStr();
 	ASSERT_TRUE(test::WaitUntil([&] { return ReadPid(pidFile).has_value(); }));
 	EXPECT_EQ(ReadPid(pidFile), std::optional<uint32>(process->GetId()));
@@ -790,10 +855,13 @@ TEST_F(SpawnToolProcessTest, KillEndsItAndWaitExitSaysSo)
 TEST_F(SpawnToolProcessTest, DestroyingItEndsTheToolAndWhatItStarted)
 {
 	FString error;
-	std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(MakeDesc("tool-spawn-parent",
-		{ FString::FromPath(Dir) }), &error);
+	std::unique_ptr<platform::IToolProcess> process =
+		platform::SpawnToolProcess(MakeDesc("tool-spawn-parent", { FString::FromPath(Dir) }), &error);
 	ASSERT_NE(process, nullptr) << error.CStr();
-	ASSERT_TRUE(test::WaitUntil([&] { return ReadPid(Dir / "parent.pid").has_value() && ReadPid(Dir / "child.pid").has_value(); }));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		return ReadPid(Dir / "parent.pid").has_value() && ReadPid(Dir / "child.pid").has_value();
+	}));
 	const uint32 parent = *ReadPid(Dir / "parent.pid");
 	const uint32 child = *ReadPid(Dir / "child.pid");
 	EXPECT_EQ(parent, process->GetId());
@@ -814,15 +882,19 @@ TEST_F(SpawnToolProcessTest, AHostThatDiesWithoutEndingItLeavesNoToolBehind)
 	const FString arguments[] = { ModeSwitch("tool-spawn-host"), FString::FromPath(Dir) };
 	FString error;
 	ASSERT_TRUE(host.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
-	ASSERT_TRUE(test::WaitUntil([&] { return ReadPid(Dir / "parent.pid").has_value() && ReadPid(Dir / "child.pid").has_value(); }))
-		<< host.ReadErrors().CStr();
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		return ReadPid(Dir / "parent.pid").has_value() && ReadPid(Dir / "child.pid").has_value();
+	})) << host.ReadErrors().CStr();
 	const uint32 parent = *ReadPid(Dir / "parent.pid");
 	const uint32 child = *ReadPid(Dir / "child.pid");
 	EXPECT_TRUE(platform::IsProcessAlive(parent));
 	EXPECT_TRUE(platform::IsProcessAlive(child));
 
 	host.Kill();
-	EXPECT_TRUE(test::WaitUntil([&] { return !platform::IsProcessAlive(parent) && !platform::IsProcessAlive(child); }, std::chrono::seconds(10)))
+	EXPECT_TRUE(test::WaitUntil(
+		[&] { return !platform::IsProcessAlive(parent) && !platform::IsProcessAlive(child); },
+		std::chrono::seconds(10)))
 		<< "the tool " << parent << " or its grandchild " << child << " outlived its killed host";
 }
 
@@ -834,15 +906,17 @@ TEST_F(SpawnToolProcessTest, AnUnhandledExceptionEndsItAtOnceWhateverTheHostsErr
 	// The job's flags are checked first, from inside a child (the flag does not show in its error mode), so that without
 	// the flag no unprotected child ever crashes here and stops at a dialog on the desktop.
 	FString error;
-	const std::unique_ptr<platform::IToolProcess> limitsChild = platform::SpawnToolProcess(MakeDesc("tool-spawn-job-limits"), &error);
+	const std::unique_ptr<platform::IToolProcess> limitsChild =
+		platform::SpawnToolProcess(MakeDesc("tool-spawn-job-limits"), &error);
 	ASSERT_NE(limitsChild, nullptr) << error.CStr();
 	ASSERT_EQ(limitsChild->WaitExit(20000u), std::optional<int32>(0));
 	std::vector<FString> lines;
 	limitsChild->TakeLines(platform::EToolStream::Stdout, lines);
 	ASSERT_EQ(lines.size(), 1u);
-	const uint32 limits = static_cast<uint32>(lines[0].View().RightChop(FStringView("job-limits ").Len()).ToInt32().value_or(0));
-	ASSERT_NE(limits & JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, 0u) << "a tool's job has " << lines[0].CStr()
-		<< ": its crash would stop at a dialog";
+	const uint32 limits =
+		static_cast<uint32>(lines[0].View().RightChop(FStringView("job-limits ").Len()).ToInt32().value_or(0));
+	ASSERT_NE(limits & JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, 0u)
+		<< "a tool's job has " << lines[0].CStr() << ": its crash would stop at a dialog";
 	EXPECT_NE(limits & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0u) << lines[0].CStr();
 
 	const FString name = MakePipeName("null");
@@ -866,7 +940,8 @@ TEST_F(SpawnToolProcessTest, AnUnhandledExceptionEndsItAtOnceWhateverTheHostsErr
 	ASSERT_TRUE(exitCode.has_value());
 	EXPECT_EQ(static_cast<uint32>(*exitCode), static_cast<uint32>(EXCEPTION_ACCESS_VIOLATION));
 	EXPECT_LT(elapsed, std::chrono::seconds(2));
-	std::printf("[ unhandled ] the child ended %.0f ms after its crash, with 0x%08X\n",
+	std::printf(
+		"[ unhandled ] the child ended %.0f ms after its crash, with 0x%08X\n",
 		std::chrono::duration<double, std::milli>(elapsed).count(), static_cast<uint32>(*exitCode));
 }
 
@@ -924,7 +999,8 @@ TEST(ToolProcessPipeTest, WaitForClientAndReadExactTimeOut)
 TEST(ToolProcessPipeTest, ACloseFromAnotherThreadEndsAWaitingReadAndAWaitingConnect)
 {
 	FString error;
-	const std::unique_ptr<platform::IToolPipe> waiting = platform::CreateToolPipe(MakePipeName("close-connect"), &error);
+	const std::unique_ptr<platform::IToolPipe> waiting =
+		platform::CreateToolPipe(MakePipeName("close-connect"), &error);
 	ASSERT_NE(waiting, nullptr) << error.CStr();
 	std::atomic<bool> bConnected = true;
 	std::thread connect([&] { bConnected = waiting->WaitForClient(platform::GetCurrentProcessId(), 60000u); });
@@ -1004,8 +1080,10 @@ TEST(ToolProcessPipeTest, AReaderWhoseReadACloseEndedMayDestroyThePipeAtOnce)
 		if (!test::WaitUntil([&] { return ended.load() == 2; }, std::chrono::seconds(20)))
 		{
 			// A Close left blocked on the freed pipe's lock never returns: end the run rather than hang it.
-			std::printf("[  FAILED  ] round %d: a Close or the reader's destroy never returned (the pipe was destroyed under a running "
-				"Close)\n", static_cast<int>(round));
+			std::printf(
+				"[  FAILED  ] round %d: a Close or the reader's destroy never returned (the pipe was destroyed under a running "
+				"Close)\n",
+				static_cast<int>(round));
 			std::fflush(stdout);
 			TerminateProcess(GetCurrentProcess(), 3u);
 		}
@@ -1025,7 +1103,8 @@ TEST(ToolProcessPipeTest, AClientThatOpenedThePipeBeforeTheWaitIsConnected)
 	FString error;
 	const std::unique_ptr<platform::IToolPipe> pipe = platform::CreateToolPipe(name, &error);
 	ASSERT_NE(pipe, nullptr) << error.CStr();
-	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(MakeDesc("tool-pipe-early", { name }), &error);
+	const std::unique_ptr<platform::IToolProcess> process =
+		platform::SpawnToolProcess(MakeDesc("tool-pipe-early", { name }), &error);
 	ASSERT_NE(process, nullptr) << error.CStr();
 	std::vector<FString> lines;
 	ASSERT_TRUE(WaitForLine(*process, platform::EToolStream::Stdout, "opened", lines)) << JoinLines(lines).CStr();
@@ -1076,13 +1155,15 @@ TEST(ToolProcessPipeTest, APipeOfANameThatExistsIsRefused)
 	// Another server made the name first, taking any number of instances: the tool pipe is not one more of them, or the
 	// child could talk to that server instead (FILE_FLAG_FIRST_PIPE_INSTANCE).
 	const FString squatted = MakePipeName("squatted");
-	const HANDLE squatter = CreateNamedPipeW(FWideString(squatted.View()).CStr(), PIPE_ACCESS_DUPLEX,
-		PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 4096u, 4096u, 0u, nullptr);
+	const HANDLE squatter = CreateNamedPipeW(
+		FWideString(squatted.View()).CStr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+		PIPE_UNLIMITED_INSTANCES, 4096u, 4096u, 0u, nullptr);
 	ASSERT_NE(squatter, INVALID_HANDLE_VALUE);
 	EXPECT_EQ(platform::CreateToolPipe(squatted, &error), nullptr);
 	EXPECT_TRUE(error.Contains(squatted)) << error.CStr();
 	CloseHandle(squatter);
 }
+
 
 namespace
 {
@@ -1092,13 +1173,16 @@ bool IsServerServiceRunning (FString& OutState)
 	const SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
 	if (manager == nullptr)
 	{
-		OutState = FString::Format("the service manager cannot be opened: {}", platform::GetSystemErrorMessage(GetLastError()));
+		OutState = FString::Format(
+			"the service manager cannot be opened: {}", platform::GetSystemErrorMessage(GetLastError()));
 		return false;
 	}
 	const SC_HANDLE service = OpenServiceW(manager, L"LanmanServer", SERVICE_QUERY_STATUS);
 	SERVICE_STATUS status = {};
 	const bool bQueried = service != nullptr && QueryServiceStatus(service, &status);
-	OutState = bQueried ? FString::Format("LanmanServer state {}", status.dwCurrentState) : FString("LanmanServer is not installed");
+	OutState = bQueried
+		? FString::Format("LanmanServer state {}", status.dwCurrentState)
+		: FString("LanmanServer is not installed");
 	if (service != nullptr)
 	{
 		CloseServiceHandle(service);
@@ -1110,24 +1194,29 @@ bool IsServerServiceRunning (FString& OutState)
 // "\\127.0.0.1\pipe\<name>": the same pipe reached through the SMB loopback, which the pipe sees as a remote client.
 std::wstring ToLoopbackName (FStringView LocalName)
 {
-	return L"\\\\127.0.0.1\\pipe\\" + std::wstring(FWideString(LocalName.RightChop(FStringView("\\\\.\\pipe\\").Len())).View());
+	return L"\\\\127.0.0.1\\pipe\\"
+		+ std::wstring(FWideString(LocalName.RightChop(FStringView("\\\\.\\pipe\\").Len())).View());
 }
 }
+
 
 TEST(ToolProcessPipeTest, ARemoteClientIsRefused)
 {
 	FString state;
 	if (!IsServerServiceRunning(state))
 	{
-		GTEST_SKIP() << "the Server service is not running, so no SMB-loopback client can be made (" << state.CStr() << ")";
+		GTEST_SKIP() << "the Server service is not running, so no SMB-loopback client can be made (" << state.CStr()
+			<< ")";
 	}
 
 	// A pipe made without PIPE_REJECT_REMOTE_CLIENTS takes the loopback client: the client below is a remote one.
 	const FString plainName = MakePipeName("remote-plain");
-	const HANDLE plain = CreateNamedPipeW(FWideString(plainName.View()).CStr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+	const HANDLE plain = CreateNamedPipeW(
+		FWideString(plainName.View()).CStr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
 		PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1u, 4096u, 4096u, 0u, nullptr);
 	ASSERT_NE(plain, INVALID_HANDLE_VALUE);
-	const HANDLE accepted = CreateFileW(ToLoopbackName(plainName).c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
+	const HANDLE accepted = CreateFileW(
+		ToLoopbackName(plainName).c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
 	const DWORD acceptedError = GetLastError();
 	CloseHandle(plain);
 	if (accepted == INVALID_HANDLE_VALUE)
@@ -1143,7 +1232,8 @@ TEST(ToolProcessPipeTest, ARemoteClientIsRefused)
 	FString error;
 	const std::unique_ptr<platform::IToolPipe> pipe = platform::CreateToolPipe(name, &error);
 	ASSERT_NE(pipe, nullptr) << error.CStr();
-	const HANDLE remote = CreateFileW(ToLoopbackName(name).c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
+	const HANDLE remote = CreateFileW(
+		ToLoopbackName(name).c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
 	const DWORD remoteError = GetLastError();
 	EXPECT_EQ(remote, INVALID_HANDLE_VALUE) << "an SMB-loopback client opened the tool pipe";
 	if (remote != INVALID_HANDLE_VALUE)
@@ -1152,7 +1242,8 @@ TEST(ToolProcessPipeTest, ARemoteClientIsRefused)
 	}
 	else
 	{
-		std::printf("[ remote ] the loopback client was refused: %s\n", platform::GetSystemErrorMessage(remoteError).CStr());
+		std::printf(
+			"[ remote ] the loopback client was refused: %s\n", platform::GetSystemErrorMessage(remoteError).CStr());
 	}
 	EXPECT_FALSE(pipe->WaitForClient(platform::GetCurrentProcessId(), 200u));
 }

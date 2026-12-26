@@ -93,7 +93,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		uint64 end = 0u;
 		if (!AddChecked(Offset, Length, end) || end > FileSize)
 		{
-			OutError = FString::Format("the file ends at {}, inside its {} (which needs {} bytes)", FileSize, What, end);
+			OutError =
+				FString::Format("the file ends at {}, inside its {} (which needs {} bytes)", FileSize, What, end);
 			return std::nullopt;
 		}
 		FString error;
@@ -135,7 +136,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		}
 		if (headerBytes < PsdHeaderBytes)
 		{
-			OutError = FString::Format("the file ends at {}, inside its header (which needs {} bytes)", FileSize, PsdHeaderBytes);
+			OutError = FString::Format(
+				"the file ends at {}, inside its header (which needs {} bytes)", FileSize, PsdHeaderBytes);
 			return false;
 		}
 		Out.Version = Be16(*header, 4u);
@@ -161,15 +163,18 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 	}
 	if (Out.Width == 0u || Out.Height == 0u || Out.Width > MaxSide || Out.Height > MaxSide)
 	{
-		OutError = FString::Format("its header says {}x{} pixels: a PSD has 1 to {} a side", Out.Width, Out.Height, MaxSide);
+		OutError =
+			FString::Format("its header says {}x{} pixels: a PSD has 1 to {} a side", Out.Width, Out.Height, MaxSide);
 		return false;
 	}
 	// The modes the reader takes must hold their colour channels; with fewer the file is damaged, at Analyze as at the build.
 	// (Every other mode is CheckPsdSupported's IMP011, whatever its count.)
-	if ((Out.ColorMode == static_cast<uint16>(EPsdColorMode::Rgb) || Out.ColorMode == static_cast<uint16>(EPsdColorMode::Grayscale))
+	if ((Out.ColorMode == static_cast<uint16>(EPsdColorMode::Rgb)
+			|| Out.ColorMode == static_cast<uint16>(EPsdColorMode::Grayscale))
 		&& Out.Channels < Out.GetColorChannels())
 	{
-		OutError = FString::Format("its header says {} channels, and a {} composite has {}", Out.Channels, DescribeColorMode(Out.ColorMode),
+		OutError = FString::Format(
+			"its header says {} channels, and a {} composite has {}", Out.Channels, DescribeColorMode(Out.ColorMode),
 			Out.GetColorChannels());
 		return false;
 	}
@@ -193,8 +198,9 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 	const uint64 resourcesEnd = resources + *resourcesLength;   // two 32-bit lengths past the header: no wrap
 	if (resourcesEnd + 4u > FileSize)
 	{
-		OutError = FString::Format("the file ends at {}, inside its image resources and the layer section's length (which needs {} bytes)", FileSize,
-			resourcesEnd + 4u);
+		OutError = FString::Format(
+			"the file ends at {}, inside its image resources and the layer section's length (which needs {} bytes)",
+			FileSize, resourcesEnd + 4u);
 		return false;
 	}
 	for (uint64 block = resources; block < resourcesEnd;)
@@ -202,7 +208,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		// Signature, id, a Pascal name padded to an even length (two bytes at least), the data's size: 12 bytes at least.
 		if (resourcesEnd - block < 12u)
 		{
-			OutError = FString::Format("the image resource block at {} is cut short by the section's end at {}", block, resourcesEnd);
+			OutError = FString::Format(
+				"the image resource block at {} is cut short by the section's end at {}", block, resourcesEnd);
 			return false;
 		}
 		uint16 id = 0u;
@@ -214,8 +221,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 			{
 				return false;
 			}
-			if (!HasTag(*head, 0u, "8BIM") && !HasTag(*head, 0u, "MeSa") && !HasTag(*head, 0u, "AgHg") && !HasTag(*head, 0u, "PHUT")
-				&& !HasTag(*head, 0u, "DCSR"))
+			if (!HasTag(*head, 0u, "8BIM") && !HasTag(*head, 0u, "MeSa") && !HasTag(*head, 0u, "AgHg")
+				&& !HasTag(*head, 0u, "PHUT") && !HasTag(*head, 0u, "DCSR"))
 			{
 				OutError = FString::Format("no image resource signature at {}: the resources are damaged", block);
 				return false;
@@ -230,7 +237,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		const uint64 sizeAt = block + 6u + nameBytes;
 		if (sizeAt + 4u > resourcesEnd)
 		{
-			OutError = FString::Format("the image resource block at {} is cut short by the section's end at {}", block, resourcesEnd);
+			OutError = FString::Format(
+				"the image resource block at {} is cut short by the section's end at {}", block, resourcesEnd);
 			return false;
 		}
 		if (nameBytes != 2u)
@@ -245,7 +253,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		const uint64 data = sizeAt + 4u;
 		if (size > resourcesEnd - data)
 		{
-			OutError = FString::Format("image resource {:04x} at {} ({} bytes) passes the section's end at {}", id, block, size, resourcesEnd);
+			OutError = FString::Format(
+				"image resource {:04x} at {} ({} bytes) passes the section's end at {}", id, block, size, resourcesEnd);
 			return false;
 		}
 		if (id == VersionInfoResource)
@@ -253,7 +262,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 			// Version (4 bytes), then hasRealMergedData (1), the writer's and reader's names and the file version.
 			if (size < 5u)
 			{
-				OutError = FString::Format("the version info resource at {} is {} bytes: it needs 5 at least", block, size);
+				OutError =
+					FString::Format("the version info resource at {} is {} bytes: it needs 5 at least", block, size);
 				return false;
 			}
 			const std::optional<std::span<const uint8>> merged = get(data + 4u, 1u, "version info's hasRealMergedData");
@@ -275,11 +285,12 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		return false;
 	}
 	Out.LayerSectionLength = *sectionLength;
-	if (!AddChecked(Out.LayerSectionOffset, Out.LayerSectionLength, Out.CompositeOffset) || Out.CompositeOffset > FileSize
-		|| FileSize - Out.CompositeOffset < 2u)
+	if (!AddChecked(Out.LayerSectionOffset, Out.LayerSectionLength, Out.CompositeOffset)
+		|| Out.CompositeOffset > FileSize || FileSize - Out.CompositeOffset < 2u)
 	{
-		OutError = FString::Format("the layer section ({} bytes at {}) leaves no composite before the file's end at {}", Out.LayerSectionLength,
-			Out.LayerSectionOffset, FileSize);
+		OutError = FString::Format(
+			"the layer section ({} bytes at {}) leaves no composite before the file's end at {}",
+			Out.LayerSectionLength, Out.LayerSectionOffset, FileSize);
 		return false;
 	}
 	const uint64 sectionEnd = Out.CompositeOffset;
@@ -292,7 +303,9 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		}
 		if (*layerInfo > Out.LayerSectionLength - 4u)
 		{
-			OutError = FString::Format("the layer info ({} bytes at {}) passes its section's end at {}", *layerInfo, Out.LayerSectionOffset + 4u, sectionEnd);
+			OutError = FString::Format(
+				"the layer info ({} bytes at {}) passes its section's end at {}", *layerInfo,
+				Out.LayerSectionOffset + 4u, sectionEnd);
 			return false;
 		}
 		if (*layerInfo >= 2u)
@@ -320,8 +333,9 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 				}
 				if (*maskLength > sectionEnd - (block + 4u))
 				{
-					OutError = FString::Format("the global layer mask info ({} bytes at {}) passes the layer section's end at {}", *maskLength, block + 4u,
-						sectionEnd);
+					OutError = FString::Format(
+						"the global layer mask info ({} bytes at {}) passes the layer section's end at {}", *maskLength,
+						block + 4u, sectionEnd);
 					return false;
 				}
 				block += 4u + *maskLength;
@@ -332,7 +346,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 				uint64 size = 0u;
 				char key[5] = {};
 				{
-					const std::optional<std::span<const uint8>> tagged = get(block, 12u, "additional layer information");
+					const std::optional<std::span<const uint8>> tagged =
+						get(block, 12u, "additional layer information");
 					if (!tagged.has_value())
 					{
 						return false;
@@ -352,7 +367,8 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 				const uint64 data = block + 12u;
 				if (size > sectionEnd - data)
 				{
-					OutError = FString::Format("the additional layer information '{}' at {} ({} bytes) passes the layer section's end at {}",
+					OutError = FString::Format(
+						"the additional layer information '{}' at {} ({} bytes) passes the layer section's end at {}",
 						FStringView(key), block, size, sectionEnd);
 					return false;
 				}
@@ -425,30 +441,36 @@ bool CheckPsdSupported (const SPsdInfo& Info, FString& OutMessage)
 {
 	if (Info.Version == 2u)
 	{
-		OutMessage = FString("the file is in Photoshop's large document format (PSB, version 2), which FRT does not read: large document format: "
+		OutMessage = FString(
+			"the file is in Photoshop's large document format (PSB, version 2), which FRT does not read: large document format: "
 			"save as PSD");
 		return false;
 	}
-	if (Info.ColorMode != static_cast<uint16>(EPsdColorMode::Rgb) && Info.ColorMode != static_cast<uint16>(EPsdColorMode::Grayscale))
+	if (Info.ColorMode != static_cast<uint16>(EPsdColorMode::Rgb)
+		&& Info.ColorMode != static_cast<uint16>(EPsdColorMode::Grayscale))
 	{
-		OutMessage = FString::Format("its colour mode is {} ({}); FRT reads RGB and Grayscale composites: convert to RGB",
+		OutMessage = FString::Format(
+			"its colour mode is {} ({}); FRT reads RGB and Grayscale composites: convert to RGB",
 			DescribeColorMode(Info.ColorMode), Info.ColorMode);
 		return false;
 	}
 	if (Info.Depth != 8u && Info.Depth != 16u)
 	{
-		OutMessage = FString::Format("it has {} bits per channel{}; FRT reads 8 and 16: convert to 8 or 16 bits per channel", Info.Depth,
+		OutMessage = FString::Format(
+			"it has {} bits per channel{}; FRT reads 8 and 16: convert to 8 or 16 bits per channel", Info.Depth,
 			Info.Depth == 32u ? FStringView(" (32-bit float)") : FStringView());
 		return false;
 	}
 	if (!Info.bRealMergedData)
 	{
-		OutMessage = FString("it was saved without Maximize Compatibility, so its composite is blank: re-save with Maximize Compatibility");
+		OutMessage = FString(
+			"it was saved without Maximize Compatibility, so its composite is blank: re-save with Maximize Compatibility");
 		return false;
 	}
 	if (Info.Compression.has_value() && *Info.Compression > 1u)
 	{
-		OutMessage = FString::Format("its composite is compressed with {} ({}), which FRT does not read: re-save with Maximize Compatibility",
+		OutMessage = FString::Format(
+			"its composite is compressed with {} ({}), which FRT does not read: re-save with Maximize Compatibility",
 			DescribeCompression(*Info.Compression), *Info.Compression);
 		return false;
 	}
@@ -478,7 +500,8 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 	const uint64 pixels = static_cast<uint64>(info.Width) * info.Height;
 	if (pixels * 4u > static_cast<uint64>(INT_MAX))
 	{
-		OutError = FString::Format("a {}x{} composite is more than {} bytes as RGBA8", info.Width, info.Height, INT_MAX);
+		OutError =
+			FString::Format("a {}x{} composite is more than {} bytes as RGBA8", info.Width, info.Height, INT_MAX);
 		return false;
 	}
 	const uint32 colors = info.GetColorChannels();   // at most info.Channels: ReadPsdInfo checked it
@@ -497,8 +520,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 		const uint64 needed = rowBytes * info.Height * info.Channels;
 		if (data > File.size() || File.size() - data < needed)
 		{
-			OutError = FString::Format("the composite is cut short: its {} channels need {} bytes at {}, and the file ends at {}", info.Channels, needed,
-				data, File.size());
+			OutError = FString::Format(
+				"the composite is cut short: its {} channels need {} bytes at {}, and the file ends at {}",
+				info.Channels, needed, data, File.size());
 			return false;
 		}
 	}
@@ -507,8 +531,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 		const uint64 tableBytes = static_cast<uint64>(info.Channels) * info.Height * 2u;
 		if (data > File.size() || File.size() - data < tableBytes)
 		{
-			OutError = FString::Format("the composite is cut short: its row byte counts need {} bytes at {}, and the file ends at {}", tableBytes, data,
-				File.size());
+			OutError = FString::Format(
+				"the composite is cut short: its row byte counts need {} bytes at {}, and the file ends at {}",
+				tableBytes, data, File.size());
 			return false;
 		}
 		const uint64 leastRow = (rowBytes + 127u) / 128u * 2u;
@@ -518,7 +543,8 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 			const uint64 count = Be16(File, data + row * 2u);
 			if (count < leastRow)
 			{
-				OutError = FString::Format("row {} of channel {} is {} bytes of RLE data, and a row of {} bytes needs {} at least: the row counts are damaged",
+				OutError = FString::Format(
+					"row {} of channel {} is {} bytes of RLE data, and a row of {} bytes needs {} at least: the row counts are damaged",
 					row % info.Height, row / info.Height, count, rowBytes, leastRow);
 				return false;
 			}
@@ -526,8 +552,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 		}
 		if (File.size() - data - tableBytes < needed)
 		{
-			OutError = FString::Format("the composite is cut short: its rows need {} bytes at {}, and the file ends at {}", needed, data + tableBytes,
-				File.size());
+			OutError = FString::Format(
+				"the composite is cut short: its rows need {} bytes at {}, and the file ends at {}", needed,
+				data + tableBytes, File.size());
 			return false;
 		}
 	}
@@ -556,8 +583,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 			const uint64 start = data + plane * planeBytes;
 			if (start > File.size() || File.size() - start < planeBytes)
 			{
-				OutError = FString::Format("the composite is cut short: channel {} needs {} bytes at {}, and the file ends at {}", plane, planeBytes, start,
-					File.size());
+				OutError = FString::Format(
+					"the composite is cut short: channel {} needs {} bytes at {}, and the file ends at {}", plane,
+					planeBytes, start, File.size());
 				Out = STextureImage {};
 				return false;
 			}
@@ -574,8 +602,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 		const uint64 tableBytes = static_cast<uint64>(info.Channels) * info.Height * 2u;
 		if (table > File.size() || File.size() - table < tableBytes)
 		{
-			OutError = FString::Format("the composite is cut short: its row byte counts need {} bytes at {}, and the file ends at {}", tableBytes, table,
-				File.size());
+			OutError = FString::Format(
+				"the composite is cut short: its row byte counts need {} bytes at {}, and the file ends at {}",
+				tableBytes, table, File.size());
 			Out = STextureImage {};
 			return false;
 		}
@@ -588,8 +617,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 				const uint64 count = Be16(File, table + (static_cast<uint64>(plane) * info.Height + y) * 2u);
 				if (at > File.size() || File.size() - at < count)
 				{
-					OutError = FString::Format("the composite is cut short: row {} of channel {} needs {} bytes at {}, and the file ends at {}", y, plane,
-						count, at, File.size());
+					OutError = FString::Format(
+						"the composite is cut short: row {} of channel {} needs {} bytes at {}, and the file ends at {}",
+						y, plane, count, at, File.size());
 					Out = STextureImage {};
 					return false;
 				}
@@ -600,7 +630,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 				{
 					if (in >= end)
 					{
-						OutError = FString::Format("row {} of channel {} at {} ends after {} of its {} bytes: the RLE data is damaged", y, plane, at, out, rowBytes);
+						OutError = FString::Format(
+							"row {} of channel {} at {} ends after {} of its {} bytes: the RLE data is damaged", y,
+							plane, at, out, rowBytes);
 						Out = STextureImage {};
 						return false;
 					}
@@ -610,8 +642,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 						const uint64 length = header + 1u;
 						if (length > end - in || length > rowBytes - out)
 						{
-							OutError = FString::Format("row {} of channel {} at {}: a literal run of {} at {} passes the row: the RLE data is damaged", y, plane, at,
-								length, in - 1u);
+							OutError = FString::Format(
+								"row {} of channel {} at {}: a literal run of {} at {} passes the row: the RLE data is damaged",
+								y, plane, at, length, in - 1u);
 							Out = STextureImage {};
 							return false;
 						}
@@ -624,8 +657,9 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 						const uint64 length = 257u - header;
 						if (in >= end || length > rowBytes - out)
 						{
-							OutError = FString::Format("row {} of channel {} at {}: a repeat run of {} at {} passes the row: the RLE data is damaged", y, plane, at,
-								length, in - 1u);
+							OutError = FString::Format(
+								"row {} of channel {} at {}: a repeat run of {} at {} passes the row: the RLE data is damaged",
+								y, plane, at, length, in - 1u);
 							Out = STextureImage {};
 							return false;
 						}

@@ -37,8 +37,11 @@ assets::SAssetHeapBlock CopyToBlock (const void* Data, uint64 Bytes)
 	{
 		return {};
 	}
-	assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(Bytes, 16u,
-		assets::SAssetHeapTag { assets::EAssetHeapClass::Payload, static_cast<uint16>(assets::EAssetTypeIndex::Mesh), 0u });
+	assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(
+		Bytes, 16u,
+		assets::SAssetHeapTag {
+			assets::EAssetHeapClass::Payload, static_cast<uint16>(assets::EAssetTypeIndex::Mesh), 0u
+		});
 	if (block.IsValid())
 	{
 		std::memcpy(block.GetData(), Data, static_cast<size_t>(Bytes));
@@ -56,7 +59,8 @@ assets::SAssetHeapBlock ToChunk (const assets::TAssetSpan<T>& Span)
 	{
 		return {};
 	}
-	if (Span.Block.IsValid() && Span.Block.GetData() == static_cast<const void*>(Span.Data) && Span.Block.GetSize() == bytes)
+	if (Span.Block.IsValid() && Span.Block.GetData() == static_cast<const void*>(Span.Data)
+		&& Span.Block.GetSize() == bytes)
 	{
 		return Span.Block;
 	}
@@ -75,14 +79,21 @@ assets::SAssetId ImportIdOf (const assets::CSlotTable& Table, assets::HAsset Slo
 	{
 		return own;
 	}
-	return assets::SAssetId { assets::MakeDerivedGuid(assets::SGuid {}, "FromMesh.Import", FString::Format("{:016x}", Table.GetId64(Slot).Value).View()), 0u };
+	return assets::SAssetId {
+		assets::MakeDerivedGuid(
+			assets::SGuid {}, "FromMesh.Import", FString::Format("{:016x}", Table.GetId64(Slot).Value).View()),
+		0u
+	};
 }
 
 // Header chunk bytes into a block of their own.
 assets::SAssetHeapBlock HeaderBlock (const std::vector<uint8>& Bytes)
 {
-	assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(Bytes.size(), 16u,
-		assets::SAssetHeapTag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Mesh), 0u });
+	assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(
+		Bytes.size(), 16u,
+		assets::SAssetHeapTag {
+			assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Mesh), 0u
+		});
 	if (block.IsValid())
 	{
 		std::memcpy(block.GetData(), Bytes.data(), Bytes.size());
@@ -171,7 +182,9 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	FString error;
 	if (!assets::WriteCookedMesh(cooked, header, &error))
 	{
-		log::Error(log::Assets, "{} FromMesh: the mesh is no mesh a loader takes: {}", FormatDiagnosticCode(assets::Load001), error);
+		log::Error(
+			log::Assets, "{} FromMesh: the mesh is no mesh a loader takes: {}", FormatDiagnosticCode(assets::Load001),
+			error);
 		return {};
 	}
 	std::vector<assets::SAssetHeapBlock> chunks;
@@ -186,10 +199,13 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	// Identities (decision 34; unchanged by M9b decision 20): the mesh's hashes its streams, not its sections. Identical calls
 	// share the slot of a registration still held (M9b decision 19: RegisterTransient confirms the bytes, so equal streams with
 	// other sections register apart); on a match the chunks made here go back to the heap with this call's blocks.
-	const uint64 vertexHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(vertices.data()), vertices.size_bytes()));
-	const uint64 meshHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(indices.data()), indices.size_bytes()), vertexHash);
-	assets::CStreamableHandle meshHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh", meshHash },
-		assets::MeshTypeName, chunks, {}, std::source_location::current());
+	const uint64 vertexHash =
+		hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(vertices.data()), vertices.size_bytes()));
+	const uint64 meshHash = hash::Xxh3_64(
+		std::span<const uint8>(reinterpret_cast<const uint8*>(indices.data()), indices.size_bytes()), vertexHash);
+	assets::CStreamableHandle meshHandle = CAssetStage::RegisterTransient(
+		*manager, assets::SDerivedIdentity { "FromMesh", meshHash }, assets::MeshTypeName, chunks, {},
+		std::source_location::current());
 	const assets::HAsset meshSlot = meshHandle.GetSlot(0u);
 	if (!meshSlot.IsValid())
 	{
@@ -203,8 +219,10 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	if (!Material.IsValid())
 	{
 		const assets::SAssetHeapBlock materialChunk = assets::MakeTransientMaterialChunk(SMaterial {});
-		materialHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "Material.Default", hash::Xxh3_64(FStringView()) },
-			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u), {}, std::source_location::current());
+		materialHandle = CAssetStage::RegisterTransient(
+			*manager, assets::SDerivedIdentity { "Material.Default", hash::Xxh3_64(FStringView()) },
+			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u), {},
+			std::source_location::current());
 		materialSlot = materialHandle.GetSlot(0u);
 	}
 
@@ -224,14 +242,18 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 	std::vector<uint8> modelHeader;
 	if (!assets::WriteCookedModel(model, modelHeader, &error))
 	{
-		log::Error(log::Assets, "{} FromMesh: the model is no model a loader takes: {}", FormatDiagnosticCode(assets::Load001), error);
+		log::Error(
+			log::Assets, "{} FromMesh: the model is no model a loader takes: {}", FormatDiagnosticCode(assets::Load001),
+			error);
 		return {};
 	}
 	const assets::SAssetHeapBlock modelChunk = HeaderBlock(modelHeader);
-	const uint64 modelHash = hash::Xxh3_64(FString::Format("{:016x}{:016x}", table->GetId64(meshSlot).Value,
+	const uint64 modelHash = hash::Xxh3_64(FString::Format(
+		"{:016x}{:016x}", table->GetId64(meshSlot).Value,
 		materialSlot.IsValid() ? table->GetId64(materialSlot).Value : 0u).View());
-	assets::CStreamableHandle modelHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh.Model", modelHash },
-		assets::ModelTypeName, std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports, std::source_location::current());
+	assets::CStreamableHandle modelHandle = CAssetStage::RegisterTransient(
+		*manager, assets::SDerivedIdentity { "FromMesh.Model", modelHash }, assets::ModelTypeName,
+		std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports, std::source_location::current());
 	// The model's slot holds its mesh and material now: the handles of both may go.
 	return modelHandle.Get<SRenderModel>(0u);
 }

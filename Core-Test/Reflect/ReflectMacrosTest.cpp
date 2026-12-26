@@ -21,13 +21,38 @@ using namespace frt::reflect;
 
 namespace macrotest
 {
-enum class EDamage : uint8 { Kinetic, Fire, Shock };
-enum class EHitFlags : uint16 { None = 0, Head = 1u << 0u, Back = 1u << 1u };
+enum class EDamage : uint8
+{
+	Kinetic,
+	Fire,
+	Shock
+};
+
+enum class EHitFlags : uint16
+{
+	None = 0,
+	Head = 1u << 0u,
+	Back = 1u << 1u
+};
 FRT_DECLARE_FLAG_ENUM(EHitFlags)
 
-struct STexture {};
-struct SAmmoRow { int32 Damage = 10; FString Caliber; };
-struct SFxData { float Duration = 1.f; };
+
+struct STexture
+{};
+
+
+struct SAmmoRow
+{
+	int32 Damage = 10;
+	FString Caliber;
+};
+
+
+struct SFxData
+{
+	float Duration = 1.f;
+};
+
 
 struct SFireMode
 {
@@ -36,11 +61,13 @@ struct SFireMode
 	int32 BurstCount = 0;
 };
 
+
 struct SBaseItem
 {
 	FString DisplayName;
 	int32 Price = 100;
 };
+
 
 struct SWeapon : SBaseItem
 {
@@ -61,6 +88,7 @@ struct SWeapon : SBaseItem
 	FString DesignerNotes;
 	void* Cache = nullptr;
 };
+
 
 float ComputeDps (const SWeapon& Weapon)
 {
@@ -107,13 +135,16 @@ bool ValidateWeapon (const SWeapon& Weapon, SValidateContext& Ctx)
 }
 }
 
-FRT_DECLARE_ENUM_REFLECTION(macrotest::EDamage,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	macrotest::EDamage,
 	FRT_ENUM_ENTRY(macrotest::EDamage, Kinetic),
 	FRT_ENUM_ENTRY(macrotest::EDamage, Fire),
 	FRT_ENUM_ENTRY(macrotest::EDamage, Shock));
 FRT_DECLARE_TYPE(macrotest::EDamage, "MacroTest.Damage");
 
-FRT_DECLARE_ENUM_REFLECTION(macrotest::EHitFlags,
+FRT_DECLARE_ENUM_REFLECTION(
+	macrotest::EHitFlags,
 	FRT_ENUM_ENTRY(macrotest::EHitFlags, Head),
 	FRT_ENUM_ENTRY(macrotest::EHitFlags, Back));
 FRT_DECLARE_TYPE(macrotest::EHitFlags, "MacroTest.HitFlags");
@@ -141,8 +172,13 @@ FRT_REFLECT_STRUCT(macrotest::SBaseItem, meta::Tooltip("Something to own"), meta
 	FRT_FIELD(Price, meta::Unit("coins"))
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(macrotest::SWeapon, meta::Primary("Weapon"), meta::Version(3), meta::Base<macrotest::SBaseItem>(),
-	meta::Upgrade(1, &macrotest::UpgradeWeaponV1), meta::Upgrade(2, &macrotest::UpgradeWeaponV2),
+FRT_REFLECT_STRUCT(
+	macrotest::SWeapon,
+	meta::Primary("Weapon"),
+	meta::Version(3),
+	meta::Base<macrotest::SBaseItem>(),
+	meta::Upgrade(1, &macrotest::UpgradeWeaponV1),
+	meta::Upgrade(2, &macrotest::UpgradeWeaponV2),
 	meta::FormerTypeNames("MacroTest.WeaponDef", "MacroTest.Gun"),
 	meta::ComputedTag<&macrotest::ComputeDps>("DPS", meta::CookTag, meta::Unit("1/s")),
 	meta::ComputedTag<&macrotest::ComputeBurst>("Burst"),
@@ -258,8 +294,10 @@ TEST(ReflectMacrosTest, TheTypeAttributesLandInTheDescriptor)
 
 TEST(ReflectMacrosTest, TheFieldAttributesLandInTheFields)
 {
-	const char* expected[] = { "Damage", "RoundsPerMinute", "MagazineSize", "DamageType", "HitFlags", "Icon", "MuzzleFx", "Ammo",
-		"HardAmmo", "FireModes", "Magazines", "Override", "DamageMultipliers", "Tint", "DesignerNotes", "Cache" };
+	const char* expected[] = {
+		"Damage", "RoundsPerMinute", "MagazineSize", "DamageType", "HitFlags", "Icon", "MuzzleFx", "Ammo", "HardAmmo",
+		"FireModes", "Magazines", "Override", "DamageMultipliers", "Tint", "DesignerNotes", "Cache"
+	};
 	ASSERT_EQ(WeaponDesc.Fields.size(), std::size(expected));
 	for (size_t i = 0u; i < std::size(expected); ++i)
 	{
@@ -391,11 +429,14 @@ TEST(ReflectMacrosTest, FrtRegisterTypesCallsTheRegistrarOncePerListedType)
 		std::vector<const STypeDesc*> Seen;
 	};
 	SRecorder recorder;
-	const STypeRegistrar registrar { &recorder, [] (void* Context, const STypeDesc* Type)
-	{
-		static_cast<SRecorder*>(Context)->Seen.push_back(Type);
-		return FStringView(Type->Name) != "MacroTest.FireMode";
-	} };
+	const STypeRegistrar registrar {
+		&recorder,
+		[] (void* Context, const STypeDesc* Type)
+		{
+			static_cast<SRecorder*>(Context)->Seen.push_back(Type);
+			return FStringView(Type->Name) != "MacroTest.FireMode";
+		}
+	};
 
 	EXPECT_FALSE(FRT_REGISTER_TYPES(registrar, macrotest::SWeapon, macrotest::SFireMode, macrotest::EDamage));
 	ASSERT_EQ(recorder.Seen.size(), 3u);
@@ -529,11 +570,13 @@ TEST(ReflectMacrosTest, TooManyUpgradesOrComputedTagsAndABundleOnAHardReferenceD
 	static_assert(frt::reflect::detail::UpgradeAttrCount<> == 0u);
 	static_assert(frt::reflect::detail::UpgradeAttrCount<SUpgradeAttr, meta::detail::SVersionAttr, SUpgradeAttr> == 2u);
 	static_assert(frt::reflect::detail::ComputedTagAttrCount<TTag, SUpgradeAttr, TTag, TTag> == 3u);
-	static_assert(frt::reflect::detail::UpgradeAttrCount<SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
-		SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
-		SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
-		SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
-		SUpgradeAttr> > frt::reflect::detail::MaxUpgrades);
+	static_assert(
+		frt::reflect::detail::UpgradeAttrCount<
+			SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+			SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+			SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+			SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+			SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr> > frt::reflect::detail::MaxUpgrades);
 
 	// meta::Bundle (§10.3): a soft reference, a container of them, a struct field whose soft references inherit it; never
 	// a hard reference or a plain value.

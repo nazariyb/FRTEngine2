@@ -52,7 +52,9 @@ CFakeExternalTool::CFakeExternalTool (FStringLiteral Name, bool bDeterministic)
 	Identity.Exe = FString::Format("C:/Fake Tools/{}/{}.exe", Name, Name);
 	Identity.Version = "1.0.0 000000000000 fake_exporter 1.0.0";
 	Identity.ScriptHash = hash::HashContent(FStringView("the fake tool's script").AsBytes());
-	Identity.BridgeVersion = assets::SGuid { { 0x6f, 0x1e, 0x2a, 0x93, 0x4c, 0x55, 0x4e, 0x0b, 0x9d, 0x31, 0x70, 0xa8, 0x2b, 0xc4, 0x5e, 0x17 } };
+	Identity.BridgeVersion = assets::SGuid {
+		{ 0x6f, 0x1e, 0x2a, 0x93, 0x4c, 0x55, 0x4e, 0x0b, 0x9d, 0x31, 0x70, 0xa8, 0x2b, 0xc4, 0x5e, 0x17 }
+	};
 }
 
 bool CFakeExternalTool::Locate (assets::SToolIdentity& Out, FString& OutReason)
@@ -139,7 +141,9 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 	{
 		const uint64 arrival = Arrivals++;
 		++Held;
-		(void)Wake.wait_for(lock, std::chrono::milliseconds(HoldBoundMs), [&] { return !bHolding || arrival < Admitted || AbortGeneration != abortGeneration; });
+		(void)Wake.wait_for(
+			lock, std::chrono::milliseconds(HoldBoundMs),
+			[&] { return !bHolding || arrival < Admitted || AbortGeneration != abortGeneration; });
 		--Held;
 		if (AbortGeneration != abortGeneration)
 		{
@@ -148,7 +152,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		}
 	}
 	const uint32 delayMs = DelayMs + Request.DebugDelayMs;
-	if (delayMs > 0u && Wake.wait_for(lock, std::chrono::milliseconds(delayMs), [&] { return AbortGeneration != abortGeneration; }))
+	if (delayMs > 0u
+		&& Wake.wait_for(lock, std::chrono::milliseconds(delayMs), [&] { return AbortGeneration != abortGeneration; }))
 	{
 		Out.Log = FString::Format("{}: the request was cancelled (Abort)", Info.Name);
 		return assets::EBuildResult::Cancelled;
@@ -169,8 +174,10 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		++ExportCounter;
 		++ProcessExports;
 		++ExportsMade;
-		warmUp = FString::Format("[fake] {}: exported {} once first, in a process that had served nothing, and dropped that export (the "
-			"warm-up)\n", Info.Name, Request.Source);
+		warmUp = FString::Format(
+			"[fake] {}: exported {} once first, in a process that had served nothing, and dropped that export (the "
+			"warm-up)\n",
+			Info.Name, Request.Source);
 	}
 
 	// The canned export's inputs are statted first, as the export script stats them before Blender reads them (decision 22):
@@ -207,7 +214,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		bProcessRunning = false;
 		ProcessExports = 0u;
 		Out.bCrashed = true;
-		Out.Log = FString::Format("{}[fake] {}: the process crashed during the request, and so did the retry's", warmUp, Info.Name);
+		Out.Log = FString::Format(
+			"{}[fake] {}: the process crashed during the request, and so did the retry's", warmUp, Info.Name);
 		return assets::EBuildResult::Failed;
 	}
 
@@ -425,22 +433,29 @@ FString CFakeExternalTool::DescribeStartFailure () const
 
 // ---------------- CFakeToolImporter ----------------
 
+
 namespace
 {
 constexpr FStringLiteral FakeToolExtensions[] = { ".faketool" };
 }
+
 
 CFakeToolImporter::CFakeToolImporter (FStringLiteral InTool)
 	: Tool(InTool)
 {
 	Desc.Name = FakeToolImporterName;
 	Desc.Extensions = FakeToolExtensions;
-	Desc.AnalyzeVersion = assets::SGuid { { 0x2e, 0x7c, 0x45, 0x91, 0x0a, 0xb3, 0x4d, 0x68, 0x86, 0x1f, 0xd2, 0x5e, 0x73, 0x09, 0xc4, 0xa1 } };
+	Desc.AnalyzeVersion = assets::SGuid {
+		{ 0x2e, 0x7c, 0x45, 0x91, 0x0a, 0xb3, 0x4d, 0x68, 0x86, 0x1f, 0xd2, 0x5e, 0x73, 0x09, 0xc4, 0xa1 }
+	};
 	Desc.MainType = assets::EAssetTypeIndex::Raw;
 	Desc.bAvailable = true;
 }
 
-bool CFakeToolImporter::Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/, assets::SAnalyzeResult& Out) const
+bool CFakeToolImporter::Analyze (
+	const assets::SAnalyzeInput& /*In*/,
+	const assets::SResolvedSettings& /*Settings*/,
+	assets::SAnalyzeResult& Out) const
 {
 	// The record alone: its labels are the Translate's (a tool importer's Analyze reads no export).
 	if (bLabelsPending.load(std::memory_order_acquire))
@@ -450,11 +465,14 @@ bool CFakeToolImporter::Analyze (const assets::SAnalyzeInput& /*In*/, const asse
 	return true;
 }
 
-void CFakeToolImporter::GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& /*Out*/) const
-{
-}
+void CFakeToolImporter::GetBuilds (
+	const assets::SAnalyzeResult& /*Analysis*/,
+	std::vector<assets::SBuildRequest>& /*Out*/) const
+{}
 
-assets::EBuildResult CFakeToolImporter::Translate (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+assets::EBuildResult CFakeToolImporter::Translate (
+	assets::IBuildContext& Context,
+	const assets::SResolvedSettings& /*Settings*/,
 	assets::SBuildOutputs& Out) const
 {
 	assets::SToolRequest request;
@@ -472,11 +490,14 @@ assets::EBuildResult CFakeToolImporter::Translate (assets::IBuildContext& Contex
 		const std::span<const uint8> headBytes = head.View().AsBytes();
 		intermediate.insert(intermediate.end(), headBytes.begin(), headBytes.end());
 		intermediate.insert(intermediate.end(), file.Bytes.begin(), file.Bytes.end());
-		labels.AppendFormat("{}\n", json::CJsonObject().AddString("label", FString::Format("part:{}", file.Name).View()).ToString());
+		labels.AppendFormat(
+			"{}\n", json::CJsonObject().AddString("label", FString::Format("part:{}", file.Name).View()).ToString());
 	}
 	for (const assets::SToolInput& input : result.Inputs)
 	{
-		labels.AppendFormat("{}\n", json::CJsonObject().AddString("input", input.MountPath.View()).AddBool("exists", input.bExists).ToString());
+		labels.AppendFormat(
+			"{}\n",
+			json::CJsonObject().AddString("input", input.MountPath.View()).AddBool("exists", input.bExists).ToString());
 	}
 	const std::span<const uint8> labelBytes = labels.View().AsBytes();
 	std::vector<uint8>& value = Out.Add(FakeToolLabelsValueName);

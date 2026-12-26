@@ -46,6 +46,7 @@ FString MakeHeader (const assets::SDataColumn& Column)
 }
 }
 
+
 std::filesystem::path CDataBrowserPanel::GetSavedViewsPath ()
 {
 	return paths::GetLocalDir() / "Editor" / "DataViews.yml";
@@ -107,13 +108,15 @@ void CDataBrowserPanel::LoadSavedViews ()
 {
 	bSavedViewsLoaded = true;
 	SavedViews.clear();
-	if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(GetSavedViewsPath()); bytes.has_value())
+	if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(GetSavedViewsPath());
+		bytes.has_value())
 	{
 		FString error;
 		const FStringView text(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
 		if (!assets::ParseSavedViews(text, SavedViews, &error))
 		{
-			SaveMessage = FString::Format("{} is not readable: {}", FString::FromPath(GetSavedViewsPath().filename()), error);
+			SaveMessage =
+				FString::Format("{} is not readable: {}", FString::FromPath(GetSavedViewsPath().filename()), error);
 		}
 	}
 }
@@ -137,7 +140,9 @@ bool CDataBrowserPanel::SaveView (CEngine& Engine)
 	// The file as it is now (another editor may have saved since it was loaded): its views are kept, and one this panel
 	// cannot read is never overwritten.
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(GetSavedViewsPath());
-	const FStringView current = bytes.has_value() ? FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())) : FStringView();
+	const FStringView current = bytes.has_value()
+		? FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))
+		: FStringView();
 	FString text;
 	std::vector<assets::SDataViewSettings> views;
 	FString error;
@@ -194,14 +199,20 @@ void CDataBrowserPanel::Draw (CEngine& Engine)
 			else
 			{
 				const assets::SDataViewStats stats = view.GetStats();
-				ImGui::TextDisabled("%u row(s) - query %.2f ms, table %.2f ms, revision %llu", view.GetRowCount(), stats.QueryMilliseconds,
-					DrawMilliseconds, static_cast<unsigned long long>(view.GetShownRevision()));
+				ImGui::TextDisabled(
+					"%u row(s) - query %.2f ms, table %.2f ms, revision %llu", view.GetRowCount(),
+					stats.QueryMilliseconds, DrawMilliseconds,
+					static_cast<unsigned long long>(view.GetShownRevision()));
 				if (stats.SlowFilesRead != 0u || stats.SlowInFlight != 0u || stats.SlowUnreadable != 0u)
 				{
 					ImGui::SameLine();
-					ImGui::TextDisabled("- slow column: %u files read (%u from the cache)%s%s", stats.SlowFilesRead, stats.SlowFromCache,
+					ImGui::TextDisabled(
+						"- slow column: %u files read (%u from the cache)%s%s", stats.SlowFilesRead,
+						stats.SlowFromCache,
 						stats.SlowInFlight != 0u ? FString::Format(", {} reading", stats.SlowInFlight).CStr() : "",
-						stats.SlowUnreadable != 0u ? FString::Format(", {} unreadable", stats.SlowUnreadable).CStr() : "");
+						stats.SlowUnreadable != 0u
+							? FString::Format(", {} unreadable", stats.SlowUnreadable).CStr()
+							: "");
 				}
 				for (const FString& note : view.GetNotes())
 				{
@@ -220,7 +231,8 @@ void CDataBrowserPanel::DrawToolbar (CEngine& Engine)
 {
 	assets::CDataView& view = *View;
 	ImGui::SetNextItemWidth(-320.0f);
-	if (ui::InputTextWithHint("##query", "rows type:AmmoRow Damage>10 order:Damage desc  |  type:WeaponData  |  table:Ammo", QueryText))
+	if (ui::InputTextWithHint(
+		"##query", "rows type:AmmoRow Damage>10 order:Damage desc  |  type:WeaponData  |  table:Ammo", QueryText))
 	{
 		view.SetQuery(QueryText);
 	}
@@ -237,7 +249,8 @@ void CDataBrowserPanel::DrawToolbar (CEngine& Engine)
 		for (uint32 id = 0u; id < types.GetCount(); ++id)
 		{
 			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(id));
-			if (info == nullptr || !info->bBound || (info->Role != reflect::ETypeRole::DataAsset && info->Role != reflect::ETypeRole::TableRow))
+			if (info == nullptr || !info->bBound
+				|| (info->Role != reflect::ETypeRole::DataAsset && info->Role != reflect::ETypeRole::TableRow))
 			{
 				continue;
 			}
@@ -246,7 +259,9 @@ void CDataBrowserPanel::DrawToolbar (CEngine& Engine)
 			const FString label = FString::Format("{}{}", info->Name, bRows ? "  (rows)" : "");
 			if (ImGui::Selectable(label.CStr()))
 			{
-				SetQuery(FString::Format("{}type={}", bRows ? "rows " : "", assets::CDataView::QuoteQueryValue(info->Name)).View());
+				SetQuery(
+					FString::Format("{}type={}", bRows ? "rows " : "", assets::CDataView::QuoteQueryValue(info->Name))
+						.View());
 			}
 		}
 		if (!bAny)
@@ -329,13 +344,15 @@ void CDataBrowserPanel::SyncSort (uint64 Signature, std::span<const assets::SDat
 		return;
 	}
 	const bool bNewTable = Signature != DrawnSignature;
-	const bool bViewMoved = view.GetSortColumn().View() != SyncedSortColumn.View() || view.IsSortDescending() != bSyncedDescending;
+	const bool bViewMoved =
+		view.GetSortColumn().View() != SyncedSortColumn.View() || view.IsSortDescending() != bSyncedDescending;
 	if (bNewTable || bViewMoved)
 	{
 		std::optional<size_t> sorted;
 		for (size_t i = 0u; i < Columns.size() && !view.GetSortColumn().IsEmpty(); ++i)
 		{
-			if (Columns[i].IsQueryable() && Columns[i].Key.View().Equals<ESearchCase::IgnoreCase>(view.GetSortColumn().View()))
+			if (Columns[i].IsQueryable()
+				&& Columns[i].Key.View().Equals<ESearchCase::IgnoreCase>(view.GetSortColumn().View()))
 			{
 				sorted = i;
 				break;
@@ -343,7 +360,9 @@ void CDataBrowserPanel::SyncSort (uint64 Signature, std::span<const assets::SDat
 		}
 		if (sorted.has_value())
 		{
-			ImGui::TableSetColumnSortDirection(static_cast<int>(*sorted), view.IsSortDescending() ? ImGuiSortDirection_Descending : ImGuiSortDirection_Ascending, false);
+			ImGui::TableSetColumnSortDirection(
+				static_cast<int>(*sorted),
+				view.IsSortDescending() ? ImGuiSortDirection_Descending : ImGuiSortDirection_Ascending, false);
 		}
 		else
 		{
@@ -364,7 +383,9 @@ void CDataBrowserPanel::SyncSort (uint64 Signature, std::span<const assets::SDat
 		if (specs->SpecsCount > 0 && static_cast<size_t>(specs->Specs[0].ColumnIndex) < Columns.size())
 		{
 			const ImGuiTableColumnSortSpecs& spec = specs->Specs[0];
-			view.SetSort(Columns[static_cast<size_t>(spec.ColumnIndex)].Key.View(), spec.SortDirection == ImGuiSortDirection_Descending);
+			view.SetSort(
+				Columns[static_cast<size_t>(spec.ColumnIndex)].Key.View(),
+				spec.SortDirection == ImGuiSortDirection_Descending);
 		}
 		else
 		{
@@ -396,7 +417,9 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 	if (columns.size() < allColumns.size())
 	{
 		ImGui::PushStyleColor(ImGuiCol_Text, NoteColor);
-		ImGui::Text("The first %u of %u columns are shown.", static_cast<unsigned>(columns.size()), static_cast<unsigned>(allColumns.size()));
+		ImGui::Text(
+			"The first %u of %u columns are shown.", static_cast<unsigned>(columns.size()),
+			static_cast<unsigned>(allColumns.size()));
 		ImGui::PopStyleColor();
 	}
 	const uint64 start = platform::ReadTimestamp();
@@ -411,9 +434,10 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 		signature = (signature ^ 0xFFu) * 1099511628211ull;
 	}
 	ImGui::PushID(static_cast<int>(signature ^ (signature >> 32u)));
-	constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV
-		| ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Sortable
-		| ImGuiTableFlags_SortTristate | ImGuiTableFlags_Hideable;
+	constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg
+		| ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX
+		| ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate
+		| ImGuiTableFlags_Hideable;
 	DrawnRows = 0u;
 	if (ImGui::BeginTable("##data", static_cast<int>(columns.size()), tableFlags))
 	{
@@ -421,7 +445,8 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 		for (const assets::SDataColumn& column : columns)
 		{
 			const FString header = MakeHeader(column);
-			ImGui::TableSetupColumn(header.CStr(), column.IsQueryable() ? ImGuiTableColumnFlags_None : ImGuiTableColumnFlags_NoSort);
+			ImGui::TableSetupColumn(
+				header.CStr(), column.IsQueryable() ? ImGuiTableColumnFlags_None : ImGuiTableColumnFlags_NoSort);
 		}
 		ImGui::TableHeadersRow();
 		SyncSort(signature, columns);
@@ -435,7 +460,8 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 			{
 				continue;
 			}
-			auto [entry, bAdded] = FilterText.try_emplace(columns[i].Key, FString(view.GetColumnFilter(columns[i].Key.View())));
+			auto [entry, bAdded] =
+				FilterText.try_emplace(columns[i].Key, FString(view.GetColumnFilter(columns[i].Key.View())));
 			ImGui::PushID(static_cast<int>(i));
 			ImGui::SetNextItemWidth(-1.0f);
 			if (ui::InputTextWithHint("##filter", ">=10, Fire, in (a, b)", entry->second))
@@ -471,7 +497,8 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 					if (c == 0u)
 					{
 						const bool bPending = HasAnyFlags(flags, assets::ERecordFlags::TagsPending);
-						const bool bStale = HasAnyFlags(flags, assets::ERecordFlags::StaleTags | assets::ERecordFlags::Schemaless);
+						const bool bStale =
+							HasAnyFlags(flags, assets::ERecordFlags::StaleTags | assets::ERecordFlags::Schemaless);
 						if (bPending || bStale)
 						{
 							ImGui::PushStyleColor(ImGuiCol_Text, bPending ? PendingColor : StaleColor);
@@ -479,7 +506,9 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 						// The selection is the inspector's target (M6): a data asset or a table row opens there.
 						assets::SAssetData record;
 						const bool bInspected = live.GetRecord(view.GetRecord(row), record) && IsInspected(record.Id);
-						if (ImGui::Selectable(text.CStr(), bInspected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
+						if (ImGui::Selectable(
+							text.CStr(), bInspected,
+							ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
 						{
 							InspectRecord(live, view.GetRecord(row));
 						}
@@ -489,11 +518,15 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 						}
 						if (ImGui::IsItemHovered() && (bPending || bStale))
 						{
-							ImGui::SetTooltip(bPending ? "computed columns pending (the registry's main-thread step)" : "tags from an older schema, or no schema");
+							ImGui::SetTooltip(
+								bPending
+									? "computed columns pending (the registry's main-thread step)"
+									: "tags from an older schema, or no schema");
 						}
 						if (ImGui::BeginPopupContextItem("##row"))
 						{
-							if (ImGui::MenuItem("Inspect", nullptr, false, MakeInspectorTarget(live, view.GetRecord(row)).has_value()))
+							if (ImGui::MenuItem(
+								"Inspect", nullptr, false, MakeInspectorTarget(live, view.GetRecord(row)).has_value()))
 							{
 								InspectRecord(live, view.GetRecord(row));
 							}
@@ -509,7 +542,8 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 						}
 						continue;
 					}
-					if (columns[c].Kind == assets::EDataColumnKind::Tag && !text.IsEmpty() && view.FindReferenceTarget(live, row, c).has_value())
+					if (columns[c].Kind == assets::EDataColumnKind::Tag && !text.IsEmpty()
+						&& view.FindReferenceTarget(live, row, c).has_value())
 					{
 						// A reference: clicking opens its target.
 						ImGui::PushStyleColor(ImGuiCol_Text, LinkColor);

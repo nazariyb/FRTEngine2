@@ -46,6 +46,7 @@ struct TTypeTraits
 	static constexpr bool bDefined = false;
 };
 
+
 /**
  * The descriptor of a C++ field type: Value is a pointer to a builtin's header-inline descriptor, to an enum's or a
  * container's (instantiated in the using image), or to a struct's descriptor in its image (FRT_REFLECT_STRUCT). The
@@ -54,15 +55,18 @@ struct TTypeTraits
 template <typename T, typename Enable = void>
 struct TTypeDescOf
 {
-	static_assert(TTypeTraits<T>::bDefined,
+	static_assert(
+		TTypeTraits<T>::bDefined,
 		"not a reflected type: declare it with FRT_DECLARE_TYPE (and FRT_REFLECT_STRUCT in one .cpp of its module)");
 	static constexpr const STypeDesc* Value = &TTypeTraits<T>::Desc;
 };
+
 
 namespace detail
 {
 template <typename T>
 inline constexpr bool AlwaysFalse = false;
+
 
 // STypeDesc's Construct, Destruct and Copy for a C++ type, instantiated in the image that describes it.
 template <typename T>
@@ -70,8 +74,13 @@ struct TObjectFunctions
 {
 	static void Construct (void* Object) { new (Object) T(); }
 	static void Destruct (void* Object) { static_cast<T*>(Object)->~T(); }
-	static void Copy (void* Destination, const void* Source) { *static_cast<T*>(Destination) = *static_cast<const T*>(Source); }
+
+	static void Copy (void* Destination, const void* Source)
+	{
+		*static_cast<T*>(Destination) = *static_cast<const T*>(Source);
+	}
 };
+
 
 // An integer's kind by its width and signedness, whatever its C++ spelling (int, long, int32_t are one kind here).
 template <typename T>
@@ -79,20 +88,47 @@ constexpr EKind GetIntegerKind () noexcept
 {
 	if constexpr (std::is_signed_v<T>)
 	{
-		if constexpr (sizeof(T) == 1u) { return EKind::Int8; }
-		else if constexpr (sizeof(T) == 2u) { return EKind::Int16; }
-		else if constexpr (sizeof(T) == 4u) { return EKind::Int32; }
-		else { static_assert(sizeof(T) == 8u); return EKind::Int64; }
+		if constexpr (sizeof(T) == 1u)
+		{
+			return EKind::Int8;
+		}
+		else if constexpr (sizeof(T) == 2u)
+		{
+			return EKind::Int16;
+		}
+		else if constexpr (sizeof(T) == 4u)
+		{
+			return EKind::Int32;
+		}
+		else
+		{
+			static_assert(sizeof(T) == 8u);
+			return EKind::Int64;
+		}
 	}
 	else
 	{
-		if constexpr (sizeof(T) == 1u) { return EKind::UInt8; }
-		else if constexpr (sizeof(T) == 2u) { return EKind::UInt16; }
-		else if constexpr (sizeof(T) == 4u) { return EKind::UInt32; }
-		else { static_assert(sizeof(T) == 8u); return EKind::UInt64; }
+		if constexpr (sizeof(T) == 1u)
+		{
+			return EKind::UInt8;
+		}
+		else if constexpr (sizeof(T) == 2u)
+		{
+			return EKind::UInt16;
+		}
+		else if constexpr (sizeof(T) == 4u)
+		{
+			return EKind::UInt32;
+		}
+		else
+		{
+			static_assert(sizeof(T) == 8u);
+			return EKind::UInt64;
+		}
 	}
 }
 }
+
 
 // The scalar builtins: one object per kind, named as the schema lock and the JSON Schema writer print them.
 inline constexpr STypeDesc BoolTypeDesc { .Name = "bool", .Kind = EKind::Bool, .Size = 1u, .Alignment = 1u };
@@ -106,29 +142,34 @@ inline constexpr STypeDesc UInt32TypeDesc { .Name = "uint32", .Kind = EKind::UIn
 inline constexpr STypeDesc UInt64TypeDesc { .Name = "uint64", .Kind = EKind::UInt64, .Size = 8u, .Alignment = 8u };
 inline constexpr STypeDesc FloatTypeDesc { .Name = "float", .Kind = EKind::Float, .Size = 4u, .Alignment = 4u };
 inline constexpr STypeDesc DoubleTypeDesc { .Name = "double", .Kind = EKind::Double, .Size = 8u, .Alignment = 8u };
-inline constexpr STypeDesc StringTypeDesc { .Name = "string", .Kind = EKind::String,
-	.Size = static_cast<uint32>(sizeof(FString)), .Alignment = static_cast<uint32>(alignof(FString)) };
+inline constexpr STypeDesc StringTypeDesc {
+	.Name = "string",
+	.Kind = EKind::String,
+	.Size = static_cast<uint32>(sizeof(FString)),
+	.Alignment = static_cast<uint32>(alignof(FString))
+};
 
 // The descriptor of a scalar kind (Bool ... Double, String); null for every other kind.
 [[nodiscard]] constexpr const STypeDesc* GetScalarTypeDesc (EKind Kind) noexcept
 {
 	switch (Kind)
 	{
-	case EKind::Bool: return &BoolTypeDesc;
-	case EKind::Int8: return &Int8TypeDesc;
-	case EKind::Int16: return &Int16TypeDesc;
-	case EKind::Int32: return &Int32TypeDesc;
-	case EKind::Int64: return &Int64TypeDesc;
-	case EKind::UInt8: return &UInt8TypeDesc;
-	case EKind::UInt16: return &UInt16TypeDesc;
-	case EKind::UInt32: return &UInt32TypeDesc;
-	case EKind::UInt64: return &UInt64TypeDesc;
-	case EKind::Float: return &FloatTypeDesc;
-	case EKind::Double: return &DoubleTypeDesc;
-	case EKind::String: return &StringTypeDesc;
-	default: return nullptr;
+		case EKind::Bool: return &BoolTypeDesc;
+		case EKind::Int8: return &Int8TypeDesc;
+		case EKind::Int16: return &Int16TypeDesc;
+		case EKind::Int32: return &Int32TypeDesc;
+		case EKind::Int64: return &Int64TypeDesc;
+		case EKind::UInt8: return &UInt8TypeDesc;
+		case EKind::UInt16: return &UInt16TypeDesc;
+		case EKind::UInt32: return &UInt32TypeDesc;
+		case EKind::UInt64: return &UInt64TypeDesc;
+		case EKind::Float: return &FloatTypeDesc;
+		case EKind::Double: return &DoubleTypeDesc;
+		case EKind::String: return &StringTypeDesc;
+		default: return nullptr;
 	}
 }
+
 
 template <>
 struct TTypeDescOf<bool>
@@ -136,11 +177,13 @@ struct TTypeDescOf<bool>
 	static constexpr const STypeDesc* Value = &BoolTypeDesc;
 };
 
+
 template <typename T>
 struct TTypeDescOf<T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>>>
 {
 	static constexpr const STypeDesc* Value = GetScalarTypeDesc(detail::GetIntegerKind<T>());
 };
+
 
 template <>
 struct TTypeDescOf<float>
@@ -148,11 +191,13 @@ struct TTypeDescOf<float>
 	static constexpr const STypeDesc* Value = &FloatTypeDesc;
 };
 
+
 template <>
 struct TTypeDescOf<double>
 {
 	static constexpr const STypeDesc* Value = &DoubleTypeDesc;
 };
+
 
 template <>
 struct TTypeDescOf<FString>
@@ -163,12 +208,18 @@ struct TTypeDescOf<FString>
 
 // ---- References (§8.3): the target by name (TTypeTraits<Target>::Name), never by a descriptor address ----
 
+
 namespace detail
 {
 template <typename TRef, EKind Kind>
-inline constexpr STypeDesc ReferenceTypeDesc { .Kind = Kind, .Size = static_cast<uint32>(sizeof(TRef)),
-	.Alignment = static_cast<uint32>(alignof(TRef)), .TargetTypeName = TRef::GetTargetTypeName() };
+inline constexpr STypeDesc ReferenceTypeDesc {
+	.Kind = Kind,
+	.Size = static_cast<uint32>(sizeof(TRef)),
+	.Alignment = static_cast<uint32>(alignof(TRef)),
+	.TargetTypeName = TRef::GetTargetTypeName()
+};
 }
+
 
 template <typename TTarget>
 struct TTypeDescOf<assets::TAssetRef<TTarget>>
@@ -176,11 +227,14 @@ struct TTypeDescOf<assets::TAssetRef<TTarget>>
 	static constexpr const STypeDesc* Value = &detail::ReferenceTypeDesc<assets::TAssetRef<TTarget>, EKind::AssetRef>;
 };
 
+
 template <typename TTarget>
 struct TTypeDescOf<assets::TSoftAssetRef<TTarget>>
 {
-	static constexpr const STypeDesc* Value = &detail::ReferenceTypeDesc<assets::TSoftAssetRef<TTarget>, EKind::SoftAssetRef>;
+	static constexpr const STypeDesc* Value =
+		&detail::ReferenceTypeDesc<assets::TSoftAssetRef<TTarget>, EKind::SoftAssetRef>;
 };
+
 
 template <typename TRow>
 struct TTypeDescOf<assets::TRowRef<TRow>>
@@ -188,11 +242,13 @@ struct TTypeDescOf<assets::TRowRef<TRow>>
 	static constexpr const STypeDesc* Value = &detail::ReferenceTypeDesc<assets::TRowRef<TRow>, EKind::RowRef>;
 };
 
+
 template <typename TRow>
 struct TTypeDescOf<assets::TSoftRowRef<TRow>>
 {
 	static constexpr const STypeDesc* Value = &detail::ReferenceTypeDesc<assets::TSoftRowRef<TRow>, EKind::SoftRowRef>;
 };
+
 
 // The reference kinds that never load implicitly: meta::Bundle is allowed on these only (§6.3.2).
 template <typename T>
@@ -214,11 +270,20 @@ inline constexpr FStringLiteral OpaqueTypeName = "$opaque";
 inline constexpr FStringLiteral OpaqueTrivialTypeName = "$opaque.trivial";
 
 template <uint32 Size, uint32 Alignment, bool bTrivial>
-inline constexpr STypeDesc OpaqueTypeDesc { .Name = OpaqueTypeName, .Kind = EKind::Custom, .Size = Size, .Alignment = Alignment };
+inline constexpr STypeDesc OpaqueTypeDesc {
+	.Name = OpaqueTypeName,
+	.Kind = EKind::Custom,
+	.Size = Size,
+	.Alignment = Alignment
+};
 
 template <uint32 Size, uint32 Alignment>
-inline constexpr STypeDesc OpaqueTypeDesc<Size, Alignment, true> { .Name = OpaqueTrivialTypeName, .Kind = EKind::Custom,
-	.Size = Size, .Alignment = Alignment };
+inline constexpr STypeDesc OpaqueTypeDesc<Size, Alignment, true> {
+	.Name = OpaqueTrivialTypeName,
+	.Kind = EKind::Custom,
+	.Size = Size,
+	.Alignment = Alignment
+};
 }
 }
 
@@ -231,6 +296,7 @@ struct frt::reflect::TTypeTraits<frt::graphics::STexture>
 	static constexpr ::frt::FStringLiteral Name = "frt.Texture";
 };
 
+
 template <>
 struct frt::reflect::TTypeTraits<frt::graphics::SRenderModel>
 {
@@ -238,12 +304,14 @@ struct frt::reflect::TTypeTraits<frt::graphics::SRenderModel>
 	static constexpr ::frt::FStringLiteral Name = "frt.Model";
 };
 
+
 template <>
 struct frt::reflect::TTypeTraits<frt::graphics::SMesh>
 {
 	static constexpr bool bDefined = true;
 	static constexpr ::frt::FStringLiteral Name = "frt.Mesh";
 };
+
 
 template <>
 struct frt::reflect::TTypeTraits<frt::graphics::SMaterial>

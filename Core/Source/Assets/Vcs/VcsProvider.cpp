@@ -24,7 +24,8 @@ std::unique_ptr<IVcsProvider> MakeVcsProvider (FStringView Setting, const FStrin
 		}
 		if (bGit)
 		{
-			log::Warning(log::Assets, "[AssetsEditor] VcsProvider=Git, but '{}' cannot use it: no version control for it.",
+			log::Warning(
+				log::Assets, "[AssetsEditor] VcsProvider=Git, but '{}' cannot use it: no version control for it.",
 				MountRoot);
 		}
 	}

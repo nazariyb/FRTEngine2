@@ -61,10 +61,11 @@ constexpr FStringView ShipRelative = "Флот/Корабель.rtool";
 constexpr FStringView BoatPath = "/Project/Флот/Човен.rtool";
 constexpr FStringView BoatRelative = "Флот/Човен.rtool";
 
+
 class PendingLabelsTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		ASSERT_TRUE(Records.IsRegistered());
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -72,11 +73,12 @@ protected:
 		Tree->WriteEngineRules("FormatVersion: 1\n");
 		Tree->WriteProjectRules("FormatVersion: 1\n");
 		Tree->WriteProjectContent(ShipRelative, "label hull\nlabel mast\n");
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT PendingLabels" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT PendingLabels" });
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath()));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		Labels.reset();
 		if (Service)
@@ -118,7 +120,12 @@ protected:
 
 	bool Settle ()
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	void Rescan (FStringView Path)
@@ -142,7 +149,8 @@ protected:
 	// The first export has read its source and is in flight (held, while bHoldTranslate is set): within 10 s.
 	[[nodiscard]] static bool WaitForExportInFlight (uint32 Count = 1u)
 	{
-		return test::WaitUntil([Count] { return ToolRecordsState().SourcesRead.load() >= Count; }, std::chrono::seconds(10));
+		return test::WaitUntil(
+			[Count] { return ToolRecordsState().SourcesRead.load() >= Count; }, std::chrono::seconds(10));
 	}
 
 	// A game module's barrier as a reload makes it, over an image that holds none of this code: the scheduler's Gate cancels
@@ -152,7 +160,8 @@ protected:
 	static void RunModuleBarrier ()
 	{
 		static const uint8 fakeImage[64] = {};
-		platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, platform::SModuleReleaseSteps {});
+		platform::RunModuleRelease(
+			platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, platform::SModuleReleaseSteps {});
 	}
 
 	// Ticks and pumps (the host's frames) until Done holds, at most Seconds.
@@ -204,6 +213,7 @@ protected:
 	std::unique_ptr<CPendingLabels> Labels;
 };
 }
+
 
 // The round trip through the resolver: the pending ship is asked for its export once (Tick), its Translate runs once and
 // commits Ready, the hook asks the registry to analyze it again, and the re-analysis finds its labels: two parts, the flag
@@ -358,7 +368,10 @@ TEST_F(PendingLabelsTest, AnExportAModuleBarrierDroppedIsAskedForAgain)
 	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the second export waits for the tool";
 	RunModuleBarrier();
 	ToolRecordsState().bHoldTranslate.store(false);
-	const auto labelled = [&] (FStringView Path) { return !HasAnyFlags(RecordAt(Path).Flags, ERecordFlags::LabelsPending); };
+	const auto labelled = [&] (FStringView Path)
+	{
+		return !HasAnyFlags(RecordAt(Path).Flags, ERecordFlags::LabelsPending);
+	};
 	EXPECT_TRUE(TicksUntil([&] { return labelled(ShipPath) && labelled(BoatPath); }))
 		<< "Translates " << ToolRecordsState().Translates.load() << ", Ready " << Labels->GetCounters().Ready;
 	EXPECT_EQ(SubEntriesAt(ShipPath), 2u);
@@ -384,8 +397,10 @@ TEST_F(PendingLabelsTest, AFileSavedAgainDuringItsExportIsExportedAgainForItsNew
 	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the first export still runs";
 	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
 	ToolRecordsState().bHoldTranslate.store(false);
-	EXPECT_TRUE(TicksUntil([&] { return SubEntriesAt(ShipPath) == 3u && !HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending); }))
-		<< "Translates " << ToolRecordsState().Translates.load() << ", sub-entries " << SubEntriesAt(ShipPath);
+	EXPECT_TRUE(TicksUntil([&]
+	{
+		return SubEntriesAt(ShipPath) == 3u && !HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending);
+	})) << "Translates " << ToolRecordsState().Translates.load() << ", sub-entries " << SubEntriesAt(ShipPath);
 	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
 	EXPECT_EQ(Labels->GetCounters().Asked, 2u) << "once per stat";
 	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
@@ -406,8 +421,12 @@ TEST_F(PendingLabelsTest, ARecordAnalyzedBeforeItsToolWentIsAnalyzedAgainAtItsCo
 	ToolLabels().Set(ShipPath, std::vector<uint8>(bytes.begin(), bytes.end()), { FString("hull"), FString("mast") });
 	ToolRecordsState().bHoldAnalyze.store(true);
 	ASSERT_TRUE(Registry->RequestAnalyze(ShipPath));
-	ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return ToolRecordsState().AnalyzesHeld.load() >= 1u; },
-		std::chrono::seconds(10))) << "the Analyze did not start";
+	ASSERT_TRUE(test::WaitUntil([this]
+	{
+		Pool->PumpCompletions();
+		Registry->Pump();
+		return ToolRecordsState().AnalyzesHeld.load() >= 1u;
+	}, std::chrono::seconds(10))) << "the Analyze did not start";
 	Records.Tool.SetMissing();
 	CExternalTools::Get().SetToolForTest(&Records.Tool);
 	ToolRecordsState().bHoldAnalyze.store(false);
@@ -418,8 +437,12 @@ TEST_F(PendingLabelsTest, ARecordAnalyzedBeforeItsToolWentIsAnalyzedAgainAtItsCo
 	EXPECT_EQ(Labels->GetCounters().Reconciled, 1u);
 	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
 	std::vector<std::pair<FString, bool>> changed;
-	Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable) { changed.emplace_back(FString(Tool), bAvailable); });
-	EXPECT_EQ(changed, (std::vector<std::pair<FString, bool>> { { FString(ToolName), false } })) << "the host's watch is told too";
+	Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable)
+	{
+		changed.emplace_back(FString(Tool), bAvailable);
+	});
+	EXPECT_EQ(changed, (std::vector<std::pair<FString, bool>> { { FString(ToolName), false } }))
+		<< "the host's watch is told too";
 }
 
 // The cross-piece review's unavailable-2, in a running host: the tool missing for another reason (a Reconfigure from one bad
@@ -446,7 +469,10 @@ TEST_F(PendingLabelsTest, AToolMissingForAnotherReasonIsAChangeTheHostsWatchIsTo
 	const auto drain = [&]
 	{
 		std::vector<std::pair<FString, bool>> changed;
-		Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable) { changed.emplace_back(FString(Tool), bAvailable); });
+		Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable)
+		{
+			changed.emplace_back(FString(Tool), bAvailable);
+		});
 		return changed;
 	};
 	Records.Tool.SetMissing(first);

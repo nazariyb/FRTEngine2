@@ -30,16 +30,17 @@ namespace
 class CFiguresPool final : public IResidencyPool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "Test.Figures"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "Test.Figures"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return Resident; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 
 	uint64 Budget = 0u;
 	uint64 Resident = 0u;
 };
+
 
 // A rank whose every key is the middle of its range, so each can be made smaller or larger alone.
 SEvictionRank Middle ()
@@ -122,7 +123,7 @@ TEST(EvictionOrder, TwoRanksEqualButForTheSlotKeysAreOrderedByThemAndASortIsOneS
 		rank.Priority = static_cast<ELoadPriority>(i % 4u);
 		rank.LastUsed = i % 3u;
 		rank.Cost = i % 2u;
-		rank.Id = 7u;            // one Id64 for all: the slot keys decide the rest
+		rank.Id = 7u;   // one Id64 for all: the slot keys decide the rest
 		rank.SlotIndex = i % 5u;
 		rank.SlotGeneration = i;
 		ranks.push_back(rank);

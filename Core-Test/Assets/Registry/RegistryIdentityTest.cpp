@@ -72,12 +72,14 @@ uint32 CountRef006 (const CRegistryView& View, FStringView Path)
 	return static_cast<uint32>(GetDiagnostics(View, FindRecord(View, Path), Ref006).size());
 }
 
+
 // A sub-asset of the model below, and the label whose id it keeps after a rename (empty: its own label's).
 struct SPart
 {
 	FStringView Label;
 	FStringView IdOf;
 };
+
 
 constexpr FStringLiteral HeroPath = "/Project/Hero.gltf";
 constexpr FStringLiteral HeroFormerPath = "/Project/Old/Hero.gltf";
@@ -94,8 +96,10 @@ void CommitHero (CRegistryStore& Store, std::initializer_list<SPart> Parts, FStr
 	model.FormerPaths = { FString(HeroFormerPath) };
 	for (const SPart& part : Parts)
 	{
-		model.SubEntries.push_back(SSubEntryDecl { FString(part.Label), part.IdOf.IsEmpty() ? 0u : MakeSubId(part.IdOf), reflect::core_types::Get().Material,
-			ERecordFlags::None, {} });
+		model.SubEntries.push_back(SSubEntryDecl {
+			FString(part.Label), part.IdOf.IsEmpty() ? 0u : MakeSubId(part.IdOf), reflect::core_types::Get().Material,
+			ERecordFlags::None, {}
+		});
 	}
 	AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
 	model.Aliases.push_back(SAssetId { Guid("absorbed hero"), 0u });
@@ -126,7 +130,8 @@ std::vector<FString> GetLabelTargets (const CRegistryStore& Store, const std::ve
 		EXPECT_EQ(edges.size(), Paths.size());
 		for (const FString& text : Paths)
 		{
-			const auto it = std::find_if(edges.begin(), edges.end(), [&] (const SDependencyView& Edge) { return Edge.TargetPath == text; });
+			const auto it = std::find_if(
+				edges.begin(), edges.end(), [&] (const SDependencyView& Edge) { return Edge.TargetPath == text; });
 			if (it == edges.end())
 			{
 				targets.push_back("no edge");
@@ -144,18 +149,25 @@ std::vector<FString> GetLabelTargets (const CRegistryStore& Store, const std::ve
 			{
 				SAssetData expected;
 				EXPECT_TRUE(View.GetRecord(*found, expected));
-				EXPECT_EQ(edge.To, *found) << text.CStr() << ": the edge leads to " << data.MountPath.CStr() << ", the path to " << expected.MountPath.CStr();
+				EXPECT_EQ(edge.To, *found) << text.CStr() << ": the edge leads to " << data.MountPath.CStr()
+					<< ", the path to " << expected.MountPath.CStr();
 				EXPECT_EQ(edge.TargetId, expected.Id) << text.CStr();
 			}
 			else
 			{
 				const FString label(text.View().RightChop(text.View().Find('#') + 1u));
-				EXPECT_FALSE(edge.To.IsSubEntry()) << text.CStr() << " names no sub-asset, and the edge leads to " << data.MountPath.CStr();
+				EXPECT_FALSE(edge.To.IsSubEntry())
+					<< text.CStr() << " names no sub-asset, and the edge leads to " << data.MountPath.CStr();
 				EXPECT_EQ(edge.TargetSub, MakeLabelSubId(label)) << text.CStr();
 			}
-			targets.push_back(edge.To.IsSubEntry() ? FString(data.MountPath.View().RightChop(data.MountPath.View().Find('#') + 1u)) : FString("-"));
+			targets.push_back(
+				edge.To.IsSubEntry()
+					? FString(data.MountPath.View().RightChop(data.MountPath.View().Find('#') + 1u))
+					: FString("-"));
 			const std::vector<SRecordId> referencers = GetReferencers(View, edge.To);
-			EXPECT_TRUE(std::any_of(referencers.begin(), referencers.end(), [&] (SRecordId Source) { return Source == edge.From; })) << text.CStr();
+			EXPECT_TRUE(std::any_of(
+				referencers.begin(), referencers.end(), [&] (SRecordId Source) { return Source == edge.From; }))
+				<< text.CStr();
 		}
 		return targets;
 	};
@@ -185,7 +197,8 @@ TEST(RegistryIdentityTest, AConsolidatedGuidResolvesFindAndIdEdgesUntilARecordHo
 	rock.Aliases = { SAssetId { Guid("pebble"), 0u } };
 	delta.RecordUpserts.push_back(std::move(rock));
 	delta.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	SRecordUpsert material =
+		MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	material.Edges = { MakeIdEdge(SAssetId { Guid("pebble"), 0u }) };
 	delta.RecordUpserts.push_back(std::move(material));
 	store.Commit(std::move(delta));
@@ -234,14 +247,19 @@ TEST(RegistryIdentityTest, ARenamedSubAssetsNewLabelResolvesToTheSubEntryThatKep
 	delta.FileUpserts.push_back(MakeFile("/Project/Box.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Box.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Guid = Guid("box");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Torso", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Torso", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None, {}
+	});
 	AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
 	ASSERT_EQ(model.Aliases, (std::vector<SAssetId> { SAssetId { Guid("box"), MakeSubId("mesh:Torso") } }));
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
-	material.Edges = { MakeIdEdge(SAssetId { Guid("box"), MakeSubId("mesh:Torso") }), MakeIdEdge(SAssetId { Guid("box"), MakeSubId("mesh:Body") }),
-		MakePathEdge("/Project/Box.gltf#mesh:Torso") };
+	SRecordUpsert material =
+		MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	material.Edges = {
+		MakeIdEdge(SAssetId { Guid("box"), MakeSubId("mesh:Torso") }),
+		MakeIdEdge(SAssetId { Guid("box"), MakeSubId("mesh:Body") }), MakePathEdge("/Project/Box.gltf#mesh:Torso")
+	};
 	delta.RecordUpserts.push_back(std::move(material));
 	store.Commit(std::move(delta));
 
@@ -249,9 +267,11 @@ TEST(RegistryIdentityTest, ARenamedSubAssetsNewLabelResolvesToTheSubEntryThatKep
 	const SRecordId torso = FindRecord(view, "/Project/Box.gltf#mesh:Torso");
 	ASSERT_TRUE(torso.IsValid());
 	bool bRedirected = false;
-	EXPECT_EQ(view.Find(SAssetId { Guid("box"), MakeSubId("mesh:Torso") }, &bRedirected), std::optional<SRecordId>(torso));
+	EXPECT_EQ(
+		view.Find(SAssetId { Guid("box"), MakeSubId("mesh:Torso") }, &bRedirected), std::optional<SRecordId>(torso));
 	EXPECT_TRUE(bRedirected);
-	EXPECT_EQ(view.Find(SAssetId { Guid("box"), MakeSubId("mesh:Body") }, &bRedirected), std::optional<SRecordId>(torso));
+	EXPECT_EQ(
+		view.Find(SAssetId { Guid("box"), MakeSubId("mesh:Body") }, &bRedirected), std::optional<SRecordId>(torso));
 	EXPECT_FALSE(bRedirected) << "the id it kept is its own";
 	const std::vector<SDependencyView> edges = GetDependencies(view, FindRecord(view, "/Project/M/m.frtmat.yml"));
 	ASSERT_EQ(edges.size(), 3u);
@@ -268,7 +288,9 @@ TEST(RegistryIdentityTest, ARenamedSubAssetsNewLabelResolvesToTheSubEntryThatKep
 
 	// A dump pins the alias line and the redirected edge.
 	const FString dump = Dump(view);
-	EXPECT_TRUE(dump.View().Contains(FString::Format("    alias {{{}}}#{:016x}\n", Guid("box").ToString(), MakeSubId("mesh:Torso")).View())) << dump.CStr();
+	EXPECT_TRUE(dump.View().Contains(
+		FString::Format("    alias {{{}}}#{:016x}\n", Guid("box").ToString(), MakeSubId("mesh:Torso")).View()))
+		<< dump.CStr();
 	EXPECT_TRUE(dump.View().Contains(FStringView(" flags=Declared Resolved redirected\n"))) << dump.CStr();
 }
 
@@ -279,46 +301,65 @@ TEST(RegistryIdentityTest, ARenamedSubAssetsNewLabelResolvesToTheSubEntryThatKep
 // record), and, for a label renamed in place, with only a rewritten list of sub-assets resolving the edges again.
 TEST(RegistryIdentityTest, APathEdgesLabelLeadsWhereFindByPathLeadsWhateverComesOrGoes)
 {
-	const std::vector<FString> paths = Texts({ "/Project/Hero.gltf#material:Oak", "/Project/Hero.gltf#material:oak", "/project/HERO.gltf#MATERIAL:OAK",
-		"/Project/Old/Hero.gltf#material:oak", "/Project/Hero.gltf#material:pine", "/Project/Hero.gltf#material:Pine", "/Project/Hero.gltf#material:кора",
-		"/Project/Hero.gltf#material:Elm", "/Project/Hero.gltf" });
+	const std::vector<FString> paths = Texts({
+		"/Project/Hero.gltf#material:Oak", "/Project/Hero.gltf#material:oak", "/project/HERO.gltf#MATERIAL:OAK",
+		"/Project/Old/Hero.gltf#material:oak", "/Project/Hero.gltf#material:pine",
+		"/Project/Hero.gltf#material:Pine", "/Project/Hero.gltf#material:кора", "/Project/Hero.gltf#material:Elm",
+		"/Project/Hero.gltf"
+	});
 	CRegistryStore store;
 	store.Commit(MakeMountsDelta());
 	{
 		SRegistryDelta delta;
 		delta.FileUpserts.push_back(MakeFile(UserPath));
-		SRecordUpsert& user = delta.RecordUpserts.emplace_back(MakeRecord(UserPath, reflect::core_types::Get().Material, "Material.Legacy"));
+		SRecordUpsert& user = delta.RecordUpserts.emplace_back(
+			MakeRecord(UserPath, reflect::core_types::Get().Material, "Material.Legacy"));
 		for (const FString& path : paths)
 		{
 			user.Edges.push_back(MakePathEdge(path));
 		}
 		store.Commit(std::move(delta));
 	}
-	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "?", "?", "?", "?", "?", "?", "?", "?", "?" })) << "no such file yet";
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "?", "?", "?", "?", "?", "?", "?", "?", "?" }))
+		<< "no such file yet";
 
 	// The file comes after the references.
 	CommitHero(store, { { "material:Oak" }, { "material:Pine" }, { "material:PINE" }, { "material:Кора" } });
-	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "material:Oak", "material:Oak", "material:Oak", "material:Oak", "-", "material:Pine", "material:Кора", "-", "-" }))
+	EXPECT_EQ(
+		GetLabelTargets(store, paths),
+		Texts({
+			"material:Oak", "material:Oak", "material:Oak", "material:Oak", "-", "material:Pine", "material:Кора", "-",
+			"-"
+		}))
 		<< "pine is two of them but for the case, and none is called Elm";
 	const SRecordId oak = FindRecord(store.Live(), "/Project/Hero.gltf#material:Oak");
 	EXPECT_EQ(GetReferencers(store.Live(), oak).size(), 4u);
-	EXPECT_EQ(Query(store.Live(), "ref:\"/Project/Hero.gltf#material:Oak\""), std::vector<FString> { FString(UserPath) });
+	EXPECT_EQ(
+		Query(store.Live(), "ref:\"/Project/Hero.gltf#material:Oak\""), std::vector<FString> { FString(UserPath) });
 
 	// Oak goes, and one of the two Pines: the edges by the fold let go of the one and find the other.
 	CommitHero(store, { { "material:PINE" }, { "material:Кора" } });
-	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "-", "-", "material:PINE", "material:PINE", "material:Кора", "-", "-" }));
+	EXPECT_EQ(
+		GetLabelTargets(store, paths),
+		Texts({ "-", "-", "-", "-", "material:PINE", "material:PINE", "material:Кора", "-", "-" }));
 
 	// Кора and PINE are renamed in place: the same ids in the same order under other labels.
 	CommitHero(store, { { "material:elm", "material:PINE" }, { "material:Oak", "material:Кора" } });
-	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "material:Oak", "material:Oak", "material:Oak", "material:Oak", "-", "-", "-", "material:elm", "-" }))
+	EXPECT_EQ(
+		GetLabelTargets(store, paths),
+		Texts({ "material:Oak", "material:Oak", "material:Oak", "material:Oak", "-", "-", "-", "material:elm", "-" }))
 		<< "the new labels in any case; the old one in its own case is the id's, which no text here has";
 
 	// And back, in place too.
 	CommitHero(store, { { "material:PINE" }, { "material:Кора" } });
-	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "-", "-", "material:PINE", "material:PINE", "material:Кора", "-", "-" }));
+	EXPECT_EQ(
+		GetLabelTargets(store, paths),
+		Texts({ "-", "-", "-", "-", "material:PINE", "material:PINE", "material:Кора", "-", "-" }));
 
 	// A twin of the one the fold found comes: neither is meant any more.
-	CommitHero(store, { { "material:PINE" }, { "material:Кора" }, { "material:pInE" }, { "material:OAK" }, { "material:oaK" } });
+	CommitHero(
+		store,
+		{ { "material:PINE" }, { "material:Кора" }, { "material:pInE" }, { "material:OAK" }, { "material:oaK" } });
 	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "-", "-", "-", "-", "material:Кора", "-", "-" }));
 
 	// The same file, committed before the references.
@@ -326,11 +367,21 @@ TEST(RegistryIdentityTest, APathEdgesLabelLeadsWhereFindByPathLeadsWhateverComes
 	other.Commit(MakeMountsDelta());
 	CommitHero(other, { { "material:Oak" }, { "material:Bark", "material:Pine" } });
 	SRegistryDelta delta;
-	AddMaterial(delta, UserPath, { "/Project/Hero.gltf#material:OAK", "/Project/Hero.gltf#material:bark", "/Project/Hero.gltf#material:Pine",
-		"/Project/Hero.gltf#material:pine" });
+	AddMaterial(
+		delta, UserPath,
+		{
+			"/Project/Hero.gltf#material:OAK", "/Project/Hero.gltf#material:bark", "/Project/Hero.gltf#material:Pine",
+			"/Project/Hero.gltf#material:pine"
+		});
 	other.Commit(std::move(delta));
-	EXPECT_EQ(GetLabelTargets(other, Texts({ "/Project/Hero.gltf#material:OAK", "/Project/Hero.gltf#material:bark", "/Project/Hero.gltf#material:Pine",
-		"/Project/Hero.gltf#material:pine" })), Texts({ "material:Oak", "material:Bark", "material:Bark", "-" }))
+	EXPECT_EQ(
+		GetLabelTargets(
+			other,
+			Texts({
+				"/Project/Hero.gltf#material:OAK", "/Project/Hero.gltf#material:bark",
+				"/Project/Hero.gltf#material:Pine", "/Project/Hero.gltf#material:pine"
+			})),
+		Texts({ "material:Oak", "material:Bark", "material:Bark", "-" }))
 		<< "the label it had before leads to it by its id, so in its own case alone";
 }
 
@@ -339,7 +390,8 @@ TEST(RegistryIdentityTest, APathEdgesLabelLeadsWhereFindByPathLeadsWhateverComes
 // resolving them: the edge of the old key went on leading to the row, and the new key's to the table.
 TEST(RegistryIdentityTest, APathEdgeToARowFollowsTheRowsKeyChangedInPlace)
 {
-	const std::vector<FString> paths = Texts({ "/Project/T.frt#Sword", "/Project/T.frt#sword", "/Project/T.frt#Blade", "/Project/T.frt#Bow" });
+	const std::vector<FString> paths =
+		Texts({ "/Project/T.frt#Sword", "/Project/T.frt#sword", "/Project/T.frt#Blade", "/Project/T.frt#Bow" });
 	CRegistryStore store;
 	store.Commit(MakeMountsDelta());
 	const auto commitTable = [&store] (FStringView Pinned, FStringView Renamed)
@@ -347,19 +399,25 @@ TEST(RegistryIdentityTest, APathEdgeToARowFollowsTheRowsKeyChangedInPlace)
 		SRegistryDelta delta;
 		delta.FileUpserts.push_back(MakeFile("/Project/T.frt"));
 		SRecordUpsert table = MakeRecord("/Project/T.frt", reflect::core_types::Get().DataTable, "Document");
-		table.SubEntries.push_back(SSubEntryDecl { FString(Pinned), 1000u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-		table.SubEntries.push_back(SSubEntryDecl { FString(Renamed), MakeRowId("Bow"), reflect::core_types::Get().Material, ERecordFlags::None, {} });
+		table.SubEntries.push_back(
+			SSubEntryDecl { FString(Pinned), 1000u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+		table.SubEntries.push_back(SSubEntryDecl {
+			FString(Renamed), MakeRowId("Bow"), reflect::core_types::Get().Material, ERecordFlags::None, {}
+		});
 		AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
 		delta.RecordUpserts.push_back(std::move(table));
 		store.Commit(std::move(delta));
 	};
 	commitTable("Sword", "Bow");
 	SRegistryDelta delta;
-	AddMaterial(delta, UserPath, { "/Project/T.frt#Sword", "/Project/T.frt#sword", "/Project/T.frt#Blade", "/Project/T.frt#Bow" });
+	AddMaterial(
+		delta, UserPath,
+		{ "/Project/T.frt#Sword", "/Project/T.frt#sword", "/Project/T.frt#Blade", "/Project/T.frt#Bow" });
 	store.Commit(std::move(delta));
 	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "Sword", "-", "-", "Bow" }));
 	commitTable("Blade", "Longbow");
-	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "Blade", "Longbow" })) << "the pin of the first is no key's id, that of the second is Bow's";
+	EXPECT_EQ(GetLabelTargets(store, paths), Texts({ "-", "-", "Blade", "Longbow" }))
+		<< "the pin of the first is no key's id, that of the second is Bow's";
 }
 
 // A label in another case is said as a file's path in another case is: REF006 on the record that has the reference, and the
@@ -384,18 +442,32 @@ TEST(RegistryIdentityTest, ALabelInAnotherCaseIsReportedAsAPathInAnotherCaseIs)
 		}
 		SDiagnostic notice;
 		EXPECT_TRUE(store.Live().FindByPath(Text, nullptr, &notice).has_value()) << FString(Text).CStr();
-		EXPECT_EQ(notice.Code, texts.empty() ? 0u : Ref006) << FString(Text).CStr() << ": the lookup says it when the edge does";
+		EXPECT_EQ(notice.Code, texts.empty() ? 0u : Ref006)
+			<< FString(Text).CStr() << ": the lookup says it when the edge does";
 		EXPECT_EQ(notice.Subject, texts.empty() ? FStringView() : FStringView(HeroPath)) << FString(Text).CStr();
 		return texts;
 	};
 	EXPECT_TRUE(messages("/Project/Hero.gltf#material:Oak").empty());
-	EXPECT_EQ(messages("/Project/hero.gltf"), std::vector<FString> { "reference '/Project/hero.gltf' resolves to '/Project/Hero.gltf', which is spelled "
-		"differently on disk" });
-	EXPECT_EQ(messages("/Project/hero.gltf#material:Oak"), std::vector<FString> { "reference '/Project/hero.gltf#material:Oak' resolves to "
-		"'/Project/Hero.gltf#material:Oak', which is spelled differently on disk" });
-	EXPECT_EQ(messages("/Project/Hero.gltf#material:oak"), std::vector<FString> { "reference '/Project/Hero.gltf#material:oak' resolves to "
-		"'/Project/Hero.gltf#material:Oak', which is spelled differently on disk" });
-	EXPECT_TRUE(Query(store.Live(), "is:redirected").empty()) << "no redirect, so nothing for 'resave --redirected' to write";
+	EXPECT_EQ(
+		messages("/Project/hero.gltf"),
+		std::vector<FString> {
+			"reference '/Project/hero.gltf' resolves to '/Project/Hero.gltf', which is spelled "
+			"differently on disk"
+		});
+	EXPECT_EQ(
+		messages("/Project/hero.gltf#material:Oak"),
+		std::vector<FString> {
+			"reference '/Project/hero.gltf#material:Oak' resolves to "
+			"'/Project/Hero.gltf#material:Oak', which is spelled differently on disk"
+		});
+	EXPECT_EQ(
+		messages("/Project/Hero.gltf#material:oak"),
+		std::vector<FString> {
+			"reference '/Project/Hero.gltf#material:oak' resolves to "
+			"'/Project/Hero.gltf#material:Oak', which is spelled differently on disk"
+		});
+	EXPECT_TRUE(Query(store.Live(), "is:redirected").empty())
+		<< "no redirect, so nothing for 'resave --redirected' to write";
 	SDiagnostic notice;
 	(void)store.Live().FindByPath("/Project/Hero.gltf#material:oak", nullptr, &notice);
 	EXPECT_EQ(notice.Message, "'material:oak' is spelled 'material:Oak' in the file");
@@ -404,14 +476,18 @@ TEST(RegistryIdentityTest, ALabelInAnotherCaseIsReportedAsAPathInAnotherCaseIs)
 	CommitHero(store, { { "material:OAK", "material:Oak" }, { "material:Pine" } });
 	const std::vector<SDiagnostic> now = GetDiagnostics(store.Live(), FindRecord(store.Live(), UserPath), Ref006);
 	ASSERT_EQ(now.size(), 1u);
-	EXPECT_EQ(now[0].Message, "reference '/Project/Hero.gltf#material:oak' resolves to '/Project/Hero.gltf#material:OAK', which is spelled "
+	EXPECT_EQ(
+		now[0].Message,
+		"reference '/Project/Hero.gltf#material:oak' resolves to '/Project/Hero.gltf#material:OAK', which is spelled "
 		"differently on disk");
 	EXPECT_EQ(GetLabelTargets(store, Texts({ "/Project/Hero.gltf#material:oak" })), Texts({ "material:OAK" }));
-	EXPECT_EQ(messages("/Project/Hero.gltf#material:Oak").size(), 1u) << "the label it had before, which is its label in another case";
+	EXPECT_EQ(messages("/Project/Hero.gltf#material:Oak").size(), 1u)
+		<< "the label it had before, which is its label in another case";
 	CommitHero(store, { { "material:oak", "material:Oak" }, { "material:Pine" } });
 	EXPECT_TRUE(messages("/Project/Hero.gltf#material:oak").empty());
 	CommitHero(store, { { "material:Elm", "material:Oak" }, { "material:Pine" } });
-	EXPECT_TRUE(messages("/Project/Hero.gltf#material:Oak").empty()) << "the label a renamed one had before is no spelling of its label";
+	EXPECT_TRUE(messages("/Project/Hero.gltf#material:Oak").empty())
+		<< "the label a renamed one had before is no spelling of its label";
 }
 
 // The notice of a redirect names the entry it leads to by the label that one has now, whichever way it goes: through the file's
@@ -430,7 +506,9 @@ TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalle
 		SRegistryDelta delta;
 		delta.FileUpserts.push_back(MakeFile("/Project/T.frt"));
 		SRecordUpsert table = MakeRecord("/Project/T.frt", reflect::core_types::Get().DataTable, "Document");
-		table.SubEntries.push_back(SSubEntryDecl { FString(Key), MakeRowId("Sword"), reflect::core_types::Get().Material, ERecordFlags::PinnedId, {} });
+		table.SubEntries.push_back(SSubEntryDecl {
+			FString(Key), MakeRowId("Sword"), reflect::core_types::Get().Material, ERecordFlags::PinnedId, {}
+		});
 		AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
 		delta.RecordUpserts.push_back(std::move(table));
 		store.Commit(std::move(delta));
@@ -444,11 +522,15 @@ TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalle
 		byName.TargetName = "DataTable:T#Sword";
 		byName.Flags = EDepFlags::Declared | EDepFlags::Row;
 		SRegistryDelta delta;
-		for (const auto& [path, edge] : { std::pair<FStringView, SEdgeDecl>(ByPath, MakePathEdge("/Project/Old/Hero.gltf#material:Oak")),
-			std::pair<FStringView, SEdgeDecl>(ById, MakeIdEdge(absorbed)), std::pair<FStringView, SEdgeDecl>(ByName, byName) })
+		for (const auto& [path, edge] : {
+			std::pair<FStringView, SEdgeDecl>(ByPath, MakePathEdge("/Project/Old/Hero.gltf#material:Oak")),
+			std::pair<FStringView, SEdgeDecl>(ById, MakeIdEdge(absorbed)),
+			std::pair<FStringView, SEdgeDecl>(ByName, byName)
+		})
 		{
 			delta.FileUpserts.push_back(MakeFile(path));
-			delta.RecordUpserts.emplace_back(MakeRecord(path, reflect::core_types::Get().Material, "Material.Legacy")).Edges.push_back(edge);
+			delta.RecordUpserts.emplace_back(MakeRecord(path, reflect::core_types::Get().Material, "Material.Legacy"))
+				.Edges.push_back(edge);
 		}
 		store.Commit(std::move(delta));
 	}
@@ -467,10 +549,16 @@ TEST(RegistryIdentityTest, TheNoticeOfARedirectNamesTheEntryItLeadsToAsItIsCalle
 	const auto expectNotices = [&] (FStringView Label, FStringView Key, const char* What)
 	{
 		const std::vector<FString> expected = {
-			FString::Format("reference '/Project/Old/Hero.gltf' resolves to '/Project/Hero.gltf#{}' through its former path (FormerPaths)", Label),
-			FString::Format("reference '{{{}}}#{:016x}' resolves to '/Project/Hero.gltf#{}' through a consolidated GUID (Aliases)",
+			FString::Format(
+				"reference '/Project/Old/Hero.gltf' resolves to '/Project/Hero.gltf#{}' through its former path (FormerPaths)",
+				Label),
+			FString::Format(
+				"reference '{{{}}}#{:016x}' resolves to '/Project/Hero.gltf#{}' through a consolidated GUID (Aliases)",
 				absorbed.Guid.ToString(), absorbed.SubId, Label),
-			FString::Format("reference 'DataTable:T#Sword' resolves to '/Project/T.frt#{}' through the row's $id pin (a renamed row keeps its old id)", Key) };
+			FString::Format(
+				"reference 'DataTable:T#Sword' resolves to '/Project/T.frt#{}' through the row's $id pin (a renamed row keeps its old id)",
+				Key)
+		};
 		EXPECT_EQ(read(store.Live()), expected) << What;
 		CRegistryStore adopted;
 		adopted.AdoptImage(store.Live().ExportImage({}), 5u);
@@ -501,7 +589,8 @@ TEST(RegistryIdentityTest, AFormerPathResolvesPathEdgesAndFindByPathUntilAFileTa
 	const SRecordId record = FindRecord(view, "/Project/T/Moved.png");
 	std::vector<FString> formerPaths;
 	view.ForEachFormerPath(record, [&] (FStringView Path) { formerPaths.emplace_back(Path); });
-	EXPECT_EQ(formerPaths, std::vector<FString> { "/Project/T/Old.png" }) << "one per path under the fold, never its own";
+	EXPECT_EQ(formerPaths, std::vector<FString> { "/Project/T/Old.png" })
+		<< "one per path under the fold, never its own";
 	SDiagnostic notice;
 	EXPECT_EQ(view.FindByPath("/Project/t/old.png", nullptr, &notice), std::optional<SRecordId>(record));
 	EXPECT_EQ(notice.Code, Ref006);
@@ -528,19 +617,25 @@ TEST(RegistryIdentityTest, AFormerPathResolvesPathEdgesAndFindByPathUntilAFileTa
 	SRegistryDelta takeOver;
 	AddTexture(takeOver, "/Project/T/Old.png");
 	store.Commit(std::move(takeOver));
-	EXPECT_EQ(GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].To, FindRecord(store.Live(), "/Project/T/Old.png"));
+	EXPECT_EQ(
+		GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].To,
+		FindRecord(store.Live(), "/Project/T/Old.png"));
 	EXPECT_EQ(CountRef006(store.Live(), "/Project/M/m.frtmat.yml"), 1u) << "only the spelling differs now";
 	EXPECT_TRUE(Query(store.Live(), "is:redirected").empty());
 	SRegistryDelta remove;
 	remove.FileRemoves = { "/Project/T/Old.png" };
 	store.Commit(std::move(remove));
-	EXPECT_EQ(GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].To, FindRecord(store.Live(), "/Project/T/Moved.png"));
+	EXPECT_EQ(
+		GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].To,
+		FindRecord(store.Live(), "/Project/T/Moved.png"));
 
 	// The meta forgets the path: the references are unresolved.
 	SRegistryDelta forget;
 	forget.RecordUpserts.push_back(MakeTexture(forget, "/Project/T/Moved.png", "moved"));
 	store.Commit(std::move(forget));
-	EXPECT_TRUE(HasAnyFlags(GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].Flags, EDepFlags::Unresolved));
+	EXPECT_TRUE(HasAnyFlags(
+		GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].Flags,
+		EDepFlags::Unresolved));
 	EXPECT_FALSE(store.Live().FindByPath("/Project/T/Old.png").has_value());
 }
 
@@ -600,7 +695,8 @@ TEST(RegistryIdentityTest, MetaCopiesAndTombstonesAreKeptOnePerGuidAndARegistere
 	SMetaCopy forged = MakeMetaCopy(Guid("forged"), "/Project/T/Forged.png");
 	forged.Hash ^= 1u;
 	delta.MetaCopies.push_back(forged);
-	delta.Tombstones.push_back(STombstone { Guid("rock"), "/Project/T/Rock.png", hash::HashContent(FStringView("a").AsBytes()), {}, 100 });
+	delta.Tombstones.push_back(
+		STombstone { Guid("rock"), "/Project/T/Rock.png", hash::HashContent(FStringView("a").AsBytes()), {}, 100 });
 	delta.Tombstones.push_back(STombstone { Guid("gone"), "/Project/T/Gone.png", {}, {}, 200 });
 	store.Commit(std::move(delta));
 	const CRegistryView& view = store.Live();
@@ -641,7 +737,8 @@ TEST(RegistryIdentityTest, MetaCopiesAndTombstonesAreKeptOnePerGuidAndARegistere
 	store.Commit(std::move(removes));
 	EXPECT_EQ(store.Live().GetMetaCopyCount(), 1u) << "/Project/U/Rock.png holds the GUID";
 	EXPECT_EQ(store.Live().GetTombstoneCount(), 0u);
-	EXPECT_TRUE(Dump(store.Live()).View().Contains(FStringView("/Project/U/Rock.png"))) << "tombstones and copies never reach a dump";
+	EXPECT_TRUE(Dump(store.Live()).View().Contains(FStringView("/Project/U/Rock.png")))
+		<< "tombstones and copies never reach a dump";
 	EXPECT_FALSE(Dump(store.Live()).View().Contains(FStringView("Gone"))) << Dump(store.Live()).CStr();
 	SRegistryDelta gone;
 	gone.FileRemoves = { "/Project/U/Rock.png" };
@@ -680,7 +777,13 @@ TEST(RegistryIdentityTest, AMoveAcrossMountsKeepsOneIdentityStateInAnyCommitOrde
 		part.MetaCopyRemoves = { Guid("rock") };
 	}
 	std::vector<FString> dumps;
-	for (const std::vector<uint32>& order : std::vector<std::vector<uint32>> { { 0u, 1u, 2u }, { 1u, 0u, 2u }, { 1u, 2u, 0u }, { 2u, 1u, 0u }, { 0u, 2u, 1u } })
+	for (const std::vector<uint32>& order : std::vector<std::vector<uint32>> {
+		{ 0u, 1u, 2u },
+		{ 1u, 0u, 2u },
+		{ 1u, 2u, 0u },
+		{ 2u, 1u, 0u },
+		{ 0u, 2u, 1u }
+	})
 	{
 		CRegistryStore store;
 		store.Commit(base());
@@ -714,14 +817,19 @@ TEST(RegistryIdentityTest, ACompactionDropsReplacedRedirectsAndDeadCopiesAndTomb
 	for (const FStringView label : { FStringView("a"), FStringView("b"), FStringView("c") })
 	{
 		delta.MetaCopies.push_back(MakeMetaCopy(Guid(label), FString::Format("/Project/T/{}.png", label)));
-		delta.Tombstones.push_back(STombstone { Guid(FString::Format("gone {}", label)), FString::Format("/Project/T/Gone {}.png", label), {}, {}, 10 });
+		delta.Tombstones.push_back(STombstone {
+			Guid(FString::Format("gone {}", label)), FString::Format("/Project/T/Gone {}.png", label), {}, {}, 10
+		});
 	}
 	store.Commit(std::move(delta));
 	for (uint32 round = 0u; round < 8u; ++round)
 	{
 		SRegistryDelta change;
 		SRecordUpsert record = MakeTexture(change, "/Project/T/Moved.png", "moved");
-		record.Aliases = { SAssetId { Guid("absorbed"), 0u }, SAssetId { Guid(FString::Format("round {}", round)), 0u } };
+		record.Aliases = {
+			SAssetId { Guid("absorbed"), 0u },
+			SAssetId { Guid(FString::Format("round {}", round)), 0u }
+		};
 		record.FormerPaths = { FString::Format("/Project/T/Old{}.png", round % 2u), "/Project/T/Older.png" };
 		change.RecordUpserts.push_back(std::move(record));
 		SMetaCopy copy = MakeMetaCopy(Guid("a"), "/Project/T/a.png");
@@ -854,7 +962,9 @@ TEST_F(SnapshotTest, ASnapshotOfLayoutOneIsNotUsedAndTombstonesOlderThanThirtyDa
 	CRegistryStore original;
 	SRegistryDelta content = MakeContent();
 	const int64 now = GetFileTimeNow();
-	content.Tombstones.push_back(STombstone { Guid("ancient"), "/Project/T/Ancient.png", {}, {}, now - TombstoneLifetimeFileTicks - 10000000ll });
+	content.Tombstones.push_back(STombstone {
+		Guid("ancient"), "/Project/T/Ancient.png", {}, {}, now - TombstoneLifetimeFileTicks - 10000000ll
+	});
 	original.Commit(std::move(content));
 	ASSERT_EQ(original.Live().GetTombstoneCount(), 3u);
 
@@ -881,7 +991,8 @@ TEST_F(SnapshotTest, ASnapshotOfLayoutOneIsNotUsedAndTombstonesOlderThanThirtyDa
 	const uint64 count = binary::ReadLittleEndianAt(bytes, 12u, 4u);
 	for (uint64 i = 0u; i < count; ++i)
 	{
-		binary::WriteLittleEndianAt(bytes, SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes + 4u, 1u, 4u);
+		binary::WriteLittleEndianAt(
+			bytes, SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes + 4u, 1u, 4u);
 	}
 	WriteBytes(path, bytes);
 	CRegistryStore loaded;
@@ -915,6 +1026,7 @@ TEST_F(SnapshotTest, AMetaCopyThatDoesNotMatchItsHashIsDroppedAloneAtLoad)
 
 // ---------------- Meta rows ----------------
 
+
 // A meta whose path is its source's + ".meta" shares the source's bytes and interns no name (RegistryTables.h
 // SFilesTable); every other meta stores its own. Either way a reader sees an ordinary path: the lookups, GetFile, an
 // export, a bulk adoption, a replay, a snapshot and a source that goes away all keep it.
@@ -927,11 +1039,13 @@ SFileUpsert MakeMetaFile (FStringView Path, EMetaState State = EMetaState::Paire
 	return file;
 }
 
+
 struct SMetaRow
 {
 	FStringLiteral Path;
 	FStringLiteral Source;   // the row whose bytes it shares; empty: none
 };
+
 
 constexpr SMetaRow SharedRows[] = {
 	{ "/Project/T/Rock.png.meta", "/Project/T/Rock.png" },
@@ -1000,6 +1114,7 @@ const SImageFile* FindImageFile (const SRegistryImage& Image, FStringView Leaf)
 	return nullptr;
 }
 }
+
 
 TEST(RegistryIdentityTest, AMetaSharesItsSourcesBytesAndNameInEveryStoreItsImageReaches)
 {
@@ -1118,9 +1233,16 @@ TEST_F(SnapshotTest, ASnapshotKeepsEveryMetasPathAndRefusesAMetaThatNamesNoEarli
 	ASSERT_TRUE(WriteSnapshot(original.Live(), engineMounts, enginePath, projectId, 0u));
 	{
 		// Both files merged into one image (the second one's files after the first's), in either order.
-		const SSnapshotSource engineFirst[] = { SSnapshotSource { enginePath, projectId }, SSnapshotSource { path, projectId } };
-		const SSnapshotSource projectFirst[] = { SSnapshotSource { path, projectId }, SSnapshotSource { enginePath, projectId } };
-		for (const std::span<const SSnapshotSource> order : { std::span<const SSnapshotSource>(engineFirst), std::span<const SSnapshotSource>(projectFirst) })
+		const SSnapshotSource engineFirst[] = {
+			SSnapshotSource { enginePath, projectId },
+			SSnapshotSource { path, projectId }
+		};
+		const SSnapshotSource projectFirst[] = {
+			SSnapshotSource { path, projectId },
+			SSnapshotSource { enginePath, projectId }
+		};
+		for (const std::span<const SSnapshotSource> order :
+			{ std::span<const SSnapshotSource>(engineFirst), std::span<const SSnapshotSource>(projectFirst) })
 		{
 			CRegistryStore loaded;
 			const SSnapshotLoadResult result = LoadSnapshots(loaded, order);
@@ -1154,6 +1276,7 @@ TEST_F(SnapshotTest, ASnapshotKeepsEveryMetasPathAndRefusesAMetaThatNamesNoEarli
 
 // ---------------- METAS blocks ----------------
 
+
 // Copies fill blocks of about 64 KiB that a commit compresses once full (RegistryTables.h SMetaBlock): every copy reads
 // back byte for byte, from a compressed block or the open one, in the store, in a view held across the compression, in
 // a bulk adoption (which shares the blocks), a replay and a snapshot (which keeps them as they are); a damaged block's
@@ -1171,7 +1294,8 @@ FString BlockTestPath (uint32 I)
 SMetaCopy MakeBlockTestCopy (uint32 I)
 {
 	SMetaCopy copy = MakeMetaCopy(Guid(FString::Format("block {}", I)), BlockTestPath(I));
-	const FString more = FString::Format("Labels:\n  - Rock{}\n  - Set{}\nCook: Always\nChunk: {}\n", I % 7u, I / 50u, I % 13u);
+	const FString more =
+		FString::Format("Labels:\n  - Rock{}\n  - Set{}\nCook: Always\nChunk: {}\n", I % 7u, I / 50u, I % 13u);
 	copy.Bytes.insert(copy.Bytes.end(), more.AsBytes().begin(), more.AsBytes().end());
 	copy.Hash = hash::Xxh3_64(copy.Bytes);
 	return copy;
@@ -1216,6 +1340,7 @@ uint32 CountCompressedBlocks (const CRegistryView& View)
 }
 }
 
+
 TEST(RegistryIdentityTest, MetaCopiesFillCompressedBlocksThatEveryReaderKeeps)
 {
 	CRegistryStore store;
@@ -1228,8 +1353,10 @@ TEST(RegistryIdentityTest, MetaCopiesFillCompressedBlocksThatEveryReaderKeeps)
 	store.Commit(MakeBlockTestCopies(100u, BlockTestCopies));
 	const SRegistryTables& tables = GetTables(store.Live());
 	ASSERT_GE(tables.MetaBlocks.size(), 4u);
-	EXPECT_EQ(CountCompressedBlocks(store.Live()), tables.MetaBlocks.size() - 1u) << "every block but the last is compressed";
-	EXPECT_LT(ComputeMemoryStats(tables).Identity, tables.MetaRawBytes) << "the blocks keep far less than the copies' bytes";
+	EXPECT_EQ(CountCompressedBlocks(store.Live()), tables.MetaBlocks.size() - 1u)
+		<< "every block but the last is compressed";
+	EXPECT_LT(ComputeMemoryStats(tables).Identity, tables.MetaRawBytes)
+		<< "the blocks keep far less than the copies' bytes";
 	ExpectBlockTestCopies(store.Live(), 0u, BlockTestCopies);
 	ExpectBlockTestCopies(*early, 0u, 100u);   // the view held across the compression reads the open block it knew
 
@@ -1257,9 +1384,11 @@ TEST(RegistryIdentityTest, MetaCopiesFillCompressedBlocksThatEveryReaderKeeps)
 
 	// A GUID met twice in one image (two snapshot files merged) keeps its later copy, in bulk as in a replay.
 	SRegistryImage twice = image;
-	const auto first = std::find_if(twice.Metas.begin(), twice.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
+	const auto first = std::find_if(
+		twice.Metas.begin(), twice.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
 	ASSERT_NE(first, twice.Metas.end());
-	SImageMetaCopy later = *std::find_if(first + 1, twice.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
+	SImageMetaCopy later =
+		*std::find_if(first + 1, twice.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
 	const SGuid guid = first->Guid;
 	const uint64 laterHash = later.Hash;
 	later.Guid = guid;
@@ -1329,7 +1458,8 @@ TEST_F(SnapshotTest, ASnapshotKeepsTheBlocksAsTheyAreAndDropsADamagedBlocksCopyA
 		EXPECT_TRUE(result.Files[0].DroppedSections.empty()) << result.Files[0].Message.CStr();
 		ExpectSameContent(original.Live(), loaded.Live());
 		ExpectBlockTestCopies(loaded.Live(), 0u, BlockTestCopies);
-		EXPECT_EQ(CountCompressedBlocks(loaded.Live()), GetTables(loaded.Live()).MetaBlocks.size()) << "a load opens no block";
+		EXPECT_EQ(CountCompressedBlocks(loaded.Live()), GetTables(loaded.Live()).MetaBlocks.size())
+			<< "a load opens no block";
 		// Written again, the loaded store's blocks go out unchanged.
 		const std::filesystem::path again = Dir / "Again.snapshot";
 		ASSERT_TRUE(WriteSnapshot(loaded.Live(), {}, again, projectId, 0u));
@@ -1338,7 +1468,8 @@ TEST_F(SnapshotTest, ASnapshotKeepsTheBlocksAsTheyAreAndDropsADamagedBlocksCopyA
 
 	// One copy's bytes damaged inside a compressed block (the section's checksum made to match): only it is dropped.
 	SRegistryImage image = original.Live().ExportImage({});
-	const auto damaged = std::find_if(image.Metas.begin(), image.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
+	const auto damaged = std::find_if(
+		image.Metas.begin(), image.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
 	ASSERT_NE(damaged, image.Metas.end());
 	std::vector<uint8> raw;
 	ASSERT_TRUE(ReadMetaBlock(*image.MetaBlocks[damaged->Block], 0u, raw));

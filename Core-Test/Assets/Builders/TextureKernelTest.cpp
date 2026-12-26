@@ -54,6 +54,7 @@
 #include "../../../ThirdParty/Stb/stb_image.h"
 #pragma warning(pop)
 
+
 namespace frt::assets
 {
 // TextureKernel.cpp's seams of the sRGB table, declared here until TextureKernel.h (an S0 header) declares them.
@@ -61,13 +62,16 @@ FRT_CORE_API uint8 LinearToSrgb8ForTest (float Linear) noexcept;
 FRT_CORE_API float GetLinearToSrgbThresholdForTest (uint8 Byte) noexcept;
 }
 
+
 using namespace frt;
 using namespace frt::assets;
 
 
 namespace
 {
-constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
+constexpr ETextureColorSpace Spaces[] = {
+	ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal
+};
 
 // The runtime's formulas before M8 (Graphics/Render/Scene/TextureManager.cpp at 3d88f45), verbatim: what the committed
 // tables must equal. Not inlined, so a loop around them is never vectorized into another pow.
@@ -145,7 +149,8 @@ void ExpectSameMips (const STextureMips& A, const STextureMips& B, FStringView W
 	EXPECT_TRUE(A.Mips == B.Mips) << What << ": the mips' bytes differ";
 	for (uint32 c = 0u; c < 4u; ++c)
 	{
-		EXPECT_EQ(std::bit_cast<uint32>(A.MeanColor[c]), std::bit_cast<uint32>(B.MeanColor[c])) << What << ": mean channel " << c;
+		EXPECT_EQ(std::bit_cast<uint32>(A.MeanColor[c]), std::bit_cast<uint32>(B.MeanColor[c]))
+			<< What << ": mean channel " << c;
 	}
 }
 
@@ -187,7 +192,9 @@ TEST(TextureKernelTest, TheSrgbToLinearTableIsTheStdPowFormulaForEveryByte)
 		STextureImage image;
 		image.Width = 1u;
 		image.Height = 1u;
-		image.Texels = { static_cast<uint8>(byte), static_cast<uint8>(byte), static_cast<uint8>(byte), static_cast<uint8>(byte) };
+		image.Texels = {
+			static_cast<uint8>(byte), static_cast<uint8>(byte), static_cast<uint8>(byte), static_cast<uint8>(byte)
+		};
 		STextureMips mips;
 		ASSERT_TRUE(BuildTextureMips(image, ETextureColorSpace::Srgb, STextureMipOptions {}, mips));
 		ASSERT_EQ(mips.Mips.size(), 1u);
@@ -196,7 +203,8 @@ TEST(TextureKernelTest, TheSrgbToLinearTableIsTheStdPowFormulaForEveryByte)
 		{
 			EXPECT_EQ(Bits(mips.MeanColor[c]), Bits(expected)) << "byte " << byte << " channel " << c;
 		}
-		EXPECT_EQ(Bits(mips.MeanColor[3]), Bits(static_cast<float>(byte) / 255.0f)) << "byte " << byte << ": alpha is linear";
+		EXPECT_EQ(Bits(mips.MeanColor[3]), Bits(static_cast<float>(byte) / 255.0f))
+			<< "byte " << byte << ": alpha is linear";
 	}
 }
 
@@ -206,19 +214,23 @@ TEST(TextureKernelTest, EachLinearToSrgbThresholdAndTheSixtyFourFloatsOnEitherSi
 	for (uint32 byte = 0u; byte < 256u; ++byte)
 	{
 		const float threshold = GetLinearToSrgbThresholdForTest(static_cast<uint8>(byte));
-		EXPECT_EQ(PowLinearToSrgb8(threshold), byte) << "the threshold of " << byte << " (" << Bits(threshold).CStr() << ") is that byte's";
+		EXPECT_EQ(PowLinearToSrgb8(threshold), byte)
+			<< "the threshold of " << byte << " (" << Bits(threshold).CStr() << ") is that byte's";
 		if (byte > 0u)
 		{
 			const float below = std::nextafter(threshold, -std::numeric_limits<float>::infinity());
-			EXPECT_EQ(PowLinearToSrgb8(below), byte - 1u) << "the float below the threshold of " << byte << " is the byte below's: "
-				"the threshold is the smallest float of its byte";
+			EXPECT_EQ(PowLinearToSrgb8(below), byte - 1u) << "the float below the threshold of " << byte
+				<< " is the byte below's: "
+					"the threshold is the smallest float of its byte";
 		}
 		float down = threshold;
 		float up = threshold;
 		for (uint32 step = 0u; step <= 64u; ++step)
 		{
-			EXPECT_EQ(LinearToSrgb8ForTest(down), PowLinearToSrgb8(down)) << "at " << Bits(down).CStr() << ", " << step << " floats below the threshold of " << byte;
-			EXPECT_EQ(LinearToSrgb8ForTest(up), PowLinearToSrgb8(up)) << "at " << Bits(up).CStr() << ", " << step << " floats above the threshold of " << byte;
+			EXPECT_EQ(LinearToSrgb8ForTest(down), PowLinearToSrgb8(down))
+				<< "at " << Bits(down).CStr() << ", " << step << " floats below the threshold of " << byte;
+			EXPECT_EQ(LinearToSrgb8ForTest(up), PowLinearToSrgb8(up))
+				<< "at " << Bits(up).CStr() << ", " << step << " floats above the threshold of " << byte;
 			down = std::nextafter(down, -std::numeric_limits<float>::infinity());
 			up = std::nextafter(up, std::numeric_limits<float>::infinity());
 			checked += 2u;
@@ -228,7 +240,10 @@ TEST(TextureKernelTest, EachLinearToSrgbThresholdAndTheSixtyFourFloatsOnEitherSi
 
 	// Outside [0, 1] the table gives what the clamp gave: 0 below and for NaN, 255 above.
 	constexpr float infinity = std::numeric_limits<float>::infinity();
-	for (const float value : { -0.0f, -1e-30f, -0.5f, -infinity, 1.0f, 1.0000001f, 2.0f, 1e30f, infinity, std::numeric_limits<float>::quiet_NaN() })
+	for (const float value : {
+		-0.0f, -1e-30f, -0.5f, -infinity, 1.0f, 1.0000001f, 2.0f, 1e30f, infinity,
+		std::numeric_limits<float>::quiet_NaN()
+	})
 	{
 		EXPECT_EQ(LinearToSrgb8ForTest(value), PowLinearToSrgb8(value)) << "at " << Bits(value).CStr();
 	}
@@ -254,7 +269,8 @@ TEST(TextureKernelTest, OddSizesClampTheirLastRowAndColumn)
 	{
 		for (uint32 c = 0u; c < 4u; ++c)
 		{
-			const uint8 expected = LinearAverage(TexelOf(source, 5u, 2u * x, 0u)[c], TexelOf(source, 5u, 2u * x + 1u, 0u)[c],
+			const uint8 expected = LinearAverage(
+				TexelOf(source, 5u, 2u * x, 0u)[c], TexelOf(source, 5u, 2u * x + 1u, 0u)[c],
 				TexelOf(source, 5u, 2u * x, 1u)[c], TexelOf(source, 5u, 2u * x + 1u, 1u)[c]);
 			EXPECT_EQ(TexelOf(mips.Mips[1], 2u, x, 0u)[c], expected) << "mip 1 texel " << x << " channel " << c;
 		}
@@ -262,11 +278,13 @@ TEST(TextureKernelTest, OddSizesClampTheirLastRowAndColumn)
 	for (uint32 c = 0u; c < 4u; ++c)
 	{
 		const uint8* row = mips.Mips[1].data();
-		EXPECT_EQ(mips.Mips[2][c], LinearAverage(row[c], row[4u + c], row[c], row[4u + c])) << "mip 2 channel " << c << ": the one row twice";
+		EXPECT_EQ(mips.Mips[2][c], LinearAverage(row[c], row[4u + c], row[c], row[4u + c]))
+			<< "mip 2 channel " << c << ": the one row twice";
 	}
 
 	// 1x4 -> 1x2 -> 1x1: the single column read twice.
-	const STextureImage column = MakeImage(1u, 4u, [] (uint32, uint32 Y, uint32 C) -> uint8 { return static_cast<uint8>(Y * 60u + C); });
+	const STextureImage column =
+		MakeImage(1u, 4u, [] (uint32, uint32 Y, uint32 C) -> uint8 { return static_cast<uint8>(Y * 60u + C); });
 	ASSERT_TRUE(BuildTextureMips(column, ETextureColorSpace::Linear, STextureMipOptions {}, mips));
 	ASSERT_EQ(mips.Mips.size(), 3u);
 	ASSERT_EQ(mips.Mips[1].size(), 8u);
@@ -284,7 +302,9 @@ TEST(TextureKernelTest, OddSizesClampTheirLastRowAndColumn)
 TEST(TextureKernelTest, ANormalThatAveragesToZeroBecomesStraightUp)
 {
 	// (0, 0, 0) is (-1, -1, -1) and (255, 255, 255) is (1, 1, 1), exactly: their average is the zero vector.
-	const STextureImage image = MakeImage(2u, 1u, [] (uint32 X, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 3u || X != 0u ? 255u : 0u); });
+	const STextureImage image = MakeImage(
+		2u, 1u,
+		[] (uint32 X, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 3u || X != 0u ? 255u : 0u); });
 	STextureMips mips;
 	ASSERT_TRUE(BuildTextureMips(image, ETextureColorSpace::Normal, STextureMipOptions {}, mips));
 	ASSERT_EQ(mips.Mips.size(), 2u);
@@ -292,7 +312,9 @@ TEST(TextureKernelTest, ANormalThatAveragesToZeroBecomesStraightUp)
 	EXPECT_EQ(mips.Mips[1], up) << "(0, 0, 1), encoded";
 
 	// A normal that does not average to zero is renormalised: (255, 128, 128) twice stays +X, length 1.
-	const STextureImage plusX = MakeImage(2u, 2u, [] (uint32, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 0u || C == 3u ? 255u : 128u); });
+	const STextureImage plusX = MakeImage(
+		2u, 2u,
+		[] (uint32, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 0u || C == 3u ? 255u : 128u); });
 	ASSERT_TRUE(BuildTextureMips(plusX, ETextureColorSpace::Normal, STextureMipOptions {}, mips));
 	EXPECT_EQ(mips.Mips[1][0], 255u);
 	EXPECT_NEAR(mips.Mips[1][1], 128.0, 1.0);
@@ -303,14 +325,16 @@ TEST(TextureKernelTest, AlphaIsFilteredLinearlyInEveryColourSpace)
 {
 	// Black transparent beside white opaque: alpha averages to 128 in every space, while Srgb's colour averages in linear
 	// light (0.5 linear is sRGB byte 188) and Linear's in its bytes (128).
-	const STextureImage image = MakeImage(2u, 1u, [] (uint32 X, uint32, uint32) -> uint8 { return static_cast<uint8>(X == 0u ? 0u : 255u); });
+	const STextureImage image =
+		MakeImage(2u, 1u, [] (uint32 X, uint32, uint32) -> uint8 { return static_cast<uint8>(X == 0u ? 0u : 255u); });
 	for (const ETextureColorSpace space : Spaces)
 	{
 		STextureMips mips;
 		ASSERT_TRUE(BuildTextureMips(image, space, STextureMipOptions {}, mips));
 		ASSERT_EQ(mips.Mips.size(), 2u);
 		EXPECT_EQ(mips.Mips[1][3], 128u) << GetTextureColorSpaceName(space);
-		EXPECT_EQ(Bits(mips.MeanColor[3]), Bits(128u / 255.0f)) << GetTextureColorSpaceName(space) << ": the mean's alpha is the 1x1 mip's";
+		EXPECT_EQ(Bits(mips.MeanColor[3]), Bits(128u / 255.0f))
+			<< GetTextureColorSpaceName(space) << ": the mean's alpha is the 1x1 mip's";
 	}
 	STextureMips srgb;
 	ASSERT_TRUE(BuildTextureMips(image, ETextureColorSpace::Srgb, STextureMipOptions {}, srgb));
@@ -324,7 +348,10 @@ TEST(TextureKernelTest, AlphaIsFilteredLinearlyInEveryColourSpace)
 TEST(TextureKernelTest, MaxTextureMipsCapsALongerChainAndTheMeanIsItsLastMipsFirstTexel)
 {
 	// 65536x1 has a chain of 17 mips; the kernel keeps 16, the last one 2x1.
-	const STextureImage wide = MakeImage(65536u, 1u, [] (uint32 X, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 3u ? 255u : (X < 32768u ? 40u : 200u)); });
+	const STextureImage wide = MakeImage(65536u, 1u, [] (uint32 X, uint32, uint32 C) -> uint8
+	{
+		return static_cast<uint8>(C == 3u ? 255u : (X < 32768u ? 40u : 200u));
+	});
 	ASSERT_EQ(ComputeTextureMipCount(wide.Width, wide.Height), 17u);
 	STextureMips mips;
 	ASSERT_TRUE(BuildTextureMips(wide, ETextureColorSpace::Linear, STextureMipOptions {}, mips));
@@ -340,7 +367,8 @@ TEST(TextureKernelTest, MaxTextureMipsCapsALongerChainAndTheMeanIsItsLastMipsFir
 	EXPECT_EQ(Bits(mips.MeanColor[0]), Bits(40u / 255.0f)) << "the last mip's first texel, as the runtime read it";
 
 	// 32768x1 has exactly 16: uncut, down to 1x1, whose texel is the mean.
-	const STextureImage half = MakeImage(32768u, 1u, [] (uint32, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 3u ? 255u : 100u); });
+	const STextureImage half = MakeImage(
+		32768u, 1u, [] (uint32, uint32, uint32 C) -> uint8 { return static_cast<uint8>(C == 3u ? 255u : 100u); });
 	ASSERT_TRUE(BuildTextureMips(half, ETextureColorSpace::Linear, STextureMipOptions {}, mips));
 	ASSERT_EQ(mips.Mips.size(), 16u);
 	EXPECT_EQ(mips.Mips.back().size(), 4u);
@@ -349,7 +377,10 @@ TEST(TextureKernelTest, MaxTextureMipsCapsALongerChainAndTheMeanIsItsLastMipsFir
 
 TEST(TextureKernelTest, MaxSizeAndMipsNoneCutTheChainAfterTheFullChainsMean)
 {
-	const STextureImage image = MakeImage(16u, 8u, [] (uint32 X, uint32 Y, uint32 C) -> uint8 { return static_cast<uint8>((X * 13u + Y * 29u + C * 71u) & 0xFFu); });
+	const STextureImage image = MakeImage(16u, 8u, [] (uint32 X, uint32 Y, uint32 C) -> uint8
+	{
+		return static_cast<uint8>((X * 13u + Y * 29u + C * 71u) & 0xFFu);
+	});
 	for (const ETextureColorSpace space : Spaces)
 	{
 		const FStringView name = GetTextureColorSpaceName(space);
@@ -365,7 +396,8 @@ TEST(TextureKernelTest, MaxSizeAndMipsNoneCutTheChainAfterTheFullChainsMean)
 		ASSERT_EQ(cut.Mips.size(), 3u) << name;
 		for (uint32 mip = 0u; mip < 3u; ++mip)
 		{
-			EXPECT_EQ(cut.Mips[mip], full.Mips[mip + 2u]) << name << " mip " << mip << " is the full chain's mip " << mip + 2u;
+			EXPECT_EQ(cut.Mips[mip], full.Mips[mip + 2u])
+				<< name << " mip " << mip << " is the full chain's mip " << mip + 2u;
 		}
 		// MaxSize 8: the 16x8 mip goes, 8x4 fits on both axes.
 		STextureMips eight;
@@ -394,7 +426,8 @@ TEST(TextureKernelTest, MaxSizeAndMipsNoneCutTheChainAfterTheFullChainsMean)
 		{
 			for (uint32 c = 0u; c < 4u; ++c)
 			{
-				EXPECT_EQ(Bits(other->MeanColor[c]), Bits(full.MeanColor[c])) << name << ": the mean is always the full chain's";
+				EXPECT_EQ(Bits(other->MeanColor[c]), Bits(full.MeanColor[c]))
+					<< name << ": the mean is always the full chain's";
 			}
 		}
 	}
@@ -433,8 +466,10 @@ TEST(TextureKernelTest, TheDecodeCounterCountsEveryCall)
 TEST(TextureKernelTest, DecodingFromMemoryEqualsStbsFileApiOnFourCommittedImages)
 {
 	// Two PNGs (RGBA; a 1-bit palette) and two JPEGs, as the runtime decoded them before M8.
-	static constexpr FStringLiteral Images[] = { "Models/Cube/Cube_BaseColor.png", "Models/Cube/Cube_MetallicRoughness.png",
-		"Models/Sponza/16885566240357350108.jpg", "Models/Sponza/10381718147657362067.jpg" };
+	static constexpr FStringLiteral Images[] = {
+		"Models/Cube/Cube_BaseColor.png", "Models/Cube/Cube_MetallicRoughness.png",
+		"Models/Sponza/16885566240357350108.jpg", "Models/Sponza/10381718147657362067.jpg"
+	};
 	for (const FStringLiteral relative : Images)
 	{
 		const std::filesystem::path file = DemoImage(relative);
@@ -449,6 +484,7 @@ TEST(TextureKernelTest, DecodingFromMemoryEqualsStbsFileApiOnFourCommittedImages
 		EXPECT_FALSE(fromMemory.Texels.empty()) << relative.CStr();
 	}
 }
+
 
 namespace
 {
@@ -492,9 +528,17 @@ struct SAllocationCount
 	_CRT_ALLOC_HOOK Previous = nullptr;
 };
 
+
 SAllocationCount GAllocationCount;
 
-int __cdecl CountAllocationsHook (int AllocType, void* UserData, size_t Size, int BlockType, long Request, const unsigned char* File, int Line)
+int __cdecl CountAllocationsHook (
+	int AllocType,
+	void* UserData,
+	size_t Size,
+	int BlockType,
+	long Request,
+	const unsigned char* File,
+	int Line)
 {
 	SAllocationCount& count = GAllocationCount;
 	if (AllocType != _HOOK_FREE && count.bArmed.load() && std::this_thread::get_id() == count.Thread)
@@ -505,6 +549,7 @@ int __cdecl CountAllocationsHook (int AllocType, void* UserData, size_t Size, in
 }
 #endif
 }
+
 
 TEST(TextureKernelTest, APngChunkThatClaimsMoreThanTheFileHoldsIsRefusedBeforeAnythingIsAllocatedForIt)
 {
@@ -561,8 +606,11 @@ TEST(TextureKernelTest, AnUnknownCriticalPngChunkIsRefusedByItsName)
 	EXPECT_FALSE(DecodeTextureImage(WithPngChunk(MakeSmallPng(), AfterIhdr, "QuIZ", 6u), image, error));
 	EXPECT_EQ(error, FString("PNG chunk `QuIZ` at byte 33 is critical and unknown, so the image cannot be decoded"));
 	// A name of no letters: a damaged file, whose message shows the bytes.
-	EXPECT_FALSE(DecodeTextureImage(WithPngChunk(MakeSmallPng(), AfterIhdr, FStringView("\x01Q\0\xFF", 4u), 0u), image, error));
-	EXPECT_EQ(error, FString("PNG chunk `\\x01Q\\x00\\xff` at byte 33 is critical and unknown, so the image cannot be decoded"));
+	EXPECT_FALSE(
+		DecodeTextureImage(WithPngChunk(MakeSmallPng(), AfterIhdr, FStringView("\x01Q\0\xFF", 4u), 0u), image, error));
+	EXPECT_EQ(
+		error,
+		FString("PNG chunk `\\x01Q\\x00\\xff` at byte 33 is critical and unknown, so the image cannot be decoded"));
 	EXPECT_TRUE(image.Texels.empty());
 }
 
@@ -639,7 +687,8 @@ TEST(TextureKernelTest, EightWorkersAtOnceMakeTheBytesOneMakes)
 			result.Mips.resize(std::size(Spaces));
 			for (const ETextureColorSpace space : Spaces)
 			{
-				(void)BuildTextureMips(result.Image, space, STextureMipOptions {}, result.Mips[static_cast<uint8>(space)]);
+				(void)BuildTextureMips(
+					result.Image, space, STextureMipOptions {}, result.Mips[static_cast<uint8>(space)]);
 			}
 		});
 	}
@@ -653,7 +702,8 @@ TEST(TextureKernelTest, EightWorkersAtOnceMakeTheBytesOneMakes)
 		EXPECT_TRUE(results[w].Image.Texels == image.Texels) << "worker " << w;
 		for (const ETextureColorSpace space : Spaces)
 		{
-			ExpectSameMips(results[w].Mips[static_cast<uint8>(space)], expected[static_cast<uint8>(space)],
+			ExpectSameMips(
+				results[w].Mips[static_cast<uint8>(space)], expected[static_cast<uint8>(space)],
 				FString::Format("worker {} {}", w, GetTextureColorSpaceName(space)).View());
 		}
 	}
@@ -688,8 +738,7 @@ TEST(TextureKernelTest, DISABLED_LinearToSrgbTableEqualsPowForEveryFloat)
 			mismatches.fetch_add(local);
 			uint32 seen = firstMismatch.load();
 			while (first < seen && !firstMismatch.compare_exchange_weak(seen, first))
-			{
-			}
+			{}
 		});
 	}
 	for (std::thread& thread : threads)
@@ -697,9 +746,12 @@ TEST(TextureKernelTest, DISABLED_LinearToSrgbTableEqualsPowForEveryFloat)
 		thread.join();
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ sweep    ] %llu floats of [0, 1] on %u threads: %llu mismatches; %.1f s\n", static_cast<unsigned long long>(Count),
-		threadCount, static_cast<unsigned long long>(mismatches.load()), seconds);
-	EXPECT_EQ(mismatches.load(), 0u) << "the first at " << FString::Format("{:08x}", firstMismatch.load()).CStr() << ": table "
+	std::printf(
+		"[ sweep    ] %llu floats of [0, 1] on %u threads: %llu mismatches; %.1f s\n",
+		static_cast<unsigned long long>(Count), threadCount, static_cast<unsigned long long>(mismatches.load()),
+		seconds);
+	EXPECT_EQ(mismatches.load(), 0u)
+		<< "the first at " << FString::Format("{:08x}", firstMismatch.load()).CStr() << ": table "
 		<< static_cast<uint32>(LinearToSrgb8ForTest(std::bit_cast<float>(firstMismatch.load()))) << ", std::pow "
 		<< static_cast<uint32>(PowLinearToSrgb8(std::bit_cast<float>(firstMismatch.load())));
 }

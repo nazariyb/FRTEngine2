@@ -17,8 +17,7 @@ constexpr FStringLiteral ProjectSection = "Project";
 constexpr FStringLiteral EngineSection = "Engine";
 
 // Projects the generated solution already has, and names that would read as engine parts.
-constexpr FStringLiteral ReservedNames[] =
-{
+constexpr FStringLiteral ReservedNames[] = {
 	"Core", "Editor", "Launcher", "AssetTool", "Engine", "ImGui", "assimp", "gtest", "googletest", "xxHash", "BLAKE3",
 	"zstd", "ThirdParty",
 };
@@ -87,6 +86,7 @@ std::filesystem::path FindAbove (const std::filesystem::path& Start, TPredicate&
 	return {};
 }
 }
+
 
 bool HasProjectFileExtension (const std::filesystem::path& Path)
 {
@@ -180,13 +180,15 @@ std::filesystem::path FindProjectFile (const std::filesystem::path& Dir)
 
 std::filesystem::path FindProjectFileAbove (const std::filesystem::path& Dir)
 {
-	const std::filesystem::path dir = FindAbove(Dir, [] (const std::filesystem::path& Candidate) { return !FindProjectFile(Candidate).empty(); });
+	const std::filesystem::path dir =
+		FindAbove(Dir, [] (const std::filesystem::path& Candidate) { return !FindProjectFile(Candidate).empty(); });
 	return dir.empty() ? dir : FindProjectFile(dir);
 }
 
 std::filesystem::path FindEngineDirAbove (const std::filesystem::path& Dir)
 {
-	return FindAbove(Dir, [] (const std::filesystem::path& Candidate) { return SEngineDescriptor::IsEngineDir(Candidate); });
+	return FindAbove(
+		Dir, [] (const std::filesystem::path& Candidate) { return SEngineDescriptor::IsEngineDir(Candidate); });
 }
 
 std::filesystem::path ResolveEngineDir (const SProjectDescriptor& Project, FString* Error)
@@ -202,7 +204,8 @@ std::filesystem::path ResolveEngineDir (const SProjectDescriptor& Project, FStri
 		}
 		if (Error)
 		{
-			*Error = "FRT_ENGINE_DIR (" + FString::FromPath(dir, EPathStyle::Preferred) + ") is not an engine directory";
+			*Error =
+				"FRT_ENGINE_DIR (" + FString::FromPath(dir, EPathStyle::Preferred) + ") is not an engine directory";
 		}
 		return {};
 	}
@@ -232,8 +235,10 @@ std::filesystem::path ResolveEngineDir (const SProjectDescriptor& Project, FStri
 	{
 		*Error = Project.Engine.IsEmpty()
 			? "the project names no engine and is not inside one"
-			: FString::Format("no engine '{}': not a directory with {} next to the project, and no engine registered "
-				"under that name (run FRT.bat setup in the engine)", Project.Engine, EngineFileName);
+			: FString::Format(
+				"no engine '{}': not a directory with {} next to the project, and no engine registered "
+				"under that name (run FRT.bat setup in the engine)",
+				Project.Engine, EngineFileName);
 	}
 	return {};
 }
@@ -262,7 +267,8 @@ std::filesystem::path FindProjectToRun (bool bSearchFromExecutable, FString* Out
 	// -Project=<file or directory>, else the first bare argument naming a project file.
 	const std::vector<FString> arguments = platform::GetCommandLineArguments();
 	std::filesystem::path named;
-	if (const std::optional<FString> value = platform::FindCommandLineValue(arguments, "Project"); value && !value->IsEmpty())
+	if (const std::optional<FString> value = platform::FindCommandLineValue(arguments, "Project");
+		value && !value->IsEmpty())
 	{
 		named = value->ToPath();
 	}

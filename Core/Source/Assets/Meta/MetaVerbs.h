@@ -39,6 +39,7 @@ class CAssetRegistry;
 class CAssetWriter;
 class CRegistryView;
 
+
 /**
  * migrate <step>|--all (design §13.2, §14.8; M7 decisions 17-19): which steps of the table (GetMigrationSteps, so a table a
  * test sets too) a run takes, before anything is opened. A step is runnable while it is available and, when it migrates per
@@ -64,8 +65,9 @@ struct SMigratePlan
 	FString UsageError;
 	FString Error;
 	FString InternalError;
-	std::vector<FStringLiteral> RecordedParts;     // --all: parts of Steps Root records already, by their Recorded names
+	std::vector<FStringLiteral> RecordedParts;   // --all: parts of Steps Root records already, by their Recorded names
 };
+
 
 [[nodiscard]] FRT_CORE_API SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root);
 
@@ -99,8 +101,11 @@ struct SMigratePlan
  * texture-colorspaces, which refuses a root that does not record material-refs, previews after a material-refs that
  * would convert nothing. True: every step that ran is complete.
  */
-[[nodiscard]] FRT_CORE_API bool RunMigrations (std::span<const SMigrationStep* const> Steps, const SMigrateContext& Context,
-	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep);
+[[nodiscard]] FRT_CORE_API bool RunMigrations (
+	std::span<const SMigrationStep* const> Steps,
+	const SMigrateContext& Context,
+	TFunctionRef<void(const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)>
+		OnStep);
 
 /**
  * migrate --material-uses=<file>[,<file>...] (M7 decision 17): the material-use recordings (Graphics/Render/
@@ -109,8 +114,12 @@ struct SMigratePlan
  * twice is taken once. False with Error (AssetTool's usage error) for an empty list or name, or a file that is not there.
  * Nothing is read here: the material steps read the recordings (ReadMaterialUses).
  */
-[[nodiscard]] FRT_CORE_API bool ParseMaterialUseFiles (FStringView Value, const std::filesystem::path& Base,
-	std::vector<std::filesystem::path>& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ParseMaterialUseFiles (
+	FStringView Value,
+	const std::filesystem::path& Base,
+	std::vector<std::filesystem::path>& Out,
+	FString& Error);
+
 
 /**
  * new-meta: every path must name a file of a class that gets a meta (an asset or a raw file) with no meta in any spelling,
@@ -126,7 +135,9 @@ struct SNewMetasResult
 	bool bRefused = false;               // a path was refused: nothing was written
 };
 
+
 [[nodiscard]] FRT_CORE_API SNewMetasResult NewMetas (CAssetRegistry& Registry, std::span<const FString> MountPaths);
+
 
 /**
  * migrate metas (§14.8 step 1): CreateMeta for every file of Mounts that gets a meta and has none, with reproducible GUIDs
@@ -140,15 +151,20 @@ struct SNewMetasResult
  */
 struct SMigrateMetasResult
 {
-	SRepairReport Report;                // RunNow's: Planned is what was (or, in a dry run, would be) created
-	std::vector<FString> Remaining;      // sources still without a meta, in the registry's order
-	bool bRecorded = false;              // the step is in Migrations.yml now (also when it already was)
-	bool bWasRecorded = false;           // it was before this run
-	FString Error;                       // Root's Migrations.yml cannot be read (nothing done), or the record not written
+	SRepairReport Report;             // RunNow's: Planned is what was (or, in a dry run, would be) created
+	std::vector<FString> Remaining;   // sources still without a meta, in the registry's order
+	bool bRecorded = false;           // the step is in Migrations.yml now (also when it already was)
+	bool bWasRecorded = false;        // it was before this run
+	FString Error;                    // Root's Migrations.yml cannot be read (nothing done), or the record not written
 };
 
-[[nodiscard]] FRT_CORE_API SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const MountId> Mounts,
-	const std::filesystem::path& Root, IVcsProvider* Provider, bool bDryRun);
+
+[[nodiscard]] FRT_CORE_API SMigrateMetasResult MigrateMetas (
+	CAssetRegistry& Registry,
+	std::span<const MountId> Mounts,
+	const std::filesystem::path& Root,
+	IVcsProvider* Provider,
+	bool bDryRun);
 
 /**
  * The `metas` step's table entry (SMigrationStep::Run, M7 decision 19): MigrateMetas over Context's registry, own mounts,
@@ -166,6 +182,7 @@ struct SMigrateMetasResult
  */
 inline constexpr uint32 MaxResaveSteps = 256u;
 
+
 struct SResaveMetasResult
 {
 	std::vector<FString> Rewritten;      // the metas' mount paths
@@ -175,14 +192,22 @@ struct SResaveMetasResult
 	std::vector<SDiagnostic> Problems;   // refusals of the writer or the VCS (VCS002)
 };
 
+
 // The ops, without running them: Out's lists say what each meta is. Reads every meta of Mounts that Writer writes.
-[[nodiscard]] FRT_CORE_API std::vector<SAssetOp> PlanResaveMetas (const CAssetWriter& Writer, const CRegistryView& View,
-	std::span<const MountId> Mounts, SResaveMetasResult& Out);
+[[nodiscard]] FRT_CORE_API std::vector<SAssetOp> PlanResaveMetas (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	SResaveMetasResult& Out);
 
 // Plans, then runs each op through the writer of its mount and rescans what changed (bDryRun: plans only), through the
 // resaves' shared run below: writers in the order Mounts names them, the lists sorted by path, and once an op is left
 // unfinished in a writer's journal, that writer's other ops are not run (each named in Problems).
-[[nodiscard]] FRT_CORE_API SResaveMetasResult ResaveMetas (CAssetRegistry& Registry, std::span<const MountId> Mounts, bool bDryRun);
+[[nodiscard]] FRT_CORE_API SResaveMetasResult ResaveMetas (
+	CAssetRegistry& Registry,
+	std::span<const MountId> Mounts,
+	bool bDryRun);
+
 
 /**
  * The run both resaves share (resave --metas here, resave --type|--redirected in DocumentWriters.h), so that they keep one
@@ -202,7 +227,9 @@ struct SResaveRun
 	bool bAllRan = true;                 // every op ran
 };
 
-[[nodiscard]] FRT_CORE_API std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter (CAssetRepairs& Repairs,
+
+[[nodiscard]] FRT_CORE_API std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter (
+	CAssetRepairs& Repairs,
 	std::span<const MountId> Mounts);
 FRT_CORE_API void RunResaveOps (CAssetWriter& Writer, std::span<SAssetOp> Ops, FStringView Noun, SResaveRun& Run);
 }

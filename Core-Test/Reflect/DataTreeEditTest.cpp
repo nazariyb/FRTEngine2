@@ -33,6 +33,7 @@ constexpr FStringView Source =
 	"Legacy: 1.10\n";
 }
 
+
 TEST(DataTreeEditTest, AnEditedTreeFinishesToTheTreeAFreshBuildOfTheSameContentGives)
 {
 	const CDataTree source = Parse(Source);
@@ -40,7 +41,7 @@ TEST(DataTreeEditTest, AnEditedTreeFinishesToTheTreeAFreshBuildOfTheSameContentG
 	const uint32 root = edit.GetRoot();
 	ASSERT_NE(root, CDataTreeEdit::InvalidNode);
 
-	EXPECT_NE(edit.SetScalar(root, "Damage", "30"), CDataTreeEdit::InvalidNode);           // replaced in its place
+	EXPECT_NE(edit.SetScalar(root, "Damage", "30"), CDataTreeEdit::InvalidNode);   // replaced in its place
 	EXPECT_TRUE(edit.Remove(root, "Legacy"));
 	EXPECT_TRUE(edit.Rename(root, "Name", "DisplayName"));
 	const uint32 stats = edit.FindChild(root, "Stats");
@@ -182,10 +183,10 @@ TEST(DataTreeEditTest, TheModuleHandleReadsStrictlyAndWritesCanonicalText)
 	const SDataNodeRef root = edit.Ref(edit.GetRoot());
 	EXPECT_EQ(root.GetDouble("Dps", 0.0), 120.0);
 	EXPECT_EQ(root.GetInt64("Dps", 0), 120);
-	EXPECT_EQ(root.GetInt64("Rate", -1), -1);          // 600.0 is no integer by the strict reads
+	EXPECT_EQ(root.GetInt64("Rate", -1), -1);   // 600.0 is no integer by the strict reads
 	EXPECT_EQ(root.GetDouble("Rate", 0.0), 600.0);
 	EXPECT_TRUE(root.GetBool("Flag", false));
-	EXPECT_EQ(root.GetInt64("Quoted", -1), -1);        // a quoted '5' is text
+	EXPECT_EQ(root.GetInt64("Quoted", -1), -1);   // a quoted '5' is text
 	EXPECT_EQ(root.GetString("Quoted", ""), "5");
 	EXPECT_EQ(root.GetString("Nothing", "default"), "default");
 	EXPECT_EQ(root.GetString("Missing", "default"), "default");
@@ -204,9 +205,9 @@ TEST(DataTreeEditTest, TheModuleHandleReadsStrictlyAndWritesCanonicalText)
 	const SDataNodeRef list = root.AddSequence("List");
 	EXPECT_TRUE(list.AppendString("one"));
 	EXPECT_TRUE(list.AppendMap().SetInt64("k", 1));
-	EXPECT_TRUE(list.AddMap({}).IsValid());            // on a sequence: appended
+	EXPECT_TRUE(list.AddMap({}).IsValid());   // on a sequence: appended
 	EXPECT_TRUE(list.RemoveAt(2u));
-	EXPECT_FALSE(list.SetInt64("k", 1));                // a sequence has no keys
+	EXPECT_FALSE(list.SetInt64("k", 1));   // a sequence has no keys
 	const SDataNodeRef map = root.AddMap("Map");
 	EXPECT_TRUE(map.SetInt64("x", 2));
 	EXPECT_FALSE(root.Remove("Missing"));
@@ -250,7 +251,8 @@ TEST(DataTreeEditTest, AMapOfManyKeysFindsEveryKeyThroughItsIndexAcrossEveryKind
 		for (uint32 i = 0u; i < edit.GetCount(root); ++i)
 		{
 			const FStringView key = edit.GetKey(root, i);
-			EXPECT_EQ(edit.FindKeyIndex(root, key), std::optional<uint32>(i)) << FString(Context).CStr() << " " << FString(key).CStr();
+			EXPECT_EQ(edit.FindKeyIndex(root, key), std::optional<uint32>(i))
+				<< FString(Context).CStr() << " " << FString(key).CStr();
 		}
 	};
 	expectAll("set");

@@ -13,57 +13,60 @@ namespace frt::graphics::mesh
 {
 namespace
 {
-	struct SAabb2
-	{
-		float MinX = 0.f, MaxX = 0.f, MinY = 0.f, MaxY = 0.f;
+struct SAabb2
+{
+	float MinX = 0.f, MaxX = 0.f, MinY = 0.f, MaxY = 0.f;
+};
+
+
+static SAabb2 OpAabb (const SGeometryScript::SOp& Op)
+{
+	SAabb2 r;
+	r.MinX = Op.Center.x - Op.HalfExtent.x;
+	r.MaxX = Op.Center.x + Op.HalfExtent.x;
+	r.MinY = Op.Center.y - Op.HalfExtent.y;
+	r.MaxY = Op.Center.y + Op.HalfExtent.y;
+	return r;
+}
+
+static bool PointInside (float X, float Y, const SAabb2& A)
+{
+	return X >= A.MinX && X <= A.MaxX && Y >= A.MinY && Y <= A.MaxY;
+}
+
+static SVertex MakeVertex (float X, float Y, const SAabb2& OuterAabb)
+{
+	const float du = OuterAabb.MaxX - OuterAabb.MinX;
+	const float dv = OuterAabb.MaxY - OuterAabb.MinY;
+	SVertex v = {};
+	v.Position = Vector3f(X, Y, 0.0f);
+	v.Uv = {
+		du > 1e-6f ? (X - OuterAabb.MinX) / du : 0.0f,
+		dv > 1e-6f ? (Y - OuterAabb.MinY) / dv : 0.0f
 	};
+	v.Normal = Vector3f(0.0f, 0.0f, 1.0f);
+	v.Tangent = Vector3f(1.0f, 0.0f, 0.0f);
+	v.Bitangent = Vector3f(0.0f, 1.0f, 0.0f);
+	v.Color = { 1.0f, 1.0f, 1.0f, 1.0f };
+	return v;
+}
 
 
-	static SAabb2 OpAabb (const SGeometryScript::SOp& Op)
-	{
-		SAabb2 r;
-		r.MinX = Op.Center.x - Op.HalfExtent.x;
-		r.MaxX = Op.Center.x + Op.HalfExtent.x;
-		r.MinY = Op.Center.y - Op.HalfExtent.y;
-		r.MaxY = Op.Center.y + Op.HalfExtent.y;
-		return r;
-	}
+// A script's streams while it builds them; MakeMesh makes the mesh of them (M9a decision 3: every generator returns
+// through it).
+struct SMeshStreams
+{
+	TArray<SVertex> Vertices;
+	TArray<uint32> Indices;
+};
 
-	static bool PointInside (float X, float Y, const SAabb2& A)
-	{
-		return X >= A.MinX && X <= A.MaxX && Y >= A.MinY && Y <= A.MaxY;
-	}
 
-	static SVertex MakeVertex (float X, float Y, const SAabb2& OuterAabb)
-	{
-		const float du = OuterAabb.MaxX - OuterAabb.MinX;
-		const float dv = OuterAabb.MaxY - OuterAabb.MinY;
-		SVertex v = {};
-		v.Position = Vector3f(X, Y, 0.0f);
-		v.Uv = {
-			du > 1e-6f ? (X - OuterAabb.MinX) / du : 0.0f,
-			dv > 1e-6f ? (Y - OuterAabb.MinY) / dv : 0.0f
-		};
-		v.Normal = Vector3f(0.0f, 0.0f, 1.0f);
-		v.Tangent = Vector3f(1.0f, 0.0f, 0.0f);
-		v.Bitangent = Vector3f(0.0f, 1.0f, 0.0f);
-		v.Color = { 1.0f, 1.0f, 1.0f, 1.0f };
-		return v;
-	}
-
-	// A script's streams while it builds them; MakeMesh makes the mesh of them (M9a decision 3: every generator returns
-	// through it).
-	struct SMeshStreams
-	{
-		TArray<SVertex> Vertices;
-		TArray<uint32> Indices;
-	};
-
-	SMesh Finish (const SMeshStreams& Streams)
-	{
-		return MakeMesh(std::span<const SVertex>(Streams.Vertices.GetData(), Streams.Vertices.Count()),
-			std::span<const uint32>(Streams.Indices.GetData(), Streams.Indices.Count()));
-	}
+SMesh Finish (const SMeshStreams& Streams)
+{
+	return MakeMesh(
+		std::span<const SVertex>(Streams.Vertices.GetData(), Streams.Vertices.Count()),
+		std::span<const uint32>(Streams.Indices.GetData(), Streams.Indices.Count()));
+}
 }
 
 
@@ -115,9 +118,8 @@ SMesh BuildFromScript (const SGeometryScript& Script)
 	{
 		std::sort(Out.begin(), Out.end());
 		Out.erase(
-			std::unique(
-				Out.begin(), Out.end(),
-				[Epsilon] (float A, float B) { return std::fabs(A - B) < Epsilon; }), Out.end());
+			std::unique(Out.begin(), Out.end(), [Epsilon] (float A, float B) { return std::fabs(A - B) < Epsilon; }),
+			Out.end());
 	};
 
 	std::vector<float> xs;
@@ -213,16 +215,20 @@ SMesh BuildPortalQuad (const Vector3f& Edge1, const Vector3f& Edge2, const Vecto
 	for (uint32 k = 0; k < 4u; ++k)
 	{
 		SVertex v = {};
-		v.Position  = corners[k];
-		v.Uv        = uvs[k];
-		v.Normal    = Normal;
-		v.Tangent   = Edge1;
+		v.Position = corners[k];
+		v.Uv = uvs[k];
+		v.Normal = Normal;
+		v.Tangent = Edge1;
 		v.Bitangent = Edge2;
-		v.Color     = { 1.0f, 1.0f, 1.0f, 1.0f };
+		v.Color = { 1.0f, 1.0f, 1.0f, 1.0f };
 		V.Add(v);
 	}
-	I.Add(0u); I.Add(1u); I.Add(2u);
-	I.Add(0u); I.Add(2u); I.Add(3u);
+	I.Add(0u);
+	I.Add(1u);
+	I.Add(2u);
+	I.Add(0u);
+	I.Add(2u);
+	I.Add(3u);
 
 
 	return Finish(result);

@@ -25,15 +25,29 @@ namespace walktest
 {
 using namespace frt;
 
-enum class EDamage : uint8 { Kinetic, Fire, Shock };
-enum class EModes : uint16 { None = 0, Single = 1u << 0u, Burst = 1u << 1u, Auto = 1u << 2u };
+enum class EDamage : uint8
+{
+	Kinetic,
+	Fire,
+	Shock
+};
+
+enum class EModes : uint16
+{
+	None = 0,
+	Single = 1u << 0u,
+	Burst = 1u << 1u,
+	Auto = 1u << 2u
+};
 FRT_DECLARE_FLAG_ENUM(EModes)
 inline constexpr EModes BurstAndAuto = static_cast<EModes>(6u);   // flag enums have no operator| (Enum.h: SFlags)
+
 
 struct STarget
 {
 	int32 Value = 0;
 };
+
 
 struct SRow
 {
@@ -42,11 +56,13 @@ struct SRow
 	FString Caliber;
 };
 
+
 struct SRecoil
 {
 	float Pitch = 1.f;
 	float Yaw = 2.f;
 };
+
 
 struct SFireMode
 {
@@ -55,11 +71,13 @@ struct SFireMode
 	int32 Burst = 0;
 };
 
+
 struct SHealth
 {
 	float Current = 100.f;
 	float Max = 100.f;
 };
+
 
 struct SLoadout
 {
@@ -87,18 +105,22 @@ struct SLoadout
 	TStringMap<SHealth> Parts;
 };
 
+
 inline constexpr const char* TargetGuid = "2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50";
 inline constexpr const char* TableGuid = "1b2c3d4e5f604182a3b4c5d6e7f80912";
 inline constexpr const char* IconGuid = "5a6b7c8d9e0f41a2b3c4d5e6f7a8b9c0";
 }
 
-FRT_DECLARE_ENUM_REFLECTION(walktest::EDamage,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	walktest::EDamage,
 	FRT_ENUM_ENTRY(walktest::EDamage, Kinetic),
 	FRT_ENUM_ENTRY(walktest::EDamage, Fire),
 	FRT_ENUM_ENTRY(walktest::EDamage, Shock));
 FRT_DECLARE_TYPE(walktest::EDamage, "WalkTest.Damage");
 
-FRT_DECLARE_ENUM_REFLECTION(walktest::EModes,
+FRT_DECLARE_ENUM_REFLECTION(
+	walktest::EModes,
 	FRT_ENUM_ENTRY(walktest::EModes, Single),
 	FRT_ENUM_ENTRY(walktest::EModes, Burst),
 	FRT_ENUM_ENTRY(walktest::EModes, Auto));
@@ -150,12 +172,14 @@ inline assets::SAssetId64 IconId ()
 	return assets::MakeAssetId64(IconRef().Id);
 }
 
+
 // A hard and a soft reference, null in C++ (M6 decision 7: no C++ default holds a reference; KitDefaults sets them).
 struct SGear
 {
 	assets::TAssetRef<STarget> Hard;
 	assets::TSoftAssetRef<STarget> Soft;
 };
+
 
 // A table row whose containers and optional have C++ defaults that are not empty: the C++ defaults layer of the merge
 // (keyed arrays and string maps merge with their default entries per key) and the null rule. Its references are null in
@@ -172,6 +196,7 @@ struct SKit
 	SGear Gear;
 };
 
+
 // A struct that reaches itself (EmitDocument at any depth).
 struct STreeNode
 {
@@ -181,6 +206,7 @@ struct STreeNode
 	TArray<STreeNode> Children;
 };
 }
+
 
 FRT_DECLARE_TYPE(walktest::SGear, "WalkTest.Gear");
 FRT_DECLARE_TYPE(walktest::SKit, "WalkTest.Kit");
@@ -207,8 +233,10 @@ namespace walktest
 // The walker test types in the process-wide registry for a scope (after FRT_TEST_MEMORY_POOL: TArray fields).
 struct SWalkTypes
 {
-	test::CScopedTestTypes Types { test::TypeDescOf<SLoadout>(), test::TypeDescOf<SRow>(), test::TypeDescOf<STarget>(),
-		test::TypeDescOf<SKit>(), test::TypeDescOf<STreeNode>() };
+	test::CScopedTestTypes Types {
+		test::TypeDescOf<SLoadout>(), test::TypeDescOf<SRow>(), test::TypeDescOf<STarget>(), test::TypeDescOf<SKit>(),
+		test::TypeDescOf<STreeNode>()
+	};
 	reflect::TypeId Loadout = test::CScopedTestTypes::Find<SLoadout>();
 	reflect::TypeId Row = test::CScopedTestTypes::Find<SRow>();
 	reflect::TypeId Target = test::CScopedTestTypes::Find<STarget>();
@@ -227,10 +255,11 @@ public:
 
 	void AddRow (const assets::SArchiveRef& Ref)
 	{
-		Rows.emplace_back(assets::SRowKey { assets::MakeAssetId64(assets::SAssetId { Ref.Id.Guid, 0u }), Ref.Id.SubId }, Ref);
+		Rows.emplace_back(
+			assets::SRowKey { assets::MakeAssetId64(assets::SAssetId { Ref.Id.Guid, 0u }), Ref.Id.SubId }, Ref);
 	}
 
-	bool AssetToText (assets::SAssetId64 Id, assets::SArchiveRef& Out) const override
+	virtual bool AssetToText (assets::SAssetId64 Id, assets::SArchiveRef& Out) const override
 	{
 		for (const auto& [id, ref] : Assets)
 		{
@@ -243,7 +272,7 @@ public:
 		return false;
 	}
 
-	bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
+	virtual bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
 	{
 		for (const auto& [key, ref] : Rows)
 		{
@@ -261,6 +290,7 @@ private:
 	std::vector<std::pair<assets::SRowKey, assets::SArchiveRef>> Rows;
 };
 
+
 // M6's builder's side of tree -> cooked, recorded: every import with its flags, an import table in first-seen order,
 // the bulk blocks.
 struct SRecordingSink final : reflect::SCookSink
@@ -271,7 +301,7 @@ struct SRecordingSink final : reflect::SCookSink
 	uint32 BulkEnds = 0u;
 	uint32 LastBulkCount = 0u;
 
-	uint32 ImportIndex (assets::SAssetId64 Target, assets::EDepFlags Flags) override
+	virtual uint32 ImportIndex (assets::SAssetId64 Target, assets::EDepFlags Flags) override
 	{
 		Calls.emplace_back(Target, Flags);
 		for (uint32 i = 0u; i < Imports.size(); ++i)
@@ -285,14 +315,15 @@ struct SRecordingSink final : reflect::SCookSink
 		return static_cast<uint32>(Imports.size() - 1u);
 	}
 
-	void BeginBulk (uint32 Count) override
+	virtual void BeginBulk (uint32 Count) override
 	{
 		++BulkBegins;
 		LastBulkCount = Count;
 	}
 
-	void EndBulk () override { ++BulkEnds; }
+	virtual void EndBulk () override { ++BulkEnds; }
 };
+
 
 inline reflect::CDataTree Parse (FStringView Text)
 {
@@ -318,8 +349,8 @@ inline std::vector<uint8> Fingerprint (reflect::TypeId Type, const void* Value)
 	};
 	std::vector<uint8> bytes;
 	const reflect::cooked::SReferenceSink sink { nullptr, &SIdSink::Import };
-	EXPECT_TRUE(reflect::cooked::WriteValue(reflect::CTypeRegistry::Get(), Type, Value, reflect::cooked::EVariant::Dev, sink,
-		bytes));
+	EXPECT_TRUE(reflect::cooked::WriteValue(
+		reflect::CTypeRegistry::Get(), Type, Value, reflect::cooked::EVariant::Dev, sink, bytes));
 	return bytes;
 }
 

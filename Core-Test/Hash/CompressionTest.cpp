@@ -36,8 +36,10 @@ std::vector<uint8> MakeCompressible (size_t Length)
 // literals, the paths a real asset's frame takes, where MakeCompressible is mostly long repeats.
 std::vector<uint8> MakeWords (size_t Length)
 {
-	constexpr char words[][16] = { "mesh", "texture", "material", "shader", "scene", "light", "camera", "sound",
-		"font", "level", "actor", "prefab", "Ґанок", "світло", "0.25", "1024" };
+	constexpr char words[][16] = {
+		"mesh", "texture", "material", "shader", "scene", "light", "camera", "sound", "font", "level", "actor",
+		"prefab", "Ґанок", "світло", "0.25", "1024"
+	};
 	std::vector<uint8> bytes;
 	bytes.reserve(Length + sizeof(words[0]));
 	uint64 state = 0x2545F4914F6CDD1Dull;
@@ -57,7 +59,12 @@ std::vector<uint8> MakeWords (size_t Length)
 // A zstd frame written by hand (RFC 8878): ContentSize bytes of Byte as RLE blocks of 128 KiB (4 bytes
 // each, so a GiB is a 32 KiB frame), the content size recorded or not, a window of 2^WindowLog (128 KiB;
 // 17 to 31). BlockType 3 makes every block of the reserved type, which zstd refuses.
-std::vector<uint8> MakeRleFrame (uint64 ContentSize, bool bRecordSize, uint8 Byte, uint32 BlockType = 1u, uint32 WindowLog = 17u)
+std::vector<uint8> MakeRleFrame (
+	uint64 ContentSize,
+	bool bRecordSize,
+	uint8 Byte,
+	uint32 BlockType = 1u,
+	uint32 WindowLog = 17u)
 {
 	std::vector<uint8> frame = { 0x28u, 0xB5u, 0x2Fu, 0xFDu };
 	frame.push_back(bRecordSize ? uint8 { 0xC0u } : uint8 { 0x00u });   // 8-byte content size, or none; a window descriptor
@@ -102,7 +109,8 @@ std::vector<uint8> MakeIncompressible (size_t Length)
 
 TEST(CompressionTest, RoundTripRestoresTheBytes)
 {
-	for (const std::vector<uint8>& input : { MakeCompressible(1u << 20u), MakeIncompressible(100000u), MakeCompressible(1u) })
+	for (const std::vector<uint8>& input :
+		{ MakeCompressible(1u << 20u), MakeIncompressible(100000u), MakeCompressible(1u) })
 	{
 		const std::vector<uint8> frame = compression::CompressZstd(input);
 		ASSERT_FALSE(frame.empty());
@@ -133,7 +141,8 @@ TEST(CompressionTest, OutputIsDeterministic)
 	const std::vector<uint8> input = MakeCompressible(300000u);
 	for (const int32 level : { -5, 1, compression::DefaultZstdLevel, 9, 19 })
 	{
-		EXPECT_EQ(compression::CompressZstd(input, level), compression::CompressZstd(input, level)) << "level " << level;
+		EXPECT_EQ(compression::CompressZstd(input, level), compression::CompressZstd(input, level))
+			<< "level " << level;
 	}
 	// Out-of-range levels are clamped, not refused.
 	const std::vector<uint8> clamped = compression::CompressZstd(input, 1000);
@@ -147,7 +156,12 @@ TEST(CompressionTest, OutputIsDeterministic)
 // re-freeze is a cooked-output change.
 TEST(CompressionTest, FramesAreFrozen)
 {
-	enum class EInput { Compressible, Words, Incompressible };
+	enum class EInput
+	{
+		Compressible,
+		Words,
+		Incompressible
+	};
 	struct SFrozenFrame
 	{
 		EInput Input;
@@ -157,8 +171,7 @@ TEST(CompressionTest, FramesAreFrozen)
 		FStringLiteral FrameHash;   // BLAKE3-160 of the frame
 	};
 	constexpr int32 defaultLevel = compression::DefaultZstdLevel;
-	constexpr SFrozenFrame frozen[] =
-	{
+	constexpr SFrozenFrame frozen[] = {
 		{ EInput::Compressible, 300000u, defaultLevel, 516u, "822e30f803db34e1f8fcb64809cb03f18179da12" },
 		{ EInput::Compressible, 300000u, 19, 414u, "f166cf76c9e7c7b5371b38a4740b33f5aa6bb2fc" },
 		{ EInput::Words, 300000u, defaultLevel, 54517u, "9da431ff0268c9864d632be9826e91f6b40145e7" },
@@ -168,13 +181,14 @@ TEST(CompressionTest, FramesAreFrozen)
 	for (const SFrozenFrame& expected : frozen)
 	{
 		const std::vector<uint8> input = expected.Input == EInput::Compressible ? MakeCompressible(expected.InputSize)
-			: expected.Input == EInput::Words ? MakeWords(expected.InputSize) : MakeIncompressible(expected.InputSize);
+			: expected.Input == EInput::Words ? MakeWords(expected.InputSize)
+			: MakeIncompressible(expected.InputSize);
 		const std::vector<uint8> frame = compression::CompressZstd(input, expected.Level);
 		EXPECT_EQ(frame.size(), expected.FrameSize) << input.size() << " bytes, level " << expected.Level;
-		EXPECT_EQ(hash::HashContent(frame).ToString(), expected.FrameHash) << input.size() << " bytes, level "
-			<< expected.Level;
-		EXPECT_EQ(compression::DecompressZstd(frame, input.size()), input) << input.size() << " bytes, level "
-			<< expected.Level;
+		EXPECT_EQ(hash::HashContent(frame).ToString(), expected.FrameHash)
+			<< input.size() << " bytes, level " << expected.Level;
+		EXPECT_EQ(compression::DecompressZstd(frame, input.size()), input)
+			<< input.size() << " bytes, level " << expected.Level;
 	}
 }
 
@@ -195,7 +209,7 @@ TEST(CompressionTest, DamagedFramesAreRefused)
 
 	EXPECT_FALSE(compression::DecompressZstd({}, input.size()));
 	EXPECT_FALSE(compression::DecompressZstd(all.first(all.size() - 1u), input.size()));   // truncated
-	EXPECT_FALSE(compression::DecompressZstd(all.first(4u), input.size()));               // magic only
+	EXPECT_FALSE(compression::DecompressZstd(all.first(4u), input.size()));                // magic only
 
 	std::vector<uint8> trailing = frame;
 	trailing.push_back(0u);
@@ -243,12 +257,14 @@ TEST(CompressionTest, APrefixIsTheFirstBytesOfAFrameWholeOrCutShort)
 	// a prefix of the content; a compressed block is decoded whole, so a frame cut inside its first one gives none.
 	const std::vector<uint8> noise = MakeIncompressible(400000u);
 	const std::vector<uint8> rawFrame = compression::CompressZstd(noise);
-	const std::optional<std::vector<uint8>> cut = compression::DecompressZstdPrefix(std::span<const uint8>(rawFrame).first(200000u), noise.size());
+	const std::optional<std::vector<uint8>> cut =
+		compression::DecompressZstdPrefix(std::span<const uint8>(rawFrame).first(200000u), noise.size());
 	ASSERT_TRUE(cut.has_value());
 	EXPECT_GE(cut->size(), 128u * 1024u);
 	EXPECT_LT(cut->size(), noise.size());
 	EXPECT_TRUE(std::equal(cut->begin(), cut->end(), noise.begin()));
-	const std::optional<std::vector<uint8>> inside = compression::DecompressZstdPrefix(std::span<const uint8>(frame).first(100u), 64u);
+	const std::optional<std::vector<uint8>> inside =
+		compression::DecompressZstdPrefix(std::span<const uint8>(frame).first(100u), 64u);
 	ASSERT_TRUE(inside.has_value());
 	EXPECT_TRUE(inside->empty());
 	const std::optional<std::vector<uint8>> none = compression::DecompressZstdPrefix(frame, 0u);
@@ -272,7 +288,9 @@ TEST(CompressionTest, APrefixOfABombFrameStopsAtMaxBytes)
 	for (const bool bRecord : { true, false })
 	{
 		const uint64 size = 3u * 128u * 1024u + 5u;
-		EXPECT_EQ(compression::DecompressZstd(MakeRleFrame(size, bRecord, 0x5Au), size), std::vector<uint8>(size, 0x5Au)) << bRecord;
+		EXPECT_EQ(
+			compression::DecompressZstd(MakeRleFrame(size, bRecord, 0x5Au), size), std::vector<uint8>(size, 0x5Au))
+			<< bRecord;
 	}
 
 	// A GiB of one byte in a 32 KiB frame, its size recorded or not: a prefix decode stops at MaxBytes, in room of MaxBytes.
@@ -286,7 +304,8 @@ TEST(CompressionTest, APrefixOfABombFrameStopsAtMaxBytes)
 			ASSERT_TRUE(prefix.has_value()) << bRecord << " " << maxBytes;
 			EXPECT_EQ(prefix->size(), maxBytes) << bRecord;
 			EXPECT_LE(prefix->capacity(), maxBytes) << bRecord;
-			EXPECT_TRUE(std::all_of(prefix->begin(), prefix->end(), [] (uint8 Byte) { return Byte == 0x5Au; })) << bRecord;
+			EXPECT_TRUE(std::all_of(prefix->begin(), prefix->end(), [] (uint8 Byte) { return Byte == 0x5Au; }))
+				<< bRecord;
 		}
 	}
 }
@@ -303,6 +322,9 @@ TEST(CompressionTest, APrefixAllocatesNoWindowWhateverTheFrameClaims)
 		ASSERT_TRUE(compression::DecompressZstdPrefix(claims, 64u).has_value()) << bRecord;
 		EXPECT_EQ(*compression::DecompressZstdPrefix(claims, 64u), std::vector<uint8>(64u, 0x33u)) << bRecord;
 		const std::vector<uint8> atTheLimit = MakeRleFrame(3u * 128u * 1024u, bRecord, 0x44u, 1u, 27u);
-		EXPECT_EQ(compression::DecompressZstdPrefix(atTheLimit, 64u), std::optional<std::vector<uint8>>(std::vector<uint8>(64u, 0x44u))) << bRecord;
+		EXPECT_EQ(
+			compression::DecompressZstdPrefix(atTheLimit, 64u),
+			std::optional<std::vector<uint8>>(std::vector<uint8>(64u, 0x44u)))
+			<< bRecord;
 	}
 }

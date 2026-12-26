@@ -27,7 +27,8 @@ namespace
 uint32 CountWithCode (const CRegistryView& View, FStringView Subject, uint32 Code)
 {
 	uint32 count = 0u;
-	View.ForEachDiagnosticAt(Subject, [&] (EProblemSource, const SDiagnostic& Diagnostic) { count += Diagnostic.Code == Code ? 1u : 0u; });
+	View.ForEachDiagnosticAt(
+		Subject, [&] (EProblemSource, const SDiagnostic& Diagnostic) { count += Diagnostic.Code == Code ? 1u : 0u; });
 	return count;
 }
 
@@ -64,13 +65,20 @@ TEST(RegistryStoreTest, ACommitAddsFoldersFilesRecordsSubEntriesAndTags)
 	delta.FileUpserts.push_back(MakeFile("/Project/Models/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Models/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Tags.push_back(MakeIntTag("MeshCount", 2));
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None,
-		{ MakeIntTag("VertexCount", 300) } });
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Armature/Head", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Body",
+		MakeSubId("mesh:Body"),
+		reflect::core_types::Get().Mesh,
+		ERecordFlags::None,
+		{ MakeIntTag("VertexCount", 300) }
+	});
+	model.SubEntries.push_back(
+		SSubEntryDecl { "mesh:Armature/Head", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	model.RuleLabels = { "Hero", "Characters" };
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/Input/Map.frtinputmap"));
-	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
+	SRecordUpsert map =
+		MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	map.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName("Jump") });
 	map.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName("Fire") });
 	map.Flags = ERecordFlags::Primary;
@@ -201,8 +209,11 @@ TEST(RegistryStoreTest, AFolderRemoveDropsEverythingAtOrBelowIt)
 	AddTexture(delta, "/Project/Env/Trees/Oak.png");
 	AddTexture(delta, "/Project/Envy.png");   // a sibling that shares the prefix
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "/Project/Env/Trees", 7u });
-	delta.Problems.push_back(SProblemsSet { "/Project/Env/Trees/Oak.png", EProblemSource::Scan, { MakeScanWarning("/Project/Env/Trees/Oak.png", "long") } });
-	delta.Problems.push_back(SProblemsSet { "/Project/Envy.png", EProblemSource::Scan, { MakeScanWarning("/Project/Envy.png", "long") } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/Env/Trees/Oak.png", EProblemSource::Scan, { MakeScanWarning("/Project/Env/Trees/Oak.png", "long") }
+	});
+	delta.Problems.push_back(
+		SProblemsSet { "/Project/Envy.png", EProblemSource::Scan, { MakeScanWarning("/Project/Envy.png", "long") } });
 	store.Commit(std::move(delta));
 	ASSERT_TRUE(store.Live().FindRuleFile("Project", "/Project/Env/Trees").has_value());
 
@@ -276,7 +287,8 @@ TEST(RegistryStoreTest, EdgesResolveTheSameInEitherCommitOrder)
 		AddTexture(textures, "/Project/T/a.png");
 		AddTexture(textures, "/Project/T/b.png");
 		SRegistryDelta materials;
-		AddMaterial(materials, "/Project/M/m.frtmat.yml", { "/Project/T/a.png", "/Project/T/b.png", "/Project/T/missing.png" });
+		AddMaterial(
+			materials, "/Project/M/m.frtmat.yml", { "/Project/T/a.png", "/Project/T/b.png", "/Project/T/missing.png" });
 		if (bTexturesFirst)
 		{
 			store.Commit(std::move(textures));
@@ -292,9 +304,11 @@ TEST(RegistryStoreTest, EdgesResolveTheSameInEitherCommitOrder)
 	const FString texturesFirst = build(true);
 	const FString materialsFirst = build(false);
 	EXPECT_EQ(texturesFirst, materialsFirst);
-	EXPECT_TRUE(texturesFirst.View().Contains("edge /Project/T/missing.png sub=0000000000000000 flags=Build|Path field=albedo.texture Unresolved"))
+	EXPECT_TRUE(texturesFirst.View().Contains(
+		"edge /Project/T/missing.png sub=0000000000000000 flags=Build|Path field=albedo.texture Unresolved"))
 		<< texturesFirst.CStr();
-	EXPECT_TRUE(texturesFirst.View().Contains("edge /Project/T/a.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved"))
+	EXPECT_TRUE(texturesFirst.View().Contains(
+		"edge /Project/T/a.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved"))
 		<< texturesFirst.CStr();
 
 	CRegistryStore store;
@@ -381,7 +395,7 @@ TEST(RegistryStoreTest, TwoFilesEqualUnderTheFoldMakeEdgesAndLookupsFailWithPath
 	EXPECT_TRUE(view.FindFileExact("/Project/T/rock.png").has_value());
 	EXPECT_NE(*view.FindFileExact("/Project/T/Rock.png"), *view.FindFileExact("/Project/T/rock.png"));
 	EXPECT_EQ(view.FindFile("/Project/T/Rock.png"), view.FindFileExact("/Project/T/Rock.png"));   // exact wins
-	EXPECT_FALSE(view.FindFile("/Project/T/ROCK.png").has_value());                                // two match
+	EXPECT_FALSE(view.FindFile("/Project/T/ROCK.png").has_value());                               // two match
 
 	SDiagnostic error;
 	EXPECT_FALSE(view.FindByPath("/Project/T/rock.png", &error).has_value());
@@ -425,9 +439,12 @@ TEST(RegistryStoreTest, LookupsFindAPathWhoseFoldIsAsciiInEitherSpelling)
 	ASSERT_NE(FindRecord(view, kelvinPath), FindRecord(view, "/Project/T/Kettle.png"));
 
 	SDiagnostic notice;
-	EXPECT_EQ(view.FindByPath("/project/t/KILN.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
+	EXPECT_EQ(
+		view.FindByPath("/project/t/KILN.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
 	EXPECT_EQ(notice.Code, Ref006);
-	EXPECT_EQ(view.FindByPath("/Project/T/\xE2\x84\xAA" "ettle.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, "/Project/T/Kettle.png"));
+	EXPECT_EQ(
+		view.FindByPath("/Project/T/\xE2\x84\xAA" "ettle.png", nullptr, &notice).value_or(SRecordId {}),
+		FindRecord(view, "/Project/T/Kettle.png"));
 	EXPECT_EQ(notice.Code, Ref006);
 	EXPECT_EQ(view.FindByPath(kelvinPath, nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
 	EXPECT_EQ(notice.Code, 0u);
@@ -502,7 +519,7 @@ TEST(RegistryStoreTest, AMountWhoseCaseRuleChangedIsReindexed)
 	EXPECT_TRUE(view.FindFile("/Project/T/Rock.png").has_value());
 	EXPECT_TRUE(view.FindFolder("/Project/T").has_value());
 	EXPECT_TRUE(view.FindFolder("/Project").has_value());
-	EXPECT_EQ(CountWithCode(view, "/Project", 0u), 0u);   // a changed volume, not a contract violation
+	EXPECT_EQ(CountWithCode(view, "/Project", 0u), 0u);               // a changed volume, not a contract violation
 	EXPECT_TRUE(FindRecord(view, "/Project/t/rock.png").IsValid());   // records stay under the portable fold
 
 	SRegistryDelta insensitive;
@@ -575,7 +592,8 @@ TEST(RegistryStoreTest, ARecordKeepsOneEdgePerTargetSubAndFlags)
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTexture(delta, "/Project/T/a.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	SRecordUpsert material =
+		MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	material.Edges.push_back(MakePathEdge("/Project/T/a.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 	material.Edges.push_back(MakePathEdge("/Project/T/a.png", EDepFlags::Build | EDepFlags::Path, "emissive.texture"));
 	material.Edges.push_back(MakePathEdge("/Project/T/a.png", EDepFlags::Hard, "preview"));
@@ -597,7 +615,8 @@ TEST(RegistryStoreTest, LabelledTargetsResolveToSubEntriesAndHashesInFolderNames
 	SRegistryDelta delta = MakeMountsDelta();
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	delta.RecordUpserts.push_back(std::move(model));
 	AddTexture(delta, "/Project/C#/x.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/User.frtmat.yml"));
@@ -681,7 +700,8 @@ TEST(RegistryStoreTest, ClosuresAndWhyReferencedFollowResolvedEdges)
 	AddMaterial(delta, "/Project/M/m.frtmat.yml", { "/Project/T/a.png" });
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	SEdgeDecl edge = MakePathEdge("/Project/M/m.frtmat.yml");
 	edge.FromSub = MakeSubId("material:Skin");
 	model.Edges.push_back(edge);
@@ -736,8 +756,10 @@ TEST(RegistryStoreTest, AFileAndItsSubEntriesAreOneNodeForEveryTraversal)
 	AddTexture(delta, "/Project/Hero.bin");   // stands in for a buffer with a record of its own
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	model.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path, "buffers[0].uri"));
 	SEdgeDecl skinEdge = MakePathEdge("/Project/T/skin.png", EDepFlags::Hard);
 	skinEdge.FromSub = MakeSubId("material:Skin");
@@ -803,7 +825,8 @@ TEST(RegistryStoreTest, AFileAndItsSubEntriesAreOneNodeForEveryTraversal)
 				EXPECT_EQ(contains(closure, to), contains(referencers, from)) << from.Value << " -> " << to.Value;
 				if (follow == EDepFlags {})
 				{
-					EXPECT_EQ(contains(closure, to), view.WhyReferenced(from, to, chain)) << from.Value << " -> " << to.Value;
+					EXPECT_EQ(contains(closure, to), view.WhyReferenced(from, to, chain))
+						<< from.Value << " -> " << to.Value;
 				}
 			}
 		}
@@ -813,6 +836,7 @@ TEST(RegistryStoreTest, AFileAndItsSubEntriesAreOneNodeForEveryTraversal)
 
 // ---------------- Garbage and compaction ----------------
 
+
 namespace
 {
 SRecordUpsert MakeHero (uint32 Variant, int64 Vertices)
@@ -820,23 +844,32 @@ SRecordUpsert MakeHero (uint32 Variant, int64 Vertices)
 	SRecordUpsert record = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	record.RuleLabels = { "Hero", "Characters" };
 	record.Companions = { "/Project/Hero.bin" };
-	record.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
+	record.Edges.push_back(
+		MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 	record.Tags = { MakeIntTag("MeshCount", 2) };
-	record.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:Body{}", Variant), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None,
-		{ MakeIntTag("VertexCount", Vertices) } });
-	record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	record.SubEntries.push_back(SSubEntryDecl {
+		FString::Format("mesh:Body{}", Variant),
+		0u,
+		reflect::core_types::Get().Mesh,
+		ERecordFlags::None,
+		{ MakeIntTag("VertexCount", Vertices) }
+	});
+	record.SubEntries.push_back(
+		SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	return record;
 }
 
 SRecordUpsert MakeInputMap (std::initializer_list<FStringView> Actions)
 {
-	SRecordUpsert record = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
+	SRecordUpsert record =
+		MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	for (const FStringView action : Actions)
 	{
 		record.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName(action) });
 	}
 	return record;
 }
+
 
 struct SPoolSizes
 {
@@ -850,13 +883,18 @@ struct SPoolSizes
 	bool operator== (const SPoolSizes&) const = default;
 };
 
+
 SPoolSizes GetPoolSizes (const CRegistryView& View)
 {
 	const SRegistryTables& tables = GetTables(View);
-	return SPoolSizes { tables.SubEntries.Owner.Size(), tables.Types[reflect::core_types::Get().Mesh].Records.Size(), tables.Labels.Size(),
-		tables.Companions.Size(), tables.Paths.Size(), tables.Types[reflect::core_types::Get().InputActionMap].Columns[0].Multi.Size() };
+	return SPoolSizes {
+		tables.SubEntries.Owner.Size(), tables.Types[reflect::core_types::Get().Mesh].Records.Size(),
+		tables.Labels.Size(), tables.Companions.Size(), tables.Paths.Size(),
+		tables.Types[reflect::core_types::Get().InputActionMap].Columns[0].Multi.Size()
+	};
 }
 }
+
 
 TEST(RegistryStoreTest, ReUpsertsOfTheSameStructureReuseEveryRowAndPool)
 {
@@ -881,13 +919,14 @@ TEST(RegistryStoreTest, ReUpsertsOfTheSameStructureReuseEveryRowAndPool)
 	const CRegistryView& view = store.Live();
 	EXPECT_EQ(GetPoolSizes(view), initial);
 	EXPECT_EQ(GetTables(view).GarbagePoolItems, 0u);
-	EXPECT_EQ(GetTables(view).Graph.GarbageEdges, 0u);         // the unchanged edge stays where it is
+	EXPECT_EQ(GetTables(view).Graph.GarbageEdges, 0u);   // the unchanged edge stays where it is
 	EXPECT_EQ(GetTables(view).Graph.OverflowEdges.Size(), 1u);
 	STagValue vertices;
 	ASSERT_TRUE(view.GetTag(FindRecord(view, "/Project/Hero.gltf#mesh:Body0"), "VertexCount", vertices));
 	EXPECT_EQ(vertices.AsInt64(), 119);
 	std::vector<FString> labels;
-	view.ForEachLabel(FindRecord(view, "/Project/Hero.gltf"), [&] (FStringView Label, bool) { labels.push_back(FString(Label)); });
+	view.ForEachLabel(
+		FindRecord(view, "/Project/Hero.gltf"), [&] (FStringView Label, bool) { labels.push_back(FString(Label)); });
 	EXPECT_EQ(labels, (std::vector<FString> { "Hero", "Characters" }));
 	SFileData bin;
 	ASSERT_TRUE(view.GetFile(*view.FindFileExact("/Project/Hero.bin"), bin));
@@ -948,7 +987,8 @@ TEST(RegistryStoreTest, ACompactionReclaimsDeadRowsAndPoolsAndRenumbersSubEntrie
 	EXPECT_EQ(view.Find(data.Id64), body);
 	EXPECT_EQ(view.Find(data.Id), body);
 	std::vector<FString> actions;
-	view.ForEachTagValue(FindRecord(view, "/Project/Input/Map.frtinputmap"), "Actions.Name",
+	view.ForEachTagValue(
+		FindRecord(view, "/Project/Input/Map.frtinputmap"), "Actions.Name",
 		[&] (const STagValue& Value) { actions.push_back(Value.Text); });
 	EXPECT_EQ(actions, (std::vector<FString> { "Jump", "Action10" }));
 
@@ -972,7 +1012,9 @@ TEST(RegistryStoreTest, EnoughDeadRowsMakeACompactionDueAndCommitsNeverRunIt)
 		SRecordUpsert model = MakeRecord("/Project/Big.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 		for (uint32 i = 0u; i < 64u; ++i)
 		{
-			model.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:R{}_{}", round, i), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+			model.SubEntries.push_back(SSubEntryDecl {
+				FString::Format("mesh:R{}_{}", round, i), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {}
+			});
 		}
 		SRegistryDelta change;
 		change.RecordUpserts.push_back(std::move(model));
@@ -1062,7 +1104,9 @@ TEST(RegistryStoreTest, EdgesToCompanionsAreSatisfiedInEitherCommitOrder)
 	const auto model = [] (bool bNamesCompanion)
 	{
 		SRecordUpsert record = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-		record.Edges = { MakePathEdge("/Project/hero.BIN", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers.0.uri") };
+		record.Edges = {
+			MakePathEdge("/Project/hero.BIN", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers.0.uri")
+		};
 		if (bNamesCompanion)
 		{
 			record.Companions = { "/Project/Hero.bin" };
@@ -1096,7 +1140,11 @@ TEST(RegistryStoreTest, EdgesToCompanionsAreSatisfiedInEitherCommitOrder)
 		EXPECT_FALSE(HasAnyFlags(edge.Flags, EDepFlags::Unresolved)) << bFileFirst;
 		EXPECT_TRUE(edge.bCompanion) << bFileFirst;
 		EXPECT_FALSE(edge.To.IsValid()) << bFileFirst;
-		EXPECT_TRUE(Dump(store.Live()).View().Contains("edge /Project/hero.BIN sub=0000000000000000 flags=Build|Declared|Path field=buffers.0.uri Companion"))
+		EXPECT_TRUE(
+			Dump(store.Live())
+				.View()
+				.Contains(
+					"edge /Project/hero.BIN sub=0000000000000000 flags=Build|Declared|Path field=buffers.0.uri Companion"))
 			<< Dump(store.Live()).CStr();
 		if (!bFileFirst)
 		{
@@ -1146,8 +1194,8 @@ TEST(RegistryStoreTest, FolderIntervalsAreRecomputedAfterAFolderIsAddedMidMount)
 	store.Commit(std::move(delta));
 
 	SRegistryDelta add;
-	add.FolderUpserts.push_back(SFolderUpsert { "/Project/C" });          // between b and D under the fold
-	AddTexture(add, "/Project/b/A/w.png");                                 // before b/c
+	add.FolderUpserts.push_back(SFolderUpsert { "/Project/C" });   // between b and D under the fold
+	AddTexture(add, "/Project/b/A/w.png");                         // before b/c
 	store.Commit(std::move(add));
 
 	const CRegistryView& view = store.Live();
@@ -1197,7 +1245,8 @@ TEST(RegistryStoreTest, ProblemListsAreReplacedPerSubjectAndSource)
 	CRegistryStore store;
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTexture(delta, "/Project/T/a.png");
-	delta.Problems.push_back(SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/a.png", "one") } });
+	delta.Problems.push_back(
+		SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/a.png", "one") } });
 	SDiagnostic analyze = MakeScanWarning("/Project/T/a.png", "bad header");
 	analyze.Code = 0u;
 	analyze.Severity = ESeverity::Error;
@@ -1206,7 +1255,8 @@ TEST(RegistryStoreTest, ProblemListsAreReplacedPerSubjectAndSource)
 	const auto countAll = [&] ()
 	{
 		uint32 count = 0u;
-		store.Live().ForEachDiagnostic(FindRecord(store.Live(), "/Project/T/a.png"), [&] (const SDiagnostic&) { ++count; });
+		store.Live().ForEachDiagnostic(
+			FindRecord(store.Live(), "/Project/T/a.png"), [&] (const SDiagnostic&) { ++count; });
 		return count;
 	};
 	EXPECT_EQ(countAll(), 2u);
@@ -1217,8 +1267,11 @@ TEST(RegistryStoreTest, ProblemListsAreReplacedPerSubjectAndSource)
 
 	// A new Scan list replaces the Scan list only.
 	SRegistryDelta rescan;
-	rescan.Problems.push_back(SProblemsSet { "/Project/T/a.png", EProblemSource::Scan,
-		{ MakeScanWarning("/Project/T/a.png", "two"), MakeScanWarning("/Project/T/a.png", "three") } });
+	rescan.Problems.push_back(SProblemsSet {
+		"/Project/T/a.png",
+		EProblemSource::Scan,
+		{ MakeScanWarning("/Project/T/a.png", "two"), MakeScanWarning("/Project/T/a.png", "three") }
+	});
 	store.Commit(std::move(rescan));
 	EXPECT_EQ(countAll(), 3u);
 
@@ -1238,7 +1291,8 @@ TEST(RegistryStoreTest, ProblemListsAreReplacedPerSubjectAndSource)
 	SRegistryDelta sub;
 	sub.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	sub.RecordUpserts.push_back(std::move(model));
 	sub.Problems.push_back(SProblemsSet { "/Project/Hero.gltf#mesh:Body", EProblemSource::Analyze, { analyze } });
 	store.Commit(std::move(sub));
@@ -1323,13 +1377,15 @@ TEST(RegistryStoreTest, AProblemOnlyDeltaChangesTheRecordWhoseCountItChanges)
 	AddTexture(delta, "/Project/T/a.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	delta.RecordUpserts.push_back(std::move(model));
 	store.Commit(std::move(delta));
 	const auto changesSince = [&] (uint64 Revision)
 	{
 		std::vector<std::pair<FString, ERecordChange>> changes;
-		EXPECT_TRUE(store.ForEachChangeSince(Revision, [&] (const SRecordChange& Change) { changes.emplace_back(Change.MountPath, Change.Kind); }));
+		EXPECT_TRUE(store.ForEachChangeSince(
+			Revision, [&] (const SRecordChange& Change) { changes.emplace_back(Change.MountPath, Change.Kind); }));
 		std::sort(changes.begin(), changes.end());
 		return changes;
 	};
@@ -1343,12 +1399,19 @@ TEST(RegistryStoreTest, AProblemOnlyDeltaChangesTheRecordWhoseCountItChanges)
 	// A Scan list on the file and an Analyze list on a sub-entry: both records changed.
 	uint64 before = store.GetRevision();
 	SRegistryDelta problems;
-	problems.Problems.push_back(SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/a.png", "long") } });
-	problems.Problems.push_back(SProblemsSet { "/Project/Hero.gltf#mesh:Body", EProblemSource::Analyze,
-		{ MakeScanWarning("/Project/Hero.gltf#mesh:Body", "degenerate") } });
+	problems.Problems.push_back(
+		SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/a.png", "long") } });
+	problems.Problems.push_back(SProblemsSet {
+		"/Project/Hero.gltf#mesh:Body",
+		EProblemSource::Analyze,
+		{ MakeScanWarning("/Project/Hero.gltf#mesh:Body", "degenerate") }
+	});
 	store.Commit(std::move(problems));
-	EXPECT_EQ(changesSince(before), (std::vector<std::pair<FString, ERecordChange>> {
-		{ "/Project/Hero.gltf", ERecordChange::Modified }, { "/Project/T/a.png", ERecordChange::Modified } }));
+	EXPECT_EQ(
+		changesSince(before),
+		(std::vector<std::pair<FString, ERecordChange>> {
+			{ "/Project/Hero.gltf", ERecordChange::Modified }, { "/Project/T/a.png", ERecordChange::Modified }
+		}));
 	EXPECT_TRUE(HasAnyFlags(record("/Project/T/a.png").Flags, ERecordFlags::HasProblems));
 	EXPECT_EQ(record("/Project/T/a.png").Revision, store.GetRevision());
 	EXPECT_EQ(record("/Project/Hero.gltf").Revision, store.GetRevision());
@@ -1356,7 +1419,8 @@ TEST(RegistryStoreTest, AProblemOnlyDeltaChangesTheRecordWhoseCountItChanges)
 	// The same list again changes nothing.
 	before = store.GetRevision();
 	SRegistryDelta same;
-	same.Problems.push_back(SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/a.png", "long") } });
+	same.Problems.push_back(
+		SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/a.png", "long") } });
 	store.Commit(std::move(same));
 	EXPECT_TRUE(changesSince(before).empty());
 
@@ -1365,7 +1429,9 @@ TEST(RegistryStoreTest, AProblemOnlyDeltaChangesTheRecordWhoseCountItChanges)
 	SRegistryDelta clear;
 	clear.Problems.push_back(SProblemsSet { "/Project/T/a.png", EProblemSource::Scan, {} });
 	store.Commit(std::move(clear));
-	EXPECT_EQ(changesSince(before), (std::vector<std::pair<FString, ERecordChange>> { { "/Project/T/a.png", ERecordChange::Modified } }));
+	EXPECT_EQ(
+		changesSince(before),
+		(std::vector<std::pair<FString, ERecordChange>> { { "/Project/T/a.png", ERecordChange::Modified } }));
 	EXPECT_FALSE(HasAnyFlags(record("/Project/T/a.png").Flags, ERecordFlags::HasProblems));
 }
 
@@ -1376,17 +1442,19 @@ TEST(RegistryStoreTest, ContractViolationsAreSkippedAndReported)
 {
 	CRegistryStore store;
 	SRegistryDelta delta = MakeMountsDelta();
-	delta.Mounts.push_back(MakeMount("Project", 5u));                  // a known name with another id
-	delta.Mounts.push_back(MakeMount("Plugin.Trees", ProjectMountId)); // a known id with another name
-	delta.FileUpserts.push_back(MakeFile("/Nowhere/a.png"));           // no such mount
-	delta.FileUpserts.push_back(MakeFile("/Project/../a.png"));        // malformed
+	delta.Mounts.push_back(MakeMount("Project", 5u));                    // a known name with another id
+	delta.Mounts.push_back(MakeMount("Plugin.Trees", ProjectMountId));   // a known id with another name
+	delta.FileUpserts.push_back(MakeFile("/Nowhere/a.png"));             // no such mount
+	delta.FileUpserts.push_back(MakeFile("/Project/../a.png"));          // malformed
 	delta.FileUpserts.push_back(MakeFile("/Project/a.png"));
 	SRecordUpsert record = MakeRecord("/Project/a.png");
 	record.Tags.push_back(MakeIntTag("Width", 4));
-	record.Tags.push_back(MakeIntTag("Depth", 4));                     // not a key of frt.Texture
+	record.Tags.push_back(MakeIntTag("Depth", 4));                             // not a key of frt.Texture
 	record.Tags.push_back(STagDecl { "Height", STagValue::FromBool(true) });   // wrong type
-	record.SubEntries.push_back(SSubEntryDecl { "image:a", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
-	record.SubEntries.push_back(SSubEntryDecl { "image:a", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });   // same SubId
+	record.SubEntries.push_back(
+		SSubEntryDecl { "image:a", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
+	record.SubEntries.push_back(
+		SSubEntryDecl { "image:a", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });   // same SubId
 	SEdgeDecl fromNowhere = MakePathEdge("/Project/b.png");
 	fromNowhere.FromSub = 12345u;
 	record.Edges.push_back(fromNowhere);
@@ -1439,8 +1507,12 @@ TEST(RegistryStoreTest, TheChangeRingReportsOneEntryPerRecordTouched)
 		changes.emplace_back(Change.MountPath, Change.Kind);
 	}));
 	std::sort(changes.begin(), changes.end());
-	EXPECT_EQ(changes, (std::vector<std::pair<FString, ERecordChange>> {
-		{ "/Project/a.png", ERecordChange::Modified }, { "/Project/b.png", ERecordChange::Removed }, { "/Project/c.png", ERecordChange::Added } }));
+	EXPECT_EQ(
+		changes,
+		(std::vector<std::pair<FString, ERecordChange>> {
+			{ "/Project/a.png", ERecordChange::Modified }, { "/Project/b.png", ERecordChange::Removed },
+			{ "/Project/c.png", ERecordChange::Added }
+		}));
 
 	uint32 all = 0u;
 	EXPECT_TRUE(store.ForEachChangeSince(0u, [&] (const SRecordChange&) { ++all; }));
@@ -1494,8 +1566,10 @@ TEST(RegistryStoreTest, ACompanionsFileRowChangeIsListedApartFromTheRecords)
 	const auto since = [&] (uint64 Revision)
 	{
 		SSince out;
-		EXPECT_TRUE(store.ForEachCompanionChangeSince(Revision, [&] (FStringView Path) { out.Companions.emplace_back(Path); }));
-		EXPECT_TRUE(store.ForEachChangeSince(Revision, [&] (const SRecordChange& Change) { out.Records.push_back(Change.MountPath); }));
+		EXPECT_TRUE(
+			store.ForEachCompanionChangeSince(Revision, [&] (FStringView Path) { out.Companions.emplace_back(Path); }));
+		EXPECT_TRUE(store.ForEachChangeSince(
+			Revision, [&] (const SRecordChange& Change) { out.Records.push_back(Change.MountPath); }));
 		return out;
 	};
 	const auto commit = [&] (SRegistryDelta&& Delta)
@@ -1595,10 +1669,12 @@ TEST(RegistryStoreTest, CompanionTrafficPastItsHistorysBoundDropsNoRecordChange)
 	EXPECT_EQ(store.GetLastCommitStats().RecordsChanged, 0u);
 
 	std::vector<FString> records;
-	EXPECT_TRUE(store.ForEachChangeSince(start, [&] (const SRecordChange& Change) { records.push_back(Change.MountPath); }))
+	EXPECT_TRUE(
+		store.ForEachChangeSince(start, [&] (const SRecordChange& Change) { records.push_back(Change.MountPath); }))
 		<< "no record change was dropped for the companions";
 	EXPECT_EQ(records, std::vector<FString> { FString("/Project/T/a.png") });
-	EXPECT_FALSE(store.ForEachCompanionChangeSince(start, [] (FStringView) {})) << "the companion history dropped some of the window";
+	EXPECT_FALSE(store.ForEachCompanionChangeSince(start, [] (FStringView) {}))
+		<< "the companion history dropped some of the window";
 
 	const uint64 after = store.GetRevision();
 	SRegistryDelta one;
@@ -1619,20 +1695,26 @@ TEST(RegistryStoreTest, AnExportedImageAdoptedByAFreshStoreDumpsIdentically)
 	delta.Mounts.push_back(MakeMount("Plugin.Trees", FirstPluginMountId));
 	AddTexture(delta, "/Engine/Textures/White.png");
 	AddTexture(delta, "/Project/T/Rock.png");
-	AddMaterial(delta, "/Project/M/m.frtmat.yml", { "/Engine/Textures/White.png", "/Project/t/rock.png", "/Project/T/gone.png" });
+	AddMaterial(
+		delta, "/Project/M/m.frtmat.yml",
+		{ "/Engine/Textures/White.png", "/Project/t/rock.png", "/Project/T/gone.png" });
 	AddMaterial(delta, "/Plugin.Trees/Oak.frtmat.yml", { "/Project/T/Rock.png" });
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 5u, EFileClass::Unclaimed));
 	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Companions.push_back("/Project/Hero.bin");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) }
+	});
 	model.RuleLabels = { "Hero" };
 	model.AnalyzeStamp = 0x1234u;
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "", 11u });
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "/Project/T", 12u });
 	delta.FolderUpserts.push_back(SFolderUpsert { "/Project/Empty" });
-	delta.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/Rock.png", "long") } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T/Rock.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/Rock.png", "long") }
+	});
 	store.Commit(std::move(delta));
 	const FString original = Dump(store.Live());
 
@@ -1655,6 +1737,7 @@ TEST(RegistryStoreTest, AnExportedImageAdoptedByAFreshStoreDumpsIdentically)
 	EXPECT_EQ(Dump(merged.Live()), original);
 }
 
+
 namespace
 {
 // A store with everything an image carries: three mounts (one case-sensitive), nested folders, rule files,
@@ -1668,7 +1751,9 @@ SRegistryDelta MakeRichContent ()
 	AddTexture(delta, "/Project/T/Rock.png", 1, 1);
 	AddTexture(delta, "/Project/T/rock.png", 2, 2);
 	AddTexture(delta, "/Project/T/Deep/Er/Grass.png", 8, 8);
-	AddMaterial(delta, "/Project/M/m.frtmat.yml", { "/Engine/textures/white.png", "/Project/T/ROCK.png", "/Project/T/gone.png" });
+	AddMaterial(
+		delta, "/Project/M/m.frtmat.yml",
+		{ "/Engine/textures/white.png", "/Project/T/ROCK.png", "/Project/T/gone.png" });
 	AddMaterial(delta, "/Plugin.Trees/Oak.frtmat.yml", { "/Project/T/Deep/Er/Grass.png", "/Plugin.Trees/Bark.png" });
 	AddTexture(delta, "/Plugin.Trees/Bark.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
@@ -1679,9 +1764,13 @@ SRegistryDelta MakeRichContent ()
 	model.RuleLabels = { "Hero", "Characters" };
 	model.AnalyzeStamp = 0x1234u;
 	model.Tags = { MakeIntTag("MeshCount", 1) };
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-	model.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) }
+	});
+	model.SubEntries.push_back(
+		SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.Edges.push_back(
+		MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 	SEdgeDecl skin = MakePathEdge("/Project/M/m.frtmat.yml", EDepFlags::Hard, "materials[0]");
 	skin.FromSub = MakeSubId("material:Skin");
 	model.Edges.push_back(skin);
@@ -1695,8 +1784,12 @@ SRegistryDelta MakeRichContent ()
 	model.Edges.push_back(missingId);
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/Input/Map.frtinputmap"));
-	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-	map.Tags = { STagDecl { "Actions.Name", STagValue::FromName("Jump") }, STagDecl { "Actions.Name", STagValue::FromName("Fire") } };
+	SRecordUpsert map =
+		MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
+	map.Tags = {
+		STagDecl { "Actions.Name", STagValue::FromName("Jump") },
+		STagDecl { "Actions.Name", STagValue::FromName("Fire") }
+	};
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	delta.RecordUpserts.push_back(std::move(map));
@@ -1707,9 +1800,14 @@ SRegistryDelta MakeRichContent ()
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "", 11u });
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "/Project/T", 12u });
 	delta.FolderUpserts.push_back(SFolderUpsert { "/Project/Empty/Inner" });
-	delta.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/Rock.png", "long") } });
-	delta.Problems.push_back(SProblemsSet { "/Project/Hero.gltf#mesh:Body", EProblemSource::Analyze,
-		{ MakeScanWarning("/Project/Hero.gltf#mesh:Body", "degenerate") } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T/Rock.png", EProblemSource::Scan, { MakeScanWarning("/Project/T/Rock.png", "long") }
+	});
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/Hero.gltf#mesh:Body",
+		EProblemSource::Analyze,
+		{ MakeScanWarning("/Project/Hero.gltf#mesh:Body", "degenerate") }
+	});
 	return delta;
 }
 
@@ -1759,6 +1857,7 @@ void ExpectSameAnswers (const CRegistryView& A, const CRegistryView& B)
 }
 }
 
+
 TEST(RegistryStoreTest, AFreshStoreAdoptsAnImageInBulkWithTheReplaysResult)
 {
 	CRegistryStore original;
@@ -1790,7 +1889,9 @@ TEST(RegistryStoreTest, AFreshStoreAdoptsAnImageInBulkWithTheReplaysResult)
 		AddTexture(delta, "/Project/T/gone.png");
 		AddTexture(delta, "/Project/Nowhere.png");
 		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:Head", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3) } });
+		model.SubEntries.push_back(SSubEntryDecl {
+			"mesh:Head", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3) }
+		});
 		delta.RecordUpserts.push_back(std::move(model));
 		delta.FolderRemoves.push_back("/Project/T/Deep");
 		Store.Commit(std::move(delta));
@@ -1841,7 +1942,9 @@ TEST(RegistryStoreTest, ABulkAdoptionOnAPoolBuildsTheStoreOneThreadBuilds)
 	{
 		const STargetRow& x = tablesA.Graph.Targets[target];
 		const STargetRow& y = tablesB.Graph.Targets[target];
-		ASSERT_TRUE(x.State == y.State && x.Resolved == y.Resolved && x.TargetSub == y.TargetSub && x.bSpellingDiffers == y.bSpellingDiffers)
+		ASSERT_TRUE(
+			x.State == y.State && x.Resolved == y.Resolved && x.TargetSub == y.TargetSub
+			&& x.bSpellingDiffers == y.bSpellingDiffers)
 			<< target;
 	}
 	for (uint32 file = 0u; file < tablesA.Files.PathRank.Size(); ++file)
@@ -1856,7 +1959,9 @@ TEST(RegistryStoreTest, ABulkAdoptionOnAPoolBuildsTheStoreOneThreadBuilds)
 	std::vector<SRecordId> y;
 	EXPECT_EQ(alone.Live().RunText("is:broken-ref", x), pooled.Live().RunText("is:broken-ref", y));
 	EXPECT_EQ(x, y);
-	EXPECT_EQ(alone.Live().RunText("type:Texture order:Width desc limit:50", x), pooled.Live().RunText("type:Texture order:Width desc limit:50", y));
+	EXPECT_EQ(
+		alone.Live().RunText("type:Texture order:Width desc limit:50", x),
+		pooled.Live().RunText("type:Texture order:Width desc limit:50", y));
 	EXPECT_EQ(x, y);
 }
 
@@ -1889,8 +1994,12 @@ TEST(RegistryStoreTest, AnImageWhoseSubEntryRangesDoNotTileItsSubEntriesIsReplay
 	SRegistryDelta content = MakeRichContent();
 	content.FileUpserts.push_back(MakeFile("/Project/Villain.gltf"));
 	SRecordUpsert villain = MakeRecord("/Project/Villain.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	villain.SubEntries.push_back(SSubEntryDecl { "mesh:Cape", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 5) } });
-	villain.SubEntries.push_back(SSubEntryDecl { "mesh:Hood", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 7) } });
+	villain.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Cape", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 5) }
+	});
+	villain.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Hood", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 7) }
+	});
 	content.RecordUpserts.push_back(std::move(villain));
 	CRegistryStore original;
 	original.Commit(std::move(content));
@@ -1965,7 +2074,8 @@ TEST(RegistryStoreTest, EdgesByIdResolveInEitherOrderAndLeaveAnImageByPath)
 	user.Edges.push_back(byId);
 	first.RecordUpserts.push_back(std::move(user));
 	store.Commit(std::move(first));
-	std::vector<SDependencyView> edges = GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/User.frtmat.yml"));
+	std::vector<SDependencyView> edges =
+		GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/User.frtmat.yml"));
 	ASSERT_EQ(edges.size(), 1u);
 	EXPECT_TRUE(HasAnyFlags(edges[0].Flags, EDepFlags::Unresolved));
 	EXPECT_EQ(edges[0].TargetId, body);
@@ -1973,7 +2083,8 @@ TEST(RegistryStoreTest, EdgesByIdResolveInEitherOrderAndLeaveAnImageByPath)
 	SRegistryDelta second;
 	second.FileUpserts.push_back(MakeFile("/Engine/Hero.gltf"));
 	SRecordUpsert model = MakeRecord("/Engine/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(
+		SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	second.RecordUpserts.push_back(std::move(model));
 	store.Commit(std::move(second));
 	const CRegistryView& view = store.Live();

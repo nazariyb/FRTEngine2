@@ -54,8 +54,11 @@ class CExclusiveFileLock;
  * Retries for up to about half a second while the file is pending deletion (a holder that has just
  * let go while someone was reading it): never longer, so a tool that is refused says so at once.
  */
-[[nodiscard]] FRT_CORE_API std::optional<CExclusiveFileLock> TryLockFileExclusive (const std::filesystem::path& Path,
-	FStringView Contents, FString* OutHolder, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<CExclusiveFileLock> TryLockFileExclusive (
+	const std::filesystem::path& Path,
+	FStringView Contents,
+	FString* OutHolder,
+	FString* OutError = nullptr);
 
 template <NarrowText T>
 std::optional<CExclusiveFileLock> TryLockFileExclusive (const T&, FStringView, FString*, FString* = nullptr) = delete;
@@ -81,8 +84,11 @@ public:
 	void Release () noexcept;
 
 private:
-	friend FRT_CORE_API std::optional<CExclusiveFileLock> TryLockFileExclusive (const std::filesystem::path& Path,
-		FStringView Contents, FString* OutHolder, FString* OutError);
+	friend FRT_CORE_API std::optional<CExclusiveFileLock> TryLockFileExclusive (
+		const std::filesystem::path& Path,
+		FStringView Contents,
+		FString* OutHolder,
+		FString* OutError);
 
 	CExclusiveFileLock (void* InHandle, std::filesystem::path InPath) noexcept;
 

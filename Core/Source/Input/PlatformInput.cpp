@@ -8,14 +8,14 @@ namespace frt::input
 {
 namespace
 {
-	std::vector<SInputEvent> gEventQueue;
-	std::mutex gQueueMutex;
+std::vector<SInputEvent> gEventQueue;
+std::mutex gQueueMutex;
 
-	void EnqueueInternal (EInputEventType Type, FInputEventData Data)
-	{
-		std::scoped_lock lock(gQueueMutex);
-		gEventQueue.push_back(SInputEvent{ Type, std::move(Data) });
-	}
+void EnqueueInternal (EInputEventType Type, FInputEventData Data)
+{
+	std::scoped_lock lock(gQueueMutex);
+	gEventQueue.push_back(SInputEvent { Type, std::move(Data) });
+}
 }
 
 

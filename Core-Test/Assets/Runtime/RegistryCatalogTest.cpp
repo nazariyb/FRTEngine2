@@ -71,7 +71,11 @@ SEdgeDecl MakeEdge (const SAssetId& Target, EDepFlags Flags)
 
 // A material document's file and record (Size: its file's, for a rewrite), with a `base:` edge as gathering declares one
 // (Build | Declared, FieldPath `base`, by GUID) when Base names one, and labels (a record edit that changes no load).
-void UpsertMaterial (SRegistryDelta& Delta, FStringView Path, const std::optional<SGuid>& Base, uint64 Size = 100u,
+void UpsertMaterial (
+	SRegistryDelta& Delta,
+	FStringView Path,
+	const std::optional<SGuid>& Base,
+	uint64 Size = 100u,
 	std::vector<FString> Labels = {})
 {
 	Delta.FileUpserts.push_back(MakeFile(Path, Size));
@@ -101,6 +105,7 @@ void UpsertWithUpstreams (SRegistryDelta& Delta, FStringView Path, std::span<con
 	Delta.RecordUpserts.push_back(std::move(record));
 }
 
+
 // The base chains of the reverse-notes tests: C -> B -> A, an unrelated D, a legacy material E whose texture T is a
 // Build|Path edge, and a cycle F -> G -> F.
 struct SBaseChains
@@ -128,6 +133,7 @@ struct SBaseChains
 		SAssetRegistryTestAccess::Commit(Registry, std::move(delta));
 	}
 };
+
 
 std::vector<SAssetId64> Ids (std::initializer_list<SGuid> Guids)
 {
@@ -216,7 +222,8 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	const SAssetId64 modelId = Id64Of(model);
 	EXPECT_EQ(catalog.ResolveAlias(textureId), textureId);
 	EXPECT_EQ(catalog.ResolveAlias(Id64Of(absorbed)), textureId) << "an absorbed GUID";
-	EXPECT_EQ(catalog.ResolveAlias(Id64Of(formerModel, body)), Id64Of(model, body)) << "a sub-entry by its asset's former GUID";
+	EXPECT_EQ(catalog.ResolveAlias(Id64Of(formerModel, body)), Id64Of(model, body))
+		<< "a sub-entry by its asset's former GUID";
 	EXPECT_EQ(catalog.ResolveAlias(Id64Of(model, body)), Id64Of(model, body));
 	EXPECT_FALSE(catalog.ResolveAlias(Id64Of(MakeDerivedGuid(SGuid {}, "catalog-test", "nowhere"))).IsValid());
 
@@ -245,7 +252,9 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	EXPECT_FALSE(catalog.ResolvePath("/Project/T/None.png").has_value());
 	EXPECT_EQ(catalog.ResolveRow(tableId, "Fire"), std::optional<SAssetId64>(Id64Of(table, fire)));
 	EXPECT_FALSE(catalog.ResolveRow(tableId, "Wind").has_value());
-	EXPECT_EQ(catalog.ResolvePrimary("InputMap", "Player"), std::optional<SAssetId64>(Id64Of(MakeProvisionalGuid("/Project/I/Player.frtinputmap"))));
+	EXPECT_EQ(
+		catalog.ResolvePrimary("InputMap", "Player"),
+		std::optional<SAssetId64>(Id64Of(MakeProvisionalGuid("/Project/I/Player.frtinputmap"))));
 	FString name;
 	catalog.GetDebugName(tableId, name);
 	EXPECT_EQ(name, "DataTable:Shapes");
@@ -267,7 +276,7 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	{
 		SRegistryDelta delta;
 		AddTexture(delta, "/Project/T/A.png", 128, 128);   // modified: its source rewritten (a tag-only edit lists nothing for
-		delta.FileUpserts.back().Size = 200u;               // an asset Find was asked about)
+		delta.FileUpserts.back().Size = 200u;              // an asset Find was asked about)
 		delta.RecordUpserts.back().Aliases = { SAssetId { absorbed, 0u } };
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
@@ -333,14 +342,17 @@ TEST(RegistryCatalog, ALedgersRetiredIdResolvesExactlyWhileSafetyIdLedgerIsOn)
 		delta.FileUpserts.push_back(MakeFile("/Project/D/Shapes.frt"));
 		SRecordUpsert shapes = MakeRecord("/Project/D/Shapes.frt", reflect::core_types::Get().DataTable, "Document");
 		shapes.Guid = table;
-		shapes.SubEntries.push_back(SSubEntryDecl { "Fire", row, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+		shapes.SubEntries.push_back(
+			SSubEntryDecl { "Fire", row, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 		delta.RecordUpserts.push_back(std::move(shapes));
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 
 		EXPECT_EQ(catalog.ResolveAlias(Id64Of(texture)), Id64Of(texture));
 		EXPECT_EQ(catalog.ResolveAlias(Id64Of(retiredTexture)), bLedger ? Id64Of(texture) : SAssetId64 {});
-		EXPECT_EQ(catalog.ResolveAlias(Id64Of(retiredTable, row)), bLedger ? Id64Of(table, row) : SAssetId64 {}) << "a row by its table's former GUID";
-		EXPECT_EQ(catalog.ResolveAlias(Id64Of(table, retiredRow)), bLedger ? Id64Of(table, row) : SAssetId64 {}) << "a row's former id";
+		EXPECT_EQ(catalog.ResolveAlias(Id64Of(retiredTable, row)), bLedger ? Id64Of(table, row) : SAssetId64 {})
+			<< "a row by its table's former GUID";
+		EXPECT_EQ(catalog.ResolveAlias(Id64Of(table, retiredRow)), bLedger ? Id64Of(table, row) : SAssetId64 {})
+			<< "a row's former id";
 		registry.ShutDown();
 	}
 }
@@ -415,7 +427,8 @@ TEST(RegistryCatalog, OnlyAChangeOfWhatAnAssetLoadsFromIsListedForAnAssetTheLoad
 		delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "", 0x5eedu });   // the project's Config/Assets.yml
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
-	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "a rule file alone: the records whose settings it changes are analyzed again";
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {})
+		<< "a rule file alone: the records whose settings it changes are analyzed again";
 
 	{
 		SRegistryDelta delta;
@@ -438,7 +451,8 @@ TEST(RegistryCatalog, OnlyAChangeOfWhatAnAssetLoadsFromIsListedForAnAssetTheLoad
 	const std::vector<SAssetId64> afterImage = drain();
 	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), a), 0) << "asked about, unchanged";
 	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), late), 0) << "asked about, unchanged";
-	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), b), 1) << "never asked about: listed, as it may have changed";
+	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), b), 1)
+		<< "never asked about: listed, as it may have changed";
 
 	registry.Quiesce();
 	registry.ShutDown();
@@ -539,14 +553,16 @@ TEST(RegistryCatalog, ABasesChangeNotesItsDependentsTransitivelyAndNothingElse)
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
 	// The store reports B modified (its edge lost what it resolved to) beside A's removal; C is reached from B.
-	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.A, chains.B, chains.C }))) << "a removed base: its dependents still listed";
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.A, chains.B, chains.C })))
+		<< "a removed base: its dependents still listed";
 
 	{
 		SRegistryDelta delta;
 		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt);
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
-	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.A, chains.B, chains.C }))) << "the base added again: B's edge resolves to it";
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.A, chains.B, chains.C })))
+		<< "the base added again: B's edge resolves to it";
 
 	registry.Quiesce();
 	registry.ShutDown();
@@ -596,7 +612,8 @@ TEST(RegistryCatalog, ALoadedDependentIsListedWhenItsBasesInputsChangeAndNotForA
 		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt, 300u, { FString("Rocks") });
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
-	EXPECT_EQ(drain(), Ids({ chains.A, chains.B, chains.C })) << "InputsOf(B) and InputsOf(C) fold A's in: both changed";
+	EXPECT_EQ(drain(), Ids({ chains.A, chains.B, chains.C }))
+		<< "InputsOf(B) and InputsOf(C) fold A's in: both changed";
 
 	{
 		SRegistryDelta delta;
@@ -611,7 +628,8 @@ TEST(RegistryCatalog, ALoadedDependentIsListedWhenItsBasesInputsChangeAndNotForA
 		UpsertMaterial(delta, "/Project/M/G.frt", chains.F, 300u);
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
-	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.F, chains.G }))) << "a loaded cycle: each folds the other, and the walk ends";
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.F, chains.G })))
+		<< "a loaded cycle: each folds the other, and the walk ends";
 
 	registry.Quiesce();
 	registry.ShutDown();
@@ -667,7 +685,8 @@ TEST(RegistryCatalog, AHeadSeventyBasesAboveARewrittenBaseIsListedAndNotForItsLa
 	}
 	std::vector<SAssetId64> changed = drain();
 	EXPECT_EQ(changed.size(), Depth + 1u);
-	EXPECT_NE(std::find(changed.begin(), changed.end(), head), changed.end()) << "M0's InputsOf folds M70's, 70 bases down";
+	EXPECT_NE(std::find(changed.begin(), changed.end(), head), changed.end())
+		<< "M0's InputsOf folds M70's, 70 bases down";
 
 	{
 		SRegistryDelta delta;
@@ -720,7 +739,8 @@ TEST(RegistryCatalog, ALatticeOfSharedUpstreamsFoldsEachOnceAndItsBottomsRewrite
 		for (uint32 i = 0u; i < 2u * Levels; ++i)
 		{
 			const uint32 level = i / 2u;
-			const std::vector<SGuid> below = level + 1u < Levels ? std::vector<SGuid> { guids[2u * level + 2u], guids[2u * level + 3u] }
+			const std::vector<SGuid> below = level + 1u < Levels
+				? std::vector<SGuid> { guids[2u * level + 2u], guids[2u * level + 3u] }
 				: std::vector<SGuid> { bottom };
 			UpsertWithUpstreams(delta, paths[i].View(), below);
 		}
@@ -766,8 +786,10 @@ TEST(RegistryCatalog, AColorSpaceRuleEditListsATextureTheLoaderAskedAboutAndALab
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
 	// A PNG header stb_image's info reads: signature, IHDR (8x4, 8-bit RGBA), IEND (stb never checks the CRCs).
-	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 8, 0, 0, 0, 4,
-		8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 };
+	std::vector<uint8> png = {
+		0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 8, 0, 0, 0, 4, 8, 6, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0
+	};
 	const std::filesystem::path file = tree.Tree.ProjectContent() / "T" / "Rock.png";
 	std::error_code ec;
 	std::filesystem::create_directories(file.parent_path(), ec);
@@ -811,7 +833,8 @@ TEST(RegistryCatalog, AColorSpaceRuleEditListsATextureTheLoaderAskedAboutAndALab
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "a label is no setting: re-evaluated, not analyzed";
 	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "nothing it loads from changed";
 
-	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"T/**\", Labels: [ Камінь ], For: Texture, Settings: { ColorSpace: Linear } }\n");
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", Labels: [ Камінь ], For: Texture, Settings: { ColorSpace: Linear } }\n");
 	ASSERT_TRUE(registry.Flush(30.0));
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed + 1u) << "an Analyze-relevant setting: analyzed again";
 	EXPECT_EQ(drain(), std::vector<SAssetId64> { *rock }) << "its AnalyzeStamp moved: listed";
@@ -832,7 +855,8 @@ TEST(RegistryCatalog, ATangentsRuleEditListsAModelTheLoaderAskedAboutAndALabelEd
 	const std::filesystem::path file = tree.Tree.ProjectContent() / "M" / "Ship.gltf";
 	std::error_code ec;
 	std::filesystem::create_directories(file.parent_path(), ec);
-	ASSERT_TRUE(platform::WriteFileBytes(file, FStringView(R"({"asset":{"version":"2.0"},"meshes":[{"name":"Hull","primitives":[]}]})").AsBytes()));
+	ASSERT_TRUE(platform::WriteFileBytes(
+		file, FStringView(R"({"asset":{"version":"2.0"},"meshes":[{"name":"Hull","primitives":[]}]})").AsBytes()));
 
 	const std::shared_ptr<const CMountTable> mounts = std::make_shared<const CMountTable>(tree.Resolve());
 	SFileWatcherSettings settings;
@@ -872,10 +896,14 @@ TEST(RegistryCatalog, ATangentsRuleEditListsAModelTheLoaderAskedAboutAndALabelEd
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "a label is no setting: re-evaluated, not analyzed";
 	// Its sub-assets (mesh:#flat, material:#default, mesh:Hull), which the loader never asked about, are listed with any
 	// change of their record (decision 37's rule for an id Find was not asked about): only the model is judged here.
-	const auto lists = [&] (const std::vector<SAssetId64>& Changed) { return std::find(Changed.begin(), Changed.end(), *ship) != Changed.end(); };
+	const auto lists = [&] (const std::vector<SAssetId64>& Changed)
+	{
+		return std::find(Changed.begin(), Changed.end(), *ship) != Changed.end();
+	};
 	EXPECT_FALSE(lists(drain())) << "nothing it loads from changed";
 
-	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"M/**\", Labels: [ Корабель ], For: Model.Gltf, Settings: { Tangents: Import } }\n");
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"M/**\", Labels: [ Корабель ], For: Model.Gltf, Settings: { Tangents: Import } }\n");
 	ASSERT_TRUE(registry.Flush(30.0));
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed + 1u) << "an Analyze-relevant setting: analyzed again";
 	EXPECT_TRUE(lists(drain())) << "its AnalyzeStamp moved: listed";
@@ -981,12 +1009,15 @@ TEST(RegistryCatalog, AChangedCompanionListsEveryRecordOfEachOwnerThatNamesItAlo
 	CRegistryCatalog catalog(registry);
 
 	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
-	const auto model = [&] (FStringView Path, std::initializer_list<FStringView> Labels, std::initializer_list<FStringView> Companions)
+	const auto model =
+		[&] (FStringView Path, std::initializer_list<FStringView> Labels, std::initializer_list<FStringView> Companions)
 	{
 		SRecordUpsert record = MakeRecord(Path, types.Model, "Model.Gltf");
 		for (const FStringView label : Labels)
 		{
-			record.SubEntries.push_back(SSubEntryDecl { FString(label), 0u, label.StartsWith("mesh:") ? types.Mesh : types.Material, ERecordFlags::None, {} });
+			record.SubEntries.push_back(SSubEntryDecl {
+				FString(label), 0u, label.StartsWith("mesh:") ? types.Mesh : types.Material, ERecordFlags::None, {}
+			});
 		}
 		for (const FStringView companion : Companions)
 		{
@@ -1003,15 +1034,18 @@ TEST(RegistryCatalog, AChangedCompanionListsEveryRecordOfEachOwnerThatNamesItAlo
 	// A and B share Shared.bin (A spells it otherwise: the portable fold); B has B.bin too; C, elsewhere, has its own.
 	{
 		SRegistryDelta delta;
-		for (const FStringView path : { FStringView("/Project/M/A.gltf"), FStringView("/Project/M/B.gltf"), FStringView("/Project/N/C.gltf") })
+		for (const FStringView path :
+			{ FStringView("/Project/M/A.gltf"), FStringView("/Project/M/B.gltf"), FStringView("/Project/N/C.gltf") })
 		{
 			delta.FileUpserts.push_back(MakeFile(path));
 		}
 		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 10u));
 		delta.FileUpserts.push_back(bin("/Project/M/B.bin", 10u));
 		delta.FileUpserts.push_back(bin("/Project/N/C.bin", 10u));
-		delta.RecordUpserts.push_back(model("/Project/M/A.gltf", { "mesh:#flat", "material:Body" }, { "/Project/m/shared.BIN" }));
-		delta.RecordUpserts.push_back(model("/Project/M/B.gltf", { "mesh:#flat" }, { "/Project/M/Shared.bin", "/Project/M/B.bin" }));
+		delta.RecordUpserts.push_back(
+			model("/Project/M/A.gltf", { "mesh:#flat", "material:Body" }, { "/Project/m/shared.BIN" }));
+		delta.RecordUpserts.push_back(
+			model("/Project/M/B.gltf", { "mesh:#flat" }, { "/Project/M/Shared.bin", "/Project/M/B.bin" }));
 		delta.RecordUpserts.push_back(model("/Project/N/C.gltf", { "mesh:#flat" }, { "/Project/N/C.bin" }));
 		AddTexture(delta, "/Project/T/Rock.png");
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
@@ -1130,6 +1164,7 @@ TEST(RegistryCatalog, AChangedCompanionListsEveryRecordOfEachOwnerThatNamesItAlo
 	registry.ShutDown();
 }
 
+
 namespace
 {
 // A registry over an empty scratch project, its catalog, and the G3 cases' helpers: a glTF record with labels and declared
@@ -1157,13 +1192,18 @@ struct SCompanionWorld
 		Registry->ShutDown();
 	}
 
-	[[nodiscard]] static SRecordUpsert Model (FStringView Path, std::initializer_list<FStringView> Labels, std::initializer_list<FStringView> Companions)
+	[[nodiscard]] static SRecordUpsert Model (
+		FStringView Path,
+		std::initializer_list<FStringView> Labels,
+		std::initializer_list<FStringView> Companions)
 	{
 		const reflect::SCoreTypeIds& types = reflect::core_types::Get();
 		SRecordUpsert record = MakeRecord(Path, types.Model, "Model.Gltf");
 		for (const FStringView label : Labels)
 		{
-			record.SubEntries.push_back(SSubEntryDecl { FString(label), 0u, label.StartsWith("mesh:") ? types.Mesh : types.Material, ERecordFlags::None, {} });
+			record.SubEntries.push_back(SSubEntryDecl {
+				FString(label), 0u, label.StartsWith("mesh:") ? types.Mesh : types.Material, ERecordFlags::None, {}
+			});
 		}
 		for (const FStringView companion : Companions)
 		{
@@ -1204,11 +1244,13 @@ struct SCompanionWorld
 	bool bStarted = false;
 };
 
+
 bool Contains (const std::vector<SAssetId64>& Ids, SAssetId64 Id)
 {
 	return std::find(Ids.begin(), Ids.end(), Id) != Ids.end();
 }
 }
+
 
 // The review fix of the G3 amendment (§7.6, §9.1, decision 37, M7 decision 13): a material document held alone whose base:
 // (a declared Build edge without Path) is a glTF's imported material builds from that glTF's Translate, which reads its
@@ -1236,16 +1278,20 @@ TEST(RegistryCatalog, ACompanionOfAnUpstreamsFileListsTheDocumentHeldAloneAndAHa
 	};
 	{
 		SRegistryDelta delta;
-		for (const FStringView path : { FStringView("/Project/M/D.gltf"), FStringView("/Project/M/E.gltf"), FStringView("/Project/M/F.gltf") })
+		for (const FStringView path :
+			{ FStringView("/Project/M/D.gltf"), FStringView("/Project/M/E.gltf"), FStringView("/Project/M/F.gltf") })
 		{
 			delta.FileUpserts.push_back(MakeFile(path));
 		}
 		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/D.bin", 10u));
 		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/E.bin", 10u));
 		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/F.bin", 10u));
-		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/D.gltf", { "mesh:#flat", "material:Body" }, { "/Project/M/D.bin" }));
-		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/E.gltf", { "mesh:#flat", "material:Body" }, { "/Project/M/E.bin" }));
-		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/F.gltf", { "mesh:#flat" }, { "/Project/M/F.bin" }));
+		delta.RecordUpserts.push_back(
+			SCompanionWorld::Model("/Project/M/D.gltf", { "mesh:#flat", "material:Body" }, { "/Project/M/D.bin" }));
+		delta.RecordUpserts.push_back(
+			SCompanionWorld::Model("/Project/M/E.gltf", { "mesh:#flat", "material:Body" }, { "/Project/M/E.bin" }));
+		delta.RecordUpserts.push_back(
+			SCompanionWorld::Model("/Project/M/F.gltf", { "mesh:#flat" }, { "/Project/M/F.bin" }));
 		document(delta, guidD, 100u);
 		SAssetRegistryTestAccess::Commit(*world.Registry, std::move(delta));
 	}
@@ -1327,7 +1373,8 @@ TEST(RegistryCatalog, AnIdAskedAboutBeforeItsRecordAppearedInAWindowTheRingCanno
 		SRegistryDelta delta;
 		delta.FileUpserts.push_back(MakeFile("/Project/M/G.gltf"));
 		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/G.bin", 10u));
-		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/G.gltf", { "mesh:#flat" }, { "/Project/M/G.bin" }));
+		delta.RecordUpserts.push_back(
+			SCompanionWorld::Model("/Project/M/G.gltf", { "mesh:#flat" }, { "/Project/M/G.bin" }));
 		SAssetRegistryTestAccess::Commit(*world.Registry, std::move(delta));
 		CRegistryStore& store = SAssetRegistryTestAccess::GetStore(*world.Registry);
 		store.AdoptImage(store.Live().ExportImage({}), store.GetRevision() + 1u);
@@ -1361,7 +1408,8 @@ TEST(RegistryCatalog, AWindowTheCompanionHistoryCannotListComparesEveryFollowedI
 			delta.FileUpserts.push_back(SCompanionWorld::Bin(companion(i).View(), 10u));
 			big.Companions.push_back(companion(i));
 		}
-		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/A.gltf", { "mesh:#flat" }, { "/Project/M/A.bin" }));
+		delta.RecordUpserts.push_back(
+			SCompanionWorld::Model("/Project/M/A.gltf", { "mesh:#flat" }, { "/Project/M/A.bin" }));
 		delta.RecordUpserts.push_back(std::move(big));
 		AddTexture(delta, "/Project/T/Rock.png");
 		SAssetRegistryTestAccess::Commit(*world.Registry, std::move(delta));
@@ -1382,5 +1430,6 @@ TEST(RegistryCatalog, AWindowTheCompanionHistoryCannotListComparesEveryFollowedI
 		delta.FileUpserts.push_back(SCompanionWorld::Bin(companion(i).View(), 11u));
 	}
 	delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/A.bin", 11u));
-	EXPECT_EQ(world.Commit(std::move(delta)), Sorted({ a, aMesh })) << "A's buffer among more companions than the history holds";
+	EXPECT_EQ(world.Commit(std::move(delta)), Sorted({ a, aMesh }))
+		<< "A's buffer among more companions than the history holds";
 }

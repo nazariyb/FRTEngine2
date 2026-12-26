@@ -36,11 +36,13 @@ namespace
 uint64 ExpectRangeIsWarps (uint32 Width, uint32 Height, uint32 MipCount, uint32 First, uint32 Count, uint32& Queries)
 {
 	std::vector<STextureFootprint> warp(Count);
-	const std::optional<uint64> warpTotal = graphics::rhi::gputest::QueryCopyableFootprints(Width, Height, MipCount, First, Count, warp);
+	const std::optional<uint64> warpTotal =
+		graphics::rhi::gputest::QueryCopyableFootprints(Width, Height, MipCount, First, Count, warp);
 	++Queries;
 	if (!warpTotal.has_value())
 	{
-		ADD_FAILURE() << "WARP refused " << Width << "x" << Height << " of " << MipCount << " mips, " << First << "+" << Count;
+		ADD_FAILURE() << "WARP refused " << Width << "x" << Height << " of " << MipCount << " mips, " << First << "+"
+			<< Count;
 		return 0u;
 	}
 	std::vector<STextureFootprint> computed(Count);
@@ -50,9 +52,10 @@ uint64 ExpectRangeIsWarps (uint32 Width, uint32 Height, uint32 MipCount, uint32 
 	{
 		const STextureFootprint& c = computed[i];
 		const STextureFootprint& w = warp[i];
-		EXPECT_TRUE(c == w) << Width << "x" << Height << " mip " << First + i << ": offset " << c.Offset << "/" << w.Offset << ", size "
-			<< c.Width << "x" << c.Height << "/" << w.Width << "x" << w.Height << ", pitch " << c.RowPitch << "/" << w.RowPitch << ", rows "
-			<< c.RowCount << "/" << w.RowCount << ", row bytes " << c.RowBytes << "/" << w.RowBytes << " (computed/WARP)";
+		EXPECT_TRUE(c == w) << Width << "x" << Height << " mip " << First + i << ": offset " << c.Offset << "/"
+			<< w.Offset << ", size " << c.Width << "x" << c.Height << "/" << w.Width << "x" << w.Height
+			<< ", pitch " << c.RowPitch << "/" << w.RowPitch << ", rows " << c.RowCount << "/"
+			<< w.RowCount << ", row bytes " << c.RowBytes << "/" << w.RowBytes << " (computed/WARP)";
 	}
 	return *warpTotal;
 }
@@ -72,7 +75,8 @@ void ExpectPlanIsWarps (uint32 Width, uint32 Height, uint32 MipCount, uint32& Qu
 		{
 			// A band: a one-mip texture of the mip's width and the band's rows.
 			++Bands;
-			EXPECT_EQ(chunk.RawSize, ExpectRangeIsWarps(plan.Mips[chunk.Mip].Width, chunk.RowCount, 1u, 0u, 1u, Queries))
+			EXPECT_EQ(
+				chunk.RawSize, ExpectRangeIsWarps(plan.Mips[chunk.Mip].Width, chunk.RowCount, 1u, 0u, 1u, Queries))
 				<< Width << "x" << Height << " " << name.CStr();
 			EXPECT_LE(chunk.RawSize, TextureChunkMaxBytes);
 			continue;
@@ -124,7 +128,9 @@ TEST(TextureFootprintWarpTest, EveryRangeTheBuilderPlansHasWarpsFootprintsAndEve
 	}
 	EXPECT_GT(bands, 0u) << "the sweep reached banded mips";
 	EXPECT_GT(tails, 0u) << "and tails";
-	std::printf("[ warp     ] %u sizes, %u queries, %u bands, %u tails\n", static_cast<uint32>(sizes.size()), queries, bands, tails);
+	std::printf(
+		"[ warp     ] %u sizes, %u queries, %u bands, %u tails\n", static_cast<uint32>(sizes.size()), queries, bands,
+		tails);
 }
 
 #endif

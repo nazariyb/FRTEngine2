@@ -43,7 +43,8 @@ SOpJournalEntry MakeEntry ()
 	write.Bytes.assign(meta.AsBytes().begin(), meta.AsBytes().end());
 	write.Hash = hash::HashContent(write.Bytes);
 	write.Prior = EAssetOpPrior::Holds;
-	write.PriorHash = hash::HashContent(FStringView("FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\n").AsBytes());
+	write.PriorHash =
+		hash::HashContent(FStringView("FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\n").AsBytes());
 	SAssetOpStep copy;
 	copy.Kind = EAssetOpStep::CopyFile;
 	copy.Path = "/Project/a.png";
@@ -76,13 +77,15 @@ void ExpectSameEntry (const SOpJournalEntry& Actual, const SOpJournalEntry& Expe
 	}
 }
 
+
 class OpJournalTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Журнал 日志 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Журнал 日志 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -90,7 +93,7 @@ protected:
 		File = GetOpJournalPath(Dir);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -105,10 +108,7 @@ protected:
 		return contents;
 	}
 
-	void WriteLog (std::span<const uint8> Bytes) const
-	{
-		ASSERT_TRUE(platform::WriteFileBytes(File, Bytes));
-	}
+	void WriteLog (std::span<const uint8> Bytes) const { ASSERT_TRUE(platform::WriteFileBytes(File, Bytes)); }
 
 	std::filesystem::path Dir;
 	std::filesystem::path File;
@@ -210,7 +210,12 @@ TEST_F(OpJournalTest, FramesOfAnotherOpAreNeverTakenForThisOnes)
 	std::vector<uint8> bytes = EncodeOpJournalBegin(a);
 	bytes.resize(EncodeOpJournalBegin(aWithoutSteps).size());   // the Begin frame differs only in its step count
 	std::vector<uint8> bSteps = EncodeOpJournalBegin(b);
-	const size_t bBegin = EncodeOpJournalBegin([&] { SOpJournalEntry e = b; e.Op.Steps.clear(); return e; }()).size();
+	const size_t bBegin = EncodeOpJournalBegin([&]
+	{
+		SOpJournalEntry e = b;
+		e.Op.Steps.clear();
+		return e;
+	}()).size();
 	bytes.insert(bytes.end(), bSteps.begin() + static_cast<ptrdiff_t>(bBegin), bSteps.end());
 	WriteLog(bytes);
 	SOpJournalContents contents = ReadBack();

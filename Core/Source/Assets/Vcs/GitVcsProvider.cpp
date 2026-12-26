@@ -31,7 +31,8 @@ constexpr uint32 GitTimeoutMs = 120000u;
 [[nodiscard]] bool HasDotGitAbove (const std::filesystem::path& Directory)
 {
 	std::vector<std::filesystem::path> ceilings;
-	if (const std::optional<FString> listed = platform::GetEnvironmentValue("GIT_CEILING_DIRECTORIES"); listed.has_value())
+	if (const std::optional<FString> listed = platform::GetEnvironmentValue("GIT_CEILING_DIRECTORIES");
+		listed.has_value())
 	{
 		for (const FStringView entry : listed->View().Split(';', EStringSplit::SkipEmpty | EStringSplit::Trim))
 		{
@@ -42,7 +43,7 @@ constexpr uint32 GitTimeoutMs = 120000u;
 			}
 		}
 	}
-	for (std::filesystem::path current = Directory; ; current = current.parent_path())
+	for (std::filesystem::path current = Directory;; current = current.parent_path())
 	{
 		if (platform::Stat(current / ".git").has_value())
 		{
@@ -55,7 +56,8 @@ constexpr uint32 GitTimeoutMs = 120000u;
 		}
 		for (const std::filesystem::path& ceiling : ceilings)
 		{
-			if (const std::optional<FString> relative = platform::GetRelativePath(parent, ceiling); relative.has_value() && relative->IsEmpty())
+			if (const std::optional<FString> relative = platform::GetRelativePath(parent, ceiling);
+				relative.has_value() && relative->IsEmpty())
 			{
 				return false;
 			}
@@ -85,8 +87,10 @@ constexpr uint32 GitTimeoutMs = 120000u;
 	{
 		return { EVcsError::Failed, FString::Format("git {} did not finish and was stopped", Command) };
 	}
-	return { Run.Stderr.View().Contains("index.lock") ? EVcsError::Busy : EVcsError::Failed,
-		FString::Format("git {} failed: {}", Command, FirstLine(Run.Stderr)) };
+	return {
+		Run.Stderr.View().Contains("index.lock") ? EVcsError::Busy : EVcsError::Failed,
+		FString::Format("git {} failed: {}", Command, FirstLine(Run.Stderr))
+	};
 }
 
 // Porcelain v2 fields are separated by one space, and only the last, the path, may hold more.
@@ -162,7 +166,8 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 	{
 		if (HasDotGitAbove(MountRoot))
 		{
-			log::Warning(log::Assets, "'{}' is in a git repository but git is not on PATH: no version control for it.",
+			log::Warning(
+				log::Assets, "'{}' is in a git repository but git is not on PATH: no version control for it.",
 				unicode::ToDisplayText(FString::FromPath(MountRoot)));
 		}
 		return false;
@@ -185,8 +190,8 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 		WorkingDirWhileMissing = existing;
 	}
 
-	const platform::SToolProcessResult run = RunGit({ "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
-		"--git-common-dir", "--show-prefix" });
+	const platform::SToolProcessResult run = RunGit(
+		{ "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "--show-prefix" });
 	std::vector<FStringView> lines;
 	if (run.bStarted && !run.bTimedOut && run.ExitCode == 0)
 	{
@@ -205,10 +210,13 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 			// Git's own words when it has any; a run that did not start says why in Stderr.
 			const FString reason = !run.bStarted ? FString(FirstLine(run.Stderr))
 				: run.bTimedOut ? FString::Format("git rev-parse did not finish within {} s", GitTimeoutMs / 1000u)
-				: run.ExitCode != 0 ? (run.Stderr.IsEmpty() ? FString::Format("git rev-parse failed with exit code {}", run.ExitCode)
-					: FString(FirstLine(run.Stderr)))
+				: run.ExitCode != 0
+					? (run.Stderr.IsEmpty()
+						? FString::Format("git rev-parse failed with exit code {}", run.ExitCode)
+						: FString(FirstLine(run.Stderr)))
 				: FString("git 2.31 or later is needed");
-			log::Warning(log::Assets, "git cannot use the repository of '{}', so it has no version control: {}",
+			log::Warning(
+				log::Assets, "git cannot use the repository of '{}', so it has no version control: {}",
 				unicode::ToDisplayText(FString::FromPath(MountRoot)), reason);
 		}
 		return false;
@@ -224,8 +232,10 @@ bool CGitVcsProvider::Detect (const FString& InMountRoot)
 	// What `git status` calls an operation in progress, by the same files. REBASE_HEAD is not one: a rebase is open while
 	// rebase-merge/ or rebase-apply/ is there, and git can leave REBASE_HEAD behind after one that ended, which would hold
 	// every repair for good with nothing said. sequencer/todo is a cherry-pick or revert of several commits between steps.
-	OtherBusyFiles = { GitDir / "MERGE_HEAD", GitDir / "CHERRY_PICK_HEAD", GitDir / "REVERT_HEAD", GitDir / "rebase-merge",
-		GitDir / "rebase-apply", GitDir / "sequencer" / "todo" };
+	OtherBusyFiles = {
+		GitDir / "MERGE_HEAD", GitDir / "CHERRY_PICK_HEAD", GitDir / "REVERT_HEAD", GitDir / "rebase-merge",
+		GitDir / "rebase-apply", GitDir / "sequencer" / "todo"
+	};
 
 	// A pre-commit hook hands its tool GIT_INDEX_FILE and names the repository committing (Tools/GitHooks/pre-commit). That
 	// index is the committing repository's alone: git in any other (an Engine/ submodule, a shared engine, another worktree)
@@ -279,13 +289,19 @@ CGitVcsProvider::ELockHeld CGitVcsProvider::CheckLocks () const
 		const FString file = unicode::ToDisplayText(FString::FromPath(index.has_value() ? IndexLock : HeadLock));
 		if (held == ELockHeld::CommitMessage)
 		{
-			log::Warning(log::Assets, "'{}' has been held for {} s by a git commit waiting for its message, and repairs wait "
-				"until it ends. If no git is running, the lock is stale: delete it.", file, (nowMs - since) / 1000u);
+			log::Warning(
+				log::Assets,
+				"'{}' has been held for {} s by a git commit waiting for its message, and repairs wait "
+				"until it ends. If no git is running, the lock is stale: delete it.",
+				file, (nowMs - since) / 1000u);
 		}
 		else
 		{
-			log::Warning(log::Assets, "'{}' has been there for {} s, and everything that waits for git is waiting. A git "
-				"command may still be running; if none is, the lock is stale: delete it.", file, (nowMs - since) / 1000u);
+			log::Warning(
+				log::Assets,
+				"'{}' has been there for {} s, and everything that waits for git is waiting. A git "
+				"command may still be running; if none is, the lock is stale: delete it.",
+				file, (nowMs - since) / 1000u);
 		}
 	}
 	return held;
@@ -361,8 +377,11 @@ CGitVcsProvider* CGitVcsProvider::FindNested (const FString& Gitlink)
 	std::unique_ptr<CGitVcsProvider> provider = std::make_unique<CGitVcsProvider>();
 	if (!provider->Detect(FString::FromPath(root)) || !IsSameDirectory(provider->TopLevel, root))
 	{
-		log::Warning(log::Assets, "'{}' is a repository of its own (a submodule) that is not checked out: its files have no "
-			"version control facts.", unicode::ToDisplayText(FString::FromPath(root)));
+		log::Warning(
+			log::Assets,
+			"'{}' is a repository of its own (a submodule) that is not checked out: its files have no "
+			"version control facts.",
+			unicode::ToDisplayText(FString::FromPath(root)));
 		provider.reset();
 	}
 	const std::scoped_lock lock(NestedMutex);
@@ -412,8 +431,11 @@ const FString* CGitVcsProvider::FindGitlinkOf (const FString& File, std::span<co
 }
 
 template <typename TAsk>
-SVcsResult CGitVcsProvider::AskNested (std::span<const FString> Files, std::span<const FString> Gitlinks,
-	std::vector<size_t>& InOutOwn, TAsk&& Ask)
+SVcsResult CGitVcsProvider::AskNested (
+	std::span<const FString> Files,
+	std::span<const FString> Gitlinks,
+	std::vector<size_t>& InOutOwn,
+	TAsk&& Ask)
 {
 	if (Gitlinks.empty())
 	{
@@ -546,7 +568,8 @@ SVcsResult CGitVcsProvider::GetCommittedFacts (std::span<const FString> Files, s
 	}
 	std::vector<size_t> own(Files.size());
 	std::iota(own.begin(), own.end(), size_t(0));
-	const SVcsResult nested = AskNested(Files, gitlinks, own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
+	const SVcsResult nested = AskNested(
+		Files, gitlinks, own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
 	{
 		std::vector<FString> files;
 		for (const size_t file : Below)
@@ -589,8 +612,10 @@ SVcsResult CGitVcsProvider::StatusOf (std::span<const FString> Files, std::vecto
 	// file by itself. --ignore-submodules=none: a submodule's changes show whatever .gitmodules (ignore = untracked, as
 	// art packs often set) or diff.ignoreSubmodules says. The paths are below the top level, whatever the working
 	// directory.
-	const platform::SToolProcessResult run = RunGit({ "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all",
-		"--ignored", "--ignore-submodules=none", "--", "." });
+	const platform::SToolProcessResult run = RunGit({
+		"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignored",
+		"--ignore-submodules=none", "--", "."
+	});
 	if (!run.bStarted || run.bTimedOut || run.ExitCode != 0)
 	{
 		return MakeFailure("status", run);
@@ -635,29 +660,25 @@ SVcsResult CGitVcsProvider::StatusOf (std::span<const FString> Files, std::vecto
 		}
 		switch (entry.First())
 		{
-		case '1':
-			recordChanged(entry, 8u);
-			break;
-		case '2':
-			recordChanged(entry, 9u);
-			bOriginalPath = true;
-			break;
-		case 'u':
-			record(SkipFields(entry, 10u), EVcsState::Conflicted);
-			break;
-		case '?':
-		case '!':
-			record(SkipFields(entry, 1u), EVcsState::Untracked);
-			bUntrackedFolders = bUntrackedFolders || entry.EndsWith('/');
-			break;
-		default:
-			break;
+			case '1': recordChanged(entry, 8u); break;
+			case '2':
+				recordChanged(entry, 9u);
+				bOriginalPath = true;
+				break;
+			case 'u': record(SkipFields(entry, 10u), EVcsState::Conflicted); break;
+			case '?':
+			case '!':
+				record(SkipFields(entry, 1u), EVcsState::Untracked);
+				bUntrackedFolders = bUntrackedFolders || entry.EndsWith('/');
+				break;
+			default: break;
 		}
 	}
 
 	std::vector<size_t> own(Files.size());
 	std::iota(own.begin(), own.end(), size_t(0));
-	const SVcsResult nested = AskNested(Files, gitlinks, own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
+	const SVcsResult nested = AskNested(
+		Files, gitlinks, own, [&] (CGitVcsProvider& Nested, std::span<const size_t> Below)
 	{
 		std::vector<FString> files;
 		for (const size_t file : Below)
@@ -719,8 +740,8 @@ SVcsResult CGitVcsProvider::GetStaged (std::vector<FString>& OutFiles)
 	// --relative: below the working directory only, and named from it. On an unborn HEAD, everything staged is listed. From
 	// above a mount folder that does not exist, only what is under its missing rest is the mount's.
 	const std::filesystem::path workingDir = GetWorkingDir();
-	const platform::SToolProcessResult run = RunGitIn(workingDir, { "diff", "--cached", "--name-only", "-z", "--no-renames",
-		"--relative" });
+	const platform::SToolProcessResult run =
+		RunGitIn(workingDir, { "diff", "--cached", "--name-only", "-z", "--no-renames", "--relative" });
 	if (!run.bStarted || run.bTimedOut || run.ExitCode != 0)
 	{
 		return MakeFailure("diff --cached", run);
@@ -757,13 +778,16 @@ platform::SToolProcessResult CGitVcsProvider::RunGit (std::vector<FString> Argum
 	return RunGitIn(GetWorkingDir(), std::move(Arguments));
 }
 
-platform::SToolProcessResult CGitVcsProvider::RunGitIn (const std::filesystem::path& WorkingDir, std::vector<FString> Arguments) const
+platform::SToolProcessResult CGitVcsProvider::RunGitIn (
+	const std::filesystem::path& WorkingDir,
+	std::vector<FString> Arguments) const
 {
 	// --no-optional-locks: a look at the tree never takes index.lock, so FRT never makes git, or its own IsBusy, see a lock.
 	// --literal-pathspecs: a name with [ or * in it is that name. core.fsmonitor off: the daemon it starts would be in this
 	// call's job, and die with it.
 	std::vector<FString> arguments = { "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false" };
-	arguments.insert(arguments.end(), std::make_move_iterator(Arguments.begin()), std::make_move_iterator(Arguments.end()));
+	arguments.insert(
+		arguments.end(), std::make_move_iterator(Arguments.begin()), std::make_move_iterator(Arguments.end()));
 	platform::SToolProcessDesc desc;
 	desc.Executable = Git;
 	desc.Arguments = std::move(arguments);

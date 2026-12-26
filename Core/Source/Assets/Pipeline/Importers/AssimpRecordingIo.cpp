@@ -51,6 +51,7 @@ bool IsReadMode (const char* Mode) noexcept
 }
 }
 
+
 /**
  * Assimp's IOSystem over the source. Exists is const in Assimp's interface yet reads through the source the first time a
  * name is asked for, so what it read is kept in mutable members: one import, one thread.
@@ -64,13 +65,14 @@ struct CAssimpRecordingIo::SImpl final : public Assimp::IOSystem
 		std::optional<std::vector<uint8>> Bytes;
 	};
 
+
 	SImpl (IGltfFileSource& InSource, FStringView InRootName)
 		: Source(InSource)
 		, RootName(InRootName)
 		, RootFolderLength(FolderLength(InRootName))
 	{}
 
-	bool Exists (const char* Name) const override
+	virtual bool Exists (const char* Name) const override
 	{
 		if (Name == nullptr || *Name == '\0')
 		{
@@ -83,9 +85,9 @@ struct CAssimpRecordingIo::SImpl final : public Assimp::IOSystem
 		return Find(Name) != nullptr;
 	}
 
-	char getOsSeparator () const override { return '/'; }
+	virtual char getOsSeparator () const override { return '/'; }
 
-	Assimp::IOStream* Open (const char* Name, const char* Mode) override
+	virtual Assimp::IOStream* Open (const char* Name, const char* Mode) override
 	{
 		if (Name == nullptr || *Name == '\0' || !IsReadMode(Mode))
 		{
@@ -100,10 +102,7 @@ struct CAssimpRecordingIo::SImpl final : public Assimp::IOSystem
 		return bytes != nullptr ? new Assimp::MemoryIOStream(bytes->data(), bytes->size(), false) : nullptr;
 	}
 
-	void Close (Assimp::IOStream* Stream) override
-	{
-		delete Stream;
-	}
+	virtual void Close (Assimp::IOStream* Stream) override { delete Stream; }
 
 	// The root's bytes, read once.
 	std::optional<std::span<const uint8>> Root () const
@@ -143,11 +142,13 @@ struct CAssimpRecordingIo::SImpl final : public Assimp::IOSystem
 		{
 			return &*asWritten.Bytes;
 		}
-		const bool bUnderRoot = RootFolderLength > 0u && Name.Len() > RootFolderLength && Name.Left(RootFolderLength) == RootName.View().Left(RootFolderLength);
+		const bool bUnderRoot = RootFolderLength > 0u && Name.Len() > RootFolderLength
+			&& Name.Left(RootFolderLength) == RootName.View().Left(RootFolderLength);
 		const FStringView uri = bUnderRoot ? Name.RightChop(RootFolderLength) : Name;
 		if (const std::optional<FString> decoded = text::DecodeUriEscapes(uri); decoded && decoded->View() != uri)
 		{
-			const FString decodedName = bUnderRoot ? FString::Format("{}{}", Name.Left(RootFolderLength), *decoded) : *decoded;
+			const FString decodedName =
+				bUnderRoot ? FString::Format("{}{}", Name.Left(RootFolderLength), *decoded) : *decoded;
 			if (const SRead& read = ReadOnce(decodedName.View()); read.Bytes)
 			{
 				return &*read.Bytes;
@@ -169,10 +170,10 @@ struct CAssimpRecordingIo::SImpl final : public Assimp::IOSystem
 	mutable std::vector<FString> Absent;
 };
 
+
 CAssimpRecordingIo::CAssimpRecordingIo (IGltfFileSource& Source, FStringView RootName)
 	: Impl(std::make_unique<SImpl>(Source, RootName))
-{
-}
+{}
 
 CAssimpRecordingIo::~CAssimpRecordingIo () = default;
 

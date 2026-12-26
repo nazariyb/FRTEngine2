@@ -92,8 +92,8 @@ using assets::ToDisplayText;
 // A diagnostic's position in a query text, as the search box shows it: the message, then the text with a caret.
 void PrintQueryError (const CCommandletContext& Context, FStringView Verb, FStringView Text, const SDiagnostic& Error)
 {
-	Context.PrintError(FString::Format("{}: {}{}", Verb, Error.Column > 0u ? FString::Format("column {}: ", Error.Column) : FString(),
-		Error.Message));
+	Context.PrintError(FString::Format(
+		"{}: {}{}", Verb, Error.Column > 0u ? FString::Format("column {}: ", Error.Column) : FString(), Error.Message));
 	if (Error.Column > 0u && !Text.IsEmpty())
 	{
 		Context.PrintError(FString::Format("  {}", Text));
@@ -116,7 +116,10 @@ int32 FailQuery (const CCommandletContext& Context, FStringView Verb, FStringVie
 	PrintQueryError(Context, Verb, Text, Error);
 	if (Context.bJson)
 	{
-		Context.PrintJson(CJsonObject().AddString("error", Error.Message).AddInt("exitCode", ExitUsage).AddUInt("column", Error.Column));
+		Context.PrintJson(CJsonObject()
+			.AddString("error", Error.Message)
+			.AddInt("exitCode", ExitUsage)
+			.AddUInt("column", Error.Column));
 	}
 	return ExitUsage;
 }
@@ -131,12 +134,14 @@ std::vector<FString> MountNames (const assets::CMountTable& Mounts)
 	return names;
 }
 
+
 struct SProblemCounts
 {
 	uint32 Errors = 0u;
 	uint32 Warnings = 0u;
 	uint32 Infos = 0u;
 };
+
 
 SProblemCounts CountProblems (const assets::CRegistryView& View)
 {
@@ -145,9 +150,9 @@ SProblemCounts CountProblems (const assets::CRegistryView& View)
 	{
 		switch (Diagnostic.Severity)
 		{
-		case ESeverity::Error: ++counts.Errors; break;
-		case ESeverity::Warning: ++counts.Warnings; break;
-		case ESeverity::Info: ++counts.Infos; break;
+			case ESeverity::Error: ++counts.Errors; break;
+			case ESeverity::Warning: ++counts.Warnings; break;
+			case ESeverity::Info: ++counts.Infos; break;
 		}
 	});
 	return counts;
@@ -172,7 +177,9 @@ FString PathOf (const assets::CRegistryView& View, assets::SRecordId Record)
 FStringView TypeNameOf (const assets::CRegistryView& View, assets::SRecordId Record)
 {
 	assets::SAssetData data;
-	return View.GetRecord(Record, data) && data.Type != reflect::InvalidTypeId ? assets::GetTypeName(data.Type) : FStringView();
+	return View.GetRecord(Record, data) && data.Type != reflect::InvalidTypeId
+		? assets::GetTypeName(data.Type)
+		: FStringView();
 }
 
 // ---- scan ----
@@ -207,12 +214,20 @@ assets::CMountTable ResolveRunMounts (const CCommandletContext& Context, std::ve
 	return assets::CMountTable::Resolve(roots, Diagnostics);
 }
 
-int32 OpenRegistry (CCommandletContext& Context, FStringView Verb, const SRegistryOpenOptions& Options, SRegistryRun& Out)
+int32 OpenRegistry (
+	CCommandletContext& Context,
+	FStringView Verb,
+	const SRegistryOpenOptions& Options,
+	SRegistryRun& Out)
 {
 	if (Context.ProjectRoot.empty() && !Context.bEngineOwner)
 	{
-		return Context.Fail(ExitUsage, FString::Format("{}: no project to act on. Run it in a project's directory, with --project=<file>, "
-			"or with --engine for the engine's own content", Verb));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"{}: no project to act on. Run it in a project's directory, with --project=<file>, "
+				"or with --engine for the engine's own content",
+				Verb));
 	}
 	jobs::CWorkerPool& pool = Context.GetWorkerPool();
 	// Reproducible output (§5.9): deltas commit strictly in sequence order, inside the waits below.
@@ -253,7 +268,9 @@ int32 OpenRegistry (CCommandletContext& Context, FStringView Verb, const SRegist
 	{
 		// Git is spawned here, once per mount asked for: a lifecycle needs its own mounts' only (§12.9 Detection).
 		Out.Providers = std::make_unique<assets::CVcsProviderSet>();
-		Out.Providers->DetectNow(*Out.Mounts, Options.bLifecycle ? std::span<const assets::MountId>(Out.OwnMounts) : std::span<const assets::MountId>(),
+		Out.Providers->DetectNow(
+			*Out.Mounts,
+			Options.bLifecycle ? std::span<const assets::MountId>(Out.OwnMounts) : std::span<const assets::MountId>(),
 			settings.VcsProvider);
 	}
 
@@ -283,7 +300,8 @@ int32 OpenRegistry (CCommandletContext& Context, FStringView Verb, const SRegist
 	Out.Registry->Start();
 	if (!Out.Registry->WaitForInitialScan())
 	{
-		return Context.Fail(ExitInternalError, FString::Format("{}: the registry's initial scan did not complete", Verb));
+		return Context.Fail(
+			ExitInternalError, FString::Format("{}: the registry's initial scan did not complete", Verb));
 	}
 	if (!Options.bLifecycle)
 	{
@@ -310,17 +328,24 @@ FString DescribeMounts (const assets::CMountTable& Mounts)
 	return text;
 }
 
-std::optional<FString> ResolveFileArgument (const CCommandletContext& Context, FStringView Verb, const assets::CMountTable& Mounts,
-	FStringView Argument, int32& OutExit)
+std::optional<FString> ResolveFileArgument (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const assets::CMountTable& Mounts,
+	FStringView Argument,
+	int32& OutExit)
 {
 	FString mountPath;
 	if (Argument.StartsWith('/'))
 	{
 		FStringView mountName;
 		FStringView relative;
-		if (!assets::IsWellFormedMountPath(Argument) || !assets::SplitMountPath(Argument, mountName, relative) || Mounts.Find(mountName) == nullptr)
+		if (!assets::IsWellFormedMountPath(Argument) || !assets::SplitMountPath(Argument, mountName, relative)
+			|| Mounts.Find(mountName) == nullptr)
 		{
-			OutExit = Context.Fail(ExitUsage, FString::Format("{}: {} is no file of the mounts ({})", Verb, Argument, DescribeMounts(Mounts)));
+			OutExit = Context.Fail(
+				ExitUsage,
+				FString::Format("{}: {} is no file of the mounts ({})", Verb, Argument, DescribeMounts(Mounts)));
 			return std::nullopt;
 		}
 		mountPath = FString(Argument);
@@ -333,7 +358,9 @@ std::optional<FString> ResolveFileArgument (const CCommandletContext& Context, F
 		const std::optional<FString> converted = absolute.empty() ? std::nullopt : Mounts.ToMountPath(absolute);
 		if (!converted)
 		{
-			OutExit = Context.Fail(ExitUsage, FString::Format("{}: {} is in none of the mounts ({})", Verb, Argument, DescribeMounts(Mounts)));
+			OutExit = Context.Fail(
+				ExitUsage,
+				FString::Format("{}: {} is in none of the mounts ({})", Verb, Argument, DescribeMounts(Mounts)));
 			return std::nullopt;
 		}
 		mountPath = *converted;
@@ -357,7 +384,8 @@ int32 RunScan (CCommandletContext& Context)
 	// The host took the mount's writer lock exactly when the run is not read-only (bWritesProject).
 	const bool bWriter = !Context.bReadOnly;
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "scan", { .bWriter = bWriter, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "scan", { .bWriter = bWriter, .bDdcIfOpens = true }, run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
@@ -368,7 +396,9 @@ int32 RunScan (CCommandletContext& Context)
 		bWritten = registry.WriteSnapshotNow();
 		if (!bWritten)
 		{
-			return Context.Fail(ExitInternalError, FString::Format("scan: could not write {}", FString::FromPath(registry.GetSnapshotPath())));
+			return Context.Fail(
+				ExitInternalError,
+				FString::Format("scan: could not write {}", FString::FromPath(registry.GetSnapshotPath())));
 		}
 	}
 
@@ -379,19 +409,25 @@ int32 RunScan (CCommandletContext& Context)
 	problems.Errors += Context.MigrationGap.has_value() ? 1u : 0u;
 	const FString snapshot = FString::FromPath(registry.GetSnapshotPath());
 
-	Context.Print(FString::Format("Scanned {}: {} file(s), {} record(s), {} sub-entr{}, {} folder(s) in {:.1f} ms", DescribeMounts(*run.Mounts),
-		view.GetFileCount(), view.GetRecordCount(), view.GetSubEntryCount(), view.GetSubEntryCount() == 1u ? "y" : "ies", view.GetFolderCount(),
-		report.TotalMs));
-	Context.Print(FString::Format("  analyzed {}, hashed {}, re-evaluated {}, {} file(s) listed, {} delta(s) committed", counters.Analyzed,
+	Context.Print(FString::Format(
+		"Scanned {}: {} file(s), {} record(s), {} sub-entr{}, {} folder(s) in {:.1f} ms", DescribeMounts(*run.Mounts),
+		view.GetFileCount(), view.GetRecordCount(), view.GetSubEntryCount(),
+		view.GetSubEntryCount() == 1u ? "y" : "ies", view.GetFolderCount(), report.TotalMs));
+	Context.Print(FString::Format(
+		"  analyzed {}, hashed {}, re-evaluated {}, {} file(s) listed, {} delta(s) committed", counters.Analyzed,
 		counters.Hashed, counters.ReEvaluated, counters.Scanned, counters.Committed));
-	Context.Print(FString::Format("  snapshot load {:.1f} ms, scan {:.1f} ms, commits {:.1f} ms", report.LoadMs, report.ScanMs, report.CommitMs));
+	Context.Print(FString::Format(
+		"  snapshot load {:.1f} ms, scan {:.1f} ms, commits {:.1f} ms", report.LoadMs, report.ScanMs, report.CommitMs));
 	for (const assets::SSnapshotFileReport& file : registry.GetSnapshotReports())
 	{
-		Context.Print(FString::Format("  {}: {}, {} record(s){}{}", FString::FromPath(file.Path.filename()), enum_::ToString(file.State), file.Records,
+		Context.Print(FString::Format(
+			"  {}: {}, {} record(s){}{}", FString::FromPath(file.Path.filename()), enum_::ToString(file.State),
+			file.Records,
 			file.bJournalUsed ? FString::Format(", journal {} commit(s)", file.JournalCommits) : FString(),
 			file.Message.IsEmpty() ? FString() : FString(" (") + file.Message + ")"));
 	}
-	Context.Print(FString::Format("  problems: {} error(s), {} warning(s), {} info", problems.Errors, problems.Warnings, problems.Infos));
+	Context.Print(FString::Format(
+		"  problems: {} error(s), {} warning(s), {} info", problems.Errors, problems.Warnings, problems.Infos));
 	if (Context.MigrationGap.has_value())
 	{
 		Context.Print(FString::Format("  MIG001 {}", Context.MigrationGap->Message));
@@ -400,20 +436,33 @@ int32 RunScan (CCommandletContext& Context)
 
 	const std::vector<FString> mounts = MountNames(*run.Mounts);
 	CJsonObject summary;
-	summary.AddString("verb", "scan").AddStringArray("mounts", mounts)
-		.AddString("owner", enum_::ToString(registry.GetOwner())).AddBool("writer", bWriter)
-		.AddUInt("files", view.GetFileCount()).AddUInt("records", view.GetRecordCount()).AddUInt("subEntries", view.GetSubEntryCount())
-		.AddUInt("folders", view.GetFolderCount()).AddUInt("analyzed", counters.Analyzed).AddUInt("hashed", counters.Hashed)
-		.AddUInt("reEvaluated", counters.ReEvaluated).AddUInt("scanned", counters.Scanned).AddUInt("committed", counters.Committed)
-		.AddUInt("loadMs", static_cast<uint64>(report.LoadMs + 0.5)).AddUInt("totalMs", static_cast<uint64>(report.TotalMs + 0.5))
-		.AddUInt("errors", problems.Errors).AddUInt("warnings", problems.Warnings).AddUInt("infos", problems.Infos)
-		.AddString("snapshot", bWritten ? snapshot.View() : FStringView()).AddString("migration", MigrationGapMessage(Context));
+	summary.AddString("verb", "scan")
+		.AddStringArray("mounts", mounts)
+		.AddString("owner", enum_::ToString(registry.GetOwner()))
+		.AddBool("writer", bWriter)
+		.AddUInt("files", view.GetFileCount())
+		.AddUInt("records", view.GetRecordCount())
+		.AddUInt("subEntries", view.GetSubEntryCount())
+		.AddUInt("folders", view.GetFolderCount())
+		.AddUInt("analyzed", counters.Analyzed)
+		.AddUInt("hashed", counters.Hashed)
+		.AddUInt("reEvaluated", counters.ReEvaluated)
+		.AddUInt("scanned", counters.Scanned)
+		.AddUInt("committed", counters.Committed)
+		.AddUInt("loadMs", static_cast<uint64>(report.LoadMs + 0.5))
+		.AddUInt("totalMs", static_cast<uint64>(report.TotalMs + 0.5))
+		.AddUInt("errors", problems.Errors)
+		.AddUInt("warnings", problems.Warnings)
+		.AddUInt("infos", problems.Infos)
+		.AddString("snapshot", bWritten ? snapshot.View() : FStringView())
+		.AddString("migration", MigrationGapMessage(Context));
 	summary.AddUInt("translated", 0u);
 	Context.PrintJson(AddToolCounters(summary));
 	return problems.Errors > 0u ? ExitProblems : ExitSuccess;
 }
 
 // ---- status ----
+
 
 namespace
 {
@@ -436,15 +485,21 @@ void PrintToolsSection (const CCommandletContext& Context, const assets::CRegist
 		const FString reason = assets::DescribeToolUnavailable(status);
 		if (status.bAvailable)
 		{
-			Context.Print(FString::Format("  {}: {} {}", info.Name, ToDisplayText(status.Exe),
+			Context.Print(FString::Format(
+				"  {}: {} {}", info.Name, ToDisplayText(status.Exe),
 				version.IsEmpty() ? FString("(its version is learnt at its first export)") : version));
 		}
 		else
 		{
-			Context.Print(FString::Format("  {}: unavailable ({}): {}", info.Name, FormatDiagnosticCode(assets::Imp010), reason));
+			Context.Print(
+				FString::Format("  {}: unavailable ({}): {}", info.Name, FormatDiagnosticCode(assets::Imp010), reason));
 		}
-		tools.push_back(CJsonObject().AddString("name", info.Name).AddString("exe", status.Exe).AddString("version", version)
-			.AddBool("available", status.bAvailable).AddString("reason", reason));
+		tools.push_back(CJsonObject()
+			.AddString("name", info.Name)
+			.AddString("exe", status.Exe)
+			.AddString("version", version)
+			.AddBool("available", status.bAvailable)
+			.AddString("reason", reason));
 	}
 	Context.PrintJson(CJsonObject().AddString("kind", "tools").AddObjectArray("tools", tools));
 
@@ -481,8 +536,11 @@ void PrintToolsSection (const CCommandletContext& Context, const assets::CRegist
 			assets::SRecordBuildPlan plan;
 			(void)assets::GetRecordBuildPlan(View, Record, data, plan);
 			const FString prefix = FString::Format("{}: ", FormatDiagnosticCode(assets::Imp010));
-			reason = FString::Format("{} {}", FormatDiagnosticCode(assets::Imp010),
-				plan.Failure.StartsWith(prefix.View()) ? plan.Failure.View().RightChop(prefix.Len()) : plan.Failure.View());
+			reason = FString::Format(
+				"{} {}", FormatDiagnosticCode(assets::Imp010),
+				plan.Failure.StartsWith(prefix.View())
+					? plan.Failure.View().RightChop(prefix.Len())
+					: plan.Failure.View());
 		}
 		unavailable.push_back(SUnavailable { std::move(data.MountPath), FString(stored->Importer), std::move(reason) });
 	});
@@ -490,11 +548,15 @@ void PrintToolsSection (const CCommandletContext& Context, const assets::CRegist
 	for (const SUnavailable& record : unavailable)
 	{
 		Context.Print(FString::Format("  {}  {}: {}", ToDisplayText(record.Path), record.Importer, record.Reason));
-		Context.PrintJson(CJsonObject().AddString("kind", "importerUnavailable").AddString("asset", record.Path).AddString("importer", record.Importer)
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "importerUnavailable")
+			.AddString("asset", record.Path)
+			.AddString("importer", record.Importer)
 			.AddString("reason", record.Reason));
 	}
 }
 }
+
 
 // status: problems by code and source, unclaimed files by folder and extension, the scan state, the DDC. Exit 1 on an
 // error-severity problem.
@@ -505,7 +567,8 @@ int32 RunStatus (CCommandletContext& Context)
 		return Context.Fail(ExitUsage, "status: takes no arguments");
 	}
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "status", { .bProviders = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "status", { .bProviders = true, .bDdcIfOpens = true }, run);
+		result != ExitSuccess)
 	{
 		return result;
 	}
@@ -513,21 +576,31 @@ int32 RunStatus (CCommandletContext& Context)
 	const assets::CRegistryView& view = run.View();
 	const assets::SInitialScanReport& report = registry.GetInitialScanReport();
 
-	Context.Print(FString::Format("{}: scan {}; {} file(s), {} record(s), {} sub-entr{}; initial scan {:.1f} ms (analyzed {}, hashed {})",
-		DescribeMounts(*run.Mounts), enum_::ToString(registry.GetScanState()), view.GetFileCount(), view.GetRecordCount(), view.GetSubEntryCount(),
-		view.GetSubEntryCount() == 1u ? "y" : "ies", report.TotalMs, report.Analyzed, report.Hashed));
+	Context.Print(FString::Format(
+		"{}: scan {}; {} file(s), {} record(s), {} sub-entr{}; initial scan {:.1f} ms (analyzed {}, hashed {})",
+		DescribeMounts(*run.Mounts), enum_::ToString(registry.GetScanState()), view.GetFileCount(),
+		view.GetRecordCount(), view.GetSubEntryCount(), view.GetSubEntryCount() == 1u ? "y" : "ies", report.TotalMs,
+		report.Analyzed, report.Hashed));
 	const std::vector<FString> mounts = MountNames(*run.Mounts);
-	Context.PrintJson(CJsonObject().AddString("kind", "scan").AddStringArray("mounts", mounts)
-		.AddString("state", enum_::ToString(registry.GetScanState())).AddUInt("files", view.GetFileCount())
-		.AddUInt("records", view.GetRecordCount()).AddUInt("subEntries", view.GetSubEntryCount()).AddUInt("folders", view.GetFolderCount())
-		.AddUInt("totalMs", static_cast<uint64>(report.TotalMs + 0.5)).AddUInt("analyzed", report.Analyzed).AddUInt("hashed", report.Hashed));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "scan")
+		.AddStringArray("mounts", mounts)
+		.AddString("state", enum_::ToString(registry.GetScanState()))
+		.AddUInt("files", view.GetFileCount())
+		.AddUInt("records", view.GetRecordCount())
+		.AddUInt("subEntries", view.GetSubEntryCount())
+		.AddUInt("folders", view.GetFolderCount())
+		.AddUInt("totalMs", static_cast<uint64>(report.TotalMs + 0.5))
+		.AddUInt("analyzed", report.Analyzed)
+		.AddUInt("hashed", report.Hashed));
 
 	// Per mount: its VCS provider (§12.9, edit [15]) and the files that wait for a meta (PendingMeta: no meta yet).
 	std::vector<uint32> pending(run.Mounts->GetMounts().size(), 0u);
 	view.ForEachFile([&] (uint32 Row)
 	{
 		assets::SFileData file;
-		if (view.GetFile(Row, file) && assets::GetsMeta(file.Class) && file.MetaState == assets::EMetaState::PendingMeta && file.Mount < pending.size())
+		if (view.GetFile(Row, file) && assets::GetsMeta(file.Class) && file.MetaState == assets::EMetaState::PendingMeta
+			&& file.Mount < pending.size())
 		{
 			++pending[file.Mount];
 		}
@@ -537,8 +610,12 @@ int32 RunStatus (CCommandletContext& Context)
 	{
 		const assets::IVcsProvider* provider = run.FindProvider(mount.Id);
 		const FStringView name = provider != nullptr ? provider->GetName() : FStringView("None");
-		Context.Print(FString::Format("  {:<16} {:<6} {} pending meta(s)", mount.GetRootMountPath(), name, pending[mount.Id]));
-		Context.PrintJson(CJsonObject().AddString("kind", "mount").AddString("mount", mount.GetRootMountPath()).AddString("provider", name)
+		Context.Print(
+			FString::Format("  {:<16} {:<6} {} pending meta(s)", mount.GetRootMountPath(), name, pending[mount.Id]));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "mount")
+			.AddString("mount", mount.GetRootMountPath())
+			.AddString("provider", name)
 			.AddUInt("pendingMetas", pending[mount.Id]));
 	}
 
@@ -548,20 +625,23 @@ int32 RunStatus (CCommandletContext& Context)
 	SProblemCounts counts;
 	view.ForEachProblem([&] (FStringView, assets::EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
-		++byCode[SProblemKey(Diagnostic.Code != 0u ? FormatDiagnosticCode(Diagnostic.Code) : FString("-"), static_cast<uint8>(Diagnostic.Severity),
-			static_cast<uint8>(Source))];
+		++byCode[SProblemKey(
+			Diagnostic.Code != 0u ? FormatDiagnosticCode(Diagnostic.Code) : FString("-"),
+			static_cast<uint8>(Diagnostic.Severity), static_cast<uint8>(Source))];
 		switch (Diagnostic.Severity)
 		{
-		case ESeverity::Error: ++counts.Errors; break;
-		case ESeverity::Warning: ++counts.Warnings; break;
-		case ESeverity::Info: ++counts.Infos; break;
+			case ESeverity::Error: ++counts.Errors; break;
+			case ESeverity::Warning: ++counts.Warnings; break;
+			case ESeverity::Info: ++counts.Infos; break;
 		}
 	});
 	// MIG001 (the gate on, the root behind) is the lifecycle's: one more problem by code, so it is counted, listed and
 	// sent as every other is.
 	if (Context.MigrationGap.has_value())
 	{
-		++byCode[SProblemKey(FString("MIG001"), static_cast<uint8>(ESeverity::Error), static_cast<uint8>(assets::EProblemSource::Lifecycle))];
+		++byCode[SProblemKey(
+			FString("MIG001"), static_cast<uint8>(ESeverity::Error),
+			static_cast<uint8>(assets::EProblemSource::Lifecycle))];
 		++counts.Errors;
 	}
 	Context.Print(byCode.empty() ? FString("Problems: none") : FString("Problems by code, severity and source:"));
@@ -570,8 +650,12 @@ int32 RunStatus (CCommandletContext& Context)
 		const FStringView severity = GetSeverityName(static_cast<ESeverity>(std::get<1>(key)));
 		const FStringView source = enum_::ToString(static_cast<assets::EProblemSource>(std::get<2>(key)));
 		Context.Print(FString::Format("  {:<8} {:<8} {:<10} {}", std::get<0>(key), severity, source, count));
-		Context.PrintJson(CJsonObject().AddString("kind", "problems").AddString("code", std::get<0>(key) == "-" ? FStringView() : std::get<0>(key).View())
-			.AddString("severity", severity).AddString("source", source).AddUInt("count", count));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "problems")
+			.AddString("code", std::get<0>(key) == "-" ? FStringView() : std::get<0>(key).View())
+			.AddString("severity", severity)
+			.AddString("source", source)
+			.AddUInt("count", count));
 	}
 	if (Context.MigrationGap.has_value())
 	{
@@ -587,15 +671,23 @@ int32 RunStatus (CCommandletContext& Context)
 		{
 			const FStringView leaf = assets::GetMountPathLeaf(file.MountPath);
 			const uint32 dot = leaf.FindLast('.');
-			const FString extension = dot == FStringView::NotFound || dot == 0u ? FString() : FString(leaf.RightChop(dot)).FoldCase();
+			const FString extension =
+				dot == FStringView::NotFound || dot == 0u ? FString() : FString(leaf.RightChop(dot)).FoldCase();
 			++unclaimed[{ FString(assets::GetMountPathParent(file.MountPath)), extension }];
 		}
 	});
-	Context.Print(unclaimed.empty() ? FString("Unclaimed files: none") : FString("Unclaimed files by folder and extension:"));
+	Context.Print(
+		unclaimed.empty() ? FString("Unclaimed files: none") : FString("Unclaimed files by folder and extension:"));
 	for (const auto& [key, count] : unclaimed)
 	{
-		Context.Print(FString::Format("  {}  {}  {}", ToDisplayText(key.first), key.second.IsEmpty() ? FStringView("(none)") : key.second.View(), count));
-		Context.PrintJson(CJsonObject().AddString("kind", "unclaimed").AddString("folder", key.first).AddString("extension", key.second).AddUInt("count", count));
+		Context.Print(FString::Format(
+			"  {}  {}  {}", ToDisplayText(key.first), key.second.IsEmpty() ? FStringView("(none)") : key.second.View(),
+			count));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "unclaimed")
+			.AddString("folder", key.first)
+			.AddString("extension", key.second)
+			.AddUInt("count", count));
 	}
 
 	const SDdcSummary ddc = SummarizeDdc(Context);
@@ -609,17 +701,26 @@ int32 RunStatus (CCommandletContext& Context)
 	}
 	else
 	{
-		Context.Print(FString::Format("Derived-data cache: {}: content {} (manifests, records, values), {} in all, {} file(s)", ddc.Root,
+		Context.Print(FString::Format(
+			"Derived-data cache: {}: content {} (manifests, records, values), {} in all, {} file(s)", ddc.Root,
 			FormatBytes(ddc.ContentBytes), FormatBytes(ddc.TotalBytes), ddc.Files));
 	}
-	Context.PrintJson(CJsonObject().AddString("kind", "ddc").AddString("ddc", ddc.Root).AddBool("exists", ddc.bExists)
-		.AddString("error", ddc.Error).AddUInt("contentBytes", ddc.ContentBytes).AddUInt("totalBytes", ddc.TotalBytes).AddUInt("files", ddc.Files));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "ddc")
+		.AddString("ddc", ddc.Root)
+		.AddBool("exists", ddc.bExists)
+		.AddString("error", ddc.Error)
+		.AddUInt("contentBytes", ddc.ContentBytes)
+		.AddUInt("totalBytes", ddc.TotalBytes)
+		.AddUInt("files", ddc.Files));
 
 	// Builds (M6 decision 54): the failed and crashed steps of the mount's BuildState.log and BuildJournal.log, read without
 	// writing either. Each is an error: its asset loads its last good output or a placeholder.
-	const std::vector<assets::SBuildStepProblem> builds = Context.GetMountRoot().empty() ? std::vector<assets::SBuildStepProblem>()
+	const std::vector<assets::SBuildStepProblem> builds = Context.GetMountRoot().empty()
+		? std::vector<assets::SBuildStepProblem>()
 		: assets::ReadBuildStepProblems(Context.GetMountRoot());
-	Context.Print(builds.empty() ? FString("Builds: no failed or crashed step") : FString("Builds: failed and crashed steps:"));
+	Context.Print(
+		builds.empty() ? FString("Builds: no failed or crashed step") : FString("Builds: failed and crashed steps:"));
 	for (const assets::SBuildStepProblem& build : builds)
 	{
 		++counts.Errors;
@@ -630,16 +731,25 @@ int32 RunStatus (CCommandletContext& Context)
 		{
 			Context.Print(FString::Format("           {}", line));
 		}
-		Context.PrintJson(CJsonObject().AddString("kind", "build").AddString("status", status).AddString("step", step)
-			.AddString("asset", build.Step.Asset).AddString("builder", build.Step.Builder).AddString("label", build.Step.Label)
-			.AddString("target", build.Step.Target).AddStringArray("diagnostics", build.Diagnostics));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "build")
+			.AddString("status", status)
+			.AddString("step", step)
+			.AddString("asset", build.Step.Asset)
+			.AddString("builder", build.Step.Builder)
+			.AddString("label", build.Step.Label)
+			.AddString("target", build.Step.Target)
+			.AddStringArray("diagnostics", build.Diagnostics));
 	}
 
 	PrintToolsSection(Context, view);
 
 	Context.Print(FString::Format("{} error(s), {} warning(s), {} info", counts.Errors, counts.Warnings, counts.Infos));
 	CJsonObject summary;
-	summary.AddString("kind", "summary").AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings).AddUInt("infos", counts.Infos)
+	summary.AddString("kind", "summary")
+		.AddUInt("errors", counts.Errors)
+		.AddUInt("warnings", counts.Warnings)
+		.AddUInt("infos", counts.Infos)
 		.AddUInt("translated", 0u);
 	Context.PrintJson(AddToolCounters(summary));
 	return counts.Errors > 0u ? ExitProblems : ExitSuccess;
@@ -647,16 +757,18 @@ int32 RunStatus (CCommandletContext& Context)
 
 // ---- query ----
 
+
 namespace
 {
 // A result column: a system column ("$Size") or a tag key ("Width"), with the field name --json gives it.
 struct SQueryColumn
 {
 	FString Key;
-	FString JsonName;      // "$ImportStatus" -> "importStatus"; a tag key as it is
-	bool bList = false;    // every value, as a JSON array ($Labels, MultiValue tag keys)
-	bool bNumber = false;  // a count or a size: a JSON number
+	FString JsonName;       // "$ImportStatus" -> "importStatus"; a tag key as it is
+	bool bList = false;     // every value, as a JSON array ($Labels, MultiValue tag keys)
+	bool bNumber = false;   // a count or a size: a JSON number
 };
+
 
 constexpr FStringLiteral DefaultQueryColumns[] = { "$Name", "$Type", "$Path", "$Size", "$Problems" };
 // --rows without --columns: these, then the tag keys of the rows' types (CollectColumnKeys: what the Data Browser shows).
@@ -678,7 +790,8 @@ std::optional<SQueryColumn> FindQueryColumn (FStringView Name)
 		column.JsonName = FString(bare.Left(1u)).ToLower() + bare.RightChop(1u);
 		column.bList = *system == assets::ESystemColumn::Labels;
 		column.bNumber = *system == assets::ESystemColumn::Size || *system == assets::ESystemColumn::Problems
-			|| *system == assets::ESystemColumn::Referencers || *system == assets::ESystemColumn::Dependencies || *system == assets::ESystemColumn::Chunk;
+			|| *system == assets::ESystemColumn::Referencers || *system == assets::ESystemColumn::Dependencies
+			|| *system == assets::ESystemColumn::Chunk;
 		return column;
 	}
 	bool bFound = false;
@@ -692,7 +805,8 @@ std::optional<SQueryColumn> FindQueryColumn (FStringView Name)
 			{
 				bFound = true;
 				column.Key = FString(key.Name);
-				column.bList = column.bList || (static_cast<uint32>(key.Flags) & static_cast<uint32>(assets::ETagFlags::MultiValue)) != 0u;
+				column.bList = column.bList
+					|| (static_cast<uint32>(key.Flags) & static_cast<uint32>(assets::ETagFlags::MultiValue)) != 0u;
 			}
 		}
 	}
@@ -730,10 +844,15 @@ void PrintTable (const CCommandletContext& Context, std::span<const std::vector<
 	}
 }
 
-void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::SRecordId Record, const SQueryColumn& Column)
+void AddColumn (
+	CJsonObject& Object,
+	const assets::CRegistryView& View,
+	assets::SRecordId Record,
+	const SQueryColumn& Column)
 {
 	std::vector<assets::STagValue> values;
-	assets::ForEachColumnValue(View, Record, Column.Key, [&] (const assets::STagValue& Value) { values.push_back(Value); });
+	assets::ForEachColumnValue(
+		View, Record, Column.Key, [&] (const assets::STagValue& Value) { values.push_back(Value); });
 	if (Column.bList)
 	{
 		std::vector<FString> texts;
@@ -751,23 +870,21 @@ void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::
 	const assets::STagValue& value = values.front();
 	switch (value.Type)
 	{
-	case assets::ETagType::Enum:
-		// By its entry's name, as the text table shows it (a value no entry has stays a number).
-		Object.AddString(Column.JsonName, assets::FormatColumnValue(value, assets::SColumnFormat { {}, assets::GetColumnFormat(View, Record,
-			Column.Key).EnumEntries }));
-		return;
-	case assets::ETagType::Int64:
-		Object.AddInt(Column.JsonName, value.AsInt64());
-		return;
-	case assets::ETagType::Bool:
-		Object.AddBool(Column.JsonName, value.AsBool());
-		return;
-	default:
-		Object.AddString(Column.JsonName, assets::FormatColumnValue(value));
-		return;
+		case assets::ETagType::Enum:
+			// By its entry's name, as the text table shows it (a value no entry has stays a number).
+			Object.AddString(
+				Column.JsonName,
+				assets::FormatColumnValue(
+					value,
+					assets::SColumnFormat { {}, assets::GetColumnFormat(View, Record, Column.Key).EnumEntries }));
+			return;
+		case assets::ETagType::Int64: Object.AddInt(Column.JsonName, value.AsInt64()); return;
+		case assets::ETagType::Bool: Object.AddBool(Column.JsonName, value.AsBool()); return;
+		default: Object.AddString(Column.JsonName, assets::FormatColumnValue(value)); return;
 	}
 }
 }
+
 
 namespace
 {
@@ -781,6 +898,7 @@ struct SCookedQueries
 	assets::SCatalogViewData Data;
 };
 
+
 // Computed tags follow the scan (CAssetRegistry::WaitUntilSettled): a verb that answers by them sees every record's, or says
 // whose it misses. OpenRegistry's report about metas waits for them too, but only on its way, and it does not say what is missing.
 int32 WaitForComputedTags (const CCommandletContext& Context, FStringView Verb, assets::CAssetRegistry& Registry)
@@ -788,8 +906,11 @@ int32 WaitForComputedTags (const CCommandletContext& Context, FStringView Verb, 
 	std::vector<FString> pending;
 	if (!Registry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
 	{
-		return Context.Fail(ExitInternalError, FString::Format("{}: {} still waits for its computed tags ({} record(s) in all)", Verb,
-			ToDisplayText(pending.front()), pending.size()));
+		return Context.Fail(
+			ExitInternalError,
+			FString::Format(
+				"{}: {} still waits for its computed tags ({} record(s) in all)", Verb, ToDisplayText(pending.front()),
+				pending.size()));
 	}
 	return ExitSuccess;
 }
@@ -817,7 +938,11 @@ std::optional<assets::ETarget> FindCookedTarget (const CCommandletContext& Conte
 
 // Every record that is not in the view as it should be is an error of its own; ExitProblems then, once the verb printed. Any
 // other failure: Out.Catalog null, nothing to print.
-int32 MakeCookedQueries (const CCommandletContext& Context, FStringView Verb, assets::CAssetRegistry& Registry, assets::ETarget Target,
+int32 MakeCookedQueries (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	assets::CAssetRegistry& Registry,
+	assets::ETarget Target,
 	SCookedQueries& Out)
 {
 	if (const int32 result = WaitForComputedTags(Context, Verb, Registry); result != ExitSuccess)
@@ -836,17 +961,23 @@ int32 MakeCookedQueries (const CCommandletContext& Context, FStringView Verb, as
 	return Out.Data.Errors.empty() ? ExitSuccess : ExitProblems;
 }
 
+
 // One record of a runtime query's answer, and where its values are.
 struct SCookedResult
 {
-	FString Id;                                      // 16 hex digits
-	FString Path;                                    // the asset's name in the catalog; a row's "<table>#<key>"
+	FString Id;     // 16 hex digits
+	FString Path;   // the asset's name in the catalog; a row's "<table>#<key>"
 	const assets::SCatalogTable* Table = nullptr;
 	uint32 Row = 0u;
 };
 
+
 // A column's values in a result: everything a package holds of it. The type and the path are no columns of the view.
-std::vector<FString> ReadCookedColumn (const assets::SCatalogView& View, const SCookedResult& Result, FStringView Key, assets::ETagType* OutType)
+std::vector<FString> ReadCookedColumn (
+	const assets::SCatalogView& View,
+	const SCookedResult& Result,
+	FStringView Key,
+	assets::ETagType* OutType)
 {
 	if (Key == "$Type" || Key == "$Path")
 	{
@@ -871,10 +1002,9 @@ std::vector<FString> ReadCookedColumn (const assets::SCatalogView& View, const S
 			format.EnumEntries = type->EnumEntries;
 		}
 	}
-	assets::ForEachCatalogValue(View, *column, Result.Row, [&] (const assets::STagValue& Value)
-	{
-		texts.push_back(assets::FormatColumnValue(Value, format));
-	});
+	assets::ForEachCatalogValue(
+		View, *column, Result.Row,
+		[&] (const assets::STagValue& Value) { texts.push_back(assets::FormatColumnValue(Value, format)); });
 	return texts;
 }
 
@@ -883,8 +1013,13 @@ std::vector<FString> ReadCookedColumn (const assets::SCatalogView& View, const S
  * columns are what the package holds: $Name, $Type, $Path and each cooked key of the results' types, or the ones --columns
  * names. ExitCode once it is printed.
  */
-int32 AnswerCookedQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, const assets::SCatalogView& view,
-	const assets::ICatalog& Catalog, int32 ExitCode)
+int32 AnswerCookedQuery (
+	CCommandletContext& Context,
+	FStringView Text,
+	const assets::SAssetQuery& Query,
+	const assets::SCatalogView& view,
+	const assets::ICatalog& Catalog,
+	int32 ExitCode)
 {
 	SDiagnostic error;
 	std::vector<SCookedResult> results;
@@ -953,9 +1088,14 @@ int32 AnswerCookedQuery (CCommandletContext& Context, FStringView Text, const as
 				continue;
 			}
 			const std::optional<SQueryColumn> column = FindQueryColumn(trimmed);
-			const auto has = [&] (const assets::SCatalogTable& Table) { return assets::FindCatalogColumn(Table, column->Key) != nullptr; };
-			if (!column || (column->Key != "$Type" && column->Key != "$Path" && std::none_of(view.Types.begin(), view.Types.end(), has)
-				&& std::none_of(view.Rows.begin(), view.Rows.end(), has)))
+			const auto has = [&] (const assets::SCatalogTable& Table)
+			{
+				return assets::FindCatalogColumn(Table, column->Key) != nullptr;
+			};
+			if (!column
+				|| (column->Key != "$Type" && column->Key != "$Path"
+					&& std::none_of(view.Types.begin(), view.Types.end(), has)
+					&& std::none_of(view.Rows.begin(), view.Rows.end(), has)))
 			{
 				return Context.Fail(ExitUsage, FString::Format("query --cooked: no cooked column '{}'", trimmed));
 			}
@@ -1016,7 +1156,11 @@ int32 AnswerCookedQuery (CCommandletContext& Context, FStringView Text, const as
 }
 
 // query --cooked: over what a package of Target would hold, made from the registry as the cook makes it.
-int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, assets::ETarget Target)
+int32 RunCookedQuery (
+	CCommandletContext& Context,
+	FStringView Text,
+	const assets::SAssetQuery& Query,
+	assets::ETarget Target)
 {
 	SRegistryRun run;
 	if (const int32 result = OpenRegistry(Context, "query", {}, run); result != ExitSuccess)
@@ -1025,28 +1169,38 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 	}
 	SCookedQueries cooked;
 	const int32 exitCode = MakeCookedQueries(Context, "query", *run.Registry, Target, cooked);
-	return cooked.Catalog != nullptr ? AnswerCookedQuery(Context, Text, Query, cooked.Data.View, *cooked.Catalog, exitCode) : exitCode;
+	return cooked.Catalog != nullptr
+		? AnswerCookedQuery(Context, Text, Query, cooked.Data.View, *cooked.Catalog, exitCode)
+		: exitCode;
 }
 
 // query --cooked-registry=<file>: over a cook's or a package's own AssetRegistry.bin, whatever target it is for, mounted as
 // its executable mounts it. No registry is scanned.
-int32 RunCookedRegistryQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, FStringView Argument)
+int32 RunCookedRegistryQuery (
+	CCommandletContext& Context,
+	FStringView Text,
+	const assets::SAssetQuery& Query,
+	FStringView Argument)
 {
 	const std::filesystem::path file = std::filesystem::absolute(Argument.ToPath());
 	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	if (!bytes)
 	{
-		return Context.Fail(ExitUsage, FString::Format("query: --cooked-registry={} cannot be read", ToDisplayText(FString::FromPath(file))));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format("query: --cooked-registry={} cannot be read", ToDisplayText(FString::FromPath(file))));
 	}
 	assets::CCookedRegistry registry;
 	SDiagnostic error;
 	if (!registry.MountBytes(std::move(*bytes), {}, FString::FromPath(file), &error))
 	{
-		return Context.Fail(ExitProblems, FString::Format("query: {} {}", FormatDiagnosticCode(error.Code), error.Message));
+		return Context.Fail(
+			ExitProblems, FString::Format("query: {} {}", FormatDiagnosticCode(error.Code), error.Message));
 	}
 	return AnswerCookedQuery(Context, Text, Query, *registry.GetView(), registry, ExitSuccess);
 }
 }
+
 
 /**
  * query "<text>" [--columns=a,b] [--limit=n] [--rows]: the records matching a query in the §5.8 syntax, in the query
@@ -1064,7 +1218,8 @@ int32 RunQuery (CCommandletContext& Context)
 {
 	if (Context.Arguments.empty())
 	{
-		return Context.Fail(ExitUsage, "query: takes a query text (query \"<text>\" [--columns=a,b] [--limit=n] [--rows])");
+		return Context.Fail(
+			ExitUsage, "query: takes a query text (query \"<text>\" [--columns=a,b] [--limit=n] [--rows])");
 	}
 	FString text;
 	for (const FString& argument : Context.Arguments)
@@ -1075,9 +1230,11 @@ int32 RunQuery (CCommandletContext& Context)
 
 	const std::optional<FString> cookedRegistry = Context.FindOption("cooked-registry");
 	std::optional<assets::ETarget> cookedTarget;
-	if (Context.HasOption("cooked-registry") || (cookedRegistry && (cookedRegistry->IsEmpty() || AsksForCooked(Context))))
+	if (Context.HasOption("cooked-registry")
+		|| (cookedRegistry && (cookedRegistry->IsEmpty() || AsksForCooked(Context))))
 	{
-		return Context.Fail(ExitUsage, "query: --cooked-registry=<file> takes a cook's AssetRegistry.bin, and no --cooked beside it");
+		return Context.Fail(
+			ExitUsage, "query: --cooked-registry=<file> takes a cook's AssetRegistry.bin, and no --cooked beside it");
 	}
 	if (AsksForCooked(Context))
 	{
@@ -1103,8 +1260,12 @@ int32 RunQuery (CCommandletContext& Context)
 			const std::optional<SQueryColumn> column = FindQueryColumn(trimmed);
 			if (!column)
 			{
-				return Context.Fail(ExitUsage, FString::Format("query: no column '{}' (a system column such as $Path, $Type, $Size, $Labels, or a "
-					"tag key such as Width)", trimmed));
+				return Context.Fail(
+					ExitUsage,
+					FString::Format(
+						"query: no column '{}' (a system column such as $Path, $Type, $Size, $Labels, or a "
+						"tag key such as Width)",
+						trimmed));
 			}
 			columns.push_back(*column);
 		}
@@ -1115,7 +1276,9 @@ int32 RunQuery (CCommandletContext& Context)
 	}
 	else
 	{
-		for (const FStringLiteral name : bRows ? std::span<const FStringLiteral>(DefaultRowColumns) : std::span<const FStringLiteral>(DefaultQueryColumns))
+		for (const FStringLiteral name : bRows
+			? std::span<const FStringLiteral>(DefaultRowColumns)
+			: std::span<const FStringLiteral>(DefaultQueryColumns))
 		{
 			columns.push_back(*FindQueryColumn(name));
 		}
@@ -1224,6 +1387,7 @@ int32 RunQuery (CCommandletContext& Context)
 
 // ---- refs, referencers ----
 
+
 namespace
 {
 struct SEdgeLine
@@ -1236,6 +1400,7 @@ struct SEdgeLine
 	FStringLiteral State;
 };
 
+
 // How an edge ended up (MSVC 14.38 needs the literals bound to constants to choose between them).
 constexpr FStringLiteral StateResolved = "Resolved";
 constexpr FStringLiteral StateUnresolved = "Unresolved";
@@ -1246,13 +1411,17 @@ SEdgeLine MakeEdgeLine (const assets::CRegistryView& View, const assets::SDepend
 {
 	SEdgeLine line;
 	line.From = PathOf(View, Edge.From);
-	line.Target = Edge.bGuidTarget ? FString("{") + Edge.TargetId.Guid.ToString() + "}" + (Edge.TargetPath.IsEmpty() ? FString() : " " + FString(Edge.TargetPath))
+	line.Target = Edge.bGuidTarget
+		? FString("{") + Edge.TargetId.Guid.ToString() + "}"
+			+ (Edge.TargetPath.IsEmpty() ? FString() : " " + FString(Edge.TargetPath))
 		: FString(Edge.TargetPath);
 	line.Resolved = PathOf(View, Edge.To);
 	line.Flags = Edge.Flags;
 	line.Field = FString(Edge.FieldPath);
-	line.State = Edge.bAmbiguous ? StateAmbiguous : Edge.bCompanion ? StateCompanion
-		: (static_cast<uint32>(Edge.Flags) & static_cast<uint32>(assets::EDepFlags::Unresolved)) != 0u ? StateUnresolved : StateResolved;
+	line.State = Edge.bAmbiguous ? StateAmbiguous
+		: Edge.bCompanion ? StateCompanion
+		: (static_cast<uint32>(Edge.Flags) & static_cast<uint32>(assets::EDepFlags::Unresolved)) != 0u ? StateUnresolved
+		: StateResolved;
 	return line;
 }
 
@@ -1283,8 +1452,13 @@ void PrintEdges (const CCommandletContext& Context, std::vector<SEdgeLine>& Edge
 		text += FString::Format("  {}", edge.State);
 		Context.Print(text);
 		const std::vector<FString> flags = enum_::GetFlagNames(edge.Flags);
-		Context.PrintJson(CJsonObject().AddString("from", edge.From).AddString("target", edge.Target).AddString("resolved", edge.Resolved)
-			.AddStringArray("flags", flags).AddString("field", edge.Field).AddString("state", edge.State));
+		Context.PrintJson(CJsonObject()
+			.AddString("from", edge.From)
+			.AddString("target", edge.Target)
+			.AddString("resolved", edge.Resolved)
+			.AddStringArray("flags", flags)
+			.AddString("field", edge.Field)
+			.AddString("state", edge.State));
 	}
 	Context.Print(FString::Format("{} edge(s)", Edges.size()));
 }
@@ -1293,8 +1467,15 @@ void PrintEdges (const CCommandletContext& Context, std::vector<SEdgeLine>& Edge
  * The record Asset names, resolved by the query engine as the search box resolves ref:/dep: targets (a mount path
  * with an optional "#label", else a unique name). False with the failure reported (a usage error).
  */
-bool ResolveAsset (const CCommandletContext& Context, FStringView Verb, const assets::CRegistryView& View, const assets::SAssetQuery& Query,
-	FStringView Asset, assets::SCompiledQuery& OutCompiled, assets::SRecordId& OutRecord, int32& OutExit)
+bool ResolveAsset (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	const assets::CRegistryView& View,
+	const assets::SAssetQuery& Query,
+	FStringView Asset,
+	assets::SCompiledQuery& OutCompiled,
+	assets::SRecordId& OutRecord,
+	int32& OutExit)
 {
 	SDiagnostic error;
 	if (!View.Compile(Query, OutCompiled, &error))
@@ -1314,13 +1495,15 @@ bool ResolveAsset (const CCommandletContext& Context, FStringView Verb, const as
 }
 }
 
+
 // refs <asset>: the asset's edges (every edge of its file for an asset record, the sub-entry's own for "file#label"),
 // with flags, field path and whether each resolved.
 int32 RunRefs (CCommandletContext& Context)
 {
 	if (Context.Arguments.size() != 1u)
 	{
-		return Context.Fail(ExitUsage, "refs: takes one asset: a mount path (with #label for a sub-asset) or a unique name");
+		return Context.Fail(
+			ExitUsage, "refs: takes one asset: a mount path (with #label for a sub-asset) or a unique name");
 	}
 	const FString& asset = Context.Arguments[0];
 	SRegistryRun run;
@@ -1332,12 +1515,15 @@ int32 RunRefs (CCommandletContext& Context)
 	assets::SCompiledQuery compiled;
 	assets::SRecordId record;
 	int32 exitCode = ExitSuccess;
-	if (!ResolveAsset(Context, "refs", view, assets::SAssetQuery().ReferencedBy(asset), asset, compiled, record, exitCode))
+	if (!ResolveAsset(
+		Context, "refs", view, assets::SAssetQuery().ReferencedBy(asset), asset, compiled, record, exitCode))
 	{
 		return exitCode;
 	}
 	std::vector<SEdgeLine> edges;
-	view.ForEachDependency(record, assets::EDepFlags {}, assets::EDepFlags {}, [&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
+	view.ForEachDependency(
+		record, assets::EDepFlags {}, assets::EDepFlags {},
+		[&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
 	Context.Print(FString::Format("{} references:", ToDisplayText(PathOf(view, record))));
 	PrintEdges(Context, edges, true);
 	return ExitSuccess;
@@ -1349,7 +1535,8 @@ int32 RunReferencers (CCommandletContext& Context)
 {
 	if (Context.Arguments.size() != 1u)
 	{
-		return Context.Fail(ExitUsage, "referencers: takes one asset: a mount path (with #label for a sub-asset) or a unique name");
+		return Context.Fail(
+			ExitUsage, "referencers: takes one asset: a mount path (with #label for a sub-asset) or a unique name");
 	}
 	const FString& asset = Context.Arguments[0];
 	const bool bTransitive = Context.HasOption("transitive");
@@ -1362,7 +1549,9 @@ int32 RunReferencers (CCommandletContext& Context)
 	assets::SCompiledQuery compiled;
 	assets::SRecordId record;
 	int32 exitCode = ExitSuccess;
-	if (!ResolveAsset(Context, "referencers", view, assets::SAssetQuery().References(asset, bTransitive), asset, compiled, record, exitCode))
+	if (!ResolveAsset(
+		Context, "referencers", view, assets::SAssetQuery().References(asset, bTransitive), asset, compiled, record,
+		exitCode))
 	{
 		return exitCode;
 	}
@@ -1382,13 +1571,16 @@ int32 RunReferencers (CCommandletContext& Context)
 		return ExitSuccess;
 	}
 	std::vector<SEdgeLine> edges;
-	view.ForEachReferencer(record, assets::EDepFlags {}, assets::EDepFlags {}, [&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
+	view.ForEachReferencer(
+		record, assets::EDepFlags {}, assets::EDepFlags {},
+		[&] (const assets::SDependencyView& Edge) { edges.push_back(MakeEdgeLine(view, Edge)); });
 	Context.Print(FString::Format("{} is referenced by:", ToDisplayText(PathOf(view, record))));
 	PrintEdges(Context, edges, false);
 	return ExitSuccess;
 }
 
 // ---- explain ----
+
 
 namespace
 {
@@ -1411,16 +1603,21 @@ FString FormatProvenance (const assets::SProvenance& Source, FStringView Default
 	return text;
 }
 
+
 // The meta beside a file, as explain shows it: its spelling on disk (empty: none), the registry's state of the pair, and
 // the parse of its bytes.
 struct SExplainMeta
 {
-	FString File;                     // its mount path
+	FString File;   // its mount path
 	assets::EMetaState State = assets::EMetaState::PendingMeta;
 	assets::SMetaParseResult Parsed;
 };
 
-SExplainMeta ReadExplainMeta (const assets::CRegistryView& View, const assets::CMountTable& Mounts, FStringView MountPath)
+
+SExplainMeta ReadExplainMeta (
+	const assets::CRegistryView& View,
+	const assets::CMountTable& Mounts,
+	FStringView MountPath)
 {
 	SExplainMeta out;
 	if (const std::optional<uint32> row = View.FindFile(MountPath); row.has_value())
@@ -1469,11 +1666,13 @@ const assets::SProvenance* FindProvenance (const assets::SEffectiveFileSettings&
 CJsonObject ProvenanceObject (const assets::SProvenance* Source)
 {
 	CJsonObject object;
-	object.AddString("file", Source != nullptr ? Source->File.View() : FStringView()).AddUInt("line", Source != nullptr ? Source->Line : 0u)
+	object.AddString("file", Source != nullptr ? Source->File.View() : FStringView())
+		.AddUInt("line", Source != nullptr ? Source->Line : 0u)
 		.AddInt("rule", Source != nullptr && Source->RuleIndex >= 0 ? Source->RuleIndex + 1 : 0);
 	return object;
 }
 }
+
 
 /**
  * explain <file>: the effective importer, class, settings, cook rule, chunk and labels of one file, each with the rule
@@ -1523,7 +1722,8 @@ int32 RunExplain (CCommandletContext& Context)
 		facts.Meta = &meta.Parsed.Meta;
 	}
 	std::vector<SDiagnostic> diagnostics;
-	const std::shared_ptr<const assets::SScanScope> scope = rules.OpenFolderScope(assets::GetMountPathParent(mountPath), diagnostics);
+	const std::shared_ptr<const assets::SScanScope> scope =
+		rules.OpenFolderScope(assets::GetMountPathParent(mountPath), diagnostics);
 	const assets::SRuleExplanation explanation = rules.Explain(*scope, mountPath, facts);
 	const assets::SEffectiveFileSettings& settings = explanation.Settings;
 
@@ -1538,29 +1738,47 @@ int32 RunExplain (CCommandletContext& Context)
 	else
 	{
 		json.AddBool("excluded", false);
-		const FStringView importer = settings.Importer != nullptr ? FStringView(settings.Importer->Name) : FStringView();
+		const FStringView importer =
+			settings.Importer != nullptr ? FStringView(settings.Importer->Name) : FStringView();
 		const assets::SProvenance* importerSource = FindProvenance(settings, "Importer");
-		Context.Print(FString::Format("  importer  {:<16} {}", importer.IsEmpty() ? FStringView("-") : importer,
-			FormatProvenance(importerSource != nullptr ? *importerSource : assets::SProvenance {}, importer.IsEmpty() ? FStringView("no importer claims it") : FStringView("by extension"))));
-		Context.Print(FString::Format("  class     {}{}", enum_::ToString(settings.Class), settings.bQuiet ? " (quiet: Scan.Quiet)" : ""));
+		Context.Print(FString::Format(
+			"  importer  {:<16} {}", importer.IsEmpty() ? FStringView("-") : importer,
+			FormatProvenance(
+				importerSource != nullptr ? *importerSource : assets::SProvenance {},
+				importer.IsEmpty() ? FStringView("no importer claims it") : FStringView("by extension"))));
+		Context.Print(FString::Format(
+			"  class     {}{}", enum_::ToString(settings.Class), settings.bQuiet ? " (quiet: Scan.Quiet)" : ""));
 		const assets::SProvenance* cookSource = FindProvenance(settings, "Cook");
 		const assets::SProvenance* chunkSource = FindProvenance(settings, "Chunk");
-		Context.Print(FString::Format("  cook      {:<16} {}", enum_::ToString(settings.CookRule),
+		Context.Print(FString::Format(
+			"  cook      {:<16} {}", enum_::ToString(settings.CookRule),
 			FormatProvenance(cookSource != nullptr ? *cookSource : assets::SProvenance {}, "default")));
-		Context.Print(FString::Format("  chunk     {:<16} {}", settings.Chunk, FormatProvenance(chunkSource != nullptr ? *chunkSource : assets::SProvenance {}, "default")));
+		Context.Print(FString::Format(
+			"  chunk     {:<16} {}", settings.Chunk,
+			FormatProvenance(chunkSource != nullptr ? *chunkSource : assets::SProvenance {}, "default")));
 		std::vector<CJsonObject> labels;
 		for (const FString& label : settings.RuleLabels)
 		{
 			const assets::SProvenance* source = FindProvenance(settings, FString("Labels.") + label);
-			Context.Print(FString::Format("  label     {:<16} {}", label, FormatProvenance(source != nullptr ? *source : assets::SProvenance {}, "-")));
-			labels.push_back(CJsonObject().AddString("label", label).AddObject("source", ProvenanceObject(source)).AddBool("authored", false));
+			Context.Print(FString::Format(
+				"  label     {:<16} {}", label,
+				FormatProvenance(source != nullptr ? *source : assets::SProvenance {}, "-")));
+			labels.push_back(CJsonObject()
+				.AddString("label", label)
+				.AddObject("source", ProvenanceObject(source))
+				.AddBool("authored", false));
 		}
 		// The meta's own labels (§5.2 LABELS, "authored"): what Label selectors match.
 		for (const FString& label : settings.AuthoredLabels)
 		{
 			const assets::SProvenance* source = FindProvenance(settings, FString("Labels.") + label);
-			Context.Print(FString::Format("  label     {:<16} {} (authored)", label, FormatProvenance(source != nullptr ? *source : assets::SProvenance {}, "-")));
-			labels.push_back(CJsonObject().AddString("label", label).AddObject("source", ProvenanceObject(source)).AddBool("authored", true));
+			Context.Print(FString::Format(
+				"  label     {:<16} {} (authored)", label,
+				FormatProvenance(source != nullptr ? *source : assets::SProvenance {}, "-")));
+			labels.push_back(CJsonObject()
+				.AddString("label", label)
+				.AddObject("source", ProvenanceObject(source))
+				.AddBool("authored", true));
 		}
 		std::vector<CJsonObject> fields;
 		if (settings.Settings.Table != nullptr)
@@ -1569,23 +1787,38 @@ int32 RunExplain (CCommandletContext& Context)
 			for (const assets::SSettingValue& value : settings.Settings.Values)
 			{
 				const FStringView field = settings.Settings.Table->Fields[value.Field].Name;
-				Context.Print(FString::Format("    {:<14} {:<12} {}", field, value.Text, FormatProvenance(value.Source, "default")));
-				fields.push_back(CJsonObject().AddString("field", field).AddString("value", value.Text).AddObject("source", ProvenanceObject(&value.Source)));
+				Context.Print(FString::Format(
+					"    {:<14} {:<12} {}", field, value.Text, FormatProvenance(value.Source, "default")));
+				fields.push_back(CJsonObject()
+					.AddString("field", field)
+					.AddString("value", value.Text)
+					.AddObject("source", ProvenanceObject(&value.Source)));
 			}
 		}
-		json.AddString("importer", importer).AddObject("importerSource", ProvenanceObject(importerSource))
-			.AddString("class", enum_::ToString(settings.Class)).AddBool("quiet", settings.bQuiet)
-			.AddString("cook", enum_::ToString(settings.CookRule)).AddObject("cookSource", ProvenanceObject(cookSource))
-			.AddUInt("chunk", settings.Chunk).AddObject("chunkSource", ProvenanceObject(chunkSource))
-			.AddObjectArray("labels", labels).AddString("settingsTable", settings.Settings.Table != nullptr ? FStringView(settings.Settings.Table->Name) : FStringView())
-			.AddObjectArray("settings", fields).AddBool("typeIncluded", explanation.bTypeIncluded);
+		json.AddString("importer", importer)
+			.AddObject("importerSource", ProvenanceObject(importerSource))
+			.AddString("class", enum_::ToString(settings.Class))
+			.AddBool("quiet", settings.bQuiet)
+			.AddString("cook", enum_::ToString(settings.CookRule))
+			.AddObject("cookSource", ProvenanceObject(cookSource))
+			.AddUInt("chunk", settings.Chunk)
+			.AddObject("chunkSource", ProvenanceObject(chunkSource))
+			.AddObjectArray("labels", labels)
+			.AddString(
+				"settingsTable",
+				settings.Settings.Table != nullptr ? FStringView(settings.Settings.Table->Name) : FStringView())
+			.AddObjectArray("settings", fields)
+			.AddBool("typeIncluded", explanation.bTypeIncluded);
 	}
 	std::vector<CJsonObject> chain;
 	Context.Print("  rule files consulted, deepest first:");
 	for (const assets::SRuleChainEntry& entry : explanation.Chain)
 	{
-		Context.Print(FString::Format("    {} ({}){}", entry.Origin.File, entry.Origin.MountName, entry.RulesHash == 0u ? " - no rules" : ""));
-		chain.push_back(CJsonObject().AddString("file", entry.Origin.File).AddString("mount", entry.Origin.MountName)
+		Context.Print(FString::Format(
+			"    {} ({}){}", entry.Origin.File, entry.Origin.MountName, entry.RulesHash == 0u ? " - no rules" : ""));
+		chain.push_back(CJsonObject()
+			.AddString("file", entry.Origin.File)
+			.AddString("mount", entry.Origin.MountName)
 			.AddString("hash", FString::Format("{:016x}", entry.RulesHash)));
 	}
 	for (const FString& note : explanation.Notes)
@@ -1604,7 +1837,9 @@ int32 RunExplain (CCommandletContext& Context)
 		const bool bOk = meta.Parsed.State == assets::EMetaParseState::Ok;
 		const FString guid = bOk ? meta.Parsed.Meta.Guid.ToString() : FString();
 		const FString file = rules.GetMetaProvenance(*scope, mountPath);
-		Context.Print(FString::Format("  meta      {}  {}{}", file, enum_::ToString(meta.State), bOk ? FString::Format("  {{{}}}", guid) : FString("  (does not parse)")));
+		Context.Print(FString::Format(
+			"  meta      {}  {}{}", file, enum_::ToString(meta.State),
+			bOk ? FString::Format("  {{{}}}", guid) : FString("  (does not parse)")));
 		metaJson.AddString("file", file).AddString("path", meta.File).AddString("guid", guid).AddBool("parses", bOk);
 	}
 	metaJson.AddString("state", enum_::ToString(meta.State));
@@ -1615,7 +1850,10 @@ int32 RunExplain (CCommandletContext& Context)
 	{
 		view.ForEachAlias(record.Record, [&] (const assets::SAssetId& Alias)
 		{
-			aliases.push_back(Alias.SubId == 0u ? Alias.Guid.ToString() : FString::Format("{}#{:016x}", Alias.Guid.ToString(), Alias.SubId));
+			aliases.push_back(
+				Alias.SubId == 0u
+					? Alias.Guid.ToString()
+					: FString::Format("{}#{:016x}", Alias.Guid.ToString(), Alias.SubId));
 		});
 		view.ForEachFormerPath(record.Record, [&] (FStringView Path) { formerPaths.emplace_back(Path); });
 		for (const FString& alias : aliases)
@@ -1629,18 +1867,27 @@ int32 RunExplain (CCommandletContext& Context)
 		view.ForEachFormerName(record.Record, [&] (FStringView Name, assets::EFormerNameSource Source, bool bResolves)
 		{
 			formerNames.emplace_back(Name);
-			Context.Print(FString::Format("  formerly  {} ({}{})", Name, assets::DescribeFormerNameSource(Source), bResolves ? "" : "; finds nothing or another asset, NAME003"));
+			Context.Print(FString::Format(
+				"  formerly  {} ({}{})", Name, assets::DescribeFormerNameSource(Source),
+				bResolves ? "" : "; finds nothing or another asset, NAME003"));
 		});
-		Context.Print(FString::Format("  registry: {}, importer {}, id {{{}}}{}", TypeNameOf(view, record.Record), view.GetImporterName(record.Record),
-			record.Id.Guid.ToString(), meta.State == assets::EMetaState::PendingMeta ? " (provisional: no meta yet)" : ""));
+		Context.Print(FString::Format(
+			"  registry: {}, importer {}, id {{{}}}{}", TypeNameOf(view, record.Record),
+			view.GetImporterName(record.Record), record.Id.Guid.ToString(),
+			meta.State == assets::EMetaState::PendingMeta ? " (provisional: no meta yet)" : ""));
 	}
 	else
 	{
 		Context.Print("  registry: no record");
 	}
-	json.AddObjectArray("chain", chain).AddStringArray("notes", explanation.Notes).AddBool("record", bRecord)
-		.AddString("recordType", bRecord ? TypeNameOf(view, record.Record) : FStringView()).AddObject("meta", metaJson)
-		.AddStringArray("aliases", aliases).AddStringArray("formerPaths", formerPaths).AddStringArray("formerNames", formerNames);
+	json.AddObjectArray("chain", chain)
+		.AddStringArray("notes", explanation.Notes)
+		.AddBool("record", bRecord)
+		.AddString("recordType", bRecord ? TypeNameOf(view, record.Record) : FStringView())
+		.AddObject("meta", metaJson)
+		.AddStringArray("aliases", aliases)
+		.AddStringArray("formerPaths", formerPaths)
+		.AddStringArray("formerNames", formerNames);
 	Context.PrintJson(json);
 	return ExitSuccess;
 }
@@ -1676,25 +1923,32 @@ int32 RunListRules (CCommandletContext& Context)
 	uint32 malformed = 0u;
 	for (const assets::SRuleFileListing& file : listing.Files)
 	{
-		Context.Print(FString::Format("{} ({}, {}) {:016x}{}", ToDisplayText(file.Origin.File), ToDisplayText(file.Origin.FolderMountPath),
-			enum_::ToString(file.Origin.Level), file.RulesHash, file.bMalformed ? " MALFORMED (its last good rules apply)" : ""));
+		Context.Print(FString::Format(
+			"{} ({}, {}) {:016x}{}", ToDisplayText(file.Origin.File), ToDisplayText(file.Origin.FolderMountPath),
+			enum_::ToString(file.Origin.Level), file.RulesHash,
+			file.bMalformed ? " MALFORMED (its last good rules apply)" : ""));
 		for (const assets::SRuleListEntry& entry : file.Entries)
 		{
-			Context.Print(FString::Format("  {:>4}  {:<18} {}{}", entry.Line, entry.Kind, entry.Text,
+			Context.Print(FString::Format(
+				"  {:>4}  {:<18} {}{}", entry.Line, entry.Kind, entry.Text,
 				entry.RuleIndex >= 0 ? FString::Format("  (rule {})", entry.RuleIndex + 1) : FString()));
 		}
 		for (const SDiagnostic& diagnostic : file.Diagnostics)
 		{
-			Context.Print(FString::Format("  {} {}:{}:{}: {}", FormatDiagnosticCode(diagnostic.Code), diagnostic.File, diagnostic.Line, diagnostic.Column,
-				diagnostic.Message));
+			Context.Print(FString::Format(
+				"  {} {}:{}:{}: {}", FormatDiagnosticCode(diagnostic.Code), diagnostic.File, diagnostic.Line,
+				diagnostic.Column, diagnostic.Message));
 		}
 		malformed += file.bMalformed ? 1u : 0u;
 	}
-	Context.Print(FString::Format("{} rule file(s){}", listing.Files.size(), malformed > 0u ? FString::Format(", {} malformed", malformed) : FString()));
+	Context.Print(FString::Format(
+		"{} rule file(s){}", listing.Files.size(),
+		malformed > 0u ? FString::Format(", {} malformed", malformed) : FString()));
 	return ExitSuccess;
 }
 
 // ---- dump ----
+
 
 namespace
 {
@@ -1705,15 +1959,22 @@ struct SReleaseDumpBuildService
 	~SReleaseDumpBuildService () { Context.ReleaseBuildService(); }
 };
 
-[[nodiscard]] uint16 LoadU16 (std::span<const uint8> Bytes, size_t At) { return static_cast<uint16>(Bytes[At] | (Bytes[At + 1u] << 8u)); }
+
+[[nodiscard]] uint16 LoadU16 (std::span<const uint8> Bytes, size_t At)
+{
+	return static_cast<uint16>(Bytes[At] | (Bytes[At + 1u] << 8u));
+}
+
 [[nodiscard]] uint32 LoadU32 (std::span<const uint8> Bytes, size_t At)
 {
 	return static_cast<uint32>(LoadU16(Bytes, At)) | (static_cast<uint32>(LoadU16(Bytes, At + 2u)) << 16u);
 }
+
 [[nodiscard]] uint64 LoadU64 (std::span<const uint8> Bytes, size_t At)
 {
 	return static_cast<uint64>(LoadU32(Bytes, At)) | (static_cast<uint64>(LoadU32(Bytes, At + 4u)) << 32u);
 }
+
 
 // §11.3's cooked container at the front of a Header chunk, as its one generic reader reads it (ReadCookedContainer,
 // Assets/Types/CookedLayout.h; M8 decision 23): the fixed header, the import table (SCookedImport { SGuid; u64 SubId }), the
@@ -1724,6 +1985,7 @@ struct SCookedHeaderView
 	std::vector<assets::SAssetId> Imports;
 	std::vector<assets::SCookedBulkEntry> Bulks;
 };
+
 
 // nullopt with Error empty: no cooked container (no 'FRTC' magic); with Error: one this build does not read, and why.
 std::optional<SCookedHeaderView> ParseCookedHeader (std::span<const uint8> Bytes, FString& Error)
@@ -1774,16 +2036,29 @@ void PrintTexturePayload (const CCommandletContext& Context, const assets::SCook
 	assets::STexturePlan plan;
 	(void)assets::PlanTextureChunks(texture.Width, texture.Height, texture.GetMipCount(), plan);   // the reader checked it plans
 	const std::array<float, 4> mean = texture.GetMeanColor();
-	Context.Print(FString::Format("    texture: {} {}x{}, {}, {} mip(s), mean colour {} {} {} {} (bits {:08x} {:08x} {:08x} {:08x}), tight {} bytes, "
-		"footprint {} bytes, {} chunk(s)", GetTextureFormatName(texture.Format), texture.Width, texture.Height,
-		assets::GetTextureColorSpaceName(texture.ColorSpace), texture.GetMipCount(), mean[0], mean[1], mean[2], mean[3], texture.MeanColorBits[0],
-		texture.MeanColorBits[1], texture.MeanColorBits[2], texture.MeanColorBits[3], texture.TightBytes, texture.FootprintBytes, plan.Chunks.size()));
-	Context.PrintJson(CJsonObject().AddString("kind", "texture").AddString("format", GetTextureFormatName(texture.Format))
-		.AddUInt("width", texture.Width).AddUInt("height", texture.Height).AddString("colorSpace", assets::GetTextureColorSpaceName(texture.ColorSpace))
-		.AddUInt("mips", texture.GetMipCount()).AddString("meanColor", FString::Format("{} {} {} {}", mean[0], mean[1], mean[2], mean[3]))
-		.AddString("meanColorBits", FString::Format("{:08x} {:08x} {:08x} {:08x}", texture.MeanColorBits[0], texture.MeanColorBits[1],
-			texture.MeanColorBits[2], texture.MeanColorBits[3]))
-		.AddUInt("tightBytes", texture.TightBytes).AddUInt("footprintBytes", texture.FootprintBytes).AddUInt("chunks", plan.Chunks.size()));
+	Context.Print(FString::Format(
+		"    texture: {} {}x{}, {}, {} mip(s), mean colour {} {} {} {} (bits {:08x} {:08x} {:08x} {:08x}), tight {} bytes, "
+		"footprint {} bytes, {} chunk(s)",
+		GetTextureFormatName(texture.Format), texture.Width, texture.Height,
+		assets::GetTextureColorSpaceName(texture.ColorSpace), texture.GetMipCount(), mean[0], mean[1], mean[2], mean[3],
+		texture.MeanColorBits[0], texture.MeanColorBits[1], texture.MeanColorBits[2], texture.MeanColorBits[3],
+		texture.TightBytes, texture.FootprintBytes, plan.Chunks.size()));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "texture")
+		.AddString("format", GetTextureFormatName(texture.Format))
+		.AddUInt("width", texture.Width)
+		.AddUInt("height", texture.Height)
+		.AddString("colorSpace", assets::GetTextureColorSpaceName(texture.ColorSpace))
+		.AddUInt("mips", texture.GetMipCount())
+		.AddString("meanColor", FString::Format("{} {} {} {}", mean[0], mean[1], mean[2], mean[3]))
+		.AddString(
+			"meanColorBits",
+			FString::Format(
+				"{:08x} {:08x} {:08x} {:08x}", texture.MeanColorBits[0], texture.MeanColorBits[1],
+				texture.MeanColorBits[2], texture.MeanColorBits[3]))
+		.AddUInt("tightBytes", texture.TightBytes)
+		.AddUInt("footprintBytes", texture.FootprintBytes)
+		.AddUInt("chunks", plan.Chunks.size()));
 	for (uint32 m = 0u; m < texture.GetMipCount(); ++m)
 	{
 		const assets::SCookedTextureMip& mip = texture.Mips[m];
@@ -1794,14 +2069,26 @@ void PrintTexturePayload (const CCommandletContext& Context, const assets::SCook
 			names.push_back(assets::GetTextureChunkName(plan.Chunks[mip.FirstBulk + b]));
 		}
 		const FString where = mip.BulkCount > 1u
-			? FString::Format("chunks {}-{} ({}..{}), {} bands of {} rows", firstChunk, firstChunk + mip.BulkCount - 1u, names.empty() ? FString() : names.front(),
-				names.empty() ? FString() : names.back(), mip.BulkCount, mip.RowsPerBand)
+			? FString::Format(
+				"chunks {}-{} ({}..{}), {} bands of {} rows", firstChunk, firstChunk + mip.BulkCount - 1u,
+				names.empty() ? FString() : names.front(), names.empty() ? FString() : names.back(), mip.BulkCount,
+				mip.RowsPerBand)
 			: FString::Format("chunk {} ({})", firstChunk, names.empty() ? FString() : names.front());
-		Context.Print(FString::Format("    mip {}: {}x{}, row pitch {}, {} rows, {} at {}", m, mip.Width, mip.Height, mip.RowPitch, mip.RowCount, where,
-			mip.OffsetInBulk));
-		Context.PrintJson(CJsonObject().AddString("kind", "mip").AddUInt("mip", m).AddUInt("width", mip.Width).AddUInt("height", mip.Height)
-			.AddUInt("rowPitch", mip.RowPitch).AddUInt("rowCount", mip.RowCount).AddUInt("firstChunk", firstChunk).AddUInt("chunks", mip.BulkCount)
-			.AddUInt("rowsPerBand", mip.RowsPerBand).AddUInt("offset", mip.OffsetInBulk).AddStringArray("chunkNames", names));
+		Context.Print(FString::Format(
+			"    mip {}: {}x{}, row pitch {}, {} rows, {} at {}", m, mip.Width, mip.Height, mip.RowPitch, mip.RowCount,
+			where, mip.OffsetInBulk));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "mip")
+			.AddUInt("mip", m)
+			.AddUInt("width", mip.Width)
+			.AddUInt("height", mip.Height)
+			.AddUInt("rowPitch", mip.RowPitch)
+			.AddUInt("rowCount", mip.RowCount)
+			.AddUInt("firstChunk", firstChunk)
+			.AddUInt("chunks", mip.BulkCount)
+			.AddUInt("rowsPerBand", mip.RowsPerBand)
+			.AddUInt("offset", mip.OffsetInBulk)
+			.AddStringArray("chunkNames", names));
 	}
 }
 
@@ -1823,41 +2110,71 @@ void PrintMeshPayload (const CCommandletContext& Context, const assets::SCookedC
 	}
 
 	const FString vertexLayout = mesh.VertexLayout == assets::EVertexLayout::Vertex72
-		? FString("Vertex72") : FString::Format("?{}", static_cast<uint16>(mesh.VertexLayout));
+		? FString("Vertex72")
+		: FString::Format("?{}", static_cast<uint16>(mesh.VertexLayout));
 	const FString rtLayout = mesh.RtLayout == assets::ERtVertexLayout::Rt28 ? FString("Rt28")
-		: mesh.RtLayout == assets::ERtVertexLayout::None ? FString("None") : FString::Format("?{}", static_cast<uint16>(mesh.RtLayout));
+		: mesh.RtLayout == assets::ERtVertexLayout::None ? FString("None")
+		: FString::Format("?{}", static_cast<uint16>(mesh.RtLayout));
 	const FString boundsMin = FString::Format("{} {} {}", mesh.BoundsMin[0], mesh.BoundsMin[1], mesh.BoundsMin[2]);
 	const FString boundsMax = FString::Format("{} {} {}", mesh.BoundsMax[0], mesh.BoundsMax[1], mesh.BoundsMax[2]);
-	Context.Print(FString::Format("    mesh: {} vertices, {} indices, {} section(s), vertex layout {}, RT layout {}, flags {:08x}",
+	Context.Print(FString::Format(
+		"    mesh: {} vertices, {} indices, {} section(s), vertex layout {}, RT layout {}, flags {:08x}",
 		mesh.VertexCount, mesh.IndexCount, mesh.SectionCount, vertexLayout, rtLayout, mesh.Flags));
-	Context.Print(FString::Format("    mesh bounds: min {}, max {} (bits {:08x} {:08x} {:08x} {:08x} {:08x} {:08x})", boundsMin, boundsMax,
-		std::bit_cast<uint32>(mesh.BoundsMin[0]), std::bit_cast<uint32>(mesh.BoundsMin[1]), std::bit_cast<uint32>(mesh.BoundsMin[2]),
-		std::bit_cast<uint32>(mesh.BoundsMax[0]), std::bit_cast<uint32>(mesh.BoundsMax[1]), std::bit_cast<uint32>(mesh.BoundsMax[2])));
-	Context.PrintJson(CJsonObject().AddString("kind", "mesh").AddUInt("vertices", mesh.VertexCount).AddUInt("indices", mesh.IndexCount)
-		.AddUInt("sections", mesh.SectionCount).AddString("vertexLayout", vertexLayout).AddString("rtLayout", rtLayout)
-		.AddUInt("flags", mesh.Flags).AddString("boundsMin", boundsMin).AddString("boundsMax", boundsMax));
+	Context.Print(FString::Format(
+		"    mesh bounds: min {}, max {} (bits {:08x} {:08x} {:08x} {:08x} {:08x} {:08x})", boundsMin, boundsMax,
+		std::bit_cast<uint32>(mesh.BoundsMin[0]), std::bit_cast<uint32>(mesh.BoundsMin[1]),
+		std::bit_cast<uint32>(mesh.BoundsMin[2]), std::bit_cast<uint32>(mesh.BoundsMax[0]),
+		std::bit_cast<uint32>(mesh.BoundsMax[1]), std::bit_cast<uint32>(mesh.BoundsMax[2])));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "mesh")
+		.AddUInt("vertices", mesh.VertexCount)
+		.AddUInt("indices", mesh.IndexCount)
+		.AddUInt("sections", mesh.SectionCount)
+		.AddString("vertexLayout", vertexLayout)
+		.AddString("rtLayout", rtLayout)
+		.AddUInt("flags", mesh.Flags)
+		.AddString("boundsMin", boundsMin)
+		.AddString("boundsMax", boundsMax));
 	for (uint32 i = 0u; i < mesh.SectionCount; ++i)
 	{
 		const graphics::SMeshSection section = mesh.GetSection(i);
-		const FString centroid = FString::Format("{} {} {}", section.Centroid.x, section.Centroid.y, section.Centroid.z);
-		const FString sectionMin = FString::Format("{} {} {}", section.BoundsMin.x, section.BoundsMin.y, section.BoundsMin.z);
-		const FString sectionMax = FString::Format("{} {} {}", section.BoundsMax.x, section.BoundsMax.y, section.BoundsMax.z);
+		const FString centroid =
+			FString::Format("{} {} {}", section.Centroid.x, section.Centroid.y, section.Centroid.z);
+		const FString sectionMin =
+			FString::Format("{} {} {}", section.BoundsMin.x, section.BoundsMin.y, section.BoundsMin.z);
+		const FString sectionMax =
+			FString::Format("{} {} {}", section.BoundsMax.x, section.BoundsMax.y, section.BoundsMax.z);
 		const FString area = FString::Format("{}", section.Area);
-		Context.Print(FString::Format("    mesh section {}: indices {} +{}, vertices {} +{}, material {}, area {}, centroid {}, bounds {} .. {}",
-			i, section.IndexOffset, section.IndexCount, section.VertexOffset, section.VertexCount, section.MaterialIndex,
-			area, centroid, sectionMin, sectionMax));
-		Context.PrintJson(CJsonObject().AddString("kind", "meshSection").AddUInt("section", i).AddUInt("indexOffset", section.IndexOffset)
-			.AddUInt("indexCount", section.IndexCount).AddUInt("vertexOffset", section.VertexOffset).AddUInt("vertexCount", section.VertexCount)
-			.AddUInt("material", section.MaterialIndex).AddString("area", area).AddString("centroid", centroid)
-			.AddString("boundsMin", sectionMin).AddString("boundsMax", sectionMax));
+		Context.Print(FString::Format(
+			"    mesh section {}: indices {} +{}, vertices {} +{}, material {}, area {}, centroid {}, bounds {} .. {}",
+			i, section.IndexOffset, section.IndexCount, section.VertexOffset, section.VertexCount,
+			section.MaterialIndex, area, centroid, sectionMin, sectionMax));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "meshSection")
+			.AddUInt("section", i)
+			.AddUInt("indexOffset", section.IndexOffset)
+			.AddUInt("indexCount", section.IndexCount)
+			.AddUInt("vertexOffset", section.VertexOffset)
+			.AddUInt("vertexCount", section.VertexCount)
+			.AddUInt("material", section.MaterialIndex)
+			.AddString("area", area)
+			.AddString("centroid", centroid)
+			.AddString("boundsMin", sectionMin)
+			.AddString("boundsMax", sectionMax));
 	}
 
 	const auto printStream = [&Context] (FStringView Name, uint32 Chunk, uint32 Count, uint32 RecordBytes)
 	{
 		const uint64 rawBytes = static_cast<uint64>(Count) * RecordBytes;
-		Context.Print(FString::Format("    mesh stream {}: chunk {}, {} raw bytes ({} x {})", Name, Chunk, rawBytes, Count, RecordBytes));
-		Context.PrintJson(CJsonObject().AddString("kind", "meshStream").AddString("name", Name).AddUInt("chunk", Chunk)
-			.AddUInt("rawBytes", rawBytes).AddUInt("count", Count).AddUInt("recordBytes", RecordBytes));
+		Context.Print(FString::Format(
+			"    mesh stream {}: chunk {}, {} raw bytes ({} x {})", Name, Chunk, rawBytes, Count, RecordBytes));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "meshStream")
+			.AddString("name", Name)
+			.AddUInt("chunk", Chunk)
+			.AddUInt("rawBytes", rawBytes)
+			.AddUInt("count", Count)
+			.AddUInt("recordBytes", RecordBytes));
 	};
 	printStream(assets::MeshVerticesValue, 1u, mesh.VertexCount, assets::SVertexBytes);
 	printStream(assets::MeshIndicesValue, 2u, mesh.IndexCount, 4u);
@@ -1867,7 +2184,8 @@ void PrintMeshPayload (const CCommandletContext& Context, const assets::SCookedC
 	}
 	else
 	{
-		Context.Print(FString::Format("    mesh stream {}: none (no RT stream: its target has no RHI)", assets::MeshRtVerticesValue));
+		Context.Print(FString::Format(
+			"    mesh stream {}: none (no RT stream: its target has no RHI)", assets::MeshRtVerticesValue));
 	}
 }
 
@@ -1877,7 +2195,10 @@ void PrintMeshPayload (const CCommandletContext& Context, const assets::SCookedC
  * zero-GUID import names this asset itself, Self: "file#label"; a remapped material its document's path), else by id
  * (dump chunk has no registry).
  */
-void PrintModelPayload (const CCommandletContext& Context, std::span<const uint8> Header, const assets::CRegistryView* View,
+void PrintModelPayload (
+	const CCommandletContext& Context,
+	std::span<const uint8> Header,
+	const assets::CRegistryView* View,
 	const assets::SAssetId& Self)
 {
 	assets::SCookedModel model;
@@ -1898,19 +2219,30 @@ void PrintModelPayload (const CCommandletContext& Context, std::span<const uint8
 		{
 			return std::move(data.MountPath);
 		}
-		return bSelf ? FString::Format("self#{:016x}", Import.SubId) : FString::Format("{{{}}}{}", Import.Guid.ToString(),
-			Import.SubId != 0u ? FString::Format("#{:016x}", Import.SubId) : FString());
+		return bSelf
+			? FString::Format("self#{:016x}", Import.SubId)
+			: FString::Format(
+				"{{{}}}{}", Import.Guid.ToString(),
+				Import.SubId != 0u ? FString::Format("#{:016x}", Import.SubId) : FString());
 	};
 	const auto printImportJson = [&Context] (FStringView Role, uint32 Index, uint32 Import, FStringView Name)
 	{
-		Context.PrintJson(CJsonObject().AddString("kind", "modelImport").AddString("role", Role).AddUInt("index", Index)
-			.AddUInt("import", Import).AddString("name", Name));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "modelImport")
+			.AddString("role", Role)
+			.AddUInt("index", Index)
+			.AddUInt("import", Import)
+			.AddString("name", Name));
 	};
 
-	Context.Print(FString::Format("    model: mesh import {}, {} material(s), {} node(s)",
-		model.MeshImport, model.MaterialImports.size(), model.NodeCount));
-	Context.PrintJson(CJsonObject().AddString("kind", "model").AddUInt("meshImport", model.MeshImport)
-		.AddUInt("materials", model.MaterialImports.size()).AddUInt("nodes", model.NodeCount));
+	Context.Print(FString::Format(
+		"    model: mesh import {}, {} material(s), {} node(s)", model.MeshImport, model.MaterialImports.size(),
+		model.NodeCount));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "model")
+		.AddUInt("meshImport", model.MeshImport)
+		.AddUInt("materials", model.MaterialImports.size())
+		.AddUInt("nodes", model.NodeCount));
 	const FString meshName = importName(model.Imports[model.MeshImport]);
 	Context.Print(FString::Format("    model mesh: import {} = {}", model.MeshImport, meshName));
 	printImportJson("mesh", 0u, model.MeshImport, meshName);
@@ -1923,6 +2255,7 @@ void PrintModelPayload (const CCommandletContext& Context, std::span<const uint8
 	}
 }
 
+
 // The stored bytes of one chunk as raw bytes (a zstd chunk decompressed), and whether they match their raw hash.
 struct SChunkBytes
 {
@@ -1930,7 +2263,12 @@ struct SChunkBytes
 	bool bHashMatches = false;
 };
 
-SChunkBytes DecodeChunk (std::span<const uint8> Stored, assets::EChunkCodec Codec, uint32 RawSize, const hash::SContentHash& RawHash)
+
+SChunkBytes DecodeChunk (
+	std::span<const uint8> Stored,
+	assets::EChunkCodec Codec,
+	uint32 RawSize,
+	const hash::SContentHash& RawHash)
 {
 	SChunkBytes out;
 	if (Codec == assets::EChunkCodec::Zstd)
@@ -1944,6 +2282,7 @@ SChunkBytes DecodeChunk (std::span<const uint8> Stored, assets::EChunkCodec Code
 	out.bHashMatches = out.Raw && hash::HashContent(*out.Raw) == RawHash;
 	return out;
 }
+
 
 /**
  * A dumped payload's references as text (reflect::IReferenceText, for the tree the payload is shown as): every id the
@@ -1960,7 +2299,7 @@ public:
 		, View(InView)
 	{}
 
-	bool AssetToText (assets::SAssetId64 Id, assets::SArchiveRef& Out) const override
+	virtual bool AssetToText (assets::SAssetId64 Id, assets::SArchiveRef& Out) const override
 	{
 		const assets::SAssetId* const import = FindImport(Id);
 		if (import == nullptr)
@@ -1973,7 +2312,7 @@ public:
 		return true;
 	}
 
-	bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
+	virtual bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
 	{
 		const assets::SAssetId* const table = FindImport(Row.Table);
 		if (table == nullptr || Row.RowId == 0u)
@@ -1983,7 +2322,8 @@ public:
 		FString key = FString::Format("#{:016x}", Row.RowId);
 		assets::SAssetData row;
 		const std::optional<assets::SRecordId> tableRecord = View != nullptr ? View->Find(Row.Table) : std::nullopt;
-		const std::optional<assets::SRecordId> rowRecord = tableRecord ? View->FindRow(*tableRecord, Row.RowId) : std::nullopt;
+		const std::optional<assets::SRecordId> rowRecord =
+			tableRecord ? View->FindRow(*tableRecord, Row.RowId) : std::nullopt;
 		if (rowRecord && View->GetRecord(*rowRecord, row) && !row.Name.IsEmpty())
 		{
 			key = std::move(row.Name);
@@ -2011,7 +2351,8 @@ private:
 	{
 		const std::optional<assets::SRecordId> record = View != nullptr ? View->Find(Id) : std::nullopt;
 		assets::SAssetData file;
-		if (!record || !View->GetRecord(View->GetOwner(*record), file) || !assets::IsWellFormedMountPath(file.MountPath))
+		if (!record || !View->GetRecord(View->GetOwner(*record), file)
+			|| !assets::IsWellFormedMountPath(file.MountPath))
 		{
 			return FString();
 		}
@@ -2022,14 +2363,20 @@ private:
 	const assets::CRegistryView* View = nullptr;
 };
 
+
 /**
  * A cooked material's payload (M7 decision 12; Graphics/Render/MaterialData.h's layout): its present mask - the leaves the
  * asset decides, by their document key paths - then SMaterialData's stream as a document, read back through
  * reflect::ReadCookedTree (the one cooked -> tree reader). A zero-GUID import is the material itself: Self's GUID stands
  * in for it, so the document's references read back as data (no path hints: the cooked stream keeps none).
  */
-void PrintMaterialPayload (const CCommandletContext& Context, const reflect::STypeInfo& TypeInfo, reflect::TypeId Type, std::span<const uint8> Payload,
-	std::span<const assets::SAssetId> Imports, const assets::SAssetId& Self)
+void PrintMaterialPayload (
+	const CCommandletContext& Context,
+	const reflect::STypeInfo& TypeInfo,
+	reflect::TypeId Type,
+	std::span<const uint8> Payload,
+	std::span<const assets::SAssetId> Imports,
+	const assets::SAssetId& Self)
 {
 	if (Payload.size() < 8u)
 	{
@@ -2048,7 +2395,8 @@ void PrintMaterialPayload (const CCommandletContext& Context, const reflect::STy
 		}
 	}
 	const uint64 unknown = mask & ~graphics::MaterialAllLeavesMask;
-	Context.Print(FString::Format("    present mask {:016x}: {}{}", mask, decided.IsEmpty() ? FString("no leaf decided") : decided,
+	Context.Print(FString::Format(
+		"    present mask {:016x}: {}{}", mask, decided.IsEmpty() ? FString("no leaf decided") : decided,
 		unknown != 0u ? FString::Format(" (and bits {:016x} no leaf has)", unknown) : FString()));
 	std::vector<assets::SAssetId> imports(Imports.begin(), Imports.end());
 	for (assets::SAssetId& import : imports)
@@ -2077,22 +2425,45 @@ void PrintMaterialPayload (const CCommandletContext& Context, const reflect::STy
 			Context.Print(FString::Format("      {}", line));
 		}
 	}
-	Context.PrintJson(CJsonObject().AddString("kind", "payload").AddString("type", TypeInfo.Name).AddString("presentMask", FString::Format("{:016x}", mask))
-		.AddStringArray("decided", names).AddString("document", document));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "payload")
+		.AddString("type", TypeInfo.Name)
+		.AddString("presentMask", FString::Format("{:016x}", mask))
+		.AddStringArray("decided", names)
+		.AddString("document", document));
 }
 
 // Prints a chunk and, for a Header chunk, its container; Type: the reflected type its record names (a data asset's payload
 // is then shown as a document, read back through the reflected cooked reader, its references written through
 // CDumpReferenceText over View: the run's registry, or null; a material's as its mask and document, PrintMaterialPayload,
 // Self standing in for its zero-GUID imports).
-void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunkCodec Codec, uint64 Offset, uint32 StoredSize, uint32 RawSize,
-	const hash::SContentHash& RawHash, const SChunkBytes& Bytes, reflect::TypeId Type, const assets::CRegistryView* View, const assets::SAssetId& Self)
+void PrintChunk (
+	const CCommandletContext& Context,
+	uint32 Index,
+	assets::EChunkCodec Codec,
+	uint64 Offset,
+	uint32 StoredSize,
+	uint32 RawSize,
+	const hash::SContentHash& RawHash,
+	const SChunkBytes& Bytes,
+	reflect::TypeId Type,
+	const assets::CRegistryView* View,
+	const assets::SAssetId& Self)
 {
-	Context.Print(FString::Format("  chunk {}: {} at {}, {} stored, {} raw, hash {} {}", Index, Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored",
-		Offset, StoredSize, RawSize, RawHash.ToString(), !Bytes.Raw ? "(cannot be decoded)" : Bytes.bHashMatches ? "(matches)" : "(MISMATCH)"));
-	Context.PrintJson(CJsonObject().AddString("kind", "chunk").AddUInt("index", Index).AddString("codec", Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored")
-		.AddUInt("offset", Offset).AddUInt("storedBytes", StoredSize).AddUInt("rawBytes", RawSize).AddString("rawHash", RawHash.ToString())
-		.AddBool("decoded", Bytes.Raw.has_value()).AddBool("hashMatches", Bytes.bHashMatches));
+	Context.Print(FString::Format(
+		"  chunk {}: {} at {}, {} stored, {} raw, hash {} {}", Index,
+		Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored", Offset, StoredSize, RawSize, RawHash.ToString(),
+		!Bytes.Raw ? "(cannot be decoded)" : Bytes.bHashMatches ? "(matches)" : "(MISMATCH)"));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "chunk")
+		.AddUInt("index", Index)
+		.AddString("codec", Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored")
+		.AddUInt("offset", Offset)
+		.AddUInt("storedBytes", StoredSize)
+		.AddUInt("rawBytes", RawSize)
+		.AddString("rawHash", RawHash.ToString())
+		.AddBool("decoded", Bytes.Raw.has_value())
+		.AddBool("hashMatches", Bytes.bHashMatches));
 	if (Index != 0u || !Bytes.Raw)
 	{
 		return;
@@ -2101,27 +2472,35 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	const std::optional<SCookedHeaderView> header = ParseCookedHeader(*Bytes.Raw, containerError);
 	if (!header)
 	{
-		Context.Print(containerError.IsEmpty() ? FString("    no cooked container (no FRTC magic)")
-			: FString::Format("    no cooked container this build reads: {}", containerError));
+		Context.Print(
+			containerError.IsEmpty()
+				? FString("    no cooked container (no FRTC magic)")
+				: FString::Format("    no cooked container this build reads: {}", containerError));
 		return;
 	}
 	const assets::SCookedContainerView& container = header->Container;
-	const reflect::STypeInfo* const typeInfo = Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
-	const bool bTypeMatches = typeInfo != nullptr && assets::cooked_registry::HashTypeName(typeInfo->Name) == container.TypeId;
+	const reflect::STypeInfo* const typeInfo =
+		Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
+	const bool bTypeMatches =
+		typeInfo != nullptr && assets::cooked_registry::HashTypeName(typeInfo->Name) == container.TypeId;
 	// The reader read container version 1, little endian (byte order 0), or refused it above.
-	Context.Print(FString::Format("    container {}, type version {}, byte order {}, type id {:016x}{}, schema {:016x}, layout {:016x}, {} import(s), "
-		"{} bulk value(s), payload {} bytes at {}", assets::CookedLayoutContainerVersion, container.TypeVersion, 0u, container.TypeId,
-		bTypeMatches ? FString::Format(" ({})", typeInfo->Name) : FString(), container.SchemaHash, container.LayoutHash, header->Imports.size(),
-		header->Bulks.size(), container.Payload.size(), container.PayloadOffset));
+	Context.Print(FString::Format(
+		"    container {}, type version {}, byte order {}, type id {:016x}{}, schema {:016x}, layout {:016x}, {} import(s), "
+		"{} bulk value(s), payload {} bytes at {}",
+		assets::CookedLayoutContainerVersion, container.TypeVersion, 0u, container.TypeId,
+		bTypeMatches ? FString::Format(" ({})", typeInfo->Name) : FString(), container.SchemaHash, container.LayoutHash,
+		header->Imports.size(), header->Bulks.size(), container.Payload.size(), container.PayloadOffset));
 	for (uint32 i = 0u; i < header->Imports.size(); ++i)
 	{
-		Context.Print(FString::Format("    import {}: {{{}}}{}", i, header->Imports[i].Guid.ToString(),
+		Context.Print(FString::Format(
+			"    import {}: {{{}}}{}", i, header->Imports[i].Guid.ToString(),
 			header->Imports[i].SubId != 0u ? FString::Format("#{:016x}", header->Imports[i].SubId) : FString()));
 	}
 	for (const assets::SCookedBulkEntry& bulk : header->Bulks)
 	{
-		Context.Print(FString::Format("    bulk {}: kind {}, destination {}, flags {}, {} raw bytes", bulk.Index, bulk.Kind, bulk.Destination, bulk.Flags,
-			bulk.RawSize));
+		Context.Print(FString::Format(
+			"    bulk {}: kind {}, destination {}, flags {}, {} raw bytes", bulk.Index, bulk.Kind, bulk.Destination,
+			bulk.Flags, bulk.RawSize));
 	}
 	// A texture's payload (M8): its header and mip table, by the texture's own reader.
 	if (container.TypeId == assets::GetTextureTypeId())
@@ -2143,10 +2522,12 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	// instance and written as its document.
 	if (container.SchemaHash == 0u)
 	{
-		Context.Print(FString::Format("    payload: a hand-written layout (SchemaHash 0), {} bytes", container.Payload.size()));
+		Context.Print(
+			FString::Format("    payload: a hand-written layout (SchemaHash 0), {} bytes", container.Payload.size()));
 		return;
 	}
-	if (!bTypeMatches || typeInfo->Kind != reflect::EKind::Struct || typeInfo->Desc == nullptr || typeInfo->Desc->Construct == nullptr)
+	if (!bTypeMatches || typeInfo->Kind != reflect::EKind::Struct || typeInfo->Desc == nullptr
+		|| typeInfo->Desc->Construct == nullptr)
 	{
 		return;
 	}
@@ -2177,11 +2558,15 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	}
 	else if (!reflect::WriteDefaultValueTree(Type, object, tree, options, &report))
 	{
-		const auto error = std::find_if(report.Diagnostics.begin(), report.Diagnostics.end(),
+		const auto error = std::find_if(
+			report.Diagnostics.begin(), report.Diagnostics.end(),
 			[] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity == ESeverity::Error; });
-		Context.Print(error == report.Diagnostics.end() ? FString("    payload: read, but it has no tree form")
-			: FString::Format("    payload: read, but it has no tree form: {}{}", error->FieldPath.IsEmpty() ? FString() : error->FieldPath + ": ",
-				error->Message));
+		Context.Print(
+			error == report.Diagnostics.end()
+				? FString("    payload: read, but it has no tree form")
+				: FString::Format(
+					"    payload: read, but it has no tree form: {}{}",
+					error->FieldPath.IsEmpty() ? FString() : error->FieldPath + ": ", error->Message));
 	}
 	else if (!reflect::EmitDocument(tree, Type, document, &emitError))
 	{
@@ -2194,7 +2579,10 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 		{
 			Context.Print(FString::Format("      {}", line));
 		}
-		Context.PrintJson(CJsonObject().AddString("kind", "payload").AddString("type", typeInfo->Name).AddString("document", document));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "payload")
+			.AddString("type", typeInfo->Name)
+			.AddString("document", document));
 	}
 	if (typeInfo->Desc->Destruct != nullptr)
 	{
@@ -2225,7 +2613,8 @@ int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
 	assets::SCompiledQuery compiled;
 	assets::SRecordId record;
 	int32 exitCode = ExitSuccess;
-	if (!ResolveAsset(Context, "dump asset", view, assets::SAssetQuery().ReferencedBy(Asset), Asset, compiled, record, exitCode))
+	if (!ResolveAsset(
+		Context, "dump asset", view, assets::SAssetQuery().ReferencedBy(Asset), Asset, compiled, record, exitCode))
 	{
 		return exitCode;
 	}
@@ -2238,8 +2627,10 @@ int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
 	{
 		return Context.Fail(ExitInternalError, FString::Format("dump asset: {}", error));
 	}
-	Context.Print(FString::Format("{} ({:016x}, {} {}) for {}", ToDisplayText(data.MountPath), data.Id64.Value,
-		assets::CAssetTypeRegistry::Get().Get(data.AssetType).Name, assets::GetTypeName(data.Type), assets::GetTargetDesc(target).Name));
+	Context.Print(FString::Format(
+		"{} ({:016x}, {} {}) for {}", ToDisplayText(data.MountPath), data.Id64.Value,
+		assets::CAssetTypeRegistry::Get().Get(data.AssetType).Name, assets::GetTypeName(data.Type),
+		assets::GetTargetDesc(target).Name));
 	if (!service->HasBuild(data.Id64))
 	{
 		return Context.Fail(ExitProblems, FString::Format("dump asset: {} has no build", data.MountPath));
@@ -2253,7 +2644,9 @@ int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
 	const std::optional<std::vector<assets::SDdcValueLocation>> locations = service->GetLocations(data.Id64);
 	if (!locations)
 	{
-		return Context.Fail(ExitProblems, FString::Format("dump asset: {} built in memory only (VCS001 or a Transient builder)", data.MountPath));
+		return Context.Fail(
+			ExitProblems,
+			FString::Format("dump asset: {} built in memory only (VCS001 or a Transient builder)", data.MountPath));
 	}
 	bool bAllMatch = true;
 	for (uint32 i = 0u; i < locations->size(); ++i)
@@ -2261,10 +2654,14 @@ int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
 		const assets::SDdcValueLocation& location = (*locations)[i];
 		std::vector<uint8> stored(location.StoredSize);
 		platform::CBlockingFileReader reader;
-		const bool bRead = reader.Open(service->GetDdc().GetRoot() / location.File.ToPath()) && reader.ReadExactAt(location.Offset, stored);
-		const SChunkBytes bytes = bRead ? DecodeChunk(stored, location.Codec, location.RawSize, location.RawHash) : SChunkBytes {};
+		const bool bRead = reader.Open(service->GetDdc().GetRoot() / location.File.ToPath())
+			&& reader.ReadExactAt(location.Offset, stored);
+		const SChunkBytes bytes =
+			bRead ? DecodeChunk(stored, location.Codec, location.RawSize, location.RawHash) : SChunkBytes {};
 		bAllMatch = bAllMatch && bytes.bHashMatches;
-		PrintChunk(Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes, data.Type, &view, data.Id);
+		PrintChunk(
+			Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes,
+			data.Type, &view, data.Id);
 	}
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
@@ -2276,43 +2673,60 @@ int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	if (!bytes)
 	{
-		return Context.Fail(ExitUsage, FString::Format("dump chunk: {} cannot be read", ToDisplayText(FString::FromPath(file))));
+		return Context.Fail(
+			ExitUsage, FString::Format("dump chunk: {} cannot be read", ToDisplayText(FString::FromPath(file))));
 	}
 	const std::optional<uint64> id = FString::FromPath(file.stem()).View().TryParse<uint64>(16u);
-	Context.Print(FString::Format("{}: {} bytes{}", ToDisplayText(FString::FromPath(file)), bytes->size(),
+	Context.Print(FString::Format(
+		"{}: {} bytes{}", ToDisplayText(FString::FromPath(file)), bytes->size(),
 		id ? FString::Format(", asset {:016x}", *id) : FString(", not named by an asset id")));
 	// Content/Chunks/<aa>/<id>.chunk: the registry is three levels up.
-	const std::filesystem::path registryFile = file.parent_path().parent_path().parent_path() / assets::CookedRegistryFileName.ToPath();
+	const std::filesystem::path registryFile =
+		file.parent_path().parent_path().parent_path() / assets::CookedRegistryFileName.ToPath();
 	assets::CCookedRegistry registry;
 	std::optional<std::vector<uint8>> registryBytes = platform::ReadFileBytes(registryFile);
 	assets::SCookedMountOptions options;
 	options.bRemapTypes = false;
 	SDiagnostic error;
-	const bool bMounted = registryBytes && registry.MountBytes(std::move(*registryBytes), options, FString::FromPath(registryFile), &error);
-	const std::optional<uint32> record = bMounted && id ? registry.FindRecord(assets::SAssetId64 { *id }) : std::nullopt;
+	const bool bMounted = registryBytes
+		&& registry.MountBytes(std::move(*registryBytes), options, FString::FromPath(registryFile), &error);
+	const std::optional<uint32> record =
+		bMounted && id ? registry.FindRecord(assets::SAssetId64 { *id }) : std::nullopt;
 	if (!record)
 	{
-		Context.Print(bMounted ? FString("  the cooked registry beside it has no such asset; the file read as one Header chunk:")
-			: FString::Format("  no cooked registry beside it{}; the file read as one Header chunk:", error.Message.IsEmpty() ? FString() : ": " + error.Message));
+		Context.Print(
+			bMounted
+				? FString("  the cooked registry beside it has no such asset; the file read as one Header chunk:")
+				: FString::Format(
+					"  no cooked registry beside it{}; the file read as one Header chunk:",
+					error.Message.IsEmpty() ? FString() : ": " + error.Message));
 		const hash::SContentHash rawHash = hash::HashContent(*bytes);
-		PrintChunk(Context, 0u, assets::EChunkCodec::None, 0u, static_cast<uint32>(bytes->size()), static_cast<uint32>(bytes->size()), rawHash,
-			SChunkBytes { *bytes, true }, reflect::InvalidTypeId, nullptr, assets::SAssetId {});
+		PrintChunk(
+			Context, 0u, assets::EChunkCodec::None, 0u, static_cast<uint32>(bytes->size()),
+			static_cast<uint32>(bytes->size()), rawHash, SChunkBytes { *bytes, true }, reflect::InvalidTypeId, nullptr,
+			assets::SAssetId {});
 		return ExitSuccess;
 	}
 	const assets::SCookedType* type = registry.GetType(*record);
-	const reflect::TypeId runtimeType = type != nullptr ? reflect::CTypeRegistry::Get().Find(type->Name).Type : reflect::InvalidTypeId;
-	Context.Print(FString::Format("  {} {}", registry.GetDebugNameOf(*record), type != nullptr ? type->Name : FStringView()));
+	const reflect::TypeId runtimeType =
+		type != nullptr ? reflect::CTypeRegistry::Get().Find(type->Name).Type : reflect::InvalidTypeId;
+	Context.Print(
+		FString::Format("  {} {}", registry.GetDebugNameOf(*record), type != nullptr ? type->Name : FStringView()));
 	bool bAllMatch = true;
 	const auto [first, count] = registry.GetChunkRange(*record);
 	for (uint32 c = first; c < first + count; ++c)
 	{
 		const assets::SCookedChunk& chunk = registry.GetChunks()[c];
 		const bool bInside = chunk.Offset + chunk.StoredSize <= bytes->size();
-		const SChunkBytes decoded = bInside ? DecodeChunk(std::span<const uint8>(bytes->data() + chunk.Offset, chunk.StoredSize), chunk.Codec,
-			chunk.RawSize, chunk.RawHash) : SChunkBytes {};
+		const SChunkBytes decoded = bInside
+			? DecodeChunk(
+				std::span<const uint8>(bytes->data() + chunk.Offset, chunk.StoredSize), chunk.Codec, chunk.RawSize,
+				chunk.RawHash)
+			: SChunkBytes {};
 		bAllMatch = bAllMatch && decoded.bHashMatches;
-		PrintChunk(Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded, runtimeType, nullptr,
-			registry.GetAssetId(*record));
+		PrintChunk(
+			Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded,
+			runtimeType, nullptr, registry.GetAssetId(*record));
 	}
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
@@ -2332,7 +2746,9 @@ int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
 	assets::SCompiledQuery compiled;
 	assets::SRecordId record;
 	int32 exitCode = ExitSuccess;
-	if (!ResolveAsset(Context, "dump bundles", run.View(), assets::SAssetQuery().ReferencedBy(Asset), Asset, compiled, record, exitCode))
+	if (!ResolveAsset(
+		Context, "dump bundles", run.View(), assets::SAssetQuery().ReferencedBy(Asset), Asset, compiled, record,
+		exitCode))
 	{
 		return exitCode;
 	}
@@ -2342,7 +2758,8 @@ int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
 	assets::SPrimaryAssetId primary;
 	if (!catalog.GetPrimaryId(data.Id64, primary))
 	{
-		return Context.Fail(ExitUsage, FString::Format("dump bundles: {} is no primary asset, so it has no bundles", data.MountPath));
+		return Context.Fail(
+			ExitUsage, FString::Format("dump bundles: {} is no primary asset, so it has no bundles", data.MountPath));
 	}
 	FString primaryId;
 	primary.AppendText(primaryId);
@@ -2353,18 +2770,21 @@ int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
 		return name;
 	};
 	const std::span<const FString> bundles = assets::GetDeclaredBundles(data.Type);
-	Context.Print(FString::Format("{} ({}, {}): {} bundle(s)", ToDisplayText(data.MountPath), primaryId, assets::GetTypeName(data.Type),
+	Context.Print(FString::Format(
+		"{} ({}, {}): {} bundle(s)", ToDisplayText(data.MountPath), primaryId, assets::GetTypeName(data.Type),
 		bundles.size()));
 	for (const FString& bundle : bundles)
 	{
 		std::vector<FString> members;
 		std::vector<FString> omitted;
-		(void)catalog.ForEachBundleMember(data.Id64, bundle, [&] (assets::SAssetId64 Id) { members.push_back(getName(Id)); });
-		catalog.ForEachOmittedBundleMember(data.Id64, bundle, [&] (assets::SAssetId64 Id) { omitted.push_back(getName(Id)); });
+		(void)catalog.ForEachBundleMember(
+			data.Id64, bundle, [&] (assets::SAssetId64 Id) { members.push_back(getName(Id)); });
+		catalog.ForEachOmittedBundleMember(
+			data.Id64, bundle, [&] (assets::SAssetId64 Id) { omitted.push_back(getName(Id)); });
 		std::vector<assets::SAssetId64> work { data.Id64 };
 		std::set<uint64> seen { data.Id64.Value };
 		std::vector<FString> expansion;
-		size_t direct = 0u;                 // the expansion begins with the asset's own members
+		size_t direct = 0u;   // the expansion begins with the asset's own members
 		for (size_t i = 0u; i < work.size(); ++i)
 		{
 			(void)catalog.ForEachBundleMember(work[i], bundle, [&] (assets::SAssetId64 Id)
@@ -2377,26 +2797,45 @@ int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
 			});
 			direct = i == 0u ? expansion.size() : direct;
 		}
-		Context.Print(FString::Format("  {}: {} member(s), {} asset(s) in all", bundle, members.size(), expansion.size()));
+		Context.Print(
+			FString::Format("  {}: {} member(s), {} asset(s) in all", bundle, members.size(), expansion.size()));
 		for (size_t i = 0u; i < expansion.size(); ++i)
 		{
-			Context.Print(FString::Format("    {}{}", ToDisplayText(expansion[i]), i < direct ? "" : "  (through a member's own bundle)"));
+			Context.Print(FString::Format(
+				"    {}{}", ToDisplayText(expansion[i]), i < direct ? "" : "  (through a member's own bundle)"));
 		}
 		for (const FString& member : omitted)
 		{
 			Context.Print(FString::Format("    {}  (left out of the package)", ToDisplayText(member)));
 		}
-		Context.PrintJson(CJsonObject().AddString("kind", "bundle").AddString("asset", data.MountPath).AddString("primaryId", primaryId)
-			.AddString("bundle", bundle).AddStringArray("members", members).AddStringArray("omitted", omitted).AddStringArray("expansion", expansion));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "bundle")
+			.AddString("asset", data.MountPath)
+			.AddString("primaryId", primaryId)
+			.AddString("bundle", bundle)
+			.AddStringArray("members", members)
+			.AddStringArray("omitted", omitted)
+			.AddStringArray("expansion", expansion));
 	}
 	return ExitSuccess;
 }
 
 // A key as `dump types` prints it, and as JSON.
-void AddTypeKey (FString& Line, std::vector<CJsonObject>& Json, FStringView Name, assets::ETagType Type, bool bMultiValue, bool bCooked)
+void AddTypeKey (
+	FString& Line,
+	std::vector<CJsonObject>& Json,
+	FStringView Name,
+	assets::ETagType Type,
+	bool bMultiValue,
+	bool bCooked)
 {
-	Line.AppendFormat("{}{} {}{}{}", Line.IsEmpty() ? "" : ", ", Name, enum_::ToString(Type), bMultiValue ? "[]" : "", bCooked ? " cooked" : "");
-	Json.push_back(CJsonObject().AddString("name", Name).AddString("type", enum_::ToString(Type)).AddBool("multiValue", bMultiValue)
+	Line.AppendFormat(
+		"{}{} {}{}{}", Line.IsEmpty() ? "" : ", ", Name, enum_::ToString(Type), bMultiValue ? "[]" : "",
+		bCooked ? " cooked" : "");
+	Json.push_back(CJsonObject()
+		.AddString("name", Name)
+		.AddString("type", enum_::ToString(Type))
+		.AddBool("multiValue", bMultiValue)
 		.AddBool("cooked", bCooked));
 }
 
@@ -2428,13 +2867,17 @@ int32 DumpTypes (CCommandletContext& Context)
 		{
 			const reflect::TypeId type = static_cast<reflect::TypeId>(t);
 			// A settings or a component type, or a struct inside another, is no record's.
-			if (assets::IsBoundRecordType(type) && (registry.Get(type)->Role == reflect::ETypeRole::TableRow
-				|| type == reflect::core_types::Get().Unknown || assets::GetDefaultAssetType(type) != assets::EAssetTypeIndex::Unknown))
+			if (assets::IsBoundRecordType(type)
+				&& (registry.Get(type)->Role == reflect::ETypeRole::TableRow
+					|| type == reflect::core_types::Get().Unknown
+					|| assets::GetDefaultAssetType(type) != assets::EAssetTypeIndex::Unknown))
 			{
 				types.push_back(type);
 			}
 		}
-		std::sort(types.begin(), types.end(), [] (reflect::TypeId A, reflect::TypeId B) { return assets::GetTypeName(A) < assets::GetTypeName(B); });
+		std::sort(
+			types.begin(), types.end(),
+			[] (reflect::TypeId A, reflect::TypeId B) { return assets::GetTypeName(A) < assets::GetTypeName(B); });
 		for (const reflect::TypeId type : types)
 		{
 			const std::vector<assets::SCookedKey>& cooked = cookedKeys.Types[type].Keys;
@@ -2442,11 +2885,15 @@ int32 DumpTypes (CCommandletContext& Context)
 			std::vector<CJsonObject> keys;
 			for (const reflect::STagKeyInfo& key : assets::GetTagKeys(type))
 			{
-				AddTypeKey(line, keys, key.Name, key.Type, HasAnyFlags(key.Flags, assets::ETagFlags::MultiValue),
-					std::any_of(cooked.begin(), cooked.end(), [&key] (const assets::SCookedKey& Cooked) { return Cooked.Name == key.Name; }));
+				AddTypeKey(
+					line, keys, key.Name, key.Type, HasAnyFlags(key.Flags, assets::ETagFlags::MultiValue),
+					std::any_of(
+						cooked.begin(), cooked.end(),
+						[&key] (const assets::SCookedKey& Cooked) { return Cooked.Name == key.Name; }));
 			}
 			const bool bRow = registry.Get(type)->Role == reflect::ETypeRole::TableRow;
-			const FStringView alias = bRow ? FStringView() : assets::GetPrimaryAlias(assets::GetDefaultAssetType(type), type);
+			const FStringView alias =
+				bRow ? FStringView() : assets::GetPrimaryAlias(assets::GetDefaultAssetType(type), type);
 			const std::span<const FString> bundles = assets::GetDeclaredBundles(type);
 			FString bundleNames;
 			for (const FString& bundle : bundles)
@@ -2454,12 +2901,22 @@ int32 DumpTypes (CCommandletContext& Context)
 				bundleNames += bundleNames.IsEmpty() ? "" : ", ";
 				bundleNames += bundle;
 			}
-			Context.Print(FString::Format("{}{}{}{}", assets::GetTypeName(type), bRow ? FString(", a row type")
-				: FString::Format(", {}", assets::CAssetTypeRegistry::Get().Get(assets::GetDefaultAssetType(type)).Name),
-				alias.IsEmpty() ? FString() : FString::Format(", alias {}", alias), bundles.empty() ? FString() : FString::Format(", bundles {}", bundleNames)));
+			Context.Print(FString::Format(
+				"{}{}{}{}", assets::GetTypeName(type),
+				bRow
+					? FString(", a row type")
+					: FString::Format(
+						", {}", assets::CAssetTypeRegistry::Get().Get(assets::GetDefaultAssetType(type)).Name),
+				alias.IsEmpty() ? FString() : FString::Format(", alias {}", alias),
+				bundles.empty() ? FString() : FString::Format(", bundles {}", bundleNames)));
 			Context.Print(FString::Format("  {}", line.IsEmpty() ? FString("no keys") : line));
-			Context.PrintJson(CJsonObject().AddString("kind", "type").AddString("name", assets::GetTypeName(type)).AddBool("row", bRow).AddString("alias", alias)
-				.AddStringArray("bundles", std::vector<FString>(bundles.begin(), bundles.end())).AddObjectArray("keys", keys));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "type")
+				.AddString("name", assets::GetTypeName(type))
+				.AddBool("row", bRow)
+				.AddString("alias", alias)
+				.AddStringArray("bundles", std::vector<FString>(bundles.begin(), bundles.end()))
+				.AddObjectArray("keys", keys));
 		}
 		Context.Print(FString::Format("{} type(s)", types.size()));
 		return ExitSuccess;
@@ -2472,7 +2929,13 @@ int32 DumpTypes (CCommandletContext& Context)
 		return exitCode;
 	}
 	const assets::SCatalogView& view = cooked.Data.View;
-	const auto print = [&] (const assets::SCatalogTable& Table, FStringView Kind, FStringView Counted, size_t Assets, size_t Others, bool bKeys)
+	const auto print = [&] (
+		const assets::SCatalogTable& Table,
+		FStringView Kind,
+		FStringView Counted,
+		size_t Assets,
+		size_t Others,
+		bool bKeys)
 	{
 		FString line;
 		std::vector<CJsonObject> keys;
@@ -2480,11 +2943,17 @@ int32 DumpTypes (CCommandletContext& Context)
 		{
 			AddTypeKey(line, keys, column.Name, column.Type, column.bMultiValue, false);
 		}
-		const FStringView name = Table.Type != reflect::InvalidTypeId ? assets::GetTypeName(Table.Type) : FStringView("no row type");
+		const FStringView name =
+			Table.Type != reflect::InvalidTypeId ? assets::GetTypeName(Table.Type) : FStringView("no row type");
 		Context.Print(FString::Format("{}: {}", name, Counted));
-		Context.Print(FString::Format("  {}", bKeys ? line : FString("row keys not cooked: no runtime query reads them (meta::CookRowTags)")));
-		Context.PrintJson(CJsonObject().AddString("kind", Kind).AddString("name", name).AddUInt(Kind == "rowType" ? "tables" : "assets", Assets)
-			.AddUInt(Kind == "rowType" ? "rows" : "subAssets", Others).AddObjectArray("keys", keys));
+		Context.Print(FString::Format(
+			"  {}", bKeys ? line : FString("row keys not cooked: no runtime query reads them (meta::CookRowTags)")));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", Kind)
+			.AddString("name", name)
+			.AddUInt(Kind == "rowType" ? "tables" : "assets", Assets)
+			.AddUInt(Kind == "rowType" ? "rows" : "subAssets", Others)
+			.AddObjectArray("keys", keys));
 	};
 	Context.Print(FString::Format("What ships for {}:", assets::GetTargetDesc(*target).Name));
 	for (const assets::SCatalogTable& table : view.Types)
@@ -2499,13 +2968,15 @@ int32 DumpTypes (CCommandletContext& Context)
 		{
 			subAssets += static_cast<size_t>(std::popcount(word));
 		}
-		print(table, "type", FString::Format("{} asset(s), {} sub-asset(s)", table.Ids.size() - subAssets, subAssets), table.Ids.size() - subAssets,
-			subAssets, true);
+		print(
+			table, "type", FString::Format("{} asset(s), {} sub-asset(s)", table.Ids.size() - subAssets, subAssets),
+			table.Ids.size() - subAssets, subAssets, true);
 	}
 	std::map<FString, std::vector<const assets::SCatalogTable*>> rowTypes;   // by name
 	for (const assets::SCatalogTable& table : view.Rows)
 	{
-		rowTypes[table.Type != reflect::InvalidTypeId ? FString(assets::GetTypeName(table.Type)) : FString()].push_back(&table);
+		rowTypes[table.Type != reflect::InvalidTypeId ? FString(assets::GetTypeName(table.Type)) : FString()].push_back(
+			&table);
 	}
 	for (const auto& [name, tables] : rowTypes)
 	{
@@ -2514,7 +2985,9 @@ int32 DumpTypes (CCommandletContext& Context)
 		{
 			rows += table->Ids.size();
 		}
-		print(*tables.front(), "rowType", FString::Format("{} row(s) of {} table(s)", rows, tables.size()), tables.size(), rows, tables.front()->bRowColumns);
+		print(
+			*tables.front(), "rowType", FString::Format("{} row(s) of {} table(s)", rows, tables.size()), tables.size(),
+			rows, tables.front()->bRowColumns);
 	}
 	return exitCode;
 }
@@ -2526,7 +2999,9 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	if (!bytes)
 	{
-		return Context.Fail(ExitUsage, FString::Format("dump cooked-registry: {} cannot be read", ToDisplayText(FString::FromPath(file))));
+		return Context.Fail(
+			ExitUsage,
+			FString::Format("dump cooked-registry: {} cannot be read", ToDisplayText(FString::FromPath(file))));
 	}
 	assets::CCookedRegistry registry;
 	assets::SCookedMountOptions options;
@@ -2534,7 +3009,9 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 	SDiagnostic error;
 	if (!registry.MountMemory(*bytes, options, FString::FromPath(file), &error))
 	{
-		return Context.Fail(ExitProblems, FString::Format("dump cooked-registry: {} {}", FormatDiagnosticCode(error.Code), error.Message));
+		return Context.Fail(
+			ExitProblems,
+			FString::Format("dump cooked-registry: {} {}", FormatDiagnosticCode(error.Code), error.Message));
 	}
 	assets::CCookedRegistry remapped;
 	const assets::SCookedMountOptions remap;
@@ -2542,28 +3019,41 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 	const bool bRemaps = remapped.MountMemory(*bytes, remap, FString::FromPath(file), &remapError);
 	if (Context.bJson)
 	{
-		Context.PrintJson(CJsonObject().AddString("kind", "cooked-registry").AddString("target", registry.GetTargetName())
-			.AddString("cookId", registry.GetCookId().ToString()).AddUInt("records", registry.GetRecordCount()).AddUInt("types", registry.GetTypes().size())
-			.AddUInt("chunks", registry.GetChunks().size()).AddUInt("bytes", registry.GetFileSize()).AddBool("mountsHere", bRemaps)
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "cooked-registry")
+			.AddString("target", registry.GetTargetName())
+			.AddString("cookId", registry.GetCookId().ToString())
+			.AddUInt("records", registry.GetRecordCount())
+			.AddUInt("types", registry.GetTypes().size())
+			.AddUInt("chunks", registry.GetChunks().size())
+			.AddUInt("bytes", registry.GetFileSize())
+			.AddBool("mountsHere", bRemaps)
 			.AddString("refusal", bRemaps ? FString() : remapError.Message));
 		for (uint32 r = 0u; r < registry.GetRecordCount(); ++r)
 		{
 			const assets::SCookedType* assetType = registry.GetAssetType(r);
 			const assets::SCookedType* type = registry.GetType(r);
-			Context.PrintJson(CJsonObject().AddString("kind", "record").AddString("id", FString::Format("{:016x}", registry.GetIds()[r]))
-				.AddString("guid", registry.GetAssetId(r).Guid.ToString()).AddString("assetType", assetType != nullptr ? assetType->Name : FStringView())
-				.AddString("type", type != nullptr ? type->Name : FStringView()).AddString("name", registry.GetDebugNameOf(r))
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "record")
+				.AddString("id", FString::Format("{:016x}", registry.GetIds()[r]))
+				.AddString("guid", registry.GetAssetId(r).Guid.ToString())
+				.AddString("assetType", assetType != nullptr ? assetType->Name : FStringView())
+				.AddString("type", type != nullptr ? type->Name : FStringView())
+				.AddString("name", registry.GetDebugNameOf(r))
 				.AddUInt("chunks", registry.GetChunkRange(r).second));
 		}
 		return ExitSuccess;
 	}
 	FString text;
 	registry.DumpText(text);
-	text.AppendFormat("this executable {}\n", bRemaps ? FString("mounts it (every type remaps)") : FString::Format("refuses it: {}", remapError.Message));
+	text.AppendFormat(
+		"this executable {}\n",
+		bRemaps ? FString("mounts it (every type remaps)") : FString::Format("refuses it: {}", remapError.Message));
 	Context.PrintText(text);
 	return ExitSuccess;
 }
 }
+
 
 /**
  * dump registry [--text|--json] [--mount=<name>[,<name>...]]: the registry's deterministic dump (§5.3; the golden
@@ -2610,7 +3100,9 @@ int32 RunDump (CCommandletContext& Context)
 	}
 	if (Context.Arguments.size() != 1u || !kind.Equals<ESearchCase::IgnoreCaseAscii>("registry"))
 	{
-		return Context.Fail(ExitUsage, "dump: takes registry [--text|--json] [--mount=<name>,...], asset <asset> [--target=<T>], chunk <file>, "
+		return Context.Fail(
+			ExitUsage,
+			"dump: takes registry [--text|--json] [--mount=<name>,...], asset <asset> [--target=<T>], chunk <file>, "
 			"cooked-registry <file>, bundles <asset> or types [--cooked[=<target>]]");
 	}
 	if (Context.HasOption("text") && Context.bJson)
@@ -2640,7 +3132,11 @@ int32 RunDump (CCommandletContext& Context)
 			const assets::SMount* mount = trimmed.IsEmpty() ? nullptr : run.Mounts->Find(trimmed);
 			if (mount == nullptr)
 			{
-				return Context.Fail(ExitUsage, FString::Format("dump registry: no mount '{}' (the mounts: {})", name.TrimStartAndEnd(), DescribeMounts(*run.Mounts)));
+				return Context.Fail(
+					ExitUsage,
+					FString::Format(
+						"dump registry: no mount '{}' (the mounts: {})", name.TrimStartAndEnd(),
+						DescribeMounts(*run.Mounts)));
 			}
 			if (std::find(mounts.begin(), mounts.end(), mount->Id) == mounts.end())
 			{

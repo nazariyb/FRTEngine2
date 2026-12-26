@@ -42,7 +42,8 @@ using namespace frt::graphics;
 namespace
 {
 // SMaterial{}'s recorded default (every standalone call of the templates passes it), and its XXH3-64.
-constexpr FStringLiteral EmptyDefaultText = "{ albedo: { color: [ 1, 1, 1, 1 ], texture: \"\" }, metallic: 0, roughness: 1, "
+constexpr FStringLiteral EmptyDefaultText =
+	"{ albedo: { color: [ 1, 1, 1, 1 ], texture: \"\" }, metallic: 0, roughness: 1, "
 	"emissive: { color: [ 0, 0, 0, 1 ], intensity: 0, texture: \"\" }, metallicRoughnessTexture: \"\", "
 	"normal: { texture: \"\", scale: 1 }, occlusion: { texture: \"\", strength: 1 }, alpha: { mode: opaque, cutoff: 0.5 }, "
 	"doubleSided: false, specular: { factor: 1, ior: 1.5, transmission: 0 } }";
@@ -77,7 +78,8 @@ SMaterialFields MakeImportedDefault ()
 	return m;
 }
 
-constexpr FStringLiteral ImportedDefaultText = "{ albedo: { color: [ 0.5, 0.25, 0.1, 0.75 ], texture: Текстури/Hero Base.png }, "
+constexpr FStringLiteral ImportedDefaultText =
+	"{ albedo: { color: [ 0.5, 0.25, 0.1, 0.75 ], texture: Текстури/Hero Base.png }, "
 	"metallic: 1, roughness: 0.3, emissive: { color: [ 1, 0.5, 0, 1 ], intensity: 2.5, texture: e.png }, "
 	"metallicRoughnessTexture: mr.png, normal: { texture: n.png, scale: 0.8 }, occlusion: { texture: ao.png, strength: 0.6 }, "
 	"alpha: { mode: mask, cutoff: 0.33 }, doubleSided: true, specular: { factor: 0.9, ior: 1.45, transmission: 0.1 } }";
@@ -105,7 +107,8 @@ SMaterial MakeImportedMaterial ()
 	return m;
 }
 
-constexpr FStringLiteral ImportedMaterialText = "{ albedo: { color: [ 0.5, 0.25, 0.1, 0.75 ], texture: \"\" }, "
+constexpr FStringLiteral ImportedMaterialText =
+	"{ albedo: { color: [ 0.5, 0.25, 0.1, 0.75 ], texture: \"\" }, "
 	"metallic: 1, roughness: 0.3, emissive: { color: [ 1, 0.5, 0, 1 ], intensity: 2.5, texture: \"\" }, "
 	"metallicRoughnessTexture: \"\", normal: { texture: \"\", scale: 0.8 }, occlusion: { texture: \"\", strength: 0.6 }, "
 	"alpha: { mode: mask, cutoff: 0.33 }, doubleSided: true, specular: { factor: 0.9, ior: 1.45, transmission: 0.1 } }";
@@ -246,7 +249,8 @@ TEST(MaterialUseReader, EveryUseOfBothGoldensWritesBackByteForByteAndGivesTheEig
 			ExpectSameBits(recorded.OcclusionStrength, FloatAt(root, "occlusion.strength"), what.View());
 			EXPECT_EQ(enum_::ToString(recorded.AlphaMode), TextAt(root, "alpha.mode")) << what.CStr();
 			ExpectSameBits(recorded.AlphaCutoff, FloatAt(root, "alpha.cutoff"), what.View());
-			EXPECT_EQ(recorded.bDoubleSided, root.Find("doubleSided").AsBool().value_or(!recorded.bDoubleSided)) << what.CStr();
+			EXPECT_EQ(recorded.bDoubleSided, root.Find("doubleSided").AsBool().value_or(!recorded.bDoubleSided))
+				<< what.CStr();
 			ExpectSameBits(recorded.SpecularFactor, FloatAt(root, "specular.factor"), what.View());
 			ExpectSameBits(recorded.Ior, FloatAt(root, "specular.ior"), what.View());
 			ExpectSameBits(recorded.Transmission, FloatAt(root, "specular.transmission"), what.View());
@@ -273,7 +277,9 @@ TEST(MaterialUseReader, PathsThatNeedQuotesReadBackAsWritten)
 	uses[1].DefaultHash = EmptyDefaultHash;
 	const FString text = FormatMaterialUses(uses);
 	EXPECT_TRUE(text.Contains("\"/Project/a \\\"b\\\" c\\\\d\\x01.frtmat.yml\"")) << text.CStr();
-	EXPECT_TRUE(text.Contains(" /Project/Моделі/Hero#1_mat0.frtmat.yml model:\"/Project/Моделі/Hero#1 Model.gltf\"#12 ")) << text.CStr();
+	EXPECT_TRUE(
+		text.Contains(" /Project/Моделі/Hero#1_mat0.frtmat.yml model:\"/Project/Моделі/Hero#1 Model.gltf\"#12 "))
+		<< text.CStr();
 
 	const std::vector<SMaterialUse> read = ReadUses(text.View());
 	ASSERT_EQ(read.size(), 2u);
@@ -287,8 +293,9 @@ TEST(MaterialUseReader, PathsThatNeedQuotesReadBackAsWritten)
 	EXPECT_EQ(FormatMaterialUses(read), text);
 
 	// A material outside every mount: its absolute generic path, and no GUID.
-	const FString outside = FString::Format("# FRT material uses v1\n- \"C:/Поза межами/Loose.frtmat.yml\" standalone {:016x} {}\n",
-		EmptyDefaultHash, EmptyDefaultText);
+	const FString outside = FString::Format(
+		"# FRT material uses v1\n- \"C:/Поза межами/Loose.frtmat.yml\" standalone {:016x} {}\n", EmptyDefaultHash,
+		EmptyDefaultText);
 	const std::vector<SMaterialUse> outsideUses = ReadUses(outside.View());
 	ASSERT_EQ(outsideUses.size(), 1u);
 	EXPECT_FALSE(outsideUses[0].Guid.IsValid());
@@ -297,7 +304,8 @@ TEST(MaterialUseReader, PathsThatNeedQuotesReadBackAsWritten)
 	EXPECT_EQ(FormatMaterialUses(outsideUses), outside);
 
 	// A plain model path keeps its own '#': the index follows the last one.
-	const FString plain = FString::Format("# FRT material uses v1\n9fc0d4010bbf28b4594072e72b8655ab /Project/M.frtmat.yml model:/Project/A#2.gltf#5 {:016x} {}\n",
+	const FString plain = FString::Format(
+		"# FRT material uses v1\n9fc0d4010bbf28b4594072e72b8655ab /Project/M.frtmat.yml model:/Project/A#2.gltf#5 {:016x} {}\n",
 		EmptyDefaultHash, EmptyDefaultText);
 	const std::vector<SMaterialUse> plainUses = ReadUses(plain.View());
 	ASSERT_EQ(plainUses.size(), 1u);
@@ -308,9 +316,11 @@ TEST(MaterialUseReader, PathsThatNeedQuotesReadBackAsWritten)
 TEST(MaterialUseReader, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 {
 	FRT_TEST_MEMORY_POOL();
-	const FString good = FString::Format("9fc0d4010bbf28b4594072e72b8655ab /Project/A.frtmat.yml standalone {:016x} {}", EmptyDefaultHash,
+	const FString good = FString::Format(
+		"9fc0d4010bbf28b4594072e72b8655ab /Project/A.frtmat.yml standalone {:016x} {}", EmptyDefaultHash,
 		EmptyDefaultText);
-	const FString later = FString::Format("9fc0d4010bbf28b4594072e72b8655ab /Project/B.frtmat.yml standalone {:016x} {}", EmptyDefaultHash,
+	const FString later = FString::Format(
+		"9fc0d4010bbf28b4594072e72b8655ab /Project/B.frtmat.yml standalone {:016x} {}", EmptyDefaultHash,
 		EmptyDefaultText);
 	const FString header("# FRT material uses v1\n");
 	const auto line = [] (FStringView Guid, FStringView Rest)
@@ -330,28 +340,84 @@ TEST(MaterialUseReader, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 		{ FString("# FRT material uses v2\n"), 1u, "another version" },
 		{ header + good + "\r\n", 2u, "CRLF" },
 		{ header + good, 0u, "no LF at the end" },
-		{ header + line("9FC0D4010BBF28B4594072E72B8655AB", FString::Format("standalone {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u,
-			"an uppercase GUID" },
-		{ header + line("9fc0", FString::Format("standalone {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u, "a short GUID" },
-		{ header + line("-", FString::Format("caller {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u, "no caller" },
-		{ header + line("-", FString::Format("model:/Project/M.gltf {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u, "no index" },
-		{ header + line("-", FString::Format("model:/Project/M.gltf#01 {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u, "a padded index" },
-		{ header + line("-", FString::Format("standalone {:016x}  {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u, "two spaces" },
-		{ header + line("-", FString::Format("standalone a386840526b3450 {}", EmptyDefaultText)) + "\n", 2u, "a short hash" },
-		{ header + line("-", FString::Format("standalone {:016x} {}", EmptyDefaultHash + 1u, EmptyDefaultText)) + "\n", 2u, "a wrong hash" },
-		{ header + line("-", FString::Format("standalone {:016x} {}", hash::Xxh3_64(otherDefault.View()), otherDefault)) + "\n", 2u,
-			"a default not in its canonical text" },
-		{ header + line("-", FString::Format("standalone {:016x} {{ a: 1 }}", hash::Xxh3_64("{ a: 1 }"))) + "\n", 2u, "a default of other fields" },
+		{
+			header
+				+ line(
+					"9FC0D4010BBF28B4594072E72B8655AB",
+					FString::Format("standalone {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n",
+			2u, "an uppercase GUID"
+		},
+		{
+			header + line("9fc0", FString::Format("standalone {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n",
+			2u, "a short GUID"
+		},
+		{
+			header + line("-", FString::Format("caller {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u,
+			"no caller"
+		},
+		{
+			header + line("-", FString::Format("model:/Project/M.gltf {:016x} {}", EmptyDefaultHash, EmptyDefaultText))
+				+ "\n",
+			2u, "no index"
+		},
+		{
+			header
+				+ line("-", FString::Format("model:/Project/M.gltf#01 {:016x} {}", EmptyDefaultHash, EmptyDefaultText))
+				+ "\n",
+			2u, "a padded index"
+		},
+		{
+			header + line("-", FString::Format("standalone {:016x}  {}", EmptyDefaultHash, EmptyDefaultText)) + "\n",
+			2u, "two spaces"
+		},
+		{
+			header + line("-", FString::Format("standalone a386840526b3450 {}", EmptyDefaultText)) + "\n", 2u,
+			"a short hash"
+		},
+		{
+			header + line("-", FString::Format("standalone {:016x} {}", EmptyDefaultHash + 1u, EmptyDefaultText))
+				+ "\n",
+			2u, "a wrong hash"
+		},
+		{
+			header
+				+ line("-", FString::Format("standalone {:016x} {}", hash::Xxh3_64(otherDefault.View()), otherDefault))
+				+ "\n",
+			2u, "a default not in its canonical text"
+		},
+		{
+			header + line("-", FString::Format("standalone {:016x} {{ a: 1 }}", hash::Xxh3_64("{ a: 1 }"))) + "\n", 2u,
+			"a default of other fields"
+		},
 		{ header + line("-", "standalone") + "\n", 2u, "fewer fields" },
-		{ header + "9fc0d4010bbf28b4594072e72b8655ab \"/Project/A.frtmat.yml\" standalone 0 x\n", 2u, "quotes a path needs none of" },
-		{ header + "9fc0d4010bbf28b4594072e72b8655ab \"/Project/A \\q.frtmat.yml\" standalone 0 x\n", 2u, "an unknown escape" },
+		{
+			header + "9fc0d4010bbf28b4594072e72b8655ab \"/Project/A.frtmat.yml\" standalone 0 x\n", 2u,
+			"quotes a path needs none of"
+		},
+		{
+			header + "9fc0d4010bbf28b4594072e72b8655ab \"/Project/A \\q.frtmat.yml\" standalone 0 x\n", 2u,
+			"an unknown escape"
+		},
 		// The writer quotes a path holding a control character, so a plain one is not its text (it would write back quoted).
-		{ FString::Format("{}- /Project/A\t.frtmat.yml standalone {:016x} {}\n", header, EmptyDefaultHash, EmptyDefaultText), 2u,
-			"a plain material path holding a TAB", "control character \\x09" },
-		{ header + line("-", FString::Format("model:/Project/M\x7f.gltf#0 {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u,
-			"a plain model path holding DEL", "control character \\x7f" },
-		{ header + line("-", FString::Format("model:/Project/M\x1b.gltf#3 {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u,
-			"a plain model path holding ESC", "control character \\x1b" },
+		{
+			FString::Format(
+				"{}- /Project/A\t.frtmat.yml standalone {:016x} {}\n", header, EmptyDefaultHash, EmptyDefaultText),
+			2u, "a plain material path holding a TAB", "control character \\x09"
+		},
+		{
+			header
+				+ line(
+					"-", FString::Format("model:/Project/M\x7f.gltf#0 {:016x} {}", EmptyDefaultHash, EmptyDefaultText))
+				+ "\n",
+			2u, "a plain model path holding DEL", "control character \\x7f"
+		},
+		{
+			header
+				+ line(
+					"-", FString::Format("model:/Project/M\x1b.gltf#3 {:016x} {}", EmptyDefaultHash, EmptyDefaultText))
+				+ "\n",
+			2u, "a plain model path holding ESC", "control character \\x1b"
+		},
 		{ header + later + "\n" + good + "\n", 3u, "unsorted" },
 		{ header + good + "\n" + good + "\n", 3u, "repeated" },
 	};

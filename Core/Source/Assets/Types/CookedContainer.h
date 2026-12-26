@@ -53,6 +53,7 @@ inline constexpr uint32 CookedPayloadAlignment = 16u;
 inline constexpr uint16 DataAssetTypeVersion = 1u;
 inline constexpr uint16 DataTableTypeVersion = 1u;
 
+
 // One import as authored (§7.3: GUIDs and sub-ids as the referrer's text says; aliases resolve at load, decision 22). A
 // zero Guid names the asset itself.
 struct SCookedImport
@@ -63,6 +64,7 @@ struct SCookedImport
 	constexpr bool operator== (const SCookedImport&) const noexcept = default;
 };
 
+
 // What a Header chunk says besides its imports and payload.
 struct SCookedDataHeader
 {
@@ -72,6 +74,7 @@ struct SCookedDataHeader
 	uint64 LayoutHash = 0u;
 };
 
+
 // XXH3_64 of a stable type name: SCookedHeader::TypeId and the table's RowTypeHash.
 [[nodiscard]] FRT_CORE_API uint64 GetCookedTypeId (FStringView StableName) noexcept;
 // The first 8 bytes of a BLAKE3-160 hash, read little endian: the header's SchemaHash and LayoutHash.
@@ -79,8 +82,12 @@ struct SCookedDataHeader
 
 // Appends one Header chunk (CookedLayout.h's WriteCookedContainer, no bulk): the header, the import table, zero padding,
 // the payload.
-FRT_CORE_API void WriteCookedDataChunk (const SCookedDataHeader& Header, std::span<const SCookedImport> Imports,
-	std::span<const uint8> Payload, std::vector<uint8>& Out);
+FRT_CORE_API void WriteCookedDataChunk (
+	const SCookedDataHeader& Header,
+	std::span<const SCookedImport> Imports,
+	std::span<const uint8> Payload,
+	std::vector<uint8>& Out);
+
 
 // A Header chunk as read: views into the chunk's bytes.
 struct SCookedDataView
@@ -94,12 +101,16 @@ struct SCookedDataView
 	[[nodiscard]] FRT_CORE_API SCookedImport GetImport (uint32 Index) const noexcept;
 };
 
+
 /**
  * Reads a Header chunk written by WriteCookedDataChunk: a cooked container (CookedLayout.h's ReadCookedContainer) with no
  * bulk entry, its payload aligned. False with OutError saying what is wrong, and an empty Out; the caller checks
  * TypeVersion, TypeId and the hashes against what it expects.
  */
-[[nodiscard]] FRT_CORE_API bool ReadCookedDataChunk (std::span<const uint8> Chunk, SCookedDataView& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadCookedDataChunk (
+	std::span<const uint8> Chunk,
+	SCookedDataView& Out,
+	FString* OutError = nullptr);
 
 
 /**
@@ -145,6 +156,7 @@ enum class ETableIndexKind : uint32
 // The sort key of a Signed, Unsigned or Float value (ETableIndexKind's encodings).
 [[nodiscard]] FRT_CORE_API uint64 MakeTableIndexKey (ETableIndexKind Kind, uint64 Bits) noexcept;
 
+
 // A table payload's fixed header as read.
 struct STablePayloadHeader
 {
@@ -164,20 +176,26 @@ struct STablePayloadHeader
 	uint32 IndexOffset = 0u;
 };
 
+
 FRT_CORE_API void WriteTablePayloadHeader (const STablePayloadHeader& Header, std::vector<uint8>& Out);
 /**
  * Reads the fixed header and checks that every section lies inside Payload: the id and pinned arrays, the row offsets (or
  * the in-place rows), the key offsets with their bytes, and the index entries with their arrays. False with OutError.
  */
-[[nodiscard]] FRT_CORE_API bool ReadTablePayloadHeader (std::span<const uint8> Payload, STablePayloadHeader& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool ReadTablePayloadHeader (
+	std::span<const uint8> Payload,
+	STablePayloadHeader& Out,
+	FString* OutError = nullptr);
 
 /**
  * The meta::RuntimeIndex fields of the row type Type in cooked order (its base's fields first), each with its number (the
  * RuntimeIndex argument of CDataTable::FindAll): the one order the DataTable builder writes the index directory in and
  * TDataTable::FindAll maps a member to. Visit returns false to stop.
  */
-FRT_CORE_API void ForEachRuntimeIndexField (const reflect::CTypeRegistry& Registry, reflect::TypeId Type,
-	TFunctionRef<bool (const reflect::SFieldInfo& Field, uint32 Number)> Visit);
+FRT_CORE_API void ForEachRuntimeIndexField (
+	const reflect::CTypeRegistry& Registry,
+	reflect::TypeId Type,
+	TFunctionRef<bool(const reflect::SFieldInfo& Field, uint32 Number)> Visit);
 
 // Little-endian integer reads of the cooked formats (Offset + Bytes inside Data: the callers checked).
 [[nodiscard]] FRT_CORE_API uint64 ReadCookedLe (std::span<const uint8> Data, uint64 Offset, uint32 Bytes) noexcept;

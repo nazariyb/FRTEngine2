@@ -98,14 +98,16 @@ SGpuResidencyDesc GeometryBudget (float TextureShare)
 	return desc;
 }
 
+
 // The dispatcher's chunk source: the pool's writes come from memory, so nothing resolves.
 class CNoChunkSource final : public IChunkSource
 {
 public:
-	bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
-	bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
-	uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
+	virtual bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
+	virtual bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
+	virtual uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
 };
+
 
 CFakeIoBackend::SDesc FakeDesc (uint64 Seed, double MaxDelayMs)
 {
@@ -114,6 +116,7 @@ CFakeIoBackend::SDesc FakeDesc (uint64 Seed, double MaxDelayMs)
 	desc.MaxDelayMs = MaxDelayMs;
 	return desc;
 }
+
 
 /**
  * The pool as the renderer sets it up, over the fake device and the fake backend (its writes report after a delay drawn
@@ -194,10 +197,7 @@ public:
 		Waits.clear();
 	}
 
-	void TickCpu ()
-	{
-		Pool.TickCpu(SResidencyContext { Frame + 1u, false, 120u });
-	}
+	void TickCpu () { Pool.TickCpu(SResidencyContext { Frame + 1u, false, 120u }); }
 
 	// The sum of the kept versions' charges, by their slot states: what KeptBytes must be after every step ([41]).
 	[[nodiscard]] uint64 SumKept (std::initializer_list<HAsset> Meshes) const
@@ -229,6 +229,7 @@ public:
 	int DeviceToken = 0;
 };
 
+
 void ExpectClean (const CPressurePool& World)
 {
 	EXPECT_EQ(World.Device.Violations, 0u);
@@ -251,7 +252,11 @@ std::vector<FString> Names (std::initializer_list<const char*> List)
 
 // A cooked model of Quads quads (its mesh three 64 KiB ranges, 192 KiB, while Quads stays small) Ready in World, its handle
 // kept in Handles; N picks its GUID.
-assets::TAssetPtr<graphics::SRenderModel> LoadModel (CGpuSceneWorld& World, std::vector<CStreamableHandle>& Handles, uint32 N, uint32 Quads = 1u)
+assets::TAssetPtr<graphics::SRenderModel> LoadModel (
+	CGpuSceneWorld& World,
+	std::vector<CStreamableHandle>& Handles,
+	uint32 N,
+	uint32 Quads = 1u)
 {
 	const SAssetId64 id = World.Models.AddCookedModel(test::TestGuid(300u + N), Quads);
 	CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const SAssetId64>(&id, 1u)));
@@ -261,7 +266,10 @@ assets::TAssetPtr<graphics::SRenderModel> LoadModel (CGpuSceneWorld& World, std:
 
 // As LoadModel, but the model's mesh has no RT stream, as a cook for a target without an RHI writes it (RtLayout None, no
 // flag, no RtVertices chunk): its buffers publish with their sections, and no BLAS record is made over them.
-assets::TAssetPtr<graphics::SRenderModel> LoadModelWithoutRtStream (CGpuSceneWorld& World, std::vector<CStreamableHandle>& Handles, uint32 N)
+assets::TAssetPtr<graphics::SRenderModel> LoadModelWithoutRtStream (
+	CGpuSceneWorld& World,
+	std::vector<CStreamableHandle>& Handles,
+	uint32 N)
 {
 	test::CModelTestWorld& models = World.Models;
 	const SGuid guid = test::TestGuid(300u + N);
@@ -285,11 +293,14 @@ assets::TAssetPtr<graphics::SRenderModel> LoadModelWithoutRtStream (CGpuSceneWor
 	std::vector<FString> chunks = test::CModelTestWorld::CookedQuadsChunks(1u);   // Header, Vertices, Indices, RtVertices
 	chunks[0] = test::CModelTestWorld::ChunkText(meshHeader);
 	chunks.pop_back();
-	models.World.AddAsset(meshId, models.MeshIndex, chunks, EChunkCodec::None, assets::detail::FindRefTypeId(MeshTypeName));
-	models.World.AddAsset(modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, EChunkCodec::None,
+	models.World.AddAsset(
+		meshId, models.MeshIndex, chunks, EChunkCodec::None, assets::detail::FindRefTypeId(MeshTypeName));
+	models.World.AddAsset(
+		modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, EChunkCodec::None,
 		assets::detail::FindRefTypeId(ModelTypeName));
 	models.World.Catalog.AddHardDependency(modelId, meshId);
-	CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const SAssetId64>(&modelId, 1u)));
+	CStreamableHandle& handle =
+		Handles.emplace_back(World.World().Get().Request(std::span<const SAssetId64>(&modelId, 1u)));
 	EXPECT_TRUE(handle.WaitUntilComplete(WaitSeconds));
 	return handle.Get<graphics::SRenderModel>(0u);
 }
@@ -299,7 +310,8 @@ graphics::SSceneInstance Instance (const assets::TAssetPtr<graphics::SRenderMode
 	return test::InstanceOf(Model, Model.GetSlot().Index + 1u);
 }
 
-std::vector<graphics::SSceneInstance> Instances (std::initializer_list<const assets::TAssetPtr<graphics::SRenderModel>*> Models)
+std::vector<graphics::SSceneInstance> Instances (
+	std::initializer_list<const assets::TAssetPtr<graphics::SRenderModel>*> Models)
 {
 	std::vector<graphics::SSceneInstance> instances;
 	for (const assets::TAssetPtr<graphics::SRenderModel>* model : Models)
@@ -316,21 +328,26 @@ HAsset MeshOf (const assets::TAssetPtr<graphics::SRenderModel>& Model)
 
 // Model has its entry, a GPU use of its mesh and its BLAS - or, when bReleased, none of them: no entry, and no BLAS record
 // (FindBlas null: decision 6, a kept or released version has none).
-::testing::AssertionResult HoldsEntry (const CGpuSceneWorld& World, const assets::TAssetPtr<graphics::SRenderModel>& Model)
+::testing::AssertionResult HoldsEntry (
+	const CGpuSceneWorld& World,
+	const assets::TAssetPtr<graphics::SRenderModel>& Model)
 {
 	const HAsset slot = Model.GetSlot();
 	if (!CGpuSceneTestAccess::HasModelEntry(World.Scene, slot))
 	{
 		return ::testing::AssertionFailure() << "no entry for model slot " << slot.Index;
 	}
-	if (!CGpuSceneTestAccess::ModelEntry(World.Scene, slot).bMeshUsed || World.Scene.GetGeometry().FindBlas(slot) == nullptr)
+	if (!CGpuSceneTestAccess::ModelEntry(World.Scene, slot).bMeshUsed
+		|| World.Scene.GetGeometry().FindBlas(slot) == nullptr)
 	{
 		return ::testing::AssertionFailure() << "model slot " << slot.Index << "'s entry lacks its use or its BLAS";
 	}
 	return ::testing::AssertionSuccess();
 }
 
-::testing::AssertionResult ReleasedEntry (const CGpuSceneWorld& World, const assets::TAssetPtr<graphics::SRenderModel>& Model)
+::testing::AssertionResult ReleasedEntry (
+	const CGpuSceneWorld& World,
+	const assets::TAssetPtr<graphics::SRenderModel>& Model)
 {
 	const HAsset slot = Model.GetSlot();
 	if (CGpuSceneTestAccess::HasModelEntry(World.Scene, slot))
@@ -380,12 +397,14 @@ TEST(GeometryBudgetPressureTest, AKeptVersionReUsedWritesNothing)
 // mesh is never released, nor anything once nothing is kept (over budget all the same); a queued version whose last use went
 // is unqueued and never created. KeptBytes follows every step. Seen failing: at M9a's code nothing was kept (each last use
 // released at once); with the walk's sort by kept tick alone (the bytes key dropped), K2a went before K2b.
-TEST(GeometryBudgetPressureTest, TheWalkReleasesKeptVersionsOldestFirstThenFewestBytesThenIdUntilWithinBudgetAndNeverAUsedOne)
+TEST(
+	GeometryBudgetPressureTest,
+	TheWalkReleasesKeptVersionsOldestFirstThenFewestBytesThenIdUntilWithinBudgetAndNeverAUsedOne)
 {
 	CPressurePool world(GeometryBudget(0.5f));
 	ASSERT_EQ(world.Pool.GetBudgetBytes(), 512u * KiB);
-	const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);     // 7200 + 1200 + 2800 bytes: three ranges, 192 KiB
-	const SSyntheticMesh big = world.Mesh(1000u, 3000u, 2u, 2u);   // 72000 + 12000 + 28000 bytes: four ranges, 256 KiB
+	const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);   // 7200 + 1200 + 2800 bytes: three ranges, 192 KiB
+	const SSyntheticMesh big = world.Mesh(1000u, 3000u, 2u, 2u);    // 72000 + 12000 + 28000 bytes: four ranges, 256 KiB
 	const HAsset u = world.AddMesh("U", little);
 	const HAsset k1 = world.AddMesh("K1", little);
 	const HAsset k2a = world.AddMesh("K2a", big);
@@ -413,7 +432,7 @@ TEST(GeometryBudgetPressureTest, TheWalkReleasesKeptVersionsOldestFirstThenFewes
 	world.Pool.RemoveGpuUse(k3a);   // kept at 4
 	world.Pool.RemoveGpuUse(k3b);
 	world.Pool.AddGpuUse(q);
-	world.Pool.RemoveGpuUse(q);    // queued, then unqueued
+	world.Pool.RemoveGpuUse(q);   // queued, then unqueued
 	EXPECT_FALSE(world.Pool.GetSlotState(q).bQueued);
 	EXPECT_EQ(world.Pool.GetStats().KeptBytes, kept());
 	EXPECT_EQ(world.Pool.GetSlotState(k1).KeptTick, 2u);
@@ -467,16 +486,16 @@ TEST(GeometryBudgetPressureTest, AVersionKeptReUsedAndKeptAgainRanksByItsLastKep
 	const auto kept = [&] { return world.SumKept({ x, y }); };
 	world.Pool.AddGpuUse(x);
 	world.Pool.AddGpuUse(y);
-	world.Tick();   // TickSerial 2
+	world.Tick();                 // TickSerial 2
 	world.Pool.RemoveGpuUse(x);   // t1 = 2
 	EXPECT_EQ(world.Pool.GetSlotState(x).KeptTick, 2u);
-	world.Tick();   // 3
+	world.Tick();                 // 3
 	world.Pool.RemoveGpuUse(y);   // t2 = 3
 	world.Pool.AddGpuUse(x);      // re-used at t2
 	EXPECT_FALSE(world.Pool.GetSlotState(x).bKept) << "a re-used version is no candidate";
 	EXPECT_EQ(world.Pool.GetStats().KeptBytes, kept());
 	EXPECT_EQ(kept(), 3u * Range) << "Y alone";
-	world.Tick();   // 4
+	world.Tick();                 // 4
 	world.Pool.RemoveGpuUse(x);   // t3 = 4
 	EXPECT_EQ(world.Pool.GetSlotState(x).KeptTick, 4u) << "its last kept tick";
 	EXPECT_EQ(world.Pool.GetStats().KeptBytes, kept());
@@ -514,7 +533,8 @@ TEST(GeometryBudgetPressureTest, TrimFreesAtLeastItsBytesOrEverythingKept)
 		world.Pool.RemoveGpuUse(mesh);   // one kept tick: A and C (192 KiB) before B (256 KiB)
 	}
 	EXPECT_EQ(world.Pool.Trim(1u, ETrimReason::Budget), 3u * Range) << "one whole version for a byte";
-	EXPECT_EQ(world.Pool.Trim(3u * Range + 1u, ETrimReason::Budget), 3u * Range + 4u * Range) << "at least the bytes asked";
+	EXPECT_EQ(world.Pool.Trim(3u * Range + 1u, ETrimReason::Budget), 3u * Range + 4u * Range)
+		<< "at least the bytes asked";
 	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 0u);
 	EXPECT_EQ(world.Pool.Trim(~0ull, ETrimReason::Budget), 0u) << "nothing kept is left";
 	EXPECT_TRUE(world.Pool.GetSlotState(used).bPublished);
@@ -524,6 +544,7 @@ TEST(GeometryBudgetPressureTest, TrimFreesAtLeastItsBytesOrEverythingKept)
 	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "A", "C", "B" }));
 	ExpectClean(world);
 }
+
 
 namespace
 {
@@ -543,6 +564,7 @@ void ShuffleBySeed (std::vector<HAsset>& Items, uint64& State)
 }
 }
 
+
 // 100 seeded runs ([52]): what the release order must not depend on is drawn from the seed - the pool's intake order (its
 // write order and the insertion order of its entry map, which the walk collects its candidates from), the use order, the
 // order of each tick's RemoveGpuUse calls, and the order the writes report in - and every run releases the same versions in
@@ -551,7 +573,9 @@ void ShuffleBySeed (std::vector<HAsset>& Items, uint64& State)
 // (both orders occur over the seeds). The budget is 0, so the TickCpu releases every kept version. Seen failing with the slot
 // keys dropped from the rank: seed 1 passed (its draws happened to leave the pair in slot order), seed 2 released Pair 2
 // before Pair 1; with the bytes key dropped, seed 1 released K2 before K1.
-TEST(GeometryBudgetPressureTest, SeededRunsWithRandomIntakeUseAndReportOrdersReleaseTheSameSequenceACollisionPairIncluded)
+TEST(
+	GeometryBudgetPressureTest,
+	SeededRunsWithRandomIntakeUseAndReportOrdersReleaseTheSameSequenceACollisionPairIncluded)
 {
 	uint32 pairTwoFirst = 0u;   // runs whose pool took Pair 2's mesh in before Pair 1's
 	for (uint64 seed = 1u; seed <= 100u; ++seed)
@@ -569,8 +593,11 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomIntakeUseAndReportOrdersRel
 		ASSERT_LT(pairOne.Index, pairTwo.Index);
 		const auto nameOf = [&] (HAsset Mesh) -> FStringView
 		{
-			return Mesh == k1 ? FStringView("K1") : Mesh == k2 ? FStringView("K2") : Mesh == k3 ? FStringView("K3")
-				: Mesh == pairOne ? FStringView("Pair 1") : FStringView("Pair 2");
+			return Mesh == k1 ? FStringView("K1")
+				: Mesh == k2 ? FStringView("K2")
+				: Mesh == k3 ? FStringView("K3")
+				: Mesh == pairOne ? FStringView("Pair 1")
+				: FStringView("Pair 2");
 		};
 		uint64 state = seed;
 		std::vector<HAsset> intake { k1, k2, pairOne, k3, pairTwo };
@@ -579,7 +606,10 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomIntakeUseAndReportOrdersRel
 		{
 			world.Admit(mesh, nameOf(mesh), mesh == k2 ? big : little, mesh == pairOne || mesh == pairTwo);
 		}
-		pairTwoFirst += std::find(intake.begin(), intake.end(), pairTwo) < std::find(intake.begin(), intake.end(), pairOne) ? 1u : 0u;
+		pairTwoFirst +=
+			std::find(intake.begin(), intake.end(), pairTwo) < std::find(intake.begin(), intake.end(), pairOne)
+				? 1u
+				: 0u;
 		std::vector<HAsset> uses = intake;
 		ShuffleBySeed(uses, state);
 		for (const HAsset mesh : uses)
@@ -603,7 +633,8 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomIntakeUseAndReportOrdersRel
 		world.TickCpu();
 		world.Tick();
 		// The first tick's pair: K1 (fewer bytes) before K2; then K3 (the lower id) and the pair in slot order.
-		ASSERT_EQ(world.Device.NamesOf(EOp::Release), Names({ "K1", "K2", "K3", "Pair 1", "Pair 2" })) << "seed " << seed;
+		ASSERT_EQ(world.Device.NamesOf(EOp::Release), Names({ "K1", "K2", "K3", "Pair 1", "Pair 2" }))
+			<< "seed " << seed;
 		EXPECT_EQ(world.Pool.GetStats().LruReleases, 5u) << "seed " << seed;
 		ExpectClean(world);
 	}
@@ -615,12 +646,15 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomIntakeUseAndReportOrdersRel
 // streams still hold them: no new block), and its model's BLAS is built once over the new buffers (the fake's build input is
 // the new set) - a second ask builds nothing. Seen failing with S0's Trim (releasing nothing): the use re-used the old set,
 // no new buffers, no new BLAS.
-TEST(GeometryBudgetPressureTest, AVersionTheLruReleasedIsWrittenAgainFromTheSameBlocksAndItsModelsBlasBuiltOnceOverTheNewBuffers)
+TEST(
+	GeometryBudgetPressureTest,
+	AVersionTheLruReleasedIsWrittenAgainFromTheSameBlocksAndItsModelsBlasBuiltOnceOverTheNewBuffers)
 {
 	CPressurePool world(SGpuResidencyDesc {});
 	const SSyntheticMesh a = world.Mesh(100u, 300u, 2u, 1u);
 	const HAsset mesh = world.AddMesh("A", a);
-	const HAsset model = world.Table.CreateSlot(SSlotInit { .Id64 = SAssetId64 { 9u }, .DebugName = "Model A", .bMapId = false });
+	const HAsset model =
+		world.Table.CreateSlot(SSlotInit { .Id64 = SAssetId64 { 9u }, .DebugName = "Model A", .bMapId = false });
 	std::vector<uint8> opaque(2u, uint8 { 1u });
 	graphics::SBlasInputs inputs;
 	inputs.Mesh = mesh;
@@ -652,7 +686,8 @@ TEST(GeometryBudgetPressureTest, AVersionTheLruReleasedIsWrittenAgainFromTheSame
 	const graphics::SGeometryBuffers* const buffers = world.Pool.GetBuffers(mesh);
 	ASSERT_NE(buffers, nullptr);
 	EXPECT_NE(buffers->Gpu.Index, firstSet) << "new buffers";
-	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 3u) << "written again from the same blocks: no other block holds the bytes";
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 3u)
+		<< "written again from the same blocks: no other block holds the bytes";
 	const CFakeGeometryDevice::SBufferSet& set = world.Device.Sets[buffers->Gpu.Index];
 	EXPECT_TRUE(set.AtPublish[0] == a.VertexBytes);
 	EXPECT_TRUE(set.AtPublish[1] == a.IndexBytes);
@@ -677,7 +712,9 @@ TEST(GeometryBudgetPressureTest, AVersionTheLruReleasedIsWrittenAgainFromTheSame
 // next Pump's walk releases them, moving no BLAS count or bytes. The budget is read when ReleaseUndrawnModels runs: E's
 // publication in an Update takes the pool over, and D, undrawn in that Update alone, goes in it. Seen failing: with the
 // override removed (UndrawnModelFrames always), C kept its entry through step 5 and D through step 7.
-TEST(GeometryBudgetPressureTest, OverBudgetAnEntryUndrawnForOneUpdateGoesWhileOneDrawnStaysAndTheBudgetIsReadAfterThePublications)
+TEST(
+	GeometryBudgetPressureTest,
+	OverBudgetAnEntryUndrawnForOneUpdateGoesWhileOneDrawnStaysAndTheBudgetIsReadAfterThePublications)
 {
 	FRT_TEST_MEMORY_POOL();
 	CGpuSceneWorld world(GeometryBudget(0.375f));
@@ -780,7 +817,8 @@ TEST(GeometryBudgetPressureTest, AModelWhoseMeshChangesReleasesItsBlasBeforeTheO
 	swapped.Model = noRt.Get();
 	const CGpuSceneTestAccess::SModelUpdate update = world.Frame({ swapped });
 	EXPECT_EQ(update.TlasInstances, 1u) << "drawn in raster";
-	EXPECT_EQ(update.InactiveInstances, 1u) << "a mesh with no RT stream builds no BLAS: an inactive TLAS instance (M9b decision 17)";
+	EXPECT_EQ(update.InactiveInstances, 1u)
+		<< "a mesh with no RT stream builds no BLAS: an inactive TLAS instance (M9b decision 17)";
 	EXPECT_TRUE(pool.GetSlotState(MeshOf(noRt)).bPublished) << "its sections published";
 	EXPECT_EQ(CGpuSceneTestAccess::ModelEntry(world.Scene, a.GetSlot()).Mesh, MeshOf(noRt));
 	ASSERT_TRUE(pool.GetSlotState(meshA).bKept) << "A's mesh lost its last use";
@@ -797,6 +835,7 @@ TEST(GeometryBudgetPressureTest, AModelWhoseMeshChangesReleasesItsBlasBeforeTheO
 
 
 // ---------------- The order under GpuGeometry pressure (decision 5) ----------------
+
 
 namespace
 {
@@ -845,6 +884,7 @@ struct SOrderWorld
 	HAsset ModelC;
 };
 }
+
 
 // Pump step 8 under GpuGeometry pressure: the pool's TickCpu releases kept buffers first, least recently used first (B),
 // and stops within the budget, so the manager's walk leaves C's Cached mesh slot alone; when releasing every kept version is
@@ -906,7 +946,8 @@ TEST(GeometryBudgetPressureTest, TrimPoolRunsThePoolsLruFirstThenTheManagersWalk
 	EXPECT_TRUE(pool.GetSlotState(order.MeshC).bKept);
 	EXPECT_EQ(world.Stats().LruReleases, 1u);
 
-	EXPECT_EQ(world.Engine().TrimPool(pool, 2u * 3u * Range, ETrimReason::Budget), 3u * Range) << "C's buffers; its slot's eviction frees no GPU bytes";
+	EXPECT_EQ(world.Engine().TrimPool(pool, 2u * 3u * Range, ETrimReason::Budget), 3u * Range)
+		<< "C's buffers; its slot's eviction frees no GPU bytes";
 	EXPECT_EQ(world.Stats().LruReleases, 2u);
 	EXPECT_FALSE(world.World().Table.IsLive(order.MeshC)) << "the walk evicted C's Cached mesh slot";
 	EXPECT_EQ(assets::detail::GetState(order.MeshB), EAssetState::Ready) << "B's is held";

@@ -80,9 +80,13 @@ namespace
 
 // The meta at MountPath, read race-free and parsed; nullopt when it cannot be read (gone, or changing while read).
 // OutHash: hash::HashContent of the bytes read, what a rewrite of them names as its Prior.
-[[nodiscard]] std::optional<SMetaParseResult> ReadMeta (const CAssetWriter& Writer, FStringView MountPath, hash::SContentHash* OutHash = nullptr)
+[[nodiscard]] std::optional<SMetaParseResult> ReadMeta (
+	const CAssetWriter& Writer,
+	FStringView MountPath,
+	hash::SContentHash* OutHash = nullptr)
 {
-	const std::optional<std::filesystem::path> path = Writer.GetMounts() != nullptr ? Writer.GetMounts()->FromMountPath(MountPath) : std::nullopt;
+	const std::optional<std::filesystem::path> path =
+		Writer.GetMounts() != nullptr ? Writer.GetMounts()->FromMountPath(MountPath) : std::nullopt;
 	if (!path.has_value())
 	{
 		return std::nullopt;
@@ -109,6 +113,7 @@ namespace
 {
 	return Writer.FindProvider(MountPath) != nullptr;
 }
+
 
 /**
  * One `$asset` rewriter for the metas (edit [73]): the tree copied node by node, styles and positions kept, with the value
@@ -157,7 +162,9 @@ private:
 					if (found != Map.end())
 					{
 						bChanged = true;
-						Builder.Scalar(found->second.ToString(), reflect::EScalarStyle::Plain, child.Value.GetLine(), child.Value.GetColumn());
+						Builder.Scalar(
+							found->second.ToString(), reflect::EScalarStyle::Plain, child.Value.GetLine(),
+							child.Value.GetColumn());
 						continue;
 					}
 				}
@@ -183,6 +190,7 @@ private:
 	bool bChanged = false;
 };
 
+
 /**
  * Every ReGuid of one result, as one op (LifecycleTypes.h): each loser's meta rewritten with its new GUID and the map.
  *
@@ -200,7 +208,11 @@ private:
  * left as it is, with a warning, while its meta still takes its new GUID. A CSV table's cells hold no GUID: its dedupe is
  * the meta alone.
  */
-bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> Actions, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+bool PlanReGuids (
+	const CAssetWriter& Writer,
+	std::span<const SLifecycleAction> Actions,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = MakeOp("dedupe");
 	// DerivedAutoGuids off: each action's Guid is invalid and its Remap's new GUIDs are stand-ins (the derived values),
@@ -233,16 +245,24 @@ bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> 
 		const SLifecycleAction& action = Actions[i];
 		if (action.Kind != ELifecycleAction::ReGuid || action.Remap.empty() || !IsInWriter(Writer, action.Path))
 		{
-			OutProblems.push_back(MakeProblem(Writer, GetAssetOf(action.Path), FString::Format("cannot give '{}' a new GUID: not a duplicate "
-				"this process writes", ToDisplayText(action.Path))));
+			OutProblems.push_back(MakeProblem(
+				Writer, GetAssetOf(action.Path),
+				FString::Format(
+					"cannot give '{}' a new GUID: not a duplicate "
+					"this process writes",
+					ToDisplayText(action.Path))));
 			continue;
 		}
 		std::optional<SMetaParseResult> parsed = ReadMeta(Writer, action.Path, &losers[i].Read);
 		const SGuid oldGuid = action.Remap.front().first;
 		if (!parsed.has_value() || parsed->State != EMetaParseState::Ok || parsed->Meta.Guid != oldGuid)
 		{
-			OutProblems.push_back(MakeProblem(Writer, GetAssetOf(action.Path), FString::Format("'{}' no longer holds the duplicate GUID {}: "
-				"left as it is", ToDisplayText(action.Path), oldGuid.ToString())));
+			OutProblems.push_back(MakeProblem(
+				Writer, GetAssetOf(action.Path),
+				FString::Format(
+					"'{}' no longer holds the duplicate GUID {}: "
+					"left as it is",
+					ToDisplayText(action.Path), oldGuid.ToString())));
 			continue;
 		}
 		losers[i].Meta = std::move(parsed->Meta);
@@ -286,7 +306,8 @@ bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> 
 		}
 		for (const auto& [alias, owner] : aliasOwner)
 		{
-			const bool bInSet = std::any_of(action.Remap.begin(), action.Remap.end(), [&alias] (const auto& Pair) { return Pair.first == alias; });
+			const bool bInSet = std::any_of(
+				action.Remap.begin(), action.Remap.end(), [&alias] (const auto& Pair) { return Pair.first == alias; });
 			if (owner != i && !sharedAliases.contains(alias) && !bInSet)
 			{
 				map.emplace_back(alias, newGuids[owner]);
@@ -302,13 +323,15 @@ bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> 
 		SDiagnostic error;
 		if (!EmitMeta(meta, text, &error))
 		{
-			OutProblems.push_back(MakeProblem(Writer, GetAssetOf(action.Path), FString::Format("cannot rewrite '{}': {}", ToDisplayText(action.Path),
-				error.Message)));
+			OutProblems.push_back(MakeProblem(
+				Writer, GetAssetOf(action.Path),
+				FString::Format("cannot rewrite '{}': {}", ToDisplayText(action.Path), error.Message)));
 			continue;
 		}
 		OutOp.Steps.push_back(MakeRewrite(action.Path, text, losers[i].Read));
 		OutOp.PlannedGuids.push_back(newGuids[i]);
-		if (const FStringView source = GetAssetOf(action.Path); IsDocumentPath(source) && Writer.GetMounts() != nullptr && IsInWriter(Writer, source))
+		if (const FStringView source = GetAssetOf(action.Path);
+			IsDocumentPath(source) && Writer.GetMounts() != nullptr && IsInWriter(Writer, source))
 		{
 			std::optional<SAssetOpStep> document;
 			std::vector<SDiagnostic> refused;
@@ -325,21 +348,28 @@ bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> 
 			}
 		}
 	}
-	OutProblems.insert(OutProblems.end(), std::make_move_iterator(warnings.begin()), std::make_move_iterator(warnings.end()));
-	const bool bErrors = std::any_of(OutProblems.begin() + static_cast<ptrdiff_t>(problemsBefore), OutProblems.end(),
+	OutProblems.insert(
+		OutProblems.end(), std::make_move_iterator(warnings.begin()), std::make_move_iterator(warnings.end()));
+	const bool bErrors = std::any_of(
+		OutProblems.begin() + static_cast<ptrdiff_t>(problemsBefore), OutProblems.end(),
 		[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
 	return !bErrors || !OutOp.Steps.empty();
 }
 
-bool PlanRestore (const CAssetWriter& Writer, const CRegistryView& View, const SLifecycleAction& Action, SAssetOp& OutOp,
+bool PlanRestore (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	const SLifecycleAction& Action,
+	SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems)
 {
 	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Action.Guid);
 	std::vector<uint8> bytes;   // checked against the copy's hash
 	if (!copy.has_value() || !View.ReadMetaCopyBytes(*copy, bytes))
 	{
-		OutProblems.push_back(MakeProblem(Writer, Action.Path, FString::Format("no verified copy of the meta of '{}' is left to restore",
-			ToDisplayText(Action.Path))));
+		OutProblems.push_back(MakeProblem(
+			Writer, Action.Path,
+			FString::Format("no verified copy of the meta of '{}' is left to restore", ToDisplayText(Action.Path))));
 		return false;
 	}
 	// The create plan checks what a restore must too: the source is a file, and no meta exists in any spelling.
@@ -356,13 +386,18 @@ bool PlanRestore (const CAssetWriter& Writer, const CRegistryView& View, const S
 	return true;
 }
 
-bool PlanKeepAlias (const CAssetWriter& Writer, const CRegistryView& View, const SLifecycleAction& Action, SAssetOp& OutOp,
+bool PlanKeepAlias (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	const SLifecycleAction& Action,
+	SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = MakeOp("keep-alias");
 	if (!Action.Guid.IsValid() || !IsInWriter(Writer, Action.Path))
 	{
-		OutProblems.push_back(MakeProblem(Writer, Action.Path, FString::Format("cannot rewrite '{}' here", ToDisplayText(Action.Path))));
+		OutProblems.push_back(
+			MakeProblem(Writer, Action.Path, FString::Format("cannot rewrite '{}' here", ToDisplayText(Action.Path))));
 		return false;
 	}
 	// Only the broken meta this fix-it was offered for is rewritten: one resolved by hand since (or broken another way)
@@ -371,18 +406,24 @@ bool PlanKeepAlias (const CAssetWriter& Writer, const CRegistryView& View, const
 	const std::optional<SMetaParseResult> current = ReadMeta(Writer, Action.Path, &read);
 	const auto salvaged = [&current] (const SGuid& Guid)
 	{
-		return std::find(current->SalvagedGuids.begin(), current->SalvagedGuids.end(), Guid) != current->SalvagedGuids.end();
+		return std::find(current->SalvagedGuids.begin(), current->SalvagedGuids.end(), Guid)
+			!= current->SalvagedGuids.end();
 	};
 	if (!current.has_value() || current->State != EMetaParseState::Broken || !salvaged(Action.Guid)
 		|| !std::all_of(Action.Aliases.begin(), Action.Aliases.end(), salvaged))
 	{
-		OutProblems.push_back(MakeProblem(Writer, Action.Path, FString::Format("'{}' is no longer the broken meta the fix was offered for: "
-			"left as it is", ToDisplayText(Action.Path))));
+		OutProblems.push_back(MakeProblem(
+			Writer, Action.Path,
+			FString::Format(
+				"'{}' is no longer the broken meta the fix was offered for: "
+				"left as it is",
+				ToDisplayText(Action.Path))));
 		return false;
 	}
 	SAssetMeta meta;
 	std::vector<uint8> bytes;
-	if (const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Action.Guid); copy.has_value() && View.ReadMetaCopyBytes(*copy, bytes))
+	if (const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Action.Guid);
+		copy.has_value() && View.ReadMetaCopyBytes(*copy, bytes))
 	{
 		SMetaParseResult parsed;
 		ParseMeta(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), parsed);
@@ -403,7 +444,9 @@ bool PlanKeepAlias (const CAssetWriter& Writer, const CRegistryView& View, const
 	SDiagnostic error;
 	if (!EmitMeta(meta, text, &error))
 	{
-		OutProblems.push_back(MakeProblem(Writer, Action.Path, FString::Format("cannot rewrite '{}': {}", ToDisplayText(Action.Path), error.Message)));
+		OutProblems.push_back(MakeProblem(
+			Writer, Action.Path,
+			FString::Format("cannot rewrite '{}': {}", ToDisplayText(Action.Path), error.Message)));
 		return false;
 	}
 	OutOp.Steps.push_back(MakeRewrite(Action.Path, text, read));
@@ -411,13 +454,21 @@ bool PlanKeepAlias (const CAssetWriter& Writer, const CRegistryView& View, const
 	return true;
 }
 
-bool PlanMove (const CAssetWriter& Writer, const SLifecycleAction& Action, FStringView Verb, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+bool PlanMove (
+	const CAssetWriter& Writer,
+	const SLifecycleAction& Action,
+	FStringView Verb,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = MakeOp(Verb);
-	if (Action.Path.IsEmpty() || Action.ToPath.IsEmpty() || !IsInWriter(Writer, Action.Path) || !IsInWriter(Writer, Action.ToPath))
+	if (Action.Path.IsEmpty() || Action.ToPath.IsEmpty() || !IsInWriter(Writer, Action.Path)
+		|| !IsInWriter(Writer, Action.ToPath))
 	{
-		OutProblems.push_back(MakeProblem(Writer, GetAssetOf(Action.ToPath.IsEmpty() ? Action.Path.View() : Action.ToPath.View()),
-			FString::Format("cannot move '{}' to '{}' here", ToDisplayText(Action.Path), ToDisplayText(Action.ToPath))));
+		OutProblems.push_back(MakeProblem(
+			Writer, GetAssetOf(Action.ToPath.IsEmpty() ? Action.Path.View() : Action.ToPath.View()),
+			FString::Format(
+				"cannot move '{}' to '{}' here", ToDisplayText(Action.Path), ToDisplayText(Action.ToPath))));
 		return false;
 	}
 	OutOp.Steps.push_back(MakeStep(EAssetOpStep::Move, Action.Path, Action.ToPath));
@@ -451,7 +502,11 @@ bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SGuid, SGuid>> 
 	return true;
 }
 
-bool PlanRepairOp (const CAssetWriter& Writer, const CRegistryView& View, std::span<const SLifecycleAction> Actions, SAssetOp& OutOp,
+bool PlanRepairOp (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const SLifecycleAction> Actions,
+	SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = SAssetOp {};
@@ -466,25 +521,20 @@ bool PlanRepairOp (const CAssetWriter& Writer, const CRegistryView& View, std::s
 	const SLifecycleAction& action = Actions.front();
 	switch (action.Kind)
 	{
-	case ELifecycleAction::CreateMeta:
-	{
-		SCreateMetaRequest request;
-		request.Source = action.Path;
-		request.Meta.Guid = action.Guid;
-		return PlanCreateMeta(Writer, request, OutOp, OutProblems);
-	}
-	case ELifecycleAction::RestoreMeta:
-		return PlanRestore(Writer, View, action, OutOp, OutProblems);
-	case ELifecycleAction::MoveMeta:
-		return PlanMove(Writer, action, "relink-meta", OutOp, OutProblems);
-	case ELifecycleAction::FixMetaCase:
-		return PlanMove(Writer, action, "fix-meta-case", OutOp, OutProblems);
-	case ELifecycleAction::KeepAliasB:
-		return PlanKeepAlias(Writer, View, action, OutOp, OutProblems);
-	case ELifecycleAction::PinRow:
-		return PlanRowPin(Writer, action.Path, action.Row, action.Pin, OutOp, OutProblems);
-	case ELifecycleAction::ReGuid:
-		break;
+		case ELifecycleAction::CreateMeta:
+		{
+			SCreateMetaRequest request;
+			request.Source = action.Path;
+			request.Meta.Guid = action.Guid;
+			return PlanCreateMeta(Writer, request, OutOp, OutProblems);
+		}
+		case ELifecycleAction::RestoreMeta: return PlanRestore(Writer, View, action, OutOp, OutProblems);
+		case ELifecycleAction::MoveMeta: return PlanMove(Writer, action, "relink-meta", OutOp, OutProblems);
+		case ELifecycleAction::FixMetaCase: return PlanMove(Writer, action, "fix-meta-case", OutOp, OutProblems);
+		case ELifecycleAction::KeepAliasB: return PlanKeepAlias(Writer, View, action, OutOp, OutProblems);
+		case ELifecycleAction::PinRow:
+			return PlanRowPin(Writer, action.Path, action.Row, action.Pin, OutOp, OutProblems);
+		case ELifecycleAction::ReGuid: break;
 	}
 	return false;
 }

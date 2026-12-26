@@ -18,8 +18,10 @@ using namespace frt::assets;
 namespace
 {
 // Context 1: namespace scope.
-constexpr SAssetRefConst GuidConstant = FRT_ASSET("3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b", "/Project/Models/Sponza/Sponza.gltf");
-constexpr SAssetRefConst UpperCaseConstant = FRT_ASSET("3F2A9C4E7B1D4E0F9A8B6C5D4E3F2A1B", "/Project/Models/Sponza/Sponza.gltf");
+constexpr SAssetRefConst GuidConstant =
+	FRT_ASSET("3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b", "/Project/Models/Sponza/Sponza.gltf");
+constexpr SAssetRefConst UpperCaseConstant =
+	FRT_ASSET("3F2A9C4E7B1D4E0F9A8B6C5D4E3F2A1B", "/Project/Models/Sponza/Sponza.gltf");
 constexpr SAssetRefConst PathConstant = FRT_ASSET("/Project/Debug/Box.gltf");
 constexpr SAssetRefConst NoHintConstant = FRT_ASSET("00112233445566778899aabbccddeeff", "");
 
@@ -30,7 +32,8 @@ constexpr SAssetRefConst NoHintConstant = FRT_ASSET("00112233445566778899aabbccd
 //   constexpr SAssetRefConst NotAMountPath = FRT_ASSET("Project/A.frt");
 //   constexpr SAssetRefConst EmptyPath = FRT_ASSET("");
 
-static_assert(GuidConstant.Guid.Bytes[0] == 0x3Fu && GuidConstant.Guid.Bytes[1] == 0x2Au && GuidConstant.Guid.Bytes[15] == 0x1Bu);
+static_assert(
+	GuidConstant.Guid.Bytes[0] == 0x3Fu && GuidConstant.Guid.Bytes[1] == 0x2Au && GuidConstant.Guid.Bytes[15] == 0x1Bu);
 static_assert(GuidConstant.Guid == UpperCaseConstant.Guid);
 static_assert(GuidConstant.HasGuid() && !GuidConstant.IsNull());
 static_assert(GuidConstant.Path == FStringView("/Project/Models/Sponza/Sponza.gltf"));
@@ -45,7 +48,8 @@ constexpr SAssetRefConst PassThrough (SAssetRefConst Ref) noexcept
 	return Ref;
 }
 
-static_assert(PassThrough(FRT_ASSET("0123456789abcdef0123456789abcdef", "/Engine/Fonts/Inter.ttf")).Guid.Bytes[7] == 0xEFu);
+static_assert(
+	PassThrough(FRT_ASSET("0123456789abcdef0123456789abcdef", "/Engine/Fonts/Inter.ttf")).Guid.Bytes[7] == 0xEFu);
 static_assert(FRT_ASSET("0123456789abcdef0123456789abcdef", "/Engine/Fonts/Inter.ttf").Guid.Bytes[0] == 0x01u);
 
 // Context 3: an initializer_list, as CLoadSet::Preload takes them.
@@ -93,11 +97,16 @@ TEST(AssetRefConst, ConstantsCompileAsArgumentsAndInInitializerLists)
 	static_assert(local.Guid.Bytes[0] == 0xFFu && local.Guid.Bytes[15] == 0x00u);
 	EXPECT_EQ(PassThrough(FRT_ASSET("/Project/A.frt")).Path, FStringView("/Project/A.frt"));
 
-	const std::vector<SAssetRefConst> refs = Collect({ FRT_ASSET("3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b", "/Project/Models/Sponza/Sponza.gltf"),
-		FRT_ASSET("/Project/Debug/Box.gltf"), GuidConstant });
+	const std::vector<SAssetRefConst> refs = Collect({
+		FRT_ASSET("3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b", "/Project/Models/Sponza/Sponza.gltf"),
+		FRT_ASSET("/Project/Debug/Box.gltf"), GuidConstant
+	});
 	ASSERT_EQ(refs.size(), 3u);
 	EXPECT_EQ(refs[0].Guid, GuidConstant.Guid);
 	EXPECT_FALSE(refs[1].HasGuid());
 	EXPECT_EQ(refs[2].Path, GuidConstant.Path);
-	EXPECT_EQ(CountGuidConstants({ FRT_ASSET("00112233445566778899aabbccddeeff", "/Project/B.frt"), FRT_ASSET("/Project/C.frt") }), 1u);
+	EXPECT_EQ(
+		CountGuidConstants(
+			{ FRT_ASSET("00112233445566778899aabbccddeeff", "/Project/B.frt"), FRT_ASSET("/Project/C.frt") }),
+		1u);
 }

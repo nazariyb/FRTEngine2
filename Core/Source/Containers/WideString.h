@@ -24,8 +24,8 @@ namespace frt
 class FWideString
 {
 public:
-	static constexpr uint32 InlineCapacity = 127u;           // + terminator: 256 bytes inline
-	static constexpr uint32 MaxLength = 0x7FFFFFFFu;         // UTF-16 units; longer results are fatal
+	static constexpr uint32 InlineCapacity = 127u;     // + terminator: 256 bytes inline
+	static constexpr uint32 MaxLength = 0x7FFFFFFFu;   // UTF-16 units; longer results are fatal
 
 	FWideString () noexcept
 		: Data(Inline)
@@ -72,10 +72,7 @@ public:
 		return *this;
 	}
 
-	~FWideString ()
-	{
-		ReleaseBlock();
-	}
+	~FWideString () { ReleaseBlock(); }
 
 	// Never null, NUL-terminated.
 	[[nodiscard]] const wchar_t* CStr () const noexcept FRT_LIFETIMEBOUND { return Data; }
@@ -122,11 +119,12 @@ private:
 		Other.Inline[0] = 0;
 	}
 
-	wchar_t* Data;            // Inline or a string_detail block
+	wchar_t* Data;   // Inline or a string_detail block
 	uint32 Size;
-	uint32 Capacity;          // terminator excluded
+	uint32 Capacity;   // terminator excluded
 	wchar_t Inline[InlineCapacity + 1];
 };
+
 
 // == FWideString(Utf8)
 [[nodiscard]] FRT_CORE_API FWideString ToWide (FStringView Utf8) noexcept;

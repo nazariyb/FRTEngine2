@@ -72,6 +72,7 @@ struct SRegisterContext
 	FStringView ModuleName;
 };
 
+
 /**
  * A type's schema record (§6.3.1, §6.6): what decides whether its records re-gather and its payloads rebuild. BLAKE3-160
  * each. CodeStamp is the registering module's build mixed in only for types whose code closure declares functions
@@ -93,6 +94,7 @@ struct SSchemaRecord
 	[[nodiscard]] bool operator== (const SSchemaRecord&) const = default;
 };
 
+
 // One value of a reflected enum, copied: its name and the names it had (FRT_ENUM_FORMER_NAMES, M6 decision 8), which the
 // enum text readers accept through FindEnumEntry (Reflect/TreeWalkers.h) and no writer writes.
 struct SEnumEntryInfo
@@ -101,6 +103,7 @@ struct SEnumEntryInfo
 	int64 Value = 0;
 	std::span<const FStringView> FormerNames;
 };
+
 
 /**
  * A field as the registry keeps it, one per descriptor field and in the same order (STypeInfo::Desc->Fields[i] is the
@@ -116,8 +119,9 @@ struct SFieldInfo
 	EFieldFlags Flags = EFieldFlags::None;
 	FStringView Bundle;
 	std::span<const FStringView> FormerNames;
-	FStringView KeyField;                   // meta::Keyed: the key field of a keyed array's element (every configuration)
+	FStringView KeyField;   // meta::Keyed: the key field of a keyed array's element (every configuration)
 };
+
 
 // A computed tag as the registry keeps it (meta::ComputedTag); Desc->ComputedTags[i] holds its function while bound.
 struct SComputedTagInfo
@@ -128,8 +132,10 @@ struct SComputedTagInfo
 	FStringView Unit;
 };
 
+
 // A FieldPath entry that steps into the struct's base (at offset 0) instead of naming a field.
 inline constexpr uint16 FieldPathBaseStep = 0xFFFFu;
+
 
 /**
  * One tag key of a struct type's table (§5.2 tag sources), in column order: the searchable field paths depth first in
@@ -141,29 +147,31 @@ inline constexpr uint16 FieldPathBaseStep = 0xFFFFu;
  */
 struct STagKeyInfo
 {
-	FStringView Name;                       // "Damage", "FireModes.Name", "DPS"
+	FStringView Name;   // "Damage", "FireModes.Name", "DPS"
 	assets::ETagType Type = assets::ETagType::None;
 	assets::ETagFlags Flags = assets::ETagFlags::None;   // MultiValue, CookTag, EditorOnly
-	TypeId ValueType = InvalidTypeId;       // the leaf's type: the enum of an Enum tag, a custom type, a tag's result
-	FStringView Unit;                       // a field's meta::Unit is editor data (empty without it); a computed tag's is not
+	TypeId ValueType = InvalidTypeId;                    // the leaf's type: the enum of an Enum tag, a custom type, a tag's result
+	FStringView Unit;                                    // a field's meta::Unit is editor data (empty without it); a computed tag's is not
 	std::span<const uint16> FieldPath;
 	int32 ComputedTag = -1;
 	bool bHasDefault = false;
-	uint64 DefaultBits = 0u;                // STagValue's Bits encoding
-	FStringView DefaultText;                // String and Name tags
+	uint64 DefaultBits = 0u;   // STagValue's Bits encoding
+	FStringView DefaultText;   // String and Name tags
 };
+
 
 // A reference field reachable from a struct type (§6.3.1 "reference-field indices"), with its effective bundle.
 struct SReferenceInfo
 {
-	FStringView Path;                       // "Icon", "FireModes.Tracer"
+	FStringView Path;   // "Icon", "FireModes.Tracer"
 	EKind Kind = EKind::AssetRef;
 	TypeId Target = InvalidTypeId;
-	FStringView Bundle;                     // meta::Bundle of the field or the nearest enclosing field that has one
-	EFieldFlags Flags = EFieldFlags::None;  // the field's, with EditorOnly and NoCook of enclosing fields
+	FStringView Bundle;                      // meta::Bundle of the field or the nearest enclosing field that has one
+	EFieldFlags Flags = EFieldFlags::None;   // the field's, with EditorOnly and NoCook of enclosing fields
 	std::span<const uint16> FieldPath;
-	bool bMulti = false;                    // under an array, string map or optional
+	bool bMulti = false;   // under an array, string map or optional
 };
+
 
 /**
  * A registered type as the registry keeps it: every name a copy in registry storage, every type it names resolved to a
@@ -180,16 +188,16 @@ struct STypeInfo
 	uint32 Version = 1u;
 	uint32 Size = 0u;
 	uint32 Alignment = 0u;
-	EFieldFlags Flags = EFieldFlags::None;  // type-level (Flow, CookRowTags)
+	EFieldFlags Flags = EFieldFlags::None;   // type-level (Flow, CookRowTags)
 	FStringView PrimaryAlias;
-	FStringView Module;                     // the registering module's name ("Core" for Core's types)
+	FStringView Module;   // the registering module's name ("Core" for Core's types)
 	TypeId Base = InvalidTypeId;
-	TypeId Element = InvalidTypeId;         // Array, StringMap, Optional
-	TypeId Target = InvalidTypeId;          // references
+	TypeId Element = InvalidTypeId;   // Array, StringMap, Optional
+	TypeId Target = InvalidTypeId;    // references
 	std::span<const SFieldInfo> Fields;
 	std::span<const FStringView> FormerTypeNames;
-	std::span<const uint32> UpgradeVersions;           // FromVersion of each upgrader, in order
-	std::span<const SEnumEntryInfo> EnumEntries;       // Enum, Flags: declaration order
+	std::span<const uint32> UpgradeVersions;       // FromVersion of each upgrader, in order
+	std::span<const SEnumEntryInfo> EnumEntries;   // Enum, Flags: declaration order
 	uint8 EnumUnderlyingSize = 0u;
 	bool bEnumSigned = false;
 	std::span<const SComputedTagInfo> ComputedTags;
@@ -202,8 +210,8 @@ struct STypeInfo
 	SSchemaRecord PreviousSchema;
 	std::span<const STagKeyInfo> TagKeys;
 	std::span<const SReferenceInfo> References;
-	std::span<const TypeId> CodeTypeClosure;  // the types whose code a payload runs: itself, base, nested, containers, custom
-	std::span<const uint8> DefaultImage;      // cook-variant default value image (a struct's; empty for other kinds)
+	std::span<const TypeId> CodeTypeClosure;   // the types whose code a payload runs: itself, base, nested, containers, custom
+	std::span<const uint8> DefaultImage;       // cook-variant default value image (a struct's; empty for other kinds)
 	// XXH3 of the editor-data rules of the type's own fields that gathering checks (meta::Range's Min and Max, meta::
 	// AllowedTypes), each keyed by its field's serialized name (FRT_TRANSIENT members have none); 0 for a type with none
 	// and in a build without editor data. Copied out of the
@@ -212,16 +220,17 @@ struct STypeInfo
 
 	bool bBound = false;
 	bool bCore = false;
-	bool bRefused = false;                  // registration or finalize failed (GetLastErrorText said why); never bound
+	bool bRefused = false;   // registration or finalize failed (GetLastErrorText said why); never bound
 	bool bFinalized = false;
 	bool bHasRefs = false;
 	bool bHasBundles = false;
-	bool bHasFunctions = false;             // its code closure declares upgraders, computed tags or validators
-	bool bWorkerConstructible = false;      // nothing in its closure uses TLSF (no TArray, no owning transient)
-	bool bHardRefInRow = false;             // REF009: a TableRow type reaches a hard reference
-	bool bHardRowRefInPrimary = false;      // REF009: a Primary type reaches a hard row reference
+	bool bHasFunctions = false;          // its code closure declares upgraders, computed tags or validators
+	bool bWorkerConstructible = false;   // nothing in its closure uses TLSF (no TArray, no owning transient)
+	bool bHardRefInRow = false;          // REF009: a TableRow type reaches a hard reference
+	bool bHardRowRefInPrimary = false;   // REF009: a Primary type reaches a hard row reference
 	const STypeDesc* Desc = nullptr;
 };
+
 
 // Find's answer: the type, and whether Name was one of its FormerTypeNames (the record is LoadedThroughRedirect).
 struct STypeLookup
@@ -230,6 +239,7 @@ struct STypeLookup
 	bool bThroughRedirect = false;
 };
 
+
 class FRT_CORE_API CTypeRegistry
 {
 public:
@@ -237,6 +247,7 @@ public:
 	static constexpr uint32 MaxFields = 32768u;
 	static constexpr uint32 MaxEnumEntries = 4096u;
 	static constexpr uint32 MaxNameLength = 95u;
+
 
 	// The capacities of one registry: the process-wide one has the defaults; capacity tests build a small local one.
 	struct SLimits
@@ -250,9 +261,10 @@ public:
 		uint32 MaxPathEntries = 1u << 17u;
 		uint32 MaxClosureEntries = 1u << 16u;
 		uint32 MaxDefaultImageBytes = 1u << 21u;
-		uint32 MaxNameListEntries = 16384u;  // former names (types', fields', enum entries'), upgrade versions, computed tags
+		uint32 MaxNameListEntries = 16384u;   // former names (types', fields', enum entries'), upgrade versions, computed tags
 		uint32 MaxModules = 64u;
 	};
+
 
 	// The process-wide instance. Capacity and refusal tests build a local one instead.
 	[[nodiscard]] static CTypeRegistry& Get ();
@@ -326,6 +338,7 @@ private:
 	std::unique_ptr<SStorage> Storage;
 };
 
+
 // Registers Core's types: builtins, custom value types, frt.DataTable, the import-facts types, then the asset types
 // (assets::RegisterCoreAssetTypes). Main thread, once, before any module registers; needs no memory pool.
 FRT_CORE_API void RegisterCoreTypes ();
@@ -340,6 +353,7 @@ STypeRegistrar MakeTypeRegistrar (const SRegisterContext&& Context) = delete;
 // only, like registration: Core-Test's main calls it before any pool exists). Default instances stay lazy
 // (GetDefaultInstance), so nothing TLSF-backed is kept here.
 FRT_CORE_API void FinalizeRegistrations ();
+
 
 /**
  * The TypeIds of the reflected types Core's own code writes into records (the import-facts types, frt.DataTable),
@@ -359,6 +373,7 @@ struct SCoreTypeIds
 	TypeId DataTable = InvalidTypeId;
 };
 
+
 namespace core_types
 {
 [[nodiscard]] FRT_CORE_API const SCoreTypeIds& Get () noexcept;
@@ -367,6 +382,7 @@ namespace core_types
 // the table document type by the TypeId this name resolves to (core_types::Get().DataTable).
 inline constexpr FStringLiteral DataTableName = "frt.DataTable";
 }
+
 
 /**
  * The schema record's hashes (design §6.3.1; Reflect/TypeHashes.cpp), over the registry's copy of a type, never its
@@ -397,7 +413,10 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  */
 namespace hashes
 {
-[[nodiscard]] FRT_CORE_API hash::SContentHash ComputeSchemaHash (const CTypeRegistry& Registry, TypeId Type, bool bCook);
+[[nodiscard]] FRT_CORE_API hash::SContentHash ComputeSchemaHash (
+	const CTypeRegistry& Registry,
+	TypeId Type,
+	bool bCook);
 [[nodiscard]] FRT_CORE_API hash::SContentHash ComputeLayoutHash (const CTypeRegistry& Registry, TypeId Type);
 [[nodiscard]] FRT_CORE_API hash::SContentHash ComputeDefaultsHash (const CTypeRegistry& Registry, TypeId Type);
 [[nodiscard]] FRT_CORE_API hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type);

@@ -45,18 +45,22 @@ std::vector<uint8> WriteSample (std::span<const int32> Order)
 	{
 		switch (index)
 		{
-		case 0: key.WriteBool("A", true); break;
-		case 1: key.WriteBytes("B", bytes); break;
-		case 2: key.WriteF64("D", -0.0); break;
-		case 3: key.WriteEnum("E", "Linear"); break;
-		case 4: key.WriteF32("F", 1.5f); break;
-		case 5: key.WriteGuid("G", MakeSampleGuid()); break;
-		case 6: key.WriteHash160("H", MakeSampleHash()); break;
-		case 7: key.WriteI64("I", -2); break;
-		case 8: key.BeginRecord("R"); key.WriteU64("x", 300u); key.EndRecord(); break;
-		case 9: key.WriteStr("S", "Tex"); break;
-		case 10: key.WriteU64("U", 1u); break;
-		default: ADD_FAILURE() << "no sample field " << index; break;
+			case 0: key.WriteBool("A", true); break;
+			case 1: key.WriteBytes("B", bytes); break;
+			case 2: key.WriteF64("D", -0.0); break;
+			case 3: key.WriteEnum("E", "Linear"); break;
+			case 4: key.WriteF32("F", 1.5f); break;
+			case 5: key.WriteGuid("G", MakeSampleGuid()); break;
+			case 6: key.WriteHash160("H", MakeSampleHash()); break;
+			case 7: key.WriteI64("I", -2); break;
+			case 8:
+				key.BeginRecord("R");
+				key.WriteU64("x", 300u);
+				key.EndRecord();
+				break;
+			case 9: key.WriteStr("S", "Tex"); break;
+			case 10: key.WriteU64("U", 1u); break;
+			default: ADD_FAILURE() << "no sample field " << index; break;
 		}
 	}
 	FString error;
@@ -66,8 +70,7 @@ std::vector<uint8> WriteSample (std::span<const int32> Order)
 }
 
 // The sample blob, encoded by hand from the format in KeyWriter.h.
-const std::vector<uint8> SampleGolden =
-{
+const std::vector<uint8> SampleGolden = {
 	0x0B,                                                    // 11 fields
 	0x07, 0x01, 'A', 0x01,                                   // Bool A = true
 	0x0B, 0x01, 'B', 0x02, 0x00, 0xFF,                       // Bytes B = 00 FF

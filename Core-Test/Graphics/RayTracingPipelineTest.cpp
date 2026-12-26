@@ -35,28 +35,42 @@ public:
 		Desc.shaderType = Type;
 	}
 
-	const nvrhi::ShaderDesc& getDesc () const override { return Desc; }
-	void getBytecode (const void** ppBytecode, size_t* pSize) const override
+	virtual const nvrhi::ShaderDesc& getDesc () const override { return Desc; }
+
+	virtual void getBytecode (const void** ppBytecode, size_t* pSize) const override
 	{
-		if (ppBytecode) { *ppBytecode = nullptr; }
-		if (pSize) { *pSize = 0u; }
+		if (ppBytecode)
+		{
+			*ppBytecode = nullptr;
+		}
+		if (pSize)
+		{
+			*pSize = 0u;
+		}
 	}
 
 private:
 	nvrhi::ShaderDesc Desc;
 };
 
+
 // A library with no bytecode that hands out a fake entry for every getShader call and keeps them, in call order.
 class CFakeShaderLibrary final : public nvrhi::RefCounter<nvrhi::IShaderLibrary>
 {
 public:
-	void getBytecode (const void** ppBytecode, size_t* pSize) const override
+	virtual void getBytecode (const void** ppBytecode, size_t* pSize) const override
 	{
-		if (ppBytecode) { *ppBytecode = nullptr; }
-		if (pSize) { *pSize = 0u; }
+		if (ppBytecode)
+		{
+			*ppBytecode = nullptr;
+		}
+		if (pSize)
+		{
+			*pSize = 0u;
+		}
 	}
 
-	nvrhi::ShaderHandle getShader (const char* EntryName, nvrhi::ShaderType Type) override
+	virtual nvrhi::ShaderHandle getShader (const char* EntryName, nvrhi::ShaderType Type) override
 	{
 		const nvrhi::ShaderHandle shader = nvrhi::ShaderHandle::Create(new CFakeShader(EntryName, Type));
 		Calls.push_back(shader);
@@ -66,16 +80,21 @@ public:
 	std::vector<nvrhi::ShaderHandle> Calls;
 };
 
+
 // A binding layout only told apart from another by its address.
 class CFakeLayout final : public nvrhi::RefCounter<nvrhi::IBindingLayout>
 {
 public:
-	const nvrhi::BindingLayoutDesc* getDesc () const override { return nullptr; }
-	const nvrhi::BindlessLayoutDesc* getBindlessDesc () const override { return nullptr; }
+	virtual const nvrhi::BindingLayoutDesc* getDesc () const override { return nullptr; }
+	virtual const nvrhi::BindlessLayoutDesc* getBindlessDesc () const override { return nullptr; }
 };
 
+
 // Whether Shader is the entry EntryName of type Type, one the library handed out.
-::testing::AssertionResult IsEntry (const nvrhi::ShaderHandle& Shader, const char* EntryName, nvrhi::ShaderType Type,
+::testing::AssertionResult IsEntry (
+	const nvrhi::ShaderHandle& Shader,
+	const char* EntryName,
+	nvrhi::ShaderType Type,
 	const CFakeShaderLibrary& Library)
 {
 	if (!Shader)
@@ -95,7 +114,8 @@ public:
 	if (!(desc.entryName == EntryName) || desc.shaderType != Type)
 	{
 		return ::testing::AssertionFailure() << "the entry " << desc.entryName.c_str() << " of type 0x" << std::hex
-			<< static_cast<uint32>(desc.shaderType) << " where " << EntryName << " of type 0x" << static_cast<uint32>(Type) << " belongs";
+			<< static_cast<uint32>(desc.shaderType) << " where " << EntryName
+			<< " of type 0x" << static_cast<uint32>(Type) << " belongs";
 	}
 	return ::testing::AssertionSuccess();
 }
@@ -108,7 +128,8 @@ public:
 TEST(RayTracingPipeline, TheDescriptionTakesEveryShaderFromTheLibraryAndSetsEveryField)
 {
 	const rhi::SRayTracingPipelineDesc program;   // the sizes' defaults: 32, 8 and 1
-	const nvrhi::RefCountPtr<CFakeShaderLibrary> library = nvrhi::RefCountPtr<CFakeShaderLibrary>::Create(new CFakeShaderLibrary());
+	const nvrhi::RefCountPtr<CFakeShaderLibrary> library =
+		nvrhi::RefCountPtr<CFakeShaderLibrary>::Create(new CFakeShaderLibrary());
 	const nvrhi::BindingLayoutHandle global = nvrhi::BindingLayoutHandle::Create(new CFakeLayout());
 	const nvrhi::BindingLayoutHandle bindless = nvrhi::BindingLayoutHandle::Create(new CFakeLayout());
 	nvrhi::BindingLayoutVector layouts;
@@ -156,7 +177,8 @@ TEST(RayTracingPipeline, TheSizesAreTheProgramsOwn)
 	program.MaxPayloadBytes = 48u;
 	program.MaxAttributeBytes = 16u;
 	program.MaxRecursionDepth = 2u;
-	const nvrhi::RefCountPtr<CFakeShaderLibrary> library = nvrhi::RefCountPtr<CFakeShaderLibrary>::Create(new CFakeShaderLibrary());
+	const nvrhi::RefCountPtr<CFakeShaderLibrary> library =
+		nvrhi::RefCountPtr<CFakeShaderLibrary>::Create(new CFakeShaderLibrary());
 
 	const nvrhi::rt::PipelineDesc desc = rhi::MakeRayTracingPipelineDesc(program, *library, {});
 
@@ -192,6 +214,7 @@ bool EndsWith (const std::filesystem::path& Path, const std::filesystem::path& R
 	return true;
 }
 }
+
 
 // The plain library: lib_6_8 with FRT_SER=0, as before the port, and IEEE strictness (MakeIeeeStrictShaderDesc) its one
 // argument of its own.

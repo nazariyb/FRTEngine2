@@ -13,6 +13,7 @@ struct SSystemMemoryInfo
 	uint64 AllocationGranularity = 65536u;
 };
 
+
 // Asked once: neither value changes while the process runs.
 const SSystemMemoryInfo& GetSystemMemoryInfo () noexcept
 {
@@ -74,7 +75,7 @@ bool DecommitVirtual (void* Address, uint64 Bytes) noexcept
 	}
 	// The analyzer flags MEM_DECOMMIT as a possible leak of the address space (C6250): it is the
 	// point here; ReleaseVirtual frees the reservation.
-#pragma warning(suppress: 6250)
+#pragma warning(suppress : 6250)
 	return VirtualFree(Address, static_cast<SIZE_T>(Bytes), MEM_DECOMMIT) != 0;
 }
 

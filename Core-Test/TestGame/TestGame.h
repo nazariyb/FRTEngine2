@@ -42,17 +42,17 @@ inline constexpr FStringLiteral StaleModuleName = "Core-TestGameStale";
 
 // The stable names of the module's reflected types (Game/TestGame.cpp).
 inline constexpr FStringLiteral WeaponTypeName = "TestGame.Weapon";
-inline constexpr FStringLiteral BlasterTypeName = "TestGame.Blaster";      // the renamed variant's Weapon
+inline constexpr FStringLiteral BlasterTypeName = "TestGame.Blaster";   // the renamed variant's Weapon
 inline constexpr FStringLiteral AmmoRowTypeName = "TestGame.AmmoRow";
 inline constexpr FStringLiteral GadgetTypeName = "TestGame.Gadget";
-inline constexpr FStringLiteral InsertedTypeName = "TestGame.Inserted";    // the insert variant's first type
+inline constexpr FStringLiteral InsertedTypeName = "TestGame.Inserted";   // the insert variant's first type
 inline constexpr FStringLiteral DamageTypeName = "TestGame.Damage";
-inline constexpr FStringLiteral NamedTypeName = "Test.Named";            // registered last in every variant (ABI 9)
+inline constexpr FStringLiteral NamedTypeName = "Test.Named";   // registered last in every variant (ABI 9)
 
 // ABI 9's registrar members, game side (Game/TestGame.cpp).
-inline constexpr FStringLiteral BlobImporterName = "Test.Blob";          // claims BlobExtension; records of frt.Raw
+inline constexpr FStringLiteral BlobImporterName = "Test.Blob";   // claims BlobExtension; records of frt.Raw
 inline constexpr FStringLiteral BlobExtension = ".testblob";
-inline constexpr FStringLiteral BlobBuilderName = "Test.Blob";           // Raw's Header and Data, the source reversed
+inline constexpr FStringLiteral BlobBuilderName = "Test.Blob";                               // Raw's Header and Data, the source reversed
 inline constexpr FStringLiteral UniqueDisplayNameValidatorName = "Test.UniqueDisplayName";   // DATA010 on Test.Named
 
 // ABI 10's game asset type, game side (Game/TestGame.cpp): TestGame.Tally, whose documents are of TestGame.TallyData (one
@@ -61,6 +61,7 @@ inline constexpr FStringLiteral TallyAssetTypeName = "TestGame.Tally";
 inline constexpr FStringLiteral TallyDataTypeName = "TestGame.TallyData";
 inline constexpr FStringLiteral TallyBuilderName = "Test.Tally";
 
+
 // TestGame.Tally's payload: the document's Count, and the type object that finalized it (an object of the module image
 // that loaded it). Its placeholders: Count -1 while Loading, -2 when Failed, LoadedBy null.
 struct STally
@@ -68,6 +69,7 @@ struct STally
 	int32 Count = 0;
 	const void* LoadedBy = nullptr;
 };
+
 
 // What a hook blocked in the module waits on. Entered once the module's code runs, Release set by the test (a second
 // thread, or its watchdog), Returned once the module's code has returned.
@@ -78,11 +80,13 @@ struct SModuleGate
 	std::atomic<int> Returned = 0;
 };
 
+
 // Counts the destructions of objects whose destructor is the module's code (a callable's captures).
 struct SDestroyCounter
 {
 	std::atomic<int> Destroyed = 0;
 };
+
 
 // The decode a test runs on a worker the way the renderer's texture streaming did before M8 (today's (pre-M8)
 // CTextureManager: a job with no completion that writes a slot): the module's code fills it.
@@ -94,29 +98,30 @@ struct SDecodeSlot
 	std::atomic<bool> bFinished = false;
 };
 
-using TestCallback = TUniqueFunction<void (int&)>;
+
+using TestCallback = TUniqueFunction<void(int&)>;
 
 // void (SModuleGate*): enters, waits for Release, returns.
 inline constexpr char BlockInModuleName[] = "FrtTestGame_BlockInModule";
-using BlockInModuleFunction = void (*) (SModuleGate* Gate);
+using BlockInModuleFunction = void (*)(SModuleGate* Gate);
 
 // void (TestCallback* Out, SDestroyCounter* Counter): a callable that adds 7, holding a capture whose destructor (the
 // module's code) counts into Counter; its invoker and manager are instantiated in the module.
 inline constexpr char MakeCallbackName[] = "FrtTestGame_MakeCallback";
-using MakeCallbackFunction = void (*) (TestCallback* Out, SDestroyCounter* Counter);
+using MakeCallbackFunction = void (*)(TestCallback* Out, SDestroyCounter* Counter);
 
 // void (void* OutStep, SModuleGate* Gate): writes an assets::FBuildStepFunction (Assets/BuildScheduler.h) into OutStep
 // whose run blocks on Gate, then succeeds with one byte; the callable is the module's.
 inline constexpr char MakeBuildStepName[] = "FrtTestGame_MakeBuildStep";
-using MakeBuildStepFunction = void (*) (void* OutStep, SModuleGate* Gate);
+using MakeBuildStepFunction = void (*)(void* OutStep, SModuleGate* Gate);
 
 // void (SModuleGate* Gate, SDecodeSlot* Slot): blocks on Gate, then decodes a generated 16 x 8 image into Slot.
 inline constexpr char DecodeName[] = "FrtTestGame_Decode";
-using DecodeFunction = void (*) (SModuleGate* Gate, SDecodeSlot* Slot);
+using DecodeFunction = void (*)(SModuleGate* Gate, SDecodeSlot* Slot);
 
 // void (): records a CPU scope named by a literal of the module (FRT_CPU_SCOPE "TestGame.Scope").
 inline constexpr char RecordScopeName[] = "FrtTestGame_RecordScope";
-using RecordScopeFunction = void (*) ();
+using RecordScopeFunction = void (*)();
 inline constexpr FStringLiteral ScopeName = "TestGame.Scope";
 // The module records one more scope, named by its own literal, from a static destructor while it unloads
 // (DLL_PROCESS_DETACH), with these ticks, which no real scope has.
@@ -125,30 +130,30 @@ inline constexpr uint64 DetachScopeEndTicks = 7770002u;
 
 // const char* (): the variant RegisterTypes read last (FRT_TEST_GAME_VARIANT; "base" when unset).
 inline constexpr char GetVariantName[] = "FrtTestGame_GetVariant";
-using GetVariantFunction = const char* (*) ();
+using GetVariantFunction = const char* (*)();
 // uint32 (): how many times RegisterTypes ran in this load of the module.
 inline constexpr char GetRegisterCallsName[] = "FrtTestGame_GetRegisterCalls";
-using GetRegisterCallsFunction = uint32 (*) ();
+using GetRegisterCallsFunction = uint32 (*)();
 
 // SDestroyCounter* (): the counter Test.Named's destructor increments - every destruction of an instance: a payload, a
 // default instance, a copy. It lives in the module, so it is read only while the module is mapped: before Unload, or
 // from a release listener's phase before the unload (ReleaseModule, after CCoreModuleReleaseListener's).
 inline constexpr char GetPayloadCountersName[] = "FrtTestGame_GetPayloadCounters";
-using GetPayloadCountersFunction = SDestroyCounter* (*) ();
+using GetPayloadCountersFunction = SDestroyCounter* (*)();
 
 // M6 piece K6 (Core-Test/Engine/AssetStageTest.cpp):
 // void (SModuleGate* Gate, uint64 OwnerThreadId): arms a one-shot gate for TestGame.AmmoRow's constructor, which every row a
 // table's decode builds on a worker runs: the first construction on a thread other than OwnerThreadId takes the gate, waits
 // for Release and counts Returned. Constructions on OwnerThreadId (default instances, Finalize) never wait.
 inline constexpr char ArmRowGateName[] = "FrtTestGame_ArmRowGate";
-using ArmRowGateFunction = void (*) (SModuleGate* Gate, uint64 OwnerThreadId);
+using ArmRowGateFunction = void (*)(SModuleGate* Gate, uint64 OwnerThreadId);
 // uint32 (): how many TestGame.AmmoRow this load of the module constructed (its own counter: a new image starts at 0).
 inline constexpr char GetRowConstructionsName[] = "FrtTestGame_GetRowConstructions";
-using GetRowConstructionsFunction = uint32 (*) ();
+using GetRowConstructionsFunction = uint32 (*)();
 // bool (const assets::HAsset* Slot): a static of the module takes a TAssetPtr to the slot, a Core frt.Raw asset (false when
 // the slot is not one); its static destructor releases it when the module unloads (DLL_PROCESS_DETACH).
 inline constexpr char HoldRawName[] = "FrtTestGame_HoldRaw";
-using HoldRawFunction = bool (*) (const void* Slot);
+using HoldRawFunction = bool (*)(const void* Slot);
 
 /**
  * Where the test modules are. CGameModule::Load(Name, Directory) loads <Directory>/<Name>-<Configuration>.dll: the test
@@ -163,7 +168,8 @@ inline std::filesystem::path GetTestBinariesDir ()
 inline std::filesystem::path GetFrozenBlankBinariesDir ()
 {
 	const std::filesystem::path binaries = GetTestBinariesDir();
-	return binaries.parent_path().parent_path() / "Intermediate" / "FrozenTemplates" / "Blank" / "Binaries" / binaries.filename();
+	return binaries.parent_path().parent_path() / "Intermediate" / "FrozenTemplates" / "Blank" / "Binaries"
+		/ binaries.filename();
 }
 
 // The file CGameModule::Load(Name, Directory) loads in this configuration (before any hot-reload copy).

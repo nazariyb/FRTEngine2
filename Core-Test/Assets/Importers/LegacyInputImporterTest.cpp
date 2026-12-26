@@ -61,7 +61,9 @@ TEST(LegacyInputImporterTest, TheFlyCamerasMapDeclaresItsActions)
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Type, reflect::core_types::Get().InputActionMap);
-	EXPECT_EQ(GetNameTags(result, "Actions.Name"), (std::vector<FString> { "IA_EnableMove", "IA_MoveForward", "IA_MoveLeft", "IA_MoveUp" }));
+	EXPECT_EQ(
+		GetNameTags(result, "Actions.Name"),
+		(std::vector<FString> { "IA_EnableMove", "IA_MoveForward", "IA_MoveLeft", "IA_MoveUp" }));
 	EXPECT_TRUE((result.Flags & ERecordFlags::Primary) != ERecordFlags::None);
 	EXPECT_EQ(result.PrimaryName, "IAM_Editor");
 
@@ -85,21 +87,24 @@ TEST(LegacyInputImporterTest, TheFlyCamerasMapDeclaresItsActions)
 TEST(LegacyInputImporterTest, MapNamesResolveAsTheActionLibraryBuildsPaths)
 {
 	const CImporterTree tree("MapNames");
-	tree.Write("Controls/Gameplay/IAM_Пілот.frtinputmap",
+	tree.Write(
+		"Controls/Gameplay/IAM_Пілот.frtinputmap",
 		"version: 1\n"
-		"type: Axis\n"                     // before any action: ignored, as the runtime ignores it
+		"type: Axis\n"   // before any action: ignored, as the runtime ignores it
 		"action: IA_Jump\n"
 		"type: Button\n"
 		"bind: Key Space\n"
-		"action: Vehicles/IA_Steer\n"      // a subfolder of Input
+		"action: Vehicles/IA_Steer\n"   // a subfolder of Input
 		"type: axis\n"
-		"action: IA_Custom.ext\n"          // the name has an extension: none is added
-		"action: IA_Jump\n"                // the same action twice: one tag, one edge
-		"action: ../../Outside\n"          // leaves the mount: a warning, no edge
-		"action:\n");                      // no name: a warning
+		"action: IA_Custom.ext\n"   // the name has an extension: none is added
+		"action: IA_Jump\n"         // the same action twice: one tag, one edge
+		"action: ../../Outside\n"   // leaves the mount: a warning, no edge
+		"action:\n");               // no name: a warning
 	const SAnalyzeResult result = tree.Analyze("Controls/Gameplay/IAM_Пілот.frtinputmap");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetNameTags(result, "Actions.Name"), (std::vector<FString> { "IA_Jump", "Vehicles/IA_Steer", "IA_Custom.ext", "../../Outside" }));
+	EXPECT_EQ(
+		GetNameTags(result, "Actions.Name"),
+		(std::vector<FString> { "IA_Jump", "Vehicles/IA_Steer", "IA_Custom.ext", "../../Outside" }));
 	EXPECT_EQ(result.PrimaryName, "IAM_Пілот");
 
 	// The map's mount's Input folder, whatever folder the map lives in.

@@ -32,16 +32,15 @@ namespace transient_encoder
 {
 // Payloads that have a reflected name, for references, but no document of their own that a caller could fill.
 template <typename T>
-concept CEnginePayload = std::same_as<T, graphics::SMesh> || std::same_as<T, graphics::SRenderModel> || std::same_as<T, graphics::STexture>
-	|| std::same_as<T, graphics::SMaterialData>;
+concept CEnginePayload = std::same_as<T, graphics::SMesh> || std::same_as<T, graphics::SRenderModel>
+	|| std::same_as<T, graphics::STexture> || std::same_as<T, graphics::SMaterialData>;
 
 // The name is the message a compiler prints for a type that is refused: geometry is registered through SRenderModel::FromMesh.
 template <typename T>
-concept CReflectedDataAsset_ForGeometryCallSRenderModelFromMesh = std::is_class_v<T> && !CEnginePayload<T> && requires
-{
-	reflect::TTypeTraits<T>::Desc;
-};
+concept CReflectedDataAsset_ForGeometryCallSRenderModelFromMesh =
+	std::is_class_v<T> && !CEnginePayload<T> && requires { reflect::TTypeTraits<T>::Desc; };
 }
+
 
 template <typename T>
 concept CTransientPayload = std::same_as<T, graphics::SMaterial>

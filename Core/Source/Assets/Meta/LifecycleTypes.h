@@ -61,6 +61,7 @@ namespace frt::assets
 	return FileTime > UnixEpochFileTicks ? static_cast<uint64>((FileTime - UnixEpochFileTicks) / 10000) : 0u;
 }
 
+
 // A file of a kind that gets a meta, as the registry and the caller's memory know it.
 struct SLifecycleSource
 {
@@ -73,12 +74,13 @@ struct SLifecycleSource
 	EMetaState Stored = EMetaState::PendingMeta;
 	bool bMetaOnDisk = false;
 	bool bMetaCaseDiffers = false;
-	FString MetaSpelling;                        // when bMetaCaseDiffers: the meta's mount path as the listing spells it
+	FString MetaSpelling;   // when bMetaCaseDiffers: the meta's mount path as the listing spells it
 	bool bLfsPointer = false;
-	bool bWritable = false;                      // the mount is owned, this process is the writer, the file is not read-only
+	bool bWritable = false;   // the mount is owned, this process is the writer, the file is not read-only
 	uint64 LastEventMs = 0u;
-	uint64 MetaGoneMs = 0u;                      // 0: not gone
+	uint64 MetaGoneMs = 0u;   // 0: not gone
 };
+
 
 /**
  * A meta whose source is not simply paired with it: an orphan, a broken one, one a batch just dirtied.
@@ -100,20 +102,23 @@ struct SLifecycleMeta
 	bool bSourceExcluded = false;
 };
 
+
 struct SLifecycleTombstone
 {
 	SGuid Guid;
 	FString LastPath;
 	hash::SContentHash Hash;
 	platform::SFileIdentity Identity;
-	uint64 RemovedMs = 0u;                       // FileTimeToLifecycleMs(STombstone::RemovedFileTime)
+	uint64 RemovedMs = 0u;   // FileTimeToLifecycleMs(STombstone::RemovedFileTime)
 };
+
 
 struct SLiveGuid
 {
 	SGuid Guid;
 	FString MetaPath;
 };
+
 
 struct SLifecycleFacts
 {
@@ -132,9 +137,10 @@ struct SLifecycleFacts
 	std::span<const SLifecycleMeta> Metas;
 	std::span<const SLifecycleTombstone> Tombstones;
 	std::span<const SLiveGuid> LiveGuids;
-	std::span<const SGuid> VerifiedCopies;                  // METAS entries whose hash equals the source's MetaHash
-	std::optional<std::span<const FString>> Committed;      // the metas (mount paths) the VCS has committed; nullopt: not asked yet
+	std::span<const SGuid> VerifiedCopies;               // METAS entries whose hash equals the source's MetaHash
+	std::optional<std::span<const FString>> Committed;   // the metas (mount paths) the VCS has committed; nullopt: not asked yet
 };
+
 
 /**
  * What the lifecycle proposes.
@@ -152,7 +158,17 @@ struct SLifecycleFacts
  * PinRow is no lifecycle proposal: it is REF002's fix-it (§4.3, M5), which CAssetRepairs::GetFixIts offers from the
  * registry's problem (FindRowPinFix) so that the problems panel and `fix` apply it through ApplyFix like any other.
  */
-enum class ELifecycleAction : uint8 { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow };
+enum class ELifecycleAction : uint8
+{
+	CreateMeta,
+	RestoreMeta,
+	MoveMeta,
+	FixMetaCase,
+	ReGuid,
+	KeepAliasB,
+	PinRow
+};
+
 
 /**
  * One flat struct, not a variant: it plans and logs simply, and one type runs from automatic repair to fix-it button.
@@ -170,12 +186,13 @@ struct SLifecycleAction
 	ELifecycleAction Kind = ELifecycleAction::CreateMeta;
 	FString Path;
 	FString ToPath;
-	SGuid Guid;                                       // invalid with DerivedAutoGuids off: the planner calls NewRandom
+	SGuid Guid;   // invalid with DerivedAutoGuids off: the planner calls NewRandom
 	std::vector<SGuid> Aliases;
-	std::vector<std::pair<SGuid, SGuid>> Remap;       // old GUID, new GUID
-	FString Row;                                      // PinRow only
-	uint64 Pin = 0u;                                  // PinRow only
+	std::vector<std::pair<SGuid, SGuid>> Remap;   // old GUID, new GUID
+	FString Row;                                  // PinRow only
+	uint64 Pin = 0u;                              // PinRow only
 };
+
 
 struct SLifecycleState
 {
@@ -183,16 +200,18 @@ struct SLifecycleState
 	EMetaState State = EMetaState::PendingMeta;
 };
 
+
 struct SLifecycleResult
 {
-	std::vector<SLifecycleAction> Repairs;            // applied automatically, on the owner
-	std::vector<SLifecycleAction> FixIts;             // what a switched-off or unsafe repair becomes
+	std::vector<SLifecycleAction> Repairs;   // applied automatically, on the owner
+	std::vector<SLifecycleAction> FixIts;    // what a switched-off or unsafe repair becomes
 	std::vector<SLifecycleState> States;
-	std::vector<SDiagnostic> Problems;                // EProblemSource::Lifecycle
+	std::vector<SDiagnostic> Problems;   // EProblemSource::Lifecycle
 	std::vector<FString> NeedContentHash;
-	bool bNeedCommitted = false;                      // ask about every SLiveGuid::MetaPath of this run's duplicate groups
-	uint64 WakeAtMs = ~0ull;                          // when a delay runs out; never: ~0
+	bool bNeedCommitted = false;   // ask about every SLiveGuid::MetaPath of this run's duplicate groups
+	uint64 WakeAtMs = ~0ull;       // when a delay runs out; never: ~0
 };
+
 
 [[nodiscard]] FRT_CORE_API SLifecycleResult RunLifecycle (const SLifecycleFacts& Facts);
 }

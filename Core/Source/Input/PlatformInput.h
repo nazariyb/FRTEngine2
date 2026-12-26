@@ -29,6 +29,7 @@ using FInputEventData = std::variant<
 	SGamepadAxisEventData,
 	SDeviceConnectionEventData>;
 
+
 struct SInputEvent
 {
 	EInputEventType Type = EInputEventType::Keyboard;

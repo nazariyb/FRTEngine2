@@ -51,7 +51,8 @@ TEST(PsdCorpusTest, DISABLED_EveryPsdOfTheListReadsAndStbsCasesDecodeToStbsBytes
 		uint32 Files = 0u, Unreadable = 0u, HeaderFailed = 0u, Imp011 = 0u;
 		uint32 StbCases = 0u, StbEqual = 0u, StbDifferent = 0u, StbRefused = 0u, StbCaseDecodeFailed = 0u;
 		uint32 Others = 0u, OthersDecoded = 0u, OthersFailed = 0u;
-		uint32 Rgb = 0u, Gray = 0u, Bits16 = 0u, Rle = 0u, Raw = 0u, MergedAlpha = 0u, SavedAlpha = 0u, MoreChannels = 0u, NoVersionInfo = 0u;
+		uint32 Rgb = 0u, Gray = 0u, Bits16 = 0u, Rle = 0u, Raw = 0u, MergedAlpha = 0u, SavedAlpha = 0u,
+			MoreChannels = 0u, NoVersionInfo = 0u;
 	} counts;
 	for (FStringView line : text->View().Lines())
 	{
@@ -92,7 +93,8 @@ TEST(PsdCorpusTest, DISABLED_EveryPsdOfTheListReadsAndStbsCasesDecodeToStbsBytes
 
 		STextureImage image;
 		const bool bDecoded = DecodePsdComposite(*bytes, image, error);
-		const bool bStbCase = info.ColorMode == 3u && info.Depth == 8u && (info.Channels == 3u || (info.Channels == 4u && info.LayerCount < 0));
+		const bool bStbCase = info.ColorMode == 3u && info.Depth == 8u
+			&& (info.Channels == 3u || (info.Channels == 4u && info.LayerCount < 0));
 		if (bStbCase)
 		{
 			++counts.StbCases;
@@ -105,7 +107,8 @@ TEST(PsdCorpusTest, DISABLED_EveryPsdOfTheListReadsAndStbsCasesDecodeToStbsBytes
 			int width = 0;
 			int height = 0;
 			int channels = 0;
-			stbi_uc* const pixels = stbi_load_from_memory(bytes->data(), static_cast<int>(bytes->size()), &width, &height, &channels, 4);
+			stbi_uc* const pixels =
+				stbi_load_from_memory(bytes->data(), static_cast<int>(bytes->size()), &width, &height, &channels, 4);
 			if (pixels == nullptr)
 			{
 				++counts.StbRefused;
@@ -136,12 +139,17 @@ TEST(PsdCorpusTest, DISABLED_EveryPsdOfTheListReadsAndStbsCasesDecodeToStbsBytes
 			ADD_FAILURE() << "file " << counts.Files << ": does not decode to its header's size: " << error.CStr();
 		}
 	}
-	std::printf("[psd corpus] files %u, unreadable %u, header failed %u, IMP011 %u\n", counts.Files, counts.Unreadable, counts.HeaderFailed,
-		counts.Imp011);
-	std::printf("[psd corpus] stb cases %u: equal %u, different %u, stb refused %u, our decode failed %u\n", counts.StbCases, counts.StbEqual,
-		counts.StbDifferent, counts.StbRefused, counts.StbCaseDecodeFailed);
-	std::printf("[psd corpus] others %u: decoded %u, failed %u\n", counts.Others, counts.OthersDecoded, counts.OthersFailed);
-	std::printf("[psd corpus] RGB %u, Grayscale %u, 16-bit %u, RLE %u, raw %u, merged alpha %u, saved alpha %u, more channels %u, no 0x0421 %u\n",
-		counts.Rgb, counts.Gray, counts.Bits16, counts.Rle, counts.Raw, counts.MergedAlpha, counts.SavedAlpha, counts.MoreChannels, counts.NoVersionInfo);
+	std::printf(
+		"[psd corpus] files %u, unreadable %u, header failed %u, IMP011 %u\n", counts.Files, counts.Unreadable,
+		counts.HeaderFailed, counts.Imp011);
+	std::printf(
+		"[psd corpus] stb cases %u: equal %u, different %u, stb refused %u, our decode failed %u\n", counts.StbCases,
+		counts.StbEqual, counts.StbDifferent, counts.StbRefused, counts.StbCaseDecodeFailed);
+	std::printf(
+		"[psd corpus] others %u: decoded %u, failed %u\n", counts.Others, counts.OthersDecoded, counts.OthersFailed);
+	std::printf(
+		"[psd corpus] RGB %u, Grayscale %u, 16-bit %u, RLE %u, raw %u, merged alpha %u, saved alpha %u, more channels %u, no 0x0421 %u\n",
+		counts.Rgb, counts.Gray, counts.Bits16, counts.Rle, counts.Raw, counts.MergedAlpha, counts.SavedAlpha,
+		counts.MoreChannels, counts.NoVersionInfo);
 	EXPECT_GT(counts.Files, 0u);
 }

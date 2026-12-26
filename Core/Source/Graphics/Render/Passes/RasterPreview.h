@@ -10,14 +10,16 @@ namespace frt::graphics
 {
 class CGpuScene;
 
+
 struct SRasterPreviewSettings
 {
-	uint32 DebugMode = 0u;           // gpu::RasterDebug_*
-	bool bShadows = true;            // sun, emitter and portal shadow maps
-	bool bEmitters = true;           // emissive instances light the scene as sphere lights
-	bool bAmbientOcclusion = true;   // GTAO from the depth prepass
+	uint32 DebugMode = 0u;                 // gpu::RasterDebug_*
+	bool bShadows = true;                  // sun, emitter and portal shadow maps
+	bool bEmitters = true;                 // emissive instances light the scene as sphere lights
+	bool bAmbientOcclusion = true;         // GTAO from the depth prepass
 	float AmbientOcclusionRadius = 1.0f;   // world units
 };
+
 
 /**
  * Forward raster preview into HDR + motion vectors + linear view depth, so the same temporal
@@ -55,7 +57,11 @@ public:
 	static std::array<rhi::SNamedGraphicsPipelineDesc, 5> MakePipelineDescs ();
 	// A shading target: a render target the shading writes and a shader resource the upscaler and the dumps read,
 	// created in RenderTarget, with the optimized clear value (0,0,0,0) that every clear of it uses.
-	static nvrhi::TextureDesc MakeColorTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format, FStringLiteral Name);
+	static nvrhi::TextureDesc MakeColorTargetDesc (
+		uint32 Width,
+		uint32 Height,
+		nvrhi::Format Format,
+		FStringLiteral Name);
 	// The prepass depth, Raster_Depth, described as the shadow maps are: D32 over a typeless resource, a depth target
 	// and a shader resource (CDevice::GetSrvFormat reads it as R32_FLOAT, as GTAO does), created in DepthWrite, with the
 	// optimized clear depth 0.
@@ -64,8 +70,11 @@ public:
 	// shader's SV_Target0-2), each in its texture's own format over mip 0, and Depth through a writable DSV, as before,
 	// though the shading tests it in DepthRead | ShaderResource with depth writes off (N6).
 	static nvrhi::FramebufferDesc MakeDepthFramebufferDesc (nvrhi::ITexture* Depth);
-	static nvrhi::FramebufferDesc MakeShadeFramebufferDesc (nvrhi::ITexture* Color, nvrhi::ITexture* Motion,
-		nvrhi::ITexture* ViewZ, nvrhi::ITexture* Depth);
+	static nvrhi::FramebufferDesc MakeShadeFramebufferDesc (
+		nvrhi::ITexture* Color,
+		nvrhi::ITexture* Motion,
+		nvrhi::ITexture* ViewZ,
+		nvrhi::ITexture* Depth);
 
 	SRasterPreviewSettings Settings;
 

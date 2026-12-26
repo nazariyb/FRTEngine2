@@ -11,6 +11,7 @@
 using namespace frt;
 using namespace frt::input;
 
+
 namespace
 {
 constexpr WindowId TestWindow = 42u;
@@ -51,6 +52,7 @@ void Wheel (float Delta, bool bHorizontal)
 	CPlatformInputQueue::Enqueue(data);
 }
 }
+
 
 TEST(InputChord, ParsesModifiersAndKeysCaseInsensitively)
 {
@@ -106,9 +108,9 @@ TEST(InputChord, RejectsMalformedText)
 	SInputChord chord = Chord(KeyCode::A);
 	EXPECT_FALSE(ParseInputChord("", chord));
 	EXPECT_FALSE(ParseInputChord("Ctrl+", chord));
-	EXPECT_FALSE(ParseInputChord("Ctrl", chord));          // a modifier is not a key
-	EXPECT_FALSE(ParseInputChord("Hyper+P", chord));       // unknown modifier
-	EXPECT_FALSE(ParseInputChord("P+Ctrl", chord));        // modifiers come first
+	EXPECT_FALSE(ParseInputChord("Ctrl", chord));      // a modifier is not a key
+	EXPECT_FALSE(ParseInputChord("Hyper+P", chord));   // unknown modifier
+	EXPECT_FALSE(ParseInputChord("P+Ctrl", chord));    // modifiers come first
 	EXPECT_FALSE(ParseInputChord("NotAKey", chord));
 	EXPECT_EQ(chord, Chord(KeyCode::A)) << "a failed parse leaves the output untouched";
 }
@@ -141,7 +143,9 @@ TEST(InputChord, ParsesListsAndReportsBadEntries)
 
 TEST(InputChord, FormatsInUnrealOrderAndRoundTrips)
 {
-	EXPECT_EQ(FormatInputChord(Chord(KeyCode::P, Mods({ EInputModifier::Shift, EInputModifier::Alt, EInputModifier::Ctrl }))), "Ctrl+Alt+Shift+P");
+	EXPECT_EQ(
+		FormatInputChord(Chord(KeyCode::P, Mods({ EInputModifier::Shift, EInputModifier::Alt, EInputModifier::Ctrl }))),
+		"Ctrl+Alt+Shift+P");
 	EXPECT_EQ(FormatInputChord(Chord(KeyCode::ArrowUp)), "Up");
 	EXPECT_EQ(FormatInputChord(Chord(KeyCode::Digit7, EInputModifier::Ctrl)), "Ctrl+7");
 	EXPECT_EQ(FormatInputChord(SInputChord()), "");

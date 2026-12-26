@@ -27,8 +27,12 @@ public:
 	}
 
 	[[nodiscard]] uint32 GetCount () const noexcept { return Count.load(std::memory_order_acquire); }
+
 	// Index: below a GetCount() of this thread.
-	[[nodiscard]] FStringView GetName (uint32 Index) const noexcept { return Chunks[Index / ChunkSize]->Names[Index % ChunkSize].View(); }
+	[[nodiscard]] FStringView GetName (uint32 Index) const noexcept
+	{
+		return Chunks[Index / ChunkSize]->Names[Index % ChunkSize].View();
+	}
 
 	[[nodiscard]] std::optional<uint32> Find (FStringView Alias) const noexcept
 	{
@@ -69,10 +73,12 @@ private:
 		std::array<FString, ChunkSize> Names;
 	};
 
+
 	std::array<std::unique_ptr<SChunk>, MaxChunks> Chunks {};
 	std::atomic<uint32> Count { 0u };
 };
 }
+
 
 uint32 InternPrimaryAlias (FStringView Alias)
 {

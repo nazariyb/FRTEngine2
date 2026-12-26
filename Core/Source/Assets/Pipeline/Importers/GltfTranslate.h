@@ -16,6 +16,8 @@ namespace Assimp
 {
 class IOSystem;
 }
+
+
 struct aiScene;
 struct cgltf_data;
 
@@ -50,6 +52,7 @@ class CGltfScene;
 class IGltfFileSource;
 struct SResolvedSettings;
 
+
 /**
  * What a slot resolver answers for a texture slot whose image is external - a URI that is no `data:` URI (TranslateGltf):
  * MountPath, the file a texture record answers at MountPath, which the slot names (its main asset); Embedded, an image whose
@@ -69,6 +72,7 @@ struct SGltfSlotImage
 	FString MountPath;          // MountPath: a mount path a texture record answers (its probe a recorded Build:Path input)
 	std::vector<uint8> Bytes;   // Embedded: the image's bytes as stored (a PNG or a JPEG)
 };
+
 
 /**
  * How TranslateGltf learns what a slot's external image is (decision 26): `Model.Gltf` answers a URI with the mount path
@@ -90,6 +94,7 @@ protected:
 	~IGltfSlotResolver () = default;
 };
 
+
 // What one glTF translation reads (TranslateGltf).
 struct SGltfTranslateInput
 {
@@ -104,6 +109,7 @@ struct SGltfTranslateInput
 	// The record's mount path: a slot naming an embedded image names this file's `image:<label>` entry (decision 47).
 	FStringView ModelMountPath;
 };
+
 
 /**
  * One glTF's Translate step (M9a decisions 10-15, 18; M9c decisions 26, 45-47), for the record whose build context Context is:
@@ -127,7 +133,10 @@ struct SGltfTranslateInput
  * not matching the glTF's (their count, or an image's name), checked whenever an embedded image is used. Pure but for
  * Assimp's own code (exempt by name, decision 18), any thread.
  */
-[[nodiscard]] FRT_CORE_API EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& In, SBuildOutputs& Out);
+[[nodiscard]] FRT_CORE_API EBuildResult TranslateGltf (
+	IBuildContext& Context,
+	const SGltfTranslateInput& In,
+	SBuildOutputs& Out);
 
 // The message and field of decision 11's refusal of `Hierarchy: Preserve`.
 inline constexpr FStringLiteral PreserveRefusal = "Hierarchy: Preserve arrives with node hierarchies";
@@ -139,8 +148,14 @@ inline constexpr FStringLiteral HierarchyFieldPath = "Settings.Hierarchy";
  * false with Error saying why - Assimp's error string, or PreserveRefusal (OutFieldPath, when given, set to
  * HierarchyFieldPath; else left empty). Io is lent: Assimp never owns or deletes it. Any thread.
  */
-FRT_CORE_API bool ImportGltfScene (Assimp::IOSystem& Io, FStringView RootName, const SModelSettingsEcho& Settings, CGltfScene& Out,
-	FString& Error, FString* OutFieldPath = nullptr);
+FRT_CORE_API bool ImportGltfScene (
+	Assimp::IOSystem& Io,
+	FStringView RootName,
+	const SModelSettingsEcho& Settings,
+	CGltfScene& Out,
+	FString& Error,
+	FString* OutFieldPath = nullptr);
+
 
 /**
  * The scene one import read, and the Assimp::Importer that owns it (the scene lives as long as this object). Empty (Get()
@@ -165,6 +180,7 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 /**
  * Decision 10's checks of an import against its glTF's JSON (Data) and Assimp's retrieval order replayed on it (Order:
  * GltfAssimpMaterialOrder(Data)): Scene holds exactly Order.size() + 1 materials (the appended default last); each
@@ -172,5 +188,9 @@ private:
  * request 7); and each one whose glTF material is named has that name in Assimp (an unnamed glTF material gives Assimp no
  * name). True when all hold; else false with Error naming the counts, or the Assimp index and the glTF index.
  */
-[[nodiscard]] FRT_CORE_API bool CheckGltfMaterialOrder (const aiScene& Scene, const cgltf_data& Data, std::span<const uint32> Order, FString& Error);
+[[nodiscard]] FRT_CORE_API bool CheckGltfMaterialOrder (
+	const aiScene& Scene,
+	const cgltf_data& Data,
+	std::span<const uint32> Order,
+	FString& Error);
 }

@@ -29,6 +29,7 @@ public:
 		input::SInputActionState State;
 	};
 
+
 	// `action:` opens an action; the `type:` and `bind:` lines after it are its own; what does not parse is skipped.
 	explicit CReferenceInputMap (FStringView Text)
 	{
@@ -110,7 +111,9 @@ public:
 	}
 
 private:
-	[[nodiscard]] static bool AreModifiersHeld (SFlags<input::EInputModifier> Required, const input::CInputSystem& Input)
+	[[nodiscard]] static bool AreModifiersHeld (
+		SFlags<input::EInputModifier> Required,
+		const input::CInputSystem& Input)
 	{
 		using input::EInputModifier;
 		using input::KeyCode;
@@ -135,7 +138,8 @@ private:
 		switch (Binding.Type)
 		{
 			case input::EInputBindingType::Key: return Input.IsKeyDown(Binding.Key) ? Binding.Scale : 0.0f;
-			case input::EInputBindingType::MouseButton: return Input.IsMouseButtonDown(Binding.MouseButton) ? Binding.Scale : 0.0f;
+			case input::EInputBindingType::MouseButton:
+				return Input.IsMouseButtonDown(Binding.MouseButton) ? Binding.Scale : 0.0f;
 			case input::EInputBindingType::GamepadButton:
 				return Input.IsGamepadButtonDown(Binding.GamepadIndex, Binding.GamepadButton) ? Binding.Scale : 0.0f;
 			case input::EInputBindingType::GamepadAxis:

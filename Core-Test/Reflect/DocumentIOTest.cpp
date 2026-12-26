@@ -36,8 +36,16 @@ void BuildTreeNode (CDataTreeBuilder& Builder, uint32 Level, uint32 Levels, bool
 	const FString weight = FString::Format("{}.50", Level);
 	const auto own = [&] (bool bForward)
 	{
-		const auto nameKey = [&] { Builder.Key("Name", 0u, 0u); Builder.Scalar(name.View(), EScalarStyle::Plain, 0u, 0u); };
-		const auto weightKey = [&] { Builder.Key("Weight", 0u, 0u); Builder.Scalar(weight.View(), EScalarStyle::Plain, 0u, 0u); };
+		const auto nameKey = [&]
+		{
+			Builder.Key("Name", 0u, 0u);
+			Builder.Scalar(name.View(), EScalarStyle::Plain, 0u, 0u);
+		};
+		const auto weightKey = [&]
+		{
+			Builder.Key("Weight", 0u, 0u);
+			Builder.Scalar(weight.View(), EScalarStyle::Plain, 0u, 0u);
+		};
 		const auto tintKey = [&]
 		{
 			Builder.Key("Tint", 0u, 0u);
@@ -79,6 +87,7 @@ void BuildTreeNode (CDataTreeBuilder& Builder, uint32 Level, uint32 Levels, bool
 	}
 }
 }
+
 
 TEST(DocumentIOTest, UnknownKeysANumberWithoutADescriptorAndNotesSurviveByteForByte)
 {
@@ -129,13 +138,15 @@ TEST(DocumentIOTest, ScalarsWithADescriptorAreReTextedCanonicallyAndNothingElseI
 		"Precise: 1.0e0\n"
 		"Damage: 10.50\n"
 		"Big: lots\n"
-		"Muzzle: { path: /Project/Data/Target.frt, $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50 }\n", types.Loadout);
-	EXPECT_EQ(out,
+		"Muzzle: { path: /Project/Data/Target.frt, $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50 }\n",
+		types.Loadout);
+	EXPECT_EQ(
+		out,
 		"$type: WalkTest.Loadout\n"
 		"Damage: 10.5\n"
 		"Precise: 1\n"
 		"Small: 7\n"
-		"Big: lots\n"                    // its field cannot read it: left as written (the gatherer reports it)
+		"Big: lots\n"   // its field cannot read it: left as written (the gatherer reports it)
 		"bAuto: true\n"
 		"Muzzle: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, path: /Project/Data/Target.frt }\n"
 		"Tint: [ 1, 0, 0.5, 1 ]\n"
@@ -174,7 +185,8 @@ TEST(DocumentIOTest, FieldsComeInDescriptorOrderAndKeyedArraysStringMapsAndFlowS
 	// Flow where the document holds a flow position (a custom value written in block style comes out flow), block for a
 	// mapping keyed by $-ids, whose entries are sorted.
 	FString withTint(input);
-	withTint += "Tint:\n  - 1\n  - 0\n  - 0\n  - 1\nParts: { $00000000000000a2: { Max: 2 }, $00000000000000a1: { Max: 1 } }\n";
+	withTint +=
+		"Tint:\n  - 1\n  - 0\n  - 0\n  - 1\nParts: { $00000000000000a2: { Max: 2 }, $00000000000000a1: { Max: 1 } }\n";
 	const FString flowed = Emit(withTint.View(), types.Loadout);
 	EXPECT_TRUE(flowed.View().Contains("\nTint: [ ")) << flowed.CStr();
 	EXPECT_TRUE(flowed.View().Contains("\nParts:\n  $00000000000000a1:")) << flowed.CStr();
@@ -233,7 +245,7 @@ TEST(DocumentIOTest, AStructThatReachesItselfIsCanonicalAtEveryDepthItNests)
 	EXPECT_EQ(fromReversed, fromOrdered);
 	// Every level in descriptor order, its number canonical and its color in flow, down to the tenth.
 	uint32 levels = 0u;
-	for (FStringView rest = fromOrdered.View(); ; ++levels)
+	for (FStringView rest = fromOrdered.View();; ++levels)
 	{
 		const uint32 name = rest.Find(FString::Format("Name: n{}\n", levels).View());
 		if (name == FStringView::NotFound)
@@ -264,7 +276,8 @@ TEST(DocumentIOTest, AFormerNameBesideItsCurrentNameIsAnUnknownKeyAndKeepsItsByt
 		"ClipSize: 012\n";
 	EXPECT_EQ(Emit(asset, types.Loadout), asset);
 	// Alone, it is read as the field (until an upgrade renames it), so its number is the field's.
-	EXPECT_EQ(Emit("$type: WalkTest.Loadout\nClipSize: 012\n", types.Loadout), "$type: WalkTest.Loadout\nClipSize: 12\n");
+	EXPECT_EQ(
+		Emit("$type: WalkTest.Loadout\nClipSize: 012\n", types.Loadout), "$type: WalkTest.Loadout\nClipSize: 12\n");
 }
 
 TEST(DocumentIOTest, AnUnknownKeySpelledAsAWildcardSortsOnlyItsOwnDollarIdMap)
@@ -281,7 +294,8 @@ TEST(DocumentIOTest, AnUnknownKeySpelledAsAWildcardSortsOnlyItsOwnDollarIdMap)
 		"  other:\n"
 		"    z: 1\n"
 		"    a: 2\n";
-	EXPECT_EQ(Emit(input, types.Loadout),
+	EXPECT_EQ(
+		Emit(input, types.Loadout),
 		"$type: WalkTest.Loadout\n"
 		"Extra:\n"
 		"  \"*\":\n"
@@ -314,8 +328,10 @@ TEST(DocumentIOTest, DollarIdsAtDepthThreeAreEmittedCanonically)
 		"    Max: 5.0\n"
 		"    $note: two\n"
 		"  $00000000000000a1:\n"
-		"    Current: 1\n", types.Loadout);
-	EXPECT_EQ(out,
+		"    Current: 1\n",
+		types.Loadout);
+	EXPECT_EQ(
+		out,
 		"$type: WalkTest.Loadout\n"
 		"Parts:\n"
 		"  $00000000000000a1:\n"
@@ -348,8 +364,10 @@ TEST(DocumentIOTest, ATableIsRecognisedByItsTypeIdAndItsRowsByTheRowType)
 		"$rowVersion: 1\n"
 		"$rowType: WalkTest.Row\n"
 		"$type: frt.DataTable\n"
-		"Defaults: { Damage: 020 }\n", core_types::Get().DataTable);
-	EXPECT_EQ(out,
+		"Defaults: { Damage: 020 }\n",
+		core_types::Get().DataTable);
+	EXPECT_EQ(
+		out,
 		"$type: frt.DataTable\n"
 		"$rowType: WalkTest.Row\n"
 		"Defaults:\n"
@@ -379,37 +397,43 @@ TEST(DocumentIOTest, ARootBaseKeyIsWrittenAfterTheDollarKeysAndBeforeTheFieldsOf
 	FRT_TEST_MEMORY_POOL();
 	SWalkTypes types;
 	ASSERT_TRUE(types.Types.IsRegistered());
-	EXPECT_EQ(Emit(
-		"roughness: 0.50\n"
-		"$version: 4\n"
-		"albedo:\n"
-		"  color: [1, 1, 1]\n"
-		"base:\n"
-		"  path: /Project/Матеріали/Base.frt\n"
-		"  $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9\n"
-		"$type: frt.Material\n", core_types::Get().Material),
+	EXPECT_EQ(
+		Emit(
+			"roughness: 0.50\n"
+			"$version: 4\n"
+			"albedo:\n"
+			"  color: [1, 1, 1]\n"
+			"base:\n"
+			"  path: /Project/Матеріали/Base.frt\n"
+			"  $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9\n"
+			"$type: frt.Material\n",
+			core_types::Get().Material),
 		"$type: frt.Material\n"
 		"$version: 4\n"
 		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, path: /Project/Матеріали/Base.frt }\n"
 		"albedo:\n"
 		"  color: [ 1, 1, 1, 1 ]\n"
 		"roughness: 0.5\n");
-	EXPECT_EQ(Emit(
-		"Damage: 2.50\n"
-		"Zeta: 1\n"
-		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
-		"$type: WalkTest.Loadout\n", types.Loadout),
+	EXPECT_EQ(
+		Emit(
+			"Damage: 2.50\n"
+			"Zeta: 1\n"
+			"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
+			"$type: WalkTest.Loadout\n",
+			types.Loadout),
 		"$type: WalkTest.Loadout\n"
 		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
 		"Damage: 2.5\n"
 		"Zeta: 1\n");
-	EXPECT_EQ(Emit(
-		"Rows:\n"
-		"  Rifle: { Damage: 24, base: 1 }\n"
-		"Defaults: { Damage: 20 }\n"
-		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
-		"$rowType: WalkTest.Row\n"
-		"$type: frt.DataTable\n", core_types::Get().DataTable),
+	EXPECT_EQ(
+		Emit(
+			"Rows:\n"
+			"  Rifle: { Damage: 24, base: 1 }\n"
+			"Defaults: { Damage: 20 }\n"
+			"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
+			"$rowType: WalkTest.Row\n"
+			"$type: frt.DataTable\n",
+			core_types::Get().DataTable),
 		"$type: frt.DataTable\n"
 		"$rowType: WalkTest.Row\n"
 		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"

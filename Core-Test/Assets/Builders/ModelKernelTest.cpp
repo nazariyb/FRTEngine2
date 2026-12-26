@@ -117,7 +117,8 @@ bool SameFloat3 (const DirectX::XMFLOAT3& A, float X, float Y, float Z)
 
 bool SameSections (std::span<const graphics::SMeshSection> A, std::span<const graphics::SMeshSection> B)
 {
-	return A.size() == B.size() && (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SMeshSection)) == 0);
+	return A.size() == B.size()
+		&& (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SMeshSection)) == 0);
 }
 
 // A vertex at (X, Y, Z) facing +z, with a tangent along +x, a bitangent along +y, no uv and a white colour.
@@ -133,7 +134,12 @@ graphics::SVertex MakeVertex (float X, float Y, float Z)
 	return vertex;
 }
 
-graphics::SMeshSection MakeSection (uint32 IndexOffset, uint32 IndexCount, uint32 VertexOffset, uint32 VertexCount, uint32 MaterialIndex)
+graphics::SMeshSection MakeSection (
+	uint32 IndexOffset,
+	uint32 IndexCount,
+	uint32 VertexOffset,
+	uint32 VertexCount,
+	uint32 MaterialIndex)
 {
 	graphics::SMeshSection section;
 	section.IndexOffset = IndexOffset;
@@ -157,13 +163,20 @@ uint32 RtWord (const SMeshDerived& Derived, size_t V, uint32 I)
 void ExpectTodaysDefaults (const SModelMaterial& Material)
 {
 	const graphics::SMaterial defaults;
-	EXPECT_TRUE(SameFloat(Material.BaseColor[0], defaults.DiffuseAlbedo.R) && SameFloat(Material.BaseColor[1], defaults.DiffuseAlbedo.G)
-		&& SameFloat(Material.BaseColor[2], defaults.DiffuseAlbedo.B) && SameFloat(Material.BaseColor[3], defaults.DiffuseAlbedo.A)) << "base colour";
+	EXPECT_TRUE(
+		SameFloat(Material.BaseColor[0], defaults.DiffuseAlbedo.R)
+		&& SameFloat(Material.BaseColor[1], defaults.DiffuseAlbedo.G)
+		&& SameFloat(Material.BaseColor[2], defaults.DiffuseAlbedo.B)
+		&& SameFloat(Material.BaseColor[3], defaults.DiffuseAlbedo.A))
+		<< "base colour";
 	EXPECT_TRUE(SameFloat(Material.Metallic, 0.0f)) << "metallic";
 	EXPECT_TRUE(SameFloat(Material.Roughness, defaults.Roughness)) << "roughness";
-	EXPECT_TRUE(SameFloat(Material.Emissive[0], defaults.Emissive.R) && SameFloat(Material.Emissive[1], defaults.Emissive.G)
-		&& SameFloat(Material.Emissive[2], defaults.Emissive.B)) << "emissive";
-	EXPECT_TRUE(SameFloat(defaults.Emissive.A, 1.0f)) << "the runtime writes the emission's alpha as 1, which SMaterial{}'s must be";
+	EXPECT_TRUE(
+		SameFloat(Material.Emissive[0], defaults.Emissive.R) && SameFloat(Material.Emissive[1], defaults.Emissive.G)
+		&& SameFloat(Material.Emissive[2], defaults.Emissive.B))
+		<< "emissive";
+	EXPECT_TRUE(SameFloat(defaults.Emissive.A, 1.0f))
+		<< "the runtime writes the emission's alpha as 1, which SMaterial{}'s must be";
 	EXPECT_TRUE(SameFloat(Material.EmissiveIntensity, defaults.EmissiveIntensity)) << "emissive intensity";
 	EXPECT_EQ(static_cast<uint8>(Material.AlphaMode), static_cast<uint8>(defaults.AlphaMode)) << "alpha mode";
 	EXPECT_TRUE(SameFloat(Material.AlphaCutoff, defaults.AlphaCutoff)) << "alpha cutoff";
@@ -195,8 +208,10 @@ TEST(ModelKernelTest, AssimpThresholdCosinesAreEqualWithAndWithoutFma3)
 	_set_FMA3_enable(previous);
 
 	const uint32 doublesDiffering = CountDiffering(doubles0, doubles1);
-	std::printf("[ fma3     ] cos(45 deg) %08x / %08x, cos(175 deg) %08x / %08x (off / on); of 100000 spread cosines %u float and %u "
-		"double ones differ\n", std::bit_cast<uint32>(tangents0), std::bit_cast<uint32>(tangents1), std::bit_cast<uint32>(normals0),
+	std::printf(
+		"[ fma3     ] cos(45 deg) %08x / %08x, cos(175 deg) %08x / %08x (off / on); of 100000 spread cosines %u float and %u "
+		"double ones differ\n",
+		std::bit_cast<uint32>(tangents0), std::bit_cast<uint32>(tangents1), std::bit_cast<uint32>(normals0),
 		std::bit_cast<uint32>(normals1), CountDiffering(floats0, floats1), doublesDiffering);
 
 	// Whether the switch takes effect in this process (double cosines differ in their last bits, about 1 in 90 on the machine
@@ -205,10 +220,12 @@ TEST(ModelKernelTest, AssimpThresholdCosinesAreEqualWithAndWithoutFma3)
 	// import cannot depend on the choice - so it is said, not failed.
 	if (CanUseFma3() && doublesDiffering == 0u)
 	{
-		std::printf("[ fma3     ] note: _set_FMA3_enable changed no double cosine on a CPU with FMA3: this CRT no longer switches "
+		std::printf(
+			"[ fma3     ] note: _set_FMA3_enable changed no double cosine on a CPU with FMA3: this CRT no longer switches "
 			"paths, so the equality below no longer shows that Assimp's float thresholds are independent of the switch\n");
 	}
-	const char* risk = "with the CRT's FMA3 paths off and on this machine computes another threshold cosine, so Assimp's import (its "
+	const char* risk =
+		"with the CRT's FMA3 paths off and on this machine computes another threshold cosine, so Assimp's import (its "
 		"tangent smoothing, CalcTangentsProcess.cpp:245, and normal smoothing below 175 degrees) depends on the CRT's choice: M9a "
 		"decision 18 sets no _set_FMA3_enable, which is safe only while both are equal";
 	EXPECT_EQ(std::bit_cast<uint32>(tangents0), std::bit_cast<uint32>(tangents1)) << risk;
@@ -274,7 +291,8 @@ TEST(ModelKernelTest, SectionAreaAccumulatesInDoubleCentroidsSumInFloatAndAnEmpt
 		const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
 		const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
 		const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-		const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
+		const double triArea =
+			0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
 		area += triArea;
 		floatArea += static_cast<float>(triArea);
 		cx += triArea * (a.x + b.x + c.x) / 3.0;
@@ -282,24 +300,31 @@ TEST(ModelKernelTest, SectionAreaAccumulatesInDoubleCentroidsSumInFloatAndAnEmpt
 		cz += triArea * (a.z + b.z + c.z) / 3.0;
 	}
 	ASSERT_FALSE(SameFloat(static_cast<float>(area), floatArea)) << "the data must tell a double sum from a float one";
-	EXPECT_TRUE(SameFloat(sections[0].Area, static_cast<float>(area))) << sections[0].Area << " vs " << static_cast<float>(area)
-		<< " (a float-only sum gives " << floatArea << ")";
-	EXPECT_TRUE(SameFloat3(sections[0].Centroid, static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area)));
-	EXPECT_TRUE(SameFloat3(sections[0].BoundsMin, -16.0f, -7.0f, 0.0f) && SameFloat3(sections[0].BoundsMax, 8192.0f, 8192.0f, 0.0f))
+	EXPECT_TRUE(SameFloat(sections[0].Area, static_cast<float>(area)))
+		<< sections[0].Area << " vs " << static_cast<float>(area) << " (a float-only sum gives " << floatArea << ")";
+	EXPECT_TRUE(SameFloat3(
+		sections[0].Centroid, static_cast<float>(cx / area), static_cast<float>(cy / area),
+		static_cast<float>(cz / area)));
+	EXPECT_TRUE(
+		SameFloat3(sections[0].BoundsMin, -16.0f, -7.0f, 0.0f)
+		&& SameFloat3(sections[0].BoundsMax, 8192.0f, 8192.0f, 0.0f))
 		<< "a section's bounds are its triangles'";
 
-	EXPECT_TRUE(SameFloat3(derived.BoundsMin, -16.0f, -7.0f, 0.0f) && SameFloat3(derived.BoundsMax, 8192.0f, 9001.0f, 500.0f))
+	EXPECT_TRUE(
+		SameFloat3(derived.BoundsMin, -16.0f, -7.0f, 0.0f) && SameFloat3(derived.BoundsMax, 8192.0f, 9001.0f, 500.0f))
 		<< "the model's bounds cover every vertex: the faceless section's and the one no triangle names too";
 	EXPECT_TRUE(SameFloat(sections[1].Area, 0.0f));
 	EXPECT_TRUE(SameFloat3(sections[1].Centroid, 0.0f, 0.0f, 0.0f));
-	EXPECT_EQ(std::memcmp(&sections[1].BoundsMin, &derived.BoundsMin, sizeof(DirectX::XMFLOAT3)), 0) << "no triangle: the model's bounds";
+	EXPECT_EQ(std::memcmp(&sections[1].BoundsMin, &derived.BoundsMin, sizeof(DirectX::XMFLOAT3)), 0)
+		<< "no triangle: the model's bounds";
 	EXPECT_EQ(std::memcmp(&sections[1].BoundsMax, &derived.BoundsMax, sizeof(DirectX::XMFLOAT3)), 0);
 
 	// Section 2 by hand: area 0.5 * |(2, 0, 0) x (0, 3, 0)| = 3; centroid (302 / 3, 1, 0); bounds over its one triangle, so
 	// neither section 0's vertices (the indices are section-local) nor the vertex only the trailing index names.
 	EXPECT_TRUE(SameFloat(sections[2].Area, 3.0f)) << sections[2].Area;
 	EXPECT_TRUE(SameFloat3(sections[2].Centroid, static_cast<float>(302.0 / 3.0), 1.0f, 0.0f));
-	EXPECT_TRUE(SameFloat3(sections[2].BoundsMin, 100.0f, 0.0f, 0.0f) && SameFloat3(sections[2].BoundsMax, 102.0f, 3.0f, 0.0f));
+	EXPECT_TRUE(
+		SameFloat3(sections[2].BoundsMin, 100.0f, 0.0f, 0.0f) && SameFloat3(sections[2].BoundsMax, 102.0f, 3.0f, 0.0f));
 
 	EXPECT_EQ(derived.RtVertices.size(), vertices.size() * SRtVertexBytes) << "Out is replaced";
 	for (uint32 s = 0u; s < sections.size(); ++s)
@@ -316,19 +341,19 @@ TEST(ModelKernelTest, TheRtRecordIsThePositionTheOctahedralNormalAndTangentWithI
 	// x and y, folded over for z < 0) quantized to snorm16 with lround (half away from zero), by hand.
 	std::vector<graphics::SVertex> vertices(5u);
 	vertices[0] = MakeVertex(1.0f, -2.0f, 3.5f);
-	vertices[0].Uv = Vector2f(0.25f, 0.75f);                  // N +z: (0, 0); T +x: (1, 0); cross(N, T) = +y = B: right-handed
+	vertices[0].Uv = Vector2f(0.25f, 0.75f);   // N +z: (0, 0); T +x: (1, 0); cross(N, T) = +y = B: right-handed
 	vertices[1] = MakeVertex(0.0f, 0.0f, 0.0f);
-	vertices[1].Bitangent = Vector3f(0.0f, -1.0f, 0.0f);      // B against cross(N, T): bit 0 set
+	vertices[1].Bitangent = Vector3f(0.0f, -1.0f, 0.0f);   // B against cross(N, T): bit 0 set
 	vertices[2] = MakeVertex(0.0f, 0.0f, 0.0f);
-	vertices[2].Normal = Vector3f(0.0f, 0.0f, -1.0f);         // folded: (1, 1)
-	vertices[2].Tangent = Vector3f(0.0f, -1.0f, 0.0f);        // (0, -1); cross(N, T) = -x
-	vertices[2].Bitangent = Vector3f(1.0f, 0.0f, 0.0f);       // against it: bit 0 set
+	vertices[2].Normal = Vector3f(0.0f, 0.0f, -1.0f);     // folded: (1, 1)
+	vertices[2].Tangent = Vector3f(0.0f, -1.0f, 0.0f);    // (0, -1); cross(N, T) = -x
+	vertices[2].Bitangent = Vector3f(1.0f, 0.0f, 0.0f);   // against it: bit 0 set
 	vertices[3] = MakeVertex(0.0f, 0.0f, 0.0f);
-	vertices[3].Normal = Vector3f(0.5f, 0.25f, -0.25f);       // folded: ((1 - 0.25), (1 - 0.5)) = (0.75, 0.5) -> 24575.25, 16383.5
-	vertices[3].Tangent = Vector3f(-0.5f, -0.25f, 0.25f);     // (-0.5, -0.25) -> -16383.5, -8191.75
-	vertices[3].Bitangent = Vector3f(0.0f, 0.0f, 0.0f);       // no handedness: bit 0 clear
+	vertices[3].Normal = Vector3f(0.5f, 0.25f, -0.25f);     // folded: ((1 - 0.25), (1 - 0.5)) = (0.75, 0.5) -> 24575.25, 16383.5
+	vertices[3].Tangent = Vector3f(-0.5f, -0.25f, 0.25f);   // (-0.5, -0.25) -> -16383.5, -8191.75
+	vertices[3].Bitangent = Vector3f(0.0f, 0.0f, 0.0f);     // no handedness: bit 0 clear
 	vertices[4] = MakeVertex(0.0f, 0.0f, 0.0f);
-	vertices[4].Normal = Vector3f(0.0f, 0.0f, 0.0f);          // the zero vector maps to (0, 0)
+	vertices[4].Normal = Vector3f(0.0f, 0.0f, 0.0f);   // the zero vector maps to (0, 0)
 	vertices[4].Tangent = Vector3f(0.0f, 0.0f, 0.0f);
 	const uint32 expectedNormal[5] = { 0x00000000u, 0x00000000u, 0x7FFF7FFFu, 0x40005FFFu, 0x00000000u };
 	const uint32 expectedTangent[5] = { 0x00007FFEu, 0x00007FFFu, 0x80010001u, 0xE000C000u, 0x00000000u };
@@ -338,10 +363,12 @@ TEST(ModelKernelTest, TheRtRecordIsThePositionTheOctahedralNormalAndTangentWithI
 	ASSERT_EQ(derived.RtVertices.size(), vertices.size() * SRtVertexBytes);
 	for (size_t v = 0u; v < vertices.size(); ++v)
 	{
-		EXPECT_EQ(std::memcmp(derived.RtVertices.data() + v * SRtVertexBytes, &vertices[v].Position, 12u), 0) << v << ": the position's bytes";
+		EXPECT_EQ(std::memcmp(derived.RtVertices.data() + v * SRtVertexBytes, &vertices[v].Position, 12u), 0)
+			<< v << ": the position's bytes";
 		EXPECT_EQ(RtWord(derived, v, 3u), expectedNormal[v]) << v << ": the normal";
 		EXPECT_EQ(RtWord(derived, v, 4u), expectedTangent[v]) << v << ": the tangent and its handedness";
-		EXPECT_EQ(std::memcmp(derived.RtVertices.data() + v * SRtVertexBytes + 20u, &vertices[v].Uv, 8u), 0) << v << ": the uv's bytes";
+		EXPECT_EQ(std::memcmp(derived.RtVertices.data() + v * SRtVertexBytes + 20u, &vertices[v].Uv, 8u), 0)
+			<< v << ": the uv's bytes";
 	}
 	EXPECT_TRUE(SameFloat3(derived.BoundsMin, 0.0f, -2.0f, 0.0f) && SameFloat3(derived.BoundsMax, 1.0f, 0.0f, 3.5f));
 
@@ -350,7 +377,8 @@ TEST(ModelKernelTest, TheRtRecordIsThePositionTheOctahedralNormalAndTangentWithI
 	ComputeMeshDerived(std::span<const graphics::SVertex>(), std::span<const uint32>(), sections, derived);
 	EXPECT_TRUE(derived.RtVertices.empty()) << "Out is replaced";
 	EXPECT_TRUE(SameFloat3(derived.BoundsMin, 0.0f, 0.0f, 0.0f) && SameFloat3(derived.BoundsMax, 0.0f, 0.0f, 0.0f));
-	EXPECT_TRUE(SameFloat3(sections[0].BoundsMin, 0.0f, 0.0f, 0.0f) && SameFloat3(sections[0].BoundsMax, 0.0f, 0.0f, 0.0f));
+	EXPECT_TRUE(
+		SameFloat3(sections[0].BoundsMin, 0.0f, 0.0f, 0.0f) && SameFloat3(sections[0].BoundsMax, 0.0f, 0.0f, 0.0f));
 }
 
 TEST(ModelKernelTest, MeshDerivedDataIsEqualFromEightThreadsAtOnce)
@@ -364,7 +392,8 @@ TEST(ModelKernelTest, MeshDerivedDataIsEqualFromEightThreadsAtOnce)
 		const uint32 count = 200u + 37u * s;
 		for (uint32 i = 0u; i < count; ++i)
 		{
-			graphics::SVertex vertex = MakeVertex(static_cast<float>(i) * 0.37f, static_cast<float>(s) + static_cast<float>(i % 3u) * 0.11f,
+			graphics::SVertex vertex = MakeVertex(
+				static_cast<float>(i) * 0.37f, static_cast<float>(s) + static_cast<float>(i % 3u) * 0.11f,
 				static_cast<float>(i % 5u) * -0.07f);
 			vertex.Normal = Vector3f(0.1f * static_cast<float>(i % 7u), -0.3f, 0.2f * static_cast<float>(s));
 			vertex.Bitangent = Vector3f(1.0f, 0.0f, static_cast<float>(i) * 0.001f);
@@ -376,7 +405,8 @@ TEST(ModelKernelTest, MeshDerivedDataIsEqualFromEightThreadsAtOnce)
 		{
 			indices.insert(indices.end(), { i, i + 1u, i + 2u });
 		}
-		sections.push_back(MakeSection(indexOffset, static_cast<uint32>(indices.size()) - indexOffset, first, count, s));
+		sections.push_back(
+			MakeSection(indexOffset, static_cast<uint32>(indices.size()) - indexOffset, first, count, s));
 	}
 
 	struct SOutput
@@ -397,7 +427,13 @@ TEST(ModelKernelTest, MeshDerivedDataIsEqualFromEightThreadsAtOnce)
 	std::vector<std::thread> threads;
 	for (uint32 t = 0u; t < Threads; ++t)
 	{
-		threads.emplace_back([&, t] { for (uint32 i = 0u; i < 20u; ++i) { run(outputs[t]); } });
+		threads.emplace_back([&, t]
+		{
+			for (uint32 i = 0u; i < 20u; ++i)
+			{
+				run(outputs[t]);
+			}
+		});
 	}
 	for (std::thread& thread : threads)
 	{
@@ -483,6 +519,7 @@ std::filesystem::path FindFileOnAnotherRoot (const std::filesystem::path& Dir)
 }
 }
 
+
 TEST(ModelKernelTest, TheLegacyDefaultAppliesTheEmissiveTextureFixupOnlyWhereItKeepsTheTexture)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -494,18 +531,24 @@ TEST(ModelKernelTest, TheLegacyDefaultAppliesTheEmissiveTextureFixupOnlyWhereItK
 	struct SRemove
 	{
 		std::filesystem::path Dir;
-		~SRemove () { std::error_code ignored; std::filesystem::remove_all(Dir, ignored); }
+		~SRemove ()
+		{
+			std::error_code ignored;
+			std::filesystem::remove_all(Dir, ignored);
+		}
 	} remove { dir };
 
 	const std::filesystem::path awayFile = FindFileOnAnotherRoot(dir);
 	if (awayFile.empty())
 	{
-		GTEST_SKIP() << "no drive besides " << FString::FromPath(dir.root_name()).CStr() << ": an absolute texture URI cannot name another root";
+		GTEST_SKIP() << "no drive besides " << FString::FromPath(dir.root_name()).CStr()
+			<< ": an absolute texture URI cannot name another root";
 	}
 	const FString away = FString::FromPath(awayFile, EPathStyle::Generic);
 	ASSERT_TRUE(awayFile.is_absolute()) << away.CStr();
 	ASSERT_TRUE(platform::WriteFileText(dir / "Emissive.gltf", FString(EmissiveGltf).Replace("@AWAY@", away.View())));
-	ASSERT_TRUE(platform::WriteFileText(dir / "triangle.bin",
+	ASSERT_TRUE(platform::WriteFileText(
+		dir / "triangle.bin",
 		FStringView(reinterpret_cast<const char*>(EmissiveTriangle), static_cast<uint32>(sizeof(EmissiveTriangle)))));
 
 	const std::filesystem::path file = dir / "Emissive.gltf";
@@ -522,7 +565,8 @@ TEST(ModelKernelTest, TheLegacyDefaultAppliesTheEmissiveTextureFixupOnlyWhereItK
 			SModelMaterial kernel;
 			ConvertMaterial(*scene.Get()->mMaterials[n], kernel);
 			EXPECT_EQ(kernel.SlotUris[static_cast<uint32>(EModelMaterialSlot::Emissive)], away);
-			EXPECT_TRUE(SameFloat(kernel.Emissive[0], 1.0f) && SameFloat(kernel.Emissive[1], 1.0f)
+			EXPECT_TRUE(
+				SameFloat(kernel.Emissive[0], 1.0f) && SameFloat(kernel.Emissive[1], 1.0f)
 				&& SameFloat(kernel.Emissive[2], 1.0f));
 			EXPECT_TRUE(SameFloat(kernel.EmissiveIntensity, 1.0f));
 			awayMaterial = material;
@@ -537,13 +581,18 @@ TEST(ModelKernelTest, TheLegacyDefaultAppliesTheEmissiveTextureFixupOnlyWhereItK
 
 	// The legacy default keeps the relative URI and applies the fixup.
 	EXPECT_EQ(hereMaterial->EmissiveTexturePath, FString("glow.png"));
-	EXPECT_TRUE(SameFloat(hereMaterial->Emissive.R, 1.0f) && SameFloat(hereMaterial->Emissive.G, 1.0f) && SameFloat(hereMaterial->Emissive.B, 1.0f));
+	EXPECT_TRUE(
+		SameFloat(hereMaterial->Emissive.R, 1.0f) && SameFloat(hereMaterial->Emissive.G, 1.0f)
+		&& SameFloat(hereMaterial->Emissive.B, 1.0f));
 	EXPECT_TRUE(SameFloat(hereMaterial->EmissiveIntensity, 1.0f));
 
 	// Relativizing the other-root URI clears the path and restores the original emissive factors.
-	EXPECT_TRUE(awayMaterial->EmissiveTexturePath.IsEmpty()) << awayMaterial->EmissiveTexturePath.CStr() << " (URI " << away.CStr() << ")";
-	EXPECT_TRUE(SameFloat(awayMaterial->Emissive.R, 0.0f) && SameFloat(awayMaterial->Emissive.G, 0.0f) && SameFloat(awayMaterial->Emissive.B, 0.0f)
-		&& SameFloat(awayMaterial->Emissive.A, 1.0f)) << "black: glTF's emissiveFactor default, alpha 1";
+	EXPECT_TRUE(awayMaterial->EmissiveTexturePath.IsEmpty())
+		<< awayMaterial->EmissiveTexturePath.CStr() << " (URI " << away.CStr() << ")";
+	EXPECT_TRUE(
+		SameFloat(awayMaterial->Emissive.R, 0.0f) && SameFloat(awayMaterial->Emissive.G, 0.0f)
+		&& SameFloat(awayMaterial->Emissive.B, 0.0f) && SameFloat(awayMaterial->Emissive.A, 1.0f))
+		<< "black: glTF's emissiveFactor default, alpha 1";
 	EXPECT_TRUE(SameFloat(awayMaterial->EmissiveIntensity, 0.0f)) << awayMaterial->EmissiveIntensity;
 }
 
@@ -552,6 +601,7 @@ TEST(ModelKernelTest, TheLegacyDefaultAppliesTheEmissiveTextureFixupOnlyWhereItK
 #include <assimp/GltfMaterial.h>
 #include <assimp/material.h>
 #include <assimp/scene.h>
+
 
 namespace
 {
@@ -568,6 +618,7 @@ struct SMeshSpec
 	unsigned int PrimitiveTypes = aiPrimitiveType_TRIANGLE;
 	unsigned int Material = 0u;
 };
+
 
 template <typename T>
 T* CopyArray (const std::vector<T>& From)
@@ -642,7 +693,8 @@ SMeshSpec Strip (uint32 Count, float Y, unsigned int Material)
 
 bool SameVertices (const std::vector<graphics::SVertex>& A, const std::vector<graphics::SVertex>& B)
 {
-	return A.size() == B.size() && (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SVertex)) == 0);
+	return A.size() == B.size()
+		&& (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SVertex)) == 0);
 }
 
 // Sections for ComputeMeshDerived from ConvertModel's.
@@ -651,7 +703,8 @@ std::vector<graphics::SMeshSection> ToMeshSections (const SModelStreams& Streams
 	std::vector<graphics::SMeshSection> sections(Streams.Sections.size());
 	for (size_t s = 0u; s < sections.size(); ++s)
 	{
-		sections[s] = MakeSection(Streams.Sections[s].IndexOffset, Streams.Sections[s].IndexCount, Streams.Sections[s].VertexOffset,
+		sections[s] = MakeSection(
+			Streams.Sections[s].IndexOffset, Streams.Sections[s].IndexCount, Streams.Sections[s].VertexOffset,
 			Streams.Sections[s].VertexCount, Streams.Sections[s].MaterialIndex);
 	}
 	return sections;
@@ -665,19 +718,22 @@ TEST(ModelKernelTest, MeshesWithoutTrianglesOrNormalsAreSkippedAndTheRestLaidOut
 	lines.PrimitiveTypes = aiPrimitiveType_LINE;
 	SMeshSpec noNormals = Strip(5u, 1.0f, 8u);
 	noNormals.Normals.clear();
-	const std::unique_ptr<aiScene> scene = MakeScene({ Strip(3u, 0.0f, 2u), lines, noNormals, Strip(5u, 2.0f, 1u), Strip(4u, 3.0f, 0u) });
+	const std::unique_ptr<aiScene> scene =
+		MakeScene({ Strip(3u, 0.0f, 2u), lines, noNormals, Strip(5u, 2.0f, 1u), Strip(4u, 3.0f, 0u) });
 
 	SModelStreams streams;
 	FString error;
 	ASSERT_TRUE(ConvertModel(*scene, SModelConvertOptions {}, streams, error)) << error.CStr();
 	ASSERT_EQ(streams.Sections.size(), 3u) << "the line mesh and the mesh without normals are skipped";
 	EXPECT_EQ(streams.Sections[0], (SModelSection { 0u, 3u, 0u, 3u, 2u }));
-	EXPECT_EQ(streams.Sections[1], (SModelSection { 3u, 9u, 3u, 5u, 1u })) << "offsets are cumulative over the kept meshes";
+	EXPECT_EQ(streams.Sections[1], (SModelSection { 3u, 9u, 3u, 5u, 1u }))
+		<< "offsets are cumulative over the kept meshes";
 	EXPECT_EQ(streams.Sections[2], (SModelSection { 12u, 6u, 8u, 4u, 0u }));
 	EXPECT_EQ(streams.Vertices.size(), 12u);
 	ASSERT_EQ(streams.Indices.size(), 18u);
 	EXPECT_EQ(streams.Indices[3], 0u) << "indices are section-local";
-	EXPECT_TRUE(SameFloat(streams.Vertices[3].Position.y, 2.0f)) << "the second kept mesh's first vertex follows the first's";
+	EXPECT_TRUE(SameFloat(streams.Vertices[3].Position.y, 2.0f))
+		<< "the second kept mesh's first vertex follows the first's";
 }
 
 TEST(ModelKernelTest, DefaultTangentsWhenEitherIsMissingAndTheBitangentIsNegatedWhenBothArePresent)
@@ -699,14 +755,23 @@ TEST(ModelKernelTest, DefaultTangentsWhenEitherIsMissingAndTheBitangentIsNegated
 	ASSERT_EQ(streams.Vertices.size(), 9u);
 
 	const graphics::SVertex& withBoth = streams.Vertices[0];
-	EXPECT_TRUE(SameFloat(withBoth.Tangent.x, 0.6f) && SameFloat(withBoth.Tangent.y, 0.8f) && SameFloat(withBoth.Tangent.z, 0.0f));
-	EXPECT_TRUE(SameFloat(withBoth.Bitangent.x, -0.0f) && SameFloat(withBoth.Bitangent.y, -0.25f) && SameFloat(withBoth.Bitangent.z, 0.5f))
+	EXPECT_TRUE(
+		SameFloat(withBoth.Tangent.x, 0.6f) && SameFloat(withBoth.Tangent.y, 0.8f)
+		&& SameFloat(withBoth.Tangent.z, 0.0f));
+	EXPECT_TRUE(
+		SameFloat(withBoth.Bitangent.x, -0.0f) && SameFloat(withBoth.Bitangent.y, -0.25f)
+		&& SameFloat(withBoth.Bitangent.z, 0.5f))
 		<< "the stored bitangent is Assimp's negated (the glTF convention after FlipUVs), -0 included";
 	for (const uint32 v : { 3u, 6u })
 	{
 		const graphics::SVertex& vertex = streams.Vertices[v];
-		EXPECT_TRUE(SameFloat(vertex.Tangent.x, 1.0f) && SameFloat(vertex.Tangent.y, 0.0f) && SameFloat(vertex.Tangent.z, 0.0f)) << v;
-		EXPECT_TRUE(SameFloat(vertex.Bitangent.x, 0.0f) && SameFloat(vertex.Bitangent.y, 0.0f) && SameFloat(vertex.Bitangent.z, 1.0f)) << v;
+		EXPECT_TRUE(
+			SameFloat(vertex.Tangent.x, 1.0f) && SameFloat(vertex.Tangent.y, 0.0f) && SameFloat(vertex.Tangent.z, 0.0f))
+			<< v;
+		EXPECT_TRUE(
+			SameFloat(vertex.Bitangent.x, 0.0f) && SameFloat(vertex.Bitangent.y, 0.0f)
+			&& SameFloat(vertex.Bitangent.z, 1.0f))
+			<< v;
 	}
 }
 
@@ -726,16 +791,21 @@ TEST(ModelKernelTest, UvAndColourDefaultsAndCopiesAndDegenerateFaces)
 	ASSERT_TRUE(ConvertModel(*scene, SModelConvertOptions {}, streams, error)) << error.CStr();
 	ASSERT_EQ(streams.Indices.size(), 15u);
 
-	EXPECT_EQ((std::vector<uint32>(streams.Indices.begin(), streams.Indices.begin() + 12)),
-		(std::vector<uint32> { 0u, 1u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 3u, 2u, 1u })) << "a face of 2 or 4 indices is 0, 0, 0";
+	EXPECT_EQ(
+		(std::vector<uint32>(streams.Indices.begin(), streams.Indices.begin() + 12)),
+		(std::vector<uint32> { 0u, 1u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 3u, 2u, 1u }))
+		<< "a face of 2 or 4 indices is 0, 0, 0";
 	const graphics::SVertex& plainVertex = streams.Vertices[1];
 	EXPECT_TRUE(SameFloat(plainVertex.Uv.x, 0.0f) && SameFloat(plainVertex.Uv.y, 0.0f));
-	EXPECT_TRUE(SameFloat(plainVertex.Color.x, 1.0f) && SameFloat(plainVertex.Color.y, 1.0f) && SameFloat(plainVertex.Color.z, 1.0f)
-		&& SameFloat(plainVertex.Color.w, 1.0f));
+	EXPECT_TRUE(
+		SameFloat(plainVertex.Color.x, 1.0f) && SameFloat(plainVertex.Color.y, 1.0f)
+		&& SameFloat(plainVertex.Color.z, 1.0f) && SameFloat(plainVertex.Color.w, 1.0f));
 	const graphics::SVertex& paintedVertex = streams.Vertices[4 + 2];
-	EXPECT_TRUE(SameFloat(paintedVertex.Uv.x, 0.5f) && SameFloat(paintedVertex.Uv.y, 0.75f)) << "the first uv set's x and y";
-	EXPECT_TRUE(SameFloat(paintedVertex.Color.x, 0.1f) && SameFloat(paintedVertex.Color.y, 0.2f) && SameFloat(paintedVertex.Color.z, 0.3f)
-		&& SameFloat(paintedVertex.Color.w, 0.4f));
+	EXPECT_TRUE(SameFloat(paintedVertex.Uv.x, 0.5f) && SameFloat(paintedVertex.Uv.y, 0.75f))
+		<< "the first uv set's x and y";
+	EXPECT_TRUE(
+		SameFloat(paintedVertex.Color.x, 0.1f) && SameFloat(paintedVertex.Color.y, 0.2f)
+		&& SameFloat(paintedVertex.Color.z, 0.3f) && SameFloat(paintedVertex.Color.w, 0.4f));
 	EXPECT_TRUE(SameFloat(paintedVertex.Normal.z, 1.0f));
 }
 
@@ -757,8 +827,10 @@ TEST(ModelKernelTest, ScaleFactorScalesPositionsOnlyAndOneKeepsEveryBit)
 
 	const graphics::SVertex& u = unit.Vertices[1];
 	const graphics::SVertex& s = scaled.Vertices[1];
-	EXPECT_TRUE(SameFloat(u.Position.x, 0.1f) && SameFloat(u.Position.y, 3.3f) && SameFloat(u.Position.z, -7.7f)) << "1 keeps the bits";
-	EXPECT_TRUE(SameFloat(s.Position.x, static_cast<float>(static_cast<double>(0.1f) * 0.01))
+	EXPECT_TRUE(SameFloat(u.Position.x, 0.1f) && SameFloat(u.Position.y, 3.3f) && SameFloat(u.Position.z, -7.7f))
+		<< "1 keeps the bits";
+	EXPECT_TRUE(
+		SameFloat(s.Position.x, static_cast<float>(static_cast<double>(0.1f) * 0.01))
 		&& SameFloat(s.Position.y, static_cast<float>(static_cast<double>(3.3f) * 0.01))
 		&& SameFloat(s.Position.z, static_cast<float>(static_cast<double>(-7.7f) * 0.01)));
 	EXPECT_EQ(std::memcmp(&u.Uv, &s.Uv, sizeof(graphics::SVertex) - offsetof(graphics::SVertex, Uv)), 0)
@@ -789,7 +861,8 @@ TEST(ModelKernelTest, AFaceNamingAVertexPastItsMeshIsRefused)
 	SModelStreams streams;
 	FString error;
 	EXPECT_FALSE(ConvertModel(*scene, SModelConvertOptions {}, streams, error));
-	EXPECT_TRUE(error.View().Contains("mesh 1") && error.View().Contains("face 1") && error.View().Contains("vertex 4")) << error.CStr();
+	EXPECT_TRUE(error.View().Contains("mesh 1") && error.View().Contains("face 1") && error.View().Contains("vertex 4"))
+		<< error.CStr();
 	EXPECT_TRUE(streams.Vertices.empty() && streams.Indices.empty() && streams.Sections.empty()) << "Out is replaced";
 
 	// A degenerate face (not three indices) is still 0, 0, 0, whatever it names.
@@ -834,18 +907,23 @@ TEST(ModelKernelTest, ConvertMaterialReadsTodaysFactorsSlotsAndTheEmissiveTextur
 
 	SModelMaterial read;
 	ConvertMaterial(material, read);
-	EXPECT_TRUE(SameFloat(read.BaseColor[0], 0.5f) && SameFloat(read.BaseColor[1], 0.25f) && SameFloat(read.BaseColor[2], 0.125f))
+	EXPECT_TRUE(
+		SameFloat(read.BaseColor[0], 0.5f) && SameFloat(read.BaseColor[1], 0.25f)
+		&& SameFloat(read.BaseColor[2], 0.125f))
 		<< "the diffuse colour when there is no base colour";
 	EXPECT_TRUE(SameFloat(read.Metallic, 0.0f));
 	EXPECT_EQ(read.AlphaMode, EModelAlphaMode::Blend);
 	EXPECT_EQ(read.SlotUris[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("textures/Brick%20Wall.png"));
-	EXPECT_EQ(read.SlotDecodedUris[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("textures/Brick Wall.png"));
+	EXPECT_EQ(
+		read.SlotDecodedUris[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("textures/Brick Wall.png"));
 	EXPECT_EQ(read.SlotUris[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)], FString("packed.png"))
 		<< "UNKNOWN comes before METALNESS among the metallic-roughness candidates";
-	EXPECT_TRUE(read.SlotDecodedUris[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)].IsEmpty()) << "no escape: no decoded form";
+	EXPECT_TRUE(read.SlotDecodedUris[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)].IsEmpty())
+		<< "no escape: no decoded form";
 	EXPECT_TRUE(read.SlotUris[static_cast<uint32>(EModelMaterialSlot::Normal)].IsEmpty());
 	// No emission, so the strength is not taken (intensity 0); then the emissive texture makes it white at 1.
-	EXPECT_TRUE(SameFloat(read.Emissive[0], 1.0f) && SameFloat(read.Emissive[1], 1.0f) && SameFloat(read.Emissive[2], 1.0f));
+	EXPECT_TRUE(
+		SameFloat(read.Emissive[0], 1.0f) && SameFloat(read.Emissive[1], 1.0f) && SameFloat(read.Emissive[2], 1.0f));
 	EXPECT_TRUE(SameFloat(read.EmissiveIntensity, 1.0f));
 
 	aiMaterial lit;
@@ -854,7 +932,8 @@ TEST(ModelKernelTest, ConvertMaterialReadsTodaysFactorsSlotsAndTheEmissiveTextur
 	lit.AddProperty(&strength, 1, AI_MATKEY_EMISSIVE_INTENSITY);
 	SModelMaterial readLit;
 	ConvertMaterial(lit, readLit);
-	EXPECT_TRUE(SameFloat(readLit.Emissive[0], 2.0f) && SameFloat(readLit.EmissiveIntensity, 4.0f)) << "some emission takes the strength";
+	EXPECT_TRUE(SameFloat(readLit.Emissive[0], 2.0f) && SameFloat(readLit.EmissiveIntensity, 4.0f))
+		<< "some emission takes the strength";
 }
 
 TEST(ModelKernelTest, TheKernelGivesEqualOutputsFromEightThreadsAtOnce)
@@ -896,7 +975,13 @@ TEST(ModelKernelTest, TheKernelGivesEqualOutputsFromEightThreadsAtOnce)
 	std::vector<std::thread> threads;
 	for (uint32 t = 0u; t < Threads; ++t)
 	{
-		threads.emplace_back([&, t] { for (uint32 i = 0u; i < 20u; ++i) { run(outputs[t]); } });
+		threads.emplace_back([&, t]
+		{
+			for (uint32 i = 0u; i < 20u; ++i)
+			{
+				run(outputs[t]);
+			}
+		});
 	}
 	for (std::thread& thread : threads)
 	{
@@ -919,10 +1004,11 @@ TEST(ModelKernelTest, TheKernelGivesEqualOutputsFromEightThreadsAtOnce)
 
 TEST(ModelKernelTest, TheSyntheticSceneCasesNeedAssimpsHeaders)
 {
-	FAIL() << "Core-Test does not see Assimp's headers (no useAssimp in Premake/Projects/core-test.lua), so the model kernel's "
-		"synthetic-scene cases (ConvertModel's and ConvertMaterial's rules, M9a decision 18) are compiled out: M9a piece K9a's "
-		"Premake request (useAssimp() and Assimp's import library where Core is a DLL, in core-test.lua) must be applied before "
-		"this branch merges";
+	FAIL()
+		<< "Core-Test does not see Assimp's headers (no useAssimp in Premake/Projects/core-test.lua), so the model kernel's "
+			"synthetic-scene cases (ConvertModel's and ConvertMaterial's rules, M9a decision 18) are compiled out: M9a piece K9a's "
+			"Premake request (useAssimp() and Assimp's import library where Core is a DLL, in core-test.lua) must be applied before "
+			"this branch merges";
 }
 
 #endif

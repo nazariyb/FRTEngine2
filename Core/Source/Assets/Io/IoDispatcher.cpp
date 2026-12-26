@@ -96,6 +96,7 @@ constexpr size_t KeptGpuBatches = 4096u;
 	return FString::Format("chunk {} of asset {:016x}", Id.Index, Id.GetAssetId().Value);
 }
 
+
 // The key that makes one (Slot, LoadEpoch) one group of a batch.
 struct SGroupKey
 {
@@ -106,21 +107,24 @@ struct SGroupKey
 	[[nodiscard]] bool operator== (const SGroupKey&) const noexcept = default;
 };
 
+
 struct SGroupKeyHasher
 {
 	size_t operator() (const SGroupKey& Key) const noexcept
 	{
-		const uint64 value = (static_cast<uint64>(Key.SlotIndex) << 32u) ^ Key.SlotGeneration ^ (static_cast<uint64>(Key.LoadEpoch) * 0x9E3779B97F4A7C15ull);
+		const uint64 value = (static_cast<uint64>(Key.SlotIndex) << 32u) ^ Key.SlotGeneration
+			^ (static_cast<uint64>(Key.LoadEpoch) * 0x9E3779B97F4A7C15ull);
 		return static_cast<size_t>(value ^ (value >> 31u));
 	}
 };
 
+
 enum class EGroupState : uint8
 {
-	WaitingForPlaces, // queued until every file it reads can have a place under MaxOpenFiles; holds no file
-	WaitingForOpen,   // admitted: a file it reads is opening (or queued again after a discarded open)
-	Ready,            // every file open; issued at the next flush
-	Issued,           // in a backend batch, until the sink reports it
+	WaitingForPlaces,   // queued until every file it reads can have a place under MaxOpenFiles; holds no file
+	WaitingForOpen,     // admitted: a file it reads is opening (or queued again after a discarded open)
+	Ready,              // every file open; issued at the next flush
+	Issued,             // in a backend batch, until the sink reports it
 };
 
 enum class EHandleState : uint8
@@ -130,16 +134,18 @@ enum class EHandleState : uint8
 	Open,
 };
 
+
 // One chunk of a group, from Issue to its report.
 struct SChunkEntry
 {
 	SIoChunkId Id;
 	SIoChunkLocation Location;
-	SAssetHeapBlock Destination;          // the stored bytes' block: the caller's, one allocated, or the memory location's
-	uint32 FileSlot = 0u;                 // its file's index in SGroup::Files (file chunks)
-	struct SFileHandle* Handle = nullptr; // the file it is read from, once admitted; null for memory locations and empty chunks
-	uint32 ReadCount = 0u;                // once issued: the backend reads it went as (more than one past GetMaxReadBytes)
+	SAssetHeapBlock Destination;            // the stored bytes' block: the caller's, one allocated, or the memory location's
+	uint32 FileSlot = 0u;                   // its file's index in SGroup::Files (file chunks)
+	struct SFileHandle* Handle = nullptr;   // the file it is read from, once admitted; null for memory locations and empty chunks
+	uint32 ReadCount = 0u;                  // once issued: the backend reads it went as (more than one past GetMaxReadBytes)
 };
+
 
 struct SGroup
 {
@@ -161,6 +167,7 @@ struct SGroup
 	uint32 FirstRead = 0u;
 };
 
+
 // What an open task's work and its completion share with the dispatcher. Mutex guards everything but the constants.
 struct SOpenTask
 {
@@ -179,9 +186,13 @@ struct SOpenTask
 	bool bAbandoned = false;   // the dispatcher went: the work opens nothing
 
 	SOpenTask (platform::IIoBackend* InBackend, IChunkSource* InSource, uint32 InFileIndex, uint64 InHandleId) noexcept
-		: Backend(InBackend), Source(InSource), FileIndex(InFileIndex), HandleId(InHandleId)
+		: Backend(InBackend)
+		, Source(InSource)
+		, FileIndex(InFileIndex)
+		, HandleId(InHandleId)
 	{}
 };
+
 
 struct SFileHandle
 {
@@ -189,21 +200,23 @@ struct SFileHandle
 	uint32 FileIndex = 0u;
 	EHandleState State = EHandleState::Queued;
 	platform::HIoFile File;
-	FString Path;                                  // once open: for messages
+	FString Path;                                              // once open: for messages
 	jobs::EWorkPriority Priority = jobs::EWorkPriority::Low;   // its open task's: the most urgent group's that waits
-	bool bAttached = true;                         // the current handle of its file index (in ByIndex)
+	bool bAttached = true;                                     // the current handle of its file index (in ByIndex)
 	uint32 GroupsUsing = 0u;
-	std::vector<uint64> Waiting;                   // ids of groups waiting for the open
-	std::shared_ptr<SOpenTask> Task;               // while Opening
-	bool bIdle = false;                            // in IdleList
+	std::vector<uint64> Waiting;       // ids of groups waiting for the open
+	std::shared_ptr<SOpenTask> Task;   // while Opening
+	bool bIdle = false;                // in IdleList
 	std::list<SFileHandle*>::iterator IdleIt;
 };
+
 
 // The live link from open results to the dispatcher; null once the dispatcher went. Owner thread.
 struct SDispatcherLink
 {
 	CIoDispatcher::SImpl* Impl = nullptr;
 };
+
 
 // One chunk read of a backend batch: which chunk of its group it reads.
 struct SIssuedBatch
@@ -212,11 +225,13 @@ struct SIssuedBatch
 	uint32 Remaining = 0u;
 };
 
+
 struct SPostedStatus
 {
 	uint64 Batch = 0u;
 	platform::SIoGroupStatus Status;
 };
+
 
 [[nodiscard]] uint32 ToIndex (jobs::EWorkPriority Priority) noexcept
 {
@@ -239,12 +254,14 @@ struct CIoBatch::SImpl
 		SAssetHeapBlock Destination;
 	};
 
+
 	struct SPendingGroup
 	{
 		HAsset Slot;
 		uint32 LoadEpoch = 0u;
 		std::vector<SPendingChunk> Chunks;
 	};
+
 
 	CIoDispatcher::SImpl* Dispatcher = nullptr;
 	ELoadPriority Priority = ELoadPriority::Normal;
@@ -264,22 +281,22 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 	bool bCloseUnusedFiles = false;   // no idle handles: DDC files under DirectStorage (see the file comment)
 
 	// ---- owner thread ----
-	std::unordered_map<uint64, std::unique_ptr<SGroup>> Groups;   // every group from Issue until it finished
-	std::unordered_map<uint64, std::vector<uint64>> GroupsByTag;  // the live groups of each cancel tag
+	std::unordered_map<uint64, std::unique_ptr<SGroup>> Groups;    // every group from Issue until it finished
+	std::unordered_map<uint64, std::vector<uint64>> GroupsByTag;   // the live groups of each cancel tag
 	uint64 NextGroupId = 1u;
 	std::vector<uint64> ReadyGroups;
 
 	std::unordered_map<uint64, std::unique_ptr<SFileHandle>> Handles;
-	std::unordered_map<uint32, SFileHandle*> ByIndex;             // the LRU: each file index's current handle
-	std::deque<uint64> AdmitQueues[jobs::WorkPriorityCount];       // ids of groups waiting for places, most urgent queue first
-	std::vector<uint64> RetryOpens;                                // discarded opens to submit again at the next service
-	std::list<SFileHandle*> IdleList;                              // open, current, unused: least recently idle first
+	std::unordered_map<uint32, SFileHandle*> ByIndex;          // the LRU: each file index's current handle
+	std::deque<uint64> AdmitQueues[jobs::WorkPriorityCount];   // ids of groups waiting for places, most urgent queue first
+	std::vector<uint64> RetryOpens;                            // discarded opens to submit again at the next service
+	std::list<SFileHandle*> IdleList;                          // open, current, unused: least recently idle first
 	uint64 NextHandleId = 1u;
-	uint32 OpenCount = 0u;                                         // handles Opening or Open
+	uint32 OpenCount = 0u;   // handles Opening or Open
 
-	std::unordered_map<uint64, SIssuedBatch> IssuedBatches;        // by the backend's batch id
+	std::unordered_map<uint64, SIssuedBatch> IssuedBatches;   // by the backend's batch id
 	uint64 GroupsIssuedToBackend = 0u;
-	std::deque<SIoGroupResult> Finished;                           // for DrainCompletions, in arrival order
+	std::deque<SIoGroupResult> Finished;   // for DrainCompletions, in arrival order
 
 	SIoDispatcherStats Stats;
 	uint64 BytesInFlight = 0u;
@@ -292,6 +309,7 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 
 	// ---- GPU writes (IssueGpuWrites) ----
 
+
 	// One GPU batch's sink as the backend sees it: the caller's sink first, then the count (see the file comment).
 	struct SGpuBatch final : public platform::IIoCompletionSink
 	{
@@ -299,13 +317,16 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		platform::IIoCompletionSink* Sink = nullptr;
 		uint32 Unreported = 0u;   // under Owner->PostMutex
 
-		void OnGroupsComplete (platform::HIoBatch Batch, std::span<const platform::SIoGroupStatus> Statuses) override
+		virtual void OnGroupsComplete (
+			platform::HIoBatch Batch,
+			std::span<const platform::SIoGroupStatus> Statuses) override
 		{
 			Sink->OnGroupsComplete(Batch, Statuses);
 			Owner->OnGpuGroupsReported(*this, static_cast<uint32>(Statuses.size()));
 			// Nothing of this object or the dispatcher is touched past the count: the owner may free both once it saw it.
 		}
 	};
+
 
 	std::vector<std::unique_ptr<SGpuBatch>> GpuBatches;   // from IssueGpuWrites until pruned after its last group (under PostMutex)
 	std::deque<uint64> GpuBatchIds;                       // owner thread: the latest KeptGpuBatches, ascending
@@ -345,7 +366,9 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 	// touch a condition variable and a pool pointer the owner may already have freed. Lock order: PostMutex, then the
 	// pool's completion mutex inside NotifyExternal; the pool runs no dispatcher code under its locks, so the owner never
 	// holds one when it takes PostMutex.
-	void OnGroupsComplete (platform::HIoBatch Batch, std::span<const platform::SIoGroupStatus> Statuses) override
+	virtual void OnGroupsComplete (
+		platform::HIoBatch Batch,
+		std::span<const platform::SIoGroupStatus> Statuses) override
 	{
 		const std::lock_guard lock(PostMutex);
 		for (const platform::SIoGroupStatus& status : Statuses)
@@ -387,7 +410,10 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		return count;
 	}
 
-	void StartGroup (CIoBatch::SImpl::SPendingGroup& Pending, platform::EIoPriority IoPriority, jobs::EWorkPriority WorkPriority)
+	void StartGroup (
+		CIoBatch::SImpl::SPendingGroup& Pending,
+		platform::EIoPriority IoPriority,
+		jobs::EWorkPriority WorkPriority)
 	{
 		auto owned = std::make_unique<SGroup>();
 		SGroup& group = *owned;
@@ -436,7 +462,8 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			{
 				if (chunk.Destination.GetSize() < entry.Location.StoredSize)
 				{
-					error = FString::Format("{}: the destination holds {} bytes, the chunk stores {}", DescribeChunk(chunk.Id),
+					error = FString::Format(
+						"{}: the destination holds {} bytes, the chunk stores {}", DescribeChunk(chunk.Id),
 						chunk.Destination.GetSize(), entry.Location.StoredSize);
 					continue;
 				}
@@ -444,10 +471,12 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			}
 			else
 			{
-				entry.Destination = Heap->Allocate(entry.Location.StoredSize, DestinationAlignment, SAssetHeapTag { EAssetHeapClass::Io, 0u, 0u });
+				entry.Destination = Heap->Allocate(
+					entry.Location.StoredSize, DestinationAlignment, SAssetHeapTag { EAssetHeapClass::Io, 0u, 0u });
 				if (!entry.Destination.IsValid())
 				{
-					error = FString::Format("{}: no memory for its {} bytes", DescribeChunk(chunk.Id), entry.Location.StoredSize);
+					error = FString::Format(
+						"{}: no memory for its {} bytes", DescribeChunk(chunk.Id), entry.Location.StoredSize);
 					continue;
 				}
 			}
@@ -482,8 +511,11 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		if (group.Files.size() > CIoDispatcher::MaxOpenFiles)
 		{
 			// It could never have every file it reads open at once: failed now, rather than waiting for places forever.
-			FinishGroup(group, true, false, FString::Format("asset {:016x}: its chunks are in {} files, more than the {} the open-file LRU holds open at once",
-				group.Chunks.front().Id.GetAssetId().Value, group.Files.size(), CIoDispatcher::MaxOpenFiles));
+			FinishGroup(
+				group, true, false,
+				FString::Format(
+					"asset {:016x}: its chunks are in {} files, more than the {} the open-file LRU holds open at once",
+					group.Chunks.front().Id.GetAssetId().Value, group.Files.size(), CIoDispatcher::MaxOpenFiles));
 			return;
 		}
 		group.State = EGroupState::WaitingForPlaces;
@@ -560,7 +592,7 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			}
 		}
 		const uint64 id = Group.Id;   // not a reference into the node erase destroys
-		Groups.erase(id);   // Group is gone from here on
+		Groups.erase(id);             // Group is gone from here on
 	}
 
 	// Cancels one group: an issued one is marked, so its report finishes it cancelled; any other finishes now.
@@ -576,11 +608,13 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 
 	// ---- admission: a group takes its places under MaxOpenFiles all at once, or none ----
 
+
 	struct SPlaces
 	{
 		uint32 Needed = 0u;    // its files with no handle: each needs a place
 		uint32 OwnIdle = 0u;   // idle handles of its own files: in use once it is admitted, so not closable for it
 	};
+
 
 	[[nodiscard]] SPlaces CountPlaces (const SGroup& Group) const
 	{
@@ -870,33 +904,31 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		++Stats.OpenTasks;
 		auto task = std::make_shared<SOpenTask>(Backend, Source, Handle.FileIndex, Handle.Id);
 		Handle.Task = task;
-		Pool->Submit(Handle.Priority, OpenCancelGroup,
-			[task] ()
+		Pool->Submit(Handle.Priority, OpenCancelGroup, [task] ()
+		{
+			const auto start = std::chrono::steady_clock::now();
+			const std::lock_guard lock(task->Mutex);
+			if (task->bAbandoned || task->bTaken)
 			{
-				const auto start = std::chrono::steady_clock::now();
-				const std::lock_guard lock(task->Mutex);
-				if (task->bAbandoned || task->bTaken)
+				return;
+			}
+			task->bWorkRan = true;
+			FString path;
+			if (!task->Source->OpenFile(task->FileIndex, path))
+			{
+				task->Error = FString::Format("the chunk source names no file {}", task->FileIndex);
+			}
+			else
+			{
+				task->Path = path;
+				task->File = task->Backend->OpenFile(path, &task->Error);
+				if (!task->File.IsValid() && task->Error.IsEmpty())
 				{
-					return;
+					task->Error = "the backend could not open it";
 				}
-				task->bWorkRan = true;
-				FString path;
-				if (!task->Source->OpenFile(task->FileIndex, path))
-				{
-					task->Error = FString::Format("the chunk source names no file {}", task->FileIndex);
-				}
-				else
-				{
-					task->Path = path;
-					task->File = task->Backend->OpenFile(path, &task->Error);
-					if (!task->File.IsValid() && task->Error.IsEmpty())
-					{
-						task->Error = "the backend could not open it";
-					}
-				}
-				task->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-			},
-			[result = COpenResult(task, Link)] () mutable { result.Deliver(); });
+			}
+			task->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		}, [result = COpenResult(task, Link)] () mutable { result.Deliver(); });
 		// A pool that is draining dropped it at once: its result's discard has queued it again for the next service.
 	}
 
@@ -920,7 +952,8 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		{
 			--OpenCount;
 			handle->State = EHandleState::Queued;   // never opened: nothing to close
-			const FString message = FString::Format("cannot open '{}': {}", Path.IsEmpty() ? FString::Format("file {}", Task.FileIndex) : Path, Error);
+			const FString message = FString::Format(
+				"cannot open '{}': {}", Path.IsEmpty() ? FString::Format("file {}", Task.FileIndex) : Path, Error);
 			for (const uint64 id : waiting)
 			{
 				if (SGroup* group = FindGroup(id); group != nullptr && group->State == EGroupState::WaitingForOpen)
@@ -1048,7 +1081,8 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			}
 			GroupsIssuedToBackend += issued.GroupIds.size();
 			// A synchronous backend reports before Issue returns: the statuses wait in Posted until this batch is known.
-			const platform::HIoBatch batch = Backend->Issue(reads, groupEnds, static_cast<platform::EIoPriority>(priority), *this);
+			const platform::HIoBatch batch =
+				Backend->Issue(reads, groupEnds, static_cast<platform::EIoPriority>(priority), *this);
 			frt_assert(batch.IsValid() && !IssuedBatches.contains(batch.Value));
 			for (const uint64 id : issued.GroupIds)
 			{
@@ -1089,7 +1123,8 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			}
 			else if (bRefused)
 			{
-				error = FString::Format("the {} I/O backend refused it, a read it never takes: {}", Backend->GetName(),
+				error = FString::Format(
+					"the {} I/O backend refused it, a read it never takes: {}", Backend->GetName(),
 					DescribeFailedRead(*group, report.Status.FirstFailure));
 			}
 			else if (report.Status.bFailed)
@@ -1115,9 +1150,12 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			}
 			if (FirstFailure - read < entry.ReadCount)   // unsigned: also false for a FirstFailure before this chunk's reads
 			{
-				const FString piece = entry.ReadCount > 1u ? FString::Format(", its read {} of {}", FirstFailure - read + 1u, entry.ReadCount) : FString();
-				return FString::Format("reading {} from '{}' ({} bytes at offset {}{}) failed", DescribeChunk(entry.Id), entry.Handle->Path,
-					entry.Location.StoredSize, entry.Location.Offset, piece);
+				const FString piece = entry.ReadCount > 1u
+					? FString::Format(", its read {} of {}", FirstFailure - read + 1u, entry.ReadCount)
+					: FString();
+				return FString::Format(
+					"reading {} from '{}' ({} bytes at offset {}{}) failed", DescribeChunk(entry.Id),
+					entry.Handle->Path, entry.Location.StoredSize, entry.Location.Offset, piece);
 			}
 			read += entry.ReadCount;
 		}
@@ -1157,8 +1195,12 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		{
 			if (!PostedEvent.wait_for(lock, BarrierLogInterval, done))
 			{
-				log::Warning(LogCategory, "io: the barrier's drain still waits for {} group(s) and {} GPU write group(s) the {} backend has not "
-					"reported", GroupsIssuedToBackend - std::min(GroupsReported, GroupsIssuedToBackend), GpuGroupsInFlight, Backend->GetName());
+				log::Warning(
+					LogCategory,
+					"io: the barrier's drain still waits for {} group(s) and {} GPU write group(s) the {} backend has not "
+					"reported",
+					GroupsIssuedToBackend - std::min(GroupsReported, GroupsIssuedToBackend), GpuGroupsInFlight,
+					Backend->GetName());
 			}
 		}
 	}
@@ -1199,6 +1241,7 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 
 	// ---- open results ----
 
+
 	/**
 	 * An open task's completion: hands the opened file to the dispatcher when it runs (Deliver); when the pool destroys
 	 * it unrun, closes the file and tells the dispatcher, which queues the open again for the groups still waiting. Both
@@ -1208,7 +1251,8 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 	{
 	public:
 		COpenResult (std::shared_ptr<SOpenTask> InTask, std::shared_ptr<SDispatcherLink> InLink) noexcept
-			: Task(std::move(InTask)), Link(std::move(InLink))
+			: Task(std::move(InTask))
+			, Link(std::move(InLink))
 		{}
 
 		COpenResult (COpenResult&&) noexcept = default;
@@ -1338,7 +1382,11 @@ bool CIoBatch::IsEmpty () const noexcept
 
 // ---------------- CIoDispatcher ----------------
 
-CIoDispatcher::CIoDispatcher (platform::IIoBackend& Backend, IChunkSource& Source, jobs::CWorkerPool& Pool, CAssetHeap* Heap)
+CIoDispatcher::CIoDispatcher (
+	platform::IIoBackend& Backend,
+	IChunkSource& Source,
+	jobs::CWorkerPool& Pool,
+	CAssetHeap* Heap)
 	: Impl(std::make_unique<SImpl>())
 {
 	frt_assert(Pool.IsOwnerThread());   // the open tasks' completions run on the pool's owner: the dispatcher's owner
@@ -1350,8 +1398,8 @@ CIoDispatcher::CIoDispatcher (platform::IIoBackend& Backend, IChunkSource& Sourc
 	Impl->Link->Impl = Impl.get();
 	Impl->OpenCancelGroup = Pool.CreateCancelGroup();
 	// DirectStorage shares reading only, and DDC files are replaced and deleted while a dev host runs (the file comment).
-	Impl->bCloseUnusedFiles = Backend.GetName() == FStringView("DirectStorage")
-		&& dynamic_cast<const CDdcChunkSource*>(&Source) != nullptr;
+	Impl->bCloseUnusedFiles =
+		Backend.GetName() == FStringView("DirectStorage") && dynamic_cast<const CDdcChunkSource*>(&Source) != nullptr;
 }
 
 CIoDispatcher::~CIoDispatcher ()
@@ -1427,7 +1475,7 @@ void CIoDispatcher::CancelAll ()
 	Impl->Backend->Cancel(0u, 0u);
 }
 
-uint32 CIoDispatcher::DrainCompletions (TFunctionRef<void (SIoGroupResult&)> OnGroup)
+uint32 CIoDispatcher::DrainCompletions (TFunctionRef<void(SIoGroupResult&)> OnGroup)
 {
 	frt_assert(Impl->IsOwnerThread());
 	Impl->PruneGpuBatches();
@@ -1515,8 +1563,11 @@ IChunkSource& CIoDispatcher::GetSource () const noexcept
 }
 
 // GPU writes (IoTypes.h; M8 decisions 3, 9, 17; see the file comment).
-platform::HIoBatch CIoDispatcher::IssueGpuWrites (std::span<const platform::SIoRead> Writes, std::span<const uint32> GroupEnds,
-	ELoadPriority Priority, platform::IIoCompletionSink& Sink)
+platform::HIoBatch CIoDispatcher::IssueGpuWrites (
+	std::span<const platform::SIoRead> Writes,
+	std::span<const uint32> GroupEnds,
+	ELoadPriority Priority,
+	platform::IIoCompletionSink& Sink)
 {
 	frt_assert(Impl->IsOwnerThread());
 	Impl->PruneGpuBatches();
@@ -1536,9 +1587,12 @@ platform::HIoBatch CIoDispatcher::IssueGpuWrites (std::span<const platform::SIoR
 		}
 		if (Writes[index].Size > maxBytes)
 		{
-			log::Warning(LogCategory, "io: GPU {} write {} of group {} is {} bytes, more than the {} backend takes in one request ({} bytes; "
-				"DirectStorage's is the smaller of 16 MiB and [Assets] IoStagingMB): refused, never split", Writes[index].SubresourceCount == 0u
-				? "buffer" : "texture", index, group, Writes[index].Size, Impl->Backend->GetName(), maxBytes);
+			log::Warning(
+				LogCategory,
+				"io: GPU {} write {} of group {} is {} bytes, more than the {} backend takes in one request ({} bytes; "
+				"DirectStorage's is the smaller of 16 MiB and [Assets] IoStagingMB): refused, never split",
+				Writes[index].SubresourceCount == 0u ? "buffer" : "texture", index, group, Writes[index].Size,
+				Impl->Backend->GetName(), maxBytes);
 		}
 	}
 	auto owned = std::make_unique<SImpl::SGpuBatch>();

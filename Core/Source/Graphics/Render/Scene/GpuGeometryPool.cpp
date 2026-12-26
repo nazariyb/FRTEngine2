@@ -160,18 +160,20 @@ constexpr uint32 GpuGeometryPoolColumn = 2u;
 // Decision 23: a buffer's GpuGeometry charge, its size rounded up to the placement alignment (0 for no buffer).
 [[nodiscard]] constexpr uint64 PlacedSize (uint64 Bytes) noexcept
 {
-	return (Bytes + rhi::GpuBufferPlacementAlignment - 1u) / rhi::GpuBufferPlacementAlignment * rhi::GpuBufferPlacementAlignment;
+	return (Bytes + rhi::GpuBufferPlacementAlignment - 1u) / rhi::GpuBufferPlacementAlignment
+		* rhi::GpuBufferPlacementAlignment;
 }
 
 enum class EVersionState : uint8
 {
-	Admitted,    // CPU streams kept, no buffers (unused, released, or waiting behind a pending replacement)
-	Queued,      // in the write queue
-	Writing,     // its writes issued, not yet reported
-	Written,     // its batch reported it written: published in the same tick, in use order
+	Admitted,   // CPU streams kept, no buffers (unused, released, or waiting behind a pending replacement)
+	Queued,     // in the write queue
+	Writing,    // its writes issued, not yet reported
+	Written,    // its batch reported it written: published in the same tick, in use order
 	Published,
 	Failed,
 };
+
 
 // One admitted mesh payload: an owner's current version, or a reload's replacement of it.
 struct SVersion
@@ -190,12 +192,12 @@ struct SVersion
 	bool bHasRtStream = false;
 	FString Name;
 	assets::SIssueOrder Order;
-	uint64 QueueSequence = 0u;       // its place in the write queue (kept across a barrier cancel)
+	uint64 QueueSequence = 0u;   // its place in the write queue (kept across a barrier cancel)
 	SGeometryGpu Gpu;
 	EVersionState State = EVersionState::Admitted;
 	bool bDropped = false;           // its owner let it go while a batch writes it: released when the batch reports
 	bool bReleaseOnReport = false;   // stale at zero uses while a batch writes it (a replacement's Admit, M9b decision 8): its
-	                                 // buffers go when the batch reports, never published
+									 // buffers go when the batch reports, never published
 	bool bAwaitsSwap = false;        // a replacement: not written while its owner's ContentVersion is AdmittedContentVersion
 	bool bSupersedes = false;        // a replacement admitted while another was pending, which it dropped
 	uint32 AdmittedContentVersion = 0u;
@@ -204,8 +206,8 @@ struct SVersion
 	// the slot (cross-piece finding G3-5: a replacement whose write failed leaves this version to be written again).
 	uint32 PayloadContentVersion = 0u;
 	bool bPayloadVersionKnown = false;
-	uint64 PublishSerial = 0u;       // which publication it is (the BLAS's staleness check)
-	SGeometryBuffers Buffers;        // what GetBuffers answers once published
+	uint64 PublishSerial = 0u;   // which publication it is (the BLAS's staleness check)
+	SGeometryBuffers Buffers;    // what GetBuffers answers once published
 
 	[[nodiscard]] bool IsEmpty () const noexcept { return Vertices.empty() || Indices.empty(); }
 
@@ -217,7 +219,8 @@ struct SVersion
 		{
 			case EGeometryStream::Vertices: return static_cast<uint64>(Vertices.size()) * sizeof(SVertex);
 			case EGeometryStream::Indices: return static_cast<uint64>(Indices.size()) * sizeof(uint32);
-			case EGeometryStream::RtVertices: return bHasRtStream ? static_cast<uint64>(Vertices.size()) * assets::SRtVertexBytes : 0u;
+			case EGeometryStream::RtVertices:
+				return bHasRtStream ? static_cast<uint64>(Vertices.size()) * assets::SRtVertexBytes : 0u;
 		}
 		return 0u;
 	}
@@ -243,19 +246,22 @@ struct SVersion
 
 	[[nodiscard]] uint64 GetTotalBytes () const noexcept
 	{
-		return GetStreamBytes(EGeometryStream::Vertices) + GetStreamBytes(EGeometryStream::Indices) + GetStreamBytes(EGeometryStream::RtVertices);
+		return GetStreamBytes(EGeometryStream::Vertices) + GetStreamBytes(EGeometryStream::Indices)
+			+ GetStreamBytes(EGeometryStream::RtVertices);
 	}
 
 	// Decision 23: the GpuGeometry charge while published.
 	[[nodiscard]] uint64 GetCharge () const noexcept
 	{
-		return PlacedSize(GetStreamBytes(EGeometryStream::Vertices)) + PlacedSize(GetStreamBytes(EGeometryStream::Indices))
+		return PlacedSize(GetStreamBytes(EGeometryStream::Vertices))
+			+ PlacedSize(GetStreamBytes(EGeometryStream::Indices))
 			+ PlacedSize(GetStreamBytes(EGeometryStream::RtVertices));
 	}
 
 	// GetBuffers answers it: published, with buffers (an empty mesh has none).
 	[[nodiscard]] bool IsVisible () const noexcept { return State == EVersionState::Published && Gpu.IsValid(); }
 };
+
 
 // The state a batch's sink shares with the pool (and outlives it, when a pool is destroyed with a batch in flight).
 struct SShared
@@ -264,14 +270,15 @@ struct SShared
 	std::condition_variable Reported;
 };
 
+
 // One issued batch, its own completion sink: one group per version, in the order of Versions.
 struct SBatch final : public platform::IIoCompletionSink
 {
 	std::shared_ptr<SShared> Shared;
 	platform::HIoBatch Handle;
 	uint64 Sequence = 0u;
-	std::vector<SVersion*> Versions;             // null once a version left the batch (failed, re-queued, destroyed)
-	std::vector<uint32> WriteSizes;              // per write, for the refusal line
+	std::vector<SVersion*> Versions;   // null once a version left the batch (failed, re-queued, destroyed)
+	std::vector<uint32> WriteSizes;    // per write, for the refusal line
 	// Under Shared->Mutex (the I/O thread writes them).
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
@@ -283,7 +290,9 @@ struct SBatch final : public platform::IIoCompletionSink
 	// The main thread's.
 	bool bProcessed = false;
 
-	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (
+		platform::HIoBatch /*Batch*/,
+		std::span<const platform::SIoGroupStatus> Groups) override
 	{
 		// Posts the statuses and wakes the pool; and at the last report of a batch whose pool went with it in flight,
 		// frees the versions the batch was given (Orphan: the one exception to "a sink only posts", IoBackend.h). The
@@ -336,23 +345,25 @@ private:
 	}
 };
 
+
 struct SMeshEntry
 {
 	assets::HAsset Owner;   // its key's slot: the GpuGeometry column the charge is recorded in
 	SVersion* Current = nullptr;
 	SVersion* Replacement = nullptr;
 	uint32 Uses = 0u;
-	uint64 Charge = 0u;     // the published version's GpuGeometry charge, also its owner slot's GpuGeometry column
+	uint64 Charge = 0u;   // the published version's GpuGeometry charge, also its owner slot's GpuGeometry column
 	// M9b decision 4: the pool's TickSerial at the RemoveGpuUse that dropped the last use (0 while a use holds it): the LRU's
 	// last-used key while the entry is kept (IsKept), whatever tick its version publishes in.
 	uint64 KeptTick = 0u;
-	uint64 KeptCharge = 0u; // what it adds to SImpl::KeptBytes now: its Charge while kept, else 0 (SyncKept)
+	uint64 KeptCharge = 0u;   // what it adds to SImpl::KeptBytes now: its Charge while kept, else 0 (SyncKept)
 	bool bTransient = false;
 	// The version the owner's payload describes is not the one its uses draw, nor on its way (IsCopyCurrent, M9a amendment
 	// G4): its write failed, or a replacement that superseded its pending one was cancelled. Cleared when a replacement
 	// publishes.
 	bool bCopyLost = false;
 };
+
 
 /**
  * One BLAS record (M9b decision 15): what EnsureBlas and FindBlas answer, keyed by its mesh (MeshKey, Entry.Mesh), the
@@ -378,6 +389,7 @@ struct SBlasRecord
 	bool bAttempted = false;
 	bool bBuildFailureLogged = false;
 };
+
 
 // A record's lookup hash (M9b decision 15): its mesh key, its PublishSerial and the opacity signature, mixed (splitmix64's
 // finalizer). Only finds: a record is shared only when its bytes confirm the key.
@@ -405,7 +417,9 @@ const nvrhi::rt::AccelStructBuildFlags BlasBuildFlags =
 // Whether a BLAS build's geometries equal the ones its stored description keeps in every field but the two buffers, which
 // nvrhi nulls in that copy (d3d12-raytracing.cpp:916-937). Every build takes its size check and its scratch from a prebuild of
 // the copy (2480-2498), so a field that differed would size them for another BLAS. (The GPU scene's, decision 30.)
-bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Stored, const std::vector<nvrhi::rt::GeometryDesc>& Built)
+bool SameGeometriesButBuffers (
+	const std::vector<nvrhi::rt::GeometryDesc>& Stored,
+	const std::vector<nvrhi::rt::GeometryDesc>& Built)
 {
 	if (Stored.size() != Built.size())
 	{
@@ -416,8 +430,9 @@ bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Store
 		const nvrhi::rt::GeometryDesc& stored = Stored[i];
 		const nvrhi::rt::GeometryDesc& built = Built[i];
 		// The engine builds triangles only: the union's other members alias the same bytes.
-		if (stored.geometryType != nvrhi::rt::GeometryType::Triangles || built.geometryType != nvrhi::rt::GeometryType::Triangles
-			|| stored.flags != built.flags || stored.useTransform != built.useTransform
+		if (stored.geometryType != nvrhi::rt::GeometryType::Triangles
+			|| built.geometryType != nvrhi::rt::GeometryType::Triangles || stored.flags != built.flags
+			|| stored.useTransform != built.useTransform
 			|| std::memcmp(&stored.transform, &built.transform, sizeof(stored.transform)) != 0)
 		{
 			return false;
@@ -426,8 +441,9 @@ bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Store
 		const nvrhi::rt::GeometryTriangles& b = built.geometryData.triangles;
 		if (a.indexFormat != b.indexFormat || a.vertexFormat != b.vertexFormat || a.indexOffset != b.indexOffset
 			|| a.vertexOffset != b.vertexOffset || a.indexCount != b.indexCount || a.vertexCount != b.vertexCount
-			|| a.vertexStride != b.vertexStride || a.opacityMicromap != b.opacityMicromap || a.ommIndexBuffer != b.ommIndexBuffer
-			|| a.ommIndexBufferOffset != b.ommIndexBufferOffset || a.ommIndexFormat != b.ommIndexFormat || a.pOmmUsageCounts != b.pOmmUsageCounts
+			|| a.vertexStride != b.vertexStride || a.opacityMicromap != b.opacityMicromap
+			|| a.ommIndexBuffer != b.ommIndexBuffer || a.ommIndexBufferOffset != b.ommIndexBufferOffset
+			|| a.ommIndexFormat != b.ommIndexFormat || a.pOmmUsageCounts != b.pOmmUsageCounts
 			|| a.numOmmUsageCounts != b.numOmmUsageCounts)
 		{
 			return false;
@@ -436,6 +452,7 @@ bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Store
 	return true;
 }
 #endif
+
 
 /**
  * The nvrhi device side (decision 24): a mesh's three buffers through CDevice, placed in the heaps of the allocator the device
@@ -454,7 +471,10 @@ bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Store
 class CNvrhiGeometryDeviceOps final : public IGeometryDeviceOps
 {
 public:
-	CNvrhiGeometryDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend, rhi::CGpuHeapAllocator& InAllocator) noexcept
+	CNvrhiGeometryDeviceOps (
+		rhi::CDevice& InDevice,
+		rhi::IGpuBackend& InBackend,
+		rhi::CGpuHeapAllocator& InAllocator) noexcept
 		: Device(InDevice)
 		, Backend(InBackend)
 		, Allocator(InAllocator)
@@ -466,7 +486,7 @@ public:
 	// writes it: it goes through Destroy as every other buffer does, before the device shuts down, its views and placed
 	// ranges retired with the device's fence. Dropped here, its ranges would never return to the device's allocator, which
 	// reports and asserts a range still placed as it goes. So do the structures.
-	~CNvrhiGeometryDeviceOps () override
+	virtual ~CNvrhiGeometryDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
 		{
@@ -491,7 +511,7 @@ public:
 	CNvrhiGeometryDeviceOps (const CNvrhiGeometryDeviceOps&) = delete;
 	CNvrhiGeometryDeviceOps& operator= (const CNvrhiGeometryDeviceOps&) = delete;
 
-	SGeometryGpu Create (const SGeometryCreateDesc& Desc) override
+	virtual SGeometryGpu Create (const SGeometryCreateDesc& Desc) override
 	{
 		Failure.Clear();
 		const uint32 index = TakeIndex(Sets, FreeSets);
@@ -504,18 +524,32 @@ public:
 			// cover each buffer's [0, size) before it publishes (decision 28).
 			if (Desc.RtVertexBytes != 0u)
 			{
-				set.Buffers[Slot(EGeometryStream::RtVertices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.RtVertexBytes)
-					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setDebugName(Name(Desc.DebugName, "RtVertices").CStr()), rawSrv, placement);
+				set.Buffers[Slot(EGeometryStream::RtVertices)] = Device.CreateBuffer(
+					nvrhi::BufferDesc()
+						.setByteSize(Desc.RtVertexBytes)
+						.setCanHaveRawViews(true)
+						.setIsAccelStructBuildInput(true)
+						.setDebugName(Name(Desc.DebugName, "RtVertices").CStr()),
+					rawSrv, placement);
 			}
 			if (Desc.VertexBytes != 0u)
 			{
-				set.Buffers[Slot(EGeometryStream::Vertices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.VertexBytes)
-					.setIsVertexBuffer(true).setDebugName(Name(Desc.DebugName, "RasterVertices").CStr()), {}, placement);
+				set.Buffers[Slot(EGeometryStream::Vertices)] = Device.CreateBuffer(
+					nvrhi::BufferDesc()
+						.setByteSize(Desc.VertexBytes)
+						.setIsVertexBuffer(true)
+						.setDebugName(Name(Desc.DebugName, "RasterVertices").CStr()),
+					{}, placement);
 			}
 			if (Desc.IndexBytes != 0u)
 			{
-				set.Buffers[Slot(EGeometryStream::Indices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.IndexBytes)
-					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setIsIndexBuffer(true).setDebugName(Name(Desc.DebugName, "Indices").CStr()),
+				set.Buffers[Slot(EGeometryStream::Indices)] = Device.CreateBuffer(
+					nvrhi::BufferDesc()
+						.setByteSize(Desc.IndexBytes)
+						.setCanHaveRawViews(true)
+						.setIsAccelStructBuildInput(true)
+						.setIsIndexBuffer(true)
+						.setDebugName(Name(Desc.DebugName, "Indices").CStr()),
 					rawSrv, placement);
 			}
 		}
@@ -544,7 +578,10 @@ public:
 		return gpu;
 	}
 
-	void Publish (const SGeometryGpu& Geometry, const platform::SNativeFence& Fence, CRenderContext& Render) override
+	virtual void Publish (
+		const SGeometryGpu& Geometry,
+		const platform::SNativeFence& Fence,
+		CRenderContext& Render) override
 	{
 		SBufferSet* const set = Find(Geometry);
 		frt_assert(set != nullptr);
@@ -561,7 +598,9 @@ public:
 			Render.ExternalWaits->push_back(Fence);
 		}
 		set->Fence = Fence;
-		constexpr EGeometryStream order[] = { EGeometryStream::RtVertices, EGeometryStream::Vertices, EGeometryStream::Indices };
+		constexpr EGeometryStream order[] = {
+			EGeometryStream::RtVertices, EGeometryStream::Vertices, EGeometryStream::Indices
+		};
 		for (const EGeometryStream stream : order)
 		{
 			rhi::SGpuBuffer& buffer = set->Buffers[Slot(stream)];
@@ -572,7 +611,7 @@ public:
 		}
 	}
 
-	void Release (const SGeometryGpu& Geometry) override
+	virtual void Release (const SGeometryGpu& Geometry) override
 	{
 		SBufferSet* const set = Find(Geometry);
 		frt_assert(set != nullptr);
@@ -611,7 +650,7 @@ public:
 		set->bLive = false;
 	}
 
-	SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) override
+	virtual SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) override
 	{
 		Failure.Clear();
 		SBufferSet* const set = Find(Desc.Geometry);
@@ -648,7 +687,8 @@ public:
 			nvrhi::rt::GeometryDesc geometry;
 			// Opaque geometry never invokes any-hit; only alpha-tested/blended sections pay for it.
 			const bool bOpaque = s >= Desc.OpaqueSections.size() || Desc.OpaqueSections[s] != 0u;
-			geometry.setTriangles(triangles).setFlags(bOpaque ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None);
+			geometry.setTriangles(triangles).setFlags(
+				bOpaque ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None);
 			desc.bottomLevelGeometries.push_back(geometry);
 		}
 		desc.setBuildFlags(BlasBuildFlags).setDebugName("Blas");
@@ -671,9 +711,13 @@ public:
 		try
 		{
 			// Its compacted size, written by the build and copied into a readback mapped once at its creation.
-			slot.CompactedSizeQuery = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(16u).setCanHaveUAVs(true).setDebugName("BlasCompactedSize"));
-			slot.CompactedSizeReadback = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(16u).setCpuAccess(nvrhi::CpuAccessMode::Read)
-				.setInitialState(nvrhi::ResourceStates::CopyDest).setDebugName("BlasCompactedSizeReadback"));
+			slot.CompactedSizeQuery = Device.CreateBuffer(
+				nvrhi::BufferDesc().setByteSize(16u).setCanHaveUAVs(true).setDebugName("BlasCompactedSize"));
+			slot.CompactedSizeReadback = Device.CreateBuffer(nvrhi::BufferDesc()
+				.setByteSize(16u)
+				.setCpuAccess(nvrhi::CpuAccessMode::Read)
+				.setInitialState(nvrhi::ResourceStates::CopyDest)
+				.setDebugName("BlasCompactedSizeReadback"));
 		}
 		catch (const std::exception& Error)
 		{
@@ -697,8 +741,9 @@ public:
 		// per build of a chunk no submission still uses (d3d12-upload.cpp:135-159).
 		nvrhi::rt::AccelStructCompactedSizeOutput compactedSize;
 		compactedSize.setBuffer(slot.CompactedSizeQuery.Buffer.Get()).setOffset(0u);
-		Render.CommandList->buildBottomLevelAccelStruct(blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(),
-			blas->getDesc().buildFlags, &compactedSize);
+		Render.CommandList->buildBottomLevelAccelStruct(
+			blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(), blas->getDesc().buildFlags,
+			&compactedSize);
 		// After it, in one flush, before the copy and the TLAS build read them: the BLAS home (a UAV barrier), the query to
 		// CopySource.
 		barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
@@ -706,11 +751,12 @@ public:
 		barriers.Flush(Render.CommandList);
 		// Into the readback buffer, mapped once at its creation: no barrier with automatic barriers off, and the list keeps it
 		// among its staging buffers, so nothing waits for it (d3d12-buffer.cpp:639-663).
-		Render.CommandList->copyBuffer(slot.CompactedSizeReadback.Buffer, 0u, slot.CompactedSizeQuery.Buffer, 0u, sizeof(uint64));
+		Render.CommandList->copyBuffer(
+			slot.CompactedSizeReadback.Buffer, 0u, slot.CompactedSizeQuery.Buffer, 0u, sizeof(uint64));
 		return SBlasGpu { index, Device.GetNvrhi()->getAccelStructMemoryRequirements(blas).size, blas.Get() };
 	}
 
-	uint64 RequestCompaction (const SBlasGpu& Blas) override
+	virtual uint64 RequestCompaction (const SBlasGpu& Blas) override
 	{
 		// The pool asks once the frame that recorded the build is done (request frame + MaxFramesInFlight + 1): the copy has
 		// landed in the mapped readback.
@@ -725,7 +771,7 @@ public:
 		return compactedSize;
 	}
 
-	SBlasGpu Compact (const SBlasGpu& Blas, uint64 CompactedBytes, CRenderContext& Render) override
+	virtual SBlasGpu Compact (const SBlasGpu& Blas, uint64 CompactedBytes, CRenderContext& Render) override
 	{
 		SBlasSlot* const source = Find(Blas);
 		frt_assert(source != nullptr);
@@ -736,7 +782,9 @@ public:
 		FRT_GPU_SCOPE(Render.CommandList, "Scene_CompactBlas");
 		// A structure of exactly the compacted size (d3d12-raytracing.cpp:885-886), with the source's flags.
 		nvrhi::rt::AccelStructDesc desc;
-		desc.setCompactedSize(CompactedBytes).setBuildFlags(source->AccelStruct->getDesc().buildFlags).setDebugName("BlasCompacted");
+		desc.setCompactedSize(CompactedBytes)
+			.setBuildFlags(source->AccelStruct->getDesc().buildFlags)
+			.setDebugName("BlasCompacted");
 		nvrhi::rt::AccelStructHandle compacted = CreateAccelStruct(desc);
 		if (compacted == nullptr)
 		{
@@ -760,7 +808,7 @@ public:
 		return SBlasGpu { index, Device.GetNvrhi()->getAccelStructMemoryRequirements(compacted).size, compacted.Get() };
 	}
 
-	void ReleaseBlas (const SBlasGpu& Blas) override
+	virtual void ReleaseBlas (const SBlasGpu& Blas) override
 	{
 		SBlasSlot* const slot = Find(Blas);
 		frt_assert(slot != nullptr);
@@ -807,10 +855,13 @@ public:
 		}
 		nvrhi::IDevice* const device = Device.GetNvrhi();
 		nvrhi::BufferDesc desc;
-		desc.setByteSize(Bytes).setCpuAccess(nvrhi::CpuAccessMode::Read).setInitialState(nvrhi::ResourceStates::CopyDest)
+		desc.setByteSize(Bytes)
+			.setCpuAccess(nvrhi::CpuAccessMode::Read)
+			.setInitialState(nvrhi::ResourceStates::CopyDest)
 			.setDebugName("FRT geometry readback");
 		nvrhi::BufferHandle readback = device->createBuffer(desc);
-		nvrhi::CommandListHandle list = readback ? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
+		nvrhi::CommandListHandle list = readback
+			? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
 			: nvrhi::CommandListHandle();
 		if (!readback || !list)
 		{
@@ -853,16 +904,18 @@ private:
 	struct SBufferSet
 	{
 		rhi::SGpuBuffer Buffers[StreamCount];   // by EGeometryStream; invalid for an empty stream
-		platform::SNativeFence Fence;          // its publication's batch fence (ReadBack waits on it)
+		platform::SNativeFence Fence;           // its publication's batch fence (ReadBack waits on it)
 		bool bLive = false;
 	};
+
 
 	struct SBlasSlot
 	{
 		nvrhi::rt::AccelStructHandle AccelStruct;
-		rhi::SGpuBuffer CompactedSizeQuery;      // none on a compacted copy
+		rhi::SGpuBuffer CompactedSizeQuery;   // none on a compacted copy
 		rhi::SGpuBuffer CompactedSizeReadback;
 	};
+
 
 	[[nodiscard]] static constexpr uint32 Slot (EGeometryStream Stream) noexcept { return static_cast<uint32>(Stream); }
 
@@ -873,7 +926,8 @@ private:
 		switch (Stream)
 		{
 			case EGeometryStream::Vertices: return nvrhi::ResourceStates::VertexBuffer;
-			case EGeometryStream::Indices: return nvrhi::ResourceStates::ShaderResource | nvrhi::ResourceStates::IndexBuffer;
+			case EGeometryStream::Indices:
+				return nvrhi::ResourceStates::ShaderResource | nvrhi::ResourceStates::IndexBuffer;
 			case EGeometryStream::RtVertices: return nvrhi::ResourceStates::ShaderResource;
 		}
 		return nvrhi::ResourceStates::ShaderResource;
@@ -919,8 +973,10 @@ private:
 	// The slot Blas names, holding exactly Blas's structure; null otherwise.
 	[[nodiscard]] SBlasSlot* Find (const SBlasGpu& Blas) const noexcept
 	{
-		return Blas.Index < Blases.size() && Blases[Blas.Index]->AccelStruct != nullptr && Blases[Blas.Index]->AccelStruct.Get() == Blas.AccelStruct
-			? Blases[Blas.Index].get() : nullptr;
+		return Blas.Index < Blases.size() && Blases[Blas.Index]->AccelStruct != nullptr
+				&& Blases[Blas.Index]->AccelStruct.Get() == Blas.AccelStruct
+			? Blases[Blas.Index].get()
+			: nullptr;
 	}
 
 	// Through CDevice::Destroy: each buffer's view and placed range retire with this frame's fence.
@@ -960,7 +1016,9 @@ private:
 		nvrhi::rt::AccelStructHandle accelStruct = Device.GetNvrhi()->createAccelStruct(Desc);
 		if (accelStruct != nullptr)
 		{
-			Backend.GetLiveObjects().Add(accelStruct.Get(), "acceleration structure", FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
+			Backend.GetLiveObjects().Add(
+				accelStruct.Get(), "acceleration structure",
+				FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
 		}
 		return accelStruct;
 	}
@@ -992,8 +1050,8 @@ struct CGpuGeometryPool::SImpl
 	std::shared_ptr<SShared> Shared = std::make_shared<SShared>();
 	std::vector<std::unique_ptr<SVersion>> Versions;
 	std::unordered_map<uint64, SMeshEntry> Entries;
-	std::vector<SVersion*> Queue;                       // by QueueSequence: the use order
-	std::deque<std::unique_ptr<SBatch>> Batches;        // in issue order
+	std::vector<SVersion*> Queue;                  // by QueueSequence: the use order
+	std::deque<std::unique_ptr<SBatch>> Batches;   // in issue order
 	std::vector<SGeometryGpu> PendingReleases;
 	std::vector<SBlasGpu> PendingBlasReleases;
 	// The BLAS records (M9b decisions 15, 16): owned in the order they were made (first-ask order: UpdateCompaction's), found
@@ -1003,12 +1061,12 @@ struct CGpuGeometryPool::SImpl
 	std::unordered_map<uint64, std::vector<SBlasRecord*>> BlasByLookup;
 	std::unordered_map<uint64, SBlasRecord*> BlasByModel;
 	std::deque<SBlasRecord*> BlasQueue;
-	uint64 ServeSerial = 0u;     // + 1 at every ServeBlasQueue: the count a record's QueuedAtServe is (M9b decision 34)
+	uint64 ServeSerial = 0u;   // + 1 at every ServeBlasQueue: the count a record's QueuedAtServe is (M9b decision 34)
 
 	uint64 ResidentBytes = 0u;   // the published versions' charges (GetResidentBytes)
 	uint64 KeptBytes = 0u;       // of them, the kept entries' (M9b decision 4: published at zero GPU uses; SyncKept)
 	uint32 PublishedSinceTake = 0u;
-	uint64 TickSerial = 1u;      // + 1 at every GPU tick: the count a kept tick is (M9b decision 4)
+	uint64 TickSerial = 1u;   // + 1 at every GPU tick: the count a kept tick is (M9b decision 4)
 	uint64 NextQueue = 0u;
 	uint64 NextIssue = 0u;
 	uint64 NextPublish = 0u;
@@ -1019,10 +1077,7 @@ struct CGpuGeometryPool::SImpl
 
 	// Why the device side's last Create or BuildBlas failed, for the one line that failure logs (the nvrhi ops say; another
 	// device side says nothing).
-	[[nodiscard]] FString TakeDeviceFailure ()
-	{
-		return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString();
-	}
+	[[nodiscard]] FString TakeDeviceFailure () { return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString(); }
 
 	// ---- Entries and versions ----
 
@@ -1065,7 +1120,8 @@ struct CGpuGeometryPool::SImpl
 			return false;
 		}
 		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
-		Version.bAwaitsSwap = table != nullptr && table->IsLive(Version.Owner) && table->GetContentVersion(Version.Owner) == Version.AdmittedContentVersion;
+		Version.bAwaitsSwap = table != nullptr && table->IsLive(Version.Owner)
+			&& table->GetContentVersion(Version.Owner) == Version.AdmittedContentVersion;
 		return Version.bAwaitsSwap;
 	}
 
@@ -1090,7 +1146,9 @@ struct CGpuGeometryPool::SImpl
 	void DestroyVersion (SVersion* Version)
 	{
 		ReleaseGpu(*Version);
-		const auto it = std::find_if(Versions.begin(), Versions.end(), [Version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == Version; });
+		const auto it = std::find_if(
+			Versions.begin(), Versions.end(),
+			[Version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == Version; });
 		frt_assert(it != Versions.end());
 		if (it != Versions.end())
 		{
@@ -1106,10 +1164,9 @@ struct CGpuGeometryPool::SImpl
 			Version->QueueSequence = ++NextQueue;
 		}
 		Version->State = EVersionState::Queued;
-		const auto at = std::upper_bound(Queue.begin(), Queue.end(), Version, [] (const SVersion* A, const SVersion* B)
-		{
-			return A->QueueSequence < B->QueueSequence;
-		});
+		const auto at = std::upper_bound(
+			Queue.begin(), Queue.end(), Version,
+			[] (const SVersion* A, const SVersion* B) { return A->QueueSequence < B->QueueSequence; });
 		Queue.insert(at, Version);
 	}
 
@@ -1127,9 +1184,11 @@ struct CGpuGeometryPool::SImpl
 	void QueueNewest (SMeshEntry& Entry)
 	{
 		SVersion* const newest = Entry.Replacement != nullptr ? Entry.Replacement : Entry.Current;
-		if (newest == nullptr || newest->State != EVersionState::Admitted || (newest == Entry.Current && newest->IsEmpty()))
+		if (newest == nullptr || newest->State != EVersionState::Admitted
+			|| (newest == Entry.Current && newest->IsEmpty()))
 		{
-			if (newest != nullptr && (newest->State == EVersionState::Writing || newest->State == EVersionState::Written))
+			if (newest != nullptr
+				&& (newest->State == EVersionState::Writing || newest->State == EVersionState::Written))
 			{
 				// On its way already, and wanted again: written, it publishes at the next GPU tick. A batch that outlived its
 				// tick is Written from the CPU tick that took its report in (the next Pump) until that GPU tick, so a use
@@ -1156,14 +1215,10 @@ struct CGpuGeometryPool::SImpl
 				DestroyVersion(Version);
 				break;
 			case EVersionState::Writing:
-			case EVersionState::Written:
-				Version->bDropped = true;
-				break;
+			case EVersionState::Written: Version->bDropped = true; break;
 			case EVersionState::Admitted:
 			case EVersionState::Published:
-			case EVersionState::Failed:
-				DestroyVersion(Version);
-				break;
+			case EVersionState::Failed: DestroyVersion(Version); break;
 		}
 	}
 
@@ -1252,13 +1307,20 @@ struct CGpuGeometryPool::SImpl
 		{
 			if (IsKept(entry))
 			{
-				candidates.push_back(SCandidate { &entry, assets::SEvictionRank { assets::ELoadPriority::Background, entry.KeptTick, entry.Charge,
-					IdOf(entry.Owner), entry.Owner.Index, entry.Owner.Generation } });
+				candidates.push_back(SCandidate {
+					&entry,
+					assets::SEvictionRank {
+						assets::ELoadPriority::Background, entry.KeptTick, entry.Charge, IdOf(entry.Owner),
+						entry.Owner.Index, entry.Owner.Generation
+					}
+				});
 			}
 		}
 		// Ranks are unique (an owner's slot index and generation are its key), so the order is a function of ticks and data
 		// alone, never of the map's.
-		std::sort(candidates.begin(), candidates.end(), [] (const SCandidate& A, const SCandidate& B) { return assets::EvictsBefore(A.Rank, B.Rank); });
+		std::sort(
+			candidates.begin(), candidates.end(),
+			[] (const SCandidate& A, const SCandidate& B) { return assets::EvictsBefore(A.Rank, B.Rank); });
 		uint64 freed = 0u;
 		for (const SCandidate& candidate : candidates)
 		{
@@ -1270,9 +1332,11 @@ struct CGpuGeometryPool::SImpl
 			SVersion& version = *entry.Current;
 #if FRT_ASSERTIONS_ENABLED
 			const uint64 meshKey = KeyOf(entry.Owner);
-			[[maybe_unused]] const bool bNoBlasNamesAKeptVersion = std::none_of(Blases.begin(), Blases.end(), [&] (const std::unique_ptr<SBlasRecord>& Record)
+			[[maybe_unused]] const bool bNoBlasNamesAKeptVersion = std::none_of(
+				Blases.begin(), Blases.end(), [&] (const std::unique_ptr<SBlasRecord>& Record)
 			{
-				return Record->bAttempted && Record->MeshKey == meshKey && Record->PublishSerial == version.PublishSerial;
+				return Record->bAttempted && Record->MeshKey == meshKey
+					&& Record->PublishSerial == version.PublishSerial;
 			});
 			frt_assert(bNoBlasNamesAKeptVersion);   // decision 6: the GPU scene released the model's BLAS before its use
 #endif
@@ -1314,9 +1378,11 @@ struct CGpuGeometryPool::SImpl
 		if (user.IsValid())
 		{
 			const FStringView name = table->GetDebugName(user);
-			const FString model = !name.IsEmpty() ? FString(name) : FString::Format("model {:016x}", table->GetId64(user).Value);
+			const FString model =
+				!name.IsEmpty() ? FString(name) : FString::Format("model {:016x}", table->GetId64(user).Value);
 			const assets::SSlotRequester first = table->GetFirstRequester(user);
-			return first.IsSet() ? FString::Format(" (the mesh of {}, first requested at {}:{})", model, first.File, first.Line)
+			return first.IsSet()
+				? FString::Format(" (the mesh of {}, first requested at {}:{})", model, first.File, first.Line)
 				: FString::Format(" (the mesh of {})", model);
 		}
 		const assets::SSlotRequester first = table->GetFirstRequester(Owner);
@@ -1336,8 +1402,10 @@ struct CGpuGeometryPool::SImpl
 			detail = FString("the I/O backend refused its GPU write");
 			if (Batch != nullptr && Dispatcher != nullptr && Status->FirstFailure < Batch->WriteSizes.size())
 			{
-				detail += FString::Format(" (a {}-byte buffer write; the {} backend takes at most {} bytes in one request)",
-					Batch->WriteSizes[Status->FirstFailure], Dispatcher->GetBackend().GetName(), Dispatcher->GetBackend().GetMaxReadBytes());
+				detail += FString::Format(
+					" (a {}-byte buffer write; the {} backend takes at most {} bytes in one request)",
+					Batch->WriteSizes[Status->FirstFailure], Dispatcher->GetBackend().GetName(),
+					Dispatcher->GetBackend().GetMaxReadBytes());
 			}
 		}
 		else if (Status != nullptr)
@@ -1352,7 +1420,9 @@ struct CGpuGeometryPool::SImpl
 		{
 			// A reload's mesh: the version published before stays (decision 33), or, when none is, the current one is written
 			// at its use.
-			log::Error(log::Assets, "{} {}{}: {}; the mesh loaded before stays", FormatDiagnosticCode(code), Version->Name, users, detail);
+			log::Error(
+				log::Assets, "{} {}{}: {}; the mesh loaded before stays", FormatDiagnosticCode(code), Version->Name,
+				users, detail);
 			entry->Replacement = nullptr;
 			entry->bCopyLost = true;   // the owner's payload (it was written after its swap) is not what its uses draw
 			DestroyVersion(Version);
@@ -1455,7 +1525,8 @@ struct CGpuGeometryPool::SImpl
 					// without buffers, for the replacement to publish (and drop it) or to go (and queue it again).
 					batch.Versions[group] = nullptr;
 					const SMeshEntry* const entry = FindEntry(version->Owner);
-					const bool bSuperseded = entry != nullptr && entry->Replacement != nullptr && entry->Replacement != version;
+					const bool bSuperseded =
+						entry != nullptr && entry->Replacement != nullptr && entry->Replacement != version;
 					const bool bUnused = entry != nullptr && entry->Uses == 0u;
 					if (version->bReleaseOnReport || bSuperseded || bUnused)
 					{
@@ -1646,8 +1717,12 @@ struct CGpuGeometryPool::SImpl
 			{
 				// M9b decision 18: the RT stream is sized by the flag, and its only source until M12's file-source writes is its CPU
 				// copy; one that is missing or of another size cannot be written (no write ever reads past a copy).
-				FailVersion(version, nullptr, nullptr, FString::Format("its RT stream ({} bytes) has no CPU copy of its size to be written "
-					"from ({} bytes resident)", version->GetStreamBytes(EGeometryStream::RtVertices), version->RtVertices.size()));
+				FailVersion(
+					version, nullptr, nullptr,
+					FString::Format(
+						"its RT stream ({} bytes) has no CPU copy of its size to be written "
+						"from ({} bytes resident)",
+						version->GetStreamBytes(EGeometryStream::RtVertices), version->RtVertices.size()));
 				continue;
 			}
 			if (!version->Gpu.IsValid())
@@ -1669,8 +1744,11 @@ struct CGpuGeometryPool::SImpl
 				if (!bCreated)
 				{
 					const FString why = TakeDeviceFailure();
-					FailVersion(version, nullptr, nullptr, why.IsEmpty() ? FString("its GPU buffers could not be created")
-						: FString::Format("its GPU buffers could not be created: {}", why));
+					FailVersion(
+						version, nullptr, nullptr,
+						why.IsEmpty()
+							? FString("its GPU buffers could not be created")
+							: FString::Format("its GPU buffers could not be created: {}", why));
 					continue;
 				}
 				Stats.BuffersCreated += buffers;
@@ -1710,18 +1788,23 @@ struct CGpuGeometryPool::SImpl
 		const double bound = ReportTimeoutOverride > 0.0 ? ReportTimeoutOverride : ReportTimeoutSeconds;
 		const auto start = std::chrono::steady_clock::now();
 		std::unique_lock lock(Shared->Mutex);
-		const bool bReported = Shared->Reported.wait_for(lock, std::chrono::duration<double>(bound),
+		const bool bReported = Shared->Reported.wait_for(
+			lock, std::chrono::duration<double>(bound),
 			[&Batch] { return Batch.ReportedCount == Batch.Statuses.size(); });
 		lock.unlock();
-		const double waitedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		const double waitedMs =
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		Stats.WaitMsTotal += waitedMs;
 		Stats.WaitMsMax = std::max(Stats.WaitMsMax, waitedMs);
 		if (!bReported)
 		{
 			// What a scripted run's exit code 1 reads, with the texture pool's (decision 26, R9b).
 			++Stats.ReportTimeouts;
-			log::Error(log::Assets, "error: GPU geometry writes not reported after {} s: batch {} of {} mesh(es), from now on published when "
-				"it reports", bound, Batch.Sequence, Batch.Versions.size());
+			log::Error(
+				log::Assets,
+				"error: GPU geometry writes not reported after {} s: batch {} of {} mesh(es), from now on published when "
+				"it reports",
+				bound, Batch.Sequence, Batch.Versions.size());
 		}
 	}
 
@@ -1729,7 +1812,10 @@ struct CGpuGeometryPool::SImpl
 
 	// Whether Record's bytes are the key's: Given's flag for each of Sections sections (a short list leaves the rest opaque,
 	// 1; extra flags are ignored), compared without copying them.
-	[[nodiscard]] static bool SameOpacity (const SBlasRecord& Record, std::span<const uint8> Given, size_t Sections) noexcept
+	[[nodiscard]] static bool SameOpacity (
+		const SBlasRecord& Record,
+		std::span<const uint8> Given,
+		size_t Sections) noexcept
 	{
 		if (Record.OpaqueSections.size() != Sections)
 		{
@@ -1740,16 +1826,22 @@ struct CGpuGeometryPool::SImpl
 		{
 			return false;
 		}
-		return std::all_of(Record.OpaqueSections.begin() + static_cast<std::ptrdiff_t>(given), Record.OpaqueSections.end(),
+		return std::all_of(
+			Record.OpaqueSections.begin() + static_cast<std::ptrdiff_t>(given), Record.OpaqueSections.end(),
 			[] (uint8 Flag) { return Flag == 1u; });
 	}
 
 	// Whether Record is the one for this key: its mesh, its publication, its signature (what found it) and its bytes.
-	[[nodiscard]] static bool IsRecordFor (const SBlasRecord& Record, uint64 MeshKey, uint64 PublishSerial, uint64 Signature,
-		std::span<const uint8> Given, size_t Sections) noexcept
+	[[nodiscard]] static bool IsRecordFor (
+		const SBlasRecord& Record,
+		uint64 MeshKey,
+		uint64 PublishSerial,
+		uint64 Signature,
+		std::span<const uint8> Given,
+		size_t Sections) noexcept
 	{
-		return Record.MeshKey == MeshKey && Record.PublishSerial == PublishSerial && Record.Entry.OpacitySignature == Signature
-			&& SameOpacity(Record, Given, Sections);
+		return Record.MeshKey == MeshKey && Record.PublishSerial == PublishSerial
+			&& Record.Entry.OpacitySignature == Signature && SameOpacity(Record, Given, Sections);
 	}
 
 	// Whether serving builds Record now: its mesh still holds the version it was keyed by, published with buffers, with an RT
@@ -1767,7 +1859,8 @@ struct CGpuGeometryPool::SImpl
 			return false;
 		}
 		const SVersion* const current = it->second.Current;
-		return current != nullptr && current->IsVisible() && current->PublishSerial == Record.PublishSerial && current->bHasRtStream;
+		return current != nullptr && current->IsVisible() && current->PublishSerial == Record.PublishSerial
+			&& current->bHasRtStream;
 	}
 
 	// Model lets its record go (ReleaseBlas, or a key that changed): the record goes with its last model.
@@ -1811,7 +1904,9 @@ struct CGpuGeometryPool::SImpl
 		{
 			std::erase(BlasQueue, Record);
 		}
-		const auto it = std::find_if(Blases.begin(), Blases.end(), [Record] (const std::unique_ptr<SBlasRecord>& Owned) { return Owned.get() == Record; });
+		const auto it = std::find_if(
+			Blases.begin(), Blases.end(),
+			[Record] (const std::unique_ptr<SBlasRecord>& Owned) { return Owned.get() == Record; });
 		if (it != Blases.end())
 		{
 			Blases.erase(it);
@@ -1855,7 +1950,9 @@ struct CGpuGeometryPool::SImpl
 			{
 				Record.bBuildFailureLogged = true;
 				const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
-				log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is drawn but not ray traced",
+				log::Error(
+					log::Assets,
+					"error: the BLAS of {} over {} could not be built{}: its model is drawn but not ray traced",
 					Record.DebugName, version.Name, detail);
 			}
 			return;
@@ -1957,8 +2054,11 @@ struct CGpuGeometryPool::SImpl
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they and their destination buffers are "
-			"kept, their source bytes until their last report", Batches.size());
+		log::Warning(
+			log::Assets,
+			"the GpuGeometry pool goes with {} GPU batch(es) still in flight: they and their destination buffers are "
+			"kept, their source bytes until their last report",
+			Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
 			std::vector<std::unique_ptr<SVersion>> written;
@@ -1972,7 +2072,9 @@ struct CGpuGeometryPool::SImpl
 				{
 					NvrhiOps->Abandon(version->Gpu);
 				}
-				const auto it = std::find_if(Versions.begin(), Versions.end(), [version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == version; });
+				const auto it = std::find_if(
+					Versions.begin(), Versions.end(),
+					[version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == version; });
 				if (it != Versions.end())
 				{
 					written.push_back(std::move(*it));
@@ -1989,8 +2091,7 @@ struct CGpuGeometryPool::SImpl
 
 CGpuGeometryPool::CGpuGeometryPool ()
 	: Impl(std::make_unique<SImpl>())
-{
-}
+{}
 
 CGpuGeometryPool::~CGpuGeometryPool ()
 {
@@ -2001,7 +2102,8 @@ void CGpuGeometryPool::Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backe
 {
 	// The pool's placement allocator is the device's (decision 28), which outlives these ops: it goes at the device's shutdown,
 	// after the last deferred releases, so every range ReleaseAll retires returns to it first.
-	Impl->NvrhiOps = std::make_unique<CNvrhiGeometryDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuGeometry"));
+	Impl->NvrhiOps =
+		std::make_unique<CNvrhiGeometryDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuGeometry"));
 	Impl->Ops = Impl->NvrhiOps.get();
 }
 
@@ -2128,7 +2230,9 @@ bool CGpuGeometryPool::IsIdle () const
 	{
 		return false;
 	}
-	return std::none_of(impl.BlasQueue.begin(), impl.BlasQueue.end(), [&impl] (const SBlasRecord* Record) { return impl.IsBuildable(*Record); });
+	return std::none_of(
+		impl.BlasQueue.begin(), impl.BlasQueue.end(),
+		[&impl] (const SBlasRecord* Record) { return impl.IsBuildable(*Record); });
 }
 
 void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, const assets::SGeometryStreams& Streams)
@@ -2294,8 +2398,8 @@ assets::SGeometryPoolSlotState CGpuGeometryPool::GetSlotState (assets::HAsset Ow
 	{
 		if (version != nullptr)
 		{
-			state.bQueued = state.bQueued || version->State == EVersionState::Queued || version->State == EVersionState::Writing
-				|| version->State == EVersionState::Written;
+			state.bQueued = state.bQueued || version->State == EVersionState::Queued
+				|| version->State == EVersionState::Writing || version->State == EVersionState::Written;
 		}
 	}
 	state.bFailed = entry->Current != nullptr && entry->Current->State == EVersionState::Failed;
@@ -2334,8 +2438,10 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 		bool bPending = false;
 		for (const SVersion* version : { entry.Current, entry.Replacement })
 		{
-			bPending = bPending || (version != nullptr && (version->State == EVersionState::Queued || version->State == EVersionState::Writing
-				|| version->State == EVersionState::Written));
+			bPending = bPending
+				|| (version != nullptr
+					&& (version->State == EVersionState::Queued || version->State == EVersionState::Writing
+						|| version->State == EVersionState::Written));
 		}
 		stats.PendingCount += bPending ? 1u : 0u;
 	}
@@ -2350,7 +2456,8 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 	// a failed build counts in neither BlasBuilt nor BlasDeferred) are counted in Stats.
 	frt_assert(keptBytes == impl.KeptBytes);
 	stats.KeptBytes = impl.KeptBytes;
-	stats.BlasQueued = static_cast<uint32>(std::count_if(impl.BlasQueue.begin(), impl.BlasQueue.end(),
+	stats.BlasQueued = static_cast<uint32>(std::count_if(
+		impl.BlasQueue.begin(), impl.BlasQueue.end(),
 		[&impl] (const SBlasRecord* Record) { return impl.IsBuildable(*Record); }));
 	// The placement figures are the device's allocator's (a range counts until its release fence passed); a fake device side
 	// places nothing.
@@ -2417,10 +2524,15 @@ void CGpuGeometryPool::RemoveGpuUse (assets::HAsset Mesh)
 const SGeometryBuffers* CGpuGeometryPool::GetBuffers (assets::HAsset Mesh) const
 {
 	const SMeshEntry* const entry = Impl->FindEntry(Mesh);
-	return entry != nullptr && entry->Current != nullptr && entry->Current->IsVisible() ? &entry->Current->Buffers : nullptr;
+	return entry != nullptr && entry->Current != nullptr && entry->Current->IsVisible()
+		? &entry->Current->Buffers
+		: nullptr;
 }
 
-const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBlasInputs& Inputs, CRenderContext& /*Render*/)
+const SBlasEntry* CGpuGeometryPool::EnsureBlas (
+	assets::HAsset Model,
+	const SBlasInputs& Inputs,
+	CRenderContext& /*Render*/)
 {
 	// M9b decisions 15 and 16: finds or queues, never builds. The key is the mesh, its published version (PublishSerial) and
 	// the opaque bytes per section of that version; the signature finds the record and the bytes confirm it. The model names
@@ -2446,7 +2558,9 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	const uint64 meshKey = KeyOf(Inputs.Mesh);
 	const auto named = impl.BlasByModel.find(modelKey);
 	SBlasRecord* record = named != impl.BlasByModel.end() ? named->second : nullptr;
-	if (record == nullptr || !SImpl::IsRecordFor(*record, meshKey, version.PublishSerial, Inputs.OpacitySignature, Inputs.OpaqueSections, sections))
+	if (record == nullptr
+		|| !SImpl::IsRecordFor(
+			*record, meshKey, version.PublishSerial, Inputs.OpacitySignature, Inputs.OpaqueSections, sections))
 	{
 		impl.UnbindModel(modelKey);
 		const uint64 lookup = BlasLookup(meshKey, version.PublishSerial, Inputs.OpacitySignature);
@@ -2455,7 +2569,9 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 		{
 			for (SBlasRecord* const candidate : bucket->second)
 			{
-				if (SImpl::IsRecordFor(*candidate, meshKey, version.PublishSerial, Inputs.OpacitySignature, Inputs.OpaqueSections, sections))
+				if (SImpl::IsRecordFor(
+					*candidate, meshKey, version.PublishSerial, Inputs.OpacitySignature, Inputs.OpaqueSections,
+					sections))
 				{
 					record = candidate;
 					break;
@@ -2473,7 +2589,9 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 			record->Entry.OpacitySignature = Inputs.OpacitySignature;
 			// One flag per section of the published version; a short list leaves the rest opaque.
 			record->OpaqueSections.assign(sections, uint8 { 1u });
-			std::copy_n(Inputs.OpaqueSections.begin(), std::min(Inputs.OpaqueSections.size(), sections), record->OpaqueSections.begin());
+			std::copy_n(
+				Inputs.OpaqueSections.begin(), std::min(Inputs.OpaqueSections.size(), sections),
+				record->OpaqueSections.begin());
 			record->DebugName = FString(!Inputs.DebugName.IsEmpty() ? Inputs.DebugName : FStringView(version.Name));
 			impl.BlasByLookup[lookup].push_back(record);
 		}
@@ -2545,8 +2663,11 @@ const SBlasEntry* CGpuGeometryPool::FindBlas (assets::HAsset Model) const
 uint32 CGpuGeometryPool::CountCompactedBlases () const
 {
 	const SImpl& impl = *Impl;
-	return static_cast<uint32>(std::count_if(impl.Blases.begin(), impl.Blases.end(),
-		[] (const std::unique_ptr<SBlasRecord>& Record) { return Record->Entry.Gpu.IsValid() && Record->Entry.bCompacted; }));
+	return static_cast<uint32>(std::count_if(
+		impl.Blases.begin(), impl.Blases.end(), [] (const std::unique_ptr<SBlasRecord>& Record)
+	{
+		return Record->Entry.Gpu.IsValid() && Record->Entry.bCompacted;
+	}));
 }
 
 void CGpuGeometryPool::UpdateCompaction (CRenderContext& Render)
@@ -2561,7 +2682,8 @@ void CGpuGeometryPool::UpdateCompaction (CRenderContext& Render)
 	{
 		SBlasEntry& entry = owned->Entry;
 		// The size the build wrote is read back once the frame that recorded it is done: MaxFramesInFlight frames past it.
-		if (entry.bCompacted || !entry.bCompactionQueried || !entry.Gpu.IsValid() || Render.FrameNumber < entry.RequestFrame + rhi::MaxFramesInFlight + 1u)
+		if (entry.bCompacted || !entry.bCompactionQueried || !entry.Gpu.IsValid()
+			|| Render.FrameNumber < entry.RequestFrame + rhi::MaxFramesInFlight + 1u)
 		{
 			continue;
 		}
@@ -2597,8 +2719,9 @@ bool CGpuGeometryPool::DrainForDetach (double TimeoutSeconds)
 	}
 	impl.DropQueue();
 	impl.DropBlasQueue();
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-		std::chrono::duration<double>(std::max(TimeoutSeconds, 0.0)));
+	const auto deadline = std::chrono::steady_clock::now()
+		+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+			std::chrono::duration<double>(std::max(TimeoutSeconds, 0.0)));
 	for (;;)
 	{
 		impl.DropReportedBatches();
@@ -2621,7 +2744,9 @@ bool CGpuGeometryPool::DrainForDetach (double TimeoutSeconds)
 	}
 	if (!impl.Batches.empty())
 	{
-		log::Warning(log::Assets, "the GpuGeometry pool's detach waited {} s: {} GPU batch(es) still in flight", TimeoutSeconds, impl.Batches.size());
+		log::Warning(
+			log::Assets, "the GpuGeometry pool's detach waited {} s: {} GPU batch(es) still in flight", TimeoutSeconds,
+			impl.Batches.size());
 	}
 	return impl.Batches.empty();
 }

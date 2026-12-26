@@ -25,6 +25,6 @@ class CNvrhiMessageCallback final : public nvrhi::IMessageCallback
 public:
 	CNvrhiMessageCallback () = default;
 
-	void message (nvrhi::MessageSeverity Severity, const char* MessageText) override;
+	virtual void message (nvrhi::MessageSeverity Severity, const char* MessageText) override;
 };
 }

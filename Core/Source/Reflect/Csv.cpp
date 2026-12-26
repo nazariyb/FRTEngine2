@@ -15,6 +15,7 @@ constexpr FStringLiteral ByteOrderMark = "\xEF\xBB\xBF";
 // delimiter mismatch.
 constexpr char UsualDelimiters[] = { ',', ';', '\t', '|' };
 
+
 struct SCell
 {
 	FString Text;
@@ -24,6 +25,7 @@ struct SCell
 
 	[[nodiscard]] bool IsEmptyUnquoted () const noexcept { return Text.IsEmpty() && !bQuoted; }
 };
+
 
 [[nodiscard]] bool IsDigit (char Ch) noexcept
 {
@@ -132,6 +134,7 @@ struct SCell
 	return i > exponent && i == length;
 }
 
+
 // Splits text into records of cells, RFC 4180 with one delimiter, reporting what is malformed as it goes.
 class CRecordReader
 {
@@ -182,14 +185,17 @@ private:
 	uint32 Line = 1u;
 	uint32 LineStart = 0u;
 
-	[[nodiscard]] bool IsLineBreak (char Ch) const noexcept
-	{
-		return Ch == '\n' || Ch == '\r';
-	}
+	[[nodiscard]] bool IsLineBreak (char Ch) const noexcept { return Ch == '\n' || Ch == '\r'; }
 
 	void Warn (uint32 AtLine, uint32 AtColumn, FString Message)
 	{
-		Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = AtLine, .Column = AtColumn, .Message = std::move(Message) });
+		Diagnostics.push_back({
+			.Severity = ESeverity::Warning,
+			.Code = assets::Data008,
+			.Line = AtLine,
+			.Column = AtColumn,
+			.Message = std::move(Message)
+		});
 	}
 
 	// At a line break or the end: past it, counting the line.
@@ -217,7 +223,10 @@ private:
 			if (Text[Position] == '"' && !bReported)
 			{
 				bReported = true;
-				Warn(Line, Position - LineStart + 1u, FString("a quote inside an unquoted cell; a cell that holds a quote is quoted, with the quote doubled"));
+				Warn(
+					Line, Position - LineStart + 1u,
+					FString(
+						"a quote inside an unquoted cell; a cell that holds a quote is quoted, with the quote doubled"));
 			}
 			++Position;
 		}
@@ -234,7 +243,9 @@ private:
 			if (Position >= Text.Len())
 			{
 				Cell.Text.Append(FStringView(Text.GetData() + runStart, Position - runStart));
-				Warn(Cell.Line, Cell.Column, FString("a quoted cell is still open at the end of the file; its closing quote is missing"));
+				Warn(
+					Cell.Line, Cell.Column,
+					FString("a quoted cell is still open at the end of the file; its closing quote is missing"));
 				return;
 			}
 			const char ch = Text[Position];
@@ -275,10 +286,13 @@ private:
 		if (Position > trailing)
 		{
 			Cell.Text.Append(FStringView(Text.GetData() + trailing, Position - trailing));
-			Warn(Line, trailing - LineStart + 1u, FString("text after a quoted cell's closing quote; a cell is quoted as a whole"));
+			Warn(
+				Line, trailing - LineStart + 1u,
+				FString("text after a quoted cell's closing quote; a cell is quoted as a whole"));
 		}
 	}
 };
+
 
 [[nodiscard]] FString MakeRowPath (FStringView Key)
 {
@@ -294,11 +308,11 @@ private:
 {
 	switch (Ch)
 	{
-	case ',': return "','";
-	case ';': return "';'";
-	case '\t': return "a tab";
-	case '|': return "'|'";
-	default: return "the configured delimiter";
+		case ',': return "','";
+		case ';': return "';'";
+		case '\t': return "a tab";
+		case '|': return "'|'";
+		default: return "the configured delimiter";
 	}
 }
 
@@ -306,8 +320,14 @@ bool Fail (SCsvReadResult& Out, FString Message, uint32 Line = 0u, uint32 Column
 {
 	Out.Tree = CDataTree();
 	Out.RowCount = 0u;
-	Out.Diagnostics.push_back({ .Severity = ESeverity::Error, .Code = assets::Data008, .Line = Line, .Column = Column,
-		.FieldPath = std::move(FieldPath), .Message = std::move(Message) });
+	Out.Diagnostics.push_back({
+		.Severity = ESeverity::Error,
+		.Code = assets::Data008,
+		.Line = Line,
+		.Column = Column,
+		.FieldPath = std::move(FieldPath),
+		.Message = std::move(Message)
+	});
 	return false;
 }
 }
@@ -327,15 +347,24 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 	}
 	if (delimiter == Options.DecimalSeparator)
 	{
-		return Fail(Out, FString::Format("the Delimiter and the DecimalSeparator are both '{}'; a file with decimal commas is delimited by ';'", delimiter));
+		return Fail(
+			Out,
+			FString::Format(
+				"the Delimiter and the DecimalSeparator are both '{}'; a file with decimal commas is delimited by ';'",
+				delimiter));
 	}
 
 	FStringView text = Text;
 	if (text.StartsWith(ByteOrderMark))
 	{
 		text = text.RightChop(3u);
-		Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = 1u, .Column = 1u,
-			.Message = FString("the file starts with a byte order mark; FRT's text files are UTF-8 without one") });
+		Out.Diagnostics.push_back({
+			.Severity = ESeverity::Warning,
+			.Code = assets::Data008,
+			.Line = 1u,
+			.Column = 1u,
+			.Message = FString("the file starts with a byte order mark; FRT's text files are UTF-8 without one")
+		});
 	}
 
 	CRecordReader reader(text, delimiter, Out.Diagnostics);
@@ -373,10 +402,16 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 		{
 			if (usual != delimiter && cells[0].Text.View().Contains(usual))
 			{
-				Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = cells[0].Line,
-					.Column = cells[0].Column, .FieldPath = cells[0].Text,
-					.Message = FString::Format("the header has one column; it looks delimited by {}, but the file's Delimiter is {}",
-						DescribeDelimiter(usual), DescribeDelimiter(delimiter)) });
+				Out.Diagnostics.push_back({
+					.Severity = ESeverity::Warning,
+					.Code = assets::Data008,
+					.Line = cells[0].Line,
+					.Column = cells[0].Column,
+					.FieldPath = cells[0].Text,
+					.Message = FString::Format(
+						"the header has one column; it looks delimited by {}, but the file's Delimiter is {}",
+						DescribeDelimiter(usual), DescribeDelimiter(delimiter))
+				});
 				break;
 			}
 		}
@@ -391,14 +426,26 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 		const SCell& cell = cells[i];
 		if (cell.Text.IsEmpty())
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = cell.Line, .Column = cell.Column,
-				.Message = FString::Format("column {} of the header has no name; its cells are not read", i + 1u) });
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Warning,
+				.Code = assets::Data008,
+				.Line = cell.Line,
+				.Column = cell.Column,
+				.Message = FString::Format("column {} of the header has no name; its cells are not read", i + 1u)
+			});
 			continue;
 		}
 		if (!columnNames.insert(cell.Text).second)
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = cell.Line, .Column = cell.Column,
-				.FieldPath = cell.Text, .Message = FString::Format("the column {} repeats an earlier one; its cells are not read", cell.Text.View()) });
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Warning,
+				.Code = assets::Data008,
+				.Line = cell.Line,
+				.Column = cell.Column,
+				.FieldPath = cell.Text,
+				.Message = FString::Format(
+					"the column {} repeats an earlier one; its cells are not read", cell.Text.View())
+			});
 			continue;
 		}
 		Out.Columns.push_back({ cell.Text, cell.Line, cell.Column });
@@ -418,7 +465,8 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 	{
 		for (uint32 i = 0u; i < headerCount; ++i)
 		{
-			if (columnOfCell[i] >= 0 && Out.Columns[static_cast<uint32>(columnOfCell[i])].Name.View() == Options.KeyColumn)
+			if (columnOfCell[i] >= 0
+				&& Out.Columns[static_cast<uint32>(columnOfCell[i])].Name.View() == Options.KeyColumn)
 			{
 				keyCell = i;
 				break;
@@ -426,7 +474,9 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 		}
 		if (keyCell == headerCount)
 		{
-			return Fail(Out, FString::Format("the header has no column {}, the KeyColumn setting", Options.KeyColumn), recordLine, 1u);
+			return Fail(
+				Out, FString::Format("the header has no column {}, the KeyColumn setting", Options.KeyColumn),
+				recordLine, 1u);
 		}
 	}
 	Out.KeyColumnIndex = static_cast<uint32>(columnOfCell[keyCell]);
@@ -458,29 +508,55 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 		const FStringView keyText = key != nullptr ? key->Text.View() : FStringView();
 		if (cells.size() != headerCount)
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Error, .Code = assets::Data008, .Line = recordLine, .Column = 1u,
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Error,
+				.Code = assets::Data008,
+				.Line = recordLine,
+				.Column = 1u,
 				.FieldPath = keyText.IsEmpty() ? FString() : MakeRowPath(keyText),
-				.Message = FString::Format("the row has {} cells and the header {} columns{}", cells.size(), headerCount,
-					cells.size() < headerCount ? "; the missing cells are defaults" : "; the cells past the last column are not read") });
+				.Message = FString::Format(
+					"the row has {} cells and the header {} columns{}", cells.size(), headerCount,
+					cells.size() < headerCount
+						? "; the missing cells are defaults"
+						: "; the cells past the last column are not read")
+			});
 		}
 		if (keyText.IsEmpty())
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Error, .Code = assets::Row001, .Line = recordLine,
-				.Column = key != nullptr ? key->Column : 1u, .Message = FString("a row without a key; it is not read") });
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Error,
+				.Code = assets::Row001,
+				.Line = recordLine,
+				.Column = key != nullptr ? key->Column : 1u,
+				.Message = FString("a row without a key; it is not read")
+			});
 			continue;
 		}
 		if (keys.contains(keyText))
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Error, .Code = assets::Row001, .Line = key->Line, .Column = key->Column,
-				.FieldPath = MakeRowPath(keyText), .Message = FString::Format("the key {} repeats an earlier row's; this row is not read", keyText) });
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Error,
+				.Code = assets::Row001,
+				.Line = key->Line,
+				.Column = key->Column,
+				.FieldPath = MakeRowPath(keyText),
+				.Message = FString::Format("the key {} repeats an earlier row's; this row is not read", keyText)
+			});
 			continue;
 		}
 		const auto folded = foldedKeys.find(keyText);
 		if (folded != foldedKeys.end())
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Error, .Code = assets::Row001, .Line = key->Line, .Column = key->Column,
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Error,
+				.Code = assets::Row001,
+				.Line = key->Line,
+				.Column = key->Column,
 				.FieldPath = MakeRowPath(keyText),
-				.Message = FString::Format("the key {} differs from the key {} only in case; keys are case-sensitive and must differ in more", keyText, folded->second.View()) });
+				.Message = FString::Format(
+					"the key {} differs from the key {} only in case; keys are case-sensitive and must differ in more",
+					keyText, folded->second.View())
+			});
 		}
 		else
 		{
@@ -490,9 +566,16 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 
 		if (IsExcelScientific(keyText))
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = key->Line, .Column = key->Column,
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Warning,
+				.Code = assets::Data008,
+				.Line = key->Line,
+				.Column = key->Column,
 				.FieldPath = MakeRowPath(keyText),
-				.Message = FString::Format("the key {} is in Excel's scientific notation; the number's digits past the 15th are lost (format the column as text)", keyText) });
+				.Message = FString::Format(
+					"the key {} is in Excel's scientific notation; the number's digits past the 15th are lost (format the column as text)",
+					keyText)
+			});
 		}
 		if (IsAllDigits(keyText))
 		{
@@ -501,7 +584,8 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 
 		builder.Key(keyText, key->Line, key->Column);
 		builder.BeginMap(key->Line, key->Column);
-		const uint32 count = static_cast<uint32>(cells.size()) < headerCount ? static_cast<uint32>(cells.size()) : headerCount;
+		const uint32 count =
+			static_cast<uint32>(cells.size()) < headerCount ? static_cast<uint32>(cells.size()) : headerCount;
 		for (uint32 i = 0u; i < count; ++i)
 		{
 			const SCell& cell = cells[i];
@@ -512,17 +596,26 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 			const uint32 column = static_cast<uint32>(columnOfCell[i]);
 			const FStringView name = Out.Columns[column].Name.View();
 			uint32 separator = 0u;
-			if (!decimalReported[column] && HasNumberSyntax(cell.Text.View(), otherSeparator, separator) && separator < cell.Text.Len())
+			if (!decimalReported[column] && HasNumberSyntax(cell.Text.View(), otherSeparator, separator)
+				&& separator < cell.Text.Len())
 			{
 				decimalReported[column] = true;
-				Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = cell.Line, .Column = cell.Column,
+				Out.Diagnostics.push_back({
+					.Severity = ESeverity::Warning,
+					.Code = assets::Data008,
+					.Line = cell.Line,
+					.Column = cell.Column,
 					.FieldPath = MakeCellPath(keyText, name),
-					.Message = FString::Format("the cell {} has a '{}' where the file's DecimalSeparator is '{}'", cell.Text.View(), otherSeparator, Options.DecimalSeparator) });
+					.Message = FString::Format(
+						"the cell {} has a '{}' where the file's DecimalSeparator is '{}'", cell.Text.View(),
+						otherSeparator, Options.DecimalSeparator)
+				});
 			}
 			const FStringView value = cell.Text.View();
 			const bool bExplicitText = cell.bQuoted && (value.IsEmpty() || value == "~" || value == "null");
 			builder.Key(name, cell.Line, cell.Column);
-			builder.Scalar(value, bExplicitText ? EScalarStyle::DoubleQuoted : EScalarStyle::Plain, cell.Line, cell.Column);
+			builder.Scalar(
+				value, bExplicitText ? EScalarStyle::DoubleQuoted : EScalarStyle::Plain, cell.Line, cell.Column);
 		}
 		builder.End();
 		++Out.RowCount;
@@ -543,17 +636,24 @@ bool ReadCsv (FStringView Text, const SCsvReadOptions& Options, SCsvReadResult& 
 	{
 		if (digitKey.Key.Len() < paddedWidth)
 		{
-			Out.Diagnostics.push_back({ .Severity = ESeverity::Warning, .Code = assets::Data008, .Line = digitKey.Line, .Column = digitKey.Column,
+			Out.Diagnostics.push_back({
+				.Severity = ESeverity::Warning,
+				.Code = assets::Data008,
+				.Line = digitKey.Line,
+				.Column = digitKey.Column,
 				.FieldPath = MakeRowPath(digitKey.Key.View()),
-				.Message = FString::Format("the key {} looks like a number Excel stripped of its leading zeros: other keys have {} digits (format the column as text)",
-					digitKey.Key.View(), paddedWidth) });
+				.Message = FString::Format(
+					"the key {} looks like a number Excel stripped of its leading zeros: other keys have {} digits (format the column as text)",
+					digitKey.Key.View(), paddedWidth)
+			});
 		}
 	}
 
 	SDiagnostic error;
 	if (!builder.Finish(Out.Tree, &error))
 	{
-		return Fail(Out, FString::Format("the table could not be built: {}", error.Message.View()), error.Line, error.Column);
+		return Fail(
+			Out, FString::Format("the table could not be built: {}", error.Message.View()), error.Line, error.Column);
 	}
 	return true;
 }

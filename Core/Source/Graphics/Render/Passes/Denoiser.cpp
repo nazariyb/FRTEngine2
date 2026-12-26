@@ -19,8 +19,8 @@ namespace frt::graphics
 namespace
 {
 constexpr uint32 kMaxAtrousIterations = 8u;
-constexpr uint32 kMaxHistoryLengthLimit = 255u;     // lengths are exact integers in fp16 up to 2048
-constexpr float kReferenceHeight = 1080.0f;          // HistoryFixRadius is specified at this height
+constexpr uint32 kMaxHistoryLengthLimit = 255u;   // lengths are exact integers in fp16 up to 2048
+constexpr float kReferenceHeight = 1080.0f;       // HistoryFixRadius is specified at this height
 
 // Final state of everything the renderer reads back (outputs, debug texture).
 constexpr nvrhi::ResourceStates kShaderReadState = nvrhi::ResourceStates::ShaderResource;
@@ -28,15 +28,21 @@ constexpr nvrhi::ResourceStates kShaderReadState = nvrhi::ResourceStates::Shader
 // Indexed by a-trous iteration.
 constexpr FStringLiteral kAtrousScopes[kMaxAtrousIterations] = {
 	"Denoiser_Atrous0", "Denoiser_Atrous1", "Denoiser_Atrous2", "Denoiser_Atrous3",
-	"Denoiser_Atrous4", "Denoiser_Atrous5", "Denoiser_Atrous6", "Denoiser_Atrous7" };
+	"Denoiser_Atrous4", "Denoiser_Atrous5", "Denoiser_Atrous6", "Denoiser_Atrous7"
+};
 
 // A denoiser target (brief 4.7): written through its UAV slot, read through its SRV slot, and created in UnorderedAccess,
 // where its first request starts. The name is the one the debug layer, PIX and the guard show.
 nvrhi::TextureDesc MakeTarget (uint32 Width, uint32 Height, nvrhi::Format Format, FStringLiteral Name)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName(Name.CStr());
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(Format)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess)
+		.setKeepInitialState(false)
+		.setDebugName(Name.CStr());
 	desc.isShaderResource = true;
 	return desc;
 }
@@ -45,6 +51,7 @@ bool IsFinite (const DirectX::XMFLOAT3& V)
 {
 	return std::isfinite(V.x) && std::isfinite(V.y) && std::isfinite(V.z);
 }
+
 
 // Camera rays through screen uv (0, 0 = top-left), scaled to unit view depth along Forward:
 // position relative to the camera = viewZ * (C + u * X + v * Y). Exact for any (also off-centre)
@@ -56,7 +63,12 @@ struct SCameraRays
 	DirectX::XMFLOAT3 C = {};
 };
 
-bool ComputeCameraRays (const gpu::float4x4& ViewProj, const gpu::float3& Position, DirectX::FXMVECTOR Forward, SCameraRays& Out)
+
+bool ComputeCameraRays (
+	const gpu::float4x4& ViewProj,
+	const gpu::float3& Position,
+	DirectX::FXMVECTOR Forward,
+	SCameraRays& Out)
 {
 	using namespace DirectX;
 	XMVECTOR determinant;
@@ -124,7 +136,7 @@ struct CDenoiser::SImpl
 {
 	rhi::HPipeline TemporalPipeline = rhi::InvalidPipelineHandle;
 	rhi::HPipeline HistoryFixPipeline = rhi::InvalidPipelineHandle;
-	rhi::HPipeline AtrousFirstPipeline = rhi::InvalidPipelineHandle;  // iteration 0 permutation
+	rhi::HPipeline AtrousFirstPipeline = rhi::InvalidPipelineHandle;   // iteration 0 permutation
 	rhi::HPipeline AtrousPipeline = rhi::InvalidPipelineHandle;
 	rhi::HPipeline PassthroughPipeline = rhi::InvalidPipelineHandle;
 
@@ -133,12 +145,12 @@ struct CDenoiser::SImpl
 	uint64 MemoryBytes = 0u;
 
 	// Ping-pong state: [Current] is written this frame, [Current ^ 1] holds last frame's.
-	rhi::SGpuTexture Guide[2];          // RG32_UINT: oct normal 12:12 + roughness 8, viewZ f32
-	rhi::SGpuTexture DiffHistory[2];    // RGBA16F: slow history rgb, a = history length
+	rhi::SGpuTexture Guide[2];         // RG32_UINT: oct normal 12:12 + roughness 8, viewZ f32
+	rhi::SGpuTexture DiffHistory[2];   // RGBA16F: slow history rgb, a = history length
 	rhi::SGpuTexture SpecHistory[2];
-	rhi::SGpuTexture Fast[2];           // RGBA16F fast history: (diffuse lum, diffuse hit, specular lum, specular hit)
-	rhi::SGpuTexture MomentsHistory;    // RGBA16F filtered moments: diffuse (m1, sqrt m2), specular (m1, sqrt m2)
-	rhi::SGpuTexture MomentsAccum;      // this frame's accumulated moments (transient), same encoding
+	rhi::SGpuTexture Fast[2];          // RGBA16F fast history: (diffuse lum, diffuse hit, specular lum, specular hit)
+	rhi::SGpuTexture MomentsHistory;   // RGBA16F filtered moments: diffuse (m1, sqrt m2), specular (m1, sqrt m2)
+	rhi::SGpuTexture MomentsAccum;     // this frame's accumulated moments (transient), same encoding
 
 	// Per-frame transients: [0] temporal result / a-trous ping, [1] history-fix result / pong.
 	// [0] temporal result, [1] history-fix result (young pixels only), [2] a-trous ping-pong.
@@ -220,11 +232,18 @@ void CDenoiser::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelin
 	{
 		Impl = new SImpl();
 	}
-	Impl->TemporalPipeline = Pipelines.CreateCompute("Denoiser_Temporal", MakeIeeeStrictShaderDesc("Denoiser/Temporal.hlsl", "main", "cs_6_6"));
-	Impl->HistoryFixPipeline = Pipelines.CreateCompute("Denoiser_HistoryFix", MakeIeeeStrictShaderDesc("Denoiser/HistoryFix.hlsl", "main", "cs_6_6"));
-	Impl->AtrousFirstPipeline = Pipelines.CreateCompute("Denoiser_AtrousFirst", MakeIeeeStrictShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "1" } }));
-	Impl->AtrousPipeline = Pipelines.CreateCompute("Denoiser_Atrous", MakeIeeeStrictShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "0" } }));
-	Impl->PassthroughPipeline = Pipelines.CreateCompute("Denoiser_Passthrough", MakeIeeeStrictShaderDesc("Denoiser/Passthrough.hlsl", "main", "cs_6_6"));
+	Impl->TemporalPipeline = Pipelines.CreateCompute(
+		"Denoiser_Temporal", MakeIeeeStrictShaderDesc("Denoiser/Temporal.hlsl", "main", "cs_6_6"));
+	Impl->HistoryFixPipeline = Pipelines.CreateCompute(
+		"Denoiser_HistoryFix", MakeIeeeStrictShaderDesc("Denoiser/HistoryFix.hlsl", "main", "cs_6_6"));
+	Impl->AtrousFirstPipeline = Pipelines.CreateCompute(
+		"Denoiser_AtrousFirst",
+		MakeIeeeStrictShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "1" } }));
+	Impl->AtrousPipeline = Pipelines.CreateCompute(
+		"Denoiser_Atrous",
+		MakeIeeeStrictShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "0" } }));
+	Impl->PassthroughPipeline = Pipelines.CreateCompute(
+		"Denoiser_Passthrough", MakeIeeeStrictShaderDesc("Denoiser/Passthrough.hlsl", "main", "cs_6_6"));
 }
 
 void CDenoiser::Shutdown (rhi::CDevice& Device)
@@ -278,12 +297,15 @@ void CDenoiser::Resize (rhi::CDevice& Device, uint32 Width, uint32 Height)
 	s.MomentsAccum = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_MomentsAccum"));
 	s.Variance = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_Variance"));
 	s.AtrousAux = Device.CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R11G11B10_FLOAT, "Denoiser_AtrousAux"));
-	s.HistoryLength = Device.CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R16_FLOAT, "Denoiser_HistoryLength"));
+	s.HistoryLength =
+		Device.CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R16_FLOAT, "Denoiser_HistoryLength"));
 	const uint32 tilesX = (Width + 7u) / 8u;
 	const uint32 tilesY = (Height + 7u) / 8u;
 	s.YoungTiles = Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::R8_UINT, "Denoiser_YoungTiles"));
-	s.AntilagTiles[0] = Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::RGBA32_FLOAT, "Denoiser_AntilagTilesD"));
-	s.AntilagTiles[1] = Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::RGBA32_FLOAT, "Denoiser_AntilagTilesS"));
+	s.AntilagTiles[0] =
+		Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::RGBA32_FLOAT, "Denoiser_AntilagTilesD"));
+	s.AntilagTiles[1] =
+		Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::RGBA32_FLOAT, "Denoiser_AntilagTilesS"));
 	s.DiffOutput = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_DiffuseOutput"));
 	s.SpecOutput = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_SpecularOutput"));
 
@@ -322,12 +344,19 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	FRT_GPU_SCOPE(Context.CommandList, "Denoiser");
 
 	rhi::CBarrierBatch& barriers = Context.Barriers;
-	for (rhi::SGpuTexture* input : { Inputs.Diffuse, Inputs.Specular, Inputs.NormalRoughness, Inputs.ViewZ, Inputs.MotionVectors })
+	for (rhi::SGpuTexture* input :
+		{ Inputs.Diffuse, Inputs.Specular, Inputs.NormalRoughness, Inputs.ViewZ, Inputs.MotionVectors })
 	{
 		MakeComputeReadable(barriers, *input);
 	}
-	auto read = [&barriers] (rhi::SGpuTexture& Texture) { barriers.Transition(Texture, nvrhi::ResourceStates::NonPixelShaderResource); };
-	auto write = [&barriers] (rhi::SGpuTexture& Texture) { barriers.Transition(Texture, nvrhi::ResourceStates::UnorderedAccess); };
+	auto read = [&barriers] (rhi::SGpuTexture& Texture)
+	{
+		barriers.Transition(Texture, nvrhi::ResourceStates::NonPixelShaderResource);
+	};
+	auto write = [&barriers] (rhi::SGpuTexture& Texture)
+	{
+		barriers.Transition(Texture, nvrhi::ResourceStates::UnorderedAccess);
+	};
 
 	const gpu::SFrameConstants& frame = *Context.Frame;
 	const uint32 cur = s.Current;
@@ -384,8 +413,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	c.YoungTilesUav = s.YoungTiles.Uav;
 
 	rhi::CPipelineLibrary& pipelines = *Context.Pipelines;
-	const bool bPipelinesReady = pipelines.IsReady(s.TemporalPipeline) && pipelines.IsReady(s.HistoryFixPipeline) &&
-		pipelines.IsReady(s.AtrousFirstPipeline) && pipelines.IsReady(s.AtrousPipeline);
+	const bool bPipelinesReady = pipelines.IsReady(s.TemporalPipeline) && pipelines.IsReady(s.HistoryFixPipeline)
+		&& pipelines.IsReady(s.AtrousFirstPipeline) && pipelines.IsReady(s.AtrousPipeline);
 	const bool bAnySignal = Settings.bDenoiseDiffuse || Settings.bDenoiseSpecular;
 
 	if (!Settings.bEnabled || !bAnySignal || !bPipelinesReady)
@@ -411,8 +440,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	s.bResetRequested = false;
 	// A frame without this pass in between leaves the history two frames old while the motion
 	// vectors describe one frame: start over.
-	if (s.bHasLastFrame && Context.FrameNumber != 0u &&
-		(Context.FrameNumber > s.LastFrameNumber + 1u || Context.FrameNumber < s.LastFrameNumber))
+	if (s.bHasLastFrame && Context.FrameNumber != 0u
+		&& (Context.FrameNumber > s.LastFrameNumber + 1u || Context.FrameNumber < s.LastFrameNumber))
 	{
 		bReset = true;
 	}
@@ -431,8 +460,9 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	SCameraRays curRays, prevRays;
 	XMFLOAT3 prevProj0 = {}, prevProj1 = {}, prevProj2 = {};
 	const bool bCurRays = ComputeCameraRays(frame.ViewProjNoJitter, frame.CameraPosition, forward, curRays);
-	const bool bPrevRays = ComputeCameraRays(frame.PrevViewProjNoJitter, frame.PrevCameraPosition, prevForward, prevRays) &&
-		InvertRays(prevRays, prevProj0, prevProj1, prevProj2);
+	const bool bPrevRays =
+		ComputeCameraRays(frame.PrevViewProjNoJitter, frame.PrevCameraPosition, prevForward, prevRays)
+		&& InvertRays(prevRays, prevProj0, prevProj1, prevProj2);
 	if (!bCurRays)
 	{
 		// Unusable camera: nothing can be reconstructed this frame, keep the inputs.
@@ -466,7 +496,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	c.CameraDelta = {
 		frame.CameraPosition.x - frame.PrevCameraPosition.x,
 		frame.CameraPosition.y - frame.PrevCameraPosition.y,
-		frame.CameraPosition.z - frame.PrevCameraPosition.z };
+		frame.CameraPosition.z - frame.PrevCameraPosition.z
+	};
 	if (!IsFinite(c.CameraDelta))
 	{
 		c.CameraDelta = { 0.0f, 0.0f, 0.0f };
@@ -492,9 +523,11 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	c.FireflyThreshold = (std::max)(Settings.FireflyThreshold, 1.0f);
 	c.LuminanceFloor = (std::max)(Settings.LuminanceFloor, 0.0f);
 	c.SpecularNoiseTarget = (std::max)(Settings.SpecularNoiseTarget, 0.01f);
-	c.SpecularNoiseRadiusMax = std::clamp(Settings.SpecularNoiseRadius, 0.0f, 128.0f) * (float(height) / kReferenceHeight);
+	c.SpecularNoiseRadiusMax =
+		std::clamp(Settings.SpecularNoiseRadius, 0.0f, 128.0f) * (float(height) / kReferenceHeight);
 	c.SpecularHitTolerance = (std::max)(Settings.SpecularHitTolerance, 0.01f);
-	c.InputScale = Context.FrameNumber >= Settings.DebugInputScaleFrame ? (std::max)(Settings.DebugInputScale, 0.0f) : 1.0f;
+	c.InputScale =
+		Context.FrameNumber >= Settings.DebugInputScaleFrame ? (std::max)(Settings.DebugInputScale, 0.0f) : 1.0f;
 	c.SpecularLobeFraction = (std::max)(Settings.SpecularLobeFraction, 0.01f);
 	c.PhiNormal = (std::max)(Settings.PhiNormal, 0.0f);
 	c.PhiDepth = (std::max)(Settings.PhiDepth, 1e-5f);
@@ -504,25 +537,82 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	c.SpecularFootprintScale = (std::max)(Settings.SpecularFootprintScale, 0.01f);
 
 	uint32 flags = 0u;
-	if (!bReset && s.bGuideValid) { flags |= gpu::DenoiserFlag_GuideHistoryValid; }
-	if (!bReset && s.bDiffValid) { flags |= gpu::DenoiserFlag_DiffuseHistoryValid; }
-	if (!bReset && s.bSpecValid) { flags |= gpu::DenoiserFlag_SpecularHistoryValid; }
-	if (Settings.bDenoiseDiffuse) { flags |= gpu::DenoiserFlag_Diffuse; }
-	if (Settings.bDenoiseSpecular) { flags |= gpu::DenoiserFlag_Specular; }
-	if (Settings.bVirtualMotionSpecular) { flags |= gpu::DenoiserFlag_VirtualMotion; }
-	if (Settings.bCatmullRomHistory) { flags |= gpu::DenoiserFlag_CatmullRom; }
-	if (Settings.bJitterCompensation) { flags |= gpu::DenoiserFlag_JitterCompensation; }
-	if (Settings.bHistoryFix && fixFrames > 1u) { flags |= gpu::DenoiserFlag_HistoryFix; }
-	if (Settings.bAntiLag && Settings.AntilagSensitivity > 0.0f) { flags |= gpu::DenoiserFlag_AntiLag; }
-	if (Settings.bFireflySuppression && Settings.FireflyThreshold > 0.0f) { flags |= gpu::DenoiserFlag_Firefly; }
-	if (Settings.bFeedbackFirstIteration) { flags |= gpu::DenoiserFlag_Feedback; }
-	if (Settings.bFeedbackMoments) { flags |= gpu::DenoiserFlag_FeedbackMoments; }
-	if (Settings.bAtrousRotation) { flags |= gpu::DenoiserFlag_AtrousRotation; }
-	if (Settings.bHistoryLengthDebug) { flags |= gpu::DenoiserFlag_HistoryLengthDebug; }
-	if (iterations == 0u) { flags |= gpu::DenoiserFlag_NoAtrous; }
-	if (Settings.OutputSignal == 1u) { flags |= gpu::DenoiserFlag_OutputDiffuseOnly; }
-	if (Settings.OutputSignal == 2u) { flags |= gpu::DenoiserFlag_OutputSpecularOnly; }
-	if (Settings.OutputSignal == 3u) { flags |= gpu::DenoiserFlag_OutputDiffuseOnly | gpu::DenoiserFlag_OutputSpecularOnly; }
+	if (!bReset && s.bGuideValid)
+	{
+		flags |= gpu::DenoiserFlag_GuideHistoryValid;
+	}
+	if (!bReset && s.bDiffValid)
+	{
+		flags |= gpu::DenoiserFlag_DiffuseHistoryValid;
+	}
+	if (!bReset && s.bSpecValid)
+	{
+		flags |= gpu::DenoiserFlag_SpecularHistoryValid;
+	}
+	if (Settings.bDenoiseDiffuse)
+	{
+		flags |= gpu::DenoiserFlag_Diffuse;
+	}
+	if (Settings.bDenoiseSpecular)
+	{
+		flags |= gpu::DenoiserFlag_Specular;
+	}
+	if (Settings.bVirtualMotionSpecular)
+	{
+		flags |= gpu::DenoiserFlag_VirtualMotion;
+	}
+	if (Settings.bCatmullRomHistory)
+	{
+		flags |= gpu::DenoiserFlag_CatmullRom;
+	}
+	if (Settings.bJitterCompensation)
+	{
+		flags |= gpu::DenoiserFlag_JitterCompensation;
+	}
+	if (Settings.bHistoryFix && fixFrames > 1u)
+	{
+		flags |= gpu::DenoiserFlag_HistoryFix;
+	}
+	if (Settings.bAntiLag && Settings.AntilagSensitivity > 0.0f)
+	{
+		flags |= gpu::DenoiserFlag_AntiLag;
+	}
+	if (Settings.bFireflySuppression && Settings.FireflyThreshold > 0.0f)
+	{
+		flags |= gpu::DenoiserFlag_Firefly;
+	}
+	if (Settings.bFeedbackFirstIteration)
+	{
+		flags |= gpu::DenoiserFlag_Feedback;
+	}
+	if (Settings.bFeedbackMoments)
+	{
+		flags |= gpu::DenoiserFlag_FeedbackMoments;
+	}
+	if (Settings.bAtrousRotation)
+	{
+		flags |= gpu::DenoiserFlag_AtrousRotation;
+	}
+	if (Settings.bHistoryLengthDebug)
+	{
+		flags |= gpu::DenoiserFlag_HistoryLengthDebug;
+	}
+	if (iterations == 0u)
+	{
+		flags |= gpu::DenoiserFlag_NoAtrous;
+	}
+	if (Settings.OutputSignal == 1u)
+	{
+		flags |= gpu::DenoiserFlag_OutputDiffuseOnly;
+	}
+	if (Settings.OutputSignal == 2u)
+	{
+		flags |= gpu::DenoiserFlag_OutputSpecularOnly;
+	}
+	if (Settings.OutputSignal == 3u)
+	{
+		flags |= gpu::DenoiserFlag_OutputDiffuseOnly | gpu::DenoiserFlag_OutputSpecularOnly;
+	}
 	c.Flags = flags;
 
 	Context.PushPassConstants(c);
@@ -530,15 +620,18 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	// --- 1. Temporal accumulation, anti-lag, noise estimate --------------------------------------------
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "Denoiser_Temporal");
-		for (rhi::SGpuTexture* t : { &s.Guide[prev], &s.DiffHistory[prev], &s.SpecHistory[prev], &s.Fast[prev], &s.MomentsHistory })
+		for (rhi::SGpuTexture* t :
+			{ &s.Guide[prev], &s.DiffHistory[prev], &s.SpecHistory[prev], &s.Fast[prev], &s.MomentsHistory })
 		{
 			read(*t);
 		}
 		// Last frame's outputs (firefly reference) are still in their shader-read state.
 		MakeComputeReadable(barriers, s.DiffOutput);
 		MakeComputeReadable(barriers, s.SpecOutput);
-		for (rhi::SGpuTexture* t : { &s.Guide[cur], &s.Fast[cur], &s.MomentsAccum, &s.DiffTemp[0], &s.SpecTemp[0],
-			&s.Variance, &s.HistoryLength, &s.YoungTiles, &s.AntilagTiles[0], &s.AntilagTiles[1] })
+		for (rhi::SGpuTexture* t : {
+			&s.Guide[cur], &s.Fast[cur], &s.MomentsAccum, &s.DiffTemp[0], &s.SpecTemp[0], &s.Variance,
+			&s.HistoryLength, &s.YoungTiles, &s.AntilagTiles[0], &s.AntilagTiles[1]
+		})
 		{
 			write(*t);
 		}
@@ -548,7 +641,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	// --- 2. History fix (young pixels only) -------------------------------------------------------------
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "Denoiser_HistoryFix");
-		for (rhi::SGpuTexture* t : { &s.Guide[cur], &s.Fast[cur], &s.MomentsAccum, &s.DiffTemp[0], &s.SpecTemp[0], &s.YoungTiles })
+		for (rhi::SGpuTexture* t :
+			{ &s.Guide[cur], &s.Fast[cur], &s.MomentsAccum, &s.DiffTemp[0], &s.SpecTemp[0], &s.YoungTiles })
 		{
 			read(*t);
 		}
@@ -557,7 +651,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 		if (iterations == 0u)
 		{
 			// No spatial filter: this pass writes the history and the outputs itself.
-			for (rhi::SGpuTexture* t : { &s.DiffHistory[cur], &s.SpecHistory[cur], &s.MomentsHistory, &s.DiffOutput, &s.SpecOutput })
+			for (rhi::SGpuTexture* t :
+				{ &s.DiffHistory[cur], &s.SpecHistory[cur], &s.MomentsHistory, &s.DiffOutput, &s.SpecOutput })
 			{
 				write(*t);
 			}
@@ -586,7 +681,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 		write(outSpec);
 		if (bFirst)
 		{
-			for (rhi::SGpuTexture* t : { &s.DiffTemp[1], &s.SpecTemp[1], &s.Variance, &s.AntilagTiles[0], &s.AntilagTiles[1] })
+			for (rhi::SGpuTexture* t :
+				{ &s.DiffTemp[1], &s.SpecTemp[1], &s.Variance, &s.AntilagTiles[0], &s.AntilagTiles[1] })
 			{
 				read(*t);
 			}
@@ -674,7 +770,8 @@ void CDenoiser::DrawSettingsUi (SDenoiserSettings& Edit)
 	}
 	if (Impl && Impl->Width > 0u)
 	{
-		ImGui::TextDisabled("%u x %u, %.1f MB", Impl->Width, Impl->Height, double(Impl->MemoryBytes) / (1024.0 * 1024.0));
+		ImGui::TextDisabled(
+			"%u x %u, %.1f MB", Impl->Width, Impl->Height, double(Impl->MemoryBytes) / (1024.0 * 1024.0));
 	}
 
 	ImGui::SeparatorText("Temporal accumulation");
@@ -740,27 +837,49 @@ void CDenoiser::DrawSettingsUi (SDenoiserSettings& Edit)
 void CDenoiser::ApplyConfig (const config::CConfig& Config, SDenoiserSettings& Out)
 {
 	SDenoiserSettings& s = Out;
-	const std::pair<const char*, bool*> bools[] = { { "Enabled", &s.bEnabled }, { "DenoiseDiffuse", &s.bDenoiseDiffuse }, { "DenoiseSpecular", &s.bDenoiseSpecular },
-		{ "HistoryFix", &s.bHistoryFix }, { "AntiLag", &s.bAntiLag }, { "FireflySuppression", &s.bFireflySuppression },
-		{ "VirtualMotionSpecular", &s.bVirtualMotionSpecular }, { "CatmullRomHistory", &s.bCatmullRomHistory },
-		{ "JitterCompensation", &s.bJitterCompensation }, { "FeedbackFirstIteration", &s.bFeedbackFirstIteration },
-		{ "AtrousRotation", &s.bAtrousRotation }, { "HistoryLengthDebug", &s.bHistoryLengthDebug },
-		{ "FeedbackMoments", &s.bFeedbackMoments } };
+	const std::pair<const char*, bool*> bools[] = {
+		{ "Enabled", &s.bEnabled },
+		{ "DenoiseDiffuse", &s.bDenoiseDiffuse },
+		{ "DenoiseSpecular", &s.bDenoiseSpecular },
+		{ "HistoryFix", &s.bHistoryFix },
+		{ "AntiLag", &s.bAntiLag },
+		{ "FireflySuppression", &s.bFireflySuppression },
+		{ "VirtualMotionSpecular", &s.bVirtualMotionSpecular },
+		{ "CatmullRomHistory", &s.bCatmullRomHistory },
+		{ "JitterCompensation", &s.bJitterCompensation },
+		{ "FeedbackFirstIteration", &s.bFeedbackFirstIteration },
+		{ "AtrousRotation", &s.bAtrousRotation },
+		{ "HistoryLengthDebug", &s.bHistoryLengthDebug },
+		{ "FeedbackMoments", &s.bFeedbackMoments }
+	};
 	const std::pair<const char*, uint32*> uints[] = {
 		{ "MaxHistoryLength", &s.MaxHistoryLength }, { "MaxFastHistoryLength", &s.MaxFastHistoryLength },
 		{ "AtrousIterations", &s.AtrousIterations }, { "HistoryFixFrames", &s.HistoryFixFrames },
 		{ "HistoryDebugSignal", &s.HistoryDebugSignal }, { "OutputSignal", &s.OutputSignal },
-		{ "DebugInputScaleFrame", &s.DebugInputScaleFrame } };
-	const std::pair<const char*, float*> floats[] = { { "AntilagSigma", &s.AntilagSigma }, { "PhiNormal", &s.PhiNormal }, { "PhiDepth", &s.PhiDepth },
-		{ "PhiLuminanceDiffuse", &s.PhiLuminanceDiffuse }, { "PhiLuminanceSpecular", &s.PhiLuminanceSpecular },
-		{ "DisocclusionThreshold", &s.DisocclusionThreshold }, { "ReprojectionNormalAngle", &s.ReprojectionNormalAngle },
-		{ "SpecularParallaxScale", &s.SpecularParallaxScale }, { "MomentsMinAlpha", &s.MomentsMinAlpha },
-		{ "HistoryFixRadius", &s.HistoryFixRadius }, { "AntilagSensitivity", &s.AntilagSensitivity },
-		{ "FireflyThreshold", &s.FireflyThreshold }, { "SpecularLobeFraction", &s.SpecularLobeFraction },
-		{ "LuminanceFloor", &s.LuminanceFloor }, { "SpecularNoiseTarget", &s.SpecularNoiseTarget },
+		{ "DebugInputScaleFrame", &s.DebugInputScaleFrame }
+	};
+	const std::pair<const char*, float*> floats[] = {
+		{ "AntilagSigma", &s.AntilagSigma },
+		{ "PhiNormal", &s.PhiNormal },
+		{ "PhiDepth", &s.PhiDepth },
+		{ "PhiLuminanceDiffuse", &s.PhiLuminanceDiffuse },
+		{ "PhiLuminanceSpecular", &s.PhiLuminanceSpecular },
+		{ "DisocclusionThreshold", &s.DisocclusionThreshold },
+		{ "ReprojectionNormalAngle", &s.ReprojectionNormalAngle },
+		{ "SpecularParallaxScale", &s.SpecularParallaxScale },
+		{ "MomentsMinAlpha", &s.MomentsMinAlpha },
+		{ "HistoryFixRadius", &s.HistoryFixRadius },
+		{ "AntilagSensitivity", &s.AntilagSensitivity },
+		{ "FireflyThreshold", &s.FireflyThreshold },
+		{ "SpecularLobeFraction", &s.SpecularLobeFraction },
+		{ "LuminanceFloor", &s.LuminanceFloor },
+		{ "SpecularNoiseTarget", &s.SpecularNoiseTarget },
 		{ "DebugInputScale", &s.DebugInputScale },
-		{ "SpecularNoiseRadius", &s.SpecularNoiseRadius }, { "SpecularHitTolerance", &s.SpecularHitTolerance },
-		{ "RoughnessFraction", &s.RoughnessFraction }, { "SpecularFootprintScale", &s.SpecularFootprintScale } };
+		{ "SpecularNoiseRadius", &s.SpecularNoiseRadius },
+		{ "SpecularHitTolerance", &s.SpecularHitTolerance },
+		{ "RoughnessFraction", &s.RoughnessFraction },
+		{ "SpecularFootprintScale", &s.SpecularFootprintScale }
+	};
 	for (const auto& [key, value] : bools)
 	{
 		*value = Config.Get("Denoiser", key, *value);

@@ -34,18 +34,22 @@ inline assets::HAsset LoadNowWithin (assets::CStreamableManager& Manager, assets
 		return {};
 	}
 	assets::SLoadingPhaseScope phase = Manager.BeginLoadingPhase("LoadNowWithin");
-	assets::CStreamableHandle request = Manager.Request(std::span<const assets::SAssetId64>(&Id, 1u), assets::ELoadPriority::High);
+	assets::CStreamableHandle request =
+		Manager.Request(std::span<const assets::SAssetId64>(&Id, 1u), assets::ELoadPriority::High);
 	if (!phase.End(Seconds))
 	{
-		ADD_FAILURE() << "the load of asset " << FString::Format("{:016x}", Id.Value).CStr() << " did not complete within " << Seconds
-			<< " s (or its wait could not progress)";
+		ADD_FAILURE() << "the load of asset " << FString::Format("{:016x}", Id.Value).CStr()
+			<< " did not complete within " << Seconds << " s (or its wait could not progress)";
 		return {};
 	}
 	return request.GetSlot(0u);
 }
 
 template <typename T>
-assets::TAssetPtr<T> LoadNowWithin (assets::CStreamableManager& Manager, const assets::TSoftAssetRef<T>& Ref, double Seconds)
+assets::TAssetPtr<T> LoadNowWithin (
+	assets::CStreamableManager& Manager,
+	const assets::TSoftAssetRef<T>& Ref,
+	double Seconds)
 {
 	return assets::TAssetPtr<T>::FromSlot(LoadNowWithin(Manager, Ref.Id, Seconds));
 }

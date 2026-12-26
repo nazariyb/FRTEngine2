@@ -28,6 +28,7 @@ struct SFinalizeState
 	std::vector<SAssetId64> Imports;
 };
 
+
 EDecodeResult FailDecode (SDecodeOutput& Out, uint32 Code, FString Text)
 {
 	Out.ErrorCode = Code;
@@ -37,7 +38,11 @@ EDecodeResult FailDecode (SDecodeOutput& Out, uint32 Code, FString Text)
 
 // The cooked bytes of row Index of RowCount (rows not in place) behind the offset table at RowsOffset, of a payload
 // ReadTablePayloadHeader checked once (Decode): O(1), so no Finalize step re-reads the payload.
-std::span<const uint8> GetCookedRow (std::span<const uint8> Payload, uint32 RowsOffset, uint32 RowCount, uint32 Index) noexcept
+std::span<const uint8> GetCookedRow (
+	std::span<const uint8> Payload,
+	uint32 RowsOffset,
+	uint32 RowCount,
+	uint32 Index) noexcept
 {
 	const uint64 base = RowsOffset + (static_cast<uint64>(RowCount) + 1u) * 4u;
 	const uint64 begin = ReadCookedLe(Payload, RowsOffset + static_cast<uint64>(Index) * 4u, 4u);
@@ -87,9 +92,9 @@ public:
 		Info.DocumentBuilder = "DataTable";
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
@@ -98,19 +103,24 @@ public:
 		SCookedDataView view;
 		STablePayloadHeader table;
 		FString error;
-		if (!ReadCookedDataChunk(In.Chunks[0].GetBytes(), view, &error) || !ReadTablePayloadHeader(view.Payload, table, &error))
+		if (!ReadCookedDataChunk(In.Chunks[0].GetBytes(), view, &error)
+			|| !ReadTablePayloadHeader(view.Payload, table, &error))
 		{
 			return FailDecode(Out, Load001, std::move(error));
 		}
-		if (view.Header.TypeVersion != DataTableTypeVersion || view.Header.TypeId != GetCookedTypeId(reflect::core_types::DataTableName))
+		if (view.Header.TypeVersion != DataTableTypeVersion
+			|| view.Header.TypeId != GetCookedTypeId(reflect::core_types::DataTableName))
 		{
-			return FailDecode(Out, Load001, FString::Format("the header is not frt.DataTable's of layout version {}", DataTableTypeVersion));
+			return FailDecode(
+				Out, Load001,
+				FString::Format("the header is not frt.DataTable's of layout version {}", DataTableTypeVersion));
 		}
 		if (view.Header.SchemaHash != table.SchemaHash || view.Header.LayoutHash != table.LayoutHash)
 		{
 			return FailDecode(Out, Load001, FString("the header's hashes disagree with the table's"));
 		}
-		const reflect::STypeInfo* const row = In.RowType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(In.RowType) : nullptr;
+		const reflect::STypeInfo* const row =
+			In.RowType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(In.RowType) : nullptr;
 		if (row == nullptr)
 		{
 			if (table.RowCount != 0u)
@@ -126,12 +136,15 @@ public:
 			}
 			if (table.SchemaHash != GetCookedHashPrefix(row->Schema.SchemaHashCook))
 			{
-				return FailDecode(Out, Load001, FString::Format("the table was cooked for another schema of {} (rebuild it)", row->Name));
+				return FailDecode(
+					Out, Load001,
+					FString::Format("the table was cooked for another schema of {} (rebuild it)", row->Name));
 			}
 		}
 		for (uint32 i = 0u; i < table.RowCount + table.PinnedCount; ++i)
 		{
-			const uint64 at = i < table.RowCount ? table.IdsOffset + static_cast<uint64>(i) * TableIdEntryBytes
+			const uint64 at = i < table.RowCount
+				? table.IdsOffset + static_cast<uint64>(i) * TableIdEntryBytes
 				: table.PinnedOffset + static_cast<uint64>(i - table.RowCount) * TableIdEntryBytes;
 			if (ReadCookedLe(view.Payload, at + 8u, 4u) >= table.RowCount)
 			{
@@ -143,7 +156,8 @@ public:
 		// the rows built here. Its blocks become the payload's: counted as a payload (of the slot's asset type and set).
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
 		const SAssetHeapTag payloadTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet };
-		SAssetHeapBlock self = heap.Allocate(sizeof(CDataTable), alignof(CDataTable) < 16u ? 16u : alignof(CDataTable), payloadTag);
+		SAssetHeapBlock self =
+			heap.Allocate(sizeof(CDataTable), alignof(CDataTable) < 16u ? 16u : alignof(CDataTable), payloadTag);
 		if (!self.IsValid())
 		{
 			return FailDecode(Out, Load001, FString("no memory for the table"));
@@ -167,9 +181,13 @@ public:
 		};
 		if (table.RowCount != 0u && (table.Flags & TableRowsInPlace) != 0u)
 		{
-			if (table.LayoutHash != GetCookedHashPrefix(row->Schema.LayoutHash) || table.RowStride != row->Size || table.RowAlignment != row->Alignment)
+			if (table.LayoutHash != GetCookedHashPrefix(row->Schema.LayoutHash) || table.RowStride != row->Size
+				|| table.RowAlignment != row->Alignment)
 			{
-				return fail(Load001, FString::Format("the table's rows were cooked for another memory layout of {} (rebuild it)", row->Name));
+				return fail(
+					Load001,
+					FString::Format(
+						"the table's rows were cooked for another memory layout of {} (rebuild it)", row->Name));
 			}
 			result->bInPlace = true;
 			result->Stride = table.RowStride;
@@ -178,12 +196,14 @@ public:
 			if (reinterpret_cast<uintptr_t>(result->Rows) % row->Alignment != 0u)
 			{
 				// A block aligned below the rows' alignment (the chunk's is the reader's choice): one copy, still no row built.
-				SAssetHeapBlock copy = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, CookedPayloadAlignment, payloadTag);
+				SAssetHeapBlock copy =
+					heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, CookedPayloadAlignment, payloadTag);
 				if (!copy.IsValid())
 				{
 					return fail(Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
 				}
-				std::copy_n(result->Rows, static_cast<size_t>(table.RowCount) * row->Size, static_cast<uint8*>(copy.GetData()));
+				std::copy_n(
+					result->Rows, static_cast<size_t>(table.RowCount) * row->Size, static_cast<uint8*>(copy.GetData()));
 				result->RowsBlock = std::move(copy);
 				result->Rows = static_cast<const uint8*>(result->RowsBlock.GetData());
 			}
@@ -192,14 +212,17 @@ public:
 		{
 			// One block of RowCount rows; a worker-constructible row type without references is built and read into it here,
 			// any other in Finalize (TLSF, or references to resolve, decision 22).
-			result->RowsBlock = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, row->Alignment < 16u ? 16u : row->Alignment, payloadTag);
+			result->RowsBlock = heap.Allocate(
+				static_cast<uint64>(table.RowCount) * row->Size, row->Alignment < 16u ? 16u : row->Alignment,
+				payloadTag);
 			if (!result->RowsBlock.IsValid())
 			{
 				return fail(Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
 			}
 			result->Rows = static_cast<const uint8*>(result->RowsBlock.GetData());
 			result->Stride = row->Size;
-			if (row->bWorkerConstructible && !row->bHasRefs && row->bBound && row->Desc != nullptr && row->Desc->Construct != nullptr)
+			if (row->bWorkerConstructible && !row->bHasRefs && row->bBound && row->Desc != nullptr
+				&& row->Desc->Construct != nullptr)
 			{
 				uint8* const data = static_cast<uint8*>(result->RowsBlock.GetData());
 				for (uint32 i = 0u; i < table.RowCount; ++i)
@@ -207,11 +230,16 @@ public:
 					void* const object = data + static_cast<size_t>(i) * row->Size;
 					row->Desc->Construct(object);
 					++result->Constructed;
-					const std::span<const uint8> bytes = GetCookedRow(view.Payload, table.RowsOffset, table.RowCount, i);
+					const std::span<const uint8> bytes =
+						GetCookedRow(view.Payload, table.RowsOffset, table.RowCount, i);
 					if (reflect::ReadCooked(row->Id, bytes, object, {}) != bytes.size())
 					{
-						return fail(Load004, FString::Format("row {} of the table does not read as {} (an import index outside its table, or "
-							"bytes the type cannot take)", i, row->Name));
+						return fail(
+							Load004,
+							FString::Format(
+								"row {} of the table does not read as {} (an import index outside its table, or "
+								"bytes the type cannot take)",
+								i, row->Name));
 					}
 				}
 			}
@@ -222,7 +250,7 @@ public:
 		return EDecodeResult::Ok;
 	}
 
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		CDataTable* table = static_cast<CDataTable*>(InOutPayload);
 		if (table == nullptr)
@@ -243,7 +271,8 @@ public:
 				SCookedDataView view;
 				if (!ReadCookedDataChunk(table->HeaderBlock.GetBytes(), view))
 				{
-					return FailTable(Context, table, InOutPayload, Load001, FString("the decoded table's header does not read"));
+					return FailTable(
+						Context, table, InOutPayload, Load001, FString("the decoded table's header does not read"));
 				}
 				auto state = std::make_unique<SFinalizeState>();
 				detail::ResolveCookedImports(Context, view, state->Imports);
@@ -258,12 +287,16 @@ public:
 		const reflect::STypeInfo* const row = reflect::CTypeRegistry::Get().Get(table->RowType);
 		if (row == nullptr || !row->bBound || row->Desc == nullptr || row->Desc->Construct == nullptr)
 		{
-			return FailTable(Context, table, InOutPayload, Load001, FString::Format("the table's row type {} cannot be constructed",
-				row != nullptr ? row->Name : FStringView("(unregistered)")));
+			return FailTable(
+				Context, table, InOutPayload, Load001,
+				FString::Format(
+					"the table's row type {} cannot be constructed",
+					row != nullptr ? row->Name : FStringView("(unregistered)")));
 		}
 		const SFinalizeState& state = *static_cast<const SFinalizeState*>(table->Finalizing);
 		uint8* const rows = static_cast<uint8*>(table->RowsBlock.GetData());
-		const uint32 stepEnd = Context.bDeterministic ? std::min(table->Count, table->Constructed + TableRowsPerStep) : table->Count;
+		const uint32 stepEnd =
+			Context.bDeterministic ? std::min(table->Count, table->Constructed + TableRowsPerStep) : table->Count;
 		uint32 built = 0u;
 		while (table->Constructed < stepEnd)
 		{
@@ -274,11 +307,16 @@ public:
 			const std::span<const uint8> bytes = GetCookedRow(table->Payload, table->RowsOffset, table->Count, index);
 			if (reflect::ReadCooked(row->Id, bytes, object, state.Imports) != bytes.size())
 			{
-				return FailTable(Context, table, InOutPayload, Load004, FString::Format("row '{}' of the table does not read as {} (an import index "
-					"outside its table of {}, or bytes the type cannot take)", table->GetKey(index), row->Name, state.Imports.size()));
+				return FailTable(
+					Context, table, InOutPayload, Load004,
+					FString::Format(
+						"row '{}' of the table does not read as {} (an import index "
+						"outside its table of {}, or bytes the type cannot take)",
+						table->GetKey(index), row->Name, state.Imports.size()));
 			}
 			++built;
-			if (!Context.bDeterministic && Context.DeadlineSeconds > 0.0 && built >= TableMinRowsPerStep && built % TableMinRowsPerStep == 0u
+			if (!Context.bDeterministic && Context.DeadlineSeconds > 0.0 && built >= TableMinRowsPerStep
+				&& built % TableMinRowsPerStep == 0u
 				&& platform::TimestampToSeconds(platform::ReadTimestamp()) >= Context.DeadlineSeconds)
 			{
 				break;
@@ -293,7 +331,7 @@ public:
 		return EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, SUnloadContext& /*Context*/) const override
+	virtual void Unload (void* Payload, SUnloadContext& /*Context*/) const override
 	{
 		if (Payload != nullptr)
 		{
@@ -301,7 +339,10 @@ public:
 		}
 	}
 
-	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId RowType) const override
+	virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId RowType) const override
 	{
 		std::unique_ptr<CDataTable>& table = GetPlaceholders()[RowType];
 		if (table == nullptr)
@@ -311,15 +352,20 @@ public:
 		return table.get();
 	}
 
-	IResidencyPool* GetPool () const override { return GetDataTypesPool(); }
+	virtual IResidencyPool* GetPool () const override { return GetDataTypesPool(); }
 
-	uint64 GetReloadCost (const void* Payload) const override
+	virtual uint64 GetReloadCost (const void* Payload) const override
 	{
 		return Payload != nullptr ? static_cast<const CDataTable*>(Payload)->GetResidentBytes() : 0u;
 	}
 
 private:
-	static EFinalizeResult FailTable (SFinalizeContext& Context, CDataTable* Table, void*& InOutPayload, uint32 Code, FString Text)
+	static EFinalizeResult FailTable (
+		SFinalizeContext& Context,
+		CDataTable* Table,
+		void*& InOutPayload,
+		uint32 Code,
+		FString Text)
 	{
 		Destroy(Table);
 		InOutPayload = nullptr;
@@ -332,7 +378,8 @@ private:
 	{
 		if (!Table->bInPlace && Table->RowsBlock.IsValid())
 		{
-			DestroyRows(Table->RowType, static_cast<uint8*>(Table->RowsBlock.GetData()), Table->Stride, Table->Constructed);
+			DestroyRows(
+				Table->RowType, static_cast<uint8*>(Table->RowsBlock.GetData()), Table->Stride, Table->Constructed);
 		}
 		delete static_cast<SFinalizeState*>(Table->Finalizing);
 		Table->Finalizing = nullptr;

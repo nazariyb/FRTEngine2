@@ -52,22 +52,31 @@ constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
 {
 	switch (Section)
 	{
-	case ESnapshotSection::Assets: return AssetsLayoutVersion;
-	case ESnapshotSection::Deps: return DepsLayoutVersion;
-	case ESnapshotSection::Aliases: return AliasesLayoutVersion;
-	case ESnapshotSection::TypeTables: return TypeTablesLayoutVersion;
-	default: return SectionLayoutVersion;
+		case ESnapshotSection::Assets: return AssetsLayoutVersion;
+		case ESnapshotSection::Deps: return DepsLayoutVersion;
+		case ESnapshotSection::Aliases: return AliasesLayoutVersion;
+		case ESnapshotSection::TypeTables: return TypeTablesLayoutVersion;
+		default: return SectionLayoutVersion;
 	}
 }
 
-constexpr std::array<ESnapshotSection, 17u> SectionOrder = { ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files,
-	ESnapshotSection::RuleFiles, ESnapshotSection::Assets, ESnapshotSection::SubEntry, ESnapshotSection::Labels, ESnapshotSection::Types,
-	ESnapshotSection::TypeTables, ESnapshotSection::Deps, ESnapshotSection::Aliases, ESnapshotSection::FormerPaths, ESnapshotSection::Metas,
-	ESnapshotSection::Tombstones, ESnapshotSection::Problems };
+constexpr std::array<ESnapshotSection, 17u> SectionOrder = {
+	ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders,
+	ESnapshotSection::Files, ESnapshotSection::RuleFiles, ESnapshotSection::Assets, ESnapshotSection::SubEntry,
+	ESnapshotSection::Labels, ESnapshotSection::Types, ESnapshotSection::TypeTables, ESnapshotSection::Deps,
+	ESnapshotSection::Aliases, ESnapshotSection::FormerPaths, ESnapshotSection::Metas, ESnapshotSection::Tombstones,
+	ESnapshotSection::Problems
+};
 
-constexpr size_t SectionSlot (ESnapshotSection Section) noexcept { return static_cast<size_t>(Section) - 1u; }
+constexpr size_t SectionSlot (ESnapshotSection Section) noexcept
+{
+	return static_cast<size_t>(Section) - 1u;
+}
 
-[[nodiscard]] size_t AlignUp16 (size_t Value) noexcept { return (Value + 15u) & ~size_t(15u); }
+[[nodiscard]] size_t AlignUp16 (size_t Value) noexcept
+{
+	return (Value + 15u) & ~size_t(15u);
+}
 
 // The record type a stored type name names in this process (FormerTypeNames honoured; bound, not a released stub);
 // InvalidTypeId when it lacks one.
@@ -79,21 +88,23 @@ reflect::TypeId FindRecordType (FStringView TypeName) noexcept
 
 // Tag values per key type: numbers and references as 8 bytes, bools and enums as varints, Name and String
 // as indices into NAMES / STRINGS.
-enum class EValueForm : uint8 { Fixed, Varint, Name, String };
+enum class EValueForm : uint8
+{
+	Fixed,
+	Varint,
+	Name,
+	String
+};
 
 EValueForm GetValueForm (ETagType Type) noexcept
 {
 	switch (Type)
 	{
-	case ETagType::Bool:
-	case ETagType::Enum:
-		return EValueForm::Varint;
-	case ETagType::Name:
-		return EValueForm::Name;
-	case ETagType::String:
-		return EValueForm::String;
-	default:
-		return EValueForm::Fixed;
+		case ETagType::Bool:
+		case ETagType::Enum: return EValueForm::Varint;
+		case ETagType::Name: return EValueForm::Name;
+		case ETagType::String: return EValueForm::String;
+		default: return EValueForm::Fixed;
 	}
 }
 
@@ -123,34 +134,41 @@ size_t EstimateSectionBytes (const SRegistryImage& Image, ESnapshotSection Secti
 	};
 	switch (Section)
 	{
-	case ESnapshotSection::Strings: return textBytes(Image.Strings);
-	case ESnapshotSection::Names: return textBytes(Image.Names);
-	case ESnapshotSection::Folders: return 16u + Image.Folders.size() * 13u;
-	case ESnapshotSection::Files: return 16u + Image.Files.size() * 96u;
-	case ESnapshotSection::Assets: return textBytes(Image.ImporterNames) + Image.Records.size() * 81u + Image.FormerNames.size() * 15u;
-	case ESnapshotSection::SubEntry: return 16u + Image.SubEntries.size() * 26u;
-	case ESnapshotSection::Labels: return 16u + Image.Labels.size() * 5u;
-	case ESnapshotSection::Deps: return 32u + Image.Edges.size() * 48u + Image.Companions.size() * 5u + Image.Bundles.size() * 25u;
-	case ESnapshotSection::TypeTables:
-		return 64u + Image.Tags.size() * 15u + (Image.Records.size() + Image.SubEntries.size()) * 6u + Image.TypeNames.size() * 96u;
-	case ESnapshotSection::Tombstones: return 16u + Image.Tombstones.size() * 72u;
-	case ESnapshotSection::Metas:
-	{
-		size_t blocks = 0u;
-		for (const std::shared_ptr<const SMetaBlock>& block : Image.MetaBlocks)
+		case ESnapshotSection::Strings: return textBytes(Image.Strings);
+		case ESnapshotSection::Names: return textBytes(Image.Names);
+		case ESnapshotSection::Folders: return 16u + Image.Folders.size() * 13u;
+		case ESnapshotSection::Files: return 16u + Image.Files.size() * 96u;
+		case ESnapshotSection::Assets:
+			return textBytes(Image.ImporterNames) + Image.Records.size() * 81u + Image.FormerNames.size() * 15u;
+		case ESnapshotSection::SubEntry: return 16u + Image.SubEntries.size() * 26u;
+		case ESnapshotSection::Labels: return 16u + Image.Labels.size() * 5u;
+		case ESnapshotSection::Deps:
+			return 32u + Image.Edges.size() * 48u + Image.Companions.size() * 5u + Image.Bundles.size() * 25u;
+		case ESnapshotSection::TypeTables:
+			return 64u + Image.Tags.size() * 15u + (Image.Records.size() + Image.SubEntries.size()) * 6u
+				+ Image.TypeNames.size() * 96u;
+		case ESnapshotSection::Tombstones: return 16u + Image.Tombstones.size() * 72u;
+		case ESnapshotSection::Metas:
 		{
-			blocks += block->Size + 8u;
+			size_t blocks = 0u;
+			for (const std::shared_ptr<const SMetaBlock>& block : Image.MetaBlocks)
+			{
+				blocks += block->Size + 8u;
+			}
+			return 32u + Image.Metas.size() * 36u + blocks;
 		}
-		return 32u + Image.Metas.size() * 36u + blocks;
-	}
-	default: return 256u;
+		default: return 256u;
 	}
 }
 
 // A list few records have: how many records do, then each of them by record index, increasing, with its count and its
 // entries (AppendEntry writes the one at an index of the image's pool).
 template <typename TAppend>
-void AppendSparse (CFastByteWriter& Out, const std::vector<SImageRecord>& Records, SPoolRange SImageRecord::* Range, TAppend&& AppendEntry)
+void AppendSparse (
+	CFastByteWriter& Out,
+	const std::vector<SImageRecord>& Records,
+	SPoolRange SImageRecord::* Range,
+	TAppend&& AppendEntry)
 {
 	uint32 count = 0u;
 	for (const SImageRecord& record : Records)
@@ -187,7 +205,8 @@ void EncodeMetas (const SRegistryImage& Image, CFastByteWriter& out)
 	const size_t blockCount = Image.MetaBlocks.size();
 	const auto inBlock = [&] (const SImageMetaCopy& Copy)
 	{
-		return Copy.Block < blockCount && static_cast<uint64>(Copy.Offset) + Copy.Size <= Image.MetaBlocks[Copy.Block]->RawSize;
+		return Copy.Block < blockCount
+			&& static_cast<uint64>(Copy.Offset) + Copy.Size <= Image.MetaBlocks[Copy.Block]->RawSize;
 	};
 	std::vector<uint64> live(blockCount, 0u);
 	for (const SImageMetaCopy& copy : Image.Metas)
@@ -213,7 +232,7 @@ void EncodeMetas (const SRegistryImage& Image, CFastByteWriter& out)
 	entries.reserve(Image.Metas.size());
 	std::vector<uint32> keptAs(blockCount, ~0u);
 	std::vector<std::vector<uint8>> raws(blockCount);   // the blocks packed anew, decompressed when first needed
-	std::vector<uint8> rawState(blockCount, 0u);         // 0 not read, 1 read, 2 failed
+	std::vector<uint8> rawState(blockCount, 0u);        // 0 not read, 1 read, 2 failed
 	std::vector<uint8> pending;
 	uint32 pendingBlock = ~0u;
 	const auto flush = [&]
@@ -242,7 +261,8 @@ void EncodeMetas (const SRegistryImage& Image, CFastByteWriter& out)
 			if (keptAs[copy.Block] == ~0u)
 			{
 				keptAs[copy.Block] = static_cast<uint32>(blocks.size());
-				blocks.push_back(SOutBlock { Image.MetaBlocks[copy.Block].get(), {}, Image.MetaBlocks[copy.Block]->RawSize });
+				blocks.push_back(
+					SOutBlock { Image.MetaBlocks[copy.Block].get(), {}, Image.MetaBlocks[copy.Block]->RawSize });
 			}
 			entries.push_back(SOutEntry { &copy, SMetaBytesRef { keptAs[copy.Block], copy.Offset, copy.Size } });
 			continue;
@@ -268,7 +288,10 @@ void EncodeMetas (const SRegistryImage& Image, CFastByteWriter& out)
 			pendingBlock = static_cast<uint32>(blocks.size());
 			blocks.emplace_back();
 		}
-		entries.push_back(SOutEntry { &copy, SMetaBytesRef { pendingBlock, static_cast<uint32>(pending.size()), static_cast<uint32>(bytes.size()) } });
+		entries.push_back(SOutEntry {
+			&copy,
+			SMetaBytesRef { pendingBlock, static_cast<uint32>(pending.size()), static_cast<uint32>(bytes.size()) }
+		});
 		pending.insert(pending.end(), bytes.begin(), bytes.end());
 	}
 	flush();
@@ -295,7 +318,8 @@ void EncodeMetas (const SRegistryImage& Image, CFastByteWriter& out)
 	out.Varint(blocks.size());
 	for (const SOutBlock& block : blocks)
 	{
-		const std::span<const uint8> frame = block.Kept != nullptr ? std::span<const uint8>(block.Kept->Data.get(), block.Kept->Size)
+		const std::span<const uint8> frame = block.Kept != nullptr
+			? std::span<const uint8>(block.Kept->Data.get(), block.Kept->Size)
 			: std::span<const uint8>(block.Frame);
 		out.Varint(block.RawSize);
 		out.Varint(frame.size());
@@ -308,351 +332,363 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 	out.Reserve(EstimateSectionBytes(Image, Section));
 	switch (Section)
 	{
-	case ESnapshotSection::Mounts:
-		out.Varint(Image.Mounts.size());
-		for (const SImageMount& mount : Image.Mounts)
-		{
-			out.Text(mount.Name);
-			out.Varint(mount.Id);
-			out.U8(mount.bCaseSensitive ? 1u : 0u);
-		}
-		break;
-	case ESnapshotSection::Strings:
-		AppendTextTable(out, Image.Strings);
-		break;
-	case ESnapshotSection::Names:
-		AppendTextTable(out, Image.Names);
-		break;
-	case ESnapshotSection::Folders:
-		out.Varint(Image.Folders.size());
-		for (const SImageFolder& folder : Image.Folders)
-		{
-			out.Varint(folder.Mount);
-			out.OptionalIndex(folder.Parent);
-			out.Varint(folder.Name);
-		}
-		break;
-	case ESnapshotSection::Files:
-		// Each file starts with Folder << 1 and its leaf name, or a meta of an earlier file with MetaSource << 1 | 1 and
-		// nothing else of its path (layout 3).
-		out.Varint(Image.Files.size());
-		for (const SImageFile& file : Image.Files)
-		{
-			if (file.MetaSource != ~0u)
+		case ESnapshotSection::Mounts:
+			out.Varint(Image.Mounts.size());
+			for (const SImageMount& mount : Image.Mounts)
 			{
-				out.Varint((uint64(file.MetaSource) << 1u) | 1u);
+				out.Text(mount.Name);
+				out.Varint(mount.Id);
+				out.U8(mount.bCaseSensitive ? 1u : 0u);
 			}
-			else
+			break;
+		case ESnapshotSection::Strings: AppendTextTable(out, Image.Strings); break;
+		case ESnapshotSection::Names: AppendTextTable(out, Image.Names); break;
+		case ESnapshotSection::Folders:
+			out.Varint(Image.Folders.size());
+			for (const SImageFolder& folder : Image.Folders)
 			{
-				out.Varint(uint64(file.Folder) << 1u);
-				out.Varint(file.LeafName);
+				out.Varint(folder.Mount);
+				out.OptionalIndex(folder.Parent);
+				out.Varint(folder.Name);
 			}
-			out.Varint(file.Size);
-			out.SignedVarint(file.MTime);
-			out.Identity(file.Identity);
-			out.Hash(file.ContentHash);
-			out.LittleEndian(file.MetaHash, 8u);
-			out.Enum(file.Class);
-			out.Enum(file.MetaState);
-		}
-		break;
-	case ESnapshotSection::RuleFiles:
-		out.Varint(Image.RuleFiles.size());
-		for (const SImageRuleFile& ruleFile : Image.RuleFiles)
-		{
-			out.Varint(ruleFile.Mount);
-			out.OptionalIndex(ruleFile.Folder);
-			out.LittleEndian(ruleFile.RulesHash, 8u);
-		}
-		break;
-	case ESnapshotSection::Assets:
-		// The importer-name table first (only ASSETS refers to it), then the records. A record's labels,
-		// sub-entries, edges and companions follow its predecessor's in their sections: counts only. Last the former names
-		// of the records that have any.
-		AppendTextTable(out, Image.ImporterNames);
-		out.Varint(Image.Records.size());
-		for (const SImageRecord& record : Image.Records)
-		{
-			out.Varint(record.File);
-			out.Guid(record.Guid);
-			out.Varint(record.Type);
-			out.Varint(record.AssetType);
-			out.OptionalIndex(record.Importer == 0xFFFFu ? ~0u : record.Importer);
-			out.Flags(record.Flags);
-			out.Enum(record.CookRule);
-			out.Varint(record.Chunk);
-			out.OptionalIndex(record.PrimaryName);
-			out.Enum(record.ImportStatus);
-			out.LittleEndian(record.AnalyzeStamp, 8u);
-			out.OptionalIndex(record.RowType == 0xFFFFu ? ~0u : record.RowType);
-			out.Varint(record.Labels.Count);
-			out.Varint(record.SubEntries.Count);
-			out.Varint(record.Edges.Count);
-			out.Varint(record.Companions.Count);
-		}
-		AppendSparse(out, Image.Records, &SImageRecord::FormerNames, [&] (uint32 Index) { out.Varint(Image.FormerNames[Index]); });
-		break;
-	case ESnapshotSection::SubEntry:
-		out.Varint(Image.SubEntries.size());
-		for (const SImageSubEntry& sub : Image.SubEntries)
-		{
-			out.Varint(sub.Label);
-			out.LittleEndian(sub.SubId, 8u);
-			out.Varint(sub.Type);
-			out.Flags(sub.Flags);
-		}
-		break;
-	case ESnapshotSection::Labels:
-		out.Varint(Image.Labels.size());
-		for (const uint32 label : Image.Labels)
-		{
-			out.Varint((static_cast<uint64>(label & ~RuleLabelBit) << 1u) | ((label & RuleLabelBit) != 0u ? 1u : 0u));
-		}
-		break;
-	case ESnapshotSection::Types:
-		AppendTextTable(out, Image.TypeNames);
-		break;
-	case ESnapshotSection::Deps:
-		out.Varint(Image.Edges.size());
-		for (const SImageEdge& edge : Image.Edges)
-		{
-			// The target's kind: 0 a path, 1 an id (its hint in TargetPath), 2 a name (M5, ETargetKind::Name).
-			out.LittleEndian(edge.FromSub, 8u);
-			out.U8(edge.bNameTarget ? 2u : (edge.Target.IsValid() ? 1u : 0u));
-			if (!edge.bNameTarget && edge.Target.IsValid())
+			break;
+		case ESnapshotSection::Files:
+			// Each file starts with Folder << 1 and its leaf name, or a meta of an earlier file with MetaSource << 1 | 1 and
+			// nothing else of its path (layout 3).
+			out.Varint(Image.Files.size());
+			for (const SImageFile& file : Image.Files)
 			{
-				out.Guid(edge.Target.Guid);
-				out.LittleEndian(edge.Target.SubId, 8u);
-			}
-			out.OptionalIndex(edge.TargetPath);
-			out.Flags(edge.Flags);
-			out.OptionalIndex(edge.FieldPath);
-			out.OptionalIndex(edge.ExpectedType == 0xFFFFu ? ~0u : edge.ExpectedType);
-		}
-		out.Varint(Image.Companions.size());
-		for (const uint32 companion : Image.Companions)
-		{
-			out.Varint(companion);
-		}
-		AppendSparse(out, Image.Records, &SImageRecord::Bundles, [&] (uint32 Index)
-		{
-			const SImageBundle& bundle = Image.Bundles[Index];
-			out.Varint(bundle.Bundle);
-			out.OptionalIndex(bundle.FieldPath);
-			out.Varint(bundle.Edge);
-		});
-		break;
-	case ESnapshotSection::Problems:
-		out.Varint(Image.Problems.size());
-		for (const SImageProblems& problems : Image.Problems)
-		{
-			out.Varint(problems.Subject);
-			out.Enum(problems.Source);
-			out.Append([&] (std::vector<uint8>& Bytes) { AppendDiagnostics(Bytes, problems.Diagnostics); });
-		}
-		break;
-	case ESnapshotSection::TypeTables:
-	{
-		/**
-		 * One table per known type that gathers something from its fields (HasGatheredFields: keys, or references alone) and
-		 * that some record or sub-entry of the image has (a table with no keys or no rows too, so "no table" always means
-		 * "lost"): its name, TagSchemaHash, its (configuration id, CodeStamp)
-		 * pairs (layout 5, decision 9: the image's, AppendTypeStamps), then its payload framed with its own size and
-		 * checksum, so one damaged table is dropped alone. Payload: the keys by name, the rows (record index << 1, or
-		 * sub-entry index << 1 | 1, for rows with tags), then column by column the number of values per row and the
-		 * values.
-		 */
-		struct SRow { uint32 Owner = 0u; SPoolRange Tags; };
-		std::vector<std::vector<SRow>> rowsByType(Image.TypeNames.size());
-		std::vector<uint8> used(Image.TypeNames.size(), 0u);
-		for (uint32 i = 0u; i < Image.Records.size(); ++i)
-		{
-			const SImageRecord& record = Image.Records[i];
-			if (record.Type < used.size())
-			{
-				used[record.Type] = 1u;
-				if (record.Tags.Count > 0u)
+				if (file.MetaSource != ~0u)
 				{
-					rowsByType[record.Type].push_back(SRow { i << 1u, record.Tags });
+					out.Varint((uint64(file.MetaSource) << 1u) | 1u);
 				}
-			}
-		}
-		for (uint32 i = 0u; i < Image.SubEntries.size(); ++i)
-		{
-			const SImageSubEntry& sub = Image.SubEntries[i];
-			if (sub.Type < used.size())
-			{
-				used[sub.Type] = 1u;
-				if (sub.Tags.Count > 0u)
+				else
 				{
-					rowsByType[sub.Type].push_back(SRow { (i << 1u) | 1u, sub.Tags });
+					out.Varint(uint64(file.Folder) << 1u);
+					out.Varint(file.LeafName);
 				}
+				out.Varint(file.Size);
+				out.SignedVarint(file.MTime);
+				out.Identity(file.Identity);
+				out.Hash(file.ContentHash);
+				out.LittleEndian(file.MetaHash, 8u);
+				out.Enum(file.Class);
+				out.Enum(file.MetaState);
 			}
-		}
-		uint32 tableCount = 0u;
-		std::vector<uint8> tables;
-		std::vector<uint8> payload;
-		std::vector<int32> keyOfTag(Image.Tags.size(), -1);   // per image tag: its key in its owner's type, -1 none
-		std::vector<std::pair<uint32, int32>> keyOfName;      // per type: image name -> key (a type has a few keys)
-		CFastByteWriter tableWriter(tables);
-		std::vector<SImageTagKey> keyList;
-		std::vector<uint8> stampBytes;
-		for (uint32 t = 0u; t < Image.TypeNames.size(); ++t)
-		{
-			// The keys and TagSchemaHash: a pending type's as the image carries them (SImageTypeSchema), else the type's own.
-			const SImageTypeSchema* pending = t < Image.TypeSchemas.size() && Image.TypeSchemas[t].bPending ? &Image.TypeSchemas[t] : nullptr;
-			uint64 schemaHash = 0u;
-			bool bGathers = false;
-			keyList.clear();
-			if (pending != nullptr)
+			break;
+		case ESnapshotSection::RuleFiles:
+			out.Varint(Image.RuleFiles.size());
+			for (const SImageRuleFile& ruleFile : Image.RuleFiles)
 			{
-				keyList = pending->Keys;
-				schemaHash = pending->TagSchemaHash;
-				bGathers = schemaHash != 0u;   // the hash its records wait with: a file of this process must not lose it
+				out.Varint(ruleFile.Mount);
+				out.OptionalIndex(ruleFile.Folder);
+				out.LittleEndian(ruleFile.RulesHash, 8u);
 			}
-			else if (const reflect::TypeId type = FindRecordType(Image.TypeNames[t]); type != reflect::InvalidTypeId)
+			break;
+		case ESnapshotSection::Assets:
+			// The importer-name table first (only ASSETS refers to it), then the records. A record's labels,
+			// sub-entries, edges and companions follow its predecessor's in their sections: counts only. Last the former names
+			// of the records that have any.
+			AppendTextTable(out, Image.ImporterNames);
+			out.Varint(Image.Records.size());
+			for (const SImageRecord& record : Image.Records)
 			{
-				for (const reflect::STagKeyInfo& key : GetTagKeys(type))
+				out.Varint(record.File);
+				out.Guid(record.Guid);
+				out.Varint(record.Type);
+				out.Varint(record.AssetType);
+				out.OptionalIndex(record.Importer == 0xFFFFu ? ~0u : record.Importer);
+				out.Flags(record.Flags);
+				out.Enum(record.CookRule);
+				out.Varint(record.Chunk);
+				out.OptionalIndex(record.PrimaryName);
+				out.Enum(record.ImportStatus);
+				out.LittleEndian(record.AnalyzeStamp, 8u);
+				out.OptionalIndex(record.RowType == 0xFFFFu ? ~0u : record.RowType);
+				out.Varint(record.Labels.Count);
+				out.Varint(record.SubEntries.Count);
+				out.Varint(record.Edges.Count);
+				out.Varint(record.Companions.Count);
+			}
+			AppendSparse(
+				out, Image.Records, &SImageRecord::FormerNames,
+				[&] (uint32 Index) { out.Varint(Image.FormerNames[Index]); });
+			break;
+		case ESnapshotSection::SubEntry:
+			out.Varint(Image.SubEntries.size());
+			for (const SImageSubEntry& sub : Image.SubEntries)
+			{
+				out.Varint(sub.Label);
+				out.LittleEndian(sub.SubId, 8u);
+				out.Varint(sub.Type);
+				out.Flags(sub.Flags);
+			}
+			break;
+		case ESnapshotSection::Labels:
+			out.Varint(Image.Labels.size());
+			for (const uint32 label : Image.Labels)
+			{
+				out.Varint(
+					(static_cast<uint64>(label & ~RuleLabelBit) << 1u) | ((label & RuleLabelBit) != 0u ? 1u : 0u));
+			}
+			break;
+		case ESnapshotSection::Types: AppendTextTable(out, Image.TypeNames); break;
+		case ESnapshotSection::Deps:
+			out.Varint(Image.Edges.size());
+			for (const SImageEdge& edge : Image.Edges)
+			{
+				// The target's kind: 0 a path, 1 an id (its hint in TargetPath), 2 a name (M5, ETargetKind::Name).
+				out.LittleEndian(edge.FromSub, 8u);
+				out.U8(edge.bNameTarget ? 2u : (edge.Target.IsValid() ? 1u : 0u));
+				if (!edge.bNameTarget && edge.Target.IsValid())
 				{
-					keyList.push_back(SImageTagKey { FString(key.Name), key.Type, key.Flags });
+					out.Guid(edge.Target.Guid);
+					out.LittleEndian(edge.Target.SubId, 8u);
 				}
-				schemaHash = ComputeTagSchemaHash(type);
-				bGathers = HasGatheredFields(type);
+				out.OptionalIndex(edge.TargetPath);
+				out.Flags(edge.Flags);
+				out.OptionalIndex(edge.FieldPath);
+				out.OptionalIndex(edge.ExpectedType == 0xFFFFu ? ~0u : edge.ExpectedType);
 			}
-			if (used[t] == 0u || !bGathers)
+			out.Varint(Image.Companions.size());
+			for (const uint32 companion : Image.Companions)
 			{
-				continue;
+				out.Varint(companion);
 			}
-			struct SInfo { const std::vector<SImageTagKey>& Keys; } info { keyList };
-			const std::vector<SRow>& rows = rowsByType[t];
-			// Each tag's key, by name and type, once: the columns below compare key indices.
-			keyOfName.clear();
-			size_t tagCount = 0u;
-			for (const SRow& row : rows)
+			AppendSparse(out, Image.Records, &SImageRecord::Bundles, [&] (uint32 Index)
 			{
-				for (uint32 i = row.Tags.Begin; i < row.Tags.Begin + row.Tags.Count && i < Image.Tags.size(); ++i)
+				const SImageBundle& bundle = Image.Bundles[Index];
+				out.Varint(bundle.Bundle);
+				out.OptionalIndex(bundle.FieldPath);
+				out.Varint(bundle.Edge);
+			});
+			break;
+		case ESnapshotSection::Problems:
+			out.Varint(Image.Problems.size());
+			for (const SImageProblems& problems : Image.Problems)
+			{
+				out.Varint(problems.Subject);
+				out.Enum(problems.Source);
+				out.Append([&] (std::vector<uint8>& Bytes) { AppendDiagnostics(Bytes, problems.Diagnostics); });
+			}
+			break;
+		case ESnapshotSection::TypeTables:
+		{
+			/**
+			 * One table per known type that gathers something from its fields (HasGatheredFields: keys, or references alone) and
+			 * that some record or sub-entry of the image has (a table with no keys or no rows too, so "no table" always means
+			 * "lost"): its name, TagSchemaHash, its (configuration id, CodeStamp)
+			 * pairs (layout 5, decision 9: the image's, AppendTypeStamps), then its payload framed with its own size and
+			 * checksum, so one damaged table is dropped alone. Payload: the keys by name, the rows (record index << 1, or
+			 * sub-entry index << 1 | 1, for rows with tags), then column by column the number of values per row and the
+			 * values.
+			 */
+			struct SRow
+			{
+				uint32 Owner = 0u;
+				SPoolRange Tags;
+			};
+			std::vector<std::vector<SRow>> rowsByType(Image.TypeNames.size());
+			std::vector<uint8> used(Image.TypeNames.size(), 0u);
+			for (uint32 i = 0u; i < Image.Records.size(); ++i)
+			{
+				const SImageRecord& record = Image.Records[i];
+				if (record.Type < used.size())
 				{
-					const SImageTag& tag = Image.Tags[i];
-					const auto known = std::find_if(keyOfName.begin(), keyOfName.end(), [&] (const auto& Entry) { return Entry.first == tag.Key; });
-					int32 key = -1;
-					if (known != keyOfName.end())
+					used[record.Type] = 1u;
+					if (record.Tags.Count > 0u)
 					{
-						key = known->second;
+						rowsByType[record.Type].push_back(SRow { i << 1u, record.Tags });
 					}
-					else
-					{
-						for (uint32 k = 0u; k < info.Keys.size() && tag.Key < Image.Names.size(); ++k)
-						{
-							if (Image.Names[tag.Key].View() == info.Keys[k].Name.View())
-							{
-								key = static_cast<int32>(k);
-								break;
-							}
-						}
-						keyOfName.emplace_back(tag.Key, key);
-					}
-					keyOfTag[i] = key >= 0 && tag.Type == info.Keys[key].Type ? key : -1;
-					++tagCount;
 				}
 			}
-			payload.clear();
+			for (uint32 i = 0u; i < Image.SubEntries.size(); ++i)
 			{
-				CFastByteWriter writer(payload);
-				writer.Reserve(64u + rows.size() * (5u + info.Keys.size()) + tagCount * 10u);
-				writer.Varint(info.Keys.size());
-				for (const SImageTagKey& key : info.Keys)
+				const SImageSubEntry& sub = Image.SubEntries[i];
+				if (sub.Type < used.size())
 				{
-					writer.Text(key.Name);
-					writer.Enum(key.Type);
-					writer.Flags(key.Flags);
+					used[sub.Type] = 1u;
+					if (sub.Tags.Count > 0u)
+					{
+						rowsByType[sub.Type].push_back(SRow { (i << 1u) | 1u, sub.Tags });
+					}
 				}
-				writer.Varint(rows.size());
+			}
+			uint32 tableCount = 0u;
+			std::vector<uint8> tables;
+			std::vector<uint8> payload;
+			std::vector<int32> keyOfTag(Image.Tags.size(), -1);   // per image tag: its key in its owner's type, -1 none
+			std::vector<std::pair<uint32, int32>> keyOfName;      // per type: image name -> key (a type has a few keys)
+			CFastByteWriter tableWriter(tables);
+			std::vector<SImageTagKey> keyList;
+			std::vector<uint8> stampBytes;
+			for (uint32 t = 0u; t < Image.TypeNames.size(); ++t)
+			{
+				// The keys and TagSchemaHash: a pending type's as the image carries them (SImageTypeSchema), else the type's own.
+				const SImageTypeSchema* pending =
+					t < Image.TypeSchemas.size() && Image.TypeSchemas[t].bPending ? &Image.TypeSchemas[t] : nullptr;
+				uint64 schemaHash = 0u;
+				bool bGathers = false;
+				keyList.clear();
+				if (pending != nullptr)
+				{
+					keyList = pending->Keys;
+					schemaHash = pending->TagSchemaHash;
+					bGathers = schemaHash != 0u;   // the hash its records wait with: a file of this process must not lose it
+				}
+				else if (const reflect::TypeId type = FindRecordType(Image.TypeNames[t]);
+					type != reflect::InvalidTypeId)
+				{
+					for (const reflect::STagKeyInfo& key : GetTagKeys(type))
+					{
+						keyList.push_back(SImageTagKey { FString(key.Name), key.Type, key.Flags });
+					}
+					schemaHash = ComputeTagSchemaHash(type);
+					bGathers = HasGatheredFields(type);
+				}
+				if (used[t] == 0u || !bGathers)
+				{
+					continue;
+				}
+				struct SInfo
+				{
+					const std::vector<SImageTagKey>& Keys;
+				} info { keyList };
+				const std::vector<SRow>& rows = rowsByType[t];
+				// Each tag's key, by name and type, once: the columns below compare key indices.
+				keyOfName.clear();
+				size_t tagCount = 0u;
 				for (const SRow& row : rows)
 				{
-					writer.Varint(row.Owner);
+					for (uint32 i = row.Tags.Begin; i < row.Tags.Begin + row.Tags.Count && i < Image.Tags.size(); ++i)
+					{
+						const SImageTag& tag = Image.Tags[i];
+						const auto known = std::find_if(
+							keyOfName.begin(), keyOfName.end(),
+							[&] (const auto& Entry) { return Entry.first == tag.Key; });
+						int32 key = -1;
+						if (known != keyOfName.end())
+						{
+							key = known->second;
+						}
+						else
+						{
+							for (uint32 k = 0u; k < info.Keys.size() && tag.Key < Image.Names.size(); ++k)
+							{
+								if (Image.Names[tag.Key].View() == info.Keys[k].Name.View())
+								{
+									key = static_cast<int32>(k);
+									break;
+								}
+							}
+							keyOfName.emplace_back(tag.Key, key);
+						}
+						keyOfTag[i] = key >= 0 && tag.Type == info.Keys[key].Type ? key : -1;
+						++tagCount;
+					}
 				}
-				for (uint32 k = 0u; k < info.Keys.size(); ++k)
+				payload.clear();
 				{
-					const EValueForm form = GetValueForm(info.Keys[k].Type);
+					CFastByteWriter writer(payload);
+					writer.Reserve(64u + rows.size() * (5u + info.Keys.size()) + tagCount * 10u);
+					writer.Varint(info.Keys.size());
+					for (const SImageTagKey& key : info.Keys)
+					{
+						writer.Text(key.Name);
+						writer.Enum(key.Type);
+						writer.Flags(key.Flags);
+					}
+					writer.Varint(rows.size());
 					for (const SRow& row : rows)
 					{
-						const uint32 end = (std::min)(row.Tags.Begin + row.Tags.Count, static_cast<uint32>(Image.Tags.size()));
-						uint32 count = 0u;
-						for (uint32 i = row.Tags.Begin; i < end; ++i)
+						writer.Varint(row.Owner);
+					}
+					for (uint32 k = 0u; k < info.Keys.size(); ++k)
+					{
+						const EValueForm form = GetValueForm(info.Keys[k].Type);
+						for (const SRow& row : rows)
 						{
-							count += keyOfTag[i] == static_cast<int32>(k) ? 1u : 0u;
-						}
-						writer.Varint(count);
-						for (uint32 i = row.Tags.Begin; count > 0u && i < end; ++i)
-						{
-							const SImageTag& tag = Image.Tags[i];
-							if (keyOfTag[i] != static_cast<int32>(k))
+							const uint32 end =
+								(std::min)(row.Tags.Begin + row.Tags.Count, static_cast<uint32>(Image.Tags.size()));
+							uint32 count = 0u;
+							for (uint32 i = row.Tags.Begin; i < end; ++i)
 							{
-								continue;
+								count += keyOfTag[i] == static_cast<int32>(k) ? 1u : 0u;
 							}
-							switch (form)
+							writer.Varint(count);
+							for (uint32 i = row.Tags.Begin; count > 0u && i < end; ++i)
 							{
-							case EValueForm::Fixed: writer.LittleEndian(tag.Bits, 8u); break;
-							case EValueForm::Varint: writer.Varint(tag.Bits); break;
-							case EValueForm::Name:
-							case EValueForm::String: writer.Varint(tag.Text); break;
+								const SImageTag& tag = Image.Tags[i];
+								if (keyOfTag[i] != static_cast<int32>(k))
+								{
+									continue;
+								}
+								switch (form)
+								{
+									case EValueForm::Fixed: writer.LittleEndian(tag.Bits, 8u); break;
+									case EValueForm::Varint: writer.Varint(tag.Bits); break;
+									case EValueForm::Name:
+									case EValueForm::String: writer.Varint(tag.Text); break;
+								}
 							}
 						}
 					}
 				}
+				tableWriter.Text(Image.TypeNames[t]);
+				tableWriter.LittleEndian(schemaHash, 8u);
+				stampBytes.clear();
+				AppendTypeStamps(
+					stampBytes, t < Image.TypeSchemas.size() ? Image.TypeSchemas[t].Stamps : STypeStamps {});
+				tableWriter.Raw(stampBytes);
+				tableWriter.Varint(payload.size());
+				tableWriter.LittleEndian(hash::Xxh3_64(payload), 8u);
+				tableWriter.Raw(payload);
+				++tableCount;
 			}
-			tableWriter.Text(Image.TypeNames[t]);
-			tableWriter.LittleEndian(schemaHash, 8u);
-			stampBytes.clear();
-			AppendTypeStamps(stampBytes, t < Image.TypeSchemas.size() ? Image.TypeSchemas[t].Stamps : STypeStamps {});
-			tableWriter.Raw(stampBytes);
-			tableWriter.Varint(payload.size());
-			tableWriter.LittleEndian(hash::Xxh3_64(payload), 8u);
-			tableWriter.Raw(payload);
-			++tableCount;
+			tableWriter.Finish();
+			out.Varint(tableCount);
+			out.Raw(tables);
+			break;
 		}
-		tableWriter.Finish();
-		out.Varint(tableCount);
-		out.Raw(tables);
-		break;
-	}
-	case ESnapshotSection::Aliases:
-		AppendSparse(out, Image.Records, &SImageRecord::Aliases, [&] (uint32 Index)
-		{
-			out.Guid(Image.Aliases[Index].Guid);
-			out.LittleEndian(Image.Aliases[Index].SubId, 8u);
-		});
-		break;
-	case ESnapshotSection::FormerPaths:
-		AppendSparse(out, Image.Records, &SImageRecord::FormerPaths, [&] (uint32 Index) { out.Varint(Image.FormerPaths[Index]); });
-		break;
-	case ESnapshotSection::Metas:
-		EncodeMetas(Image, out);
-		break;
-	case ESnapshotSection::Tombstones:
-		out.Varint(Image.Tombstones.size());
-		for (const SImageTombstone& tombstone : Image.Tombstones)
-		{
-			out.Guid(tombstone.Guid);
-			out.Varint(tombstone.LastPath);
-			out.Hash(tombstone.Hash);
-			out.Identity(tombstone.Identity);
-			out.SignedVarint(tombstone.RemovedFileTime);
-		}
-		break;
+		case ESnapshotSection::Aliases:
+			AppendSparse(out, Image.Records, &SImageRecord::Aliases, [&] (uint32 Index)
+			{
+				out.Guid(Image.Aliases[Index].Guid);
+				out.LittleEndian(Image.Aliases[Index].SubId, 8u);
+			});
+			break;
+		case ESnapshotSection::FormerPaths:
+			AppendSparse(
+				out, Image.Records, &SImageRecord::FormerPaths,
+				[&] (uint32 Index) { out.Varint(Image.FormerPaths[Index]); });
+			break;
+		case ESnapshotSection::Metas: EncodeMetas(Image, out); break;
+		case ESnapshotSection::Tombstones:
+			out.Varint(Image.Tombstones.size());
+			for (const SImageTombstone& tombstone : Image.Tombstones)
+			{
+				out.Guid(tombstone.Guid);
+				out.Varint(tombstone.LastPath);
+				out.Hash(tombstone.Hash);
+				out.Identity(tombstone.Identity);
+				out.SignedVarint(tombstone.RemovedFileTime);
+			}
+			break;
 	}
 }
 
 
 // ---------------- Decoding ----------------
 
+
 // A section as the table names it: its bytes when its layout and checksum are right.
 struct SSectionSpan
 {
-	bool bPresent = false;       // listed in the table and inside the file
-	bool bValid = false;         // ... with this build's layout and a matching checksum
+	bool bPresent = false;   // listed in the table and inside the file
+	bool bValid = false;     // ... with this build's layout and a matching checksum
 	std::span<const uint8> Bytes;
 };
+
 
 bool ReadTextTable (CByteReader& Reader, std::vector<FString>& Out)
 {
@@ -672,6 +708,7 @@ bool ReadTextTable (CByteReader& Reader, std::vector<FString>& Out)
 	return true;
 }
 
+
 // Per-record counts from ASSETS (the ranges are their prefix sums).
 struct SRecordCounts
 {
@@ -681,17 +718,27 @@ struct SRecordCounts
 	uint32 Companions = 0u;
 };
 
+
 // A type table decoded on its own (CSnapshotDecoder::DecodeTypeTable), before it goes into the image.
 struct STypeTableResult
 {
 	// OtherStamp (decision 9): the right keys, gathered under another CodeStamp than this configuration's now.
-	enum class EState : uint8 { Malformed, BadChecksum, OtherSchema, OtherStamp, Decoded };
+	enum class EState : uint8
+	{
+		Malformed,
+		BadChecksum,
+		OtherSchema,
+		OtherStamp,
+		Decoded
+	};
+
 	EState State = EState::Malformed;
-	std::vector<FString> KeyNames;                        // as read, up to a failure
-	std::vector<SImageTagKey> Keys;                       // as read, up to a failure (a pending type's schema)
-	std::vector<SImageTag> Tags;                          // Key: the key's index in the table
-	std::vector<std::pair<uint32, SPoolRange>> Owners;    // per row of this type: owner (index << 1 | sub), its range in Tags
+	std::vector<FString> KeyNames;                       // as read, up to a failure
+	std::vector<SImageTagKey> Keys;                      // as read, up to a failure (a pending type's schema)
+	std::vector<SImageTag> Tags;                         // Key: the key's index in the table
+	std::vector<std::pair<uint32, SPoolRange>> Owners;   // per row of this type: owner (index << 1 | sub), its range in Tags
 };
+
 
 /**
  * One snapshot file decoded into an image of its own (indices local to it). Applies §5.3's per-section rules
@@ -722,7 +769,9 @@ public:
 		std::optional<ESnapshotSection> failed;
 		const auto required = [&]
 		{
-			for (const ESnapshotSection section : { ESnapshotSection::Mounts, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files })
+			for (const ESnapshotSection section : {
+				ESnapshotSection::Mounts, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files
+			})
 			{
 				if (!DecodeRequired(section))
 				{
@@ -731,14 +780,23 @@ public:
 				}
 			}
 		};
-		const auto strings = [&] { bStringsParsed = Parse(ESnapshotSection::Strings, [&] (CByteReader& Reader) { return ReadTextTable(Reader, Out.Strings); }); };
-		const auto types = [&] { bTypesParsed = Parse(ESnapshotSection::Types, [&] (CByteReader& Reader) { return ReadTextTable(Reader, Out.TypeNames); }); };
-		const TFunctionRef<void ()> tasks[] = { required, strings, types };
+		const auto strings = [&]
+		{
+			bStringsParsed = Parse(
+				ESnapshotSection::Strings, [&] (CByteReader& Reader) { return ReadTextTable(Reader, Out.Strings); });
+		};
+		const auto types = [&]
+		{
+			bTypesParsed = Parse(
+				ESnapshotSection::Types, [&] (CByteReader& Reader) { return ReadTextTable(Reader, Out.TypeNames); });
+		};
+		const TFunctionRef<void()> tasks[] = { required, strings, types };
 		RunTasks(Pool, tasks);
 		if (failed)
 		{
 			Report.State = ESnapshotFileState::Rejected;
-			Report.Message = FString::Format("its {} section is damaged or of another layout; the file was not used", enum_::ToString(*failed));
+			Report.Message = FString::Format(
+				"its {} section is damaged or of another layout; the file was not used", enum_::ToString(*failed));
 			Report.DroppedSections.push_back(*failed);
 			return false;
 		}
@@ -757,8 +815,8 @@ private:
 	std::vector<std::pair<uint32, SPoolRange>> FormerPathRanges;   // FORMERPATHS: (record, its range in FormerPaths)
 	std::vector<std::pair<uint32, SPoolRange>> BundleRanges;       // DEPS: (record, its range in Bundles)
 	SGuid ProjectId;
-	bool bStringsParsed = false;            // STRINGS parsed (Decode)
-	bool bTypesParsed = false;              // TYPES parsed (Decode)
+	bool bStringsParsed = false;   // STRINGS parsed (Decode)
+	bool bTypesParsed = false;     // TYPES parsed (Decode)
 
 	bool Reject (FString Message)
 	{
@@ -779,8 +837,8 @@ private:
 		{
 			return Reject("not a registry snapshot");
 		}
-		if (!reader.ReadLittleEndian(version, 4u) || !reader.ReadLittleEndian(sectionCount, 4u) || !ReadGuid(reader, projectId)
-			|| !ReadU64(reader, journalBase) || !ReadU64(reader, rulesBasis))
+		if (!reader.ReadLittleEndian(version, 4u) || !reader.ReadLittleEndian(sectionCount, 4u)
+			|| !ReadGuid(reader, projectId) || !ReadU64(reader, journalBase) || !ReadU64(reader, rulesBasis))
 		{
 			return Reject("its header is cut short");
 		}
@@ -794,7 +852,8 @@ private:
 		}
 		if (!bAnyProject && projectId != ExpectedProjectId)
 		{
-			return Reject(FString::Format("it belongs to project {}, not {}", projectId.ToString(), ExpectedProjectId.ToString()));
+			return Reject(FString::Format(
+				"it belongs to project {}, not {}", projectId.ToString(), ExpectedProjectId.ToString()));
 		}
 		Report.JournalBase = journalBase;
 		Report.RulesBasis = rulesBasis;
@@ -811,7 +870,8 @@ private:
 			const uint64 layout = binary::ReadLittleEndianAt(Bytes, at + 4u, 4u);
 			const uint64 offset = binary::ReadLittleEndianAt(Bytes, at + 8u, 8u);
 			const uint64 size = binary::ReadLittleEndianAt(Bytes, at + 16u, 8u);
-			if (id == 0u || id > SectionOrder.size() || Sections[id - 1u].bPresent || offset > Bytes.size() || size > Bytes.size() - offset)
+			if (id == 0u || id > SectionOrder.size() || Sections[id - 1u].bPresent || offset > Bytes.size()
+				|| size > Bytes.size() - offset)
 			{
 				continue;   // unknown (a later build's) or out of the file: as if absent
 			}
@@ -830,7 +890,9 @@ private:
 				listed.push_back(slot);
 			}
 		}
-		std::sort(listed.begin(), listed.end(), [&] (uint32 A, uint32 B) { return Sections[A].Bytes.size() > Sections[B].Bytes.size(); });
+		std::sort(
+			listed.begin(), listed.end(),
+			[&] (uint32 A, uint32 B) { return Sections[A].Bytes.size() > Sections[B].Bytes.size(); });
 		const std::vector<SChunkRange> chunks = SplitIntoChunks(Pool, static_cast<uint32>(listed.size()), 1u);
 		RunChunks(Pool, chunks, [&] (uint32, uint32 Begin, uint32 End)
 		{
@@ -845,7 +907,8 @@ private:
 
 	void Drop (ESnapshotSection Section)
 	{
-		if (std::find(Report.DroppedSections.begin(), Report.DroppedSections.end(), Section) == Report.DroppedSections.end())
+		if (std::find(Report.DroppedSections.begin(), Report.DroppedSections.end(), Section)
+			== Report.DroppedSections.end())
 		{
 			Report.DroppedSections.push_back(Section);
 		}
@@ -874,106 +937,110 @@ private:
 		SRegistryImage& image = *Image;
 		switch (Section)
 		{
-		case ESnapshotSection::Mounts:
-			return Parse(Section, [&] (CByteReader& Reader)
-			{
-				uint32 count = 0u;
-				if (!ReadCount(Reader, 3u, count))
+			case ESnapshotSection::Mounts:
+				return Parse(Section, [&] (CByteReader& Reader)
 				{
-					return false;
-				}
-				image.Mounts.resize(count);
-				for (uint32 i = 0u; i < count; ++i)
-				{
-					SImageMount& mount = image.Mounts[i];
-					uint8 caseSensitive = 0u;
-					if (!Reader.ReadText(mount.Name) || !ReadU16Varint(Reader, mount.Id) || !Reader.ReadU8(caseSensitive) || caseSensitive > 1u
-						|| mount.Name.IsEmpty())
+					uint32 count = 0u;
+					if (!ReadCount(Reader, 3u, count))
 					{
 						return false;
 					}
-					mount.bCaseSensitive = caseSensitive != 0u;
-					for (uint32 j = 0u; j < i; ++j)
+					image.Mounts.resize(count);
+					for (uint32 i = 0u; i < count; ++i)
 					{
-						if (image.Mounts[j].Name == mount.Name)
+						SImageMount& mount = image.Mounts[i];
+						uint8 caseSensitive = 0u;
+						if (!Reader.ReadText(mount.Name) || !ReadU16Varint(Reader, mount.Id)
+							|| !Reader.ReadU8(caseSensitive) || caseSensitive > 1u || mount.Name.IsEmpty())
+						{
+							return false;
+						}
+						mount.bCaseSensitive = caseSensitive != 0u;
+						for (uint32 j = 0u; j < i; ++j)
+						{
+							if (image.Mounts[j].Name == mount.Name)
+							{
+								return false;
+							}
+						}
+					}
+					return true;
+				});
+			case ESnapshotSection::Names:
+				return Parse(Section, [&] (CByteReader& Reader) { return ReadTextTable(Reader, image.Names); });
+			case ESnapshotSection::Folders:
+				return Parse(Section, [&] (CByteReader& Reader)
+				{
+					uint32 count = 0u;
+					if (!ReadCount(Reader, 3u, count))
+					{
+						return false;
+					}
+					image.Folders.resize(count);
+					for (SImageFolder& folder : image.Folders)
+					{
+						if (!ReadU16Varint(Reader, folder.Mount) || !ReadOptionalIndex(Reader, folder.Parent)
+							|| !ReadU32Varint(Reader, folder.Name) || folder.Mount >= image.Mounts.size()
+							|| (folder.Parent != ~0u && folder.Parent >= count) || folder.Name >= image.Names.size())
 						{
 							return false;
 						}
 					}
-				}
-				return true;
-			});
-		case ESnapshotSection::Names:
-			return Parse(Section, [&] (CByteReader& Reader) { return ReadTextTable(Reader, image.Names); });
-		case ESnapshotSection::Folders:
-			return Parse(Section, [&] (CByteReader& Reader)
-			{
-				uint32 count = 0u;
-				if (!ReadCount(Reader, 3u, count))
+					return true;
+				});
+			case ESnapshotSection::Files:
+				return Parse(Section, [&] (CByteReader& Reader)
 				{
-					return false;
-				}
-				image.Folders.resize(count);
-				for (SImageFolder& folder : image.Folders)
-				{
-					if (!ReadU16Varint(Reader, folder.Mount) || !ReadOptionalIndex(Reader, folder.Parent) || !ReadU32Varint(Reader, folder.Name)
-						|| folder.Mount >= image.Mounts.size() || (folder.Parent != ~0u && folder.Parent >= count) || folder.Name >= image.Names.size())
+					uint32 count = 0u;
+					if (!ReadCount(Reader, 57u, count))
 					{
 						return false;
 					}
-				}
-				return true;
-			});
-		case ESnapshotSection::Files:
-			return Parse(Section, [&] (CByteReader& Reader)
-			{
-				uint32 count = 0u;
-				if (!ReadCount(Reader, 57u, count))
-				{
-					return false;
-				}
-				image.Files.resize(count);
-				for (uint32 i = 0u; i < count; ++i)
-				{
-					SImageFile& file = image.Files[i];
-					uint64 head = 0u;
-					if (!Reader.ReadVarint(head) || (head >> 1u) > 0xFFFFFFFFull)
+					image.Files.resize(count);
+					for (uint32 i = 0u; i < count; ++i)
 					{
-						return false;
-					}
-					if ((head & 1u) != 0u)
-					{
-						// A meta of an earlier file that is no meta: its folder is the source's.
-						file.MetaSource = static_cast<uint32>(head >> 1u);
-						if (file.MetaSource >= i || image.Files[file.MetaSource].MetaSource != ~0u)
+						SImageFile& file = image.Files[i];
+						uint64 head = 0u;
+						if (!Reader.ReadVarint(head) || (head >> 1u) > 0xFFFFFFFFull)
 						{
 							return false;
 						}
-						file.Folder = image.Files[file.MetaSource].Folder;
-					}
-					else
-					{
-						file.Folder = static_cast<uint32>(head >> 1u);
-						if (!ReadU32Varint(Reader, file.LeafName) || file.Folder >= image.Folders.size() || file.LeafName >= image.Names.size())
+						if ((head & 1u) != 0u)
+						{
+							// A meta of an earlier file that is no meta: its folder is the source's.
+							file.MetaSource = static_cast<uint32>(head >> 1u);
+							if (file.MetaSource >= i || image.Files[file.MetaSource].MetaSource != ~0u)
+							{
+								return false;
+							}
+							file.Folder = image.Files[file.MetaSource].Folder;
+						}
+						else
+						{
+							file.Folder = static_cast<uint32>(head >> 1u);
+							if (!ReadU32Varint(Reader, file.LeafName) || file.Folder >= image.Folders.size()
+								|| file.LeafName >= image.Names.size())
+							{
+								return false;
+							}
+						}
+						if (!Reader.ReadVarint(file.Size) || !ReadSignedVarint(Reader, file.MTime)
+							|| !ReadIdentity(Reader, file.Identity) || !Reader.ReadHash(file.ContentHash)
+							|| !ReadU64(Reader, file.MetaHash) || !ReadEnum(Reader, EFileClass::Meta, file.Class)
+							|| !ReadEnum(Reader, EMetaState::MissingMeta, file.MetaState))
+						{
+							return false;
+						}
+						if (file.MetaSource != ~0u
+							&& (file.Class != EFileClass::Meta
+								|| image.Files[file.MetaSource].Class == EFileClass::Meta))
 						{
 							return false;
 						}
 					}
-					if (!Reader.ReadVarint(file.Size) || !ReadSignedVarint(Reader, file.MTime) || !ReadIdentity(Reader, file.Identity)
-						|| !Reader.ReadHash(file.ContentHash) || !ReadU64(Reader, file.MetaHash) || !ReadEnum(Reader, EFileClass::Meta, file.Class)
-						|| !ReadEnum(Reader, EMetaState::MissingMeta, file.MetaState))
-					{
-						return false;
-					}
-					if (file.MetaSource != ~0u && (file.Class != EFileClass::Meta || image.Files[file.MetaSource].Class == EFileClass::Meta))
-					{
-						return false;
-					}
-				}
-				return true;
-			});
-		default:
-			return false;
+					return true;
+				});
+			default: return false;
 		}
 	}
 
@@ -996,74 +1063,87 @@ private:
 		// image vectors and only reads the sections before it.
 		bool bRuleFiles = false;
 		bool bAssets = false;
-		const auto parseRuleFiles = [&] { bRuleFiles = Parse(ESnapshotSection::RuleFiles, [&] (CByteReader& Reader)
+		const auto parseRuleFiles = [&]
 		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 10u, count))
+			bRuleFiles = Parse(ESnapshotSection::RuleFiles, [&] (CByteReader& Reader)
 			{
-				return false;
-			}
-			image.RuleFiles.resize(count);
-			for (SImageRuleFile& ruleFile : image.RuleFiles)
-			{
-				if (!ReadU16Varint(Reader, ruleFile.Mount) || !ReadOptionalIndex(Reader, ruleFile.Folder) || !ReadU64(Reader, ruleFile.RulesHash)
-					|| ruleFile.Mount >= image.Mounts.size() || (ruleFile.Folder != ~0u && ruleFile.Folder >= image.Folders.size()))
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 10u, count))
 				{
 					return false;
 				}
-			}
-			return true;
-		}); };
-
-		// Records. Without TYPES, every type index is meaningless: they all point at an empty name, which no
-		// type has (frt.Unknown, Schemaless | StaleTags), and the records are analyzed again.
-		const auto parseAssets = [&] { bAssets = Parse(ESnapshotSection::Assets, [&] (CByteReader& Reader)
-		{
-			uint32 count = 0u;
-			if (!ReadTextTable(Reader, image.ImporterNames) || !ReadCount(Reader, 35u, count))
-			{
-				return false;
-			}
-			image.Records.resize(count);
-			Counts.resize(count);
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				SImageRecord& record = image.Records[i];
-				SRecordCounts& counts = Counts[i];
-				uint32 importer = ~0u;
-				uint32 rowType = ~0u;
-				if (!ReadU32Varint(Reader, record.File) || !ReadGuid(Reader, record.Guid) || !ReadU16Varint(Reader, record.Type)
-					|| !ReadU16Varint(Reader, record.AssetType) || !ReadOptionalIndex(Reader, importer) || !ReadFlags(Reader, record.Flags) || !ReadEnum(Reader, ECookRule::DevelopmentOnly, record.CookRule)
-					|| !ReadU16Varint(Reader, record.Chunk) || !ReadOptionalIndex(Reader, record.PrimaryName)
-					|| !ReadEnum(Reader, EImportStatus::ImporterUnavailable, record.ImportStatus) || !ReadU64(Reader, record.AnalyzeStamp)
-					|| !ReadOptionalIndex(Reader, rowType) || !ReadU32Varint(Reader, counts.Labels) || !ReadU32Varint(Reader, counts.SubEntries)
-					|| !ReadU32Varint(Reader, counts.Edges) || !ReadU32Varint(Reader, counts.Companions) || record.File >= image.Files.size()
-					|| (bTypes && (record.Type >= image.TypeNames.size() || record.AssetType >= image.TypeNames.size()))
-					|| (rowType != ~0u && (rowType >= 0xFFFFu || (bTypes && rowType >= image.TypeNames.size())))   // 0xFFFF: none
-					|| (importer != ~0u && importer >= image.ImporterNames.size())
-					|| (record.PrimaryName != ~0u && record.PrimaryName >= image.Names.size()))
+				image.RuleFiles.resize(count);
+				for (SImageRuleFile& ruleFile : image.RuleFiles)
 				{
-					return false;
-				}
-				record.Importer = importer == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(importer);
-				record.RowType = rowType == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(rowType);
-			}
-			return ReadSparse(Reader, count, 1u, [&] (uint32 Record, uint32 Count)
-			{
-				image.Records[Record].FormerNames = SPoolRange { static_cast<uint32>(image.FormerNames.size()), Count };
-				for (uint32 k = 0u; k < Count; ++k)
-				{
-					uint32& name = image.FormerNames.emplace_back(0u);
-					if (!ReadU32Varint(Reader, name) || name >= image.Names.size())
+					if (!ReadU16Varint(Reader, ruleFile.Mount) || !ReadOptionalIndex(Reader, ruleFile.Folder)
+						|| !ReadU64(Reader, ruleFile.RulesHash) || ruleFile.Mount >= image.Mounts.size()
+						|| (ruleFile.Folder != ~0u && ruleFile.Folder >= image.Folders.size()))
 					{
 						return false;
 					}
 				}
 				return true;
 			});
-		}); };
+		};
+
+		// Records. Without TYPES, every type index is meaningless: they all point at an empty name, which no
+		// type has (frt.Unknown, Schemaless | StaleTags), and the records are analyzed again.
+		const auto parseAssets = [&]
 		{
-			const TFunctionRef<void ()> tasks[] = { parseAssets, parseRuleFiles };
+			bAssets = Parse(ESnapshotSection::Assets, [&] (CByteReader& Reader)
+			{
+				uint32 count = 0u;
+				if (!ReadTextTable(Reader, image.ImporterNames) || !ReadCount(Reader, 35u, count))
+				{
+					return false;
+				}
+				image.Records.resize(count);
+				Counts.resize(count);
+				for (uint32 i = 0u; i < count; ++i)
+				{
+					SImageRecord& record = image.Records[i];
+					SRecordCounts& counts = Counts[i];
+					uint32 importer = ~0u;
+					uint32 rowType = ~0u;
+					if (!ReadU32Varint(Reader, record.File) || !ReadGuid(Reader, record.Guid)
+						|| !ReadU16Varint(Reader, record.Type) || !ReadU16Varint(Reader, record.AssetType)
+						|| !ReadOptionalIndex(Reader, importer) || !ReadFlags(Reader, record.Flags)
+						|| !ReadEnum(Reader, ECookRule::DevelopmentOnly, record.CookRule)
+						|| !ReadU16Varint(Reader, record.Chunk) || !ReadOptionalIndex(Reader, record.PrimaryName)
+						|| !ReadEnum(Reader, EImportStatus::ImporterUnavailable, record.ImportStatus)
+						|| !ReadU64(Reader, record.AnalyzeStamp) || !ReadOptionalIndex(Reader, rowType)
+						|| !ReadU32Varint(Reader, counts.Labels) || !ReadU32Varint(Reader, counts.SubEntries)
+						|| !ReadU32Varint(Reader, counts.Edges) || !ReadU32Varint(Reader, counts.Companions)
+						|| record.File >= image.Files.size()
+						|| (bTypes
+							&& (record.Type >= image.TypeNames.size() || record.AssetType >= image.TypeNames.size()))
+						|| (rowType != ~0u && (rowType >= 0xFFFFu || (bTypes && rowType >= image.TypeNames.size())))   // 0xFFFF: none
+						|| (importer != ~0u && importer >= image.ImporterNames.size())
+						|| (record.PrimaryName != ~0u && record.PrimaryName >= image.Names.size()))
+					{
+						return false;
+					}
+					record.Importer = importer == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(importer);
+					record.RowType = rowType == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(rowType);
+				}
+				return ReadSparse(Reader, count, 1u, [&] (uint32 Record, uint32 Count)
+				{
+					image.Records[Record].FormerNames =
+						SPoolRange { static_cast<uint32>(image.FormerNames.size()), Count };
+					for (uint32 k = 0u; k < Count; ++k)
+					{
+						uint32& name = image.FormerNames.emplace_back(0u);
+						if (!ReadU32Varint(Reader, name) || name >= image.Names.size())
+						{
+							return false;
+						}
+					}
+					return true;
+				});
+			});
+		};
+		{
+			const TFunctionRef<void()> tasks[] = { parseAssets, parseRuleFiles };
 			RunTasks(Pool, tasks);
 		}
 		if (!bAssets)
@@ -1089,107 +1169,121 @@ private:
 		bool bLabels = false;
 		bool bDeps = false;
 		bool bProblems = false;
-		const auto parseSubs = [&] { bSubs = bAssets && Parse(ESnapshotSection::SubEntry, [&] (CByteReader& Reader)
+		const auto parseSubs = [&]
 		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 11u, count) || count != sumOf(&SRecordCounts::SubEntries))
+			bSubs = bAssets && Parse(ESnapshotSection::SubEntry, [&] (CByteReader& Reader)
 			{
-				return false;
-			}
-			image.SubEntries.resize(count);
-			for (SImageSubEntry& sub : image.SubEntries)
-			{
-				if (!ReadU32Varint(Reader, sub.Label) || !ReadU64(Reader, sub.SubId) || !ReadU16Varint(Reader, sub.Type) || !ReadFlags(Reader, sub.Flags)
-					|| sub.Label >= image.Names.size() || (bTypes && sub.Type >= image.TypeNames.size()))
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 11u, count) || count != sumOf(&SRecordCounts::SubEntries))
 				{
 					return false;
 				}
-			}
-			return true;
-		}); };
-		const auto parseLabels = [&] { bLabels = bAssets && Parse(ESnapshotSection::Labels, [&] (CByteReader& Reader)
-		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 1u, count) || count != sumOf(&SRecordCounts::Labels))
-			{
-				return false;
-			}
-			image.Labels.resize(count);
-			for (uint32& label : image.Labels)
-			{
-				uint64 value = 0u;
-				if (!Reader.ReadVarint(value) || (value >> 1u) >= image.Names.size())
+				image.SubEntries.resize(count);
+				for (SImageSubEntry& sub : image.SubEntries)
 				{
-					return false;
-				}
-				label = static_cast<uint32>(value >> 1u) | ((value & 1u) != 0u ? RuleLabelBit : 0u);
-			}
-			return true;
-		}); };
-		const auto parseDeps = [&] { bDeps = bAssets && bStrings && Parse(ESnapshotSection::Deps, [&] (CByteReader& Reader)
-		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 13u, count) || count != sumOf(&SRecordCounts::Edges))
-			{
-				return false;
-			}
-			image.Edges.resize(count);
-			for (SImageEdge& edge : image.Edges)
-			{
-				uint8 kind = 0u;
-				if (!ReadU64(Reader, edge.FromSub) || !Reader.ReadU8(kind) || kind > 2u)
-				{
-					return false;
-				}
-				if (kind == 1u && (!ReadGuid(Reader, edge.Target.Guid) || !ReadU64(Reader, edge.Target.SubId)))
-				{
-					return false;
-				}
-				edge.bNameTarget = kind == 2u;
-				uint32 expected = ~0u;
-				if (!ReadOptionalIndex(Reader, edge.TargetPath) || !ReadFlags(Reader, edge.Flags) || !ReadOptionalIndex(Reader, edge.FieldPath)
-					|| !ReadOptionalIndex(Reader, expected)
-					|| (edge.TargetPath != ~0u && edge.TargetPath >= image.Strings.size()) || (edge.FieldPath != ~0u && edge.FieldPath >= image.Names.size())
-					|| (edge.bNameTarget && edge.TargetPath == ~0u) || (expected != ~0u && expected >= 0xFFFFu))
-				{
-					return false;
-				}
-				edge.ExpectedType = expected == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(expected);
-			}
-			if (!ReadCount(Reader, 1u, count) || count != sumOf(&SRecordCounts::Companions))
-			{
-				return false;
-			}
-			image.Companions.resize(count);
-			for (uint32& companion : image.Companions)
-			{
-				if (!ReadU32Varint(Reader, companion) || companion >= image.Strings.size())
-				{
-					return false;
-				}
-			}
-			// The bundle members: each names an edge of its record that a bundle holds.
-			std::vector<uint32> firstEdge(image.Records.size() + 1u, 0u);
-			for (uint32 i = 0u; i < image.Records.size(); ++i)
-			{
-				firstEdge[i + 1u] = firstEdge[i] + Counts[i].Edges;
-			}
-			return ReadSparse(Reader, static_cast<uint32>(image.Records.size()), 3u, [&] (uint32 Record, uint32 Count)
-			{
-				BundleRanges.emplace_back(Record, SPoolRange { static_cast<uint32>(image.Bundles.size()), Count });
-				for (uint32 k = 0u; k < Count; ++k)
-				{
-					SImageBundle& bundle = image.Bundles.emplace_back();
-					if (!ReadU32Varint(Reader, bundle.Bundle) || !ReadOptionalIndex(Reader, bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge)
-						|| bundle.Bundle >= image.Names.size() || (bundle.FieldPath != ~0u && bundle.FieldPath >= image.Names.size())
-						|| bundle.Edge >= Counts[Record].Edges || !IsBundleEdge(image.Edges[firstEdge[Record] + bundle.Edge].Flags))
+					if (!ReadU32Varint(Reader, sub.Label) || !ReadU64(Reader, sub.SubId)
+						|| !ReadU16Varint(Reader, sub.Type) || !ReadFlags(Reader, sub.Flags)
+						|| sub.Label >= image.Names.size() || (bTypes && sub.Type >= image.TypeNames.size()))
 					{
 						return false;
 					}
 				}
 				return true;
 			});
-		}); };
+		};
+		const auto parseLabels = [&]
+		{
+			bLabels = bAssets && Parse(ESnapshotSection::Labels, [&] (CByteReader& Reader)
+			{
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 1u, count) || count != sumOf(&SRecordCounts::Labels))
+				{
+					return false;
+				}
+				image.Labels.resize(count);
+				for (uint32& label : image.Labels)
+				{
+					uint64 value = 0u;
+					if (!Reader.ReadVarint(value) || (value >> 1u) >= image.Names.size())
+					{
+						return false;
+					}
+					label = static_cast<uint32>(value >> 1u) | ((value & 1u) != 0u ? RuleLabelBit : 0u);
+				}
+				return true;
+			});
+		};
+		const auto parseDeps = [&]
+		{
+			bDeps = bAssets && bStrings && Parse(ESnapshotSection::Deps, [&] (CByteReader& Reader)
+			{
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 13u, count) || count != sumOf(&SRecordCounts::Edges))
+				{
+					return false;
+				}
+				image.Edges.resize(count);
+				for (SImageEdge& edge : image.Edges)
+				{
+					uint8 kind = 0u;
+					if (!ReadU64(Reader, edge.FromSub) || !Reader.ReadU8(kind) || kind > 2u)
+					{
+						return false;
+					}
+					if (kind == 1u && (!ReadGuid(Reader, edge.Target.Guid) || !ReadU64(Reader, edge.Target.SubId)))
+					{
+						return false;
+					}
+					edge.bNameTarget = kind == 2u;
+					uint32 expected = ~0u;
+					if (!ReadOptionalIndex(Reader, edge.TargetPath) || !ReadFlags(Reader, edge.Flags)
+						|| !ReadOptionalIndex(Reader, edge.FieldPath) || !ReadOptionalIndex(Reader, expected)
+						|| (edge.TargetPath != ~0u && edge.TargetPath >= image.Strings.size())
+						|| (edge.FieldPath != ~0u && edge.FieldPath >= image.Names.size())
+						|| (edge.bNameTarget && edge.TargetPath == ~0u) || (expected != ~0u && expected >= 0xFFFFu))
+					{
+						return false;
+					}
+					edge.ExpectedType = expected == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(expected);
+				}
+				if (!ReadCount(Reader, 1u, count) || count != sumOf(&SRecordCounts::Companions))
+				{
+					return false;
+				}
+				image.Companions.resize(count);
+				for (uint32& companion : image.Companions)
+				{
+					if (!ReadU32Varint(Reader, companion) || companion >= image.Strings.size())
+					{
+						return false;
+					}
+				}
+				// The bundle members: each names an edge of its record that a bundle holds.
+				std::vector<uint32> firstEdge(image.Records.size() + 1u, 0u);
+				for (uint32 i = 0u; i < image.Records.size(); ++i)
+				{
+					firstEdge[i + 1u] = firstEdge[i] + Counts[i].Edges;
+				}
+				return ReadSparse(
+					Reader, static_cast<uint32>(image.Records.size()), 3u, [&] (uint32 Record, uint32 Count)
+				{
+					BundleRanges.emplace_back(Record, SPoolRange { static_cast<uint32>(image.Bundles.size()), Count });
+					for (uint32 k = 0u; k < Count; ++k)
+					{
+						SImageBundle& bundle = image.Bundles.emplace_back();
+						if (!ReadU32Varint(Reader, bundle.Bundle) || !ReadOptionalIndex(Reader, bundle.FieldPath)
+							|| !ReadU32Varint(Reader, bundle.Edge) || bundle.Bundle >= image.Names.size()
+							|| (bundle.FieldPath != ~0u && bundle.FieldPath >= image.Names.size())
+							|| bundle.Edge >= Counts[Record].Edges
+							|| !IsBundleEdge(image.Edges[firstEdge[Record] + bundle.Edge].Flags))
+						{
+							return false;
+						}
+					}
+					return true;
+				});
+			});
+		};
 		bool bAliases = false;
 		bool bFormerPaths = false;
 		bool bMetas = false;
@@ -1200,9 +1294,15 @@ private:
 			return bAssets && (bIsAliases || bStrings) && Parse(Section, [&] (CByteReader& Reader)
 			{
 				std::vector<std::pair<uint32, SPoolRange>>& ranges = bIsAliases ? AliasRanges : FormerPathRanges;
-				return ReadSparse(Reader, static_cast<uint32>(image.Records.size()), bIsAliases ? 24u : 1u, [&] (uint32 Record, uint32 Count)
+				return ReadSparse(
+					Reader, static_cast<uint32>(image.Records.size()), bIsAliases ? 24u : 1u,
+					[&] (uint32 Record, uint32 Count)
 				{
-					ranges.emplace_back(Record, SPoolRange { static_cast<uint32>(bIsAliases ? image.Aliases.size() : image.FormerPaths.size()), Count });
+					ranges.emplace_back(
+						Record,
+						SPoolRange {
+							static_cast<uint32>(bIsAliases ? image.Aliases.size() : image.FormerPaths.size()), Count
+						});
 					for (uint32 k = 0u; k < Count; ++k)
 					{
 						if (bIsAliases)
@@ -1233,150 +1333,169 @@ private:
 		// METAS: the entries, then the blocks, kept compressed. Every copy is checked against its hash here, a block at a
 		// time on this task (a copy that is not what it claims is dropped alone, as are the copies of a block that does
 		// not decompress), so the store adopts the blocks as they are; a block no copy uses is dropped.
-		const auto parseMetas = [&] { bMetas = bStrings && Parse(ESnapshotSection::Metas, [&] (CByteReader& Reader)
+		const auto parseMetas = [&]
 		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 28u, count))
+			bMetas = bStrings && Parse(ESnapshotSection::Metas, [&] (CByteReader& Reader)
 			{
-				return false;
-			}
-			image.Metas.resize(count);
-			for (SImageMetaCopy& copy : image.Metas)
-			{
-				uint64 source = 0u;
-				if (!ReadGuid(Reader, copy.Guid) || !ReadU64(Reader, copy.Hash) || !Reader.ReadVarint(source) || source > image.Files.size()
-					|| !copy.Guid.IsValid())
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 28u, count))
 				{
 					return false;
 				}
-				if (source != 0u)
+				image.Metas.resize(count);
+				for (SImageMetaCopy& copy : image.Metas)
 				{
-					copy.SourceFile = static_cast<uint32>(source - 1u);
+					uint64 source = 0u;
+					if (!ReadGuid(Reader, copy.Guid) || !ReadU64(Reader, copy.Hash) || !Reader.ReadVarint(source)
+						|| source > image.Files.size() || !copy.Guid.IsValid())
+					{
+						return false;
+					}
+					if (source != 0u)
+					{
+						copy.SourceFile = static_cast<uint32>(source - 1u);
+					}
+					else if (!ReadU32Varint(Reader, copy.SourcePath) || copy.SourcePath >= image.Strings.size())
+					{
+						return false;
+					}
+					if (!ReadU32Varint(Reader, copy.Block) || !ReadU32Varint(Reader, copy.Offset)
+						|| !ReadU32Varint(Reader, copy.Size))
+					{
+						return false;
+					}
 				}
-				else if (!ReadU32Varint(Reader, copy.SourcePath) || copy.SourcePath >= image.Strings.size())
-				{
-					return false;
-				}
-				if (!ReadU32Varint(Reader, copy.Block) || !ReadU32Varint(Reader, copy.Offset) || !ReadU32Varint(Reader, copy.Size))
-				{
-					return false;
-				}
-			}
-			uint32 blockCount = 0u;
-			if (!ReadCount(Reader, 2u, blockCount))
-			{
-				return false;
-			}
-			std::vector<std::pair<uint32, std::span<const uint8>>> frames(blockCount);   // (raw size, frame)
-			for (auto& [rawSize, frame] : frames)
-			{
-				if (!ReadU32Varint(Reader, rawSize) || !Reader.ReadSized(frame))
-				{
-					return false;
-				}
-			}
-			for (const SImageMetaCopy& copy : image.Metas)
-			{
-				if (copy.Block >= blockCount || static_cast<uint64>(copy.Offset) + copy.Size > frames[copy.Block].first)
+				uint32 blockCount = 0u;
+				if (!ReadCount(Reader, 2u, blockCount))
 				{
 					return false;
 				}
-			}
-			// The copies of each block, checked against one decompression of it.
-			std::vector<uint32> firstOfBlock(blockCount + 1u, 0u);
-			for (const SImageMetaCopy& copy : image.Metas)
-			{
-				++firstOfBlock[copy.Block + 1u];
-			}
-			for (uint32 b = 0u; b < blockCount; ++b)
-			{
-				firstOfBlock[b + 1u] += firstOfBlock[b];
-			}
-			std::vector<uint32> byBlock(count);
-			{
-				std::vector<uint32> next(firstOfBlock.begin(), firstOfBlock.end() - 1);
+				std::vector<std::pair<uint32, std::span<const uint8>>> frames(blockCount);   // (raw size, frame)
+				for (auto& [rawSize, frame] : frames)
+				{
+					if (!ReadU32Varint(Reader, rawSize) || !Reader.ReadSized(frame))
+					{
+						return false;
+					}
+				}
+				for (const SImageMetaCopy& copy : image.Metas)
+				{
+					if (copy.Block >= blockCount
+						|| static_cast<uint64>(copy.Offset) + copy.Size > frames[copy.Block].first)
+					{
+						return false;
+					}
+				}
+				// The copies of each block, checked against one decompression of it.
+				std::vector<uint32> firstOfBlock(blockCount + 1u, 0u);
+				for (const SImageMetaCopy& copy : image.Metas)
+				{
+					++firstOfBlock[copy.Block + 1u];
+				}
+				for (uint32 b = 0u; b < blockCount; ++b)
+				{
+					firstOfBlock[b + 1u] += firstOfBlock[b];
+				}
+				std::vector<uint32> byBlock(count);
+				{
+					std::vector<uint32> next(firstOfBlock.begin(), firstOfBlock.end() - 1);
+					for (uint32 i = 0u; i < count; ++i)
+					{
+						byBlock[next[image.Metas[i].Block]++] = i;
+					}
+				}
+				std::vector<uint8> bad(count, 0u);
+				std::vector<uint32> blockIndex(blockCount, ~0u);
+				for (uint32 b = 0u; b < blockCount; ++b)
+				{
+					if (firstOfBlock[b] == firstOfBlock[b + 1u])
+					{
+						continue;
+					}
+					const std::optional<std::vector<uint8>> raw =
+						compression::DecompressZstd(frames[b].second, frames[b].first);
+					uint32 good = 0u;
+					for (uint32 k = firstOfBlock[b]; k < firstOfBlock[b + 1u]; ++k)
+					{
+						const SImageMetaCopy& copy = image.Metas[byBlock[k]];
+						const bool bGood = raw.has_value()
+							&& hash::Xxh3_64(std::span<const uint8>(*raw).subspan(copy.Offset, copy.Size)) == copy.Hash;
+						bad[byBlock[k]] = bGood ? 0u : 1u;
+						good += bGood ? 1u : 0u;
+					}
+					if (good > 0u)
+					{
+						blockIndex[b] = static_cast<uint32>(image.MetaBlocks.size());
+						image.MetaBlocks.push_back(MakeMetaBlockFromFrame(frames[b].second, frames[b].first));
+					}
+				}
+				uint32 kept = 0u;
 				for (uint32 i = 0u; i < count; ++i)
 				{
-					byBlock[next[image.Metas[i].Block]++] = i;
-				}
-			}
-			std::vector<uint8> bad(count, 0u);
-			std::vector<uint32> blockIndex(blockCount, ~0u);
-			for (uint32 b = 0u; b < blockCount; ++b)
-			{
-				if (firstOfBlock[b] == firstOfBlock[b + 1u])
-				{
-					continue;
-				}
-				const std::optional<std::vector<uint8>> raw = compression::DecompressZstd(frames[b].second, frames[b].first);
-				uint32 good = 0u;
-				for (uint32 k = firstOfBlock[b]; k < firstOfBlock[b + 1u]; ++k)
-				{
-					const SImageMetaCopy& copy = image.Metas[byBlock[k]];
-					const bool bGood = raw.has_value() && hash::Xxh3_64(std::span<const uint8>(*raw).subspan(copy.Offset, copy.Size)) == copy.Hash;
-					bad[byBlock[k]] = bGood ? 0u : 1u;
-					good += bGood ? 1u : 0u;
-				}
-				if (good > 0u)
-				{
-					blockIndex[b] = static_cast<uint32>(image.MetaBlocks.size());
-					image.MetaBlocks.push_back(MakeMetaBlockFromFrame(frames[b].second, frames[b].first));
-				}
-			}
-			uint32 kept = 0u;
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				if (bad[i] == 0u)
-				{
-					if (kept != i)
+					if (bad[i] == 0u)
 					{
-						image.Metas[kept] = std::move(image.Metas[i]);
+						if (kept != i)
+						{
+							image.Metas[kept] = std::move(image.Metas[i]);
+						}
+						SImageMetaCopy& copy = image.Metas[kept++];
+						copy.Block = blockIndex[copy.Block];
 					}
-					SImageMetaCopy& copy = image.Metas[kept++];
-					copy.Block = blockIndex[copy.Block];
 				}
-			}
-			image.Metas.resize(kept);
-			return true;
-		}); };
-		const auto parseTombstones = [&] { bTombstones = bStrings && Parse(ESnapshotSection::Tombstones, [&] (CByteReader& Reader)
+				image.Metas.resize(kept);
+				return true;
+			});
+		};
+		const auto parseTombstones = [&]
 		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 62u, count))
+			bTombstones = bStrings && Parse(ESnapshotSection::Tombstones, [&] (CByteReader& Reader)
 			{
-				return false;
-			}
-			image.Tombstones.resize(count);
-			for (SImageTombstone& tombstone : image.Tombstones)
-			{
-				if (!ReadGuid(Reader, tombstone.Guid) || !ReadU32Varint(Reader, tombstone.LastPath) || tombstone.LastPath >= image.Strings.size()
-					|| !Reader.ReadHash(tombstone.Hash) || !ReadIdentity(Reader, tombstone.Identity) || !ReadSignedVarint(Reader, tombstone.RemovedFileTime))
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 62u, count))
 				{
 					return false;
 				}
-			}
-			return true;
-		}); };
-		const auto parseProblems = [&] { bProblems = bStrings && Parse(ESnapshotSection::Problems, [&] (CByteReader& Reader)
+				image.Tombstones.resize(count);
+				for (SImageTombstone& tombstone : image.Tombstones)
+				{
+					if (!ReadGuid(Reader, tombstone.Guid) || !ReadU32Varint(Reader, tombstone.LastPath)
+						|| tombstone.LastPath >= image.Strings.size() || !Reader.ReadHash(tombstone.Hash)
+						|| !ReadIdentity(Reader, tombstone.Identity)
+						|| !ReadSignedVarint(Reader, tombstone.RemovedFileTime))
+					{
+						return false;
+					}
+				}
+				return true;
+			});
+		};
+		const auto parseProblems = [&]
 		{
-			uint32 count = 0u;
-			if (!ReadCount(Reader, 3u, count))
+			bProblems = bStrings && Parse(ESnapshotSection::Problems, [&] (CByteReader& Reader)
 			{
-				return false;
-			}
-			image.Problems.resize(count);
-			for (SImageProblems& problems : image.Problems)
-			{
-				if (!ReadU32Varint(Reader, problems.Subject) || !ReadEnum(Reader, EProblemSource::Lifecycle, problems.Source)
-					|| !ReadDiagnostics(Reader, problems.Diagnostics) || problems.Subject >= image.Strings.size())
+				uint32 count = 0u;
+				if (!ReadCount(Reader, 3u, count))
 				{
 					return false;
 				}
-			}
-			return true;
-		}); };
+				image.Problems.resize(count);
+				for (SImageProblems& problems : image.Problems)
+				{
+					if (!ReadU32Varint(Reader, problems.Subject)
+						|| !ReadEnum(Reader, EProblemSource::Lifecycle, problems.Source)
+						|| !ReadDiagnostics(Reader, problems.Diagnostics) || problems.Subject >= image.Strings.size())
+					{
+						return false;
+					}
+				}
+				return true;
+			});
+		};
 		{
-			const TFunctionRef<void ()> tasks[] = { parseDeps, parseSubs, parseLabels, parseProblems, parseAliases, parseFormerPaths, parseMetas, parseTombstones };
+			const TFunctionRef<void()> tasks[] = {
+				parseDeps, parseSubs, parseLabels, parseProblems, parseAliases, parseFormerPaths, parseMetas,
+				parseTombstones
+			};
 			RunTasks(Pool, tasks);
 		}
 		if (!bAliases)
@@ -1452,7 +1571,8 @@ private:
 			subAt += counts.SubEntries;
 			edgeAt += counts.Edges;
 			companionAt += counts.Companions;
-			if ((!bSubs && counts.SubEntries > 0u) || (!bEdges && counts.Edges > 0u) || (!bDeps && counts.Companions > 0u))
+			if ((!bSubs && counts.SubEntries > 0u) || (!bEdges && counts.Edges > 0u)
+				|| (!bDeps && counts.Companions > 0u))
 			{
 				stale[i] = 1u;
 			}
@@ -1484,14 +1604,17 @@ private:
 		// it, or lost its tags; one whose type gathers something and has no table did too.
 		const auto lostTags = [&] (uint16 Type)
 		{
-			return Type < tables.size() && (tables[Type] == ETableUse::Refused
-				|| (tables[Type] == ETableUse::Missing && HasGatheredFields(FindRecordType(image.TypeNames[Type]))));
+			return Type < tables.size()
+				&& (tables[Type] == ETableUse::Refused
+					|| (tables[Type] == ETableUse::Missing
+						&& HasGatheredFields(FindRecordType(image.TypeNames[Type]))));
 		};
 		for (uint32 i = 0u; i < image.Records.size(); ++i)
 		{
 			const SImageRecord& record = image.Records[i];
 			bool bLost = lostTags(record.Type);
-			for (uint32 s = record.SubEntries.Begin; !bLost && s < record.SubEntries.Begin + record.SubEntries.Count; ++s)
+			for (uint32 s = record.SubEntries.Begin; !bLost && s < record.SubEntries.Begin + record.SubEntries.Count;
+				++s)
 			{
 				bLost = lostTags(image.SubEntries[s].Type);
 			}
@@ -1505,7 +1628,8 @@ private:
 		const bool bAllStale = !bTypes || !bProblems;
 		// The meta's outputs (aliases, former paths) and the meta copies come back when the mounts are re-evaluated: a
 		// re-evaluation reads each file's meta (its METAS copy, else the file) and commits what differs.
-		const bool bDropRuleFiles = !bRuleFiles || (bAssets && (!bLabels || !bAliases || !bFormerPaths)) || !bProblems || !bMetas;
+		const bool bDropRuleFiles =
+			!bRuleFiles || (bAssets && (!bLabels || !bAliases || !bFormerPaths)) || !bProblems || !bMetas;
 		for (uint32 i = 0u; i < image.Records.size(); ++i)
 		{
 			if (bAllStale || stale[i] != 0u)
@@ -1522,12 +1646,16 @@ private:
 		}
 		Report.Records = static_cast<uint32>(image.Records.size());
 
-		for (const auto& [section, bOk] : { std::pair(ESnapshotSection::Strings, bStrings), std::pair(ESnapshotSection::Types, bTypes),
-			std::pair(ESnapshotSection::RuleFiles, !bDropRuleFiles), std::pair(ESnapshotSection::SubEntry, bSubs || !bAssets),
-			std::pair(ESnapshotSection::Labels, bLabels || !bAssets), std::pair(ESnapshotSection::Deps, bDeps || !bAssets),
-			std::pair(ESnapshotSection::Problems, bProblems), std::pair(ESnapshotSection::Aliases, bAliases || !bAssets),
-			std::pair(ESnapshotSection::FormerPaths, bFormerPaths || !bAssets), std::pair(ESnapshotSection::Metas, bMetas),
-			std::pair(ESnapshotSection::Tombstones, bTombstones) })
+		for (const auto& [section, bOk] : {
+			std::pair(ESnapshotSection::Strings, bStrings), std::pair(ESnapshotSection::Types, bTypes),
+			std::pair(ESnapshotSection::RuleFiles, !bDropRuleFiles),
+			std::pair(ESnapshotSection::SubEntry, bSubs || !bAssets),
+			std::pair(ESnapshotSection::Labels, bLabels || !bAssets),
+			std::pair(ESnapshotSection::Deps, bDeps || !bAssets), std::pair(ESnapshotSection::Problems, bProblems),
+			std::pair(ESnapshotSection::Aliases, bAliases || !bAssets),
+			std::pair(ESnapshotSection::FormerPaths, bFormerPaths || !bAssets),
+			std::pair(ESnapshotSection::Metas, bMetas), std::pair(ESnapshotSection::Tombstones, bTombstones)
+		})
 		{
 			if (!bOk)
 			{
@@ -1536,15 +1664,22 @@ private:
 		}
 		if (!bAssets)
 		{
-			for (const ESnapshotSection section : { ESnapshotSection::SubEntry, ESnapshotSection::Labels, ESnapshotSection::Deps, ESnapshotSection::TypeTables,
-				ESnapshotSection::Aliases, ESnapshotSection::FormerPaths })
+			for (const ESnapshotSection section : {
+				ESnapshotSection::SubEntry, ESnapshotSection::Labels, ESnapshotSection::Deps,
+				ESnapshotSection::TypeTables, ESnapshotSection::Aliases, ESnapshotSection::FormerPaths
+			})
 			{
 				Drop(section);
 			}
 		}
 	}
 
-	enum class ETableUse : uint8 { Missing, Taken, Refused };
+	enum class ETableUse : uint8
+	{
+		Missing,
+		Taken,
+		Refused
+	};
 
 	/**
 	 * TYPETABLES: per table its own checksum, so a section whose checksum fails still gives the tables that are
@@ -1584,7 +1719,8 @@ private:
 				}
 				return size_t(0u);
 			}();
-			if (entry == 0u || binary::ReadLittleEndianAt(Bytes, entry + 4u, 4u) != GetSectionLayout(ESnapshotSection::TypeTables))
+			if (entry == 0u
+				|| binary::ReadLittleEndianAt(Bytes, entry + 4u, 4u) != GetSectionLayout(ESnapshotSection::TypeTables))
 			{
 				// Another layout (an older build's, decision 43): refused whole and counted; every record with keys is
 				// gathered again.
@@ -1615,9 +1751,9 @@ private:
 			FString Name;
 			uint16 TypeIndex = 0u;
 			reflect::TypeId Type = reflect::InvalidTypeId;   // Invalid: this process lacks the type (its tags become pending)
-			std::vector<SImageTagKey> Keys;                   // the type's own keys (empty for a pending type)
+			std::vector<SImageTagKey> Keys;                  // the type's own keys (empty for a pending type)
 			uint64 SchemaHash = 0u;
-			STypeStamps Stamps;                               // the table's (configuration id, CodeStamp) pairs
+			STypeStamps Stamps;   // the table's (configuration id, CodeStamp) pairs
 			uint64 Checksum = 0u;
 			std::span<const uint8> Payload;
 			STypeTableResult Result;
@@ -1634,8 +1770,8 @@ private:
 		{
 			STableJob job;
 			uint64 size = 0u;
-			if (!reader.ReadText(job.Name) || !ReadU64(reader, job.SchemaHash) || !ReadTypeStamps(reader, job.Stamps) || !reader.ReadVarint(size)
-				|| !ReadU64(reader, job.Checksum) || !reader.ReadSpan(size, job.Payload))
+			if (!reader.ReadText(job.Name) || !ReadU64(reader, job.SchemaHash) || !ReadTypeStamps(reader, job.Stamps)
+				|| !reader.ReadVarint(size) || !ReadU64(reader, job.Checksum) || !reader.ReadSpan(size, job.Payload))
 			{
 				Drop(ESnapshotSection::TypeTables);   // the framing is broken: the tables after this point are lost
 				break;
@@ -1659,7 +1795,9 @@ private:
 		{
 			bySize[j] = j;
 		}
-		std::sort(bySize.begin(), bySize.end(), [&] (uint32 A, uint32 B) { return jobs[A].Payload.size() > jobs[B].Payload.size(); });
+		std::sort(
+			bySize.begin(), bySize.end(),
+			[&] (uint32 A, uint32 B) { return jobs[A].Payload.size() > jobs[B].Payload.size(); });
 		const std::vector<SChunkRange> chunks = SplitIntoChunks(Pool, static_cast<uint32>(jobs.size()), 1u);
 		RunChunks(Pool, chunks, [&] (uint32, uint32 Begin, uint32 End)
 		{
@@ -1682,8 +1820,9 @@ private:
 				else
 				{
 					// A type this process lacks keeps the table's own keys: its tags wait as pending for the type to register.
-					DecodeTypeTable(job.Payload, job.Type != reflect::InvalidTypeId ? &job.Keys : nullptr, job.TypeIndex, bStrings, imageNames,
-						job.Result);
+					DecodeTypeTable(
+						job.Payload, job.Type != reflect::InvalidTypeId ? &job.Keys : nullptr, job.TypeIndex, bStrings,
+						imageNames, job.Result);
 				}
 			}
 		});
@@ -1744,7 +1883,8 @@ private:
 			for (const auto& [owner, range] : result.Owners)
 			{
 				const uint32 index = owner >> 1u;
-				((owner & 1u) != 0u ? image.SubEntries[index].Tags : image.Records[index].Tags) = SPoolRange { tagBase + range.Begin, range.Count };
+				((owner & 1u) != 0u ? image.SubEntries[index].Tags : image.Records[index].Tags) =
+					SPoolRange { tagBase + range.Begin, range.Count };
 			}
 			taken[job.TypeIndex] = ETableUse::Taken;
 		}
@@ -1759,8 +1899,13 @@ private:
 	 * table) and the range of each row whose owner is of this type. A Name value indexes the image's own NAMES
 	 * (ImageNames: before any type table's keys were added), which is all the encoder writes.
 	 */
-	bool DecodeTypeTable (std::span<const uint8> Payload, const std::vector<SImageTagKey>* Expected, uint16 TypeIndex, bool bStrings,
-		uint32 ImageNames, STypeTableResult& Out) const
+	bool DecodeTypeTable (
+		std::span<const uint8> Payload,
+		const std::vector<SImageTagKey>* Expected,
+		uint16 TypeIndex,
+		bool bStrings,
+		uint32 ImageNames,
+		STypeTableResult& Out) const
 	{
 		const SRegistryImage& image = *Image;
 		Out.State = STypeTableResult::EState::Malformed;
@@ -1776,8 +1921,10 @@ private:
 			FString keyName;
 			ETagType keyType = ETagType::None;
 			ETagFlags keyFlags = ETagFlags::None;
-			if (!reader.ReadText(keyName) || !ReadEnum(reader, ETagType::RowRef, keyType) || !ReadFlags(reader, keyFlags)
-				|| (Expected != nullptr && (keyName.View() != (*Expected)[k].Name.View() || keyType != (*Expected)[k].Type)))
+			if (!reader.ReadText(keyName) || !ReadEnum(reader, ETagType::RowRef, keyType)
+				|| !ReadFlags(reader, keyFlags)
+				|| (Expected != nullptr
+					&& (keyName.View() != (*Expected)[k].Name.View() || keyType != (*Expected)[k].Type)))
 			{
 				return false;
 			}
@@ -1807,12 +1954,17 @@ private:
 			}
 			const uint32 index = owners[r] >> 1u;
 			const bool bSub = (owners[r] & 1u) != 0u;
-			ownerOk[r] = bSub ? (index < image.SubEntries.size() && image.SubEntries[index].Type == TypeIndex)
+			ownerOk[r] = bSub
+				? (index < image.SubEntries.size() && image.SubEntries[index].Type == TypeIndex)
 				: (index < image.Records.size() && image.Records[index].Type == TypeIndex);
 		}
 		// Column by column into per-key value lists, then row by row into the table's tags (key order).
 		// counts: key-major, one per key and row (keyCount * rowCount, bounded above); values are added as read.
-		struct SValue { uint64 Bits = 0u; uint32 Text = ~0u; };
+		struct SValue
+		{
+			uint64 Bits = 0u;
+			uint32 Text = ~0u;
+		};
 		std::vector<uint32> counts(static_cast<size_t>(keyCount) * rowCount);
 		std::vector<std::vector<SValue>> values(keyCount);
 		size_t totalValues = 0u;
@@ -1833,30 +1985,30 @@ private:
 					SValue value;
 					switch (forms[k])
 					{
-					case EValueForm::Fixed:
-						if (!ReadU64(reader, value.Bits))
-						{
-							return false;
-						}
-						break;
-					case EValueForm::Varint:
-						if (!reader.ReadVarint(value.Bits))
-						{
-							return false;
-						}
-						break;
-					case EValueForm::Name:
-						if (!ReadU32Varint(reader, value.Text) || value.Text >= ImageNames)
-						{
-							return false;
-						}
-						break;
-					case EValueForm::String:
-						if (!ReadU32Varint(reader, value.Text) || value.Text >= image.Strings.size())
-						{
-							return false;
-						}
-						break;
+						case EValueForm::Fixed:
+							if (!ReadU64(reader, value.Bits))
+							{
+								return false;
+							}
+							break;
+						case EValueForm::Varint:
+							if (!reader.ReadVarint(value.Bits))
+							{
+								return false;
+							}
+							break;
+						case EValueForm::Name:
+							if (!ReadU32Varint(reader, value.Text) || value.Text >= ImageNames)
+							{
+								return false;
+							}
+							break;
+						case EValueForm::String:
+							if (!ReadU32Varint(reader, value.Text) || value.Text >= image.Strings.size())
+							{
+								return false;
+							}
+							break;
 					}
 					values[k].push_back(value);
 				}
@@ -1955,7 +2107,8 @@ void FilterImageMounts (SRegistryImage& Image, const std::vector<uint8>& Keep)
 	}
 	Image.Files = std::move(files);
 
-	std::erase_if(Image.RuleFiles, [&] (const SImageRuleFile& RuleFile) { return mountIndex[RuleFile.Mount] == 0xFFFFu; });
+	std::erase_if(
+		Image.RuleFiles, [&] (const SImageRuleFile& RuleFile) { return mountIndex[RuleFile.Mount] == 0xFFFFu; });
 	for (SImageRuleFile& ruleFile : Image.RuleFiles)
 	{
 		ruleFile.Mount = mountIndex[ruleFile.Mount];
@@ -1969,7 +2122,8 @@ void FilterImageMounts (SRegistryImage& Image, const std::vector<uint8>& Keep)
 	const auto isKept = [&] (uint32 Path)
 	{
 		const FStringView mount = Path < Image.Strings.size() ? GetMountNameOf(Image.Strings[Path]) : FStringView();
-		return std::any_of(keptNames.begin(), keptNames.end(), [&] (const FString& Name) { return Name.View() == mount; });
+		return std::any_of(
+			keptNames.begin(), keptNames.end(), [&] (const FString& Name) { return Name.View() == mount; });
 	};
 	std::erase_if(Image.Problems, [&] (const SImageProblems& Problems) { return !isKept(Problems.Subject); });
 	// A copy of a kept file follows it; one named by its path by the path's mount. Its block stays (the store counts a
@@ -1998,7 +2152,8 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	// before the project's hundred thousand would otherwise copy all of the project's): the merged image's order
 	// is only its indices - which file gave a shared mount was decided before - and the bulk adoption merges the
 	// two sorted runs of files this leaves.
-	if (Into.Files.size() + Into.Records.size() + Into.Tags.size() < From.Files.size() + From.Records.size() + From.Tags.size())
+	if (Into.Files.size() + Into.Records.size() + Into.Tags.size()
+		< From.Files.size() + From.Records.size() + From.Tags.size())
 	{
 		std::swap(Into, From);
 	}
@@ -2072,7 +2227,8 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 		record.File += fileBase;
 		record.Type = static_cast<uint16>(record.Type + typeBase);
 		record.AssetType = static_cast<uint16>(record.AssetType + typeBase);
-		record.Importer = record.Importer != 0xFFFFu ? static_cast<uint16>(record.Importer + importerBase) : uint16(0xFFFFu);
+		record.Importer =
+			record.Importer != 0xFFFFu ? static_cast<uint16>(record.Importer + importerBase) : uint16(0xFFFFu);
 		record.PrimaryName = shift(record.PrimaryName, nameBase);
 		record.Labels.Begin += labelBase;
 		record.SubEntries.Begin += subBase;
@@ -2114,7 +2270,8 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	{
 		edge.TargetPath = shift(edge.TargetPath, stringBase);
 		edge.FieldPath = shift(edge.FieldPath, nameBase);
-		edge.ExpectedType = edge.ExpectedType != 0xFFFFu ? static_cast<uint16>(edge.ExpectedType + typeBase) : uint16(0xFFFFu);
+		edge.ExpectedType =
+			edge.ExpectedType != 0xFFFFu ? static_cast<uint16>(edge.ExpectedType + typeBase) : uint16(0xFFFFu);
 		Into.Edges.push_back(std::move(edge));
 	}
 	for (const uint32 companion : From.Companions)
@@ -2137,7 +2294,8 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	}
 	for (const SImageBundle& bundle : From.Bundles)
 	{
-		Into.Bundles.push_back(SImageBundle { bundle.Bundle + nameBase, shift(bundle.FieldPath, nameBase), bundle.Edge });   // its edge is of its record
+		Into.Bundles.push_back(
+			SImageBundle { bundle.Bundle + nameBase, shift(bundle.FieldPath, nameBase), bundle.Edge });   // its edge is of its record
 	}
 	const uint32 blockBase = static_cast<uint32>(Into.MetaBlocks.size());
 	moveAll(Into.MetaBlocks, From.MetaBlocks);
@@ -2205,11 +2363,18 @@ int64 GetFileTimeNow () noexcept
 uint32 PruneTombstones (SRegistryImage& Image, int64 NowFileTime)
 {
 	const size_t before = Image.Tombstones.size();
-	std::erase_if(Image.Tombstones, [&] (const SImageTombstone& Tombstone) { return NowFileTime - Tombstone.RemovedFileTime > TombstoneLifetimeFileTicks; });
+	std::erase_if(Image.Tombstones, [&] (const SImageTombstone& Tombstone)
+	{
+		return NowFileTime - Tombstone.RemovedFileTime > TombstoneLifetimeFileTicks;
+	});
 	return static_cast<uint32>(before - Image.Tombstones.size());
 }
 
-std::vector<uint8> EncodeSnapshot (const SRegistryImage& Image, const SGuid& ProjectId, uint64 JournalBase, uint64 RulesBasis)
+std::vector<uint8> EncodeSnapshot (
+	const SRegistryImage& Image,
+	const SGuid& ProjectId,
+	uint64 JournalBase,
+	uint64 RulesBasis)
 {
 	FRT_CPU_SCOPE("Assets.Snapshot.Encode");
 	// The sections are written in place after the header and the section table (each 16-byte aligned), into one
@@ -2242,14 +2407,21 @@ std::vector<uint8> EncodeSnapshot (const SRegistryImage& Image, const SGuid& Pro
 		binary::WriteLittleEndianAt(bytes, entry + 4u, GetSectionLayout(SectionOrder[i]), 4u);
 		binary::WriteLittleEndianAt(bytes, entry + 8u, offset, 8u);
 		binary::WriteLittleEndianAt(bytes, entry + 16u, size, 8u);
-		binary::WriteLittleEndianAt(bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes.data() + offset, size)), 8u);
+		binary::WriteLittleEndianAt(
+			bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes.data() + offset, size)), 8u);
 		bytes.resize(AlignUp16(bytes.size()), 0u);
 	}
 	return bytes;
 }
 
-bool WriteSnapshot (const CRegistryView& View, std::span<const MountId> Mounts, const std::filesystem::path& Path, const SGuid& ProjectId,
-	uint64 RulesBasis, FString* OutError, SSnapshotWriteStats* OutStats)
+bool WriteSnapshot (
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	const std::filesystem::path& Path,
+	const SGuid& ProjectId,
+	uint64 RulesBasis,
+	FString* OutError,
+	SSnapshotWriteStats* OutStats)
 {
 	FRT_CPU_SCOPE("Assets.Snapshot.Write");
 	SSnapshotWriteStats stats;
@@ -2278,7 +2450,10 @@ bool WriteSnapshot (const CRegistryView& View, std::span<const MountId> Mounts, 
 
 // ---------------- Loading ----------------
 
-SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::span<const SMountUpsert> Mounts, jobs::CWorkerPool* Pool)
+SLoadedSnapshots ReadSnapshots (
+	std::span<const SSnapshotSource> Sources,
+	std::span<const SMountUpsert> Mounts,
+	jobs::CWorkerPool* Pool)
 {
 	FRT_CPU_SCOPE("Assets.Snapshot.Read");
 	const uint64 begin = platform::ReadTimestamp();
@@ -2377,7 +2552,8 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 			}
 			else if (!Mounts.empty())
 			{
-				const auto current = std::find_if(Mounts.begin(), Mounts.end(), [&] (const SMountUpsert& Mount) { return Mount.Name == mount.Name; });
+				const auto current = std::find_if(
+					Mounts.begin(), Mounts.end(), [&] (const SMountUpsert& Mount) { return Mount.Name == mount.Name; });
 				if (current == Mounts.end())
 				{
 					reason = "not mounted now";
@@ -2416,7 +2592,8 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 		if (loaded.Image.TypeNames.size() + image.TypeNames.size() >= 0xFFFFu)
 		{
 			report.State = ESnapshotFileState::Rejected;   // a type's index in the merged image has 16 bits, 0xFFFF being none
-			report.Message = FString::Format("it names {} types, more than fit beside the files before it", image.TypeNames.size());
+			report.Message =
+				FString::Format("it names {} types, more than fit beside the files before it", image.TypeNames.size());
 			continue;
 		}
 		for (const SImageMount& mount : image.Mounts)
@@ -2452,7 +2629,8 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 			}
 			else if (journal.ProjectId != file.ProjectId || journal.JournalBase != report.JournalBase)
 			{
-				report.JournalMessage = FString::Format("it continues revision {} of project {}, not this snapshot (revision {})", journal.JournalBase,
+				report.JournalMessage = FString::Format(
+					"it continues revision {} of project {}, not this snapshot (revision {})", journal.JournalBase,
 					journal.ProjectId.ToString(), report.JournalBase);
 			}
 			else
@@ -2473,7 +2651,8 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 					const SRegistryDelta& delta = journal.Deltas[commit];
 					if (!delta.Mounts.empty())
 					{
-						bSameMounts = delta.Mounts.size() == image.Mounts.size() && std::all_of(delta.Mounts.begin(), delta.Mounts.end(), [&] (const SMountUpsert& Then)
+						bSameMounts = delta.Mounts.size() == image.Mounts.size()
+							&& std::all_of(delta.Mounts.begin(), delta.Mounts.end(), [&] (const SMountUpsert& Then)
 						{
 							return std::any_of(image.Mounts.begin(), image.Mounts.end(), [&] (const SImageMount& Mount)
 							{
@@ -2483,7 +2662,9 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 					}
 					SRegistryDelta part = FilterDeltaByMount(delta, [&] (FStringView MountName)
 					{
-						return std::any_of(report.Mounts.begin(), report.Mounts.end(), [&] (const FString& Name) { return Name.View() == MountName; });
+						return std::any_of(
+							report.Mounts.begin(), report.Mounts.end(),
+							[&] (const FString& Name) { return Name.View() == MountName; });
 					});
 					part.Mounts.clear();   // the image made them, with this process's ids
 					part.ValidatedAtRevision = bSameMounts ? part.ValidatedAtRevision : ValidatedBeforeAnEarlierCommit;
@@ -2531,7 +2712,9 @@ SSnapshotLoadResult AdoptSnapshots (CRegistryStore& Store, SLoadedSnapshots&& Lo
 	const uint32 count = static_cast<uint32>(Loaded.JournalDeltas.size());
 	const auto viewOf = [&] (uint32 Delta)
 	{
-		return Loaded.JournalDeltas[Delta].ValidatedAtRevision == ValidatedBeforeAnEarlierCommit ? Loaded.ValidatedAfter[Delta] : ViewBeforeJournal;
+		return Loaded.JournalDeltas[Delta].ValidatedAtRevision == ValidatedBeforeAnEarlierCommit
+			? Loaded.ValidatedAfter[Delta]
+			: ViewBeforeJournal;
 	};
 	constexpr uint32 never = ~0u;
 	std::vector<uint32> lastNamed(count, never);
@@ -2566,7 +2749,10 @@ SSnapshotLoadResult AdoptSnapshots (CRegistryStore& Store, SLoadedSnapshots&& Lo
 	return result;
 }
 
-SSnapshotLoadResult LoadSnapshots (CRegistryStore& Store, std::span<const SSnapshotSource> Sources, std::span<const SMountUpsert> Mounts,
+SSnapshotLoadResult LoadSnapshots (
+	CRegistryStore& Store,
+	std::span<const SSnapshotSource> Sources,
+	std::span<const SMountUpsert> Mounts,
 	jobs::CWorkerPool* Pool)
 {
 	const uint64 start = platform::ReadTimestamp();

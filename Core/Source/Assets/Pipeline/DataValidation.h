@@ -36,6 +36,7 @@ namespace frt::assets
 class CRegistryView;
 struct SAnalyzeInput;
 
+
 namespace validation
 {
 /**
@@ -44,7 +45,12 @@ namespace validation
  * and for an unbound type. Reads the bound descriptor's metadata: the caller holds the type bound (an Analyze job runs
  * inside the module barrier's drain, so it does).
  */
-[[nodiscard]] FRT_CORE_API bool CheckRange (reflect::TypeId Owner, uint32 FieldIndex, double Value, FString& OutMessage);
+[[nodiscard]] FRT_CORE_API bool CheckRange (
+	reflect::TypeId Owner,
+	uint32 FieldIndex,
+	double Value,
+	FString& OutMessage);
+
 
 /**
  * The values of a table's `Unique` fields seen so far (DATA003): Add returns the key of the earlier row that holds the
@@ -59,8 +65,10 @@ private:
 	std::unordered_map<uint32, TStringMap<FString>> Seen;
 };
 
+
 // Whether gathering Type needs a typed instance: the type has computed tags, or its code closure a validator.
 [[nodiscard]] FRT_CORE_API bool NeedsTypedInstance (reflect::TypeId Type) noexcept;
+
 
 /**
  * A default-constructed instance of a bound struct type in CRT memory (zeroed first, so a member the constructor leaves
@@ -84,6 +92,7 @@ private:
 	uint32 Alignment = 1u;
 };
 
+
 /**
  * Type's computed tags over Object (an instance of Type), appended to Out in the type's key order: a tag whose function
  * returned false is absent.
@@ -96,8 +105,13 @@ FRT_CORE_API void ComputeTags (reflect::TypeId Type, const void* Object, std::ve
  * diagnostic about In's file: its Severity and Code as the validator set them (Code 0: DATA007), FieldPath FieldPrefix
  * plus the field's path unless the validator wrote one, the validator's Message (or "validation failed").
  */
-FRT_CORE_API void RunValidators (reflect::TypeId Type, const void* Object, const reflect::SValidateLookup* Lookup, FStringView FieldPrefix,
-	const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
+FRT_CORE_API void RunValidators (
+	reflect::TypeId Type,
+	const void* Object,
+	const reflect::SValidateLookup* Lookup,
+	FStringView FieldPrefix,
+	const SAnalyzeInput& In,
+	std::vector<SDiagnostic>& Out);
 
 /**
  * The read-only lookups a validator makes (SValidateLookup), over View, which must outlive the lookup's use (an Acquire()d

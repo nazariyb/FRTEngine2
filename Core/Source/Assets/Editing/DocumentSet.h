@@ -69,7 +69,7 @@ public:
 	 * (a queued Revert or Save is about to change what a document last read). Returns how many documents it found changed.
 	 * The editor calls it at each registry revision.
 	 */
-	uint32 ReconcileWithDisk (TFunctionRef<hash::SContentHash (FStringView MountPath)> RegistryHash);
+	uint32 ReconcileWithDisk (TFunctionRef<hash::SContentHash(FStringView MountPath)> RegistryHash);
 
 	// ---- The command queue (applied by ApplyPending, at frame start) ----
 	void Enqueue (SAssetCommand Command);
@@ -92,13 +92,23 @@ public:
 	void ShutDown ();
 
 private:
-	enum class ERequest : uint8 { Edit, Undo, Redo, Save, Revert };
+	enum class ERequest : uint8
+	{
+		Edit,
+		Undo,
+		Redo,
+		Save,
+		Revert
+	};
+
+
 	struct SRequest
 	{
 		ERequest Kind = ERequest::Edit;
-		SAssetId Document;      // the main asset's id
-		SAssetCommand Command;  // Edit only
+		SAssetId Document;       // the main asset's id
+		SAssetCommand Command;   // Edit only
 	};
+
 
 	// Per open document, what ReconcileWithDisk last saw: the registry's hash, and whether it only flagged the document
 	// (dirty) for it, so that the document reads the file once its edits are undone.
@@ -108,6 +118,7 @@ private:
 		bool bFlagged = false;
 	};
 
+
 	// A first check-out on a worker: the worker writes Outcome and bRan; bFinished is set when its work is gone, run or
 	// dropped (a module barrier's drain), by the guard the work holds.
 	struct SCheckOutJob
@@ -116,17 +127,29 @@ private:
 		std::atomic<bool> bRan = false;
 		std::atomic<bool> bFinished = false;
 	};
-	enum class ECheckOutWait : uint8 { Ready, Hold, Refused };
+
+
+	enum class ECheckOutWait : uint8
+	{
+		Ready,
+		Hold,
+		Refused
+	};
+
 	// The check-out an edit of Document waits for: Ready (checked out now), Hold (asked, or the writer busy: keep the
 	// request), Refused (the edit does not apply, or the document is read-only now: OutError says why).
-	ECheckOutWait StepCheckOut (jobs::CWorkerPool& Pool, CDataDocument& Document, const SAssetCommand& Command, FString& OutError);
+	ECheckOutWait StepCheckOut (
+		jobs::CWorkerPool& Pool,
+		CDataDocument& Document,
+		const SAssetCommand& Command,
+		FString& OutError);
 
 	IDataDocumentHost* Host = nullptr;
 	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
 	std::vector<SRequest> Pending;
 	std::map<SGuid, SReconciled> ReconciledHashes;
 	std::map<SGuid, std::shared_ptr<SCheckOutJob>> CheckOuts;   // by document
-	jobs::CWorkerPool* CheckOutPool = nullptr;                   // the pool CheckOutGroup belongs to
+	jobs::CWorkerPool* CheckOutPool = nullptr;                  // the pool CheckOutGroup belongs to
 	uint64 CheckOutGroup = 0u;
 };
 
@@ -151,11 +174,13 @@ public:
 	// Target: a data asset (SubId 0) or a row (its SubId) of a document Set holds open.
 	CDocumentAccess (CDocumentSet& InSet, const SAssetId& InTarget, reflect::TypeId ObjectType);
 
-	bool ForEachField (FStringView Path, TFunctionRef<void (const reflect::SReflectedField&)> Visit) const override;
-	[[nodiscard]] reflect::HDataNode Read (FStringView Path) const override;
-	[[nodiscard]] bool IsPresent (FStringView Path) const override;
-	[[nodiscard]] bool IsReadOnly () const override;
-	bool RequestEdit (const reflect::SReflectedEdit& Edit) override;
+	virtual bool ForEachField (
+		FStringView Path,
+		TFunctionRef<void(const reflect::SReflectedField&)> Visit) const override;
+	[[nodiscard]] virtual reflect::HDataNode Read (FStringView Path) const override;
+	[[nodiscard]] virtual bool IsPresent (FStringView Path) const override;
+	[[nodiscard]] virtual bool IsReadOnly () const override;
+	virtual bool RequestEdit (const reflect::SReflectedEdit& Edit) override;
 
 	[[nodiscard]] const SAssetId& GetTarget () const noexcept { return Target; }
 	// The document, while it is open.

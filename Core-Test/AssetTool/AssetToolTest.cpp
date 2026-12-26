@@ -80,8 +80,9 @@ using namespace frt;
 namespace
 {
 // The C++ initializer newguid prints declares a constant: SGuid is an aggregate.
-constexpr assets::SGuid InitializerExample
-	{ { 0x9f, 0xc0, 0xd4, 0x01, 0x0b, 0xbf, 0x28, 0xb4, 0x59, 0x40, 0x72, 0xe7, 0x2b, 0x86, 0x55, 0xab } };
+constexpr assets::SGuid InitializerExample {
+	{ 0x9f, 0xc0, 0xd4, 0x01, 0x0b, 0xbf, 0x28, 0xb4, 0x59, 0x40, 0x72, 0xe7, 0x2b, 0x86, 0x55, 0xab }
+};
 static_assert(InitializerExample.IsValid() && InitializerExample.GetVersion() == 2u);
 
 // What the build appends to the names of this configuration's binaries: Core-Test-<config>.exe gives
@@ -133,9 +134,11 @@ std::optional<assets::SGuid> ParseInitializer (FStringView Text)
 	}
 	assets::SGuid guid;
 	uint32 count = 0u;
-	for (const FStringView byte : Text.Mid(Prefix.Len(), Text.Len() - Prefix.Len() - Suffix.Len()).Split(FStringView(", ")))
+	for (const FStringView byte :
+		Text.Mid(Prefix.Len(), Text.Len() - Prefix.Len() - Suffix.Len()).Split(FStringView(", ")))
 	{
-		if (count == assets::SGuid::Size || byte.Len() != 4u || !byte.StartsWith("0x") || !IsLowerHex(byte.RightChop(2u)))
+		if (count == assets::SGuid::Size || byte.Len() != 4u || !byte.StartsWith("0x")
+			|| !IsLowerHex(byte.RightChop(2u)))
 		{
 			return std::nullopt;
 		}
@@ -196,7 +199,9 @@ std::vector<hash::SContentHash> FillDdc (const std::filesystem::path& Root, uint
 	{
 		assets::SDdcRecord record;
 		record.Builder = "Test";
-		record.Version = assets::SGuid { { 0x9f, 0xc0, 0xd4, 0x01, 0x0b, 0xbf, 0x48, 0xb4, 0x99, 0x40, 0x72, 0xe7, 0x2b, 0x86, 0x55, 0xab } };
+		record.Version = assets::SGuid {
+			{ 0x9f, 0xc0, 0xd4, 0x01, 0x0b, 0xbf, 0x48, 0xb4, 0x99, 0x40, 0x72, 0xe7, 0x2b, 0x86, 0x55, 0xab }
+		};
 		assets::SDdcValue& value = record.Values.emplace_back();
 		value.Name = "V";
 		value.Bytes = NoiseBytes(100u * 1024u, i);
@@ -223,7 +228,7 @@ void ExpectFreshGuid (FStringView Text)
 class AssetToolTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if FRT_BUILD_RELEASE
 		GTEST_SKIP() << "Release builds no AssetTool";
@@ -231,15 +236,17 @@ protected:
 		Exe = GetAssetToolPath();
 		ASSERT_TRUE(std::filesystem::exists(Exe)) << FString::FromPath(Exe).CStr();
 
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Ассети 资产 {}", platform::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Ассети 资产 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ProjectDir = Dir / FStringView("Гра 游戏").ToPath();
 		ASSERT_TRUE(std::filesystem::create_directories(ProjectDir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 		ProjectFile = ProjectDir / "AssetToolTest.frtproject";
 		// The engine by its directory: the scratch project is not inside it.
-		ASSERT_TRUE(platform::WriteFileText(ProjectFile, FString::Format("[Project]\nName=AssetToolTest\nEngine={}\n",
-			FString::FromPath(paths::GetEngineDir()))));
+		ASSERT_TRUE(platform::WriteFileText(
+			ProjectFile,
+			FString::Format("[Project]\nName=AssetToolTest\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
 		// Up to date with the engine's migrations, as a committed project is: the MIG001 gate lets its writing verbs run.
 		test::meta::WriteCurrentMigrations(ProjectDir);
 
@@ -253,7 +260,7 @@ protected:
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		if (bPathChanged)
 		{
@@ -278,7 +285,8 @@ protected:
 		const std::filesystem::path binaries = Engine / "Binaries" / "Win64";
 		std::error_code ec;
 		EXPECT_TRUE(std::filesystem::create_directories(binaries, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
-		EXPECT_TRUE(platform::WriteFileText(Engine / project::EngineFileName.ToPath(), "[Engine]\nName=AssetToolTestEngine\n"));
+		EXPECT_TRUE(
+			platform::WriteFileText(Engine / project::EngineFileName.ToPath(), "[Engine]\nName=AssetToolTestEngine\n"));
 		test::meta::WriteCurrentMigrations(Engine);
 		const std::filesystem::path core = ("Core" + GetConfigurationSuffix() + ".dll").ToPath();
 		for (const std::filesystem::path& file : { Exe.filename(), core })
@@ -292,8 +300,8 @@ protected:
 			PreviousPath = platform::GetEnvironmentPath("PATH");
 			bPathChanged = true;
 		}
-		EXPECT_TRUE(platform::SetEnvironmentPath("PATH", (FString::FromPath(Exe.parent_path()) + ";" +
-			FString::FromPath(PreviousPath)).ToPath()));
+		EXPECT_TRUE(platform::SetEnvironmentPath(
+			"PATH", (FString::FromPath(Exe.parent_path()) + ";" + FString::FromPath(PreviousPath)).ToPath()));
 		return binaries / Exe.filename();
 	}
 
@@ -303,10 +311,7 @@ protected:
 		return test::RunProcess(Exe, Arguments, WorkingDir.empty() ? Dir : WorkingDir);
 	}
 
-	[[nodiscard]] FString ProjectArgument () const
-	{
-		return "-Project=" + FString::FromPath(ProjectFile);
-	}
+	[[nodiscard]] FString ProjectArgument () const { return "-Project=" + FString::FromPath(ProjectFile); }
 
 	std::filesystem::path Exe;
 	std::filesystem::path Dir;
@@ -329,7 +334,8 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	EXPECT_TRUE(help.Output.Contains("newguid [n]:")) << help.Output.CStr();
 	EXPECT_TRUE(help.Output.Contains("lock:")) << help.Output.CStr();
 	EXPECT_TRUE(help.Output.Contains("ddc stats|gc [--max-gb=<n>]|verify [--ddc=<dir>]:")) << help.Output.CStr();
-	EXPECT_TRUE(help.Output.Contains("Exit codes: 0 success, 1 problems found, 2 usage error, 3 internal error or crash, 4 the mount"))
+	EXPECT_TRUE(help.Output.Contains(
+		"Exit codes: 0 success, 1 problems found, 2 usage error, 3 internal error or crash, 4 the mount"))
 		<< help.Output.CStr();
 	EXPECT_EQ(Run({ "--help" }).Output, help.Output);
 
@@ -346,7 +352,9 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	EXPECT_TRUE(lines[3].StartsWith("{\"verb\":\"ddc\",")) << json.Output.CStr();
 	EXPECT_TRUE(lines[3].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	// The registry's verbs: only scan writes.
-	constexpr FStringLiteral RegistryVerbs[] = { "scan", "status", "query", "refs", "referencers", "explain", "list-rules", "dump" };
+	constexpr FStringLiteral RegistryVerbs[] = {
+		"scan", "status", "query", "refs", "referencers", "explain", "list-rules", "dump"
+	};
 	for (uint32 i = 0u; i < std::size(RegistryVerbs); ++i)
 	{
 		EXPECT_TRUE(lines[4u + i].StartsWith("{\"verb\":\"" + FString(RegistryVerbs[i]) + "\",")) << json.Output.CStr();
@@ -376,7 +384,8 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult migrate = Run({ "help", "migrate" });
 	ASSERT_EQ(migrate.ExitCode, 0) << migrate.Errors.CStr();
 	EXPECT_TRUE(migrate.Output.Contains("migrate <step>|--all [--dry-run]: ")) << migrate.Output.CStr();
-	EXPECT_TRUE(migrate.Output.Contains("--material-uses=<file>[,<file>...] names the material-use recordings")) << migrate.Output.CStr();
+	EXPECT_TRUE(migrate.Output.Contains("--material-uses=<file>[,<file>...] names the material-use recordings"))
+		<< migrate.Output.CStr();
 	const test::SProcessResult resave = Run({ "help", "resave" });
 	ASSERT_EQ(resave.ExitCode, 0) << resave.Errors.CStr();
 	EXPECT_FALSE(resave.Output.Contains("--references")) << resave.Output.CStr();
@@ -385,7 +394,8 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult size = Run({ "help", "size" });
 	ASSERT_EQ(size.ExitCode, 0) << size.Errors.CStr();
 	EXPECT_TRUE(size.Output.Contains("size [--target=<T>] [--top=N]: ")) << size.Output.CStr();
-	EXPECT_TRUE(size.Output.Contains("size --ddc: per asset type, the DDC values the mount's BuildState points at")) << size.Output.CStr();
+	EXPECT_TRUE(size.Output.Contains("size --ddc: per asset type, the DDC values the mount's BuildState points at"))
+		<< size.Output.CStr();
 }
 
 TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
@@ -397,7 +407,8 @@ TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
 	const SStringSplit guidAndInitializer = lines[0].SplitFirst(FStringView("  "));
 	ASSERT_TRUE(guidAndInitializer) << text.Output.CStr();
 	ExpectFreshGuid(guidAndInitializer.Left);
-	EXPECT_EQ(ParseInitializer(guidAndInitializer.Right), assets::SGuid::Parse(guidAndInitializer.Left)) << text.Output.CStr();
+	EXPECT_EQ(ParseInitializer(guidAndInitializer.Right), assets::SGuid::Parse(guidAndInitializer.Left))
+		<< text.Output.CStr();
 
 	// --json, the -Run= spelling, any case: {"guid":"<32 hex>","cpp":"SGuid { { ... } }"} per line, all different.
 	const test::SProcessResult json = Run({ "-Run=NewGuid", "5", "--json" });
@@ -449,8 +460,7 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 	EXPECT_TRUE(unknownJson.Output.StartsWith("{\"error\":\"No verb 'frobnicate'")) << unknownJson.Output.CStr();
 	EXPECT_TRUE(unknownJson.Output.Contains("\"exitCode\":2}")) << unknownJson.Output.CStr();
 
-	const std::vector<std::vector<FString>> badArguments =
-	{
+	const std::vector<std::vector<FString>> badArguments = {
 		{ "newguid", "abc" }, { "newguid", "0" }, { "newguid", "10001" }, { "newguid", "1", "2" }, { "help", "nosuch" },
 		{ "help", "a", "b" }, { ProjectArgument(), "lock", "extra" },
 		{ "ddc" }, { "ddc", "frob" }, { "ddc", "stats", "extra" }, { "ddc", "stats", "--max-gb=1" },
@@ -489,12 +499,15 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 	const test::SProcessResult missing = Run({ "-Project=" + FString::FromPath(Dir / "Немає.frtproject"), "newguid" });
 	EXPECT_EQ(missing.ExitCode, 2);
 	EXPECT_TRUE(missing.Errors.Contains("Немає.frtproject")) << missing.Errors.CStr();
-	for (const FString& project : { ProjectArgument(), "--project=" + FString::FromPath(ProjectFile), FString::FromPath(ProjectFile),
-		FString("-Project=") })
+	for (const FString& project : {
+		ProjectArgument(), "--project=" + FString::FromPath(ProjectFile), FString::FromPath(ProjectFile),
+		FString("-Project=")
+	})
 	{
 		const test::SProcessResult both = Run({ "--engine", project, "newguid" });
 		EXPECT_EQ(both.ExitCode, 2) << project.CStr();
-		EXPECT_TRUE(both.Errors.Contains("--engine acts on /Engine without a project")) << project.CStr() << ": " << both.Errors.CStr();
+		EXPECT_TRUE(both.Errors.Contains("--engine acts on /Engine without a project"))
+			<< project.CStr() << ": " << both.Errors.CStr();
 	}
 
 	// Verbs that write nothing need no project.
@@ -524,7 +537,8 @@ TEST_F(AssetToolTest, AVerbThatWritesNothingRunsBesideAProjectItCannotUse)
 	std::error_code ec;
 	const std::filesystem::path otherEngine = Dir / FStringView("Інший рушій").ToPath();
 	ASSERT_TRUE(std::filesystem::create_directories(otherEngine, ec));
-	ASSERT_TRUE(platform::WriteFileText(otherEngine / project::EngineFileName.ToPath(), "[Engine]\nName=OtherEngine\n"));
+	ASSERT_TRUE(
+		platform::WriteFileText(otherEngine / project::EngineFileName.ToPath(), "[Engine]\nName=OtherEngine\n"));
 
 	struct SCase
 	{
@@ -532,11 +546,15 @@ TEST_F(AssetToolTest, AVerbThatWritesNothingRunsBesideAProjectItCannotUse)
 		FString Descriptor;
 		FStringView Why;   // in the warning
 	};
-	const SCase cases[] =
-	{
+	const SCase cases[] = {
 		{ "Без рушія", "[Project]\nName=NoEngine\nEngine=C:\\NoSuchEngine\n", "no engine 'C:\\NoSuchEngine'" },
-		{ "Без імені", "[Project]\nEngine=" + FString::FromPath(paths::GetEngineDir()) + "\n", "has no [Project] Name" },
-		{ "Чужий рушій", "[Project]\nName=OtherEngine\nEngine=" + FString::FromPath(otherEngine) + "\n", "uses the engine in" },
+		{
+			"Без імені", "[Project]\nEngine=" + FString::FromPath(paths::GetEngineDir()) + "\n", "has no [Project] Name"
+		},
+		{
+			"Чужий рушій", "[Project]\nName=OtherEngine\nEngine=" + FString::FromPath(otherEngine) + "\n",
+			"uses the engine in"
+		},
 	};
 	for (const SCase& testCase : cases)
 	{
@@ -549,7 +567,8 @@ TEST_F(AssetToolTest, AVerbThatWritesNothingRunsBesideAProjectItCannotUse)
 		const test::SProcessResult help = Run({ "help" }, dir);
 		EXPECT_EQ(help.ExitCode, 0) << help.Errors.CStr();
 		EXPECT_TRUE(help.Output.Contains("newguid [n]:")) << help.Output.CStr();
-		EXPECT_TRUE(help.Errors.StartsWith("warning: the working directory's project cannot be used, so help runs without one: "))
+		EXPECT_TRUE(help.Errors.StartsWith(
+			"warning: the working directory's project cannot be used, so help runs without one: "))
 			<< help.Errors.CStr();
 		EXPECT_TRUE(help.Errors.Contains(testCase.Why)) << help.Errors.CStr();
 
@@ -583,7 +602,8 @@ TEST_F(AssetToolTest, AFailureToTakeTheLockIsAnInternalError)
 	EXPECT_EQ(json.ExitCode, 3) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
 	ASSERT_EQ(lines.size(), 1u) << json.Output.CStr();
-	EXPECT_TRUE(lines[0].StartsWith("{\"error\":\"lock: cannot take the writer lock of /Project: ")) << json.Output.CStr();
+	EXPECT_TRUE(lines[0].StartsWith("{\"error\":\"lock: cannot take the writer lock of /Project: "))
+		<< json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith(",\"exitCode\":3}")) << json.Output.CStr();
 	EXPECT_FALSE(lines[0].Contains("\"owner\"")) << json.Output.CStr();
 
@@ -601,12 +621,14 @@ TEST_F(AssetToolTest, TheEnginesOwnerTakesTheEnginesLock)
 	ASSERT_FALSE(HasFailure());
 	const std::filesystem::path lockFile = assets::GetOwnerLockPath(engine);
 
-	const test::SProcessResult locked = test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" }, ProjectDir);
+	const test::SProcessResult locked =
+		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" }, ProjectDir);
 	ASSERT_EQ(locked.ExitCode, 0) << locked.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(locked.Output);
 	ASSERT_EQ(lines.size(), 2u) << locked.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"locked\":\"/Engine\",\"lockFile\":\"")) << locked.Output.CStr();
-	EXPECT_TRUE(lines[0].Contains(FStringView("Рушій 引擎\\\\Local\\\\Assets\\\\Owner.lock\""))) << locked.Output.CStr();
+	EXPECT_TRUE(lines[0].Contains(FStringView("Рушій 引擎\\\\Local\\\\Assets\\\\Owner.lock\"")))
+		<< locked.Output.CStr();
 	EXPECT_EQ(lines[1], "{\"unlocked\":\"/Engine\"}");
 	EXPECT_FALSE(std::filesystem::exists(lockFile));
 
@@ -615,13 +637,16 @@ TEST_F(AssetToolTest, TheEnginesOwnerTakesTheEnginesLock)
 	ASSERT_TRUE(owned.has_value()) << error.CStr();
 	const FString owner = assets::GetThisProcessAsOwner().Describe();
 
-	const test::SProcessResult refused = test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock" }, ProjectDir);
+	const test::SProcessResult refused =
+		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock" }, ProjectDir);
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
 	EXPECT_TRUE(refused.Errors.Contains(owner + " owns /Engine: close it, or run with --ci")) << refused.Errors.CStr();
 
-	const test::SProcessResult refusedJson = test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" });
+	const test::SProcessResult refusedJson =
+		test::RunProcess(engineTool, std::vector<FString> { "--engine", "lock", "--json" });
 	EXPECT_EQ(refusedJson.ExitCode, 4) << refusedJson.Errors.CStr();
-	EXPECT_TRUE(refusedJson.Output.Contains("\"exitCode\":4,\"owner\":\"" + owner + "\",\"mount\":\"/Engine\"}")) << refusedJson.Output.CStr();
+	EXPECT_TRUE(refusedJson.Output.Contains("\"exitCode\":4,\"owner\":\"" + owner + "\",\"mount\":\"/Engine\"}"))
+		<< refusedJson.Output.CStr();
 
 	// A project's lock is another one: free. (This checkout's AssetTool: the project names this engine.)
 	EXPECT_EQ(Run({ ProjectArgument(), "lock" }).ExitCode, 0);
@@ -647,7 +672,8 @@ TEST_F(AssetToolTest, AWritingRunExitsWithFourWhileAnotherProcessOwnsTheProject)
 	const std::vector<FStringView> lines = SplitLines(refusedJson.Output);
 	ASSERT_EQ(lines.size(), 1u) << refusedJson.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"error\":\"")) << refusedJson.Output.CStr();
-	EXPECT_TRUE(lines[0].Contains("\"exitCode\":4,\"owner\":\"" + owner + "\",\"mount\":\"/Project\"}")) << refusedJson.Output.CStr();
+	EXPECT_TRUE(lines[0].Contains("\"exitCode\":4,\"owner\":\"" + owner + "\",\"mount\":\"/Project\"}"))
+		<< refusedJson.Output.CStr();
 
 	// Read-only by request: no lock, so no 4 (lock itself has nothing to do then).
 	const test::SProcessResult ci = Run({ ProjectArgument(), "lock", "--ci" });
@@ -674,7 +700,8 @@ TEST_F(AssetToolTest, LockKeepsOtherWritersOutUntilItsInputEnds)
 
 	const test::SProcessResult refused = Run({ "lock" }, ProjectDir);
 	EXPECT_EQ(refused.ExitCode, 4) << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Errors.Contains(FString::Format(", pid {}, started ", holder.GetProcessId()))) << refused.Errors.CStr();
+	EXPECT_TRUE(refused.Errors.Contains(FString::Format(", pid {}, started ", holder.GetProcessId())))
+		<< refused.Errors.CStr();
 	EXPECT_TRUE(refused.Errors.Contains("AssetTool")) << refused.Errors.CStr();
 	EXPECT_TRUE(holder.IsRunning());
 
@@ -698,7 +725,8 @@ TEST_F(AssetToolTest, AKilledLockHolderLeavesTheProjectFree)
 	test::CTestProcess holder;
 	const FString arguments[] = { ProjectArgument(), FString("lock") };
 	ASSERT_TRUE(holder.Start(Exe, arguments, true));
-	ASSERT_TRUE(test::WaitUntil([&] { return holder.ReadOutput().Contains("is locked"); })) << holder.ReadErrors().CStr();
+	ASSERT_TRUE(test::WaitUntil([&] { return holder.ReadOutput().Contains("is locked"); }))
+		<< holder.ReadErrors().CStr();
 	holder.Kill();
 
 	const test::SProcessResult next = Run({ ProjectArgument(), "lock" });
@@ -714,7 +742,8 @@ TEST_F(AssetToolTest, DdcVerbsFindNoStoreWhereThereIsNoneAndCreateNone)
 		SCOPED_TRACE(action.CStr());
 		const test::SProcessResult text = Run({ "ddc", FString(action) });
 		EXPECT_EQ(text.ExitCode, 0) << text.Errors.CStr();
-		EXPECT_TRUE(text.Output.StartsWith("No derived-data cache at " + FString::FromPath(DdcDir) + ": nothing to ")) << text.Output.CStr();
+		EXPECT_TRUE(text.Output.StartsWith("No derived-data cache at " + FString::FromPath(DdcDir) + ": nothing to "))
+			<< text.Output.CStr();
 
 		const test::SProcessResult json = Run({ "ddc", FString(action), "--json" });
 		EXPECT_EQ(json.ExitCode, 0) << json.Errors.CStr();
@@ -795,7 +824,7 @@ TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 		FString error;
 		ASSERT_TRUE(log.Open(assets::GetBuildStatePath(ProjectDir), &error)) << error.CStr();
 		assets::SBuildStateEntry entry;
-		entry.Step = assets::SBuildStepId{ "Asset", "Test", "", "" };
+		entry.Step = assets::SBuildStepId { "Asset", "Test", "", "" };
 		entry.StaticKey = ScratchKey(100u);
 		entry.Key = keys[0];
 		ASSERT_TRUE(log.Append(entry, &error)) << error.CStr();
@@ -857,13 +886,14 @@ TEST_F(AssetToolTest, DdcGcKeepsWhatEveryBuildStateOfTheMachineNames)
 		FString error;
 		ASSERT_TRUE(log.Open(assets::GetBuildStatePath(Project), &error)) << error.CStr();
 		assets::SBuildStateEntry entry;
-		entry.Step = assets::SBuildStepId{ FString::Format("Asset{}", Number), "Test", "", "" };
+		entry.Step = assets::SBuildStepId { FString::Format("Asset{}", Number), "Test", "", "" };
 		entry.StaticKey = ScratchKey(100u + Number);
 		entry.Key = Key;
 		ASSERT_TRUE(log.Append(entry, &error)) << error.CStr();
 	};
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::create_directories(Dir / "UserData", ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	ASSERT_TRUE(std::filesystem::create_directories(Dir / "UserData", ec))
+		<< FString::FromUtf8Lossy(ec.message()).CStr();
 
 	// This project's log names the oldest record, another recent project's the next: LRU order would
 	// evict both first.
@@ -888,7 +918,8 @@ TEST_F(AssetToolTest, DdcGcKeepsWhatEveryBuildStateOfTheMachineNames)
 	// Read-only from outside any project: the same logs, nothing deleted.
 	const test::SProcessResult dry = Run({ "ddc", "gc", "--max-gb=0", "--ci" });
 	EXPECT_EQ(dry.ExitCode, 1) << dry.Errors.CStr();   // the kept records stay over a budget of nothing
-	EXPECT_TRUE(dry.Output.Contains(FString::Format("{} key(s) of {} BuildState log(s) kept", pinnedKeys, logs))) << dry.Output.CStr();
+	EXPECT_TRUE(dry.Output.Contains(FString::Format("{} key(s) of {} BuildState log(s) kept", pinnedKeys, logs)))
+		<< dry.Output.CStr();
 	EXPECT_TRUE(dry.Output.Contains("would evict 2 record(s)")) << dry.Output.CStr();
 	EXPECT_TRUE(dry.Errors.Contains("warning: the BuildState log " + FString::FromPath(foreign))) << dry.Errors.CStr();
 
@@ -935,6 +966,7 @@ TEST_F(AssetToolTest, DdcVerifyDeletesCorruptFilesAndSaysSo)
 
 // ---- The asset registry's verbs ----
 
+
 namespace
 {
 // A PNG's header as stb_image's info reads it: signature, IHDR (8-bit RGBA), an empty IDAT, IEND.
@@ -945,7 +977,8 @@ std::vector<uint8> MakeRegistryPng (uint32 Width, uint32 Height)
 	{
 		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
 	};
-	const auto chunk = [&] (const char (&Type)[5], std::initializer_list<uint8> Data, std::initializer_list<uint32> Words)
+	const auto chunk =
+		[&] (const char (&Type)[5], std::initializer_list<uint8> Data, std::initializer_list<uint32> Words)
 	{
 		u32(static_cast<uint32>(Data.size() + Words.size() * 4u));
 		png.insert(png.end(), Type, Type + 4);
@@ -990,10 +1023,11 @@ int64 JsonInt (const reflect::CDataTree& Tree, FStringView Path)
 	return Tree.Find(Path).AsInt64().value_or(-1);
 }
 
+
 class AssetToolRegistryTest : public AssetToolTest
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		AssetToolTest::SetUp();
 		if (IsSkipped() || HasFatalFailure())
@@ -1003,16 +1037,22 @@ protected:
 		const std::filesystem::path content = ProjectDir / "Content";
 		WritePng(content / FStringView("Textures/Камінь.png").ToPath(), 64u);
 		WritePng(content / FStringView("Textures/Трава.png").ToPath(), 2048u);
-		WriteText(content / FStringView("Textures/Assets.yml").ToPath(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Stone ] }\n");
-		WriteText(content / FStringView("Materials/Камінь.frtmat.yml").ToPath(), "version: 2\nname: Камінь\n\nalbedo:\n  texture: ../Textures/Камінь.png\n");
+		WriteText(
+			content / FStringView("Textures/Assets.yml").ToPath(),
+			"FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Stone ] }\n");
+		WriteText(
+			content / FStringView("Materials/Камінь.frtmat.yml").ToPath(),
+			"version: 2\nname: Камінь\n\nalbedo:\n  texture: ../Textures/Камінь.png\n");
 		WriteText(content / FStringView("Notes/нотатки.txt").ToPath(), "notes");
 		WriteText(ProjectDir / "Config" / "Assets.yml", "FormatVersion: 1\n");
 		// Each asset's committed meta: with the lifecycle on in every host, a metaless file is a META001 error.
 		for (const auto& [file, guid] : Metas)
 		{
-			WriteText(content / (FString(file) + ".meta").ToPath(), FString::Format("FormatVersion: 1\nGuid: {}\n", guid));
+			WriteText(
+				content / (FString(file) + ".meta").ToPath(), FString::Format("FormatVersion: 1\nGuid: {}\n", guid));
 		}
 	}
+
 
 	// The scratch project's assets and the GUIDs of their committed metas.
 	struct SMetaFile
@@ -1020,6 +1060,8 @@ protected:
 		FStringLiteral File;
 		FStringLiteral Guid;
 	};
+
+
 	static constexpr SMetaFile Metas[] = {
 		{ "Textures/Камінь.png", "5c0e1d2f3a4b4c5d8e9f0a1b2c3d4e5f" },
 		{ "Textures/Трава.png", "6d1f2e3a4b5c4d6e9f0a1b2c3d4e5f60" },
@@ -1065,6 +1107,7 @@ protected:
 };
 }
 
+
 // The README's `FRT.bat assets <verb>` row is where a reader meets the verbs: it names every verb help lists, and the meta
 // verbs with help's own usage (but --ci, which the row names once for all), so the row cannot fall behind the table again.
 TEST_F(AssetToolTest, TheReadmesAssetsRowNamesEveryVerbHelpLists)
@@ -1100,9 +1143,16 @@ TEST_F(AssetToolTest, TheReadmesAssetsRowNamesEveryVerbHelpLists)
 // and every read verb write nothing at all.
 TEST_F(AssetToolRegistryTest, OnlyAScanUnderTheLockWritesAndAWarmScanLoadsItsSnapshot)
 {
-	for (const std::vector<FString>& readOnly : std::vector<std::vector<FString>> { { "scan", "--ci" }, { "status" }, { "query", "type:Texture" },
-		{ "refs", "/Project/Materials/Камінь.frtmat.yml" }, { "referencers", "/Project/Textures/Камінь.png" },
-		{ "explain", "/Project/Textures/Трава.png" }, { "list-rules" }, { "dump", "registry" } })
+	for (const std::vector<FString>& readOnly : std::vector<std::vector<FString>> {
+		{ "scan", "--ci" },
+		{ "status" },
+		{ "query", "type:Texture" },
+		{ "refs", "/Project/Materials/Камінь.frtmat.yml" },
+		{ "referencers", "/Project/Textures/Камінь.png" },
+		{ "explain", "/Project/Textures/Трава.png" },
+		{ "list-rules" },
+		{ "dump", "registry" }
+	})
 	{
 		const test::SProcessResult result = RunOnProject(readOnly);
 		EXPECT_EQ(result.ExitCode, 0) << readOnly.front().CStr() << ": " << result.Errors.CStr();
@@ -1165,7 +1215,8 @@ TEST_F(AssetToolRegistryTest, AScanBesideTheOwnerRunsAsAReadOnlyGuestOnlyWhenThe
 	WriteText(ProjectDir / "Config" / "Assets.yml", "FormatVersion: 1\nSafety:\n  GuestProcesses: true\n");
 	const test::SProcessResult guest = RunOnProject({ "scan" });
 	EXPECT_EQ(guest.ExitCode, 0) << guest.Errors.CStr();
-	EXPECT_TRUE(guest.Errors.Contains(owner + " owns /Project: scan runs as a read-only guest (Safety.GuestProcesses)")) << guest.Errors.CStr();
+	EXPECT_TRUE(guest.Errors.Contains(owner + " owns /Project: scan runs as a read-only guest (Safety.GuestProcesses)"))
+		<< guest.Errors.CStr();
 	EXPECT_TRUE(guest.Output.Contains("read-only: wrote nothing")) << guest.Output.CStr();
 	EXPECT_FALSE(std::filesystem::exists(assets::GetRegistrySnapshotPath(ProjectDir)));
 
@@ -1177,7 +1228,8 @@ TEST_F(AssetToolRegistryTest, AScanBesideTheOwnerRunsAsAReadOnlyGuestOnlyWhenThe
 // query: the records in the query engine's order with the columns asked for, a limit, and positioned errors.
 TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors)
 {
-	const test::SProcessResult json = RunOnProject({ "query", "type:Texture", "--columns=$Path,Width,$Labels", "--json" });
+	const test::SProcessResult json =
+		RunOnProject({ "query", "type:Texture", "--columns=$Path,Width,$Labels", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<reflect::CDataTree> lines = ParseJsonLines(json.Output);
 	ASSERT_EQ(lines.size(), 3u) << json.Output.CStr();
@@ -1207,8 +1259,12 @@ TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors
 
 	// A negated term is text, not an unknown option: as an argument of its own, at the start of one quoted text, or after --,
 	// which ends the options. Of /Project's records only the material has no Stone label.
-	for (const std::vector<FString>& negated : std::vector<std::vector<FString>> { { "query", "-label:Stone", "dir:/Project" },
-		{ "query", "-label:Stone dir:/Project" }, { "query", "--ci", "--", "-label:Stone", "dir:/Project" }, { "-label:Stone", "query", "dir:/Project" } })
+	for (const std::vector<FString>& negated : std::vector<std::vector<FString>> {
+		{ "query", "-label:Stone", "dir:/Project" },
+		{ "query", "-label:Stone dir:/Project" },
+		{ "query", "--ci", "--", "-label:Stone", "dir:/Project" },
+		{ "-label:Stone", "query", "dir:/Project" }
+	})
 	{
 		const test::SProcessResult result = RunOnProject(negated);
 		ASSERT_EQ(result.ExitCode, 0) << negated[1].CStr() << ": " << result.Errors.CStr();
@@ -1245,9 +1301,13 @@ TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors
 // migrate takes --material-uses, refusing an empty list or a missing file as a usage error.
 TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 {
-	WriteText(ProjectDir / "Content" / "Data" / "Loot.frt", "$type: frt.DataTable\n$rowType: Game.LootRow\nRows:\n  Coins: { Gold: 3 }\n"
+	WriteText(
+		ProjectDir / "Content" / "Data" / "Loot.frt",
+		"$type: frt.DataTable\n$rowType: Game.LootRow\nRows:\n  Coins: { Gold: 3 }\n"
 		"  Gems: { Gold: 9 }\n");
-	WriteText(ProjectDir / "Content" / "Data" / "Loot.frt.meta", "FormatVersion: 1\nGuid: 8f3b4a5c6d7e4f809a1b2c3d4e5f6071\n");
+	WriteText(
+		ProjectDir / "Content" / "Data" / "Loot.frt.meta",
+		"FormatVersion: 1\nGuid: 8f3b4a5c6d7e4f809a1b2c3d4e5f6071\n");
 
 	const test::SProcessResult rows = RunOnProject({ "query", "table:Loot", "--rows", "--json" });
 	ASSERT_EQ(rows.ExitCode, 0) << rows.Errors.CStr();
@@ -1268,7 +1328,8 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	// project is clean but for infos, whichever M7 steps this engine has made available.
 	std::error_code ec;
 	std::filesystem::remove(ProjectDir / "Content" / "Notes" / FStringView("нотатки.txt").ToPath(), ec);
-	for (const FStringView legacy : { FStringView("Materials/Камінь.frtmat.yml"), FStringView("Materials/Камінь.frtmat.yml.meta") })
+	for (const FStringView legacy :
+		{ FStringView("Materials/Камінь.frtmat.yml"), FStringView("Materials/Камінь.frtmat.yml.meta") })
 	{
 		ASSERT_TRUE(std::filesystem::remove(ProjectDir / "Content" / legacy.ToPath(), ec)) << FString(legacy).CStr();
 	}
@@ -1282,7 +1343,8 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 			EXPECT_EQ(JsonText(line, "severity"), "info") << validated.Output.CStr();
 			EXPECT_EQ(JsonText(line, "subject"), "/Project");
 			const FString message = JsonText(line, "message");
-			EXPECT_TRUE(message.StartsWith("game module not loaded (the game module AssetToolTest is not built")) << message.CStr();
+			EXPECT_TRUE(message.StartsWith("game module not loaded (the game module AssetToolTest is not built"))
+				<< message.CStr();
 			EXPECT_TRUE(message.Contains("): 1 document not checked")) << message.CStr();
 			++infos;
 		}
@@ -1291,7 +1353,8 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 
 	const test::SProcessResult redirected = RunOnProject({ "resave", "--redirected", "--json" });
 	EXPECT_EQ(redirected.ExitCode, 0) << redirected.Output.CStr() << redirected.Errors.CStr();
-	EXPECT_TRUE(redirected.Output.Contains("\"kind\":\"summary\",\"verb\":\"resave\",\"mode\":\"--redirected\",\"rewritten\":0"))
+	EXPECT_TRUE(redirected.Output.Contains(
+		"\"kind\":\"summary\",\"verb\":\"resave\",\"mode\":\"--redirected\",\"rewritten\":0"))
 		<< redirected.Output.CStr();
 	EXPECT_TRUE(redirected.Errors.Contains("is not built")) << redirected.Errors.CStr();
 
@@ -1307,10 +1370,15 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	// empty list or a missing file is a usage error before anything is opened.
 	const std::filesystem::path uses = Dir / FStringView("Використання.txt").ToPath();
 	WriteText(uses, "# FRT material uses v1\n");
-	const test::SProcessResult dry = RunOnProject({ "migrate", "metas", "--dry-run", "--material-uses=" + FString::FromPath(uses), "--json" });
+	const test::SProcessResult dry =
+		RunOnProject({ "migrate", "metas", "--dry-run", "--material-uses=" + FString::FromPath(uses), "--json" });
 	EXPECT_EQ(dry.ExitCode, 0) << dry.Output.CStr() << dry.Errors.CStr();
-	EXPECT_TRUE(dry.Output.Contains("\"kind\":\"summary\",\"step\":\"metas\",\"root\":\"/Project\"")) << dry.Output.CStr();
-	for (const FString& value : { FString("--material-uses="), FString("--material-uses=") + FString::FromPath(Dir / FStringView("Немає.txt").ToPath()) })
+	EXPECT_TRUE(dry.Output.Contains("\"kind\":\"summary\",\"step\":\"metas\",\"root\":\"/Project\""))
+		<< dry.Output.CStr();
+	for (const FString& value : {
+		FString("--material-uses="),
+		FString("--material-uses=") + FString::FromPath(Dir / FStringView("Немає.txt").ToPath())
+	})
 	{
 		const test::SProcessResult refused = RunOnProject({ "migrate", "metas", "--dry-run", value });
 		EXPECT_EQ(refused.ExitCode, 2) << value.CStr() << ": " << refused.Output.CStr() << refused.Errors.CStr();
@@ -1335,9 +1403,11 @@ TEST_F(AssetToolRegistryTest, RefsAndReferencersListEdgesWithTheirFieldPaths)
 
 	const test::SProcessResult direct = RunOnProject({ "referencers", "/Project/Textures/Камінь.png" });
 	ASSERT_EQ(direct.ExitCode, 0) << direct.Errors.CStr();
-	EXPECT_TRUE(direct.Output.Contains("/Project/Materials/Камінь.frtmat.yml -> /Project/Textures/Камінь.png")) << direct.Output.CStr();
+	EXPECT_TRUE(direct.Output.Contains("/Project/Materials/Камінь.frtmat.yml -> /Project/Textures/Камінь.png"))
+		<< direct.Output.CStr();
 	EXPECT_TRUE(direct.Output.Contains("field=albedo.texture")) << direct.Output.CStr();
-	const test::SProcessResult transitive = RunOnProject({ "referencers", "/Project/Textures/Камінь.png", "--transitive", "--json" });
+	const test::SProcessResult transitive =
+		RunOnProject({ "referencers", "/Project/Textures/Камінь.png", "--transitive", "--json" });
 	ASSERT_EQ(transitive.ExitCode, 0) << transitive.Errors.CStr();
 	const std::vector<reflect::CDataTree> reached = ParseJsonLines(transitive.Output);
 	ASSERT_EQ(reached.size(), 1u) << transitive.Output.CStr();
@@ -1388,7 +1458,9 @@ TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
 	bool bUnclaimed = false;
 	for (const reflect::CDataTree& line : ParseJsonLines(clean.Output))
 	{
-		bUnclaimed = bUnclaimed || (JsonText(line, "kind") == "unclaimed" && JsonText(line, "folder") == "/Project/Notes" && JsonText(line, "extension") == ".txt");
+		bUnclaimed = bUnclaimed
+			|| (JsonText(line, "kind") == "unclaimed" && JsonText(line, "folder") == "/Project/Notes"
+				&& JsonText(line, "extension") == ".txt");
 	}
 	EXPECT_TRUE(bUnclaimed) << clean.Output.CStr();
 
@@ -1474,7 +1546,10 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	const std::filesystem::path stone = ProjectDir / FStringView("Content/Textures/Камінь.png.meta").ToPath();
 	const std::filesystem::path grass = ProjectDir / FStringView("Content/Textures/Трава.png.meta").ToPath();
 	const std::filesystem::path migrations = ProjectDir / "Schemas" / "Migrations.yml";
-	const auto read = [] (const std::filesystem::path& Path) { return platform::ReadFileText(Path).value_or(FString()); };
+	const auto read = [] (const std::filesystem::path& Path)
+	{
+		return platform::ReadFileText(Path).value_or(FString());
+	};
 	const auto count = [] (FStringView Output, FStringView Kind, FStringView Code = {})
 	{
 		uint32 found = 0u;
@@ -1487,7 +1562,8 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 
 	const test::SProcessResult report = RunOnProject({ "validate", "--ci", "--json" });
 	EXPECT_EQ(report.ExitCode, 1) << report.Output.CStr() << report.Errors.CStr();
-	EXPECT_EQ(count(report.Output, "problem", "META001"), 3u) << "two textures and a material: " << report.Output.CStr();
+	EXPECT_EQ(count(report.Output, "problem", "META001"), 3u)
+		<< "two textures and a material: " << report.Output.CStr();
 	EXPECT_EQ(count(report.Output, "problem", "MIG001"), 1u) << report.Output.CStr();
 	EXPECT_FALSE(std::filesystem::exists(stone));
 	EXPECT_FALSE(WroteLocalAssets()) << "a read-only validate writes nothing";
@@ -1503,21 +1579,28 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 		EXPECT_EQ(count(preview.Output, "meta"), 3u) << preview.Output.CStr();
 		EXPECT_EQ(count(preview.Output, "material"), 0u) << preview.Output.CStr();
 		EXPECT_EQ(count(preview.Output, "texture"), 0u) << preview.Output.CStr();
-		for (const FStringView step : { FStringView("material-refs"), FStringView("documents"), FStringView("texture-colorspaces"),
-			FStringView("model-materials") })
+		for (const FStringView step : {
+			FStringView("material-refs"), FStringView("documents"), FStringView("texture-colorspaces"),
+			FStringView("model-materials")
+		})
 		{
 			uint32 waiting = 0u;
 			for (const reflect::CDataTree& line : ParseJsonLines(preview.Output))
 			{
-				waiting += JsonText(line, "kind") == "summary" && JsonText(line, "step") == step && JsonText(line, "waitsFor") == "metas" ? 1u : 0u;
+				waiting += JsonText(line, "kind") == "summary" && JsonText(line, "step") == step
+						&& JsonText(line, "waitsFor") == "metas"
+					? 1u
+					: 0u;
 			}
-			EXPECT_EQ(waiting, 1u) << FString(step).CStr() << " runs over the metas metas would write: " << preview.Output.CStr();
+			EXPECT_EQ(waiting, 1u) << FString(step).CStr()
+				<< " runs over the metas metas would write: " << preview.Output.CStr();
 		}
 		EXPECT_FALSE(std::filesystem::exists(stone));
 		EXPECT_FALSE(std::filesystem::exists(migrations));
 		const std::filesystem::path lock = assets::GetOwnerLockPath(ProjectDir).filename();
 		std::error_code ec;
-		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(assets::GetMountAssetsLocalDir(ProjectDir), ec))
+		for (const std::filesystem::directory_entry& entry :
+			std::filesystem::directory_iterator(assets::GetMountAssetsLocalDir(ProjectDir), ec))
 		{
 			const FString written = FString::FromPath(entry.path());
 			EXPECT_TRUE(entry.path().filename() == lock) << "a dry run wrote " << written.CStr();
@@ -1526,7 +1609,8 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 
 	// The project is behind (no Schemas/Migrations.yml yet), which the MIG001 gate refuses every writing verb but migrate
 	// (its own test below): off for this one run, so new-meta's own work is seen before migrate --all.
-	const test::SProcessResult created = RunOnProject({ "new-meta", "Content/Textures/Камінь.png", "-Assets:MigrationGate=0", "--json" });
+	const test::SProcessResult created =
+		RunOnProject({ "new-meta", "Content/Textures/Камінь.png", "-Assets:MigrationGate=0", "--json" });
 	ASSERT_EQ(created.ExitCode, 0) << created.Output.CStr() << created.Errors.CStr();
 	ASSERT_EQ(count(created.Output, "meta"), 1u) << created.Output.CStr();
 	const FString stoneMeta = read(stone);
@@ -1536,7 +1620,9 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	ASSERT_EQ(migrated.ExitCode, 0) << migrated.Output.CStr() << migrated.Errors.CStr();
 	EXPECT_EQ(count(migrated.Output, "meta"), 2u) << "the other texture and the material: " << migrated.Output.CStr();
 	EXPECT_EQ(read(stone), stoneMeta) << "a meta that exists is skipped";
-	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - documents.input\n  - documents.material\n  - material-refs\n  - metas\n"
+	EXPECT_EQ(
+		read(migrations),
+		"FormatVersion: 1\nApplied:\n  - documents.input\n  - documents.material\n  - material-refs\n  - metas\n"
 		"  - model-materials\n  - texture-colorspaces\n");
 	// material-refs (M7 decisions 16 and 17), over the metas the step before created: the material's texture path is now
 	// the texture's GUID with the path as its hint. Then documents (decision 18) renames the material and its meta to a .frt
@@ -1564,23 +1650,33 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	ASSERT_EQ(documentsGuid.Len(), 32u) << migrated.Output.CStr();
 	EXPECT_EQ(refsGuid, documentsGuid) << migrated.Output.CStr();
 	const FString stoneGuid = FString(stoneMeta.View().Mid(FStringView("FormatVersion: 1\nGuid: ").Len(), 32u));
-	EXPECT_EQ(read(ProjectDir / FStringView("Content/Materials/Камінь.frt").ToPath()), "$type: frt.Material\n$version: 4\nalbedo:\n"
-		"  texture: { $asset: " + stoneGuid + ", path: /Project/Textures/Камінь.png }\n");
-	EXPECT_EQ(read(ProjectDir / FStringView("Content/Materials/Камінь.frt.meta").ToPath()), "FormatVersion: 1\nGuid: " + documentsGuid
-		+ "\nFormerPaths:\n  - /Project/Materials/Камінь.frtmat.yml\n");
-	for (const FStringView legacy : { FStringView("Content/Materials/Камінь.frtmat.yml"), FStringView("Content/Materials/Камінь.frtmat.yml.meta") })
+	EXPECT_EQ(
+		read(ProjectDir / FStringView("Content/Materials/Камінь.frt").ToPath()),
+		"$type: frt.Material\n$version: 4\nalbedo:\n"
+		"  texture: { $asset: "
+			+ stoneGuid + ", path: /Project/Textures/Камінь.png }\n");
+	EXPECT_EQ(
+		read(ProjectDir / FStringView("Content/Materials/Камінь.frt.meta").ToPath()),
+		"FormatVersion: 1\nGuid: " + documentsGuid + "\nFormerPaths:\n  - /Project/Materials/Камінь.frtmat.yml\n");
+	for (const FStringView legacy : {
+		FStringView("Content/Materials/Камінь.frtmat.yml"), FStringView("Content/Materials/Камінь.frtmat.yml.meta")
+	})
 	{
 		EXPECT_FALSE(std::filesystem::exists(ProjectDir / legacy.ToPath())) << FString(legacy).CStr();
 	}
-	EXPECT_FALSE(std::filesystem::exists(ProjectDir / FStringView("Content/Notes/нотатки.txt.meta").ToPath())) << "an unclaimed file takes none";
+	EXPECT_FALSE(std::filesystem::exists(ProjectDir / FStringView("Content/Notes/нотатки.txt.meta").ToPath()))
+		<< "an unclaimed file takes none";
 	// Then texture-colorspaces (M8 decision 27) over that document: its one use, the albedo slot's Srgb, is Камінь.png's
 	// effective space already, so it writes no meta (the stone meta's bytes above), and it is complete and recorded.
 	EXPECT_EQ(count(migrated.Output, "texture"), 0u) << migrated.Output.CStr();
 	uint32 colourSummaries = 0u;
 	for (const reflect::CDataTree& line : ParseJsonLines(migrated.Output))
 	{
-		colourSummaries += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "texture-colorspaces" && JsonInt(line, "changed") == 0
-			&& JsonText(line, "complete") == "true" && JsonText(line, "recorded") == "true" ? 1u : 0u;
+		colourSummaries += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "texture-colorspaces"
+				&& JsonInt(line, "changed") == 0 && JsonText(line, "complete") == "true"
+				&& JsonText(line, "recorded") == "true"
+			? 1u
+			: 0u;
 	}
 	EXPECT_EQ(colourSummaries, 1u) << migrated.Output.CStr();
 	// Then model-materials (M9a decision 39): the project has no glTF model and no `_mat<N>` document, so it writes nothing
@@ -1588,8 +1684,11 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	uint32 modelSummaries = 0u;
 	for (const reflect::CDataTree& line : ParseJsonLines(migrated.Output))
 	{
-		modelSummaries += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "model-materials" && JsonInt(line, "changed") == 0
-			&& JsonText(line, "complete") == "true" && JsonText(line, "recorded") == "true" ? 1u : 0u;
+		modelSummaries += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "model-materials"
+				&& JsonInt(line, "changed") == 0 && JsonText(line, "complete") == "true"
+				&& JsonText(line, "recorded") == "true"
+			? 1u
+			: 0u;
 	}
 	EXPECT_EQ(modelSummaries, 1u) << migrated.Output.CStr();
 	// A step that migrates per kind lists its parts in its summary, each with its own counts; the others have none.
@@ -1604,32 +1703,45 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 			}
 			for (const reflect::SDataChild& part : line.Find("parts").GetChildren())
 			{
-				const auto value = [&part] (FStringView Key) { return FString(part.Value.Find(Key).AsText().value_or("?")); };
-				text.AppendFormat("{} changed={} refused={} complete={} recorded={} skipped={}\n", value("part"), value("changed"), value("refused"),
-					value("complete"), value("recorded"), value("skipped"));
+				const auto value = [&part] (FStringView Key)
+				{
+					return FString(part.Value.Find(Key).AsText().value_or("?"));
+				};
+				text.AppendFormat(
+					"{} changed={} refused={} complete={} recorded={} skipped={}\n", value("part"), value("changed"),
+					value("refused"), value("complete"), value("recorded"), value("skipped"));
 			}
 		}
 		return text;
 	};
-	EXPECT_EQ(parts(migrated.Output, "documents"), "documents.material changed=1 refused=0 complete=true recorded=true skipped=false\n"
-		"documents.input changed=0 refused=0 complete=true recorded=true skipped=false\n") << migrated.Output.CStr();
+	EXPECT_EQ(
+		parts(migrated.Output, "documents"),
+		"documents.material changed=1 refused=0 complete=true recorded=true skipped=false\n"
+		"documents.input changed=0 refused=0 complete=true recorded=true skipped=false\n")
+		<< migrated.Output.CStr();
 	EXPECT_EQ(parts(migrated.Output, "material-refs"), "") << migrated.Output.CStr();
 	const test::SProcessResult again = RunOnProject({ "migrate", "--all", "--json" });
 	ASSERT_EQ(again.ExitCode, 0) << again.Output.CStr() << again.Errors.CStr();
-	EXPECT_EQ(parts(again.Output, "documents"), "documents.material changed=0 refused=0 complete=true recorded=true skipped=true\n"
-		"documents.input changed=0 refused=0 complete=true recorded=true skipped=true\n") << again.Output.CStr();
+	EXPECT_EQ(
+		parts(again.Output, "documents"),
+		"documents.material changed=0 refused=0 complete=true recorded=true skipped=true\n"
+		"documents.input changed=0 refused=0 complete=true recorded=true skipped=true\n")
+		<< again.Output.CStr();
 	const test::SProcessResult text = RunOnProject({ "migrate", "--all" });
 	ASSERT_EQ(text.ExitCode, 0) << text.Output.CStr() << text.Errors.CStr();
 	EXPECT_TRUE(text.Output.Contains("  documents.material: already recorded")) << text.Output.CStr();
 	EXPECT_TRUE(text.Output.Contains("  documents.input: already recorded")) << text.Output.CStr();
 	const test::SProcessResult named = RunOnProject({ "migrate", "documents" });
 	ASSERT_EQ(named.ExitCode, 0) << named.Output.CStr() << named.Errors.CStr();
-	EXPECT_TRUE(named.Output.Contains("  documents.material: 0 file(s) written, 0 refused, recorded before")) << named.Output.CStr();
-	EXPECT_TRUE(named.Output.Contains("  documents.input: 0 file(s) written, 0 refused, recorded before")) << named.Output.CStr();
+	EXPECT_TRUE(named.Output.Contains("  documents.material: 0 file(s) written, 0 refused, recorded before"))
+		<< named.Output.CStr();
+	EXPECT_TRUE(named.Output.Contains("  documents.input: 0 file(s) written, 0 refused, recorded before"))
+		<< named.Output.CStr();
 
 	const test::SProcessResult owner = RunOnProject({ "validate", "--json" });
 	EXPECT_EQ(owner.ExitCode, 0) << "warnings pass without --ci: " << owner.Output.CStr() << owner.Errors.CStr();
-	EXPECT_EQ(count(owner.Output, "problem", "META001") + count(owner.Output, "problem", "MIG001"), 0u) << owner.Output.CStr();
+	EXPECT_EQ(count(owner.Output, "problem", "META001") + count(owner.Output, "problem", "MIG001"), 0u)
+		<< owner.Output.CStr();
 
 	// Lost, then fixed from the verified copy; hand-edited, then resaved.
 	const FString grassMeta = read(grass);
@@ -1726,7 +1838,10 @@ TEST_F(AssetToolRegistryTest, ValidateStagedSeesAStagedRuleFileAndMigrationsFile
 		uint32 found = 0u;
 		for (const reflect::CDataTree& line : ParseJsonLines(Output))
 		{
-			found += JsonText(line, "kind") == "problem" && JsonText(line, "code") == Code && JsonText(line, "subject") == "/Project" ? 1u : 0u;
+			found += JsonText(line, "kind") == "problem" && JsonText(line, "code") == Code
+					&& JsonText(line, "subject") == "/Project"
+				? 1u
+				: 0u;
 		}
 		return found;
 	};
@@ -1770,7 +1885,8 @@ TEST_F(AssetToolRegistryTest, AProjectBehindTheEngineIsWrittenOnlyByItsMigration
 
 	const test::SProcessResult refused = RunOnProject({ "scan", gate, "--json" });
 	EXPECT_EQ(refused.ExitCode, 1) << refused.Output.CStr() << refused.Errors.CStr();
-	EXPECT_TRUE(refused.Output.Contains("\"exitCode\":1,\"code\":\"MIG001\",\"subject\":\"/Project\"")) << refused.Output.CStr();
+	EXPECT_TRUE(refused.Output.Contains("\"exitCode\":1,\"code\":\"MIG001\",\"subject\":\"/Project\""))
+		<< refused.Output.CStr();
 	EXPECT_TRUE(refused.Errors.Contains("scan: MIG001 /Project is behind this engine")) << refused.Errors.CStr();
 	EXPECT_TRUE(refused.Errors.Contains("migrate --all")) << refused.Errors.CStr();
 	EXPECT_FALSE(WroteLocalAssets()) << "refused before the lock";
@@ -1785,7 +1901,8 @@ TEST_F(AssetToolRegistryTest, AProjectBehindTheEngineIsWrittenOnlyByItsMigration
 	const std::vector<reflect::CDataTree> scanLines = ParseJsonLines(readOnly.Output);
 	ASSERT_EQ(scanLines.size(), 1u) << "scan --json is one line, MIG001 or not: " << readOnly.Output.CStr();
 	EXPECT_EQ(JsonText(scanLines[0], "verb"), "scan");
-	EXPECT_TRUE(JsonText(scanLines[0], "migration").StartsWith("/Project is behind this engine")) << readOnly.Output.CStr();
+	EXPECT_TRUE(JsonText(scanLines[0], "migration").StartsWith("/Project is behind this engine"))
+		<< readOnly.Output.CStr();
 	EXPECT_GE(JsonInt(scanLines[0], "errors"), 1) << readOnly.Output.CStr();
 	EXPECT_FALSE(WroteLocalAssets()) << "a read-only scan writes nothing";
 
@@ -1797,8 +1914,9 @@ TEST_F(AssetToolRegistryTest, AProjectBehindTheEngineIsWrittenOnlyByItsMigration
 	{
 		const FString kind = JsonText(line, "kind");
 		// M9c decision 41 added the tools section: "tools", and one "importerUnavailable" per record registered without its importer.
-		EXPECT_TRUE(kind == "scan" || kind == "mount" || kind == "problems" || kind == "unclaimed" || kind == "ddc" || kind == "tools"
-			|| kind == "importerUnavailable" || kind == "summary")
+		EXPECT_TRUE(
+			kind == "scan" || kind == "mount" || kind == "problems" || kind == "unclaimed" || kind == "ddc"
+			|| kind == "tools" || kind == "importerUnavailable" || kind == "summary")
 			<< "status sends only the kinds it documents: " << kind.CStr();
 		if (kind == "problems" && JsonText(line, "code") == "MIG001")
 		{
@@ -1835,8 +1953,11 @@ TEST_F(AssetToolRegistryTest, ScanWithEngineWritesTheEnginesSnapshot)
 	const std::filesystem::path engineTool = MakeScratchEngine(engine);
 	ASSERT_FALSE(HasFailure());
 	WritePng(engine / "Core" / "Content" / "Textures" / "Default.png", 4u);
-	WriteText(engine / "Core" / "Content" / "Textures" / "Default.png.meta", "FormatVersion: 1\nGuid: 8f3b4a5c6d7e4f809a1b2c3d4e5f6071\n");
-	const test::SProcessResult scanned = test::RunProcess(engineTool, std::vector<FString> { "--engine", "scan", "--json" }, Dir);
+	WriteText(
+		engine / "Core" / "Content" / "Textures" / "Default.png.meta",
+		"FormatVersion: 1\nGuid: 8f3b4a5c6d7e4f809a1b2c3d4e5f6071\n");
+	const test::SProcessResult scanned =
+		test::RunProcess(engineTool, std::vector<FString> { "--engine", "scan", "--json" }, Dir);
 	ASSERT_EQ(scanned.ExitCode, 0) << scanned.Errors.CStr();
 	const std::vector<reflect::CDataTree> lines = ParseJsonLines(scanned.Output);
 	ASSERT_EQ(lines.size(), 1u) << scanned.Output.CStr();
@@ -1847,7 +1968,8 @@ TEST_F(AssetToolRegistryTest, ScanWithEngineWritesTheEnginesSnapshot)
 	EXPECT_FALSE(WroteLocalAssets());
 
 	// A read verb with --engine reads /Engine alone.
-	const test::SProcessResult dump = test::RunProcess(engineTool, std::vector<FString> { "--engine", "dump", "registry" }, Dir);
+	const test::SProcessResult dump =
+		test::RunProcess(engineTool, std::vector<FString> { "--engine", "dump", "registry" }, Dir);
 	ASSERT_EQ(dump.ExitCode, 0) << dump.Errors.CStr();
 	EXPECT_TRUE(dump.Output.Contains("file /Engine/Textures/Default.png Asset")) << dump.Output.CStr();
 	EXPECT_FALSE(dump.Output.Contains("mount /Project")) << dump.Output.CStr();
@@ -1871,35 +1993,47 @@ TEST_F(AssetToolRegistryTest, TwoFreshClonesOfACommitGiveAMetalessFileByteIdenti
 	const std::filesystem::path texture = FStringView("Content/Textures/Камінь.png").ToPath();
 	WritePng(origin / texture, 16u);
 	WriteText(origin / "Config" / "Assets.yml", "FormatVersion: 1\n");
-	WriteText(origin / "Clone.frtproject", FString::Format("[Project]\nName=Clone\nEngine={}\n", FString::FromPath(paths::GetEngineDir())));
+	WriteText(
+		origin / "Clone.frtproject",
+		FString::Format("[Project]\nName=Clone\nEngine={}\n", FString::FromPath(paths::GetEngineDir())));
 	test::meta::WriteCurrentMigrations(origin);
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::copy_file(paths::GetEngineDir() / "Templates" / "Common" / ".gitattributes", origin / ".gitattributes", ec))
+	ASSERT_TRUE(std::filesystem::copy_file(
+		paths::GetEngineDir() / "Templates" / "Common" / ".gitattributes", origin / ".gitattributes", ec))
 		<< ec.message();
 	ASSERT_EQ(test::RunGit(git, origin, { "init", "-q" }).ExitCode, 0);
 	ASSERT_EQ(test::RunGit(git, origin, { "add", "--all" }).ExitCode, 0);
 	ASSERT_EQ(test::RunGit(git, origin, { "commit", "-q", "-m", "A texture without its meta" }).ExitCode, 0);
 
 	std::vector<FString> metas;
-	for (const auto& [name, autocrlf] : { std::pair<FStringView, FStringView> { "Перший", "false" }, { "Другий 第二", "true" } })
+	for (const auto& [name, autocrlf] :
+		{ std::pair<FStringView, FStringView> { "Перший", "false" }, { "Другий 第二", "true" } })
 	{
 		const std::filesystem::path clone = Dir / name.ToPath();
 		// Top-level, after RunGit's own core.autocrlf=false, so that the later one wins for clone's checkout; `clone -c`
 		// keeps it in the clone's config for the git that `fix` runs.
 		const FString setting = FString::Format("core.autocrlf={}", autocrlf);
-		const test::SProcessResult cloned = test::RunGit(git, Dir, { "-c", setting, "clone", "-q", "--local", "-c", setting,
-			FString::FromPath(origin), FString::FromPath(clone) });
+		const test::SProcessResult cloned = test::RunGit(
+			git, Dir,
+			{
+				"-c", setting, "clone", "-q", "--local", "-c", setting, FString::FromPath(origin),
+				FString::FromPath(clone)
+			});
 		ASSERT_EQ(cloned.ExitCode, 0) << cloned.Errors.CStr();
 		const std::optional<FString> projectFile = platform::ReadFileText(clone / "Clone.frtproject");
 		const std::optional<FString> rules = platform::ReadFileText(clone / "Config" / "Assets.yml");
 		ASSERT_TRUE(projectFile.has_value() && rules.has_value());
-		EXPECT_EQ(projectFile->Contains("\r\n"), autocrlf == "true") << "the clone checked its text out with " << setting.CStr();
+		EXPECT_EQ(projectFile->Contains("\r\n"), autocrlf == "true")
+			<< "the clone checked its text out with " << setting.CStr();
 		EXPECT_FALSE(rules->Contains("\r")) << "a hashed rule file is LF in every checkout (.gitattributes)";
-		const test::SProcessResult fixed = Run({ "-Project=" + FString::FromPath(clone / "Clone.frtproject"), "fix" }, clone);
+		const test::SProcessResult fixed =
+			Run({ "-Project=" + FString::FromPath(clone / "Clone.frtproject"), "fix" }, clone);
 		ASSERT_EQ(fixed.ExitCode, 0) << fixed.Output.CStr() << fixed.Errors.CStr();
-		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(clone / (FString::FromPath(texture) + ".meta").ToPath());
+		const std::optional<std::vector<uint8>> bytes =
+			platform::ReadFileBytesUncached(clone / (FString::FromPath(texture) + ".meta").ToPath());
 		ASSERT_TRUE(bytes.has_value()) << "fix created the meta: " << fixed.Output.CStr();
-		metas.emplace_back(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
+		metas.emplace_back(
+			FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
 	}
 	EXPECT_EQ(metas[0], metas[1]);
 	EXPECT_TRUE(metas[0].StartsWith("FormatVersion: 1\nGuid: ")) << metas[0].CStr();
@@ -1908,6 +2042,7 @@ TEST_F(AssetToolRegistryTest, TwoFreshClonesOfACommitGiveAMetalessFileByteIdenti
 
 
 // ---- The reflected types' verbs (M5) ----
+
 
 namespace
 {
@@ -1919,22 +2054,29 @@ namespace
 class AssetToolTypesTest : public AssetToolTest
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		AssetToolTest::SetUp();
 		if (IsSkipped() || HasFatalFailure())
 		{
 			return;
 		}
-		const std::filesystem::path built = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
-		ASSERT_TRUE(platform::Stat(built).has_value()) << "the test game is not built: " << FString::FromPath(built).CStr();
+		const std::filesystem::path built =
+			test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+		ASSERT_TRUE(platform::Stat(built).has_value())
+			<< "the test game is not built: " << FString::FromPath(built).CStr();
 		const std::filesystem::path binaries = ProjectDir / "Binaries" / test_game::GetTestBinariesDir().filename();
 		std::error_code ec;
 		std::filesystem::create_directories(binaries, ec);
-		std::filesystem::copy_file(built, test_game::GetModuleFile(binaries, GameModule), std::filesystem::copy_options::overwrite_existing, ec);
+		std::filesystem::copy_file(
+			built, test_game::GetModuleFile(binaries, GameModule), std::filesystem::copy_options::overwrite_existing,
+			ec);
 		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-		ASSERT_TRUE(platform::WriteFileText(ProjectFile, FString::Format("[Project]\nName=AssetToolTest\nModule={}\nEngine={}\n", GameModule,
-			FString::FromPath(paths::GetEngineDir()))));
+		ASSERT_TRUE(platform::WriteFileText(
+			ProjectFile,
+			FString::Format(
+				"[Project]\nName=AssetToolTest\nModule={}\nEngine={}\n", GameModule,
+				FString::FromPath(paths::GetEngineDir()))));
 	}
 
 	test::SProcessResult RunOnProject (std::vector<FString> Arguments) const
@@ -1951,8 +2093,12 @@ protected:
 	static constexpr FStringLiteral GameModule = "TestGame";
 };
 
+
 // The one --json line of Lines whose Field is Value; a failure and an empty tree when there is none.
-const reflect::CDataTree* FindJsonLine (const std::vector<reflect::CDataTree>& Lines, FStringView Field, FStringView Value)
+const reflect::CDataTree* FindJsonLine (
+	const std::vector<reflect::CDataTree>& Lines,
+	FStringView Field,
+	FStringView Value)
 {
 	for (const reflect::CDataTree& line : Lines)
 	{
@@ -1965,6 +2111,7 @@ const reflect::CDataTree* FindJsonLine (const std::vector<reflect::CDataTree>& L
 	return nullptr;
 }
 }
+
 
 // types lists Core's types and, with the game module loaded, the game's (each with its role, module, fields and computed
 // tags), then the asset types; schema-lock --update writes the module's lock from the code, and schema-lock checks it:
@@ -2023,7 +2170,8 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	SDiagnostic error;
 	ASSERT_TRUE(reflect::ParseSchemaLock(*written, lock, &error)) << error.Message.CStr();
 	EXPECT_EQ(lock.Module, GameModule);
-	const auto weaponType = std::find_if(lock.Types.begin(), lock.Types.end(),
+	const auto weaponType = std::find_if(
+		lock.Types.begin(), lock.Types.end(),
 		[] (const reflect::SSchemaLockType& Type) { return Type.Name == test_game::WeaponTypeName; });
 	ASSERT_NE(weaponType, lock.Types.end()) << written->CStr();
 	EXPECT_EQ(weaponType->Role, reflect::ETypeRole::DataAsset);
@@ -2065,16 +2213,23 @@ TEST_F(AssetToolTypesTest, TypesShowsATypesFlagsInTextAndInMarkdown)
 	const test::SProcessResult text = RunOnProject({ "types" });
 	ASSERT_EQ(text.ExitCode, 0) << text.Errors.CStr();
 	const FString lines = text.Output.Replace("\r\n", "\n");
-	EXPECT_TRUE(lines.Contains(FString::Format("\n  {}  Struct TableRow v1 {}, CookRowTags\n", test_game::AmmoRowTypeName, GameModule))) << lines.CStr();
-	EXPECT_TRUE(lines.Contains(FString::Format("\n  {}  Struct DataAsset v2 {}\n", test_game::WeaponTypeName, GameModule))) << lines.CStr();
+	EXPECT_TRUE(lines.Contains(
+		FString::Format("\n  {}  Struct TableRow v1 {}, CookRowTags\n", test_game::AmmoRowTypeName, GameModule)))
+		<< lines.CStr();
+	EXPECT_TRUE(
+		lines.Contains(FString::Format("\n  {}  Struct DataAsset v2 {}\n", test_game::WeaponTypeName, GameModule)))
+		<< lines.CStr();
 
 	const test::SProcessResult markdown = RunOnProject({ "types", "--markdown" });
 	ASSERT_EQ(markdown.ExitCode, 0) << markdown.Errors.CStr();
 	const FString page = markdown.Output.Replace("\r\n", "\n");
-	EXPECT_TRUE(page.Contains(FString::Format("\n## `{}`\n\nStruct, role TableRow, version 1, module {}; CookRowTags.", test_game::AmmoRowTypeName,
-		GameModule))) << page.CStr();
-	EXPECT_TRUE(page.Contains(FString::Format("\n## `{}`\n\nStruct, role DataAsset, version 2, module {}.", test_game::WeaponTypeName,
-		GameModule))) << page.CStr();
+	EXPECT_TRUE(page.Contains(FString::Format(
+		"\n## `{}`\n\nStruct, role TableRow, version 1, module {}; CookRowTags.", test_game::AmmoRowTypeName,
+		GameModule)))
+		<< page.CStr();
+	EXPECT_TRUE(page.Contains(FString::Format(
+		"\n## `{}`\n\nStruct, role DataAsset, version 2, module {}.", test_game::WeaponTypeName, GameModule)))
+		<< page.CStr();
 }
 
 // fix over a whole project with its game module loaded and Safety.IdLedger on: the ledger holds a row pin the table lost
@@ -2088,14 +2243,24 @@ TEST_F(AssetToolTypesTest, FixPinsALedgersRowAppendsTheLedgerAndAWholeRunChecksT
 	std::filesystem::create_directories(ProjectDir / "Content" / "Data", ec);
 	std::filesystem::create_directories(ProjectDir / "Config", ec);
 	std::filesystem::create_directories(ProjectDir / "Schemas", ec);
-	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Config" / "Assets.yml", "FormatVersion: 1\nSafety:\n  IdLedger: true\n"));
-	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Content" / "Data" / "Ammo.frt", FString::Format("$type: frt.DataTable\n$rowType: {}\nRows:\n"
-		"  Rifle556: {{ Damage: 9 }}\n", test_game::AmmoRowTypeName)));
-	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Content" / "Data" / "Ammo.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", tableGuid)));
+	ASSERT_TRUE(
+		platform::WriteFileText(ProjectDir / "Config" / "Assets.yml", "FormatVersion: 1\nSafety:\n  IdLedger: true\n"));
+	ASSERT_TRUE(platform::WriteFileText(
+		ProjectDir / "Content" / "Data" / "Ammo.frt",
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: {}\nRows:\n"
+			"  Rifle556: {{ Damage: 9 }}\n",
+			test_game::AmmoRowTypeName)));
+	ASSERT_TRUE(platform::WriteFileText(
+		ProjectDir / "Content" / "Data" / "Ammo.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", tableGuid)));
 	// The pin "Rifle556's id -> Rifle's id" the ledger keeps; the table no longer has it.
 	const uint64 pin = assets::MakeRowId("Rifle");
-	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Schemas" / "Ids.lock.yml", FString::Format("FormatVersion: 1\nEntries:\n"
-		"  - {{ Retired: \"{}#{:016x}\", Canonical: \"{}#{:016x}\", Kind: Pin }}\n", tableGuid, assets::MakeRowId("Rifle556"), tableGuid, pin)));
+	ASSERT_TRUE(platform::WriteFileText(
+		ProjectDir / "Schemas" / "Ids.lock.yml",
+		FString::Format(
+			"FormatVersion: 1\nEntries:\n"
+			"  - {{ Retired: \"{}#{:016x}\", Canonical: \"{}#{:016x}\", Kind: Pin }}\n",
+			tableGuid, assets::MakeRowId("Rifle556"), tableGuid, pin)));
 	ASSERT_FALSE(platform::Stat(LockFile()).has_value());
 
 	const test::SProcessResult fixed = RunOnProject({ "fix", "--json" });
@@ -2137,20 +2302,33 @@ TEST_F(AssetToolTypesTest, FixPinsALedgersRowAppendsTheLedgerAndAWholeRunChecksT
 // fonts into the test's DDC, then dump chunk reads the weapon's chunk file (0.5-0.7 s in Development, 1.1 s in Debug).
 TEST_F(AssetToolTypesTest, DumpAssetAndDumpChunkWriteADataAssetsReferencesIntoItsDocument)
 {
-	const assets::SAssetId table { assets::SGuid::Parse("5d1e2f3a4b5c4d6e8f708192a3b4c5d6").value_or(assets::SGuid {}) };
-	const assets::SAssetId weapon { assets::SGuid::Parse("6e2f3a4b5c6d4e7f8091a2b3c4d5e6f7").value_or(assets::SGuid {}) };
+	const assets::SAssetId table {
+		assets::SGuid::Parse("5d1e2f3a4b5c4d6e8f708192a3b4c5d6").value_or(assets::SGuid {})
+	};
+	const assets::SAssetId weapon {
+		assets::SGuid::Parse("6e2f3a4b5c6d4e7f8091a2b3c4d5e6f7").value_or(assets::SGuid {})
+	};
 	ASSERT_TRUE(table.IsValid() && weapon.IsValid());
 	const std::filesystem::path data = ProjectDir / "Content" / "Data";
 	std::error_code ec;
 	std::filesystem::create_directories(data, ec);
-	ASSERT_TRUE(platform::WriteFileText(data / FStringView("Набої.frt").ToPath(), FString::Format("$type: frt.DataTable\n$rowType: {}\nRows:\n"
-		"  Rifle556: {{ Damage: 9 }}\n", test_game::AmmoRowTypeName)));
-	ASSERT_TRUE(platform::WriteFileText(data / FStringView("Набої.frt.meta").ToPath(), FString::Format("FormatVersion: 1\nGuid: {}\n",
-		table.Guid.ToString())));
-	ASSERT_TRUE(platform::WriteFileText(data / "Rifle.frt", FString::Format("$type: {}\n$version: 2\nTable: {{ $asset: {} }}\n"
-		"Ammo: {{ $asset: {}, row: Rifle556 }}\nSpareAmmo: {{ $asset: {}, row: Rifle556 }}\n", test_game::WeaponTypeName, table.Guid.ToString(),
-		table.Guid.ToString(), table.Guid.ToString())));
-	ASSERT_TRUE(platform::WriteFileText(data / "Rifle.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", weapon.Guid.ToString())));
+	ASSERT_TRUE(platform::WriteFileText(
+		data / FStringView("Набої.frt").ToPath(),
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: {}\nRows:\n"
+			"  Rifle556: {{ Damage: 9 }}\n",
+			test_game::AmmoRowTypeName)));
+	ASSERT_TRUE(platform::WriteFileText(
+		data / FStringView("Набої.frt.meta").ToPath(),
+		FString::Format("FormatVersion: 1\nGuid: {}\n", table.Guid.ToString())));
+	ASSERT_TRUE(platform::WriteFileText(
+		data / "Rifle.frt",
+		FString::Format(
+			"$type: {}\n$version: 2\nTable: {{ $asset: {} }}\n"
+			"Ammo: {{ $asset: {}, row: Rifle556 }}\nSpareAmmo: {{ $asset: {}, row: Rifle556 }}\n",
+			test_game::WeaponTypeName, table.Guid.ToString(), table.Guid.ToString(), table.Guid.ToString())));
+	ASSERT_TRUE(platform::WriteFileText(
+		data / "Rifle.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", weapon.Guid.ToString())));
 	const FString guid = table.Guid.ToString();
 
 	const test::SProcessResult dumpedRun = RunOnProject({ "dump", "asset", "/Project/Data/Rifle.frt" });
@@ -2158,10 +2336,13 @@ TEST_F(AssetToolTypesTest, DumpAssetAndDumpChunkWriteADataAssetsReferencesIntoIt
 	const FString dumped = dumpedRun.Output.Replace("\r\n", "\n");
 	// The document of the effective value, its first field first (the payload has no `$type`: the header names the type).
 	EXPECT_TRUE(dumped.Contains("\n    payload as a document:\n      Damage: 10\n")) << dumped.CStr();
-	EXPECT_TRUE(dumped.Contains(FString::Format("\n      Table: {{ $asset: {}, path: /Project/Data/Набої.frt }}\n", guid))) << dumped.CStr();
+	EXPECT_TRUE(
+		dumped.Contains(FString::Format("\n      Table: {{ $asset: {}, path: /Project/Data/Набої.frt }}\n", guid)))
+		<< dumped.CStr();
 	for (const FStringView field : { FStringView("Ammo"), FStringView("SpareAmmo") })
 	{
-		EXPECT_TRUE(dumped.Contains(FString::Format("\n      {}: {{ $asset: {}, row: Rifle556, path: /Project/Data/Набої.frt }}\n", field, guid)))
+		EXPECT_TRUE(dumped.Contains(FString::Format(
+			"\n      {}: {{ $asset: {}, row: Rifle556, path: /Project/Data/Набої.frt }}\n", field, guid)))
 			<< dumped.CStr();
 	}
 	EXPECT_FALSE(dumped.Contains("    payload: ")) << "the payload is read and written: " << dumped.CStr();
@@ -2179,7 +2360,8 @@ TEST_F(AssetToolTypesTest, DumpAssetAndDumpChunkWriteADataAssetsReferencesIntoIt
 	const uint64 row = assets::MakeRowId("Rifle556");
 	for (const FStringView field : { FStringView("Ammo"), FStringView("SpareAmmo") })
 	{
-		EXPECT_TRUE(chunkDump.Contains(FString::Format("\n      {}: {{ $asset: {}, row: \"#{:016x}\", id: ${:016x} }}\n", field, guid, row, row)))
+		EXPECT_TRUE(chunkDump.Contains(
+			FString::Format("\n      {}: {{ $asset: {}, row: \"#{:016x}\", id: ${:016x} }}\n", field, guid, row, row)))
 			<< chunkDump.CStr();
 	}
 	EXPECT_FALSE(chunkDump.Contains("    payload: ")) << "the payload is read and written: " << chunkDump.CStr();
@@ -2200,13 +2382,15 @@ TEST_F(AssetToolTest, SchemasCheckWithEngineFindsACrlfCopyOfTheSchemaOfCoresType
 	const FStringView core[] = { "Core" };
 	reflect::SJsonSchemaOptions options;
 	options.Modules = core;
-	ASSERT_TRUE(reflect::WriteJsonSchema(reflect::CTypeRegistry::Get(), options, expected, &error)) << error.Message.CStr();
+	ASSERT_TRUE(reflect::WriteJsonSchema(reflect::CTypeRegistry::Get(), options, expected, &error))
+		<< error.Message.CStr();
 	ASSERT_FALSE(expected.Contains('\r'));
 	const std::filesystem::path schema = engine / "Schemas" / "frt.schema.json";
 	const FString crlf = expected.Replace("\n", "\r\n");
 	ASSERT_TRUE(platform::WriteFileText(schema, crlf));
 
-	const test::SProcessResult checked = test::RunProcess(engineTool, std::vector<FString> { "--engine", "--ci", "schemas", "--check", "--json" }, Dir);
+	const test::SProcessResult checked =
+		test::RunProcess(engineTool, std::vector<FString> { "--engine", "--ci", "schemas", "--check", "--json" }, Dir);
 	ASSERT_EQ(checked.ExitCode, 0) << checked.Output.CStr() << checked.Errors.CStr();
 	const std::vector<reflect::CDataTree> lines = ParseJsonLines(checked.Output);
 	ASSERT_EQ(lines.size(), 1u) << checked.Output.CStr();
@@ -2264,10 +2448,14 @@ TEST_F(AssetToolRegistryTest, StatusListsTheToolsAndTheRecordsWithoutTheirImport
 TEST_F(AssetToolRegistryTest, StatusSaysWhyAnUnavailableRecordStillWaitsOnceItsToolIsFound)
 {
 	const std::filesystem::path content = ProjectDir / "Content";
-	WriteText(content / FStringView("Моделі/Корабель.blend").ToPath(), "BLENDER-v403 a header Analyze reads, and no more");
-	WriteText(content / FStringView("Моделі/Корабель.blend.meta").ToPath(), "FormatVersion: 1\nGuid: 8f3a5c7e9b1d4f60a2c4e6f8a0b2c4d6\nLabels: [\n");
+	WriteText(
+		content / FStringView("Моделі/Корабель.blend").ToPath(), "BLENDER-v403 a header Analyze reads, and no more");
+	WriteText(
+		content / FStringView("Моделі/Корабель.blend.meta").ToPath(),
+		"FormatVersion: 1\nGuid: 8f3a5c7e9b1d4f60a2c4e6f8a0b2c4d6\nLabels: [\n");
 	constexpr FStringView model = "/Project/Моделі/Корабель.blend";
-	const FString setting = "-Tools:BlenderExe=" + FString::FromPath(Dir / FStringView("Немає 无/blender.exe").ToPath());
+	const FString setting =
+		"-Tools:BlenderExe=" + FString::FromPath(Dir / FStringView("Немає 无/blender.exe").ToPath());
 	// The record's reason in status --json, and Blender's line.
 	const auto recordReason = [&] (const test::SProcessResult& Result) -> std::optional<FString>
 	{
@@ -2287,7 +2475,8 @@ TEST_F(AssetToolRegistryTest, StatusSaysWhyAnUnavailableRecordStillWaitsOnceItsT
 		{
 			if (JsonText(line, "kind") == "tools" && JsonText(line, "tools.0.name") == "Blender")
 			{
-				return std::pair<bool, FString>(line.Find("tools.0.available").AsBool().value_or(false), JsonText(line, "tools.0.reason"));
+				return std::pair<bool, FString>(
+					line.Find("tools.0.available").AsBool().value_or(false), JsonText(line, "tools.0.reason"));
 			}
 		}
 		return std::nullopt;
@@ -2298,10 +2487,12 @@ TEST_F(AssetToolRegistryTest, StatusSaysWhyAnUnavailableRecordStillWaitsOnceItsT
 	ASSERT_TRUE(WroteLocalAssets()) << "the scan under the lock wrote the snapshot status starts from";
 	const test::SProcessResult missing = RunOnProject({ "status", "--json", setting });
 	const std::optional<FString> missingReason = recordReason(missing);
-	ASSERT_TRUE(missingReason.has_value()) << "the premise: ImporterUnavailable while Blender is missing: " << missing.Output.CStr();
+	ASSERT_TRUE(missingReason.has_value())
+		<< "the premise: ImporterUnavailable while Blender is missing: " << missing.Output.CStr();
 	const std::optional<std::pair<bool, FString>> missingTool = blender(missing);
 	ASSERT_TRUE(missingTool.has_value() && !missingTool->first) << missing.Output.CStr();
-	EXPECT_EQ(*missingReason, FString::Format("IMP010 {}", missingTool->second)) << "the tool's own reason while it is missing";
+	EXPECT_EQ(*missingReason, FString::Format("IMP010 {}", missingTool->second))
+		<< "the tool's own reason while it is missing";
 
 	const test::SProcessResult found = RunOnProject({ "status", "--json" });
 	const std::optional<std::pair<bool, FString>> foundTool = blender(found);
@@ -2312,10 +2503,15 @@ TEST_F(AssetToolRegistryTest, StatusSaysWhyAnUnavailableRecordStillWaitsOnceItsT
 	}
 	const std::optional<FString> foundReason = recordReason(found);
 	ASSERT_TRUE(foundReason.has_value()) << "the broken meta keeps it ImporterUnavailable: " << found.Output.CStr();
-	EXPECT_EQ(*foundReason, FString::Format("IMP010 analyzed while Blender was unavailable; Blender is available now, but its meta {}.meta is "
-		"broken and has no last good copy, which blocks its re-analysis until the meta is fixed", model));
+	EXPECT_EQ(
+		*foundReason,
+		FString::Format(
+			"IMP010 analyzed while Blender was unavailable; Blender is available now, but its meta {}.meta is "
+			"broken and has no last good copy, which blocks its re-analysis until the meta is fixed",
+			model));
 	const test::SProcessResult text = RunOnProject({ "status" });
-	EXPECT_TRUE(text.Output.Contains("Model.Blender: IMP010 analyzed while Blender was unavailable; Blender is available now, but its meta "))
+	EXPECT_TRUE(text.Output.Contains(
+		"Model.Blender: IMP010 analyzed while Blender was unavailable; Blender is available now, but its meta "))
 		<< text.Output.CStr();
 }
 
@@ -2368,9 +2564,11 @@ TEST_F(AssetToolRegistryTest, EveryJsonSummaryCarriesTranslatedAndTheToolCounter
 			++summaries;
 			EXPECT_GE(JsonInt(line, "translated"), 0) << result.Output.CStr();
 			EXPECT_EQ(JsonInt(line, "tools.located"), listed) << "located: " << result.Output.CStr();
-			for (const FStringView counter : { FStringView("started"), FStringView("exports"), FStringView("retries"), FStringView("kills") })
+			for (const FStringView counter :
+				{ FStringView("started"), FStringView("exports"), FStringView("retries"), FStringView("kills") })
 			{
-				EXPECT_EQ(JsonInt(line, FString::Format("tools.{}", counter).View()), 0) << FString(counter).CStr() << ": " << result.Output.CStr();
+				EXPECT_EQ(JsonInt(line, FString::Format("tools.{}", counter).View()), 0)
+					<< FString(counter).CStr() << ": " << result.Output.CStr();
 			}
 		}
 		EXPECT_EQ(summaries, 1u) << result.Output.CStr() << result.Errors.CStr();
@@ -2385,12 +2583,13 @@ namespace
 {
 using namespace frt::assets;
 
+
 // A scratch project with one Test.ToolRecords file (ToolRecordTestSupport.h) whose tool is missing, its registry and a build
 // service over a DDC of its own, in this process: what the cook and validate verbs run over.
 class AssetToolToolRecordsTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		ASSERT_TRUE(Records.IsRegistered());
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -2399,14 +2598,16 @@ protected:
 		test::meta::WriteCurrentMigrations(Tree->Tree.EngineDir());
 		test::meta::WriteCurrentMigrations(Tree->Tree.ProjectDir());
 		Tree->WriteProjectContent("Флот/Човен.rtool", "label hull\n");
-		Tree->WriteProjectContent("Флот/Човен.rtool.meta", "FormatVersion: 1\nGuid: 1a2b3c4d5e6f40718293a4b5c6d7e8f9\n");
+		Tree->WriteProjectContent(
+			"Флот/Човен.rtool.meta", "FormatVersion: 1\nGuid: 1a2b3c4d5e6f40718293a4b5c6d7e8f9\n");
 		Records.Tool.SetMissing();
 		CExternalTools::Get().SetToolForTest(&Records.Tool);
-		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT AssetTool tools" });
+		Pool = std::make_unique<jobs::CWorkerPool>(
+			jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT AssetTool tools" });
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC").ToPath()));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		if (Service)
 		{
@@ -2433,7 +2634,12 @@ protected:
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
-		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 		Source = std::make_unique<CDdcChunkSource>(Ddc.GetRoot());
 		SBuildServiceDesc service;
 		service.Ddc = &Ddc;
@@ -2465,13 +2671,16 @@ protected:
 };
 }
 
+
 // A cook-set member whose tool is missing (an ImporterUnavailable record) fails the cook with IMP010 as an error - not the
 // editor's warning, and no BUILD001 for it - with the tool's reason; nothing is built and no tool is asked to run. Seen
 // failing with the cooker's IMP010 removed (the cook failed with BUILD001 "its build failed: ... IMP010: ...").
 TEST_F(AssetToolToolRecordsTest, ACookOfAnImporterUnavailableMemberFailsWithIMP010)
 {
 	Start("FormatVersion: 1\n");
-	ASSERT_EQ(FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus, EImportStatus::ImporterUnavailable);
+	ASSERT_EQ(
+		FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus,
+		EImportStatus::ImporterUnavailable);
 	SCookDesc cook;
 	cook.Registry = Registry.get();
 	cook.Service = Service.get();
@@ -2489,7 +2698,9 @@ TEST_F(AssetToolToolRecordsTest, ACookOfAnImporterUnavailableMemberFailsWithIMP0
 			++imp010;
 			EXPECT_EQ(problem.Severity, ESeverity::Error);
 			EXPECT_EQ(problem.Subject, "/Project/Флот/Човен.rtool");
-			EXPECT_EQ(problem.Message, DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
+			EXPECT_EQ(
+				problem.Message,
+				DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
 		}
 	}
 	EXPECT_EQ(imp010, 1u);
@@ -2503,7 +2714,8 @@ TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers
 {
 	Start("FormatVersion: 1\n");
 	std::vector<SDiagnostic> problems = Validate();
-	const auto imp010 = std::find_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Imp010; });
+	const auto imp010 = std::find_if(
+		problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Imp010; });
 	ASSERT_NE(imp010, problems.end());
 	EXPECT_EQ(imp010->Severity, ESeverity::Warning);
 	EXPECT_EQ(imp010->Subject, "/Project/Флот/Човен.rtool");
@@ -2518,11 +2730,14 @@ TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers
 	Registry.reset();
 	Start("FormatVersion: 1\nValidation:\n  IMP010: Info\n");
 	problems = Validate();
-	const auto lowered = std::find_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Imp010; });
+	const auto lowered = std::find_if(
+		problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Imp010; });
 	ASSERT_NE(lowered, problems.end());
 	EXPECT_EQ(lowered->Severity, ESeverity::Info);
-	EXPECT_TRUE(IsValidationClean(CountValidation(problems), true)) << test::rules::DescribeDiagnostics(problems).CStr();
+	EXPECT_TRUE(IsValidationClean(CountValidation(problems), true))
+		<< test::rules::DescribeDiagnostics(problems).CStr();
 }
+
 // Log decision 46.2 (ND's Codex 1): `assets build` of a query naming only sub-assets of an ImporterUnavailable record fails
 // each with IMP010, as its main asset does. The verb plans a (sub)asset that has no build (HasBuild false) through
 // GetAssetBuildPlan, the plan of the record it belongs to, as the build service's MakePlan does: a sub-entry's own record holds
@@ -2534,16 +2749,19 @@ TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers
 TEST_F(AssetToolToolRecordsTest, ABuildOfOnlyTheSubAssetsOfAnImporterUnavailableRecordFindsIMP010ForEach)
 {
 	const FStringView text = "label hull\n";
-	test::tool_records::ToolLabels().Set("/Project/Флот/Човен.rtool",
-		std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), { FString("hull") });
+	test::tool_records::ToolLabels().Set(
+		"/Project/Флот/Човен.rtool", std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()),
+		{ FString("hull") });
 	Start("FormatVersion: 1\n");
-	ASSERT_EQ(FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus,
+	ASSERT_EQ(
+		FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus,
 		EImportStatus::ImporterUnavailable);
 	const CRegistryView& view = Registry->Live();
 	const std::optional<SRecordId> boat = view.FindByPath("/Project/Флот/Човен.rtool");
 	const std::optional<SRecordId> part = view.FindByPath("/Project/Флот/Човен.rtool#part:hull");
 	ASSERT_TRUE(boat.has_value() && part.has_value()) << "the premise: the label index's sub-asset is registered";
-	const FString expected = FString::Format("{}: {}", FormatDiagnosticCode(Imp010),
+	const FString expected = FString::Format(
+		"{}: {}", FormatDiagnosticCode(Imp010),
 		DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
 	for (const SRecordId record : { *boat, *part })
 	{
@@ -2557,7 +2775,8 @@ TEST_F(AssetToolToolRecordsTest, ABuildOfOnlyTheSubAssetsOfAnImporterUnavailable
 		ASSERT_NE(plan.Importer, nullptr);
 		EXPECT_EQ(GetExternalTool(*plan.Importer), test::tool_records::ToolName);
 		EXPECT_EQ(plan.Failure, expected);
-		EXPECT_EQ(Service->EnsureNow(data.Id64, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+		EXPECT_EQ(
+			Service->EnsureNow(data.Id64, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
 		FString why;
 		EXPECT_TRUE(Service->GetFailure(data.Id64, why));
 		EXPECT_TRUE(why.Contains(expected.View())) << why.CStr();
@@ -2578,14 +2797,19 @@ TEST_F(AssetToolToolRecordsTest, TheCookReportsToolVersionComesFromTheTranslateK
 	ToolRecordsState().bMainBuild.store(true);
 	// Its export ran before: the label index has the file's part, so it is analyzed with it, not pending.
 	const FStringView text = "label hull\n";
-	ToolLabels().Set("/Project/Флот/Човен.rtool", std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), { FString("hull") });
+	ToolLabels().Set(
+		"/Project/Флот/Човен.rtool", std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()),
+		{ FString("hull") });
 	Start("FormatVersion: 1\n");
 	ASSERT_EQ(FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus, EImportStatus::Analyzed);
 	SAssetData ship;
 	const std::optional<SRecordId> record = Registry->Live().FindByPath("/Project/Флот/Човен.rtool");
 	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, ship));
 	EEnsureResult translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible);
-	(void)Service->PumpUntil([&] { return (translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible)) != EEnsureResult::Building; }, 30.0);
+	(void)Service->PumpUntil([&]
+	{
+		return (translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible)) != EEnsureResult::Building;
+	}, 30.0);
 	ASSERT_EQ(translated, EEnsureResult::Ready) << "the premise: its Translate step ran with the fake tool";
 
 	SCookDesc cook;
@@ -2625,6 +2849,7 @@ TEST_F(AssetToolToolRecordsTest, TheCookReportsToolVersionComesFromTheTranslateK
 
 // ---------------- labels-2's cook part, with the Blender this PC has (request (b) of XF3's result) ----------------
 
+
 namespace
 {
 // A cook's JSON summary: its "succeeded", "tools.started", "translated", "imports" and "milliseconds".
@@ -2636,6 +2861,7 @@ struct SCookSummary
 	int64 Imports = -1;
 	int64 Milliseconds = -1;
 };
+
 
 // The cook's JSON summary of Result (nullopt without a summary).
 std::optional<SCookSummary> CookSummary (const test::SProcessResult& Result)
@@ -2656,6 +2882,7 @@ std::optional<SCookSummary> CookSummary (const test::SProcessResult& Result)
 	return std::nullopt;
 }
 
+
 /**
  * A scratch project holding make_fixtures.py's main.blend and lib.blend (Tools/Blender/Tests) with main.blend's textures, run
  * through AssetTool with the Blender AssetTool finds (Program Files, then the Steam libraries; decision 15), headless through
@@ -2668,10 +2895,7 @@ class AssetToolRealBlenderTest : public AssetToolTest
 {
 protected:
 	// main.blend's mount path.
-	[[nodiscard]] static FString ModelPath ()
-	{
-		return "/Project/Моделі/main.blend";
-	}
+	[[nodiscard]] static FString ModelPath () { return "/Project/Моделі/main.blend"; }
 
 	// A verb on the scratch project, run in its directory.
 	test::SProcessResult RunOnProject (std::vector<FString> Arguments) const
@@ -2701,7 +2925,8 @@ protected:
 				{
 					continue;
 				}
-				const std::optional<bool> available = line.Find(FString::Format("tools.{}.available", i).View()).AsBool();
+				const std::optional<bool> available =
+					line.Find(FString::Format("tools.{}.available", i).View()).AsBool();
 				EXPECT_TRUE(available.has_value()) << "status gives Blender no availability: " << status.Output.CStr();
 				if (available.value_or(false))
 				{
@@ -2716,23 +2941,33 @@ protected:
 	}
 
 	// make_fixtures.py's Cases written into Out by the Blender at BlenderExe; empty, or why it failed.
-	[[nodiscard]] FString MakeFixtures (const std::filesystem::path& BlenderExe, const std::filesystem::path& Out, FStringView Cases) const
+	[[nodiscard]] FString MakeFixtures (
+		const std::filesystem::path& BlenderExe,
+		const std::filesystem::path& Out,
+		FStringView Cases) const
 	{
 		std::error_code ec;
 		std::filesystem::create_directories(Out, ec);
 		std::filesystem::create_directories(Dir / "temp", ec);
 		platform::SToolProcessDesc desc;
 		desc.Executable = BlenderExe;
-		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(Out), FString(Cases) };
+		desc.Arguments = {
+			"--background", "--factory-startup", "--python",
+			FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests" / "make_fixtures.py"), "--",
+			FString::FromPath(Out), FString(Cases)
+		};
 		desc.UnsetEnvironment = assets::MakeBlenderBridgeDesc().UnsetEnvironment;
-		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(Dir / "user") }, { "PYTHONHASHSEED", "0" } };
+		desc.SetEnvironment = {
+			{ "BLENDER_USER_RESOURCES", FString::FromPath(Dir / "user") },
+			{ "PYTHONHASHSEED", "0" }
+		};
 		desc.TempDir = Dir / "temp";
 		desc.WorkingDir = Dir;
 		desc.TimeoutMs = 180000u;
 		const platform::SToolProcessResult made = platform::RunToolProcess(desc);
 		return !made.bStarted ? FString("make_fixtures.py: Blender did not start")
-			: made.ExitCode != 0 ? FString::Format("make_fixtures.py exited with {}: {}", made.ExitCode, made.Stderr) : FString();
+			: made.ExitCode != 0 ? FString::Format("make_fixtures.py exited with {}: {}", made.ExitCode, made.Stderr)
+			: FString();
 	}
 
 	// The asset paths the last cook for this build's target lists in its CookReport.json.
@@ -2743,8 +2978,8 @@ protected:
 		const std::optional<FString> text = platform::ReadFileText(file);
 		assets::SCookReport report;
 		FString error;
-		EXPECT_TRUE(text.has_value() && assets::ReadCookReport(text->View(), report, &error)) << FString::FromPath(file).CStr() << ": "
-			<< error.CStr();
+		EXPECT_TRUE(text.has_value() && assets::ReadCookReport(text->View(), report, &error))
+			<< FString::FromPath(file).CStr() << ": " << error.CStr();
 		std::vector<FString> paths;
 		for (const assets::SCookReportAsset& asset : report.Assets)
 		{
@@ -2786,8 +3021,10 @@ protected:
 		const FString made = MakeFixtures(blender, fixtures, "lib,main");
 		ASSERT_TRUE(made.IsEmpty()) << made.CStr();
 		const std::filesystem::path models = ProjectDir / "Content" / FStringView("Моделі").ToPath();
-		for (const FStringView file : { FStringView("main.blend"), FStringView("lib.blend"), FStringView("textures/main_color.png"),
-			FStringView("textures/main_metal.png"), FStringView("textures/main_rough.png") })
+		for (const FStringView file : {
+			FStringView("main.blend"), FStringView("lib.blend"), FStringView("textures/main_color.png"),
+			FStringView("textures/main_metal.png"), FStringView("textures/main_rough.png")
+		})
 		{
 			std::error_code ec;
 			std::filesystem::create_directories((models / file.ToPath()).parent_path(), ec);
@@ -2814,20 +3051,25 @@ protected:
 		ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
 		const std::optional<SCookSummary> firstSummary = CookSummary(first);
 		ASSERT_TRUE(firstSummary.has_value()) << first.Output.CStr();
-		ASSERT_EQ(firstSummary->Started, 0) << "the premise: the scan's snapshot holds main.blend's labels, so no label waits and the "
-			"first cook exports nothing: " << first.Output.CStr();
+		ASSERT_EQ(firstSummary->Started, 0)
+			<< "the premise: the scan's snapshot holds main.blend's labels, so no label waits and the "
+				"first cook exports nothing: "
+			<< first.Output.CStr();
 		const std::vector<FString> before = ReadCookedPaths();
-		ASSERT_TRUE(std::any_of(before.begin(), before.end(), [] (const FString& Path) { return Path == ModelPath(); }));
+		ASSERT_TRUE(
+			std::any_of(before.begin(), before.end(), [] (const FString& Path) { return Path == ModelPath(); }));
 		ASSERT_TRUE(std::any_of(before.begin(), before.end(), IsComposed))
 			<< "the premise: the first cook has a sub-asset of the image main.blend composes from main_rough.png";
 
-		for (const FStringView file : { FStringView("textures/main_rough.png"), FStringView("textures/main_rough.png.meta") })
+		for (const FStringView file :
+			{ FStringView("textures/main_rough.png"), FStringView("textures/main_rough.png.meta") })
 		{
 			ASSERT_TRUE(std::filesystem::remove(models / file.ToPath(), ec)) << FString(file).CStr();
 		}
 	}
 };
 }
+
 
 // The cross-piece review's labels-2 in the cook (XF3's review: Codex 1): a cook first analyzes every .blend again, so a .blend
 // whose labels the registry adopted from its snapshot, and one of whose export's inputs changed on disk since, is exported
@@ -2859,10 +3101,12 @@ TEST_F(AssetToolRealBlenderTest, ACookExportsASnapshotsBlendAgainWhenAnInputOfIt
 	EXPECT_EQ(summary->Imports, 1) << second.Output.CStr();
 	EXPECT_GE(summary->Milliseconds, 100) << second.Output.CStr();
 	const std::vector<FString> after = ReadCookedPaths();
-	EXPECT_TRUE(std::any_of(after.begin(), after.end(), [] (const FString& Path) { return Path == ModelPath(); })) << second.Output.CStr();
+	EXPECT_TRUE(std::any_of(after.begin(), after.end(), [] (const FString& Path) { return Path == ModelPath(); }))
+		<< second.Output.CStr();
 	for (const FString& path : after)
 	{
-		EXPECT_FALSE(IsComposed(path)) << "a sub-asset of the snapshot's labels the new export lacks was cooked: " << path.CStr();
+		EXPECT_FALSE(IsComposed(path)) << "a sub-asset of the snapshot's labels the new export lacks was cooked: "
+			<< path.CStr();
 	}
 }
 
@@ -2886,7 +3130,8 @@ TEST_F(AssetToolRealBlenderTest, ACookVerifyWhoseBuildStateCannotBeOpenedStillEx
 	ASSERT_FALSE(ec) << FString::FromPath(state).CStr() << ": " << FString::FromUtf8Lossy(ec.message()).CStr();
 	ASSERT_TRUE(std::filesystem::create_directory(state, ec)) << FString::FromPath(state).CStr();
 	const test::SProcessResult plain = RunOnProject({ "cook", "--json" });
-	ASSERT_EQ(plain.ExitCode, 3) << "the premise: the run's build service cannot be made: " << plain.Output.CStr() << plain.Errors.CStr();
+	ASSERT_EQ(plain.ExitCode, 3) << "the premise: the run's build service cannot be made: " << plain.Output.CStr()
+		<< plain.Errors.CStr();
 
 	const test::SProcessResult verify = RunOnProject({ "cook", "--verify", "--json" });
 	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
@@ -2898,7 +3143,9 @@ TEST_F(AssetToolRealBlenderTest, ACookVerifyWhoseBuildStateCannotBeOpenedStillEx
 		{
 			bSummary = true;
 			EXPECT_EQ(JsonInt(line, "differences"), 0) << verify.Output.CStr();
-			EXPECT_EQ(JsonInt(line, "translated"), JsonInt(line, "cooks.0.translated") + JsonInt(line, "cooks.1.translated") + 1)
+			EXPECT_EQ(
+				JsonInt(line, "translated"),
+				JsonInt(line, "cooks.0.translated") + JsonInt(line, "cooks.1.translated") + 1)
 				<< "main.blend's export before the cooks, then each cook's own: " << verify.Output.CStr();
 		}
 	}

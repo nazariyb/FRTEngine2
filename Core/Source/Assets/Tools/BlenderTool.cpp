@@ -29,8 +29,8 @@ namespace
  * the identity's ScriptHash.
  */
 // 74b1ba5671874d4caec4c416bbd0e4fb (it was 29cd375281df45ee96d45c66f11de24a before BLENDER_*, OCIO* and TMPDIR were removed)
-constexpr SGuid BlenderBridgeVersion = SGuid { { 0x74, 0xb1, 0xba, 0x56, 0x71, 0x87, 0x4d, 0x4c, 0xae, 0xc4, 0xc4, 0x16, 0xbb, 0xd0, 0xe4,
-	0xfb } };
+constexpr SGuid BlenderBridgeVersion =
+	SGuid { { 0x74, 0xb1, 0xba, 0x56, 0x71, 0x87, 0x4d, 0x4c, 0xae, 0xc4, 0xc4, 0x16, 0xbb, 0xd0, 0xe4, 0xfb } };
 
 // The oldest Blender whose glTF exporter takes every argument frt_export.py passes (decision 15).
 constexpr platform::SFileVersion MinimumVersion { 4u, 2u, 0u, 0u };
@@ -41,7 +41,9 @@ const SExternalToolInfo& GetBlenderInfo ()
 	static const SExternalToolInfo& info = [] () -> const SExternalToolInfo&
 	{
 		const std::span<const SExternalToolInfo> tools = CExternalTools::GetToolInfos();
-		const auto blender = std::find_if(tools.begin(), tools.end(), [] (const SExternalToolInfo& Tool) { return FStringView(Tool.Name) == FStringView("Blender"); });
+		const auto blender = std::find_if(
+			tools.begin(), tools.end(),
+			[] (const SExternalToolInfo& Tool) { return FStringView(Tool.Name) == FStringView("Blender"); });
 		frt_assert(blender != tools.end());
 		return *blender;
 	}();
@@ -109,7 +111,8 @@ bool ReadBlenderHello (const SToolHello& Hello, FString& OutVersion, FString& Ou
 {
 	if (!Hello.MissingArguments.empty())
 	{
-		OutReason = FString::Format("this Blender's glTF exporter lacks {} (the export needs Blender 4.2 or later)",
+		OutReason = FString::Format(
+			"this Blender's glTF exporter lacks {} (the export needs Blender 4.2 or later)",
 			FString::Join(Hello.MissingArguments, ", "));
 		return false;
 	}
@@ -129,22 +132,27 @@ bool ReadBlenderHello (const SToolHello& Hello, FString& OutVersion, FString& Ou
 	};
 	if (!version || !isBuild(Hello.BuildHash.View()) || Hello.ExporterVersion.IsEmpty())
 	{
-		OutReason = FString::Format("its hello names no Blender version, build or glTF exporter (version '{}', build '{}', exporter '{}')",
+		OutReason = FString::Format(
+			"its hello names no Blender version, build or glTF exporter (version '{}', build '{}', exporter '{}')",
 			Hello.VersionString, Hello.BuildHash, Hello.ExporterVersion);
 		return false;
 	}
 	if (CompareFileVersions(*version, MinimumVersion) < 0)
 	{
-		OutReason = FString::Format("it is Blender {}, older than {}", Hello.VersionString, FormatFileVersion(MinimumVersion));
+		OutReason =
+			FString::Format("it is Blender {}, older than {}", Hello.VersionString, FormatFileVersion(MinimumVersion));
 		return false;
 	}
 	if (Hello.HashRandomization != 0)
 	{
-		OutReason = FString::Format("its Python hashes with randomization {} (PYTHONHASHSEED=0 did not reach it): its exports would not be "
-			"deterministic", Hello.HashRandomization);
+		OutReason = FString::Format(
+			"its Python hashes with randomization {} (PYTHONHASHSEED=0 did not reach it): its exports would not be "
+			"deterministic",
+			Hello.HashRandomization);
 		return false;
 	}
-	OutVersion = FString::Format("{} {} io_scene_gltf2 {}", Hello.VersionString, Hello.BuildHash.View().Left(12u), Hello.ExporterVersion);
+	OutVersion = FString::Format(
+		"{} {} io_scene_gltf2 {}", Hello.VersionString, Hello.BuildHash.View().Left(12u), Hello.ExporterVersion);
 	return true;
 }
 
@@ -159,7 +167,8 @@ uint32 ToBridgeMilliseconds (uint32 Seconds)
 // Two paths are one file as NormalizePath compares them (any case on Windows).
 bool IsSamePath (const std::filesystem::path& A, const std::filesystem::path& B)
 {
-	return SStringEqualIgnoreCase()(FString::FromPath(platform::NormalizePath(A), EPathStyle::Generic).View(),
+	return SStringEqualIgnoreCase()(
+		FString::FromPath(platform::NormalizePath(A), EPathStyle::Generic).View(),
 		FString::FromPath(platform::NormalizePath(B), EPathStyle::Generic).View());
 }
 }
@@ -168,14 +177,16 @@ bool IsSamePath (const std::filesystem::path& A, const std::filesystem::path& B)
 const SToolInstallLayout& GetBlenderInstallLayout ()
 {
 	static const FString exeName = FString::Format("blender{}", platform::GetExecutableSuffix());
-	static const SToolInstallLayout layout { "Blender Foundation", "Blender ", "Blender", exeName.View(), MinimumVersion };
+	static const SToolInstallLayout layout {
+		"Blender Foundation", "Blender ", "Blender", exeName.View(), MinimumVersion
+	};
 	return layout;
 }
 
 std::filesystem::path GetBlenderExporterFile (const std::filesystem::path& Exe, const platform::SFileVersion& Version)
 {
-	return Exe.parent_path() / FString::Format("{}.{}", Version.Major, Version.Minor).ToPath() / "scripts" / "addons_core" / "io_scene_gltf2"
-		/ "__init__.py";
+	return Exe.parent_path() / FString::Format("{}.{}", Version.Major, Version.Minor).ToPath() / "scripts"
+		/ "addons_core" / "io_scene_gltf2" / "__init__.py";
 }
 
 std::filesystem::path GetBlenderExportScript ()
@@ -204,7 +215,8 @@ SToolBridgeDesc MakeBlenderBridgeDesc ()
 
 FString DescribeBlenderLaunch (const SToolLaunch& Launch)
 {
-	FString text = FString::Format("bridge version {}\ncommand line: {}", BlenderBridgeVersion.ToString(), FString::FromPath(Launch.Exe));
+	FString text = FString::Format(
+		"bridge version {}\ncommand line: {}", BlenderBridgeVersion.ToString(), FString::FromPath(Launch.Exe));
 	for (const FString& argument : MakeBlenderArguments(Launch))
 	{
 		text.AppendFormat(" {}", argument);
@@ -224,7 +236,12 @@ FString DescribeBlenderLaunch (const SToolLaunch& Launch)
 	message.Id = 7u;
 	message.Source = FString::FromPath(Launch.ProcessDir.parent_path() / "Ship.blend");
 	message.OutDir = FString::FromPath(Launch.ProcessDir / "export" / "7");
-	message.Settings = { { "Scene", "Main" }, { "Collection", "Hull" }, { "ApplyModifiers", "true" }, { "IncludeHidden", "false" } };
+	message.Settings = {
+		{ "Scene", "Main" },
+		{ "Collection", "Hull" },
+		{ "ApplyModifiers", "true" },
+		{ "IncludeHidden", "false" }
+	};
 	text.AppendFormat("\nexport: {}", WriteToolExport(message));
 	return text;
 }
@@ -234,8 +251,7 @@ FString DescribeBlenderLaunch (const SToolLaunch& Launch)
 
 CBlenderTool::CBlenderTool ()
 	: Bridge(MakeBlenderBridgeDesc())
-{
-}
+{}
 
 CBlenderTool::~CBlenderTool () = default;
 
@@ -292,21 +308,27 @@ bool CBlenderTool::Locate (SToolIdentity& Out, FString& OutReason)
 		const std::optional<platform::SFileStat> stat = platform::Stat(exe);
 		if (!stat || stat->bDirectory)
 		{
-			OutReason = FString::Format("{} not found at {} (the test's executable)", GetInfo().Name, FString::FromPath(exe, EPathStyle::Generic));
+			OutReason = FString::Format(
+				"{} not found at {} (the test's executable)", GetInfo().Name,
+				FString::FromPath(exe, EPathStyle::Generic));
 			return false;
 		}
 		version = getVersion(exe);
 		if (version && CompareFileVersions(*version, MinimumVersion) < 0)
 		{
-			OutReason = FString::Format("{} {} is older than {} ({})", GetInfo().Name, FormatFileVersion(*version), FormatFileVersion(MinimumVersion),
-				FString::FromPath(exe, EPathStyle::Generic));
+			OutReason = FString::Format(
+				"{} {} is older than {} ({})", GetInfo().Name, FormatFileVersion(*version),
+				FormatFileVersion(MinimumVersion), FString::FromPath(exe, EPathStyle::Generic));
 			return false;
 		}
 	}
 	else
 	{
-		const SToolSearchRoots roots = config.Roots ? *config.Roots : SToolSearchRoots { platform::GetProgramFilesDirs(), platform::FindSteamRoot() };
-		const SToolLocation location = LocateToolExecutable(GetInfo(), config.ExplicitExe.View(), GetBlenderInstallLayout(), roots, getVersion);
+		const SToolSearchRoots roots = config.Roots
+			? *config.Roots
+			: SToolSearchRoots { platform::GetProgramFilesDirs(), platform::FindSteamRoot() };
+		const SToolLocation location =
+			LocateToolExecutable(GetInfo(), config.ExplicitExe.View(), GetBlenderInstallLayout(), roots, getVersion);
 		if (!location.bFound)
 		{
 			OutReason = location.Reason;
@@ -329,7 +351,8 @@ bool CBlenderTool::Locate (SToolIdentity& Out, FString& OutReason)
 	bridge.IdleExitMs = ToBridgeMilliseconds(config.IdleExitSec);
 	bridge.TimeoutMs = ToBridgeMilliseconds(config.TimeoutSec);
 	bridge.DdcRoot = config.DdcRoot;
-	bridge.CacheKey = MakeToolIdentityKey(GetInfo().Name, exe, version ? GetBlenderExporterFile(exe, *version) : std::filesystem::path());
+	bridge.CacheKey = MakeToolIdentityKey(
+		GetInfo().Name, exe, version ? GetBlenderExporterFile(exe, *version) : std::filesystem::path());
 	Bridge.Configure(bridge);
 	if (const std::optional<FString> failure = Bridge.GetStartFailure())
 	{
@@ -344,7 +367,8 @@ bool CBlenderTool::Locate (SToolIdentity& Out, FString& OutReason)
 	}
 	else if (!config.DdcRoot.empty() && bridge.CacheKey)
 	{
-		if (std::optional<FString> cached = FindToolIdentity(GetToolIdentityCachePath(config.DdcRoot), *bridge.CacheKey))
+		if (std::optional<FString> cached =
+			FindToolIdentity(GetToolIdentityCachePath(config.DdcRoot), *bridge.CacheKey))
 		{
 			Out.Version = std::move(*cached);
 		}

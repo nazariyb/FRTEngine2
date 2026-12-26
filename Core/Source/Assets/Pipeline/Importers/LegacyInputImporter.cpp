@@ -16,6 +16,7 @@ namespace
 {
 using reflect::HDataNode;
 
+
 /**
  * Input.Legacy (§14.4): `.frtinputmap` and `.frtinputaction`, version 1 of input maps and actions, read as the runtime
  * reads them (LegacyInputReader.h) and searched by the keys their documents have (Input/InputActionData.h). A map is an
@@ -28,13 +29,16 @@ using reflect::HDataNode;
 class CLegacyInputImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Input.Legacy");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		std::optional<std::vector<uint8>> bytes = ReadWholeFileHashed(In, Out, MaxSourceTextBytes);
 		if (!bytes)
@@ -66,7 +70,8 @@ private:
 		{
 			if (note.bUnknownKind)
 			{
-				SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning, FString::Format("{}: the runtime ignores it", note.Text));
+				SDiagnostic diagnostic = MakeFileDiagnostic(
+					In, ESeverity::Warning, FString::Format("{}: the runtime ignores it", note.Text));
 				diagnostic.Line = note.Line;
 				diagnostic.FieldPath = "type";
 				Out.Diagnostics.push_back(std::move(diagnostic));
@@ -113,7 +118,8 @@ private:
 			std::optional<FString> target = MakeActionMountPath(In.FileMountPath, text, problem);
 			if (!target)
 			{
-				report(FString::Format("the action '{}' names no file in the Input folder: {}", text, DescribeReferenceProblem(problem)));
+				report(FString::Format(
+					"the action '{}' names no file in the Input folder: {}", text, DescribeReferenceProblem(problem)));
 				continue;
 			}
 			if (!targets.insert(*target).second)
@@ -131,6 +137,7 @@ private:
 	}
 };
 }
+
 
 const IAssetImporter& GetLegacyInputImporter () noexcept
 {

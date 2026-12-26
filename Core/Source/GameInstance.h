@@ -11,16 +11,19 @@ class CWorldScene;
 struct SGameTypeRegistrar;
 }
 
+
 namespace frt::assets
 {
 class CAssetManager;
 class CLoadSet;
 }
 
+
 namespace frt::config
 {
 class CConfig;
 }
+
 
 namespace frt::input
 {
@@ -51,6 +54,7 @@ struct SGameContext
 	const config::CConfig& Config;
 };
 
+
 // The game's input for one frame, as data (DOOM's ticcmd): the host decides what the game may
 // see - in the editor only a focused Game view routes input to it.
 struct SGameInput
@@ -60,12 +64,14 @@ struct SGameInput
 	float ViewAspect = 1.0f;                       // of the view the game is shown in
 };
 
+
 struct SGameFrame
 {
 	float RealDeltaSeconds = 0.0f;   // wall clock: cameras, UI-like feedback
 	float GameDeltaSeconds = 0.0f;   // the world's clock: 0 while paused
 	SGameInput Input;
 };
+
 
 /**
  * A game, as a service the host calls (Muratori's platform/game split; DOOM 3's game DLL).

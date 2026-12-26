@@ -52,18 +52,20 @@ inline constexpr FStringLiteral UnusedMaterial = "none";
 // The templates whose content and recordings the goldens cover.
 inline constexpr FStringLiteral Templates[] = { "Blank", "Demo" };
 
+
 struct SMaterialFieldBlock
 {
 	assets::SGuid Guid;
-	FString Use;                 // DescribeCaller of a recorded use, or UnusedMaterial
-	uint64 DefaultHash = 0u;     // the use's DefaultHash; UnusedMaterial: XXH3-64 of FormatMaterialDefault(SMaterial{})
-	FString File;                // informative: the material's mount path at writing
-	graphics::SMaterialFields Fields;  // decision 36's 18 fields and Flags (texture fields as mount paths); nothing else is read
+	FString Use;                        // DescribeCaller of a recorded use, or UnusedMaterial
+	uint64 DefaultHash = 0u;            // the use's DefaultHash; UnusedMaterial: XXH3-64 of FormatMaterialDefault(SMaterial{})
+	FString File;                       // informative: the material's mount path at writing
+	graphics::SMaterialFields Fields;   // decision 36's 18 fields and Flags (texture fields as mount paths); nothing else is read
 
 	// The sort key's comparison: GUID text, then Use, then DefaultHash.
 	[[nodiscard]] bool IsBefore (const SMaterialFieldBlock& Other) const;
 	[[nodiscard]] bool HasKeyOf (const SMaterialFieldBlock& Other) const;
 };
+
 
 // A use's caller as a block names it: "standalone", or "model:<model mount path>#<Assimp index>".
 [[nodiscard]] FString DescribeCaller (const graphics::SMaterialUse& Use);
@@ -87,6 +89,7 @@ bool ReadMaterialFields (FStringView Text, std::vector<SMaterialFieldBlock>& Out
 // The mount table of this engine with Templates/<Template> as the project, as its hosts resolve it.
 [[nodiscard]] assets::CMountTable ResolveTemplateMounts (FStringView Template);
 
+
 // A committed material of a template, from its meta (read in place, read-only).
 struct SCommittedMaterial
 {
@@ -95,6 +98,7 @@ struct SCommittedMaterial
 	FString MountPath;
 	std::vector<FString> FormerPaths;
 };
+
 
 /**
  * Every material committed under the non-engine mounts of a template's table (ResolveTemplateMounts): each `.frtmat.yml`, and each `.frt` whose header says
@@ -111,11 +115,15 @@ bool FindCommittedMaterials (const assets::CMountTable& Mounts, std::vector<SCom
 // string against MaterialFile, the material's file, an absolute one as it is; SMaterial::ResolveTexturePath until module ABI
 // 10) through Mounts; an empty field stays empty. False with Error for a
 // texture outside every mount.
-bool ToMountTextures (graphics::SMaterialFields& Material, const std::filesystem::path& MaterialFile, const assets::CMountTable& Mounts,
+bool ToMountTextures (
+	graphics::SMaterialFields& Material,
+	const std::filesystem::path& MaterialFile,
+	const assets::CMountTable& Mounts,
 	FString& Error);
 
 // Each GUID's distinct default hashes among Uses, for the rule that a material has at most one (decision 5: the runtime
 // that was recorded gave a material the first default it was asked for with).
-[[nodiscard]] std::map<assets::SGuid, std::vector<uint64>> CollectDefaultHashes (std::span<const graphics::SMaterialUse> Uses);
+[[nodiscard]] std::map<assets::SGuid, std::vector<uint64>> CollectDefaultHashes (
+	std::span<const graphics::SMaterialUse> Uses);
 }
 #endif

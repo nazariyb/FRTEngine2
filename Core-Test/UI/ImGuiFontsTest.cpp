@@ -30,7 +30,10 @@ std::filesystem::path FontDir ()
 std::vector<ui::SFontFile> ReadUiFontFiles ()
 {
 	std::vector<ui::SFontFile> files;
-	for (const char* name : { "Roboto-Medium.ttf", "NotoSansCJKsc-Medium-Subset.otf", "NotoEmoji-Medium-Subset.ttf", "NotoSansSymbols2-Regular-Subset.ttf" })
+	for (const char* name : {
+		"Roboto-Medium.ttf", "NotoSansCJKsc-Medium-Subset.otf", "NotoEmoji-Medium-Subset.ttf",
+		"NotoSansSymbols2-Regular-Subset.ttf"
+	})
 	{
 		std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(FontDir() / name);
 		EXPECT_TRUE(bytes.has_value()) << name;
@@ -39,18 +42,19 @@ std::vector<ui::SFontFile> ReadUiFontFiles ()
 	return files;
 }
 
+
 // The UI font in an atlas of its own, as CImGuiLayer::StartUp adds it to ImGui's.
 class ImGuiFontsTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Atlas = IM_NEW(ImFontAtlas)();
 		Font = Fonts.AddTo(*Atlas, ReadUiFontFiles(), Size);
 		ASSERT_NE(Font, nullptr);
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		IM_DELETE(Atlas);
 		Fonts.Release();
@@ -62,6 +66,7 @@ protected:
 	ui::CFontSet Fonts;
 };
 }
+
 
 TEST_F(ImGuiFontsTest, LoadsTheFallbacks)
 {
@@ -77,8 +82,7 @@ TEST_F(ImGuiFontsTest, HasAGlyphForEveryScriptTheEditorShows)
 		char32_t CodePoint;
 		const char* What;
 	};
-	static constexpr SCase cases[] =
-	{
+	static constexpr SCase cases[] = {
 		{ U'A', "Latin" }, { U'é', "Latin-1" }, { U'ő', "Latin Extended-A" },
 		{ U'ґ', "Ukrainian ghe with upturn" }, { U'Є', "Ukrainian ie" }, { U'ї', "Ukrainian yi" },
 		{ U'ж', "Cyrillic zhe" }, { U'Ω', "Greek capital omega" }, { U'λ', "Greek lambda" },
@@ -88,7 +92,8 @@ TEST_F(ImGuiFontsTest, HasAGlyphForEveryScriptTheEditorShows)
 		{ U'！', "fullwidth exclamation mark" },
 		{ U'→', "arrow" }, { U'✓', "check mark" }, { U'★', "star" }, { U'▶', "play triangle" },
 		{ U'─', "box drawing" }, { U'⏻', "power symbol" }, { U'❤', "heart" },
-		{ U'\U0001F600', "emoji (grinning face)" }, { U'\U0001F3AE', "emoji (video game)" }, { U'\U0001F680', "emoji (rocket)" },
+		{ U'\U0001F600', "emoji (grinning face)" }, { U'\U0001F3AE', "emoji (video game)" },
+		{ U'\U0001F680', "emoji (rocket)" },
 	};
 	for (const SCase& c : cases)
 	{
@@ -113,7 +118,8 @@ TEST_F(ImGuiFontsTest, FallbacksDrawAtThePrimaryFontsEmSize)
 TEST(ImGuiFonts, LineHeightInEmsReadsHeadAndHhea)
 {
 	const std::optional<std::vector<uint8>> roboto = platform::ReadFileBytes(FontDir() / "Roboto-Medium.ttf");
-	const std::optional<std::vector<uint8>> cjk = platform::ReadFileBytes(FontDir() / "NotoSansCJKsc-Medium-Subset.otf");
+	const std::optional<std::vector<uint8>> cjk =
+		platform::ReadFileBytes(FontDir() / "NotoSansCJKsc-Medium-Subset.otf");
 	ASSERT_TRUE(roboto);
 	ASSERT_TRUE(cjk);
 	EXPECT_FLOAT_EQ(ui::GetLineHeightInEms(*roboto), (1900.0f + 500.0f) / 2048.0f);   // TrueType outlines
@@ -127,4 +133,4 @@ TEST(ImGuiFonts, LineHeightInEmsReadsHeadAndHhea)
 	EXPECT_EQ(ui::GetLineHeightInEms(noTables), 0.0f);
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

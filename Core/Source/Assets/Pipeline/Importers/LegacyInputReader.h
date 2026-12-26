@@ -30,7 +30,10 @@ inline constexpr FStringLiteral LegacyInputMapExtension = ".frtinputmap";
  * hold folders), plus ".frtinputaction" when the name's last segment has no extension (std::filesystem's has_extension: a
  * dot that is not the first character). nullopt, with OutProblem, for a name that leaves the mount or is no relative path.
  */
-[[nodiscard]] std::optional<FString> MakeActionMountPath (FStringView MapMountPath, FStringView Name, EReferenceProblem& OutProblem);
+[[nodiscard]] std::optional<FString> MakeActionMountPath (
+	FStringView MapMountPath,
+	FStringView Name,
+	EReferenceProblem& OutProblem);
 
 /**
  * An input map as a tree: `version` (its last value), then `actions`, a sequence with one map per `action:` line in file
@@ -39,14 +42,16 @@ inline constexpr FStringLiteral LegacyInputMapExtension = ".frtinputmap";
  */
 [[nodiscard]] reflect::CDataTree ReadInputMapTree (FStringView Text);
 
+
 // A line that counts for nothing, or for less than it says.
 struct SLegacyInputNote
 {
 	uint32 Line = 0u;
-	FString Text;                  // a sentence without its full stop
-	bool bUnreadable = false;      // the line means something the reader cannot tell: it must not be dropped silently
-	bool bUnknownKind = false;     // a `type:` that is neither Button nor Axis
+	FString Text;                // a sentence without its full stop
+	bool bUnreadable = false;    // the line means something the reader cannot tell: it must not be dropped silently
+	bool bUnknownKind = false;   // a `type:` that is neither Button nor Axis
 };
+
 
 struct SLegacyInputAction
 {
@@ -55,6 +60,7 @@ struct SLegacyInputAction
 	input::EInputActionKind Kind = input::EInputActionKind::Button;
 	std::vector<SLegacyInputNote> Notes;
 };
+
 
 struct SLegacyInputMap
 {
@@ -67,9 +73,12 @@ struct SLegacyInputMap
 		// writes it without.
 		std::vector<FString> Bindings;
 	};
-	std::vector<SAction> Actions;  // in file order, repeated and empty names included
+
+
+	std::vector<SAction> Actions;   // in file order, repeated and empty names included
 	std::vector<SLegacyInputNote> Notes;
 };
+
 
 // Notes: every comment but the engine writer's own ("# FRT input ..."), every line with a key the format does not have, and
 // every one that cannot be read (bUnreadable). In line order.

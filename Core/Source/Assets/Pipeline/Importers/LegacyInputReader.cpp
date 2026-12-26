@@ -43,7 +43,11 @@ void ReadNotedLines (FStringView Text, std::vector<SLegacyInputNote>& Notes, F&&
 			Notes.push_back({ .Line = lineNumber, .Text = FString::Format("the comment '{}'", trimmed) });
 			continue;
 		}
-		Notes.push_back({ .Line = lineNumber, .Text = FString::Format("'{}' is no 'key: value' line", trimmed), .bUnreadable = true });
+		Notes.push_back({
+			.Line = lineNumber,
+			.Text = FString::Format("'{}' is no 'key: value' line", trimmed),
+			.bUnreadable = true
+		});
 	}
 }
 
@@ -54,7 +58,11 @@ bool NoteOtherKey (const SLegacyLine& Line, std::vector<SLegacyInputNote>& Notes
 	{
 		if (Line.Value.ToInt32() != 1)
 		{
-			Notes.push_back({ .Line = Line.Line, .Text = FString::Format("version '{}' is not the one this format has (1)", Line.Value), .bUnreadable = true });
+			Notes.push_back({
+				.Line = Line.Line,
+				.Text = FString::Format("version '{}' is not the one this format has (1)", Line.Value),
+				.bUnreadable = true
+			});
 		}
 		return true;
 	}
@@ -71,8 +79,12 @@ void ReadKind (const SLegacyLine& Line, input::EInputActionKind& Kind, std::vect
 {
 	if (!input::ParseInputActionKind(Line.Value, Kind))
 	{
-		Notes.push_back({ .Line = Line.Line, .Text = FString::Format("the action type '{}' is neither Button nor Axis", Line.Value),
-			.bUnreadable = true, .bUnknownKind = true });
+		Notes.push_back({
+			.Line = Line.Line,
+			.Text = FString::Format("the action type '{}' is neither Button nor Axis", Line.Value),
+			.bUnreadable = true,
+			.bUnknownKind = true
+		});
 	}
 }
 }
@@ -176,7 +188,8 @@ reflect::CDataTree ReadInputMapTree (FStringView Text)
 				builder.BeginSequence(action.Binds.front().Line, action.Binds.front().KeyColumn);
 				for (const SLegacyLine& bind : action.Binds)
 				{
-					builder.Scalar(bind.Value, bind.Style, bind.Line, bind.ValueColumn != 0u ? bind.ValueColumn : bind.KeyColumn);
+					builder.Scalar(
+						bind.Value, bind.Style, bind.Line, bind.ValueColumn != 0u ? bind.ValueColumn : bind.KeyColumn);
 				}
 				builder.End();
 			}
@@ -209,7 +222,11 @@ SLegacyInputAction ReadLegacyInputAction (FStringView Text)
 		}
 		else
 		{
-			action.Notes.push_back({ .Line = Line.Line, .Text = FString("a binding belongs to a map, not to an action"), .bUnreadable = true });
+			action.Notes.push_back({
+				.Line = Line.Line,
+				.Text = FString("a binding belongs to a map, not to an action"),
+				.bUnreadable = true
+			});
 		}
 	});
 	return action;
@@ -231,8 +248,11 @@ SLegacyInputMap ReadLegacyInputMap (FStringView Text)
 		}
 		if (map.Actions.empty())
 		{
-			map.Notes.push_back({ .Line = Line.Line, .Text = FString::Format("'{}: {}' stands before the first action", Line.Key, Line.Value),
-				.bUnreadable = true });
+			map.Notes.push_back({
+				.Line = Line.Line,
+				.Text = FString::Format("'{}: {}' stands before the first action", Line.Key, Line.Value),
+				.bUnreadable = true
+			});
 			return;
 		}
 		SLegacyInputMap::SAction& action = map.Actions.back();
@@ -245,13 +265,17 @@ SLegacyInputMap ReadLegacyInputMap (FStringView Text)
 		input::SInputBindingIssues issues;
 		if (!input::ParseInputBinding(Line.Value, binding, &issues))
 		{
-			map.Notes.push_back({ .Line = Line.Line, .Text = FString::Format("the binding '{}' does not parse: {}", Line.Value, issues.Error),
-				.bUnreadable = true });
+			map.Notes.push_back({
+				.Line = Line.Line,
+				.Text = FString::Format("the binding '{}' does not parse: {}", Line.Value, issues.Error),
+				.bUnreadable = true
+			});
 			return;
 		}
 		for (const FString& ignored : issues.Ignored)
 		{
-			map.Notes.push_back({ .Line = Line.Line, .Text = FString::Format("the binding '{}': {}", Line.Value, ignored) });
+			map.Notes.push_back(
+				{ .Line = Line.Line, .Text = FString::Format("the binding '{}': {}", Line.Value, ignored) });
 		}
 		action.Bindings.push_back(issues.Ignored.empty() ? FString(Line.Value) : input::FormatInputBinding(binding));
 	});

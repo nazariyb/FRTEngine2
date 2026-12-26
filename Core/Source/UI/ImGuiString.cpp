@@ -17,6 +17,7 @@ struct SResizeUserData
 	void* UserData;
 };
 
+
 int ResizeCallback (ImGuiInputTextCallbackData* Data)
 {
 	SResizeUserData& resize = *static_cast<SResizeUserData*>(Data->UserData);
@@ -43,7 +44,12 @@ int ResizeCallback (ImGuiInputTextCallbackData* Data)
 // One implementation for the six InputText functions. Input calls the ImGui function with
 // (buffer, buffer size, flags, callback, user data). MaxBytes == 0: no limit, the string grows.
 template <typename TInput>
-bool EditString (FString& Value, ImGuiInputTextFlags Flags, ImGuiInputTextCallback Callback, void* UserData, uint32 MaxBytes,
+bool EditString (
+	FString& Value,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
+	void* UserData,
+	uint32 MaxBytes,
 	TInput&& Input)
 {
 	frt_assert((Flags & ImGuiInputTextFlags_CallbackResize) == 0);   // the wrapper resizes, not the caller
@@ -62,14 +68,20 @@ bool EditString (FString& Value, ImGuiInputTextFlags Flags, ImGuiInputTextCallba
 	}
 
 	SResizeUserData resize = { &Value, Callback, UserData };
-	return Input(Value.GetData(), static_cast<size_t>(Value.GetCapacity()) + 1u, Flags | ImGuiInputTextFlags_CallbackResize,
+	return Input(
+		Value.GetData(), static_cast<size_t>(Value.GetCapacity()) + 1u, Flags | ImGuiInputTextFlags_CallbackResize,
 		&ResizeCallback, &resize);
 }
 
 // The ImGui calls behind EditString's Input, one per variant.
 auto MakeInputText (const char* Label)
 {
-	return [Label] (char* Buffer, size_t BufferSize, ImGuiInputTextFlags Flags, ImGuiInputTextCallback Callback, void* UserData)
+	return [Label] (
+		char* Buffer,
+		size_t BufferSize,
+		ImGuiInputTextFlags Flags,
+		ImGuiInputTextCallback Callback,
+		void* UserData)
 	{
 		return ImGui::InputText(Label, Buffer, BufferSize, Flags, Callback, UserData);
 	};
@@ -77,7 +89,12 @@ auto MakeInputText (const char* Label)
 
 auto MakeInputTextWithHint (const char* Label, const char* Hint)
 {
-	return [Label, Hint] (char* Buffer, size_t BufferSize, ImGuiInputTextFlags Flags, ImGuiInputTextCallback Callback, void* UserData)
+	return [Label, Hint] (
+		char* Buffer,
+		size_t BufferSize,
+		ImGuiInputTextFlags Flags,
+		ImGuiInputTextCallback Callback,
+		void* UserData)
 	{
 		return ImGui::InputTextWithHint(Label, Hint, Buffer, BufferSize, Flags, Callback, UserData);
 	};
@@ -86,7 +103,12 @@ auto MakeInputTextWithHint (const char* Label, const char* Hint)
 // Size by reference: EditString calls the lambda before the InputTextMultiline that made it returns.
 auto MakeInputTextMultiline (const char* Label, const ImVec2& Size)
 {
-	return [Label, &Size] (char* Buffer, size_t BufferSize, ImGuiInputTextFlags Flags, ImGuiInputTextCallback Callback, void* UserData)
+	return [Label, &Size] (
+		char* Buffer,
+		size_t BufferSize,
+		ImGuiInputTextFlags Flags,
+		ImGuiInputTextCallback Callback,
+		void* UserData)
 	{
 		return ImGui::InputTextMultiline(Label, Buffer, BufferSize, Size, Flags, Callback, UserData);
 	};
@@ -109,40 +131,72 @@ int GetItemCount (size_t Count)
 }
 }
 
-bool InputText (const char* Label, FString& Value, ImGuiInputTextFlags Flags, ImGuiInputTextCallback Callback,
+
+bool InputText (
+	const char* Label,
+	FString& Value,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
 	void* UserData)
 {
 	return EditString(Value, Flags, Callback, UserData, 0u, MakeInputText(Label));
 }
 
-bool InputTextWithHint (const char* Label, const char* Hint, FString& Value, ImGuiInputTextFlags Flags,
-	ImGuiInputTextCallback Callback, void* UserData)
+bool InputTextWithHint (
+	const char* Label,
+	const char* Hint,
+	FString& Value,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
+	void* UserData)
 {
 	return EditString(Value, Flags, Callback, UserData, 0u, MakeInputTextWithHint(Label, Hint));
 }
 
-bool InputTextMultiline (const char* Label, FString& Value, const ImVec2& Size, ImGuiInputTextFlags Flags,
-	ImGuiInputTextCallback Callback, void* UserData)
+bool InputTextMultiline (
+	const char* Label,
+	FString& Value,
+	const ImVec2& Size,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
+	void* UserData)
 {
 	return EditString(Value, Flags, Callback, UserData, 0u, MakeInputTextMultiline(Label, Size));
 }
 
-bool InputText (const char* Label, FString& Value, SMaxBytes MaxBytes, ImGuiInputTextFlags Flags,
-	ImGuiInputTextCallback Callback, void* UserData)
+bool InputText (
+	const char* Label,
+	FString& Value,
+	SMaxBytes MaxBytes,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
+	void* UserData)
 {
 	frt_assert(MaxBytes.Value > 0u);
 	return EditString(Value, Flags, Callback, UserData, MaxBytes.Value, MakeInputText(Label));
 }
 
-bool InputTextWithHint (const char* Label, const char* Hint, FString& Value, SMaxBytes MaxBytes, ImGuiInputTextFlags Flags,
-	ImGuiInputTextCallback Callback, void* UserData)
+bool InputTextWithHint (
+	const char* Label,
+	const char* Hint,
+	FString& Value,
+	SMaxBytes MaxBytes,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
+	void* UserData)
 {
 	frt_assert(MaxBytes.Value > 0u);
 	return EditString(Value, Flags, Callback, UserData, MaxBytes.Value, MakeInputTextWithHint(Label, Hint));
 }
 
-bool InputTextMultiline (const char* Label, FString& Value, SMaxBytes MaxBytes, const ImVec2& Size, ImGuiInputTextFlags Flags,
-	ImGuiInputTextCallback Callback, void* UserData)
+bool InputTextMultiline (
+	const char* Label,
+	FString& Value,
+	SMaxBytes MaxBytes,
+	const ImVec2& Size,
+	ImGuiInputTextFlags Flags,
+	ImGuiInputTextCallback Callback,
+	void* UserData)
 {
 	frt_assert(MaxBytes.Value > 0u);
 	return EditString(Value, Flags, Callback, UserData, MaxBytes.Value, MakeInputTextMultiline(Label, Size));
@@ -151,15 +205,17 @@ bool InputTextMultiline (const char* Label, FString& Value, SMaxBytes MaxBytes, 
 // ImGui's getter overload takes the items as void*; the cast back lives here, typed, once.
 bool Combo (const char* Label, int* Index, std::span<const FString> Items, int PopupMaxHeightInItems)
 {
-	return ImGui::Combo(Label, Index, &GetStringItem, const_cast<FString*>(Items.data()), GetItemCount(Items.size()),
+	return ImGui::Combo(
+		Label, Index, &GetStringItem, const_cast<FString*>(Items.data()), GetItemCount(Items.size()),
 		PopupMaxHeightInItems);
 }
 
 bool Combo (const char* Label, int* Index, std::span<const FStringLiteral> Items, int PopupMaxHeightInItems)
 {
-	return ImGui::Combo(Label, Index, &GetLiteralItem, const_cast<FStringLiteral*>(Items.data()), GetItemCount(Items.size()),
+	return ImGui::Combo(
+		Label, Index, &GetLiteralItem, const_cast<FStringLiteral*>(Items.data()), GetItemCount(Items.size()),
 		PopupMaxHeightInItems);
 }
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

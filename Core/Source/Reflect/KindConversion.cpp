@@ -20,10 +20,11 @@ namespace
 {
 	switch (Kind)
 	{
-	case EKind::Bool: return "a boolean (true or false)";
-	case EKind::Float: case EKind::Double: return "a number";
-	case EKind::String: return "text";
-	default: break;
+		case EKind::Bool: return "a boolean (true or false)";
+		case EKind::Float:
+		case EKind::Double: return "a number";
+		case EKind::String: return "text";
+		default: break;
 	}
 	constexpr FStringLiteral integer = "an integer";
 	constexpr FStringLiteral value = "a value";
@@ -35,10 +36,10 @@ namespace
 {
 	switch (Sense)
 	{
-	case EScalarSense::Bool: return EKind::Bool;
-	case EScalarSense::Integer: return EKind::Int64;
-	case EScalarSense::Number: return EKind::Double;
-	default: return EKind::String;
+		case EScalarSense::Bool: return EKind::Bool;
+		case EScalarSense::Integer: return EKind::Int64;
+		case EScalarSense::Number: return EKind::Double;
+		default: return EKind::String;
 	}
 }
 
@@ -83,25 +84,31 @@ namespace
 	return result.ec == std::errc() && result.ptr == digits.GetData() + digits.Len();
 }
 
+
 struct SIntegerRange
 {
 	int64 Min;
 	uint64 Max;
 };
 
+
 [[nodiscard]] SIntegerRange GetIntegerRange (EKind Kind) noexcept
 {
 	switch (Kind)
 	{
-	case EKind::Int8: return { std::numeric_limits<int8>::min(), static_cast<uint64>(std::numeric_limits<int8>::max()) };
-	case EKind::Int16: return { std::numeric_limits<int16>::min(), static_cast<uint64>(std::numeric_limits<int16>::max()) };
-	case EKind::Int32: return { std::numeric_limits<int32>::min(), static_cast<uint64>(std::numeric_limits<int32>::max()) };
-	case EKind::Int64: return { std::numeric_limits<int64>::min(), static_cast<uint64>(std::numeric_limits<int64>::max()) };
-	case EKind::UInt8: return { 0, std::numeric_limits<uint8>::max() };
-	case EKind::UInt16: return { 0, std::numeric_limits<uint16>::max() };
-	case EKind::UInt32: return { 0, std::numeric_limits<uint32>::max() };
-	case EKind::UInt64: return { 0, std::numeric_limits<uint64>::max() };
-	default: return { 0, 0u };
+		case EKind::Int8:
+			return { std::numeric_limits<int8>::min(), static_cast<uint64>(std::numeric_limits<int8>::max()) };
+		case EKind::Int16:
+			return { std::numeric_limits<int16>::min(), static_cast<uint64>(std::numeric_limits<int16>::max()) };
+		case EKind::Int32:
+			return { std::numeric_limits<int32>::min(), static_cast<uint64>(std::numeric_limits<int32>::max()) };
+		case EKind::Int64:
+			return { std::numeric_limits<int64>::min(), static_cast<uint64>(std::numeric_limits<int64>::max()) };
+		case EKind::UInt8: return { 0, std::numeric_limits<uint8>::max() };
+		case EKind::UInt16: return { 0, std::numeric_limits<uint16>::max() };
+		case EKind::UInt32: return { 0, std::numeric_limits<uint32>::max() };
+		case EKind::UInt64: return { 0, std::numeric_limits<uint64>::max() };
+		default: return { 0, 0u };
 	}
 }
 
@@ -109,18 +116,19 @@ struct SIntegerRange
 {
 	switch (Kind)
 	{
-	case EKind::Int8: return "int8";
-	case EKind::Int16: return "int16";
-	case EKind::Int32: return "int32";
-	case EKind::Int64: return "int64";
-	case EKind::UInt8: return "uint8";
-	case EKind::UInt16: return "uint16";
-	case EKind::UInt32: return "uint32";
-	case EKind::UInt64: return "uint64";
-	default: return "integer";
+		case EKind::Int8: return "int8";
+		case EKind::Int16: return "int16";
+		case EKind::Int32: return "int32";
+		case EKind::Int64: return "int64";
+		case EKind::UInt8: return "uint8";
+		case EKind::UInt16: return "uint16";
+		case EKind::UInt32: return "uint32";
+		case EKind::UInt64: return "uint64";
+		default: return "integer";
 	}
 }
 }
+
 
 EScalarSense InferScalarKind (HDataNode Node) noexcept
 {
@@ -178,8 +186,12 @@ bool ReadScalarAs (HDataNode Node, EKind To, uint64& OutBits, FString* OutMessag
 		{
 			return Fail(OutMessage, FString::Format("expected {}, found the text {}", KindWord(To), Quote(text)));
 		}
-		return Fail(OutMessage, FString::Format("expected {}, found {} {} (no built-in conversion from {} to {}: an upgrader "
-			"converts it)", KindWord(To), KindWord(from), Quote(text), enum_::ToString(from), enum_::ToString(To)));
+		return Fail(
+			OutMessage,
+			FString::Format(
+				"expected {}, found {} {} (no built-in conversion from {} to {}: an upgrader "
+				"converts it)",
+				KindWord(To), KindWord(from), Quote(text), enum_::ToString(from), enum_::ToString(To)));
 	}
 
 	if (To == EKind::Bool)
@@ -192,7 +204,8 @@ bool ReadScalarAs (HDataNode Node, EKind To, uint64& OutBits, FString* OutMessag
 		const std::optional<int64> value = Node.AsInt64();
 		if (!value || (*value != 0 && *value != 1))
 		{
-			return Fail(OutMessage, FString::Format("expected a boolean (true or false, or 0 or 1), found {}", Quote(text)));
+			return Fail(
+				OutMessage, FString::Format("expected a boolean (true or false, or 0 or 1), found {}", Quote(text)));
 		}
 		OutBits = static_cast<uint64>(*value);
 		return true;
@@ -210,7 +223,9 @@ bool ReadScalarAs (HDataNode Node, EKind To, uint64& OutBits, FString* OutMessag
 		{
 			if (*value < range.Min || (*value > 0 && static_cast<uint64>(*value) > range.Max))
 			{
-				return Fail(OutMessage, FString::Format("the integer {} is outside the range of {}", Quote(text), IntegerName(To)));
+				return Fail(
+					OutMessage,
+					FString::Format("the integer {} is outside the range of {}", Quote(text), IntegerName(To)));
 			}
 			OutBits = static_cast<uint64>(*value);
 			return true;
@@ -221,7 +236,8 @@ bool ReadScalarAs (HDataNode Node, EKind To, uint64& OutBits, FString* OutMessag
 			OutBits = large;
 			return true;
 		}
-		return Fail(OutMessage, FString::Format("the integer {} is outside the range of {}", Quote(text), IntegerName(To)));
+		return Fail(
+			OutMessage, FString::Format("the integer {} is outside the range of {}", Quote(text), IntegerName(To)));
 	}
 
 	// Float or double, from an integer or a number.
@@ -247,8 +263,8 @@ bool ReadScalarAs (HDataNode Node, EKind To, uint64& OutBits, FString* OutMessag
 	if (std::isfinite(*value))
 	{
 		const FStringView number = text.StartsWith('+') ? text.RightChop(1u) : text;
-		const std::from_chars_result parsed = std::from_chars(number.GetData(), number.GetData() + number.Len(), result,
-			std::chars_format::general);
+		const std::from_chars_result parsed =
+			std::from_chars(number.GetData(), number.GetData() + number.Len(), result, std::chars_format::general);
 		if (parsed.ec != std::errc() || parsed.ptr != number.GetData() + number.Len())
 		{
 			return Fail(OutMessage, FString::Format("the number {} is outside the range of a float", Quote(text)));
@@ -262,18 +278,18 @@ void AppendScalarText (FString& Out, EKind Kind, uint64 Bits)
 {
 	switch (Kind)
 	{
-	case EKind::Bool: Out += Bits != 0u ? FStringView("true") : FStringView("false"); return;
-	case EKind::Int8: AppendCanonicalNumber(Out, static_cast<int32>(static_cast<int8>(Bits))); return;
-	case EKind::Int16: AppendCanonicalNumber(Out, static_cast<int32>(static_cast<int16>(Bits))); return;
-	case EKind::Int32: AppendCanonicalNumber(Out, static_cast<int32>(Bits)); return;
-	case EKind::Int64: AppendCanonicalNumber(Out, static_cast<int64>(Bits)); return;
-	case EKind::UInt8: AppendCanonicalNumber(Out, static_cast<uint32>(static_cast<uint8>(Bits))); return;
-	case EKind::UInt16: AppendCanonicalNumber(Out, static_cast<uint32>(static_cast<uint16>(Bits))); return;
-	case EKind::UInt32: AppendCanonicalNumber(Out, static_cast<uint32>(Bits)); return;
-	case EKind::UInt64: AppendCanonicalNumber(Out, Bits); return;
-	case EKind::Float: AppendCanonicalNumber(Out, std::bit_cast<float>(static_cast<uint32>(Bits))); return;
-	case EKind::Double: AppendCanonicalNumber(Out, std::bit_cast<double>(Bits)); return;
-	default: return;
+		case EKind::Bool: Out += Bits != 0u ? FStringView("true") : FStringView("false"); return;
+		case EKind::Int8: AppendCanonicalNumber(Out, static_cast<int32>(static_cast<int8>(Bits))); return;
+		case EKind::Int16: AppendCanonicalNumber(Out, static_cast<int32>(static_cast<int16>(Bits))); return;
+		case EKind::Int32: AppendCanonicalNumber(Out, static_cast<int32>(Bits)); return;
+		case EKind::Int64: AppendCanonicalNumber(Out, static_cast<int64>(Bits)); return;
+		case EKind::UInt8: AppendCanonicalNumber(Out, static_cast<uint32>(static_cast<uint8>(Bits))); return;
+		case EKind::UInt16: AppendCanonicalNumber(Out, static_cast<uint32>(static_cast<uint16>(Bits))); return;
+		case EKind::UInt32: AppendCanonicalNumber(Out, static_cast<uint32>(Bits)); return;
+		case EKind::UInt64: AppendCanonicalNumber(Out, Bits); return;
+		case EKind::Float: AppendCanonicalNumber(Out, std::bit_cast<float>(static_cast<uint32>(Bits))); return;
+		case EKind::Double: AppendCanonicalNumber(Out, std::bit_cast<double>(Bits)); return;
+		default: return;
 	}
 }
 }

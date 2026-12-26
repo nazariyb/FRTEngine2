@@ -51,6 +51,7 @@ SStreamableWorldDesc CutoffDesc (const CAssetTypeRegistry* Types = nullptr)
 	return desc;
 }
 
+
 /**
  * One held slot as a test watches it: its Reloaded and Failed changes, counted per frame, and what each step left - the
  * payload's address, ContentVersion and text, the type's Decode and Finalize calls, the I/O groups the dispatcher issued and
@@ -62,6 +63,7 @@ struct SWatch
 	const test::CTestAssetType* Type = nullptr;
 	uint32 Reloaded = 0u;
 	uint32 Failed = 0u;
+
 
 	struct SState
 	{
@@ -75,12 +77,17 @@ struct SWatch
 		uint32 Reloaded = 0u;
 	};
 
+
 	[[nodiscard]] SState Now (CStreamableTestWorld& World) const
 	{
-		return SState { assets::detail::GetPayload(Slot), assets::detail::GetContentVersion(Slot), World.TextOf(Slot), Type->Decodes.load(),
-			Type->Finalizes.load(), World.Dispatcher.GetStats().GroupsIssued, World.Provider.Ensures, Reloaded };
+		return SState {
+			assets::detail::GetPayload(Slot), assets::detail::GetContentVersion(Slot), World.TextOf(Slot),
+			Type->Decodes.load(), Type->Finalizes.load(), World.Dispatcher.GetStats().GroupsIssued,
+			World.Provider.Ensures, Reloaded
+		};
 	}
 };
+
 
 // One frame (a full Pump), Watch's slot's changes counted.
 void Frame (CStreamableTestWorld& World, SWatch& Watch)
@@ -123,7 +130,11 @@ bool Settle (CStreamableTestWorld& World, SWatch& Watch)
  * for two ticks, then its values publish (OnBuilt: Republish) - Chunks when given, at a new location (SetChunks moves the
  * file), else the same values at the same location - and the frames settle.
  */
-bool Rebuild (CStreamableTestWorld& World, SAssetId64 Id, SWatch& Watch, std::optional<std::vector<FString>> Chunks = std::nullopt)
+bool Rebuild (
+	CStreamableTestWorld& World,
+	SAssetId64 Id,
+	SWatch& Watch,
+	std::optional<std::vector<FString>> Chunks = std::nullopt)
 {
 	if (Chunks.has_value())
 	{
@@ -174,7 +185,10 @@ TEST(StreamableReloadCutoff, AnUnchangedRebuildSwapsNothingAndAChangedOneSwapsAn
 	CStreamableTestWorld world(CutoffDesc());
 	const SAssetId64 a = TestId(1u);
 	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "header v1", "bulk v1" });
-	world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext& Context) { shadowFinalizes += Context.Slot != Context.Owner ? 1u : 0u; };
+	world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext& Context)
+	{
+		shadowFinalizes += Context.Slot != Context.Owner ? 1u : 0u;
+	};
 	world.Types.Blob.UnloadHook = [&] (const SUnloadContext& Context)
 	{
 		swappedUnloads += Context.bSwapped ? 1u : 0u;
@@ -243,7 +257,8 @@ TEST(StreamableReloadCutoff, AnUnchangedRebuildOfAnOwnerWhoseHardClosureChangedS
 	const SAssetId64 owner = TestId(10u);
 	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
 	world.AddAsset(extra, test::STestAssetTypes::BlobIndex, { "extra" });
-	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", TestGuid(1u).ToString()) });
+	world.AddAsset(
+		owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", TestGuid(1u).ToString()) });
 	world.Catalog.AddHardDependency(owner, a);
 	CStreamableHandle held = Hold(world, owner);
 	SWatch watch { held.GetSlot(), &world.Types.Model };
@@ -274,9 +289,12 @@ TEST(StreamableReloadCutoff, AnUnchangedRebuildOfAnOwnerAnIdOfWhichResolvesElsew
 	const SAssetId64 first = MakeAssetId64(SAssetId { guid, 7u });
 	const SAssetId64 second = MakeAssetId64(SAssetId { guid, 8u });
 	const SAssetId64 label = MakeAssetId64(SAssetId { guid, MakeSubId("material:Body") });
-	world.Catalog.Add(SAssetId { guid, 0u }, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, "/Project/Test/Owner");
-	world.Catalog.Add(SAssetId { guid, 7u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Test/Owner#7");
-	world.Catalog.Add(SAssetId { guid, 8u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Test/Owner#8");
+	world.Catalog.Add(
+		SAssetId { guid, 0u }, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, "/Project/Test/Owner");
+	world.Catalog.Add(
+		SAssetId { guid, 7u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Test/Owner#7");
+	world.Catalog.Add(
+		SAssetId { guid, 8u }, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Test/Owner#8");
 	world.Catalog.AddAlias(label, first);
 	world.AddChunks(owner, { "model\nimport-own material:Body" });
 	world.AddChunks(first, { "first" });
@@ -365,7 +383,7 @@ TEST(StreamableReloadCutoff, AValueWithNoRawHashAlwaysReloadsATransientBuildsAnd
 		EXPECT_EQ(watch.Reloaded, expected) << FString(text).CStr();
 		EXPECT_EQ(world.TextOf(watch.Slot), FString(text));
 	}
-	world.Republish(a);              // the stored output again: the transient dropped
+	world.Republish(a);   // the stored output again: the transient dropped
 	world.Provider.MarkChanged(a);
 	ASSERT_TRUE(Settle(world, watch));
 	EXPECT_EQ(watch.Reloaded, expected + 1u) << "the stored output replaces a transient's payload";

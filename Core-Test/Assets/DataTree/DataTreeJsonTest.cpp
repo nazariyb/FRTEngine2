@@ -49,7 +49,8 @@ FString RoundTrip (FStringView Text)
 
 TEST(DataTreeJsonTest, ObjectsArraysAndScalarsHaveTheirKindsAndStyles)
 {
-	const CDataTree tree = Parse("{\"s\":\"text\",\"i\":-42,\"d\":1.5e3,\"t\":true,\"f\":false,\"n\":null,\"a\":[1,\"x\",{}],\"o\":{\"k\":[]}}");
+	const CDataTree tree = Parse(
+		"{\"s\":\"text\",\"i\":-42,\"d\":1.5e3,\"t\":true,\"f\":false,\"n\":null,\"a\":[1,\"x\",{}],\"o\":{\"k\":[]}}");
 	const HDataNode root = tree.GetRoot();
 	ASSERT_TRUE(root.IsMap());
 	EXPECT_EQ(root.GetCount(), 8u);
@@ -68,7 +69,8 @@ TEST(DataTreeJsonTest, ObjectsArraysAndScalarsHaveTheirKindsAndStyles)
 	// A quoted number is text, as in YAML.
 	EXPECT_FALSE(Parse("{\"i\":\"1\"}").GetRoot().FindChild("i").AsInt64().has_value());
 	// Whitespace between tokens, and a UTF-8 byte order mark, are allowed.
-	EXPECT_EQ(Parse("\xEF\xBB\xBF { \"k\" :\t[ 1 , 2 ] }\r\n").GetRoot().Find("k.1").AsInt64(), std::optional<int64>(2));
+	EXPECT_EQ(
+		Parse("\xEF\xBB\xBF { \"k\" :\t[ 1 , 2 ] }\r\n").GetRoot().Find("k.1").AsInt64(), std::optional<int64>(2));
 }
 
 TEST(DataTreeJsonTest, WhatTheWriterWritesComesBackByteForByte)
@@ -76,7 +78,8 @@ TEST(DataTreeJsonTest, WhatTheWriterWritesComesBackByteForByte)
 	for (const FStringView text : {
 		FStringView(""), FStringView("plain"), FStringView("say \"hi\""), FStringView("C:\\Program Files\\FRT"),
 		FStringView("a\nb\rc\td\be\ff"), FStringView("\x01\x1f\x7f", 3u), FStringView("a\0b", 3u),
-		FStringView("Гра 游戏 ї 😀"), FStringView("/Project/Тека/Rock.png") })
+		FStringView("Гра 游戏 ї 😀"), FStringView("/Project/Тека/Rock.png")
+	})
 	{
 		EXPECT_EQ(RoundTrip(text), FString(text));
 	}
@@ -95,7 +98,8 @@ TEST(DataTreeJsonTest, AnEscapedLoneSurrogateBecomesItsWtf8Bytes)
 	EXPECT_EQ(Parse(pair.View()).GetRoot().FindChild("v").AsText().value_or("<none>"), FStringView("😀"));
 	// A lead escape followed by an escape that is no trail: two units, each its own.
 	const FString split = FString("{\"v\":\"") + "\x5C" "ud83d" "\x5C" "u0041" + "\"}";
-	EXPECT_EQ(Parse(split.View()).GetRoot().FindChild("v").AsText().value_or("<none>"), FStringView("\xED\xA0\xBD" "A", 4u));
+	EXPECT_EQ(
+		Parse(split.View()).GetRoot().FindChild("v").AsText().value_or("<none>"), FStringView("\xED\xA0\xBD" "A", 4u));
 }
 
 TEST(DataTreeJsonTest, MalformedJsonFailsWithAPosition)
@@ -117,8 +121,8 @@ TEST(DataTreeJsonTest, MalformedJsonFailsWithAPosition)
 	ParseError("{\"a\":\"tab\there\"}");
 	ParseError("{\"a\":\"\\q\"}");
 	ParseError(FString(FString("{\"a\":\"") + "\x5C" "u12" + "\"}").View());
-	ParseError("{\"a\":1,\"a\":2}");                       // duplicate key, as everywhere in CDataTree
-	ParseError(FStringView("{\"a\":\"\xff\"}", 8u));       // not UTF-8
+	ParseError("{\"a\":1,\"a\":2}");                   // duplicate key, as everywhere in CDataTree
+	ParseError(FStringView("{\"a\":\"\xff\"}", 8u));   // not UTF-8
 	ParseError("// comment\n{}");
 
 	FString deep;

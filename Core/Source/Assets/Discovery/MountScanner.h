@@ -88,6 +88,7 @@ inline constexpr uint32 PortablePathMaxBytes = 180u;
  */
 [[nodiscard]] FRT_CORE_API FStringView GetNonPortableNameReason (FStringView Name) noexcept;
 
+
 /**
  * The membership of a scan without rules: the built-in excludes (IsBuiltinExcludedName) and nothing else,
  * every other file an Asset. Rule files are reported but never parsed (RulesHash 0), and every folder has
@@ -99,15 +100,22 @@ class FRT_CORE_API CDefaultScanMembership final : public IScanMembership
 public:
 	CDefaultScanMembership ();
 
-	std::shared_ptr<const SScanScope> OpenScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const override;
-	std::shared_ptr<const SScanScope> EnterFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-		const std::filesystem::path* RuleFile, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const override;
-	bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const override;
-	std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const override;
+	virtual std::shared_ptr<const SScanScope> OpenScope (
+		FStringView FolderMountPath,
+		std::vector<SDiagnostic>& OutDiagnostics) const override;
+	virtual std::shared_ptr<const SScanScope> EnterFolder (
+		const std::shared_ptr<const SScanScope>& Parent,
+		FStringView FolderMountPath,
+		const std::filesystem::path* RuleFile,
+		uint64& OutRulesHash,
+		std::vector<SDiagnostic>& OutDiagnostics) const override;
+	virtual bool ShouldDescend (const SScanScope& Scope, FStringView FolderMountPath) const override;
+	virtual std::optional<SFileVerdict> Classify (const SScanScope& Scope, FStringView FileMountPath) const override;
 
 private:
 	std::shared_ptr<const SScanScope> Scope;
 };
+
 
 /**
  * Scans Mount at or below RootMountPath (its root mount path "/Project", or a folder in it, as spelled on
@@ -126,11 +134,20 @@ public:
 	 * ends, OnDone is destroyed without running, possibly on a worker: capture nothing whose destruction
 	 * needs the owner thread.
 	 */
-	static void ScanAsync (jobs::CWorkerPool& Pool, const SMount& Mount, FStringView RootMountPath, const IScanMembership& Membership,
-		const IKnownFiles* Known, TUniqueFunction<void (SScanBatch&&)> OnDone);
+	static void ScanAsync (
+		jobs::CWorkerPool& Pool,
+		const SMount& Mount,
+		FStringView RootMountPath,
+		const IScanMembership& Membership,
+		const IKnownFiles* Known,
+		TUniqueFunction<void(SScanBatch&&)> OnDone);
 	// ScanAsync, then Pool.PumpUntil it is done: for tools and tests, on the pool's owner thread (other
 	// completions pumped meanwhile run too).
-	[[nodiscard]] static SScanBatch ScanBlocking (jobs::CWorkerPool& Pool, const SMount& Mount, FStringView RootMountPath,
-		const IScanMembership& Membership, const IKnownFiles* Known);
+	[[nodiscard]] static SScanBatch ScanBlocking (
+		jobs::CWorkerPool& Pool,
+		const SMount& Mount,
+		FStringView RootMountPath,
+		const IScanMembership& Membership,
+		const IKnownFiles* Known);
 };
 }

@@ -37,7 +37,8 @@ std::optional<SCookedTypeDesc> DescribeCookedAssetType (EAssetTypeIndex AssetTyp
 
 std::optional<SCookedTypeDesc> DescribeCookedReflectedType (reflect::TypeId Type)
 {
-	const reflect::STypeInfo* const info = Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
+	const reflect::STypeInfo* const info =
+		Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
 	if (info == nullptr || !info->bBound || info->bRefused)
 	{
 		return std::nullopt;
@@ -61,9 +62,20 @@ namespace
 {
 using namespace cooked_registry;
 
-void PutU16 (std::vector<uint8>& Out, uint64 Value) { binary::AppendLittleEndian(Out, Value, 2u); }
-void PutU32 (std::vector<uint8>& Out, uint64 Value) { binary::AppendLittleEndian(Out, Value, 4u); }
-void PutU64 (std::vector<uint8>& Out, uint64 Value) { binary::AppendLittleEndian(Out, Value, 8u); }
+void PutU16 (std::vector<uint8>& Out, uint64 Value)
+{
+	binary::AppendLittleEndian(Out, Value, 2u);
+}
+
+void PutU32 (std::vector<uint8>& Out, uint64 Value)
+{
+	binary::AppendLittleEndian(Out, Value, 4u);
+}
+
+void PutU64 (std::vector<uint8>& Out, uint64 Value)
+{
+	binary::AppendLittleEndian(Out, Value, 8u);
+}
 
 void PutHash (std::vector<uint8>& Out, const hash::SContentHash& Hash)
 {
@@ -79,6 +91,7 @@ void PadTo (std::vector<uint8>& Out, uint64 Alignment)
 	}
 }
 
+
 // The file's counts and offsets are u32. One that does not fit (~0 stands for none) fails the whole write, which asks once,
 // at its end.
 class CNarrow
@@ -92,6 +105,7 @@ public:
 
 	bool bLost = false;
 };
+
 
 // A pool of { u32 Length; bytes }, deduplicated: the offset of each distinct text.
 class CPool
@@ -132,7 +146,9 @@ public:
 		}
 		const uint32 offset = AsU32(Bytes.size());
 		PutU32(Bytes, Text.Len());
-		Bytes.insert(Bytes.end(), reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+		Bytes.insert(
+			Bytes.end(), reinterpret_cast<const uint8*>(Text.GetData()),
+			reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
 		Offsets.emplace(FString(Text), offset);
 		++Count;
 		return offset;
@@ -146,21 +162,28 @@ private:
 	std::unordered_map<FString, uint32> Offsets;
 };
 
+
 // Whether the arrays of a table are as long as its rows say; what they hold is the reader's to check.
 [[nodiscard]] bool HasWholeArrays (const SCatalogTable& Table, bool bRowTable) noexcept
 {
 	const size_t words = (Table.Ids.size() + 63u) / 64u;
 	return (bRowTable || Table.SubAssets.size() == words)
 		&& std::all_of(Table.Columns.begin(), Table.Columns.end(), [&] (const SCatalogColumn& Column)
-		{
-			return Column.Cells.size() == Table.Ids.size() && Column.Present.size() == words
-				&& (Column.bMultiValue ? Column.Ranges.size() == Table.Ids.size() + 1u : Column.Ranges.empty() && Column.Pool.empty());
-		});
+	{
+		return Column.Cells.size() == Table.Ids.size() && Column.Present.size() == words
+			&& (Column.bMultiValue
+				? Column.Ranges.size() == Table.Ids.size() + 1u
+				: Column.Ranges.empty() && Column.Pool.empty());
+	});
 }
 
 // TYPETABLES or ROWTABLES: the entries, the columns of all tables, then the arrays, each at a multiple of 8.
-[[nodiscard]] std::vector<uint8> MakeTables (std::span<const SCatalogTable> Tables, bool bRowTables, TFunctionRef<uint16 (reflect::TypeId Type)> TypeIndex,
-	CPool& Strings, CNarrow& AsU32)
+[[nodiscard]] std::vector<uint8> MakeTables (
+	std::span<const SCatalogTable> Tables,
+	bool bRowTables,
+	TFunctionRef<uint16(reflect::TypeId Type)> TypeIndex,
+	CPool& Strings,
+	CNarrow& AsU32)
 {
 	uint64 columnCount = 0u;
 	for (const SCatalogTable& table : Tables)
@@ -213,6 +236,7 @@ private:
 	return entries;
 }
 
+
 struct STypeKey
 {
 	ECookedTypeKind Kind = ECookedTypeKind::AssetType;
@@ -230,7 +254,10 @@ struct STypeKey
 }
 
 
-void AppendRowKeyAliases (const SGuid& Table, std::span<const std::pair<FString, uint64>> Rows, std::vector<std::pair<SAssetId64, SAssetId64>>& Out)
+void AppendRowKeyAliases (
+	const SGuid& Table,
+	std::span<const std::pair<FString, uint64>> Rows,
+	std::vector<std::pair<SAssetId64, SAssetId64>>& Out)
 {
 	std::unordered_set<uint64> subIds;
 	for (const auto& [key, subId] : Rows)
@@ -251,7 +278,11 @@ void AppendRowKeyAliases (const SGuid& Table, std::span<const std::pair<FString,
 	}
 }
 
-bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& Out, hash::SContentHash* OutCookId, FString* OutError)
+bool WriteCookedRegistry (
+	const SCookedRegistryDesc& Desc,
+	std::vector<uint8>& Out,
+	hash::SContentHash* OutCookId,
+	FString* OutError)
 {
 	const auto fail = [OutError] (FString Why)
 	{
@@ -262,8 +293,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		return false;
 	};
 	Out.clear();
-	uint64 (*const hashPath) (FStringView) = Desc.HashPath != nullptr ? Desc.HashPath : &HashCookedText;
-	uint64 (*const hashBundle) (FStringView) = Desc.HashBundle != nullptr ? Desc.HashBundle : &HashCookedText;
+	uint64 (*const hashPath)(FStringView) = Desc.HashPath != nullptr ? Desc.HashPath : &HashCookedText;
+	uint64 (*const hashBundle)(FStringView) = Desc.HashBundle != nullptr ? Desc.HashBundle : &HashCookedText;
 	const SCatalogView noView;
 	const SCatalogView& view = Desc.View != nullptr ? *Desc.View : noView;
 	CNarrow asU32;
@@ -280,7 +311,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		}
 		if (record.Chunks.size() > 0xFFFFu)
 		{
-			return fail(FString::Format("record {} has {} chunks, more than 65535", record.Id.Guid.ToString(), record.Chunks.size()));
+			return fail(FString::Format(
+				"record {} has {} chunks, more than 65535", record.Id.Guid.ToString(), record.Chunks.size()));
 		}
 		order[i] = i;
 		ids[i] = MakeAssetId64(record.Id).Value;
@@ -290,7 +322,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	{
 		if (ids[order[i]] == ids[order[i - 1u]])
 		{
-			return fail(FString::Format("COOK002: two records have the id {:016x} ({{{}}} and {{{}}})", ids[order[i]],
+			return fail(FString::Format(
+				"COOK002: two records have the id {:016x} ({{{}}} and {{{}}})", ids[order[i]],
 				Desc.Records[order[i - 1u]].Id.Guid.ToString(), Desc.Records[order[i]].Id.Guid.ToString()));
 		}
 	}
@@ -322,7 +355,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		if (!use(ECookedTypeKind::AssetType, record.AssetType) || !use(ECookedTypeKind::Reflected, record.Type)
 			|| !use(ECookedTypeKind::Reflected, record.RowType))
 		{
-			return fail(FString::Format("record {{{}}} names a type ({}, {}, {}) that no type description gives", record.Id.Guid.ToString(),
+			return fail(FString::Format(
+				"record {{{}}} names a type ({}, {}, {}) that no type description gives", record.Id.Guid.ToString(),
 				record.AssetType, record.Type, record.RowType));
 		}
 	}
@@ -333,14 +367,17 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		for (const SCatalogTable& table : tables)
 		{
 			const FString name(GetTypeName(table.Type));
-			if (table.Type != reflect::InvalidTypeId && !described.contains(STypeKey { ECookedTypeKind::Reflected, name }))
+			if (table.Type != reflect::InvalidTypeId
+				&& !described.contains(STypeKey { ECookedTypeKind::Reflected, name }))
 			{
 				std::optional<SCookedTypeDesc> type = DescribeCookedReflectedType(table.Type);
 				if (!type)
 				{
-					return fail(FString::Format("the view has a table of {}, which this process does not register", name));
+					return fail(
+						FString::Format("the view has a table of {}, which this process does not register", name));
 				}
-				described.emplace(STypeKey { ECookedTypeKind::Reflected, name }, &ofView.emplace_back(std::move(*type)));
+				described.emplace(
+					STypeKey { ECookedTypeKind::Reflected, name }, &ofView.emplace_back(std::move(*type)));
 			}
 			if (table.Type != reflect::InvalidTypeId)
 			{
@@ -372,7 +409,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			const uint64 nameHash = HashTypeName(type->Name);
 			if (const auto [it, bAdded] = nameHashes.emplace(nameHash, type->Name); !bAdded && it->second != type->Name)
 			{
-				return fail(FString::Format("COOK002: the type names {} and {} have one hash {:016x}", it->second, type->Name, nameHash));
+				return fail(FString::Format(
+					"COOK002: the type names {} and {} have one hash {:016x}", it->second, type->Name, nameHash));
 			}
 			types.push_back(type);
 		}
@@ -385,8 +423,14 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	// The sections.
 	std::vector<uint8> sections[SectionCount];
 	uint32 counts[SectionCount] = {};
-	const auto section = [&sections] (ECookedSection Section) -> std::vector<uint8>& { return sections[static_cast<uint32>(Section)]; };
-	const auto setCount = [&] (ECookedSection Section, uint64 Count) { counts[static_cast<uint32>(Section)] = asU32(Count); };
+	const auto section = [&sections] (ECookedSection Section) -> std::vector<uint8>&
+	{
+		return sections[static_cast<uint32>(Section)];
+	};
+	const auto setCount = [&] (ECookedSection Section, uint64 Count)
+	{
+		counts[static_cast<uint32>(Section)] = asU32(Count);
+	};
 
 	// TYPES and the strings they name.
 	{
@@ -423,7 +467,10 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 
 	// TYPETABLES and ROWTABLES.
 	{
-		const auto indexOf = [&] (reflect::TypeId Type) { return typeIndex(ECookedTypeKind::Reflected, FString(GetTypeName(Type))); };
+		const auto indexOf = [&] (reflect::TypeId Type)
+		{
+			return typeIndex(ECookedTypeKind::Reflected, FString(GetTypeName(Type)));
+		};
 		section(ECookedSection::TypeTables) = MakeTables(view.Types, false, indexOf, strings, asU32);
 		setCount(ECookedSection::TypeTables, view.Types.size());
 		section(ECookedSection::RowTables) = MakeTables(view.Rows, true, indexOf, strings, asU32);
@@ -433,8 +480,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	// IDS, RECORDS, CHUNKS, HARDDEPS, NAMES.
 	CPool names(asU32);
 	std::vector<uint8>& idBytes = section(ECookedSection::Ids);
-	std::vector<uint8> guidColumn, subIdColumn, firstChunkColumn, debugNameColumn, assetTypeColumn, typeColumn, rowTypeColumn, flagsColumn,
-		chunkColumn, chunkCountColumn;
+	std::vector<uint8> guidColumn, subIdColumn, firstChunkColumn, debugNameColumn, assetTypeColumn, typeColumn,
+		rowTypeColumn, flagsColumn, chunkColumn, chunkCountColumn;
 	std::vector<uint8>& chunkBytes = section(ECookedSection::Chunks);
 	std::vector<uint32> depOffsets { 0u };
 	std::vector<uint64> depTargets;
@@ -448,7 +495,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		guidColumn.insert(guidColumn.end(), record.Id.Guid.Bytes, record.Id.Guid.Bytes + SGuid::Size);
 		PutU64(subIdColumn, record.Id.SubId);
 		PutU32(firstChunkColumn, record.Chunks.empty() ? NoChunk : asU32(chunkCount));
-		PutU32(debugNameColumn, Desc.bDebugNames && !record.DebugName.IsEmpty() ? names.Add(record.DebugName) : NoString);
+		PutU32(
+			debugNameColumn, Desc.bDebugNames && !record.DebugName.IsEmpty() ? names.Add(record.DebugName) : NoString);
 		PutU16(assetTypeColumn, typeIndex(ECookedTypeKind::AssetType, record.AssetType));
 		PutU16(typeColumn, typeIndex(ECookedTypeKind::Reflected, record.Type));
 		PutU16(rowTypeColumn, typeIndex(ECookedTypeKind::Reflected, record.RowType));
@@ -460,7 +508,8 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			const SCookedChunkDesc& chunk = record.Chunks[c];
 			if (chunk.Codec == EChunkCodec::None && chunk.StoredSize != chunk.RawSize)
 			{
-				return fail(FString::Format("chunk {} of {{{}}} is stored without a codec but its sizes differ", c, record.Id.Guid.ToString()));
+				return fail(FString::Format(
+					"chunk {} of {{{}}} is stored without a codec but its sizes differ", c, record.Id.Guid.ToString()));
 			}
 			const SIoChunkId chunkId = SIoChunkId::Make(SAssetId64 { id }, static_cast<uint16>(c), chunk.Kind);
 			PutU32(chunkBytes, chunkId.AssetIdLow);
@@ -481,7 +530,9 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		{
 			if (!recordIds.contains(target.Value))
 			{
-				return fail(FString::Format("{{{}}} has a hard dependency on {:016x}, which is no record of the cook", record.Id.Guid.ToString(), target.Value));
+				return fail(FString::Format(
+					"{{{}}} has a hard dependency on {:016x}, which is no record of the cook",
+					record.Id.Guid.ToString(), target.Value));
 			}
 			if (seen.insert(target.Value).second)
 			{
@@ -495,8 +546,10 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	setCount(ECookedSection::Chunks, chunkCount);
 	{
 		std::vector<uint8>& bytes = section(ECookedSection::Records);
-		for (const std::vector<uint8>* column : { &guidColumn, &subIdColumn, &firstChunkColumn, &debugNameColumn, &assetTypeColumn, &typeColumn,
-			&rowTypeColumn, &flagsColumn, &chunkColumn, &chunkCountColumn })
+		for (const std::vector<uint8>* column : {
+			&guidColumn, &subIdColumn, &firstChunkColumn, &debugNameColumn, &assetTypeColumn, &typeColumn,
+			&rowTypeColumn, &flagsColumn, &chunkColumn, &chunkCountColumn
+		})
 		{
 			PadTo(bytes, SectionAlignment);
 			bytes.insert(bytes.end(), column->begin(), column->end());
@@ -532,9 +585,12 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			{
 				return fail(FString::Format("COOK002: the alias {:016x} is the id of a record", alias.Value));
 			}
-			if (const auto [it, bAdded] = aliases.emplace(alias.Value, canonical.Value); !bAdded && it->second != canonical.Value)
+			if (const auto [it, bAdded] = aliases.emplace(alias.Value, canonical.Value);
+				!bAdded && it->second != canonical.Value)
 			{
-				return fail(FString::Format("COOK002: the alias {:016x} resolves to {:016x} and {:016x}", alias.Value, it->second, canonical.Value));
+				return fail(FString::Format(
+					"COOK002: the alias {:016x} resolves to {:016x} and {:016x}", alias.Value, it->second,
+					canonical.Value));
 			}
 		}
 		std::vector<uint8>& bytes = section(ECookedSection::Aliases);
@@ -560,15 +616,19 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			for (const FString& path : Desc.Records[i].Paths)
 			{
 				const uint64 key = hashPath(path.View());
-				if (const auto [it, bAdded] = byHash.emplace(key, std::pair(ids[i], path)); !bAdded && it->second.first != ids[i])
+				if (const auto [it, bAdded] = byHash.emplace(key, std::pair(ids[i], path));
+					!bAdded && it->second.first != ids[i])
 				{
 					// One text (under the fold) for two records is the caller's to settle (the cooker keeps the one dev
 					// resolves it to); only two different texts with one hash are a collision.
 					if (FString(it->second.second).FoldCase() == FString(path).FoldCase())
 					{
-						return fail(FString::Format("the path {} is given to two records, {:016x} and {:016x}", path, it->second.first, ids[i]));
+						return fail(FString::Format(
+							"the path {} is given to two records, {:016x} and {:016x}", path, it->second.first,
+							ids[i]));
 					}
-					return fail(FString::Format("COOK002: the paths {} and {} have one hash {:016x}", it->second.second, path, key));
+					return fail(FString::Format(
+						"COOK002: the paths {} and {} have one hash {:016x}", it->second.second, path, key));
 				}
 				paths.emplace_back(key, ids[i]);
 			}
@@ -599,8 +659,10 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			{
 				continue;
 			}
-			SPrimary entry { HashCookedText(record.PrimaryAlias), HashCookedText(record.PrimaryName), ids[i], strings.Add(record.PrimaryAlias),
-				strings.Add(record.PrimaryName) };
+			SPrimary entry {
+				HashCookedText(record.PrimaryAlias), HashCookedText(record.PrimaryName), ids[i],
+				strings.Add(record.PrimaryAlias), strings.Add(record.PrimaryName)
+			};
 			primary.push_back(entry);
 			for (const FString& former : record.FormerNames)
 			{
@@ -620,7 +682,9 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		{
 			if (primary[i].AliasHash == primary[i - 1u].AliasHash && primary[i].NameHash == primary[i - 1u].NameHash)
 			{
-				return fail(FString::Format("COOK002: the primary names of {:016x} and {:016x} have one hash", primary[i - 1u].Id, primary[i].Id));
+				return fail(FString::Format(
+					"COOK002: the primary names of {:016x} and {:016x} have one hash", primary[i - 1u].Id,
+					primary[i].Id));
 			}
 		}
 		std::vector<uint8>& bytes = section(ECookedSection::Primary);
@@ -652,12 +716,16 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 				const FString folded = bundle.Name.FoldCase();
 				if (const auto [it, bAdded] = byHash.emplace(key, folded); !bAdded && it->second != folded)
 				{
-					return fail(FString::Format("COOK002: the bundle names {} and {} have one hash {:016x}", it->second, folded, key));
+					return fail(FString::Format(
+						"COOK002: the bundle names {} and {} have one hash {:016x}", it->second, folded, key));
 				}
 				bundles.push_back(SBundle { ids[i], key, &bundle });
 			}
 		}
-		std::sort(bundles.begin(), bundles.end(), [] (const SBundle& A, const SBundle& B) { return std::tie(A.Id, A.NameHash) < std::tie(B.Id, B.NameHash); });
+		std::sort(bundles.begin(), bundles.end(), [] (const SBundle& A, const SBundle& B)
+		{
+			return std::tie(A.Id, A.NameHash) < std::tie(B.Id, B.NameHash);
+		});
 		for (uint32 i = 1u; i < bundles.size(); ++i)
 		{
 			if (bundles[i].Id == bundles[i - 1u].Id && bundles[i].NameHash == bundles[i - 1u].NameHash)
@@ -674,8 +742,9 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 			{
 				if (!recordIds.contains(member.Value))
 				{
-					return fail(FString::Format("bundle {} of {:016x} has the member {:016x}, which is no record of the cook", bundle.Desc->Name, bundle.Id,
-						member.Value));
+					return fail(FString::Format(
+						"bundle {} of {:016x} has the member {:016x}, which is no record of the cook",
+						bundle.Desc->Name, bundle.Id, member.Value));
 				}
 				members.push_back(member.Value);
 			}
@@ -717,7 +786,9 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 	PutU32(header, FormatVersion);
 	PutU32(header, SectionCount);
 	const FStringView target = GetTargetDesc(Desc.Target).Name;
-	header.insert(header.end(), reinterpret_cast<const uint8*>(target.GetData()), reinterpret_cast<const uint8*>(target.GetData()) + target.Len());
+	header.insert(
+		header.end(), reinterpret_cast<const uint8*>(target.GetData()),
+		reinterpret_cast<const uint8*>(target.GetData()) + target.Len());
 	header.resize(16u + TargetNameBytes, 0u);
 	PutHash(header, cookId);
 	PutU32(header, (Desc.bDebugNames ? HeaderFlagDebugNames : 0u) | (Desc.bPathLookup ? HeaderFlagPathLookup : 0u));

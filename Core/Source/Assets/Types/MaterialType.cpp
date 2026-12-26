@@ -39,8 +39,11 @@ struct SDecodedMaterial
 	// Followed in the block by ImportCount SAssetId64 (GetAuthored).
 };
 
-constexpr uint32 DecodedMaterialAlign = alignof(SDecodedMaterial) < 16u ? 16u : static_cast<uint32>(alignof(SDecodedMaterial));
-constexpr uint64 DecodedMaterialBytes = (sizeof(SDecodedMaterial) + alignof(SAssetId64) - 1u) / alignof(SAssetId64) * alignof(SAssetId64);
+
+constexpr uint32 DecodedMaterialAlign =
+	alignof(SDecodedMaterial) < 16u ? 16u : static_cast<uint32>(alignof(SDecodedMaterial));
+constexpr uint64 DecodedMaterialBytes =
+	(sizeof(SDecodedMaterial) + alignof(SAssetId64) - 1u) / alignof(SAssetId64) * alignof(SAssetId64);
 
 SAssetId64* GetAuthored (SDecodedMaterial& Decoded) noexcept
 {
@@ -104,11 +107,13 @@ FString CheckMaterialHeader (const SCookedDataView& View, const reflect::STypeIn
 {
 	if (View.Header.TypeVersion != graphics::MaterialTypeVersion)
 	{
-		return FString::Format("payload layout version {}, this build reads {}", View.Header.TypeVersion, graphics::MaterialTypeVersion);
+		return FString::Format(
+			"payload layout version {}, this build reads {}", View.Header.TypeVersion, graphics::MaterialTypeVersion);
 	}
 	if (!detail::IsCookedTypeIdOf(Info, View.Header.TypeId))
 	{
-		return FString::Format("the payload is of another type than {} (type id {:016x})", Info.Name, View.Header.TypeId);
+		return FString::Format(
+			"the payload is of another type than {} (type id {:016x})", Info.Name, View.Header.TypeId);
 	}
 	if (View.Header.SchemaHash != GetCookedHashPrefix(Info.Schema.SchemaHashCook))
 	{
@@ -153,6 +158,7 @@ const graphics::SMaterial& GetMaterialPlaceholder () noexcept
 	return placeholder;
 }
 
+
 class CMaterialType final : public IAssetType
 {
 public:
@@ -165,21 +171,25 @@ public:
 		Info.DocumentBuilder = "Material";
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
 	// Worker, pure: the Header checked, the mask read, the stream read onto an SMaterialData in a block of its own with the
 	// import table as authored (canonical ids need the catalog, which only Finalize has, decision 22).
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
 			return FailDecode(Out, Load001, FString("the material has no header chunk"));
 		}
 		const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(In.Type);
-		if (info == nullptr || In.Type != reflect::core_types::Get().Material || info->Size != sizeof(graphics::SMaterialData))
+		if (info == nullptr || In.Type != reflect::core_types::Get().Material
+			|| info->Size != sizeof(graphics::SMaterialData))
 		{
-			return FailDecode(Out, Load001, FString::Format("{} is not frt.Material's registered data type", info != nullptr ? info->Name
-				: FStringView("its type")));
+			return FailDecode(
+				Out, Load001,
+				FString::Format(
+					"{} is not frt.Material's registered data type",
+					info != nullptr ? info->Name : FStringView("its type")));
 		}
 		SCookedDataView view;
 		FString error;
@@ -194,12 +204,15 @@ public:
 		const uint64 mask = ReadCookedLe(view.Payload, 0u, 8u);
 		if ((mask & ~graphics::MaterialAllLeavesMask) != 0u)
 		{
-			return FailDecode(Out, Load001, FString::Format("the present mask has bits past the {} leaves ({:016x})", graphics::MaterialLeafCount,
-				mask));
+			return FailDecode(
+				Out, Load001,
+				FString::Format(
+					"the present mask has bits past the {} leaves ({:016x})", graphics::MaterialLeafCount, mask));
 		}
 
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
-		SAssetHeapBlock block = heap.Allocate(DecodedMaterialBytes + uint64 { view.ImportCount } * sizeof(SAssetId64), DecodedMaterialAlign,
+		SAssetHeapBlock block = heap.Allocate(
+			DecodedMaterialBytes + uint64 { view.ImportCount } * sizeof(SAssetId64), DecodedMaterialAlign,
 			SAssetHeapTag { EAssetHeapClass::Decode, In.Tag.AssetType, In.Tag.LoadSet });
 		if (!block.IsValid())
 		{
@@ -216,11 +229,16 @@ public:
 			authored[i] = import.Guid.IsValid() ? MakeAssetId64(SAssetId { import.Guid, import.SubId }) : SAssetId64 {};
 		}
 		const std::span<const uint8> stream = view.Payload.subspan(8u);
-		if (reflect::ReadCooked(In.Type, stream, &decoded->Data, std::span<const SAssetId64>(authored, view.ImportCount)) != stream.size())
+		if (reflect::ReadCooked(
+			In.Type, stream, &decoded->Data, std::span<const SAssetId64>(authored, view.ImportCount)) != stream.size())
 		{
 			decoded->~SDecodedMaterial();
-			return FailDecode(Out, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, or "
-				"bytes the type cannot take)", info->Name, view.ImportCount));
+			return FailDecode(
+				Out, Load004,
+				FString::Format(
+					"the cooked payload of {} does not read (an import index outside its table of {}, or "
+					"bytes the type cannot take)",
+					info->Name, view.ImportCount));
 		}
 		// No CAssetHeap bytes stay with the slot: Finalize frees the decoded block and makes the payload on the TLSF pool,
 		// which the manager's TLSF delta around Finalize charges (AssetType.h's SDecodeOutput, §8.7).
@@ -233,7 +251,7 @@ public:
 
 	// Main thread: the canonical texture ids (decision 22), the payload made from the asset over SMaterial{}'s values (M9a
 	// decision 4), the decoded block freed before returning.
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		if (In.Blocks.size() < 2u || !In.Blocks[1].IsValid())
 		{
@@ -298,16 +316,17 @@ public:
 		// UseBaseColorTexture set when the base colour id has a record.
 		const std::array<SAssetId64, graphics::MaterialTextureCount> textureIds = graphics::GetMaterialTextureIds(data);
 		graphics::SMaterial* const payload = memory::NewUnmanaged<graphics::SMaterial>();
-		graphics::ApplyMaterialData(data, mask,
-			[&missing] (SAssetId64 Texture) { return std::find(missing.begin(), missing.end(), Texture) == missing.end(); },
-			textureIds, MaterialNameOf(Context.Slot).View(), *payload);
+		graphics::ApplyMaterialData(data, mask, [&missing] (SAssetId64 Texture)
+		{
+			return std::find(missing.begin(), missing.end(), Texture) == missing.end();
+		}, textureIds, MaterialNameOf(Context.Slot).View(), *payload);
 		InOutPayload = payload;
 		return EFinalizeResult::Done;
 	}
 
 	// The payload is freed whoever unloads it: the slot's own, a swap's old payload (bSwapped, decision 33) or a shadow's
 	// that was never swapped in. The CpuData charge goes with the slot (the pool drops it).
-	void Unload (void* Payload, SUnloadContext& /*Context*/) const override
+	virtual void Unload (void* Payload, SUnloadContext& /*Context*/) const override
 	{
 		if (Payload == nullptr)
 		{
@@ -318,14 +337,20 @@ public:
 		memory::DestroyUnmanaged(material);
 	}
 
-	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		return &GetMaterialPlaceholder();
 	}
 
-	IResidencyPool* GetPool () const override { return GetDataTypesPool(); }
+	virtual IResidencyPool* GetPool () const override { return GetDataTypesPool(); }
 
-	uint64 GetReloadCost (const void* Payload) const override { return Payload != nullptr ? sizeof(graphics::SMaterial) : 0u; }
+	virtual uint64 GetReloadCost (const void* Payload) const override
+	{
+		return Payload != nullptr ? sizeof(graphics::SMaterial) : 0u;
+	}
 
 private:
 	SAssetTypeInfo Info;
@@ -371,7 +396,8 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material,
 	std::vector<SAssetId64> importIds;
 	const auto keep = [&] (const TSoftAssetRef<graphics::STexture>& From, TSoftAssetRef<graphics::STexture>& To)
 	{
-		const SAssetId64 canonical = From.Id.IsValid() && Catalog != nullptr ? Catalog->ResolveAlias(From.Id) : SAssetId64 {};
+		const SAssetId64 canonical =
+			From.Id.IsValid() && Catalog != nullptr ? Catalog->ResolveAlias(From.Id) : SAssetId64 {};
 		const std::optional<SAssetId> persistent = canonical.IsValid() ? Catalog->FindAssetId(canonical) : std::nullopt;
 		if (!persistent.has_value() || !persistent->Guid.IsValid())
 		{
@@ -414,7 +440,8 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material,
 	header.SchemaHash = GetCookedHashPrefix(info->Schema.SchemaHashCook);
 	std::vector<uint8> chunk;
 	WriteCookedDataChunk(header, imports, payload, chunk);
-	SAssetHeapBlock block = CAssetHeap::Get().Allocate(chunk.size(), 16u,
+	SAssetHeapBlock block = CAssetHeap::Get().Allocate(
+		chunk.size(), 16u,
 		SAssetHeapTag { EAssetHeapClass::Decode, static_cast<uint16>(EAssetTypeIndex::Material), 0u });
 	if (block.IsValid())
 	{

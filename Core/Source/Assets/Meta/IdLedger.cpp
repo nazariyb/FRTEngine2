@@ -77,12 +77,14 @@ bool Refuse (SDiagnostic* OutError, FString Message, uint32 Line = 0u, uint32 Co
 	return true;
 }
 
+
 // The ordering key of an entry: its Retired text, its Canonical text, its kind.
 struct SSortKey
 {
 	FString Retired;
 	FString Canonical;
 	uint8 Kind = 0u;
+
 	[[nodiscard]] bool operator< (const SSortKey& Other) const noexcept
 	{
 		if (Retired.View() != Other.Retired.View())
@@ -95,11 +97,14 @@ struct SSortKey
 		}
 		return Kind < Other.Kind;
 	}
+
 	[[nodiscard]] bool operator== (const SSortKey& Other) const noexcept
 	{
-		return Retired.View() == Other.Retired.View() && Canonical.View() == Other.Canonical.View() && Kind == Other.Kind;
+		return Retired.View() == Other.Retired.View() && Canonical.View() == Other.Canonical.View()
+			&& Kind == Other.Kind;
 	}
 };
+
 
 // A cheap total order on entries (ids by value, no text), for set differences; SortIdLedger's order is the file's.
 struct SEntryLess
@@ -122,6 +127,7 @@ struct SEntryLess
 	}
 };
 
+
 // The former names of a record's meta that find it now, as ledger entries (CollectLiveRedirects); those only the ledger
 // keeps are in it already.
 void AppendRecordNames (const CRegistryView& View, SRecordId Record, std::vector<SIdLedgerEntry>& Out)
@@ -133,7 +139,9 @@ void AppendRecordNames (const CRegistryView& View, SRecordId Record, std::vector
 		{
 			SIdLedgerEntry entry;
 			entry.Kind = EIdLedgerKind::FormerName;
-			entry.RetiredName = FString::Format("{}:{}", GetPrimaryAlias(tables.Assets.AssetType[Record.Value], tables.Assets.Type[Record.Value]), Name);
+			entry.RetiredName = FString::Format(
+				"{}:{}", GetPrimaryAlias(tables.Assets.AssetType[Record.Value], tables.Assets.Type[Record.Value]),
+				Name);
 			entry.Canonical = SAssetId { tables.Assets.Guid[Record.Value], 0u };
 			Out.push_back(std::move(entry));
 		}
@@ -163,7 +171,9 @@ void AppendRecordRedirects (const SRegistryTables& Tables, uint32 Row, std::vect
 		else
 		{
 			const uint32 sub = FindSubEntryRow(Tables, Row, alias.TargetSub);
-			entry.Kind = sub != InvalidRow && HasAnyFlags(Tables.SubEntries.Flags[sub], ERecordFlags::PinnedId) ? EIdLedgerKind::Pin : EIdLedgerKind::Alias;
+			entry.Kind = sub != InvalidRow && HasAnyFlags(Tables.SubEntries.Flags[sub], ERecordFlags::PinnedId)
+				? EIdLedgerKind::Pin
+				: EIdLedgerKind::Alias;
 			entry.Canonical = SAssetId { guid, alias.TargetSub };
 		}
 		Out.push_back(std::move(entry));
@@ -226,7 +236,9 @@ void SortIdLedger (std::vector<SIdLedgerEntry>& Entries)
 		keyed.emplace_back(std::move(key), std::move(entry));
 	}
 	std::sort(keyed.begin(), keyed.end(), [] (const auto& A, const auto& B) { return A.first < B.first; });
-	keyed.erase(std::unique(keyed.begin(), keyed.end(), [] (const auto& A, const auto& B) { return A.first == B.first; }), keyed.end());
+	keyed.erase(
+		std::unique(keyed.begin(), keyed.end(), [] (const auto& A, const auto& B) { return A.first == B.first; }),
+		keyed.end());
 	Entries.clear();
 	for (auto& [key, entry] : keyed)
 	{
@@ -254,7 +266,9 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 	SDiagnostic parseError;
 	if (!reflect::ParseYaml(Bytes, tree, &parseError))
 	{
-		return Refuse(OutError, FString::Format("{} is not YAML: {}", IdLedgerFile, parseError.Message), parseError.Line, parseError.Column);
+		return Refuse(
+			OutError, FString::Format("{} is not YAML: {}", IdLedgerFile, parseError.Message), parseError.Line,
+			parseError.Column);
 	}
 	const reflect::HDataNode root = tree.GetRoot();
 	if (!root.IsMap())
@@ -265,12 +279,17 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 	const std::optional<int64> number = version ? version.AsInt64() : std::nullopt;
 	if (!number.has_value() || *number < 1)
 	{
-		return Refuse(OutError, FString::Format("{} has no FormatVersion", IdLedgerFile), version ? version.GetLine() : 0u);
+		return Refuse(
+			OutError, FString::Format("{} has no FormatVersion", IdLedgerFile), version ? version.GetLine() : 0u);
 	}
 	if (*number > static_cast<int64>(IdLedgerFormatVersion))
 	{
-		return Refuse(OutError, FString::Format("{} is FormatVersion {}, newer than this engine's {}: written by a newer engine", IdLedgerFile,
-			*number, IdLedgerFormatVersion), version.GetLine(), version.GetColumn());
+		return Refuse(
+			OutError,
+			FString::Format(
+				"{} is FormatVersion {}, newer than this engine's {}: written by a newer engine", IdLedgerFile, *number,
+				IdLedgerFormatVersion),
+			version.GetLine(), version.GetColumn());
 	}
 	const reflect::HDataNode entries = root.FindChild("Entries");
 	if (!entries || entries.IsNull())
@@ -279,7 +298,9 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 	}
 	if (!entries.IsSequence())
 	{
-		return Refuse(OutError, FString::Format("{}: Entries is not a list", IdLedgerFile), entries.GetLine(), entries.GetColumn());
+		return Refuse(
+			OutError, FString::Format("{}: Entries is not a list", IdLedgerFile), entries.GetLine(),
+			entries.GetColumn());
 	}
 	for (const reflect::SDataChild& item : entries.GetChildren())
 	{
@@ -296,7 +317,11 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 		const std::optional<SAssetId> canonicalId = canonical.has_value() ? ParseLedgerId(*canonical) : std::nullopt;
 		if (!retired.has_value() || !canonicalId.has_value() || !kind.has_value())
 		{
-			return Refuse(OutError, FString::Format("{}: an entry is not {{ Retired, Canonical, Kind: Alias|Pin|FormerName|Consolidation }}", IdLedgerFile),
+			return Refuse(
+				OutError,
+				FString::Format(
+					"{}: an entry is not {{ Retired, Canonical, Kind: Alias|Pin|FormerName|Consolidation }}",
+					IdLedgerFile),
 				node.GetLine(), node.GetColumn());
 		}
 		SIdLedgerEntry entry;
@@ -306,7 +331,10 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 		{
 			if (retired->IsEmpty() || !retired->Contains(':'))
 			{
-				return Refuse(OutError, FString::Format("{}: a FormerName entry's Retired '{}' is no primary id (Alias:Name)", IdLedgerFile, *retired),
+				return Refuse(
+					OutError,
+					FString::Format(
+						"{}: a FormerName entry's Retired '{}' is no primary id (Alias:Name)", IdLedgerFile, *retired),
 					node.GetLine(), node.GetColumn());
 			}
 			entry.RetiredName = FString(*retired);
@@ -316,8 +344,12 @@ bool ParseIdLedger (FStringView Bytes, SIdLedger& Out, SDiagnostic* OutError)
 			const std::optional<SAssetId> retiredId = ParseLedgerId(*retired);
 			if (!retiredId.has_value())
 			{
-				return Refuse(OutError, FString::Format("{}: Retired '{}' is no id (32 hex digits, then '#' and 16 for a sub-asset or a row)",
-					IdLedgerFile, *retired), node.GetLine(), node.GetColumn());
+				return Refuse(
+					OutError,
+					FString::Format(
+						"{}: Retired '{}' is no id (32 hex digits, then '#' and 16 for a sub-asset or a row)",
+						IdLedgerFile, *retired),
+					node.GetLine(), node.GetColumn());
 			}
 			entry.Retired = *retiredId;
 		}
@@ -338,13 +370,18 @@ bool ReadIdLedger (const std::filesystem::path& Root, SIdLedger& Out, SDiagnosti
 	}
 	Out.bExists = true;
 	FString error;
-	const std::optional<std::vector<uint8>> bytes = stat->bDirectory ? std::nullopt : platform::ReadFileBytesUncached(path, &error);
+	const std::optional<std::vector<uint8>> bytes =
+		stat->bDirectory ? std::nullopt : platform::ReadFileBytesUncached(path, &error);
 	if (!bytes.has_value())
 	{
-		return Refuse(OutError, FString::Format("{} cannot be read: {}", unicode::ToDisplayText(FString::FromPath(path)),
-			error.IsEmpty() ? FStringView("a directory") : error.View()));
+		return Refuse(
+			OutError,
+			FString::Format(
+				"{} cannot be read: {}", unicode::ToDisplayText(FString::FromPath(path)),
+				error.IsEmpty() ? FStringView("a directory") : error.View()));
 	}
-	return ParseIdLedger(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), Out, OutError);
+	return ParseIdLedger(
+		FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), Out, OutError);
 }
 
 bool EmitIdLedger (std::span<const SIdLedgerEntry> Entries, FString& Out, SDiagnostic* OutError)
@@ -418,7 +455,11 @@ std::vector<SIdLedgerEntry> FindMissingLedgerEntries (std::span<const SIdLedgerE
 	return missing;
 }
 
-SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringView RootMountPath, bool bEngine, FStringView Failure)
+SDiagnostic MakeIdLedgerGap (
+	std::span<const SIdLedgerEntry> Missing,
+	FStringView RootMountPath,
+	bool bEngine,
+	FStringView Failure)
 {
 	SDiagnostic gap;
 	gap.Severity = ESeverity::Warning;
@@ -430,7 +471,8 @@ SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringVie
 		gap.Message = FString::Format("{} cannot be checked (Safety.IdLedger is on): {}", IdLedgerFile, Failure);
 		return gap;
 	}
-	gap.Message = FString::Format("{} lacks {} of the live aliases, row pins and former names (Safety.IdLedger is on), the first {} -> {}; run {}",
+	gap.Message = FString::Format(
+		"{} lacks {} of the live aliases, row pins and former names (Safety.IdLedger is on), the first {} -> {}; run {}",
 		IdLedgerFile, Missing.size(), FormatLedgerRetired(Missing[0]), FormatLedgerId(Missing[0].Canonical),
 		bEngine ? FStringView("FRT.bat assets fix --engine") : FStringView("FRT.bat assets fix"));
 	if (!Failure.IsEmpty())
@@ -440,8 +482,12 @@ SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringVie
 	return gap;
 }
 
-std::optional<SDiagnostic> FindIdLedgerGap (const CRegistryView& View, std::span<const MountId> Mounts, const SIdLedger& Ledger,
-	FStringView RootMountPath, bool bEngine)
+std::optional<SDiagnostic> FindIdLedgerGap (
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	const SIdLedger& Ledger,
+	FStringView RootMountPath,
+	bool bEngine)
 {
 	const std::vector<SIdLedgerEntry> missing = FindMissingLedgerEntries(CollectLiveRedirects(View, Mounts), Ledger);
 	if (missing.empty())
@@ -451,7 +497,11 @@ std::optional<SDiagnostic> FindIdLedgerGap (const CRegistryView& View, std::span
 	return MakeIdLedgerGap(missing, RootMountPath, bEngine);
 }
 
-SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegistryView& View, std::span<const MountId> Mounts, IVcsProvider* Provider)
+SIdLedgerUpdate UpdateIdLedger (
+	const std::filesystem::path& Root,
+	const CRegistryView& View,
+	std::span<const MountId> Mounts,
+	IVcsProvider* Provider)
 {
 	SIdLedgerUpdate update;
 	SIdLedger ledger;
@@ -464,7 +514,10 @@ SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegist
 	return AppendIdLedger(Root, ledger, FindMissingLedgerEntries(CollectLiveRedirects(View, Mounts), ledger), Provider);
 }
 
-SIdLedgerUpdate AppendIdLedger (const std::filesystem::path& Root, const SIdLedger& Ledger, std::span<const SIdLedgerEntry> Missing,
+SIdLedgerUpdate AppendIdLedger (
+	const std::filesystem::path& Root,
+	const SIdLedger& Ledger,
+	std::span<const SIdLedgerEntry> Missing,
 	IVcsProvider* Provider)
 {
 	SIdLedgerUpdate update;
@@ -494,7 +547,8 @@ SIdLedgerUpdate AppendIdLedger (const std::filesystem::path& Root, const SIdLedg
 	FString writeError;
 	if (!platform::WriteFileAtomic(path, text.View(), true, &writeError))
 	{
-		update.Error = FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError);
+		update.Error =
+			FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError);
 		return update;
 	}
 	update.Added = static_cast<uint32>(merged.size() - Ledger.Entries.size());
@@ -507,7 +561,8 @@ std::vector<SIdLedgerAlias> GetLedgerAliases (const SIdLedger& Ledger)
 	std::vector<SIdLedgerAlias> aliases;
 	for (const SIdLedgerEntry& entry : Ledger.Entries)
 	{
-		if (entry.Kind != EIdLedgerKind::FormerName && entry.Retired.IsValid() && entry.Canonical.IsValid() && entry.Retired != entry.Canonical)
+		if (entry.Kind != EIdLedgerKind::FormerName && entry.Retired.IsValid() && entry.Canonical.IsValid()
+			&& entry.Retired != entry.Canonical)
 		{
 			aliases.push_back(SIdLedgerAlias { entry.Retired, entry.Canonical });
 		}
@@ -523,7 +578,8 @@ std::vector<SIdLedgerName> GetLedgerNames (const SIdLedger& Ledger)
 		FStringView alias;
 		FStringView name;
 		FStringView row;
-		if (entry.Kind == EIdLedgerKind::FormerName && entry.Canonical.IsValid() && SplitPrimaryText(entry.RetiredName, alias, name, row) && row.IsEmpty())
+		if (entry.Kind == EIdLedgerKind::FormerName && entry.Canonical.IsValid()
+			&& SplitPrimaryText(entry.RetiredName, alias, name, row) && row.IsEmpty())
 		{
 			names.push_back(SIdLedgerName { FString(alias), FString(name), entry.Canonical.Guid });
 		}
@@ -533,7 +589,8 @@ std::vector<SIdLedgerName> GetLedgerNames (const SIdLedger& Ledger)
 
 std::optional<SRowPinFix> FindRowPinFix (const CRegistryView& View, const SDiagnostic& Problem)
 {
-	const std::optional<SRowPinText> text = Problem.Code == Ref002 ? ParseRowPinText(Problem.Message.View()) : std::nullopt;
+	const std::optional<SRowPinText> text =
+		Problem.Code == Ref002 ? ParseRowPinText(Problem.Message.View()) : std::nullopt;
 	if (!text.has_value())
 	{
 		return std::nullopt;
@@ -547,8 +604,8 @@ std::optional<SRowPinFix> FindRowPinFix (const CRegistryView& View, const SDiagn
 	}
 	const std::optional<SRecordId> row = View.FindRow(*table, fix.Row.View());
 	SAssetData data;
-	if (!row.has_value() || !View.GetRecord(*row, data) || data.Id.SubId == pin || HasAnyFlags(data.Flags, ERecordFlags::PinnedId)
-		|| View.FindRow(*table, pin).has_value())
+	if (!row.has_value() || !View.GetRecord(*row, data) || data.Id.SubId == pin
+		|| HasAnyFlags(data.Flags, ERecordFlags::PinnedId) || View.FindRow(*table, pin).has_value())
 	{
 		return std::nullopt;
 	}

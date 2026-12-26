@@ -20,13 +20,15 @@ constexpr uint32 FrameHeaderBytes = 4u;
 
 // ---- Reading a message's fields (every failure names the field) ----
 
+
 class CFieldReader
 {
 public:
 	CFieldReader (reflect::HDataNode InNode, FStringView InWhere, FString& InError)
-		: Node(InNode), Where(InWhere), Error(InError)
-	{
-	}
+		: Node(InNode)
+		, Where(InWhere)
+		, Error(InError)
+	{}
 
 	[[nodiscard]] bool Fail (FStringView Field, FStringView What)
 	{
@@ -146,16 +148,14 @@ public:
 		return true;
 	}
 
-	[[nodiscard]] bool Has (FStringView Field) const noexcept
-	{
-		return Node.FindChild(Field).IsValid();
-	}
+	[[nodiscard]] bool Has (FStringView Field) const noexcept { return Node.FindChild(Field).IsValid(); }
 
 private:
 	reflect::HDataNode Node;
 	FStringView Where;
 	FString& Error;
 };
+
 
 // Json's root object, or false with OutError.
 [[nodiscard]] bool ParseRoot (FStringView Json, reflect::CDataTree& Tree, FString& OutError)
@@ -203,8 +203,10 @@ private:
 [[nodiscard]] bool IsDeviceName (FStringView Segment) noexcept
 {
 	const FStringView stem = Segment.Left(Segment.Find('.')).TrimEnd(" ");
-	for (const FStringView device : { FStringView("CON"), FStringView("PRN"), FStringView("AUX"), FStringView("NUL"), FStringView("CONIN$"),
-			 FStringView("CONOUT$") })
+	for (const FStringView device : {
+		FStringView("CON"), FStringView("PRN"), FStringView("AUX"), FStringView("NUL"), FStringView("CONIN$"),
+		FStringView("CONOUT$")
+	})
 	{
 		if (stem.Equals<ESearchCase::IgnoreCase>(device))
 		{
@@ -212,8 +214,10 @@ private:
 		}
 	}
 	// Byte-wise: the stem may be any UTF-8 name, and its first three bytes need not end a code point.
-	if (stem.Len() < 4u || !(stem.StartsWith<ESearchCase::IgnoreCaseAscii>(FStringView("COM"))
-		|| stem.StartsWith<ESearchCase::IgnoreCaseAscii>(FStringView("LPT"))))
+	if (stem.Len() < 4u
+		|| !(
+			stem.StartsWith<ESearchCase::IgnoreCaseAscii>(FStringView("COM"))
+			|| stem.StartsWith<ESearchCase::IgnoreCaseAscii>(FStringView("LPT"))))
 	{
 		return false;
 	}
@@ -260,17 +264,18 @@ EToolFrameRead ReadToolFrame (platform::IToolPipe& Pipe, uint32 TimeoutMs, FStri
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(TimeoutMs);
 	const auto remaining = [&deadline] () -> uint32
 	{
-		const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+		const auto left =
+			std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
 		return left > 0 ? static_cast<uint32>((std::min)(left, static_cast<decltype(left)>(UINT32_MAX))) : 0u;
 	};
 	const auto toFrameRead = [] (platform::EPipeRead Read)
 	{
 		switch (Read)
 		{
-		case platform::EPipeRead::Ok: return EToolFrameRead::Ok;
-		case platform::EPipeRead::Timeout: return EToolFrameRead::Timeout;
-		case platform::EPipeRead::Closed: return EToolFrameRead::Closed;
-		case platform::EPipeRead::Error: break;
+			case platform::EPipeRead::Ok: return EToolFrameRead::Ok;
+			case platform::EPipeRead::Timeout: return EToolFrameRead::Timeout;
+			case platform::EPipeRead::Closed: return EToolFrameRead::Closed;
+			case platform::EPipeRead::Error: break;
 		}
 		return EToolFrameRead::Error;
 	};
@@ -410,7 +415,8 @@ bool ParseToolHello (FStringView Json, SToolHello& Out, FString& OutError)
 	CFieldReader fields(tree.GetRoot(), "hello", OutError);
 	return fields.String("version_string", Out.VersionString) && fields.String("build_hash", Out.BuildHash)
 		&& fields.String("exporter_version", Out.ExporterVersion) && fields.String("python", Out.Python)
-		&& fields.Int("hash_randomization", Out.HashRandomization) && fields.StringArray("missing_arguments", Out.MissingArguments);
+		&& fields.Int("hash_randomization", Out.HashRandomization)
+		&& fields.StringArray("missing_arguments", Out.MissingArguments);
 }
 
 bool ParseToolExport (FStringView Json, SToolExportMessage& Out, FString& OutError)
@@ -529,8 +535,9 @@ bool ParseToolReply (FStringView Json, uint64 ExpectedId, SToolReply& Out, FStri
 		}
 		CFieldReader input(item.Value, "exported input", OutError);
 		SToolInput& out = Out.Inputs.emplace_back();
-		if (!input.String("path", out.AbsolutePath) || !input.Bool("exists", out.bExists) || !input.UInt("size", out.Size)
-			|| !input.Int("mtime_ns", out.LastWriteTimeNs) || !input.UInt("ino", out.FileIndex))
+		if (!input.String("path", out.AbsolutePath) || !input.Bool("exists", out.bExists)
+			|| !input.UInt("size", out.Size) || !input.Int("mtime_ns", out.LastWriteTimeNs)
+			|| !input.UInt("ino", out.FileIndex))
 		{
 			return false;
 		}
@@ -560,7 +567,8 @@ bool ParseToolReply (FStringView Json, uint64 ExpectedId, SToolReply& Out, FStri
 		}
 		if (!IsSafeToolFileName(out.File) || std::find(Out.Files.begin(), Out.Files.end(), out.File) == Out.Files.end())
 		{
-			OutError = FString::Format("exported: the pass-through file '{}' is not one of the files written", out.File);
+			OutError =
+				FString::Format("exported: the pass-through file '{}' is not one of the files written", out.File);
 			return false;
 		}
 		if (!IsAbsolutePathText(out.Source))
@@ -606,7 +614,9 @@ FString MakeToolLogMarker (uint64 Id)
 bool TakeToolRequestLog (std::vector<FString>& Pending, uint64 Id, std::vector<FString>& Out)
 {
 	const FString marker = MakeToolLogMarker(Id);
-	const auto found = std::find_if(Pending.begin(), Pending.end(), [&marker] (const FString& Line) { return TrimLineEnd(Line) == FStringView(marker); });
+	const auto found = std::find_if(
+		Pending.begin(), Pending.end(),
+		[&marker] (const FString& Line) { return TrimLineEnd(Line) == FStringView(marker); });
 	if (found == Pending.end())
 	{
 		return false;

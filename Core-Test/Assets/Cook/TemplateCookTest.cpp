@@ -92,8 +92,12 @@ FString DescribeProblems (const std::vector<SDiagnostic>& Problems)
  * lies: a reader registry (no snapshot, no lock), its initial scan complete, and a build service for CookTarget over Ddc
  * whose BuildState lives in memory (no StateRoot). Output is a temp directory of the test's.
  */
-SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedDataCache& Ddc, const std::filesystem::path& Output,
-	FString& OutError, uint32* OutTextures = nullptr)
+SCookResult CookProject (
+	std::shared_ptr<const CMountTable> Mounts,
+	CDerivedDataCache& Ddc,
+	const std::filesystem::path& Output,
+	FString& OutError,
+	uint32* OutTextures = nullptr)
 {
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT TemplateCookTest" });
 	SAssetRegistryDesc registryDesc;
@@ -108,8 +112,12 @@ SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedData
 		~SShutDownOnExit () { Registry.ShutDown(); }
 	} shutDownOnExit { registry };
 	registry.Start();
-	if (!registry.WaitForInitialScan(120.0) || !test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); },
-		std::chrono::seconds(120)))
+	if (!registry.WaitForInitialScan(120.0) || !test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			return registry.IsIdle();
+		}, std::chrono::seconds(120)))
 	{
 		OutError = "the registry's initial scan did not end within 120 s";
 		return {};
@@ -169,7 +177,8 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	{
 		if (it->is_regular_file(ec))
 		{
-			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+			files.push_back(
+				FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
 		}
 	}
 	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
@@ -190,7 +199,8 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 	const std::vector<FString> other = ListFiles(B / "Content");
 	if (content != other)
 	{
-		return ::testing::AssertionFailure() << "the Content/ file lists differ: " << content.size() << " and " << other.size() << " files";
+		return ::testing::AssertionFailure()
+			<< "the Content/ file lists differ: " << content.size() << " and " << other.size() << " files";
 	}
 	if (std::find(content.begin(), content.end(), FString("AssetRegistry.bin")) == content.end())
 	{
@@ -209,8 +219,8 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 		if (a.empty() || a != b)
 		{
 			const auto mismatch = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
-			return ::testing::AssertionFailure() << file.CStr() << " differs (" << a.size() << " and " << b.size() << " bytes, first at byte "
-				<< (mismatch.first - a.begin()) << ")";
+			return ::testing::AssertionFailure() << file.CStr() << " differs (" << a.size() << " and " << b.size()
+				<< " bytes, first at byte " << (mismatch.first - a.begin()) << ")";
 		}
 	}
 	return ::testing::AssertionSuccess() << files.size() << " files";
@@ -223,10 +233,12 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
  */
 void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 {
-	const test::registry::CCheckoutCopy copy(FString::Format("Cook {} Регістр 大小写", Template).View(), Template, true);
+	const test::registry::CCheckoutCopy copy(
+		FString::Format("Cook {} Регістр 大小写", Template).View(), Template, true);
 	if (!copy.bIsCaseSensitive)
 	{
-		GTEST_SKIP() << "this volume cannot make a directory case-sensitive (NTFS, and on some Windows versions WSL, is needed)";
+		GTEST_SKIP()
+			<< "this volume cannot make a directory case-sensitive (NTFS, and on some Windows versions WSL, is needed)";
 	}
 	ASSERT_TRUE(copy.MountDiagnostics.empty()) << copy.MountDiagnostics.front().Message.CStr();
 	const SMount* project = copy.Mounts->Find("Project");
@@ -258,7 +270,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	ddc.Close();
 
 	EXPECT_GT(first.Builds.Builds, 0u) << "the first cook over an empty DDC builds";
-	EXPECT_EQ(second.Builds.Builds, 0u) << "the second cook finds every output in the DDC: no build key depends on where the template lies";
+	EXPECT_EQ(second.Builds.Builds, 0u)
+		<< "the second cook finds every output in the DDC: no build key depends on where the template lies";
 	EXPECT_EQ(first.CookId, second.CookId);
 	EXPECT_TRUE(SameCook(copyCook, originalCook));
 
@@ -288,11 +301,11 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	{
 		const bool bSubAsset = material.View().Contains('#');
 		const FStringView file = bSubAsset ? material.View().Left(material.View().Find('#')) : material.View();
-		const bool bFileCooked = std::any_of(first.Report.Assets.begin(), first.Report.Assets.end(), [&] (const SCookReportAsset& Asset)
-		{
-			return Asset.Path.View() == file;
-		});
-		const bool bListed = std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)) != first.CookedSources.end();
+		const bool bFileCooked = std::any_of(
+			first.Report.Assets.begin(), first.Report.Assets.end(),
+			[&] (const SCookReportAsset& Asset) { return Asset.Path.View() == file; });
+		const bool bListed = std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file))
+			!= first.CookedSources.end();
 		EXPECT_EQ(bListed, !bSubAsset || bFileCooked) << material.CStr();
 		modelMaterials += bSubAsset ? 1u : 0u;
 	}
@@ -321,7 +334,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	EXPECT_EQ(meshes.size(), models.size()) << "one built mesh per model";
 	const auto listed = [&] (FStringView Path)
 	{
-		return std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(Path)) != first.CookedSources.end();
+		return std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(Path))
+			!= first.CookedSources.end();
 	};
 	uint32 buffers = 0u;
 	for (const FString& source : first.CookedSources)
@@ -332,14 +346,16 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		}
 		++buffers;
 		const FStringView folder = source.View().Left(source.View().FindLast('/') + 1u);
-		EXPECT_TRUE(std::any_of(models.begin(), models.end(), [&] (const FString& Model) { return Model.View().StartsWith(folder); }))
+		EXPECT_TRUE(std::any_of(
+			models.begin(), models.end(), [&] (const FString& Model) { return Model.View().StartsWith(folder); }))
 			<< source.CStr() << " is a cooked model's companion";
 	}
 	EXPECT_EQ(buffers, models.size()) << FString(Template).CStr() << ": each model's .bin is listed";
 	for (const FString& model : models)
 	{
 		EXPECT_TRUE(listed(model.View())) << model.CStr();
-		EXPECT_NE(std::find(meshes.begin(), meshes.end(), FString::Format("{}#mesh:#flat", model)), meshes.end()) << model.CStr();
+		EXPECT_NE(std::find(meshes.begin(), meshes.end(), FString::Format("{}#mesh:#flat", model)), meshes.end())
+			<< model.CStr();
 	}
 	EXPECT_EQ(first.Builds.Translated, models.size()) << "each glTF translated once";
 	EXPECT_EQ(first.Imports, models.size()) << "and imported by Assimp once";
@@ -360,19 +376,25 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	};
 	const std::vector<FString> cookedTextures = textures(first);
 	EXPECT_EQ(cookedTextures, textures(second));
-	EXPECT_EQ(!cookedTextures.empty(), bTextured) << FString(Template).CStr() << (bTextured ? " has textures" : " has no texture");
+	EXPECT_EQ(!cookedTextures.empty(), bTextured)
+		<< FString(Template).CStr() << (bTextured ? " has textures" : " has no texture");
 	// Every one of them: as many cooked as the registry holds (a lost variant would be missing), and none excluded (by a cook
 	// rule, a flag or the target), so not one of Demo's 79 is left out while the others cook.
-	EXPECT_EQ(cookedTextures.size(), textureRecords) << FString(Template).CStr() << ": every texture the registry holds is cooked";
+	EXPECT_EQ(cookedTextures.size(), textureRecords)
+		<< FString(Template).CStr() << ": every texture the registry holds is cooked";
 	for (const SCookReportExcluded& excluded : first.Report.Excluded)
 	{
-		EXPECT_NE(excluded.AssetType, FString("frt.Texture")) << excluded.Path.CStr() << " is excluded: " << excluded.Reason.CStr();
+		EXPECT_NE(excluded.AssetType, FString("frt.Texture"))
+			<< excluded.Path.CStr() << " is excluded: " << excluded.Reason.CStr();
 	}
 	for (const FString& texture : cookedTextures)
 	{
 		// A variant's path is its image's with "#variant:<Space>"; CookedSources.txt names the image.
-		const FStringView file = texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
-		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end()) << texture.CStr();
+		const FStringView file =
+			texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
+		EXPECT_NE(
+			std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end())
+			<< texture.CStr();
 	}
 	CCookedRegistry registry;
 	SDiagnostic mountError;
@@ -410,7 +432,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		const std::vector<uint8> file = ReadBytes(originalCook / "Content" / GetLooseChunkPath(*id).ToPath());
 		ASSERT_GE(file.size(), size_t(header.Offset) + header.StoredSize) << model.CStr();
 		const std::span<const uint8> stored(file.data() + header.Offset, header.StoredSize);
-		const std::optional<std::vector<uint8>> bytes = header.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, header.RawSize)
+		const std::optional<std::vector<uint8>> bytes = header.Codec == EChunkCodec::Zstd
+			? compression::DecompressZstd(stored, header.RawSize)
 			: std::optional<std::vector<uint8>>(std::vector<uint8>(stored.begin(), stored.end()));
 		SCookedModel cooked;
 		FString why;
@@ -419,7 +442,10 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		std::vector<uint64> imports;
 		for (const SCookedImport& import : cooked.Imports)
 		{
-			imports.push_back(registry.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })).Value);
+			imports.push_back(
+				registry
+					.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId }))
+					.Value);
 			if (import.Guid.IsValid() && import.Guid != owner)
 			{
 				++remapped;
@@ -430,13 +456,15 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		std::sort(imports.begin(), imports.end());
 		imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
 		std::vector<uint64> closure;
-		registry.ForEachHardDependency(*id, [&] (SAssetId64 Target, bool /*bRow*/) { closure.push_back(Target.Value); });
+		registry.ForEachHardDependency(
+			*id, [&] (SAssetId64 Target, bool /*bRow*/) { closure.push_back(Target.Value); });
 		std::sort(closure.begin(), closure.end());
 		EXPECT_EQ(closure, imports) << model.CStr() << ": its hard dependencies are its imports";
 		modelEdges += static_cast<uint32>(closure.size());
 	}
 	EXPECT_EQ(modelEdges, bTextured ? 42u : 0u) << FString(Template).CStr() << "'s models' hard dependencies";
-	EXPECT_EQ(remapped, bTextured ? 30u : 0u) << FString(Template).CStr() << "'s models' imports of the documents their metas remap to";
+	EXPECT_EQ(remapped, bTextured ? 30u : 0u)
+		<< FString(Template).CStr() << "'s models' imports of the documents their metas remap to";
 }
 }
 #endif
@@ -447,7 +475,8 @@ TEST(TemplateCookTest, BlankCopiedIntoACaseSensitiveDirectoryCooksToTheSameLoose
 #if FRT_WITH_DEV_TOOLS
 	FRT_TEST_MEMORY_POOL();
 	// Its documents' types, under the module name its lock and its game module give them.
-	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
+	const test::CScopedTestTypes types(
+		{ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
 	ASSERT_TRUE(types.IsRegistered());
 	ExpectTheCopyCooksAsTheOriginal("Blank", false);
 #else

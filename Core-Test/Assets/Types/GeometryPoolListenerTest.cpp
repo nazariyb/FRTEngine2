@@ -24,21 +24,28 @@ constexpr FStringLiteral LeakSwitch = "FRT_TEST_LEAK_GEOMETRY_POOL";
 constexpr FStringLiteral ChildFilter =
 	"--gtest_filter=GeometryPoolListener.DISABLED_LeavesAPoolInstalled:GeometryPoolListener.DISABLED_StartsWithNoneAndScopesItsOwn";
 
+
 // A geometry pool that holds nothing: what the check sees installed.
 class CStubGeometryPool final : public assets::IGeometryPool
 {
 public:
-	FStringLiteral GetName () const override { return "Test.Geometry"; }
-	uint64 GetBudgetBytes () const override { return 0u; }
-	uint64 GetResidentBytes () const override { return 0u; }
-	void TickCpu (const assets::SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/) override { return 0u; }
-	bool IsIdle () const override { return true; }
-	void Admit (assets::HAsset /*Owner*/, assets::SIssueOrder /*Order*/, const assets::SGeometryStreams& /*Streams*/) override {}
-	void Remove (assets::HAsset /*Owner*/) override {}
-	void CancelReplacement (assets::HAsset /*Owner*/) override {}
-	assets::SGeometryPoolSlotState GetSlotState (assets::HAsset /*Owner*/) const override { return {}; }
-	assets::SGeometryPoolStats GetStats () const override { return {}; }
+	virtual FStringLiteral GetName () const override { return "Test.Geometry"; }
+	virtual uint64 GetBudgetBytes () const override { return 0u; }
+	virtual uint64 GetResidentBytes () const override { return 0u; }
+	virtual void TickCpu (const assets::SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/) override { return 0u; }
+	virtual bool IsIdle () const override { return true; }
+
+	virtual void Admit (
+		assets::HAsset /*Owner*/,
+		assets::SIssueOrder /*Order*/,
+		const assets::SGeometryStreams& /*Streams*/) override
+	{}
+
+	virtual void Remove (assets::HAsset /*Owner*/) override {}
+	virtual void CancelReplacement (assets::HAsset /*Owner*/) override {}
+	virtual assets::SGeometryPoolSlotState GetSlotState (assets::HAsset /*Owner*/) const override { return {}; }
+	virtual assets::SGeometryPoolStats GetStats () const override { return {}; }
 };
 }
 
@@ -75,10 +82,14 @@ TEST(GeometryPoolListener, ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWit
 		const test::CScopedEnvironment leak(LeakSwitch, "1");
 		const test::SProcessResult result = test::RunProcess(executable, arguments);
 		EXPECT_EQ(result.ExitCode, 1) << result.Output.CStr() << result.Errors.CStr();
-		EXPECT_TRUE(result.Output.Contains("GeometryPoolListener.DISABLED_LeavesAPoolInstalled left a geometry pool installed"))
+		EXPECT_TRUE(
+			result.Output.Contains("GeometryPoolListener.DISABLED_LeavesAPoolInstalled left a geometry pool installed"))
 			<< result.Output.CStr();
-		EXPECT_TRUE(result.Output.Contains("[  FAILED  ] GeometryPoolListener.DISABLED_LeavesAPoolInstalled (")) << result.Output.CStr();
-		EXPECT_TRUE(result.Output.Contains("[       OK ] GeometryPoolListener.DISABLED_StartsWithNoneAndScopesItsOwn (")) << result.Output.CStr();
+		EXPECT_TRUE(result.Output.Contains("[  FAILED  ] GeometryPoolListener.DISABLED_LeavesAPoolInstalled ("))
+			<< result.Output.CStr();
+		EXPECT_TRUE(
+			result.Output.Contains("[       OK ] GeometryPoolListener.DISABLED_StartsWithNoneAndScopesItsOwn ("))
+			<< result.Output.CStr();
 		EXPECT_TRUE(result.Output.Contains("[  FAILED  ] 1 test,")) << result.Output.CStr();
 	}
 	const test::SProcessResult control = test::RunProcess(executable, arguments);

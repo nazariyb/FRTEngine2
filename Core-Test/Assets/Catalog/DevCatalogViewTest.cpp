@@ -64,15 +64,18 @@ struct SPlainRow
 	int32 Points = 0;
 };
 
+
 struct STaggedRow
 {
 	int32 Points = 0;
 };
 
+
 struct SBanner
 {
 	int32 Height = 0;
 };
+
 
 // A primary asset that names a relic in a bundle.
 struct SHero
@@ -80,6 +83,7 @@ struct SHero
 	TSoftAssetRef<test::catalog::SRelic> Icon;
 };
 }
+
 
 FRT_DECLARE_TYPE(late::SPlainRow, "CatalogTest.LateRow");
 FRT_DECLARE_TYPE(late::STaggedRow, "CatalogTest.LateRow");
@@ -119,11 +123,12 @@ constexpr FStringLiteral MemberRules =
 	"PrimaryAssetTypes:\n"
 	"  - { Type: CatalogTest.Relic, Directories: [ \"/Project/Relics/**\" ], Cook: Never }\n";
 
+
 // A project tree and what a cook of it needs.
 class DevCatalogViewTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		ASSERT_TRUE(Types.IsRegistered());
 		// Named after the test's line: a cook's chunk files lie some 80 characters below the tree.
@@ -136,7 +141,7 @@ protected:
 		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		if (Registry)
 		{
@@ -188,7 +193,12 @@ protected:
 
 	[[nodiscard]] bool Settle () const
 	{
-		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	void Rescan (std::initializer_list<FStringView> MountPaths) const
@@ -227,7 +237,10 @@ protected:
 		{
 			SAssetData data;
 			const std::optional<SRecordId> record = Registry->Live().Find(SAssetId64 { id });
-			paths.push_back(record && Registry->Live().GetRecord(*record, data) ? FString(data.MountPath) : FString::Format("no record {:016x}", id));
+			paths.push_back(
+				record && Registry->Live().GetRecord(*record, data)
+					? FString(data.MountPath)
+					: FString::Format("no record {:016x}", id));
 		}
 		std::sort(paths.begin(), paths.end());
 		return paths;
@@ -260,7 +273,11 @@ protected:
 	std::unique_ptr<CAssetRegistry> Registry;
 };
 
-[[nodiscard]] FString DescribeProblems (const SCookResult& Result) { return test::rules::DescribeDiagnostics(Result.Problems); }
+
+[[nodiscard]] FString DescribeProblems (const SCookResult& Result)
+{
+	return test::rules::DescribeDiagnostics(Result.Problems);
+}
 }
 
 
@@ -268,8 +285,10 @@ TEST_F(DevCatalogViewTest, TheViewHasTheAssetsThatACookShips)
 {
 	Tree->WriteProjectRules(MemberRules);
 	constexpr FStringLiteral gear = "$type: CatalogTest.Gear\nArmor: 3\n";
-	for (const FStringView folder : { FStringView("Kept"), FStringView("Never"), FStringView("Editor"), FStringView("Dev"), FStringView("OnlyHeadless"),
-		FStringView("NoHeadless") })
+	for (const FStringView folder : {
+		FStringView("Kept"), FStringView("Never"), FStringView("Editor"), FStringView("Dev"),
+		FStringView("OnlyHeadless"), FStringView("NoHeadless")
+	})
 	{
 		Write(FString::Format("{}/{}Gear.frt", folder, folder), gear);
 	}
@@ -279,7 +298,9 @@ TEST_F(DevCatalogViewTest, TheViewHasTheAssetsThatACookShips)
 	Write("Relics/Crown.frt", "$type: CatalogTest.Relic\nTitle: Crown\n");
 	Write("Relics/Kept.frt", "$type: CatalogTest.Relic\nTitle: Kept\n");
 	Write("Kept/Relic.frt", "$type: CatalogTest.Relic\nTitle: Elsewhere\n");
-	Write("Tables/Stats.frt", "$type: frt.DataTable\n$rowType: CatalogTest.StatRow\nRows:\n  Orc: { Points: 3 }\n  Elf: { Points: 4 }\n");
+	Write(
+		"Tables/Stats.frt",
+		"$type: frt.DataTable\n$rowType: CatalogTest.StatRow\nRows:\n  Orc: { Points: 3 }\n  Elf: { Points: 4 }\n");
 	Write("Input/IA_Jump.frtinputaction", "version: 1\naction: IA_Jump\ntype: Button\n");
 	Write("Bin/Blob.bin", "bytes");
 	// A 1x1 uncompressed 32-bit TGA.
@@ -304,7 +325,10 @@ TEST_F(DevCatalogViewTest, TheViewHasTheAssetsThatACookShips)
 		EXPECT_EQ(PathsOf(IdsOf(view.View)), PathsOf(shipped));
 		EXPECT_GE(shipped.size(), 6u);
 		const std::vector<FString> paths = PathsOf(shipped);
-		const auto ships = [&paths] (FStringView Path) { return std::find(paths.begin(), paths.end(), Path) != paths.end(); };
+		const auto ships = [&paths] (FStringView Path)
+		{
+			return std::find(paths.begin(), paths.end(), Path) != paths.end();
+		};
 		const bool bHeadless = target == ETarget::Win64_Headless;
 		EXPECT_EQ(ships("/Project/OnlyHeadless/OnlyHeadlessGear.frt"), bHeadless);
 		EXPECT_EQ(ships("/Project/NoHeadless/NoHeadlessGear.frt"), !bHeadless);
@@ -322,7 +346,10 @@ TEST_F(DevCatalogViewTest, TheViewHasTheAssetsThatACookShips)
 				SAssetData data;
 				ASSERT_TRUE(Registry->Live().GetRecord(Record, data));
 				EXPECT_EQ(dev.IsShipped(Record), ships(data.MountPath)) << FString(data.MountPath).CStr();
-				Registry->Live().ForEachSubEntry(Record, [&] (SRecordId Row) { EXPECT_EQ(dev.IsShipped(Row), ships(data.MountPath)) << "a row: its table"; });
+				Registry->Live().ForEachSubEntry(Record, [&] (SRecordId Row)
+				{
+					EXPECT_EQ(dev.IsShipped(Row), ships(data.MountPath)) << "a row: its table";
+				});
 			});
 		}
 	}
@@ -343,8 +370,11 @@ TEST_F(DevCatalogViewTest, AnAssetWhoseToolIsMissingIsInTheViewAndFailsTheCook)
 	ASSERT_TRUE(boat);
 
 	const CDevCatalogView dev(*Registry);
-	EXPECT_TRUE(dev.IsShipped(*boat)) << "a package without it would be another game: the machine lacks the tool, not the project the asset";
-	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), (std::vector<FString> { "/Project/Boats/Boat.rtool", "/Project/Kept/Gear.frt" }));
+	EXPECT_TRUE(dev.IsShipped(*boat))
+		<< "a package without it would be another game: the machine lacks the tool, not the project the asset";
+	EXPECT_EQ(
+		PathsOf(IdsOf(*dev.GetView())),
+		(std::vector<FString> { "/Project/Boats/Boat.rtool", "/Project/Kept/Gear.frt" }));
 	const SCookResult cook = Cook(GetCurrentTarget(), GetCookedDir(Tree->Tree.ProjectDir(), GetCurrentTarget()));
 	EXPECT_FALSE(cook.bSucceeded);
 	EXPECT_EQ(test::rules::CountCode(cook.Problems, Imp010), 1u) << DescribeProblems(cook).CStr();
@@ -355,14 +385,17 @@ TEST_F(DevCatalogViewTest, AnAssetWhoseToolIsMissingIsInTheViewAndFailsTheCook)
 
 TEST_F(DevCatalogViewTest, ACommitThatTouchesOneTypeMakesOneTableAndARuleFileMakesAll)
 {
-	Tree->WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"/Project/Ruled/**\", Targets: { Win64-D3D12: { Cook: Never }, Win64-Headless: { Cook: Never } } }\n");
+	Tree->WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"/Project/Ruled/**\", Targets: { Win64-D3D12: { Cook: Never }, Win64-Headless: { Cook: Never } } }\n");
 	Write("Gear/A.frt", "$type: CatalogTest.Gear\nArmor: 1\n");
 	Write("Ruled/B.frt", "$type: CatalogTest.Gear\nArmor: 2\n");
 	Write("Relics/Crown.frt", "$type: CatalogTest.Relic\nTitle: Crown\n");
 	StartRegistry(true);
 	const CDevCatalogView dev(*Registry);
 	EXPECT_EQ(dev.GetCounters().WholeBuilds, 0u) << "nothing before it is asked for";
-	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), (std::vector<FString> { "/Project/Gear/A.frt", "/Project/Relics/Crown.frt" })) << "the block counts";
+	EXPECT_EQ(
+		PathsOf(IdsOf(*dev.GetView())), (std::vector<FString> { "/Project/Gear/A.frt", "/Project/Relics/Crown.frt" }))
+		<< "the block counts";
 	const SDevCatalogViewCounters first = dev.GetCounters();
 	EXPECT_EQ(first.WholeBuilds, 1u);
 	EXPECT_EQ(first.RulesResolved, 3u) << "the block may change any file's rule here";
@@ -383,9 +416,12 @@ TEST_F(DevCatalogViewTest, ACommitThatTouchesOneTypeMakesOneTableAndARuleFileMak
 	Tree->WriteProjectRules("FormatVersion: 1\nCook:\n  CookedTags: { CatalogTest.Gear: [ $Labels ] }\n");
 	ASSERT_TRUE(Registry->Flush(60.0));
 	ASSERT_EQ(Registry->GetRules().GetCookedTags().size(), 1u);
-	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), (std::vector<FString> { "/Project/Gear/A.frt", "/Project/Relics/Crown.frt", "/Project/Ruled/B.frt" }));
+	EXPECT_EQ(
+		PathsOf(IdsOf(*dev.GetView())),
+		(std::vector<FString> { "/Project/Gear/A.frt", "/Project/Relics/Crown.frt", "/Project/Ruled/B.frt" }));
 	EXPECT_EQ(dev.GetCounters().WholeBuilds, 2u);
-	EXPECT_NE(FindCatalogColumn(*FindCatalogTypeTable(*dev.GetView(), Types.Gear), "$Labels"), nullptr) << "a key the rule file lists now";
+	EXPECT_NE(FindCatalogColumn(*FindCatalogTypeTable(*dev.GetView(), Types.Gear), "$Labels"), nullptr)
+		<< "a key the rule file lists now";
 	EXPECT_EQ(dev.GetCounters().RulesResolved, 0u) << "no rule depends on the target any more";
 }
 
@@ -393,7 +429,8 @@ TEST_F(DevCatalogViewTest, ACommitThatTouchesOneTypeMakesOneTableAndARuleFileMak
 // as it was changes no record: the file's row alone says that its meta is another.
 TEST_F(DevCatalogViewTest, AMetaEditedAloneCountsWhereTheRuleDependsOnTheTarget)
 {
-	Tree->WriteProjectRules("FormatVersion: 1\nRules:\n"
+	Tree->WriteProjectRules(
+		"FormatVersion: 1\nRules:\n"
 		"  - { Match: \"/Project/Ruled/**\", Cook: Always, Targets: { Win64-D3D12: { Cook: Never }, Win64-Headless: { Cook: Never } } }\n");
 	Write("Gear/A.frt", "$type: CatalogTest.Gear\n");
 	Write("Ruled/B.frt", "$type: CatalogTest.Gear\n");
@@ -427,7 +464,8 @@ TEST_F(DevCatalogViewTest, AMetaEditedAloneCountsWhereTheRuleDependsOnTheTarget)
 	Rescan({ "/Project/Gear" });
 	const SDevCatalogViewCounters settled = dev.GetCounters();
 	EXPECT_EQ(PathsOf(IdsOf(*dev.GetView())), without);
-	EXPECT_EQ(dev.GetCounters().RulesResolved - settled.RulesResolved, 1u) << "a meta that was followed is not asked about again";
+	EXPECT_EQ(dev.GetCounters().RulesResolved - settled.RulesResolved, 1u)
+		<< "a meta that was followed is not asked about again";
 }
 
 // What a bundle lists changes with its members' Cook: alone, and the manager reads a bundle again only when its owner is listed.
@@ -440,7 +478,10 @@ TEST_F(DevCatalogViewTest, AMemberThatStopsShippingListsTheOwnerOfTheBundle)
 	Write("Other.frt", "$type: CatalogTest.LateHero\n");
 	StartRegistry();
 	CRegistryCatalog catalog(*Registry);
-	const auto idOf = [] (FStringView Relative) { return MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "dev-catalog-view", Relative), 0u }); };
+	const auto idOf = [] (FStringView Relative)
+	{
+		return MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "dev-catalog-view", Relative), 0u });
+	};
 	const auto members = [&]
 	{
 		std::vector<SAssetId64> ids;
@@ -463,7 +504,10 @@ TEST_F(DevCatalogViewTest, AMemberThatStopsShippingListsTheOwnerOfTheBundle)
 		Tree->WriteProjectContent("Relics/Crown.frt.meta", text.View());
 		Rescan({ "/Project/Relics" });
 	};
-	const auto lists = [] (const std::vector<SAssetId64>& Ids, SAssetId64 Id) { return std::count(Ids.begin(), Ids.end(), Id); };
+	const auto lists = [] (const std::vector<SAssetId64>& Ids, SAssetId64 Id)
+	{
+		return std::count(Ids.begin(), Ids.end(), Id);
+	};
 	const SAssetId64 owner = idOf("Hero.frt");
 	ASSERT_TRUE(catalog.Find(owner).has_value());
 	EXPECT_EQ(members(), std::vector<SAssetId64> { idOf("Relics/Crown.frt") });
@@ -489,13 +533,17 @@ TEST_F(DevCatalogViewTest, AMemberThatStopsShippingListsTheOwnerOfTheBundle)
 // that ships what the records hold already makes nothing stale.
 TEST_F(DevCatalogViewTest, ATypeThatRegistersWithNoCommitCounts)
 {
-	Write("Tables/Late.frt", "$type: frt.DataTable\n$rowType: CatalogTest.LateRow\nRows:\n  Orc: { Points: 3 }\n  Elf: { Points: 4 }\n");
-	std::optional<test::CScopedTestTypes> plain(std::in_place, std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<late::SPlainRow>() },
+	Write(
+		"Tables/Late.frt",
+		"$type: frt.DataTable\n$rowType: CatalogTest.LateRow\nRows:\n  Orc: { Points: 3 }\n  Elf: { Points: 4 }\n");
+	std::optional<test::CScopedTestTypes> plain(
+		std::in_place, std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<late::SPlainRow>() },
 		"Core-Test.LateRow");
 	ASSERT_TRUE(plain->IsRegistered());
 	StartRegistry();
 	const CDevCatalogView dev(*Registry);
-	const SAssetId64 table = MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "dev-catalog-view", "Tables/Late.frt"), 0u });
+	const SAssetId64 table =
+		MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "dev-catalog-view", "Tables/Late.frt"), 0u });
 	ASSERT_NE(FindCatalogRowTable(*dev.GetView(), table), nullptr);
 	EXPECT_FALSE(FindCatalogRowTable(*dev.GetView(), table)->bRowColumns);
 	const uint64 revision = Registry->GetRevision();
@@ -510,7 +558,8 @@ TEST_F(DevCatalogViewTest, ATypeThatRegistersWithNoCommitCounts)
 	ASSERT_NE(rows, nullptr);
 	EXPECT_TRUE(rows->bRowColumns);
 	EXPECT_EQ(rows->Columns.size(), 1u) << "$Name";
-	EXPECT_NE(dev.GetView()->Revision, viewRevision) << "the view says that its content changed, though the registry's did not";
+	EXPECT_NE(dev.GetView()->Revision, viewRevision)
+		<< "the view says that its content changed, though the registry's did not";
 
 	// A type with a cooked key that nothing is of.
 	const uint32 wholeBuilds = dev.GetCounters().WholeBuilds;
@@ -534,7 +583,8 @@ TEST_F(DevCatalogViewTest, TheCatalogKnowsFromTheRuleFileThatThePackageHasNoPath
 
 TEST_F(DevCatalogViewTest, ValidateReportsAPrimaryAssetOutsideItsTypesDirectories)
 {
-	Tree->WriteProjectRules("FormatVersion: 1\nPrimaryAssetTypes:\n  - { Type: CatalogTest.Relic, Directories: [ \"/Project/Relics/**\", \"/Project/Old/**\" ] }\n");
+	Tree->WriteProjectRules(
+		"FormatVersion: 1\nPrimaryAssetTypes:\n  - { Type: CatalogTest.Relic, Directories: [ \"/Project/Relics/**\", \"/Project/Old/**\" ] }\n");
 	Write("Relics/Crown.frt", "$type: CatalogTest.Relic\n");
 	Write("Old/Shard.frt", "$type: CatalogTest.Relic\n");
 	Write("Stray/Idol.frt", "$type: CatalogTest.Relic\n");
@@ -549,7 +599,9 @@ TEST_F(DevCatalogViewTest, ValidateReportsAPrimaryAssetOutsideItsTypesDirectorie
 	ASSERT_EQ(problems.size(), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
 	EXPECT_EQ(problems[0].Subject, "/Project/Stray/Idol.frt");
 	EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
-	EXPECT_EQ(problems[0].Message, "a CatalogTest.Relic is expected in \"/Project/Relics/**\", \"/Project/Old/**\" (PrimaryAssetTypes, Config/Assets.yml:3): "
+	EXPECT_EQ(
+		problems[0].Message,
+		"a CatalogTest.Relic is expected in \"/Project/Relics/**\", \"/Project/Old/**\" (PrimaryAssetTypes, Config/Assets.yml:3): "
 		"move the file there, or add its folder to Directories");
 	// It ships like any other: the directories are a hint without a Cook:.
 	const CDevCatalogView dev(*Registry);

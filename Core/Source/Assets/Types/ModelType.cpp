@@ -84,14 +84,18 @@ template <typename T>
 		return FString();
 	}
 	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(type);
-	return FString::Format("an asset of type {}, not {}", info != nullptr ? info->Name : FStringView("an unregistered type"),
+	return FString::Format(
+		"an asset of type {}, not {}", info != nullptr ? info->Name : FStringView("an unregistered type"),
 		reflect::TTypeTraits<T>::Name);
 }
 
 [[nodiscard]] FString DescribeImport (uint32 Index, const SCookedImport& Import)
 {
-	return FString::Format("import {}: {}, sub-id {:016x}", Index, Import.Guid.IsValid() ? Import.Guid.ToString() : FString("this asset"), Import.SubId);
+	return FString::Format(
+		"import {}: {}, sub-id {:016x}", Index, Import.Guid.IsValid() ? Import.Guid.ToString() : FString("this asset"),
+		Import.SubId);
 }
+
 
 // Finalize's imports, resolved as authored (decision 22) and taken through FindSlot (decision 2).
 class CImportResolver
@@ -99,8 +103,7 @@ class CImportResolver
 public:
 	explicit CImportResolver (const SFinalizeContext& InContext) noexcept
 		: Context(InContext)
-	{
-	}
+	{}
 
 	// The canonical id Import names, or invalid when none can be known.
 	[[nodiscard]] SAssetId64 Resolve (const SCookedImport& Import)
@@ -142,6 +145,7 @@ private:
 	bool bSelfKnown = false;
 };
 
+
 class CModelType final : public IAssetType
 {
 public:
@@ -152,9 +156,9 @@ public:
 		Info.Runtime = this;
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
 
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
 	{
 		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
 		{
@@ -162,7 +166,8 @@ public:
 		}
 		if (In.Chunks.size() != 1u)
 		{
-			return FailDecode(Out, FString::Format("{} bulk chunk(s) were read, a model has none", In.Chunks.size() - 1u));
+			return FailDecode(
+				Out, FString::Format("{} bulk chunk(s) were read, a model has none", In.Chunks.size() - 1u));
 		}
 		SCookedModel model;
 		FString error;
@@ -179,7 +184,8 @@ public:
 				return FailDecode(Out, FString("no heap to decode into"));
 			}
 			const uint64 bytes = materialCount * sizeof(SMaterialHandle);
-			handles = In.Heap->Allocate(bytes, 16u, SAssetHeapTag { EAssetHeapClass::Decode, In.Tag.AssetType, In.Tag.LoadSet });
+			handles = In.Heap->Allocate(
+				bytes, 16u, SAssetHeapTag { EAssetHeapClass::Decode, In.Tag.AssetType, In.Tag.LoadSet });
 			if (!handles.IsValid())
 			{
 				return FailDecode(Out, FString::Format("no memory for the model's {} material handles", materialCount));
@@ -194,7 +200,7 @@ public:
 		return EDecodeResult::Ok;
 	}
 
-	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		if (In.Blocks.size() != DecodedBlockCount || !In.Blocks[HeaderBlock].IsValid())
 		{
@@ -221,11 +227,15 @@ public:
 		const HAsset mesh = imports.FindSlot(meshImport);
 		if (!mesh.IsValid())
 		{
-			return FailFinalize(Context, FString::Format("its mesh ({}) is no asset this load holds", DescribeImport(model.MeshImport, meshImport)));
+			return FailFinalize(
+				Context,
+				FString::Format(
+					"its mesh ({}) is no asset this load holds", DescribeImport(model.MeshImport, meshImport)));
 		}
 		if (FString wrong = DescribeWrongType<graphics::SMesh>(mesh); !wrong.IsEmpty())
 		{
-			return FailFinalize(Context, FString::Format("its mesh ({}) is {}", DescribeImport(model.MeshImport, meshImport), wrong));
+			return FailFinalize(
+				Context, FString::Format("its mesh ({}) is {}", DescribeImport(model.MeshImport, meshImport), wrong));
 		}
 		if (materialCount != 0u)
 		{
@@ -234,10 +244,14 @@ public:
 			{
 				const SCookedImport& import = model.Imports[model.MaterialImports[i]];
 				const HAsset material = imports.FindSlot(import);
-				if (FString wrong = material.IsValid() ? DescribeWrongType<graphics::SMaterial>(material) : FString(); !wrong.IsEmpty())
+				if (FString wrong = material.IsValid() ? DescribeWrongType<graphics::SMaterial>(material) : FString();
+					!wrong.IsEmpty())
 				{
 					std::memset(handles, 0, static_cast<size_t>(materialCount * sizeof(SMaterialHandle)));
-					return FailFinalize(Context, FString::Format("its material {} ({}) is {}", i, DescribeImport(model.MaterialImports[i], import), wrong));
+					return FailFinalize(
+						Context,
+						FString::Format(
+							"its material {} ({}) is {}", i, DescribeImport(model.MaterialImports[i], import), wrong));
 				}
 				handles[i] = SMaterialHandle { material };
 			}
@@ -251,7 +265,7 @@ public:
 		return EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, SUnloadContext& /*Context*/) const override
+	virtual void Unload (void* Payload, SUnloadContext& /*Context*/) const override
 	{
 		if (Payload == nullptr)
 		{
@@ -262,7 +276,10 @@ public:
 		memory::DestroyUnmanaged(model);
 	}
 
-	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	virtual const void* GetPlaceholder (
+		EPlaceholder /*Kind*/,
+		reflect::TypeId /*Type*/,
+		reflect::TypeId /*RowType*/) const override
 	{
 		// Loading and Failed alike, a model with no mesh and no material (decision 36): it draws nothing.
 		static const graphics::SRenderModel placeholder {};
@@ -270,11 +287,13 @@ public:
 	}
 
 	// CpuData: a model holds no GPU data (its mesh does).
-	IResidencyPool* GetPool () const override { return nullptr; }
+	virtual IResidencyPool* GetPool () const override { return nullptr; }
 
-	uint64 GetReloadCost (const void* Payload) const override
+	virtual uint64 GetReloadCost (const void* Payload) const override
 	{
-		return Payload != nullptr ? uint64 { static_cast<const graphics::SRenderModel*>(Payload)->Materials.size() } * sizeof(SMaterialHandle) : 0u;
+		return Payload != nullptr
+			? uint64 { static_cast<const graphics::SRenderModel*>(Payload)->Materials.size() } * sizeof(SMaterialHandle)
+			: 0u;
 	}
 
 private:

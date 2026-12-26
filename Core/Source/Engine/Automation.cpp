@@ -41,6 +41,7 @@ bool HasAutomationKeys (const config::CConfig& Config)
 }
 }
 
+
 bool CAutomation::IsScriptedRun (const config::CConfig& Config)
 {
 	return HasAutomationKeys(Config) || Config.Get("Editor", "SmokeTest", false);
@@ -51,10 +52,14 @@ bool CAutomation::IsDeterministicStreaming (const config::CConfig& Config)
 	return HasAutomationKeys(Config) && Config.Get("Automation", "DeterministicStreaming", true);
 }
 
-bool CAutomation::IsScratchEditRun (const config::CConfig& Config, const std::filesystem::path& ProjectDir, const std::filesystem::path& EngineDir)
+bool CAutomation::IsScratchEditRun (
+	const config::CConfig& Config,
+	const std::filesystem::path& ProjectDir,
+	const std::filesystem::path& EngineDir)
 {
 #if FRT_WITH_DEV_TOOLS
-	if (!Config.Get("Editor", "SmokeTest", false) || !Config.Get("Editor", "SmokeTestEdits", false) || ProjectDir.empty() || EngineDir.empty())
+	if (!Config.Get("Editor", "SmokeTest", false) || !Config.Get("Editor", "SmokeTestEdits", false)
+		|| ProjectDir.empty() || EngineDir.empty())
 	{
 		return false;
 	}
@@ -64,7 +69,8 @@ bool CAutomation::IsScratchEditRun (const config::CConfig& Config, const std::fi
 	{
 		return false;   // the engine's own shaders (CEngine::StartUp ignores a ShaderRoot that is no directory)
 	}
-	return !platform::IsAtOrBelowResolved(ProjectDir, EngineDir) && !platform::IsAtOrBelowResolved(*shaderRoot, EngineDir);
+	return !platform::IsAtOrBelowResolved(ProjectDir, EngineDir)
+		&& !platform::IsAtOrBelowResolved(*shaderRoot, EngineDir);
 #else
 	// No [Render] ShaderRoot: the shaders are the engine's, which the smoke test never edits.
 	(void)Config;
@@ -76,10 +82,14 @@ bool CAutomation::IsScratchEditRun (const config::CConfig& Config, const std::fi
 
 void CAutomation::ApplyScriptedRunRules (config::CConfig& Config)
 {
-	ApplyScriptedRunRules(Config, paths::HasProject() ? paths::GetProjectDir() : std::filesystem::path(), paths::GetEngineDir());
+	ApplyScriptedRunRules(
+		Config, paths::HasProject() ? paths::GetProjectDir() : std::filesystem::path(), paths::GetEngineDir());
 }
 
-void CAutomation::ApplyScriptedRunRules (config::CConfig& Config, const std::filesystem::path& ProjectDir, const std::filesystem::path& EngineDir)
+void CAutomation::ApplyScriptedRunRules (
+	config::CConfig& Config,
+	const std::filesystem::path& ProjectDir,
+	const std::filesystem::path& EngineDir)
 {
 	Config.SetOverride("Assets", "Watch", "0");
 	// Never /Engine, wherever the project is.
@@ -116,7 +126,8 @@ void CAutomation::Configure (CEngine& Engine, const CWorldScene& World)
 	bCaptureHdr = Config.Get("Automation", "CaptureHdr", true);
 	const FString capturePath = Config.Get("Automation", "CapturePath", "");
 	CapturePath = capturePath.IsEmpty() ? (paths::GetCaptureDir() / "automation") : capturePath.ToPath();
-	bActive = CaptureFrame >= 0 || ExitFrame >= 0 || bMotion || TimeOfDayFrame >= 0 || Config.Get("Automation", "ReloadGameModuleAtFrame", -1) >= 0;
+	bActive = CaptureFrame >= 0 || ExitFrame >= 0 || bMotion || TimeOfDayFrame >= 0
+		|| Config.Get("Automation", "ReloadGameModuleAtFrame", -1) >= 0;
 	// The engine applied the scripted-run rules at start-up from the same keys.
 	frt_assert(!bActive || HasAutomationKeys(Config));
 
@@ -143,7 +154,7 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 		const Vector3f rot = World.Camera.Transform.GetRotation();
 		const XMMATRIX rotM = XMMatrixRotationRollPitchYaw(rot.x, rot.y, rot.z);
 		const XMVECTOR local = XMLoadFloat3(reinterpret_cast<const XMFLOAT3*>(&CameraMove));
-		Vector3f worldMove{};
+		Vector3f worldMove {};
 		XMStoreFloat3(reinterpret_cast<XMFLOAT3*>(&worldMove), XMVector3TransformNormal(local, rotM));
 		World.Camera.Transform.MoveBy(worldMove);
 		World.Camera.Transform.SetRotation(rot + CameraTurn);
@@ -163,7 +174,9 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 			+ (geometry != nullptr ? geometry->GetStats().ReportTimeouts : 0u);
 		if (timeouts > SeenReportTimeouts)
 		{
-			std::fprintf(stderr, "[automation] error: GPU writes not reported in time at frame %llu (%u batch(es)); the run fails\n",
+			std::fprintf(
+				stderr,
+				"[automation] error: GPU writes not reported in time at frame %llu (%u batch(es)); the run fails\n",
 				static_cast<unsigned long long>(frame), timeouts);
 			std::fflush(stderr);
 			ExitFrame = -1;
@@ -181,23 +194,27 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 			bCaptureRequested = true;
 			const Vector3f camPos = World.Camera.Transform.GetTranslation();
 			const Vector3f camRot = World.Camera.Transform.GetRotation();
-			std::printf("[automation] capture requested at frame %llu (%u spp accumulated) camera %.6f,%.6f,%.6f rotation %.6f,%.6f,%.6f\n",
-				static_cast<unsigned long long>(frame), View->GetAccumulatedSamples(),
-				camPos.x, camPos.y, camPos.z, camRot.x, camRot.y, camRot.z);
+			std::printf(
+				"[automation] capture requested at frame %llu (%u spp accumulated) camera %.6f,%.6f,%.6f rotation %.6f,%.6f,%.6f\n",
+				static_cast<unsigned long long>(frame), View->GetAccumulatedSamples(), camPos.x, camPos.y, camPos.z,
+				camRot.x, camRot.y, camRot.z);
 			std::fflush(stdout);
 		}
 		else if (frame >= CaptureFrame + CaptureTimeoutFrames)
 		{
-			std::fprintf(stderr, "[automation] error: textures still streaming or assets still loading (the asset manager is not idle) at "
-				"frame %llu, %lld frames past CaptureFrame; no capture written\n", static_cast<unsigned long long>(frame),
-				static_cast<long long>(CaptureTimeoutFrames));
+			std::fprintf(
+				stderr,
+				"[automation] error: textures still streaming or assets still loading (the asset manager is not idle) at "
+				"frame %llu, %lld frames past CaptureFrame; no capture written\n",
+				static_cast<unsigned long long>(frame), static_cast<long long>(CaptureTimeoutFrames));
 			std::fflush(stderr);
 			bCaptureRequested = true;
 			ExitFrame = -1;
 			Engine.RequestQuit(1);
 		}
 	}
-	if (View && renderer && ProfileFrames > 0 && ExitFrame >= 0 && frame >= ExitFrame - ProfileFrames && frame < ExitFrame)
+	if (View && renderer && ProfileFrames > 0 && ExitFrame >= 0 && frame >= ExitFrame - ProfileFrames
+		&& frame < ExitFrame)
 	{
 		for (const profiler::SGpuScopeResult& r : renderer->GetGpuProfiler().GetLastResults())
 		{
@@ -227,11 +244,16 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 	{
 		static_assert(profiler::RC_Count == 13u, "the counters line names every ray counter: add the new one to it");
 		const profiler::SRayCounters& counters = renderer->GetRayCounters().GetLastTotals();
-		const auto value = [&counters] (profiler::ERayCounter Counter) { return static_cast<unsigned long long>(counters.Values[Counter]); };
-		std::printf("[profile] counters primary=%llu bounce=%llu sun_shadow=%llu sky_attempted=%llu portal_pass=%llu portal_rej=%llu "
+		const auto value = [&counters] (profiler::ERayCounter Counter)
+		{
+			return static_cast<unsigned long long>(counters.Values[Counter]);
+		};
+		std::printf(
+			"[profile] counters primary=%llu bounce=%llu sun_shadow=%llu sky_attempted=%llu portal_pass=%llu portal_rej=%llu "
 			"reached_sky=%llu blocked=%llu portal_tests=%llu other_shadow=%llu escaped=%llu rr_terminated=%llu invalid_samples=%llu\n",
-			value(profiler::RC_Primary), value(profiler::RC_Bounce), value(profiler::RC_SunShadow), value(profiler::RC_SkyShadowAttempted),
-			value(profiler::RC_SkyShadowPortalPass), value(profiler::RC_SkyShadowPortalRej), value(profiler::RC_SkyShadowReachedSky),
+			value(profiler::RC_Primary), value(profiler::RC_Bounce), value(profiler::RC_SunShadow),
+			value(profiler::RC_SkyShadowAttempted), value(profiler::RC_SkyShadowPortalPass),
+			value(profiler::RC_SkyShadowPortalRej), value(profiler::RC_SkyShadowReachedSky),
 			value(profiler::RC_SkyShadowBlocked), value(profiler::RC_PortalTests), value(profiler::RC_OtherShadow),
 			value(profiler::RC_Escaped), value(profiler::RC_RussianRoulette), value(profiler::RC_InvalidSample));
 		std::fflush(stdout);
@@ -246,7 +268,8 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 	{
 		for (const auto& e : Profile)
 		{
-			std::printf("[profile] %-28s %8.3f ms\n", e.first.CStr(), e.second.second ? e.second.first / e.second.second : 0.0);
+			std::printf(
+				"[profile] %-28s %8.3f ms\n", e.first.CStr(), e.second.second ? e.second.first / e.second.second : 0.0);
 		}
 		if (CpuFrames > 0u)
 		{

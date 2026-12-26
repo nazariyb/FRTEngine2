@@ -15,6 +15,7 @@
 
 using namespace frt;
 
+
 namespace
 {
 /** Counts construction and destruction so leaks and double-destroys are visible. */
@@ -34,10 +35,26 @@ struct STracked
 	FString Value;
 
 	STracked () { ++LiveCount; }
-	explicit STracked (FString InValue) : Value(std::move(InValue)) { ++LiveCount; }
 
-	STracked (const STracked& Other) : Value(Other.Value) { ++LiveCount; ++CopyCount; }
-	STracked (STracked&& Other) noexcept : Value(std::move(Other.Value)) { ++LiveCount; ++MoveCount; }
+	explicit STracked (FString InValue)
+		: Value(std::move(InValue))
+	{
+		++LiveCount;
+	}
+
+	STracked (const STracked& Other)
+		: Value(Other.Value)
+	{
+		++LiveCount;
+		++CopyCount;
+	}
+
+	STracked (STracked&& Other) noexcept
+		: Value(std::move(Other.Value))
+	{
+		++LiveCount;
+		++MoveCount;
+	}
 
 	STracked& operator= (const STracked& Other)
 	{
@@ -55,6 +72,7 @@ struct STracked
 
 	~STracked () { --LiveCount; }
 };
+
 
 static_assert(!std::is_trivially_copyable_v<STracked>, "STracked must exercise the non-trivial path");
 static_assert(std::is_trivially_copyable_v<int>, "int must exercise the trivial path");
@@ -79,8 +97,7 @@ TEST(TArrayNonTrivial, GrowthPreservesContents)
 
 		for (uint32 i = 0u; i < 200u; ++i)
 		{
-			EXPECT_EQ(arr[i].Value, test::HeapText(i))
-				<< "element " << i << " did not survive relocation";
+			EXPECT_EQ(arr[i].Value, test::HeapText(i)) << "element " << i << " did not survive relocation";
 		}
 	}
 

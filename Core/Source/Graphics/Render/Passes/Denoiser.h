@@ -3,10 +3,12 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RenderSettings.h"
 
+
 namespace frt::config
 {
 class CConfig;
 }
+
 
 namespace frt::graphics
 {
@@ -40,6 +42,7 @@ namespace frt::graphics
  *      recurrent) and applies the anti-lag significance test pooled over 5x5 tiles.
  */
 
+
 struct SDenoiserInputs
 {
 	rhi::SGpuTexture* Diffuse = nullptr;
@@ -47,8 +50,9 @@ struct SDenoiserInputs
 	rhi::SGpuTexture* NormalRoughness = nullptr;
 	rhi::SGpuTexture* ViewZ = nullptr;
 	rhi::SGpuTexture* MotionVectors = nullptr;
-	bool bResetHistory = false;          // camera cut / settings change
+	bool bResetHistory = false;   // camera cut / settings change
 };
+
 
 class FRT_CORE_API CDenoiser
 {

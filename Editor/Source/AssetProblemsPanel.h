@@ -16,6 +16,7 @@ namespace frt
 class CEngine;
 }
 
+
 namespace frt::jobs
 {
 class CWorkerPool;
@@ -25,6 +26,7 @@ class CWorkerPool;
 namespace frt::editor
 {
 class CAssetsPanel;
+
 
 /**
  * The Asset problems panel (design §12.8, M4's H4; edits [14], [18], [33]): every problem `validate` would list, over every
@@ -86,26 +88,40 @@ private:
 		std::atomic<bool> bFinished = false;   // its callable is gone (run, or dropped by a drain)
 		std::vector<assets::SProblemEntry> Entries;
 		uint64 Revision = 0u;
-		uint64 Changes = 0u;       // SAssetRepairsStats::Changes when its view was taken
-		uint64 MadeMs = 0u;        // GetLifecycleNowMs then
+		uint64 Changes = 0u;   // SAssetRepairsStats::Changes when its view was taken
+		uint64 MadeMs = 0u;    // GetLifecycleNowMs then
 		double Milliseconds = 0.0;
 	};
+
 
 	// Sets bFinished when the work callable dies, run or dropped.
 	struct SFinishGuard
 	{
 		std::shared_ptr<SJob> Job;
-		SFinishGuard (std::shared_ptr<SJob> InJob) : Job(std::move(InJob)) {}
+
+		SFinishGuard (std::shared_ptr<SJob> InJob)
+			: Job(std::move(InJob))
+		{}
+
 		SFinishGuard (SFinishGuard&& Other) noexcept = default;
 		SFinishGuard& operator= (SFinishGuard&&) = delete;
-		~SFinishGuard () { if (Job) { Job->bFinished.store(true, std::memory_order_release); } }
+
+		~SFinishGuard ()
+		{
+			if (Job)
+			{
+				Job->bFinished.store(true, std::memory_order_release);
+			}
+		}
 	};
+
 
 	struct SRow
 	{
 		uint32 Group = 0u;
-		int32 Entry = -1;    // -1: the group's header
+		int32 Entry = -1;   // -1: the group's header
 	};
+
 
 	void StartRefresh (CEngine& Engine, bool bUrgent);
 	// Starts a list when one is due (see the class comment).
@@ -124,18 +140,18 @@ private:
 	std::vector<assets::SProblemGroup> Groups;
 	std::vector<SRow> Rows;
 	std::vector<FString> Types;
-	std::set<FString> Collapsed;             // assets whose group is folded
+	std::set<FString> Collapsed;   // assets whose group is folded
 	assets::SProblemFilter Filter;
 	assets::SValidationCounts Counts;
 	std::shared_ptr<SJob> Job;
-	jobs::CWorkerPool* Pool = nullptr;       // the job's, for ShutDown
-	uint64 CancelGroup = 0u;                 // the panel's jobs, cancelled by ShutDown
+	jobs::CWorkerPool* Pool = nullptr;   // the job's, for ShutDown
+	uint64 CancelGroup = 0u;             // the panel's jobs, cancelled by ShutDown
 	uint64 RanAt = NeverRan;
-	uint64 ListChanges = 0u;                 // the list's SAssetRepairsStats::Changes
-	uint64 ListMs = 0u;                      // when the list's view was taken (GetLifecycleNowMs)
-	uint64 FixItsChanges = ~0ull;            // the Changes FixIts were asked at
+	uint64 ListChanges = 0u;        // the list's SAssetRepairsStats::Changes
+	uint64 ListMs = 0u;             // when the list's view was taken (GetLifecycleNowMs)
+	uint64 FixItsChanges = ~0ull;   // the Changes FixIts were asked at
 	uint32 RowsDrawn = 0u;
-	double RefreshedAt = -1.0e9;             // ImGui time of the last start
+	double RefreshedAt = -1.0e9;   // ImGui time of the last start
 	double Milliseconds = 0.0;
 	bool bRefreshRequested = false;
 	bool bRowsDirty = true;

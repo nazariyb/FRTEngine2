@@ -62,12 +62,17 @@ namespace
  * or byte order, or whose tables do not fit its chunk, is false with that reader's reason, as is a chunk that cannot be
  * read.
  */
-bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChunkDesc& Header, std::vector<SAssetId>& Out, FString& OutError)
+bool ReadHeaderImports (
+	const std::filesystem::path& ChunkFile,
+	const SCookedChunkDesc& Header,
+	std::vector<SAssetId>& Out,
+	FString& OutError)
 {
 	Out.clear();
 	std::vector<uint8> stored(Header.StoredSize);
 	platform::CBlockingFileReader reader;
-	if (!reader.Open(ChunkFile, &OutError) || (Header.StoredSize > 0u && !reader.ReadExactAt(Header.Offset, stored, &OutError)))
+	if (!reader.Open(ChunkFile, &OutError)
+		|| (Header.StoredSize > 0u && !reader.ReadExactAt(Header.Offset, stored, &OutError)))
 	{
 		return false;
 	}
@@ -78,7 +83,8 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 		inflated = compression::DecompressZstd(stored, Header.RawSize);
 		if (!inflated)
 		{
-			OutError = FString::Format("its Header's {} stored bytes are no zstd frame of {} bytes", Header.StoredSize, Header.RawSize);
+			OutError = FString::Format(
+				"its Header's {} stored bytes are no zstd frame of {} bytes", Header.StoredSize, Header.RawSize);
 			return false;
 		}
 	}
@@ -119,7 +125,10 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
  * tell these apart, so the text names all three. A model's glTF-native `mesh:<name>` entry is built only under `Hierarchy: Preserve`: under Flatten the
  * model's one built mesh is `mesh:#flat` (decision 9). Any other such sub-asset gets the generic reason.
  */
-[[nodiscard]] FString DescribeUnbuiltSubAsset (const CRegistryView& View, const SAssetData& Owner, const SAssetData& Sub)
+[[nodiscard]] FString DescribeUnbuiltSubAsset (
+	const CRegistryView& View,
+	const SAssetData& Owner,
+	const SAssetData& Sub)
 {
 	const FStringView label = Sub.Name;
 	if (HasAnyFlags(Sub.Flags, ERecordFlags::NoBuild))
@@ -129,20 +138,24 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 	if (Owner.AssetType == EAssetTypeIndex::Model && label.StartsWith("image:"))
 	{
 		FString file;
-		View.ForEachDependency(Sub.Record, EDepFlags::Build | EDepFlags::Path, EDepFlags {}, [&] (const SDependencyView& Edge)
+		View.ForEachDependency(
+			Sub.Record, EDepFlags::Build | EDepFlags::Path, EDepFlags {}, [&] (const SDependencyView& Edge)
 		{
 			SAssetData target;
 			if (file.IsEmpty())
 			{
-				file = Edge.To.IsValid() && View.GetRecord(Edge.To, target) ? target.MountPath : FString(Edge.TargetPath);
+				file =
+					Edge.To.IsValid() && View.GetRecord(Edge.To, target) ? target.MountPath : FString(Edge.TargetPath);
 			}
 		});
 		if (!file.IsEmpty())
 		{
 			return FString::Format("reference the image file {} (its texture record)", file);
 		}
-		return FString::Format("{} has no build: an image embedded in the model that no built material uses or that is no PNG or JPEG, or a "
-			"file no importer claims", label);
+		return FString::Format(
+			"{} has no build: an image embedded in the model that no built material uses or that is no PNG or JPEG, or a "
+			"file no importer claims",
+			label);
 	}
 	if (Owner.AssetType == EAssetTypeIndex::Model && label.StartsWith("mesh:") && label != FStringView(FlatMeshLabel))
 	{
@@ -187,7 +200,11 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 	return binary::CompareBytes(A, B) < 0;
 }
 
-[[nodiscard]] SDiagnostic MakeProblem (uint32 Code, FStringView Subject, FStringView Message, FStringView FieldPath = {})
+[[nodiscard]] SDiagnostic MakeProblem (
+	uint32 Code,
+	FStringView Subject,
+	FStringView Message,
+	FStringView FieldPath = {})
 {
 	SDiagnostic diagnostic;
 	diagnostic.Severity = ESeverity::Error;
@@ -198,7 +215,9 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 	return diagnostic;
 }
 
-[[nodiscard]] SBuildServiceCounters Subtract (const SBuildServiceCounters& After, const SBuildServiceCounters& Before) noexcept
+[[nodiscard]] SBuildServiceCounters Subtract (
+	const SBuildServiceCounters& After,
+	const SBuildServiceCounters& Before) noexcept
 {
 	SBuildServiceCounters out;
 	out.Steps = After.Steps - Before.Steps;
@@ -237,6 +256,7 @@ std::filesystem::path WithSuffix (const std::filesystem::path& Path, FStringView
 	return platform::Stat(Path).has_value();
 }
 
+
 // One cooked asset as the cook carries it.
 struct SCookAsset
 {
@@ -249,18 +269,24 @@ struct SCookAsset
 	SChunkFileResult Chunks;
 };
 
+
 /**
  * What a package's ForEachBundleMember answers of a primary asset: the direct members of its bundles that the cook has, by
  * the ids it has them under, a row as its table. IsCooked says which those are. A member left out is said, once: the author
  * may have meant it to ship.
  */
-[[nodiscard]] std::vector<SCookedBundleDesc> CollectBundles (const CRegistryView& View, const SAssetData& Asset, TFunctionRef<bool (uint64 Id)> IsCooked)
+[[nodiscard]] std::vector<SCookedBundleDesc> CollectBundles (
+	const CRegistryView& View,
+	const SAssetData& Asset,
+	TFunctionRef<bool(uint64 Id)> IsCooked)
 {
 	std::vector<SCookedBundleDesc> bundles;
 	std::vector<std::tuple<FStringView, uint64, FStringView>> said;   // the bundle, the id, and the path where there is no id
 	View.ForEachBundleMember(Asset.Record, [&] (const SBundleMemberView& Member)
 	{
-		auto bundle = std::find_if(bundles.begin(), bundles.end(), [&Member] (const SCookedBundleDesc& Bundle) { return EqualPortable(Bundle.Name, Member.Bundle); });
+		auto bundle = std::find_if(
+			bundles.begin(), bundles.end(),
+			[&Member] (const SCookedBundleDesc& Bundle) { return EqualPortable(Bundle.Name, Member.Bundle); });
 		if (bundle == bundles.end())
 		{
 			bundle = bundles.insert(bundles.end(), SCookedBundleDesc { FString(Member.Bundle), {} });
@@ -277,23 +303,29 @@ struct SCookAsset
 		{
 			bundle->Members.push_back(SAssetId64 { id });
 		}
-		else if (const std::tuple line(Member.Bundle, id, Member.TargetId.IsValid() ? FStringView() : Member.TargetPath);
+		else if (const std::tuple line(
+				Member.Bundle, id, Member.TargetId.IsValid() ? FStringView() : Member.TargetPath);
 			std::find(said.begin(), said.end(), line) == said.end())
 		{
 			said.push_back(line);
 			if (Member.To.IsValid())
 			{
-				log::Info(log::Assets, "the cook of {}: bundle {} leaves out {}, which the cook does not ship", Asset.MountPath, Member.Bundle, target.MountPath);
+				log::Info(
+					log::Assets, "the cook of {}: bundle {} leaves out {}, which the cook does not ship",
+					Asset.MountPath, Member.Bundle, target.MountPath);
 			}
 			else
 			{
-				log::Warning(log::Assets, "the cook of {}: bundle {} leaves out {}, which names no asset", Asset.MountPath, Member.Bundle,
+				log::Warning(
+					log::Assets, "the cook of {}: bundle {} leaves out {}, which names no asset", Asset.MountPath,
+					Member.Bundle,
 					Member.TargetPath.IsEmpty() ? FormatLedgerId(Member.TargetId) : FString(Member.TargetPath));
 			}
 		}
 	});
 	return bundles;
 }
+
 
 // The failures, with --keep-going's rule: keep collecting, or stop at the first.
 class CProblems
@@ -351,9 +383,12 @@ SCookResult RunCook (const SCookDesc& Desc)
 		result.bSucceeded = !problems.Any();
 		return std::move(result);
 	};
-	const auto moveDirectory = [&options] (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
+	const auto moveDirectory =
+		[&options] (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
 	{
-		return options.MoveForTest != nullptr ? options.MoveForTest(From, To, OutError) : platform::MoveFolderNoReplace(From, To, OutError);
+		return options.MoveForTest != nullptr
+			? options.MoveForTest(From, To, OutError)
+			: platform::MoveFolderNoReplace(From, To, OutError);
 	};
 
 	// 0. A cook that ended between its two moves (step 11: a crash, a restore that failed) left the last good cook only in
@@ -365,8 +400,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 			FString error;
 			if (!moveDirectory(old, Desc.OutputDir, &error))
 			{
-				problems.Add(MakeProblem(0u, FString::FromPath(old), FString::Format("the last good cook cannot be moved back to {}: {}",
-					FString::FromPath(Desc.OutputDir), error)));
+				problems.Add(MakeProblem(
+					0u, FString::FromPath(old),
+					FString::Format(
+						"the last good cook cannot be moved back to {}: {}", FString::FromPath(Desc.OutputDir),
+						error)));
 				return finish();
 			}
 		}
@@ -396,10 +434,13 @@ SCookResult RunCook (const SCookDesc& Desc)
 				case ECookMembership::TargetExcluded:
 				{
 					const bool bTarget = Member.Membership == ECookMembership::TargetExcluded;
-					result.Report.Excluded.push_back(SCookReportExcluded { data.MountPath, FString(GetAssetTypeName(data.AssetType)), Member.Reason });
+					result.Report.Excluded.push_back(SCookReportExcluded {
+						data.MountPath, FString(GetAssetTypeName(data.AssetType)), Member.Reason
+					});
 					excluded.emplace(data.Id64.Value, bTarget ? "target:" + Member.Reason : std::move(Member.Reason));
 					if (!data.Record.IsSubEntry()
-						&& (bTarget || importers::IsLegacyInputMapPath(data.MountPath) || importers::IsLegacyInputActionPath(data.MountPath)))
+						&& (bTarget || importers::IsLegacyInputMapPath(data.MountPath)
+							|| importers::IsLegacyInputActionPath(data.MountPath)))
 					{
 						unshippedFiles.push_back(record);
 					}
@@ -418,7 +459,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 					asset.Data = std::move(data);
 					asset.Rule = rule;
 					asset.Instigator = rule.Rule == ECookRule::Always ? FString::Format("Always ({})", rule.Source)
-						: rule.Rule == ECookRule::DevelopmentOnly ? FString("DevelopmentOnly (--development-content)") : FString("AllIncluded");
+						: rule.Rule == ECookRule::DevelopmentOnly ? FString("DevelopmentOnly (--development-content)")
+						: FString("AllIncluded");
 					return;
 				}
 			}
@@ -436,8 +478,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 		const SAssetData& data = assets[i].Data;
 		if (const auto [it, bAdded] = byId.emplace(data.Id64.Value, i); !bAdded)
 		{
-			problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}", assets[it->second].Data.MountPath,
-				data.MountPath, data.Id64.Value)));
+			problems.Add(MakeProblem(
+				Cook002, data.MountPath,
+				FString::Format(
+					"{} and {} have one SAssetId64 {:016x}", assets[it->second].Data.MountPath, data.MountPath,
+					data.Id64.Value)));
 		}
 	}
 
@@ -496,7 +541,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 	{
 		const FString& from = asset.Data.MountPath;
 		const SRecordId fromFile = asset.Record.IsSubEntry() ? view.GetOwner(asset.Record) : asset.Record;
-		view.ForEachDependency(asset.Record, EDepFlags {}, EDepFlags::EditorOnly | EDepFlags::Build, [&] (const SDependencyView& Edge)
+		view.ForEachDependency(
+			asset.Record, EDepFlags {}, EDepFlags::EditorOnly | EDepFlags::Build, [&] (const SDependencyView& Edge)
 		{
 			if (Edge.bCompanion)
 			{
@@ -513,8 +559,12 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				if (!bJudgedBySub)
 				{
-					problems.Add(MakeProblem(Cook001, from, FString::Format("{} → {}{}{} → {}: {}", asset.Instigator, from, field.IsEmpty() ? "" : ".",
-						field, Target, Reason), field));
+					problems.Add(MakeProblem(
+						Cook001, from,
+						FString::Format(
+							"{} → {}{}{} → {}: {}", asset.Instigator, from, field.IsEmpty() ? "" : ".", field, Target,
+							Reason),
+						field));
 				}
 			};
 			if (HasAnyFlags(Edge.Flags, EDepFlags::Unresolved) || !Edge.To.IsValid())
@@ -550,7 +600,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 				// model's import of its mesh:#flat or of a material it builds, a SubAssets.Remap naming a sibling material in
 				// an imported one's place - is a hard dependency all the same, so a package's request of the model pins what
 				// dev's does. A row edge names its own table; a sibling the cook leaves out adds none (step 8 judges the import).
-				if (!bRow && HasAnyFlags(Edge.Flags, EDepFlags::Hard | EDepFlags::Schemaless) && to.Id64 != asset.Data.Id64 && byId.contains(to.Id64.Value))
+				if (!bRow && HasAnyFlags(Edge.Flags, EDepFlags::Hard | EDepFlags::Schemaless)
+					&& to.Id64 != asset.Data.Id64 && byId.contains(to.Id64.Value))
 				{
 					asset.HardDependencies.emplace_back(to.Id64, false);
 				}
@@ -578,16 +629,21 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				return;   // target-excluded: satisfied (§11.1)
 			}
-			cook001(to.MountPath, it != excluded.end() ? it->second : bSubAsset ? DescribeUnbuiltSubAsset(view, ownerData, to) : FString("is not cooked"));
+			cook001(
+				to.MountPath,
+				it != excluded.end() ? it->second
+					: bSubAsset ? DescribeUnbuiltSubAsset(view, ownerData, to)
+					: FString("is not cooked"));
 		});
 		std::sort(asset.HardDependencies.begin(), asset.HardDependencies.end(), [] (const auto& A, const auto& B)
 		{
 			return A.first.Value != B.first.Value ? A.first.Value < B.first.Value : A.second < B.second;
 		});
-		asset.HardDependencies.erase(std::unique(asset.HardDependencies.begin(), asset.HardDependencies.end(), [] (const auto& A, const auto& B)
-		{
-			return A.first == B.first;
-		}), asset.HardDependencies.end());
+		asset.HardDependencies.erase(
+			std::unique(
+				asset.HardDependencies.begin(), asset.HardDependencies.end(),
+				[] (const auto& A, const auto& B) { return A.first == B.first; }),
+			asset.HardDependencies.end());
 	}
 
 	// 5. PATHS, and COOK002 among the paths the cooked registry keys by hash. A path answers in a package as dev's FindByPath
@@ -605,7 +661,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// So no text goes to two records, and two paths with one hash are two different texts: a real collision, COOK002.
 	// A package without path lookup (Cook.PathLookup: false) has none.
 	const bool bPathLookup = Desc.Registry->GetRules().IsPathLookupCooked();
-	uint64 (*const hashPath) (FStringView) = options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
+	uint64 (*const hashPath)(FStringView) =
+		options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
 	std::vector<std::vector<FString>> paths(bPathLookup ? assets.size() : 0u);
 	// Each PATHS key -> (the index into assets of the record it goes to, the path).
 	std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
@@ -624,7 +681,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 					const uint32 row = Entry.Value & ~SubEntryBit;
 					const FStringView label = tables.Names.Get(tables.SubEntries.Key[row]);
 					++it->second[HashPortable(label)];
-					if (tables.SubEntries.SubId[row] != MakeSubId(label) && !byId.contains(tables.SubEntries.AssetId64[row]))
+					if (tables.SubEntries.SubId[row] != MakeSubId(label)
+						&& !byId.contains(tables.SubEntries.AssetId64[row]))
 					{
 						renamed.insert(tables.SubEntries.SubId[row]);
 					}
@@ -644,7 +702,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const bool bSub = asset.Record.IsSubEntry();
 			const SRecordId fileRecord = bSub ? view.GetOwner(asset.Record) : asset.Record;
 			SAssetData file;
-			const FStringView filePath = !bSub ? asset.Data.MountPath.View() : view.GetRecord(fileRecord, file) ? file.MountPath.View() : FStringView();
+			const FStringView filePath = !bSub ? asset.Data.MountPath.View()
+				: view.GetRecord(fileRecord, file) ? file.MountPath.View()
+				: FStringView();
 			if (bSub && hasTwin(asset, fileRecord))
 			{
 				auto& [written, renamed] = twins[FString(filePath)];
@@ -665,7 +725,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				uint32 owner = InvalidRow;
 				if (FindRecordRowsPortable(tables, Former, owner) == 0u
-					&& FindRecordRowsByFormerPath(tables, Former, HashPortable(Former), owner) > 0u && owner == fileRecord.Value)
+					&& FindRecordRowsByFormerPath(tables, Former, HashPortable(Former), owner) > 0u
+					&& owner == fileRecord.Value)
 				{
 					add(Former);
 				}
@@ -676,8 +737,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 				const auto [it, bAdded] = byHash.emplace(key, std::pair(i, path));
 				if (!bAdded && it->second.first != i)
 				{
-					problems.Add(MakeProblem(Cook002, asset.Data.MountPath, FString::Format("the paths {} ({}) and {} ({}) have one hash {:016x}",
-						it->second.second, assets[it->second.first].Data.MountPath, path, asset.Data.MountPath, key)));
+					problems.Add(MakeProblem(
+						Cook002, asset.Data.MountPath,
+						FString::Format(
+							"the paths {} ({}) and {} ({}) have one hash {:016x}", it->second.second,
+							assets[it->second.first].Data.MountPath, path, asset.Data.MountPath, key)));
 				}
 			}
 		}
@@ -687,10 +751,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 			FString found = written.IsEmpty() ? FString() : FString::Format("{} only as written", written);
 			if (!renamed.IsEmpty())
 			{
-				found.AppendFormat("{}the renamed {} only by the label each had before", found.IsEmpty() ? "" : ", and ", renamed);
+				found.AppendFormat(
+					"{}the renamed {} only by the label each had before", found.IsEmpty() ? "" : ", and ", renamed);
 			}
-			log::Info(log::Assets, "the cook of {}: the package resolves {}, as other sub-assets of the file have or had these labels too, but for the "
-				"case", file, found);
+			log::Info(
+				log::Assets,
+				"the cook of {}: the package resolves {}, as other sub-assets of the file have or had these labels too, but for the "
+				"case",
+				file, found);
 		}
 	}
 	// What runtime queries read of the cook set (TYPETABLES, ROWTABLES), of the same view and the same members. Before any
@@ -742,8 +810,12 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// Decision 54: a step that fails now keeps its last good output in service (Ensure answers Ready), which no longer
 			// matches the source. An editor may load it; a package must not ship it.
 			asset.Build = EEnsureResult::Failed;
-			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {} (the last good output it keeps in "
-				"service is not cooked)", why)));
+			problems.Add(MakeProblem(
+				Build001, asset.Data.MountPath,
+				FString::Format(
+					"its build failed: {} (the last good output it keeps in "
+					"service is not cooked)",
+					why)));
 		}
 	}
 	if (problems.ShouldStop())
@@ -758,8 +830,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 		FString error;
 		if (!platform::RemoveTree(temp, &error))
 		{
-			problems.Add(MakeProblem(0u, FString::FromPath(temp), FString::Format("the previous cook's temporary directory cannot be removed: {}",
-				error)));
+			problems.Add(MakeProblem(
+				0u, FString::FromPath(temp),
+				FString::Format("the previous cook's temporary directory cannot be removed: {}", error)));
 			return finish();
 		}
 	}
@@ -769,7 +842,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 		FString error;
 		if (!platform::RemoveTree(temp, &error))
 		{
-			log::Warning(log::Assets, "the failed cook's temporary directory {} stays, and the next cook has to remove it: {}",
+			log::Warning(
+				log::Assets, "the failed cook's temporary directory {} stays, and the next cook has to remove it: {}",
 				FString::FromPath(temp), error);
 		}
 	};
@@ -789,8 +863,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				FString why;
 				(void)service.GetFailure(asset.Data.Id64, why);
-				asset.Chunks.Error = FString::Format("its build ran in memory only (a VCS001 CRLF source, a Transient builder), so the DDC holds "
-					"nothing to cook{}{}", why.IsEmpty() ? "" : ": ", why);
+				asset.Chunks.Error = FString::Format(
+					"its build ran in memory only (a VCS001 CRLF source, a Transient builder), so the DDC holds "
+					"nothing to cook{}{}",
+					why.IsEmpty() ? "" : ": ", why);
 				break;
 			}
 			std::vector<SChunkCopy> copies;
@@ -805,7 +881,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 				copy.Codec = location.Codec;
 				copy.RawHash = location.RawHash;
 				copy.Kind = c == 0u ? EIoChunkKind::Header
-					: asset.Data.AssetType == EAssetTypeIndex::Raw && c == 1u ? EIoChunkKind::Raw : EIoChunkKind::Bulk;
+					: asset.Data.AssetType == EAssetTypeIndex::Raw && c == 1u ? EIoChunkKind::Raw
+					: EIoChunkKind::Bulk;
 			}
 			asset.Chunks = WriteLooseChunkFile(chunkFile, copies);
 			if (asset.Chunks.bWritten || asset.Chunks.FailedChunk == ~0u || attempt > 0u)
@@ -815,7 +892,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A DDC miss (decision 36): the service deletes the record and rebuilds; the copy is tried once more.
 			++result.Retried;
 			(void)service.ReportReadFailure(asset.Data.Id64);
-			const EEnsureResult rebuilt = service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook, EBuildCheck::None, options.BuildWaitSeconds);
+			const EEnsureResult rebuilt =
+				service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook, EBuildCheck::None, options.BuildWaitSeconds);
 			FString why;
 			const bool bFailedNow = service.GetFailure(asset.Data.Id64, why);   // also when Ready: decision 54's kept output
 			if (rebuilt != EEnsureResult::Ready || bFailedNow)
@@ -829,12 +907,17 @@ SCookResult RunCook (const SCookDesc& Desc)
 		{
 			// The rebuild is a build step like step 6's, and a failed one is BUILD001 with its failure text wherever it fails
 			// (stage-1 orchestrator decision 3); only a copy that fails on its own below is uncoded.
-			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {} (it was built again because its "
-				"DDC value could not be copied: {})", *rebuildFailure, asset.Chunks.Error)));
+			problems.Add(MakeProblem(
+				Build001, asset.Data.MountPath,
+				FString::Format(
+					"its build failed: {} (it was built again because its "
+					"DDC value could not be copied: {})",
+					*rebuildFailure, asset.Chunks.Error)));
 		}
 		else if (!asset.Chunks.bWritten)
 		{
-			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its chunks cannot be copied: {}", asset.Chunks.Error)));
+			problems.Add(MakeProblem(
+				0u, asset.Data.MountPath, FString::Format("its chunks cannot be copied: {}", asset.Chunks.Error)));
 		}
 		if (!asset.Chunks.bWritten && problems.ShouldStop())
 		{
@@ -867,9 +950,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 		std::vector<SAssetId> imports;
 		FString error;
-		if (!ReadHeaderImports(contentDir / GetLooseChunkPath(asset.Data.Id64).ToPath(), asset.Chunks.Chunks[0], imports, error))
+		if (!ReadHeaderImports(
+			contentDir / GetLooseChunkPath(asset.Data.Id64).ToPath(), asset.Chunks.Chunks[0], imports, error))
 		{
-			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its Header's imports cannot be read: {}", error)));
+			problems.Add(MakeProblem(
+				0u, asset.Data.MountPath, FString::Format("its Header's imports cannot be read: {}", error)));
 			continue;
 		}
 		const SRecordId fromFile = asset.Record.IsSubEntry() ? view.GetOwner(asset.Record) : asset.Record;
@@ -890,7 +975,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 						return;
 					}
 					SAssetData table;
-					const bool bRowEdge = HasAnyFlags(Edge.Flags, EDepFlags::Row) && Edge.To.IsSubEntry() && view.GetRecord(view.GetOwner(Edge.To), table);
+					const bool bRowEdge = HasAnyFlags(Edge.Flags, EDepFlags::Row) && Edge.To.IsSubEntry()
+						&& view.GetRecord(view.GetOwner(Edge.To), table);
 					reached->push_back(bRowEdge ? table.Id64.Value : to.Id64.Value);
 				});
 				std::sort(reached->begin(), reached->end());
@@ -903,7 +989,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// decision 21): the file's GUID is the importer's own.
 			const bool bSelf = !import.Guid.IsValid();
 			SAssetData data;
-			const std::optional<SRecordId> record = view.Find(bSelf ? SAssetId { asset.Data.Id.Guid, import.SubId } : import);
+			const std::optional<SRecordId> record =
+				view.Find(bSelf ? SAssetId { asset.Data.Id.Guid, import.SubId } : import);
 			if (!record || !view.GetRecord(*record, data))
 			{
 				if (bSelf)
@@ -912,16 +999,21 @@ SCookResult RunCook (const SCookDesc& Desc)
 					// excludes, so a model's mesh goes under Types.Exclude [frt.Mesh] while the Model builder still imports it): no
 					// builder judges it, and a package would hold an import of an id its cooked registry lacks.
 					SAssetData file;
-					problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}#{:016x}: its Header imports a sub-asset of its "
-						"own file that the registry does not hold (a Types: rule excludes its type, or its file declares it no more), so the cook has "
-						"nothing of it", asset.Instigator, asset.Data.MountPath, view.GetRecord(fromFile, file) ? file.MountPath : asset.Data.MountPath,
-						import.SubId)));
+					problems.Add(MakeProblem(
+						Cook001, asset.Data.MountPath,
+						FString::Format(
+							"{} → {} → {}#{:016x}: its Header imports a sub-asset of its "
+							"own file that the registry does not hold (a Types: rule excludes its type, or its file declares it no more), so the cook has "
+							"nothing of it",
+							asset.Instigator, asset.Data.MountPath,
+							view.GetRecord(fromFile, file) ? file.MountPath : asset.Data.MountPath, import.SubId)));
 				}
 				continue;
 			}
 			const SRecordId owner = record->IsSubEntry() ? view.GetOwner(*record) : *record;
 			SAssetData ownerData;
-			const bool bRow = record->IsSubEntry() && view.GetRecord(owner, ownerData) && ownerData.AssetType == EAssetTypeIndex::DataTable;
+			const bool bRow = record->IsSubEntry() && view.GetRecord(owner, ownerData)
+				&& ownerData.AssetType == EAssetTypeIndex::DataTable;
 			const SAssetData& dependency = bRow ? ownerData : data;
 			if (GetCookKind(dependency) != ECookKind::Cooked)
 			{
@@ -947,11 +1039,19 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				continue;   // target-excluded: satisfied (§11.1)
 			}
-			problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} ({})", asset.Instigator, asset.Data.MountPath,
-				data.MountPath, it != excluded.end() ? it->second : data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(view, ownerData, data)
-				: FString("is not cooked"), bOwnFile ? FStringView("its Header imports it from its own file, as a model imports its mesh and "
-				"materials, and the cook leaves it out") : FStringView("its Header imports it through no reference of its own, as a material imports "
-				"what its base: gives it and a model's material the textures of its glTF slots"))));
+			problems.Add(MakeProblem(
+				Cook001, asset.Data.MountPath,
+				FString::Format(
+					"{} → {} → {}: {} ({})", asset.Instigator, asset.Data.MountPath, data.MountPath,
+					it != excluded.end() ? it->second
+						: data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(view, ownerData, data)
+						: FString("is not cooked"),
+					bOwnFile
+						? FStringView("its Header imports it from its own file, as a model imports its mesh and "
+							"materials, and the cook leaves it out")
+						: FStringView(
+							"its Header imports it through no reference of its own, as a material imports "
+							"what its base: gives it and a model's material the textures of its glTF slots"))));
 		}
 	}
 
@@ -1006,7 +1106,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 				record.Flags |= cooked_registry::RecordFlagPrimary;
 				// Those that lead to it in dev, by the registry's one rule over every record, shipped or not. The ledger's are
 				// among them.
-				view.ForEachFormerName(asset.Record, [&record] (FStringView Name, EFormerNameSource /*Source*/, bool bResolves)
+				view.ForEachFormerName(
+					asset.Record, [&record] (FStringView Name, EFormerNameSource /*Source*/, bool bResolves)
 				{
 					if (bResolves)
 					{
@@ -1067,9 +1168,13 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				// A sub-asset may have the id that the label of another one of its file gives: X was renamed Y and kept its id, and
 				// then Old was renamed X and kept its own. The id of X's label is Y's, in dev as in the package.
-				if (const SAssetData& taken = assets[it->second].Data; taken.Id != entry.Retired || entry.Retired.Guid != entry.Canonical.Guid)
+				if (const SAssetData& taken = assets[it->second].Data;
+					taken.Id != entry.Retired || entry.Retired.Guid != entry.Canonical.Guid)
 				{
-					problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken.MountPath)));
+					problems.Add(MakeProblem(
+						Cook002, owner,
+						FString::Format(
+							"the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken.MountPath)));
 				}
 				continue;
 			}
@@ -1079,8 +1184,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			if (const auto [it, bAdded] = live.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
-				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired),
-					it->second, canonical)));
+				problems.Add(MakeProblem(
+					Cook002, owner,
+					FString::Format(
+						"the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired), it->second,
+						canonical)));
 			}
 		}
 		// ALIASES: every id that something retired - the live redirects and, while Safety.IdLedger is on, the ledger's entries, where a
@@ -1138,7 +1246,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 				const uint64 subAlias = MakeAssetId64(retired).Value;
 				if (const FStringView taken = recordAt(subAlias); !taken.IsEmpty())
 				{
-					problems.Add(MakeProblem(Cook002, canonical.MountPath, FString::Format("the alias {} is the id of {}", FormatLedgerId(retired), taken)));
+					problems.Add(MakeProblem(
+						Cook002, canonical.MountPath,
+						FString::Format("the alias {} is the id of {}", FormatLedgerId(retired), taken)));
 					return;
 				}
 				if (!answered.contains(subAlias))
@@ -1185,7 +1295,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 		FString error;
 		if (!WriteCookedRegistry(registry, registryBytes, &result.CookId, &error))
 		{
-			problems.Add(MakeProblem(error.View().StartsWith("COOK002") ? Cook002 : 0u, {}, FString::Format("the cooked registry: {}", error)));
+			problems.Add(MakeProblem(
+				error.View().StartsWith("COOK002") ? Cook002 : 0u, {},
+				FString::Format("the cooked registry: {}", error)));
 		}
 		else
 		{
@@ -1200,8 +1312,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			for (const CCookedRegistry::SSectionInfo& section : written.GetSections())
 			{
-				result.Report.RegistrySections.push_back(SCookReportRegistrySection { FString(cooked_registry::GetSectionName(section.Section)), section.Count,
-					section.Size });
+				result.Report.RegistrySections.push_back(SCookReportRegistrySection {
+					FString(cooked_registry::GetSectionName(section.Section)), section.Count, section.Size
+				});
 			}
 		}
 		result.RegistryBytes = registryBytes.size();
@@ -1289,8 +1402,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 	}
 	SortCookReport(result.Report);
-	std::sort(result.CookedSources.begin(), result.CookedSources.end(), [] (const FString& A, const FString& B) { return LessBytes(A.View(), B.View()); });
-	result.CookedSources.erase(std::unique(result.CookedSources.begin(), result.CookedSources.end()), result.CookedSources.end());
+	std::sort(
+		result.CookedSources.begin(), result.CookedSources.end(),
+		[] (const FString& A, const FString& B) { return LessBytes(A.View(), B.View()); });
+	result.CookedSources.erase(
+		std::unique(result.CookedSources.begin(), result.CookedSources.end()), result.CookedSources.end());
 
 	if (problems.Any())
 	{
@@ -1310,9 +1426,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 	const std::filesystem::path metadataDir = temp / "Metadata";
 	if (!platform::WriteFileBytes(contentDir / CookedRegistryFileName.ToPath(), registryBytes, true, &error)
 		|| !platform::WriteFileBytes(metadataDir / CookReportFileName.ToPath(), report.View().AsBytes(), true, &error)
-		|| !platform::WriteFileBytes(metadataDir / CookedSourcesFileName.ToPath(), sources.View().AsBytes(), true, &error))
+		|| !platform::WriteFileBytes(
+			metadataDir / CookedSourcesFileName.ToPath(), sources.View().AsBytes(), true, &error))
 	{
-		problems.Add(MakeProblem(0u, FString::FromPath(temp), FString::Format("the cook cannot be written: {}", error)));
+		problems.Add(
+			MakeProblem(0u, FString::FromPath(temp), FString::Format("the cook cannot be written: {}", error)));
 	}
 	if (!problems.Any())
 	{
@@ -1325,8 +1443,12 @@ SCookResult RunCook (const SCookDesc& Desc)
 		const bool bOldGone = !bHadCook || platform::RemoveTree(old, &oldError);
 		if (!bOldGone)
 		{
-			problems.Add(MakeProblem(0u, FString::FromPath(old), FString::Format("the cook cannot be moved into place: an earlier cook's {} "
-				"cannot be removed: {}", FString::FromPath(old), oldError)));
+			problems.Add(MakeProblem(
+				0u, FString::FromPath(old),
+				FString::Format(
+					"the cook cannot be moved into place: an earlier cook's {} "
+					"cannot be removed: {}",
+					FString::FromPath(old), oldError)));
 		}
 		bool bMoved = bOldGone && (!bHadCook || moveDirectory(Desc.OutputDir, old, &error));
 		if (bMoved && !moveDirectory(temp, Desc.OutputDir, &error))
@@ -1338,18 +1460,23 @@ SCookResult RunCook (const SCookDesc& Desc)
 				FString restoreError;
 				if (!moveDirectory(old, Desc.OutputDir, &restoreError))
 				{
-					error.AppendFormat("; the previous cook stays in {}, and the next cook moves it back: {}", FString::FromPath(old), restoreError);
+					error.AppendFormat(
+						"; the previous cook stays in {}, and the next cook moves it back: {}", FString::FromPath(old),
+						restoreError);
 				}
 			}
 		}
 		if (!bMoved && bOldGone)
 		{
-			problems.Add(MakeProblem(0u, FString::FromPath(Desc.OutputDir), FString::Format("the cook cannot be moved into place: {}", error)));
+			problems.Add(MakeProblem(
+				0u, FString::FromPath(Desc.OutputDir),
+				FString::Format("the cook cannot be moved into place: {}", error)));
 		}
 		if (bOldGone && (bMoved || !Exists(old) || Exists(Desc.OutputDir)) && !platform::RemoveTree(old, &oldError))
 		{
-			log::Warning(log::Assets, "the previous cook {} stays, and the next cook has to remove it before it can move: {}", FString::FromPath(old),
-				oldError);
+			log::Warning(
+				log::Assets, "the previous cook {} stays, and the next cook has to remove it before it can move: {}",
+				FString::FromPath(old), oldError);
 		}
 	}
 	if (problems.Any())

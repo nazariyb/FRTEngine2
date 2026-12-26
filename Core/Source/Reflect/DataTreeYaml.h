@@ -46,7 +46,7 @@ enum class EYamlFailure : uint8
 	None,     // parsed
 	Syntax,   // not YAML that yaml-cpp reads (YAML::Load refuses it too); the error is yaml-cpp's
 	Subset,   // YAML that yaml-cpp reads to the end, outside FRT's subset: a duplicate key, an anchor, alias or tag, a
-	          // complex or empty key, a second document, nesting past the depth limit, an unclosed quote at the end
+			  // complex or empty key, a second document, nesting past the depth limit, an unclosed quote at the end
 };
 
 /**
@@ -57,7 +57,11 @@ enum class EYamlFailure : uint8
  * nesting deeper than CDataTreeBuilder::DefaultMaxDepth: the parse stops there (yaml-cpp's recursive descent would
  * overflow the stack in Debug first) and the result is Subset without the rest being read. Never throws.
  */
-FRT_CORE_API bool ParseYaml (FStringView Text, CDataTree& Out, SDiagnostic* OutError = nullptr, EYamlFailure* OutFailure = nullptr);
+FRT_CORE_API bool ParseYaml (
+	FStringView Text,
+	CDataTree& Out,
+	SDiagnostic* OutError = nullptr,
+	EYamlFailure* OutFailure = nullptr);
 
 /**
  * How many times ParseYaml has run in this process, successful or not: one relaxed atomic increment per call, in every
@@ -74,5 +78,9 @@ FRT_CORE_API bool ParseYaml (FStringView Text, CDataTree& Out, SDiagnostic* OutE
 
 // ParseYaml without the count: for Core's own read-back of text it has just written (EmitCanonical's round-trip check),
 // which is no input. Everything that reads a file or a caller's text calls ParseYaml.
-bool ParseYamlUncounted (FStringView Text, CDataTree& Out, SDiagnostic* OutError = nullptr, EYamlFailure* OutFailure = nullptr);
+bool ParseYamlUncounted (
+	FStringView Text,
+	CDataTree& Out,
+	SDiagnostic* OutError = nullptr,
+	EYamlFailure* OutFailure = nullptr);
 }

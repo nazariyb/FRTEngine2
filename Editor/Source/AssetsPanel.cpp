@@ -21,6 +21,7 @@ const ImVec4 ErrorColor(1.0f, 0.45f, 0.35f, 1.0f);
 const ImVec4 NoteColor(1.0f, 0.8f, 0.2f, 1.0f);
 }
 
+
 void CAssetsPanel::SetQuery (FStringView Text)
 {
 	Query = FString(Text);
@@ -36,7 +37,8 @@ void CAssetsPanel::Draw (assets::CAssetRegistry* Registry)
 	const bool bVisible = ImGui::Begin(Name, &bOpen);
 
 	// Runs when the text changed (visible or not), when the registry moved while it shows, and once to begin with.
-	if (Registry != nullptr && Registry->IsInitialScanComplete() && (bQueryChanged || RanAt == NeverRan || (bVisible && Registry->GetRevision() != RanAt)))
+	if (Registry != nullptr && Registry->IsInitialScanComplete()
+		&& (bQueryChanged || RanAt == NeverRan || (bVisible && Registry->GetRevision() != RanAt)))
 	{
 		Refresh(*Registry);
 	}
@@ -44,7 +46,8 @@ void CAssetsPanel::Draw (assets::CAssetRegistry* Registry)
 	if (bVisible)
 	{
 		ImGui::SetNextItemWidth(-1.0f);
-		if (ui::InputTextWithHint("##query", "type:Texture Width>=1024 dir:/Project label:Hero ref:X is:broken-ref order:Size desc", Query))
+		if (ui::InputTextWithHint(
+			"##query", "type:Texture Width>=1024 dir:/Project label:Hero ref:X is:broken-ref order:Size desc", Query))
 		{
 			bQueryChanged = true;
 		}
@@ -80,8 +83,10 @@ void CAssetsPanel::Draw (assets::CAssetRegistry* Registry)
 		}
 		else
 		{
-			ImGui::TextDisabled("%u of %u record(s)%s - %.2f ms, revision %llu", GetShownCount(), Matched,
-				GetShownCount() < Matched ? " (add limit:N for more)" : "", QueryMilliseconds, static_cast<unsigned long long>(RanAt));
+			ImGui::TextDisabled(
+				"%u of %u record(s)%s - %.2f ms, revision %llu", GetShownCount(), Matched,
+				GetShownCount() < Matched ? " (add limit:N for more)" : "", QueryMilliseconds,
+				static_cast<unsigned long long>(RanAt));
 			for (const FString& note : Notes)
 			{
 				ImGui::PushStyleColor(ImGuiCol_Text, NoteColor);
@@ -90,8 +95,9 @@ void CAssetsPanel::Draw (assets::CAssetRegistry* Registry)
 			}
 		}
 
-		constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV
-			| ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit;
+		constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg
+			| ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX
+			| ImGuiTableFlags_SizingFixedFit;
 		if (ImGui::BeginTable("##assets", 5, tableFlags))
 		{
 			ImGui::TableSetupScrollFreeze(0, 1);

@@ -51,12 +51,14 @@ struct SDecodedMaterial
 	bool bRead = false;
 };
 
+
 SDecodedMaterial Decode (const std::vector<uint8>& Header, const SGuid& Self)
 {
 	SDecodedMaterial out;
 	SCookedDataView view;
 	FString error;
-	if (!ReadCookedDataChunk(Header, view, &error) || view.Header.TypeId != GetCookedTypeId("frt.Material") || view.Payload.size() < 8u)
+	if (!ReadCookedDataChunk(Header, view, &error) || view.Header.TypeId != GetCookedTypeId("frt.Material")
+		|| view.Payload.size() < 8u)
 	{
 		ADD_FAILURE() << "not a cooked frt.Material: " << error.CStr();
 		return out;
@@ -139,7 +141,8 @@ TEST(MaterialFromModelGoldenTest, EveryDemoModelsImportedMaterialsAreTodaysField
 			});
 			ASSERT_NE(goldenLine, golden.end()) << "the golden has no line for this material";
 			const uint64 hash = hash::Xxh3_64(graphics::FormatMaterialDefault(expected).View());
-			EXPECT_EQ(hash, goldenLine->DefaultHash) << "the legacy default differs from what the one MeshKernel-Demo.txt recorded";
+			EXPECT_EQ(hash, goldenLine->DefaultHash)
+				<< "the legacy default differs from what the one MeshKernel-Demo.txt recorded";
 			if (line.Model.View().EndsWith("Sponza.gltf"))
 			{
 				sponzaHashes.push_back(hash);
@@ -171,11 +174,13 @@ TEST(MaterialFromModelGoldenTest, EveryDemoModelsImportedMaterialsAreTodaysField
 	}
 	EXPECT_EQ(models, 6u) << "Demo's six glTFs";
 	std::sort(sponzaHashes.begin(), sponzaHashes.end());
-	EXPECT_EQ(std::adjacent_find(sponzaHashes.begin(), sponzaHashes.end()), sponzaHashes.end()) << "Sponza's materials differ from one another";
+	EXPECT_EQ(std::adjacent_find(sponzaHashes.begin(), sponzaHashes.end()), sponzaHashes.end())
+		<< "Sponza's materials differ from one another";
 	EXPECT_EQ(sponzaHashes.size(), 26u) << "Sponza's 25 and its default";
 	EXPECT_EQ(service->GetCounters().Translated, 6u) << "each glTF translated once for all its materials";
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ golden   ] %u imported materials of %u Demo models built through the service and equal to the legacy default's; %.2f s\n", checked,
-		models, seconds);
+	std::printf(
+		"[ golden   ] %u imported materials of %u Demo models built through the service and equal to the legacy default's; %.2f s\n",
+		checked, models, seconds);
 #endif
 }

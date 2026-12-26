@@ -79,8 +79,10 @@ SGltfUriPaths ResolveUri (const SAnalyzeInput& In, FStringView Uri, FStringView 
 	{
 		// Neither spelling is a path relative to the model's folder that may name a file: the decoded form's problem when there
 		// is one.
-		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning, FString::Format("the URI '{}' is not recorded: {}", Uri,
-			DescribeReferenceProblem(decoded ? decodedProblem : problem)));
+		SDiagnostic diagnostic = MakeFileDiagnostic(
+			In, ESeverity::Warning,
+			FString::Format(
+				"the URI '{}' is not recorded: {}", Uri, DescribeReferenceProblem(decoded ? decodedProblem : problem)));
 		diagnostic.FieldPath = FString(FieldPath);
 		Out.Diagnostics.push_back(std::move(diagnostic));
 	}
@@ -175,6 +177,7 @@ std::optional<FString> ResolveTranslateUri (FStringView ModelMountPath, FStringV
 	return path;
 }
 
+
 /**
  * The glTF's files through the build context (decision 18): the root is the source (ReadSource); every other name Assimp
  * opens is the root's folder followed by a URI, which resolves against the model's mount path (ResolveTranslateUri:
@@ -191,12 +194,9 @@ public:
 		, FolderLength(GetTranslateFolder(InContext.GetAsset().MountPath).Len() + 1u)
 	{}
 
-	std::optional<std::span<const uint8>> ReadRoot () override
-	{
-		return Context.ReadSource();
-	}
+	virtual std::optional<std::span<const uint8>> ReadRoot () override { return Context.ReadSource(); }
 
-	std::optional<std::vector<uint8>> Read (FStringView Name) override
+	virtual std::optional<std::vector<uint8>> Read (FStringView Name) override
 	{
 		if (Name.Len() <= FolderLength || Name.Left(FolderLength) != ModelPath.View().Left(FolderLength))
 		{
@@ -217,6 +217,7 @@ private:
 	const uint32 FolderLength;   // the model's folder with its '/'
 };
 
+
 /**
  * A slot's external image as Model.Gltf's intermediate stores it (decision 15): the mount path of the URI as written
  * (relative to the model's folder) when a record answers it (ResolvePath, a recorded Build:Path input), else its URI-decoded
@@ -231,7 +232,7 @@ public:
 		, ModelPath(InContext.GetAsset().MountPath)
 	{}
 
-	SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
+	virtual SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
 	{
 		SGltfSlotImage image;
 		for (const FStringView form : { Uri, DecodedUri })
@@ -240,7 +241,8 @@ public:
 			{
 				continue;
 			}
-			if (std::optional<FString> path = ResolveTranslateUri(ModelPath.View(), form); path && Context.ResolvePath(path->View(), FStringView()).IsValid())
+			if (std::optional<FString> path = ResolveTranslateUri(ModelPath.View(), form);
+				path && Context.ResolvePath(path->View(), FStringView()).IsValid())
 			{
 				image.Kind = SGltfSlotImage::EKind::MountPath;
 				image.MountPath = std::move(*path);
@@ -254,6 +256,7 @@ private:
 	IBuildContext& Context;
 	const FString ModelPath;
 };
+
 
 /**
  * Model.Gltf (§7.11, Analyze in M3): the JSON only, through vendored cgltf in parse-only mode - a .gltf whole (hashed in the
@@ -277,13 +280,16 @@ private:
 class CGltfImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Model.Gltf");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& /*Settings*/,
+		SAnalyzeResult& Out) const override
 	{
 		std::vector<uint8> json;
 		FString error;
@@ -292,7 +298,8 @@ public:
 			std::optional<std::vector<uint8>> chunk = ReadGlbJsonChunk(In.Path, &error);
 			if (!chunk)
 			{
-				Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot read the GLB's JSON chunk: {}", error)));
+				Out.Diagnostics.push_back(MakeFileDiagnostic(
+					In, ESeverity::Error, FString::Format("cannot read the GLB's JSON chunk: {}", error)));
 				return false;
 			}
 			json = std::move(*chunk);
@@ -312,10 +319,12 @@ public:
 				const std::optional<SGlbJsonChunk> chunk = ParseGlbHeader(json, json.size(), &error);
 				if (!chunk || chunk->Offset + chunk->Length > json.size())
 				{
-					Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("not a valid GLB file: {}", error)));
+					Out.Diagnostics.push_back(
+						MakeFileDiagnostic(In, ESeverity::Error, FString::Format("not a valid GLB file: {}", error)));
 					return false;
 				}
-				json = std::vector<uint8>(json.begin() + static_cast<ptrdiff_t>(chunk->Offset),
+				json = std::vector<uint8>(
+					json.begin() + static_cast<ptrdiff_t>(chunk->Offset),
 					json.begin() + static_cast<ptrdiff_t>(chunk->Offset + chunk->Length));
 			}
 		}
@@ -323,7 +332,8 @@ public:
 		const TGltfDataPtr document = ParseGltfJson(json, &error);
 		if (!document)
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cgltf cannot parse the document: {}", error)));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error, FString::Format("cgltf cannot parse the document: {}", error)));
 			return false;
 		}
 		// An image no available importer claims (.ktx2, .webp, .dds through extensions) has no record of its own: it is the
@@ -332,14 +342,17 @@ public:
 		{
 			return ResolveUri(In, Uri, FieldPath, Result);
 		};
-		const auto isClaimed = [] (FStringView MountPath) { return FindImporterForFile(GetMountPathLeaf(MountPath)) != nullptr; };
+		const auto isClaimed = [] (FStringView MountPath)
+		{
+			return FindImporterForFile(GetMountPathLeaf(MountPath)) != nullptr;
+		};
 		const SGltfLabelResolver resolver { In, resolveUri, isClaimed };
 		DescribeGltfLabels(*document, resolver, Out);
 		return true;
 	}
 
 	// The builds of a glTF record: GetGltfBuilds (GltfLabels.h), which Model.Blender's importer shares.
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		GetGltfBuilds(Analysis, Out);
 	}
@@ -350,15 +363,20 @@ public:
 	 * (CTranslateFileSource) and each slot's external image through the registry (CGltfSlotResolver, decision 15), into the
 	 * value "Intermediate" and the embedded images' values. Pure but for Assimp's own code (exempt by name, decision 18).
 	 */
-	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	virtual EBuildResult Translate (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const override
 	{
 		const FString modelPath(Context.GetAsset().MountPath);
 		CTranslateFileSource files(Context);
 		CGltfSlotResolver slots(Context);
-		return TranslateGltf(Context, SGltfTranslateInput { Settings, files, slots, modelPath.View(), modelPath.View() }, Out);
+		return TranslateGltf(
+			Context, SGltfTranslateInput { Settings, files, slots, modelPath.View(), modelPath.View() }, Out);
 	}
 };
 }
+
 
 const IAssetImporter& GetGltfImporter () noexcept
 {

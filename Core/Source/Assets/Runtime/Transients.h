@@ -15,9 +15,16 @@ namespace frt::assets
  * Where is recorded as the slot's first requester, so the leak report, DumpLoaded and a LOAD001 of the slot name the code
  * that registered it.
  */
-CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const SDerivedIdentity& Identity, EAssetTypeIndex AssetType,
-	reflect::TypeId Type, std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
-	ELoadPriority Priority, const std::source_location& Where);
+CStreamableHandle RegisterTransientSlot (
+	CStreamableManager::SImpl& Impl,
+	const SDerivedIdentity& Identity,
+	EAssetTypeIndex AssetType,
+	reflect::TypeId Type,
+	std::span<const SAssetHeapBlock> Chunks,
+	std::span<const STransientImport> Imports,
+	ETransientPublish Publish,
+	ELoadPriority Priority,
+	const std::source_location& Where);
 
 /**
  * M9b decision 19's held test: a transient is held while it has a public or an in-flight ref, or a private ref from a held
@@ -38,7 +45,10 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
  * its own type is not back - does not keep the transient from loading, as it keeps no asset with a file from it. A chunk that
  * is no such container is left to its decoder.
  */
-[[nodiscard]] const char* WhyTransientCannotRestart (const CStreamableManager::SImpl& Impl, HAsset Slot, const SSlotLoad& Load);
+[[nodiscard]] const char* WhyTransientCannotRestart (
+	const CStreamableManager::SImpl& Impl,
+	HAsset Slot,
+	const SSlotLoad& Load);
 
 /**
  * An Unbound transient loads again in its own slot, from the chunks and imports it was registered with: what RestartInPlace is
@@ -52,7 +62,12 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
  * and one that was freed is made again from the catalog. Loads the walk started are appended to Started. The imports
  * that are transients are restarted by the resume on their own, first.
  */
-void RestartTransient (CStreamableManager::SImpl& Impl, HAsset Slot, ELoadPriority Priority, bool bWalk, std::vector<HAsset>& Started);
+void RestartTransient (
+	CStreamableManager::SImpl& Impl,
+	HAsset Slot,
+	ELoadPriority Priority,
+	bool bWalk,
+	std::vector<HAsset>& Started);
 
 // A transient as a log line names it: what made it, its id and the place that registered it.
 [[nodiscard]] FString DescribeTransient (const CStreamableManager::SImpl& Impl, HAsset Slot);

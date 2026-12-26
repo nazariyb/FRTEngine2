@@ -67,6 +67,7 @@ struct SFileIdentity
 	[[nodiscard]] bool operator== (const SFileIdentity& Other) const noexcept = default;
 };
 
+
 /**
  * What a scan compares against its record: size and last write time (a file is unchanged when both
  * are equal - never "newer than": NTFS tunnelling and CopyFile restore older times, §5.4), plus the
@@ -80,20 +81,25 @@ struct SFileIdentity
  */
 struct SFileStat
 {
-	uint64 Size = 0u;               // bytes; 0 for a directory
-	int64 LastWriteTime = 0;        // file time (see above)
-	int64 CreationTime = 0;         // file time
+	uint64 Size = 0u;          // bytes; 0 for a directory
+	int64 LastWriteTime = 0;   // file time (see above)
+	int64 CreationTime = 0;    // file time
 	SFileIdentity Identity;
 	bool bDirectory = false;
-	bool bReadOnly = false;         // the read-only attribute: writes and replaces fail (Perforce keeps unopened files so)
+	bool bReadOnly = false;   // the read-only attribute: writes and replaces fail (Perforce keeps unopened files so)
 };
+
 
 // The file or directory at Path, following symbolic links and junctions (the file a read would
 // open). nullopt if it does not exist or cannot be opened even for its attributes. Stat never
 // conflicts with another process's share mode: it asks for no read, write or delete access.
-[[nodiscard]] FRT_CORE_API std::optional<SFileStat> Stat (const std::filesystem::path& Path, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SFileStat> Stat (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr);
 // Stat(Path)->Identity, for callers that need nothing else (watcher pairing, §5.4).
-[[nodiscard]] FRT_CORE_API std::optional<SFileIdentity> GetFileIdentity (const std::filesystem::path& Path, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SFileIdentity> GetFileIdentity (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr);
 
 /**
  * The one way paths are compared and contained (the watcher's subscriptions and changes, the loaders
@@ -105,10 +111,15 @@ struct SFileStat
  * spelling. Lexical only: links are not followed, and an 8.3 name is not its long name.
  */
 [[nodiscard]] FRT_CORE_API std::filesystem::path NormalizePath (const std::filesystem::path& Path);
-[[nodiscard]] FRT_CORE_API std::optional<FString> GetRelativePath (const std::filesystem::path& Path, const std::filesystem::path& Directory,
+[[nodiscard]] FRT_CORE_API std::optional<FString> GetRelativePath (
+	const std::filesystem::path& Path,
+	const std::filesystem::path& Directory,
 	bool bCaseSensitive = false);
 
-[[nodiscard]] inline bool IsAtOrBelow (const std::filesystem::path& Path, const std::filesystem::path& Directory, bool bCaseSensitive = false)
+[[nodiscard]] inline bool IsAtOrBelow (
+	const std::filesystem::path& Path,
+	const std::filesystem::path& Directory,
+	bool bCaseSensitive = false)
 {
 	return GetRelativePath(Path, Directory, bCaseSensitive).has_value();
 }
@@ -124,7 +135,9 @@ struct SFileStat
 // IsAtOrBelow of the two paths as the disk resolves them, as far as each exists (std::filesystem::weakly_canonical: links and
 // junctions followed, 8.3 names expanded, the names in their spelling on disk): for a decision about where a process may
 // write, which no other spelling of the same directory may slip past (the scripted runs' scratch copy, Engine/Automation.h).
-[[nodiscard]] FRT_CORE_API bool IsAtOrBelowResolved (const std::filesystem::path& Path, const std::filesystem::path& Directory);
+[[nodiscard]] FRT_CORE_API bool IsAtOrBelowResolved (
+	const std::filesystem::path& Path,
+	const std::filesystem::path& Directory);
 
 template <NarrowText T>
 std::filesystem::path NormalizePath (const T&) = delete;
@@ -163,6 +176,7 @@ struct SDirectoryEntry
 	bool bNameSurrogate = false;   // implies bReparsePoint
 };
 
+
 /**
  * Calls OnEntry(const SDirectoryEntry&) for every entry of Directory except "." and "..", in the
  * file system's order (NTFS: by name, upcase order; never rely on it). OnEntry returns bool, where
@@ -180,15 +194,21 @@ struct SDirectoryEntry
  * not implement the extended class (NTFS and ReFS do) fails with a message saying so; there is no
  * fallback without file ids.
  */
-FRT_CORE_API bool EnumerateDirectory (const std::filesystem::path& Directory,
-	TFunctionRef<bool (const SDirectoryEntry&)> OnEntry, FString* OutError = nullptr);
+FRT_CORE_API bool EnumerateDirectory (
+	const std::filesystem::path& Directory,
+	TFunctionRef<bool(const SDirectoryEntry&)> OnEntry,
+	FString* OutError = nullptr);
 
 // A visitor that returns nothing sees every entry.
 template <typename F>
 	requires std::is_void_v<std::invoke_result_t<F&, const SDirectoryEntry&>>
 bool EnumerateDirectory (const std::filesystem::path& Directory, F&& OnEntry, FString* OutError = nullptr)
 {
-	const auto visitAll = [&OnEntry] (const SDirectoryEntry& Entry) { OnEntry(Entry); return true; };
+	const auto visitAll = [&OnEntry] (const SDirectoryEntry& Entry)
+	{
+		OnEntry(Entry);
+		return true;
+	};
 	return EnumerateDirectory(Directory, visitAll, OutError);
 }
 
@@ -228,13 +248,18 @@ enum class EWriteDurability : uint8
 // record, the directories on the way - may still be). For benchmarks that report a cold column (§5.11);
 // everything else reads through the cache (ReadFileBytes, Platform.h). nullopt, with the reason, if the
 // file cannot be opened or read whole.
-[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> ReadFileBytesUncached (const std::filesystem::path& Path, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> ReadFileBytesUncached (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr);
 
 // Replaces the file at Path with Bytes in place (created or truncated; binary). Creates the parent
 // directories first when bCreateDirectories. A crash midway leaves a partial file: use
 // WriteFileAtomic for anything that is read back. The engine's one in-place writer: WriteFileText
 // (Platform.h) is this with the text's bytes.
-FRT_CORE_API bool WriteFileBytes (const std::filesystem::path& Path, std::span<const uint8> Bytes, bool bCreateDirectories = true,
+FRT_CORE_API bool WriteFileBytes (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories = true,
 	FString* OutError = nullptr);
 
 // Moves Temp over Target in one step: readers see the old file or the new one, never a mix, and
@@ -260,7 +285,10 @@ FRT_CORE_API bool WriteFileBytes (const std::filesystem::path& Path, std::span<c
 // (FFileManagerGeneric::Move, 10 x 0.5 s), but deletes the target first, so its move is not
 // atomic; an interactive save here would rather fail visibly than hang. A read-only target fails
 // at once (no retry: it will not clear by itself).
-FRT_CORE_API bool ReplaceFileAtomic (const std::filesystem::path& Temp, const std::filesystem::path& Target, FString* OutError = nullptr);
+FRT_CORE_API bool ReplaceFileAtomic (
+	const std::filesystem::path& Temp,
+	const std::filesystem::path& Target,
+	FString* OutError = nullptr);
 
 // Path holds Bytes afterwards, or - after any failure or crash - exactly what it held before. The
 // bytes go to a new temporary file in the same directory (".<name>.<pid>-<n>.tmp": a dot-name and
@@ -270,10 +298,16 @@ FRT_CORE_API bool ReplaceFileAtomic (const std::filesystem::path& Temp, const st
 // when bCreateDirectories. The temporary file's name is longer than Path's; on Windows it is opened
 // by its extended-length path where that passes MAX_PATH, so WriteFileAtomic works wherever
 // WriteFileBytes does.
-FRT_CORE_API bool WriteFileAtomic (const std::filesystem::path& Path, std::span<const uint8> Bytes, bool bCreateDirectories = true,
+FRT_CORE_API bool WriteFileAtomic (
+	const std::filesystem::path& Path,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories = true,
 	FString* OutError = nullptr);
 // The same for text: its bytes as given (UTF-8 without a BOM, line endings untouched).
-FRT_CORE_API bool WriteFileAtomic (const std::filesystem::path& Path, FStringView Text, bool bCreateDirectories = true,
+FRT_CORE_API bool WriteFileAtomic (
+	const std::filesystem::path& Path,
+	FStringView Text,
+	bool bCreateDirectories = true,
 	FString* OutError = nullptr);
 
 // WriteFileAtomic with the temporary file named by the caller instead of beside Path: Temp must not
@@ -284,8 +318,13 @@ FRT_CORE_API bool WriteFileAtomic (const std::filesystem::path& Path, FStringVie
 // holds Bytes afterwards or what it held before, and a failure deletes Temp. Creates the parent
 // directories of both first when bCreateDirectories. Durability Fast skips every flush (see
 // EWriteDurability): the derived-data cache's writes, and only those (M8 decision 2).
-FRT_CORE_API bool WriteFileAtomicVia (const std::filesystem::path& Path, const std::filesystem::path& Temp, std::span<const uint8> Bytes,
-	bool bCreateDirectories = true, FString* OutError = nullptr, EWriteDurability Durability = EWriteDurability::Durable);
+FRT_CORE_API bool WriteFileAtomicVia (
+	const std::filesystem::path& Path,
+	const std::filesystem::path& Temp,
+	std::span<const uint8> Bytes,
+	bool bCreateDirectories = true,
+	FString* OutError = nullptr,
+	EWriteDurability Durability = EWriteDurability::Durable);
 
 template <NarrowText T>
 bool WriteFileBytes (const T&, std::span<const uint8>, bool = true, FString* = nullptr) = delete;
@@ -296,7 +335,12 @@ bool WriteFileAtomic (const T&, std::span<const uint8>, bool = true, FString* = 
 template <NarrowText T>
 bool WriteFileAtomic (const T&, FStringView, bool = true, FString* = nullptr) = delete;
 template <NarrowText T, NarrowText U>
-bool WriteFileAtomicVia (const T&, const U&, std::span<const uint8>, bool = true, FString* = nullptr,
+bool WriteFileAtomicVia (
+	const T&,
+	const U&,
+	std::span<const uint8>,
+	bool = true,
+	FString* = nullptr,
 	EWriteDurability = EWriteDurability::Durable) = delete;
 
 
@@ -347,7 +391,7 @@ public:
 	bool Flush (FString* OutError = nullptr);
 
 private:
-	void* Handle = nullptr;   // the OS file handle; nullptr when closed
+	void* Handle = nullptr;       // the OS file handle; nullptr when closed
 	std::filesystem::path Path;   // for error messages
 };
 
@@ -375,7 +419,10 @@ bool RemoveFile (const T&, FString* = nullptr) = delete;
 //
 // Windows: RemoveFile's handle (DELETE, sharing everything) with FILE_READ_ATTRIBUTES for its FILE_ID_INFO, then
 // RemoveFile's delete through that handle.
-FRT_CORE_API bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& Identity, FString* OutError = nullptr);
+FRT_CORE_API bool RemoveFileIfSame (
+	const std::filesystem::path& Path,
+	const SFileIdentity& Identity,
+	FString* OutError = nullptr);
 
 template <NarrowText T>
 bool RemoveFileIfSame (const T&, const SFileIdentity&, FString* = nullptr) = delete;
@@ -458,17 +505,18 @@ bool MoveToTrash (const T&, FString* = nullptr) = delete;
  */
 struct SVolumeInfo
 {
-	FString FileSystemName;           // "NTFS", "ReFS", "exFAT", ...
-	uint32 MaxComponentLength = 0u;   // longest file name, in the file system's units (UTF-16 on Windows)
-	bool bCaseSensitive = false;      // see above: what lookups in this directory do
-	bool bVolumeCaseSensitive = false;     // the volume can keep names that differ only in case
-	bool bDirectoryCaseSensitive = false;  // the directory's own case-sensitive attribute
-	bool bCasePreserving = false;     // names keep the case they were created with
-	bool bRemote = false;             // a network share or mapped network drive
-	bool bRemovable = false;          // a removable drive (USB stick, card)
-	bool bReadOnly = false;           // the volume is read-only
-	bool bCloudPlaceholder = false;   // inside a cloud sync root, or itself a cloud placeholder
+	FString FileSystemName;                 // "NTFS", "ReFS", "exFAT", ...
+	uint32 MaxComponentLength = 0u;         // longest file name, in the file system's units (UTF-16 on Windows)
+	bool bCaseSensitive = false;            // see above: what lookups in this directory do
+	bool bVolumeCaseSensitive = false;      // the volume can keep names that differ only in case
+	bool bDirectoryCaseSensitive = false;   // the directory's own case-sensitive attribute
+	bool bCasePreserving = false;           // names keep the case they were created with
+	bool bRemote = false;                   // a network share or mapped network drive
+	bool bRemovable = false;                // a removable drive (USB stick, card)
+	bool bReadOnly = false;                 // the volume is read-only
+	bool bCloudPlaceholder = false;         // inside a cloud sync root, or itself a cloud placeholder
 };
+
 
 // The facts above for the directory Path (for a file: its directory). nullopt if Path does not
 // exist or its volume cannot be queried.
@@ -478,7 +526,9 @@ struct SVolumeInfo
 // CfGetSyncRootInfoByPath (any Cloud Files sync root - OneDrive, and others built on that API) or a
 // placeholder attribute on the directory itself (FILE_ATTRIBUTE_RECALL_ON_OPEN,
 // RECALL_ON_DATA_ACCESS, PINNED, UNPINNED, OFFLINE).
-[[nodiscard]] FRT_CORE_API std::optional<SVolumeInfo> QueryVolumeInfo (const std::filesystem::path& Path, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API std::optional<SVolumeInfo> QueryVolumeInfo (
+	const std::filesystem::path& Path,
+	FString* OutError = nullptr);
 
 template <NarrowText T>
 std::optional<SVolumeInfo> QueryVolumeInfo (const T&, FString* = nullptr) = delete;
@@ -509,9 +559,9 @@ std::optional<SVolumeInfo> QueryVolumeInfo (const T&, FString* = nullptr) = dele
  */
 enum class EStableRead : uint8
 {
-	Stable,     // every byte was delivered, from one unchanged version of the file
-	Changed,    // the file changed during the read: discard the result
-	Failed,     // could not be read at all
+	Stable,    // every byte was delivered, from one unchanged version of the file
+	Changed,   // the file changed during the read: discard the result
+	Failed,    // could not be read at all
 };
 
 // Default chunk size: large enough that per-call overhead vanishes, small enough to stay in cache
@@ -522,7 +572,10 @@ inline constexpr uint32 StableReadChunkBytes = 1024u * 1024u;
 // ChunkBytes (only the last one shorter; an empty file delivers none). Its spans are valid during
 // the call only. When the result is not Stable, everything OnChunk saw must be thrown away.
 template <typename F>
-EStableRead ReadFileChunksStable (const std::filesystem::path& Path, F&& OnChunk, uint32 ChunkBytes = StableReadChunkBytes)
+EStableRead ReadFileChunksStable (
+	const std::filesystem::path& Path,
+	F&& OnChunk,
+	uint32 ChunkBytes = StableReadChunkBytes)
 {
 	const std::optional<SFileStat> before = Stat(Path);
 	if (!before.has_value() || before->bDirectory)
@@ -546,12 +599,14 @@ EStableRead ReadFileChunksStable (const std::filesystem::path& Path, F&& OnChunk
 		return EStableRead::Changed;
 	}
 
-	std::vector<uint8> buffer(static_cast<size_t>(before->Size < ChunkBytes ? before->Size : (ChunkBytes > 0u ? ChunkBytes : 1u)));
+	std::vector<uint8> buffer(
+		static_cast<size_t>(before->Size < ChunkBytes ? before->Size : (ChunkBytes > 0u ? ChunkBytes : 1u)));
 	uint64 offset = 0u;
 	while (offset < before->Size)
 	{
 		const uint64 wanted = before->Size - offset < buffer.size() ? before->Size - offset : buffer.size();
-		const std::optional<uint64> read = reader.ReadAt(offset, std::span<uint8>(buffer.data(), static_cast<size_t>(wanted)));
+		const std::optional<uint64> read =
+			reader.ReadAt(offset, std::span<uint8>(buffer.data(), static_cast<size_t>(wanted)));
 		if (!read.has_value())
 		{
 			// A writer's lock on these bytes clears; a device error does not.

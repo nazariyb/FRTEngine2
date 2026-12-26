@@ -28,10 +28,12 @@ struct STarget
 	int32 Value = 0;
 };
 
+
 struct SRow
 {
 	int32 Value = 0;
 };
+
 
 struct SMode
 {
@@ -39,11 +41,13 @@ struct SMode
 	int32 Rate = 0;
 };
 
+
 struct SHolder
 {
 	assets::TSoftAssetRef<STarget> Soft;
 	assets::TAssetRef<STarget> Hard;
 };
+
 
 struct SRefs
 {
@@ -58,6 +62,7 @@ struct SRefs
 	SHolder Holder;
 };
 
+
 struct SOrder
 {
 	TArray<SMode> Modes;
@@ -65,22 +70,26 @@ struct SOrder
 	TArray<SMode> Plain;
 };
 
+
 // A keyed array whose key field sits in the element's base (meta::Base: the base's fields at offset 0 of the element).
 struct SBaseMode
 {
 	FString Name;
 };
 
+
 struct SDerivedMode : SBaseMode
 {
 	int32 Rate = 0;
 };
+
 
 struct SBaseOrder
 {
 	TArray<SDerivedMode> Modes;
 };
 }
+
 
 FRT_DECLARE_TYPE(cookedtest::STarget, "CookedTest.Target");
 FRT_DECLARE_TYPE(cookedtest::SRow, "CookedTest.Row");
@@ -152,19 +161,24 @@ struct SCookedRegistry
 
 	SCookedRegistry ()
 	{
-		const STypeDesc* const builtins[] = { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc,
-			&UInt8TypeDesc, &UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc };
+		const STypeDesc* const builtins[] = {
+			&BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc,
+			&UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc
+		};
 		for (const STypeDesc* builtin : builtins)
 		{
 			(void)Registry->RegisterCore(*builtin);
 		}
 		Context.Image = platform::SModuleImage { Bytes, Bytes + sizeof(Bytes) };
 		Context.ModuleName = "CookedTest";
-		for (const STypeDesc* type : { TTypeDescOf<cookedtest::STarget>::Value, TTypeDescOf<cookedtest::SRow>::Value,
-			TTypeDescOf<cookedtest::SRefs>::Value, TTypeDescOf<cookedtest::SOrder>::Value, TTypeDescOf<cookedtest::SBaseMode>::Value,
-			TTypeDescOf<cookedtest::SBaseOrder>::Value })
+		for (const STypeDesc* type : {
+			TTypeDescOf<cookedtest::STarget>::Value, TTypeDescOf<cookedtest::SRow>::Value,
+			TTypeDescOf<cookedtest::SRefs>::Value, TTypeDescOf<cookedtest::SOrder>::Value,
+			TTypeDescOf<cookedtest::SBaseMode>::Value, TTypeDescOf<cookedtest::SBaseOrder>::Value
+		})
 		{
-			EXPECT_NE(Registry->Register(*type, Context), InvalidTypeId) << FString(Registry->GetLastErrorText()).CStr();
+			EXPECT_NE(Registry->Register(*type, Context), InvalidTypeId)
+				<< FString(Registry->GetLastErrorText()).CStr();
 		}
 		Registry->Finalize();
 		EXPECT_EQ(Registry->GetErrorCount(), 0u) << FString(Registry->GetLastErrorText()).CStr();
@@ -172,6 +186,7 @@ struct SCookedRegistry
 
 	[[nodiscard]] TypeId Find (FStringView Name) const { return Registry->Find(Name).Type; }
 };
+
 
 // Records what the walker hands the sink and numbers the targets 10, 11, ... in first-seen order.
 struct SRecordingSink
@@ -181,6 +196,8 @@ struct SRecordingSink
 		uint64 Target;
 		assets::EDepFlags Flags;
 	};
+
+
 	std::vector<SCall> Calls;
 	std::vector<uint64> Seen;
 
@@ -199,8 +216,12 @@ struct SRecordingSink
 		return 10u + static_cast<uint32>(sink.Seen.size() - 1u);
 	}
 
-	[[nodiscard]] cooked::SReferenceSink Get () { return cooked::SReferenceSink { this, &SRecordingSink::ImportIndex }; }
+	[[nodiscard]] cooked::SReferenceSink Get ()
+	{
+		return cooked::SReferenceSink { this, &SRecordingSink::ImportIndex };
+	}
 };
+
 
 uint32 ReadU32 (const std::vector<uint8>& Bytes, size_t Offset)
 {
@@ -363,5 +384,6 @@ TEST(CookedWriterTest, AKeyedArrayWhoseKeyFieldSitsInTheElementsBaseIsWrittenInK
 	EXPECT_FALSE(cooked::GetElementsInCookedOrder(*registry.Registry, *modes, &value.Modes, "Rate", elements))
 		<< "Rate is no string field";
 	ASSERT_TRUE(cooked::GetElementsInCookedOrder(*registry.Registry, *modes, &value.Modes, {}, elements));
-	EXPECT_EQ(static_cast<const cookedtest::SDerivedMode*>(elements[0])->Name, "mid") << "a plain array: the instance's order";
+	EXPECT_EQ(static_cast<const cookedtest::SDerivedMode*>(elements[0])->Name, "mid")
+		<< "a plain array: the instance's order";
 }

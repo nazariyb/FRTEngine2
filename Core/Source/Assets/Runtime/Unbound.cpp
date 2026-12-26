@@ -45,30 +45,19 @@
 // an asset with a file from the catalog, a transient from the registration it keeps (Transients.h), its imports first.
 namespace frt::assets
 {
-void CStreamableReleaseListener::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+void CStreamableReleaseListener::OnModuleRelease (
+	platform::EModuleReleasePhase Phase,
+	const platform::SModuleImage& Image)
 {
 	switch (Phase)
 	{
-		case platform::EModuleReleasePhase::Gate:
-			Impl.OnBarrierGate();
-			break;
-		case platform::EModuleReleasePhase::Discard:
-			Impl.OnBarrierDiscard();
-			break;
-		case platform::EModuleReleasePhase::Callbacks:
-			Impl.OnBarrierCallbacks(Image);
-			break;
-		case platform::EModuleReleasePhase::ReleaseImage:
-			Impl.OnBarrierReleaseImage(Image);
-			break;
-		case platform::EModuleReleasePhase::Verify:
-			Impl.OnBarrierVerify(Image);
-			break;
-		case platform::EModuleReleasePhase::AfterUnload:
-			Impl.OnBarrierEnd();
-			break;
-		default:
-			break;
+		case platform::EModuleReleasePhase::Gate: Impl.OnBarrierGate(); break;
+		case platform::EModuleReleasePhase::Discard: Impl.OnBarrierDiscard(); break;
+		case platform::EModuleReleasePhase::Callbacks: Impl.OnBarrierCallbacks(Image); break;
+		case platform::EModuleReleasePhase::ReleaseImage: Impl.OnBarrierReleaseImage(Image); break;
+		case platform::EModuleReleasePhase::Verify: Impl.OnBarrierVerify(Image); break;
+		case platform::EModuleReleasePhase::AfterUnload: Impl.OnBarrierEnd(); break;
+		default: break;
 	}
 }
 
@@ -140,11 +129,8 @@ void CStreamableManager::SImpl::OnBarrierDiscard ()
 				break;
 			}
 			case EAssetState::Queued:
-			case EAssetState::Building:
-				++RememberedLoads;
-				break;
-			default:
-				break;
+			case EAssetState::Building: ++RememberedLoads; break;
+			default: break;
 		}
 	}
 }
@@ -157,7 +143,7 @@ void CStreamableManager::SImpl::OnBarrierCallbacks (const platform::SModuleImage
 	// the walk is made again.
 	for (bool bFound = true; bFound;)
 	{
-		std::vector<TUniqueFunction<void (CStreamableHandle&)>> dying;
+		std::vector<TUniqueFunction<void(CStreamableHandle&)>> dying;
 		for (uint32 index = 0u; index < RequestHighWater; ++index)
 		{
 			SRequest* request = GetRequest(index);
@@ -166,8 +152,11 @@ void CStreamableManager::SImpl::OnBarrierCallbacks (const platform::SModuleImage
 				continue;
 			}
 			auto& callbacks = request->Callbacks;
-			const auto first = std::stable_partition(callbacks.begin(), callbacks.end(),
-				[&] (const TUniqueFunction<void (CStreamableHandle&)>& Callback) { return !Callback.RefersToImage(Image); });
+			const auto first = std::stable_partition(
+				callbacks.begin(), callbacks.end(), [&] (const TUniqueFunction<void(CStreamableHandle&)>& Callback)
+			{
+				return !Callback.RefersToImage(Image);
+			});
 			dying.insert(dying.end(), std::make_move_iterator(first), std::make_move_iterator(callbacks.end()));
 			callbacks.erase(first, callbacks.end());
 		}
@@ -184,7 +173,8 @@ void CStreamableManager::SImpl::OnBarrierCallbacks (const platform::SModuleImage
 		detail::ForEachLoadSetRequest(*Desc.GlobalSet, [&] (const CStreamableHandle& Handle)
 		{
 			const SRequest* request = FindRequest(Handle);
-			[[maybe_unused]] const bool bFromImage = request != nullptr && Image.Contains(reinterpret_cast<const void*>(request->RequesterAddress));
+			[[maybe_unused]] const bool bFromImage =
+				request != nullptr && Image.Contains(reinterpret_cast<const void*>(request->RequesterAddress));
 			frt_assert(!bFromImage);
 		});
 	}
@@ -218,7 +208,10 @@ void CStreamableManager::SImpl::OnBarrierReleaseImage (const platform::SModuleIm
 		const EAssetState state = Table.GetState(slot);
 		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 		{
-			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), true, false, OwnerOf(slot), false };
+			SUnloadContext context {
+				slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), true, false, OwnerOf(slot),
+				false
+			};
 			++NoWaitDepth;
 			load->Type->Unload(const_cast<void*>(Table.GetPayload(slot)), context);
 			--NoWaitDepth;
@@ -238,7 +231,8 @@ void CStreamableManager::SImpl::OnBarrierReleaseImage (const platform::SModuleIm
 		Table.SetPayload(slot, CSlotTable::GetUnboundSentinel());
 		Table.SetState(slot, EAssetState::Unbound);
 		UnboundSlots.push_back(slot);
-		Pending.push_back(SStreamableChange { slot, Table.GetId64(slot), EAssetChange::Unbound, Table.GetContentVersion(slot) });
+		Pending.push_back(
+			SStreamableChange { slot, Table.GetId64(slot), EAssetChange::Unbound, Table.GetContentVersion(slot) });
 		++unbound;
 	}
 
@@ -273,7 +267,8 @@ void CStreamableManager::SImpl::OnBarrierVerify (const platform::SModuleImage& /
 	Table.ForEachLive([&] (HAsset Slot)
 	{
 		const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
-		[[maybe_unused]] const bool bReleasedType = assetType != EAssetTypeIndex::Invalid && Types.IsValid(assetType) && !Types.IsBound(assetType);
+		[[maybe_unused]] const bool bReleasedType =
+			assetType != EAssetTypeIndex::Invalid && Types.IsValid(assetType) && !Types.IsBound(assetType);
 		frt_assert(!bReleasedType || Table.GetPayload(Slot) == CSlotTable::GetUnboundSentinel());
 	});
 	if (BarrierTypes.empty())
@@ -345,12 +340,15 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 	std::vector<HAsset> transients;
 	for (const HAsset slot : unbound)
 	{
-		if (const SSlotLoad* load = LoadOf(slot); load != nullptr && load->bTransient && Table.GetState(slot) == EAssetState::Unbound)
+		if (const SSlotLoad* load = LoadOf(slot);
+			load != nullptr && load->bTransient && Table.GetState(slot) == EAssetState::Unbound)
 		{
 			transients.push_back(slot);
 		}
 	}
-	std::sort(transients.begin(), transients.end(), [this] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
+	std::sort(
+		transients.begin(), transients.end(),
+		[this] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
 	for (size_t i = transients.size(); i > 0u; --i)
 	{
 		const HAsset slot = transients[i - 1u];
@@ -393,7 +391,8 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 					: load->Type == nullptr ? "it has no runtime loader"
 					: load->bTransient ? WhyTransientCannotRestart(*this, slot, *load)
 					: "its asset is gone or now another type after the module load";
-				log::Error(log::Assets, "{} {}: {}, so it stays Unbound", FormatDiagnosticCode(Load001),
+				log::Error(
+					log::Assets, "{} {}: {}, so it stays Unbound", FormatDiagnosticCode(Load001),
 					load->bTransient ? DescribeTransient(*this, slot) : InstigatorChain(slot), why);
 			}
 			UnboundSlots.push_back(slot);
@@ -408,7 +407,8 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 		{
 			// A held request's reserved slot: its placeholder back, its load still waits for admission.
 			RefreshCodeTypeClosure(slot, *load);
-			Table.SetPayload(slot, load->Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(slot), load->RowType));
+			Table.SetPayload(
+				slot, load->Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(slot), load->RowType));
 			Table.SetState(slot, EAssetState::Queued);
 			continue;
 		}
@@ -425,7 +425,9 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 	}
 
 	// The transients that come back, in issue order: a transient's imports that are transients were registered before it.
-	std::sort(transients.begin(), transients.end(), [this] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
+	std::sort(
+		transients.begin(), transients.end(),
+		[this] (HAsset A, HAsset B) { return Loads[A.Index].OrderKey < Loads[B.Index].OrderKey; });
 	std::vector<HAsset> started;
 	for (const HAsset slot : transients)
 	{
@@ -501,7 +503,8 @@ bool CStreamableManager::SImpl::AreTypesBound (HAsset Slot) const
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
 	const auto bound = [&] (reflect::TypeId Type) { return Type == reflect::InvalidTypeId || registry.IsBound(Type); };
 	const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
-	const bool bAssetTypeBound = assetType == EAssetTypeIndex::Invalid || !Types.IsValid(assetType) || Types.IsBound(assetType);
+	const bool bAssetTypeBound =
+		assetType == EAssetTypeIndex::Invalid || !Types.IsValid(assetType) || Types.IsBound(assetType);
 	return bAssetTypeBound && bound(Table.GetType(Slot)) && bound(Table.GetRowType(Slot));
 }
 

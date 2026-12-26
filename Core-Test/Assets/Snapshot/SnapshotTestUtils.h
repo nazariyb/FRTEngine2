@@ -26,21 +26,23 @@ namespace frt::assets::snapshot_test
 {
 using namespace registry_test;
 
+
 // A scratch directory per test under the temp folder, with non-ASCII names.
 class SnapshotTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Знімок 快照 {}", platform::GetCurrentProcessId()).ToPath()
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Знімок 快照 {}", platform::GetCurrentProcessId()).ToPath()
 			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -49,6 +51,7 @@ protected:
 
 	std::filesystem::path Dir;
 };
+
 
 inline SDiagnostic MakeWarning (FStringView Subject, FStringView Message, uint32 Code = 0u)
 {
@@ -98,7 +101,8 @@ inline SMetaCopy MakeMetaCopy (const SGuid& Guid, FStringView SourcePath)
 inline void AddIdentityContent (SRegistryDelta& Delta)
 {
 	Delta.FileUpserts.push_back(MakeStatFile("/Project/T/Moved.png", 1200u, 96u));
-	Delta.FileUpserts.back().Meta = SFileMetaState { EMetaState::Paired, MakeMetaCopy(MakeTestGuid("moved"), "/Project/T/Moved.png").Hash };
+	Delta.FileUpserts.back().Meta =
+		SFileMetaState { EMetaState::Paired, MakeMetaCopy(MakeTestGuid("moved"), "/Project/T/Moved.png").Hash };
 	SRecordUpsert moved = MakeRecord("/Project/T/Moved.png");
 	moved.Guid = MakeTestGuid("moved");
 	moved.Aliases = { SAssetId { MakeTestGuid("absorbed"), 0u } };
@@ -107,8 +111,10 @@ inline void AddIdentityContent (SRegistryDelta& Delta)
 	Delta.RecordUpserts.push_back(std::move(moved));
 
 	Delta.FileUpserts.push_back(MakeStatFile("/Project/M/old.frtmat.yml", 310u, 97u));
-	SRecordUpsert material = MakeRecord("/Project/M/old.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
-	material.Edges.push_back(MakePathEdge("/Project/T/stone.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
+	SRecordUpsert material =
+		MakeRecord("/Project/M/old.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	material.Edges.push_back(
+		MakePathEdge("/Project/T/stone.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 	SEdgeDecl absorbed;
 	absorbed.Target = SAssetId { MakeTestGuid("absorbed"), 0u };
 	absorbed.Flags = EDepFlags::Declared;
@@ -135,10 +141,14 @@ inline void AddIdentityContent (SRegistryDelta& Delta)
 	Delta.MetaCopies.push_back(MakeMetaCopy(MakeTestGuid("moved"), "/Project/T/Moved.png"));
 	Delta.MetaCopies.push_back(MakeMetaCopy(MakeTestGuid("engine white"), "/Engine/Textures/White.png"));
 	const int64 now = GetFileTimeNow();
-	STombstone deleted { MakeTestGuid("deleted"), "/Project/T/Deleted Видалено.png", hash::HashContent(FStringView("deleted").AsBytes()), {}, now - 1000 };
+	STombstone deleted {
+		MakeTestGuid("deleted"), "/Project/T/Deleted Видалено.png", hash::HashContent(FStringView("deleted").AsBytes()),
+		{}, now - 1000
+	};
 	deleted.Identity.Bytes[3] = 9u;
 	Delta.Tombstones.push_back(deleted);
-	Delta.Tombstones.push_back(STombstone { MakeTestGuid("felled"), "/Plugin.Trees/Felled.png", hash::SContentHash {}, {}, now });
+	Delta.Tombstones.push_back(
+		STombstone { MakeTestGuid("felled"), "/Plugin.Trees/Felled.png", hash::SContentHash {}, {}, now });
 }
 
 // A copy's bytes (ReadMetaCopyBytes), expected to read.
@@ -217,7 +227,11 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 		delta.FileUpserts.push_back(MakeStatFile(Path, 1000u + seed, seed));
 		++seed;
 		SRecordUpsert record = MakeRecord(Path);
-		record.Tags = { MakeIntTag("Width", Width), MakeIntTag("Height", Width / 2), STagDecl { "HasAlpha", STagValue::FromBool(Width > 4) } };
+		record.Tags = {
+			MakeIntTag("Width", Width),
+			MakeIntTag("Height", Width / 2),
+			STagDecl { "HasAlpha", STagValue::FromBool(Width > 4) }
+		};
 		record.RuleLabels = { "Textures" };
 		record.AnalyzeStamp = 0xABCDu + seed;
 		delta.RecordUpserts.push_back(std::move(record));
@@ -238,7 +252,8 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	addTexture("/Project/T/Rock.png", 64);
 	addTexture("/Project/T/Deep/Er/Grass Трава.png", 8);
 	addTexture("/Plugin.Trees/Bark.png", 16);
-	addMaterial("/Project/M/m.frtmat.yml", { "/Engine/textures/white.png", "/Project/T/Rock.png", "/Project/T/gone.png" });
+	addMaterial(
+		"/Project/M/m.frtmat.yml", { "/Engine/textures/white.png", "/Project/T/Rock.png", "/Project/T/gone.png" });
 	addMaterial("/Plugin.Trees/Oak.frtmat.yml", { "/Project/T/Deep/Er/Grass Трава.png", "/Plugin.Trees/Bark.png" });
 
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Hero.gltf", 5000u, 90u));
@@ -251,10 +266,16 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	model.CookRule = ECookRule::Always;
 	model.Chunk = 3u;
 	model.Tags = { MakeIntTag("MeshCount", 1), MakeIntTag("VertexCount", 9) };
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "image:#0", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, { MakeIntTag("Width", 2) } });
-	model.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) }
+	});
+	model.SubEntries.push_back(
+		SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"image:#0", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, { MakeIntTag("Width", 2) }
+	});
+	model.Edges.push_back(
+		MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 	SEdgeDecl skin = MakePathEdge("/Project/M/m.frtmat.yml", EDepFlags::Hard, "materials[0]");
 	skin.FromSub = MakeSubId("material:Skin");
 	model.Edges.push_back(skin);
@@ -272,14 +293,19 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	delta.RecordUpserts.push_back(std::move(model));
 
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Input/Map.frtinputmap", 80u, 93u));
-	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-	map.Tags = { STagDecl { "Actions.Name", STagValue::FromName("Jump") }, STagDecl { "Actions.Name", STagValue::FromName("Fire") } };
+	SRecordUpsert map =
+		MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
+	map.Tags = {
+		STagDecl { "Actions.Name", STagValue::FromName("Jump") },
+		STagDecl { "Actions.Name", STagValue::FromName("Fire") }
+	};
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	map.Edges.push_back(MakePathEdge("/Project/Input/Jump.frtinputaction", EDepFlags::Path));
 	delta.RecordUpserts.push_back(std::move(map));
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Input/Jump.frtinputaction", 20u, 94u));
-	SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
+	SRecordUpsert action =
+		MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
 	STagValue kind;
 	kind.Type = ETagType::Enum;
 	action.Tags = { STagDecl { "Kind", kind } };   // Button, the first
@@ -295,11 +321,27 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "/Project/T", 12u });
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Plugin.Trees", "", 31u });
 	delta.FolderUpserts.push_back(SFolderUpsert { "/Project/Empty/Inner" });
-	delta.Problems.push_back(SProblemsSet { "/Project/T/Rock.png", EProblemSource::Scan, { MakeWarning("/Project/T/Rock.png", "long", DiagnosticCode("PATH003")) } });
-	delta.Problems.push_back(SProblemsSet { "/Project/T", EProblemSource::Rules, { MakeWarning("/Project/T", "unknown key", DiagnosticCode("RULE001")) } });
-	delta.Problems.push_back(SProblemsSet { "/Project/T", EProblemSource::Unclaimed, { MakeWarning("/Project/T", "no importer for .docx", DiagnosticCode("RULE002")) } });
-	delta.Problems.push_back(SProblemsSet { "/Project/Hero.gltf#mesh:Body", EProblemSource::Analyze, { MakeWarning("/Project/Hero.gltf#mesh:Body", "degenerate") } });
-	delta.Problems.push_back(SProblemsSet { "/Engine/Textures/White.png", EProblemSource::Analyze, { MakeWarning("/Engine/Textures/White.png", "tiny") } });
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T/Rock.png",
+		EProblemSource::Scan,
+		{ MakeWarning("/Project/T/Rock.png", "long", DiagnosticCode("PATH003")) }
+	});
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T", EProblemSource::Rules, { MakeWarning("/Project/T", "unknown key", DiagnosticCode("RULE001")) }
+	});
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/T",
+		EProblemSource::Unclaimed,
+		{ MakeWarning("/Project/T", "no importer for .docx", DiagnosticCode("RULE002")) }
+	});
+	delta.Problems.push_back(SProblemsSet {
+		"/Project/Hero.gltf#mesh:Body",
+		EProblemSource::Analyze,
+		{ MakeWarning("/Project/Hero.gltf#mesh:Body", "degenerate") }
+	});
+	delta.Problems.push_back(SProblemsSet {
+		"/Engine/Textures/White.png", EProblemSource::Analyze, { MakeWarning("/Engine/Textures/White.png", "tiny") }
+	});
 	AddIdentityContent(delta);
 	return delta;
 }
@@ -348,7 +390,8 @@ inline void ExpectSameContent (const CRegistryView& Expected, const CRegistryVie
 		EXPECT_EQ(a.Id64, b.Id64);
 		EXPECT_EQ(a.Flags, b.Flags) << a.MountPath.CStr();
 		EXPECT_EQ(GetReferencers(Expected, Record).size(), GetReferencers(Actual, other).size()) << a.MountPath.CStr();
-		EXPECT_EQ(GetDependencies(Expected, Record).size(), GetDependencies(Actual, other).size()) << a.MountPath.CStr();
+		EXPECT_EQ(GetDependencies(Expected, Record).size(), GetDependencies(Actual, other).size())
+			<< a.MountPath.CStr();
 	});
 }
 
@@ -386,7 +429,8 @@ inline std::optional<std::pair<size_t, size_t>> FindSection (std::span<const uin
 		const size_t at = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
 		if (binary::ReadLittleEndianAt(Bytes, at, 4u) == static_cast<uint32>(Section))
 		{
-			return std::pair(static_cast<size_t>(binary::ReadLittleEndianAt(Bytes, at + 8u, 8u)),
+			return std::pair(
+				static_cast<size_t>(binary::ReadLittleEndianAt(Bytes, at + 8u, 8u)),
 				static_cast<size_t>(binary::ReadLittleEndianAt(Bytes, at + 16u, 8u)));
 		}
 	}
@@ -406,6 +450,7 @@ inline void DamageSection (const std::filesystem::path& Path, ESnapshotSection S
 
 inline bool HasDropped (const SSnapshotFileReport& Report, ESnapshotSection Section)
 {
-	return std::find(Report.DroppedSections.begin(), Report.DroppedSections.end(), Section) != Report.DroppedSections.end();
+	return std::find(Report.DroppedSections.begin(), Report.DroppedSections.end(), Section)
+		!= Report.DroppedSections.end();
 }
 }

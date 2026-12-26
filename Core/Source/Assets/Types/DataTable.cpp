@@ -24,14 +24,14 @@ const reflect::STypeInfo& GetEmptyTypeInfo () noexcept
 
 CDataTable::CDataTable (reflect::TypeId InRowType) noexcept
 	: RowType(InRowType)
-{
-}
+{}
 
 CDataTable::~CDataTable () = default;
 
 const reflect::STypeInfo& CDataTable::GetRowType () const noexcept
 {
-	const reflect::STypeInfo* const info = RowType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(RowType) : nullptr;
+	const reflect::STypeInfo* const info =
+		RowType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(RowType) : nullptr;
 	return info != nullptr ? *info : GetEmptyTypeInfo();
 }
 
@@ -69,7 +69,8 @@ const void* CDataTable::FindById (uint64 RowId) const noexcept
 	}
 	if (low < Count && ReadCookedLe(Payload, IdsOffset + static_cast<uint64>(low) * TableIdEntryBytes, 8u) == RowId)
 	{
-		return GetRow(static_cast<uint32>(ReadCookedLe(Payload, IdsOffset + static_cast<uint64>(low) * TableIdEntryBytes + 8u, 4u)));
+		return GetRow(static_cast<uint32>(
+			ReadCookedLe(Payload, IdsOffset + static_cast<uint64>(low) * TableIdEntryBytes + 8u, 4u)));
 	}
 	return nullptr;
 }
@@ -124,9 +125,12 @@ const void* CDataTable::FindPinned (uint64 KeyHash, FStringView Key) const noexc
 			high = middle;
 		}
 	}
-	for (; low < PinnedCount && ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes, 8u) == KeyHash; ++low)
+	for (; low < PinnedCount
+		&& ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes, 8u) == KeyHash;
+		++low)
 	{
-		const uint32 index = static_cast<uint32>(ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes + 8u, 4u));
+		const uint32 index = static_cast<uint32>(
+			ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes + 8u, 4u));
 		if (Key.IsEmpty() || GetKey(index) == Key)
 		{
 			return GetRow(index);
@@ -164,48 +168,48 @@ std::span<const uint32> CDataTable::FindAll (uint32 RuntimeIndex, const STagValu
 	FStringView text;
 	switch (kind)
 	{
-	case ETableIndexKind::Signed:
-	case ETableIndexKind::Unsigned:
-		if (Value.Type != ETagType::Int64 && Value.Type != ETagType::Enum && Value.Type != ETagType::Bool)
+		case ETableIndexKind::Signed:
+		case ETableIndexKind::Unsigned:
+			if (Value.Type != ETagType::Int64 && Value.Type != ETagType::Enum && Value.Type != ETagType::Bool)
+			{
+				return {};
+			}
+			wanted = MakeTableIndexKey(kind, Value.Bits);
+			break;
+		case ETableIndexKind::Float:
 		{
-			return {};
+			double number = 0.0;
+			if (Value.Type == ETagType::Double)
+			{
+				number = std::bit_cast<double>(Value.Bits);
+			}
+			else if (Value.Type == ETagType::Int64)
+			{
+				number = static_cast<double>(static_cast<int64>(Value.Bits));
+			}
+			else
+			{
+				return {};
+			}
+			wanted = MakeTableIndexKey(kind, number == 0.0 ? 0u : std::bit_cast<uint64>(number));
+			break;
 		}
-		wanted = MakeTableIndexKey(kind, Value.Bits);
-		break;
-	case ETableIndexKind::Float:
-	{
-		double number = 0.0;
-		if (Value.Type == ETagType::Double)
-		{
-			number = std::bit_cast<double>(Value.Bits);
-		}
-		else if (Value.Type == ETagType::Int64)
-		{
-			number = static_cast<double>(static_cast<int64>(Value.Bits));
-		}
-		else
-		{
-			return {};
-		}
-		wanted = MakeTableIndexKey(kind, number == 0.0 ? 0u : std::bit_cast<uint64>(number));
-		break;
-	}
-	case ETableIndexKind::String:
-		if (Value.Type != ETagType::String && Value.Type != ETagType::Name)
-		{
-			return {};
-		}
-		text = Value.Text.View();
-		break;
-	default:
-		return {};
+		case ETableIndexKind::String:
+			if (Value.Type != ETagType::String && Value.Type != ETagType::Name)
+			{
+				return {};
+			}
+			text = Value.Text.View();
+			break;
+		default: return {};
 	}
 	const auto compare = [&] (uint32 Index) -> int32
 	{
 		const uint64 key = keyAt(Index);
 		if (kind == ETableIndexKind::String)
 		{
-			const FStringView at(reinterpret_cast<const char*>(Payload.data() + (key & 0xFFFFFFFFull)), static_cast<uint32>(key >> 32u));
+			const FStringView at(
+				reinterpret_cast<const char*>(Payload.data() + (key & 0xFFFFFFFFull)), static_cast<uint32>(key >> 32u));
 			const auto ordering = at <=> text;
 			return ordering < 0 ? -1 : ordering > 0 ? 1 : 0;
 		}
@@ -259,7 +263,8 @@ uint32 CDataTable::GetRowStride () const noexcept
 int32 CDataTable::FindRuntimeIndex (uint32 Offset, uint32 Size) const noexcept
 {
 	int32 found = -1;
-	ForEachRuntimeIndexField(reflect::CTypeRegistry::Get(), RowType, [&] (const reflect::SFieldInfo& Field, uint32 Number) -> bool
+	ForEachRuntimeIndexField(
+		reflect::CTypeRegistry::Get(), RowType, [&] (const reflect::SFieldInfo& Field, uint32 Number) -> bool
 	{
 		if (Field.Offset == Offset && Field.Size == Size)
 		{

@@ -16,6 +16,7 @@
 #include <DirectXMath.h>
 #include <cstdint>
 
+
 namespace frt::gpu
 {
 using uint = uint32_t;
@@ -29,12 +30,13 @@ using int2 = DirectX::XMINT2;
 using float4x4 = DirectX::XMFLOAT4X4;
 }
 
+
 #define FRT_GPU_NAMESPACE_BEGIN namespace frt::gpu {
 #define FRT_GPU_NAMESPACE_END }
 #define FRT_GPU_STATIC_ASSERT_SIZE(Type, Size) static_assert(sizeof(Type) == (Size), #Type " layout must match HLSL")
 #define FRT_GPU_CONST static constexpr
 
-#else // HLSL
+#else   // HLSL
 
 #define FRT_GPU_NAMESPACE_BEGIN
 #define FRT_GPU_NAMESPACE_END
@@ -45,4 +47,4 @@ using float4x4 = DirectX::XMFLOAT4X4;
 
 #define FRT_INVALID_INDEX 0xFFFFFFFFu
 
-#endif // FRT_SHADER_INTEROP_H
+#endif   // FRT_SHADER_INTEROP_H

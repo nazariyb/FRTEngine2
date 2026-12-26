@@ -84,6 +84,7 @@ std::vector<HAsset> ListOwnersFirst (const CStreamableManager::SImpl& Manager, s
 }
 }
 
+
 struct CLoadSet::SImpl
 {
 	FString Name;
@@ -113,16 +114,17 @@ struct CLoadSet::SImpl
 		const auto isIt = [&] (const SRequestEntry& Entry) { return Entry.bRefHeld && Entry.Slot == Slot; };
 		return std::find(Slots.begin(), Slots.end(), Slot) != Slots.end()
 			|| std::any_of(Requests.begin(), Requests.end(), [&] (const CStreamableHandle& Handle)
-			{
-				const SRequest* const request = Manager.FindRequest(Handle);
-				return request != nullptr && (std::any_of(request->Entries.begin(), request->Entries.end(), isIt)
+		{
+			const SRequest* const request = Manager.FindRequest(Handle);
+			return request != nullptr
+				&& (std::any_of(request->Entries.begin(), request->Entries.end(), isIt)
 					|| (request->Expansion != nullptr
 						&& std::any_of(request->Expansion->Leaving.begin(), request->Expansion->Leaving.end(), isIt)));
-			});
+		});
 	}
 
 	// Visits the slot of every ref the set's requests hold.
-	static void ForEachHeldSlot (const SRequest& Request, TFunctionRef<void (HAsset)> Visit)
+	static void ForEachHeldSlot (const SRequest& Request, TFunctionRef<void(HAsset)> Visit)
 	{
 		for (const SRequestEntry& entry : Request.Entries)
 		{
@@ -154,7 +156,7 @@ FString detail::GetLoadSetName (uint32 Tag)
 	return {};
 }
 
-void detail::ForEachLoadSetRequest (const CLoadSet& Set, TFunctionRef<void (const CStreamableHandle&)> Visit)
+void detail::ForEachLoadSetRequest (const CLoadSet& Set, TFunctionRef<void(const CStreamableHandle&)> Visit)
 {
 	const auto it = GetLiveSets().find(&Set);
 	if (it == GetLiveSets().end())
@@ -170,10 +172,10 @@ void detail::ForEachLoadSetRequest (const CLoadSet& Set, TFunctionRef<void (cons
 bool detail::DoesLoadSetHold (uint32 Tag, HAsset Slot)
 {
 	const CStreamableManager::SImpl* const manager = CStreamableManager::SImpl::GetCurrent();
-	return manager != nullptr && std::any_of(GetLiveSets().begin(), GetLiveSets().end(), [&] (const auto& Entry)
-	{
-		return Entry.second->Tag == Tag && Entry.second->Holds(*manager, Slot);
-	});
+	return manager != nullptr
+		&& std::any_of(
+			GetLiveSets().begin(), GetLiveSets().end(),
+			[&] (const auto& Entry) { return Entry.second->Tag == Tag && Entry.second->Holds(*manager, Slot); });
 }
 
 CLoadSet::CLoadSet (FStringView Name)
@@ -295,14 +297,17 @@ bool CLoadSet::WaitUntilComplete (double TimeoutSeconds)
 	}
 	if (unfinished != nullptr)
 	{
-		manager->AccountSyncLoad(FString::Format("{}:{} (load set {})", unfinished->RequesterFile, unfinished->RequesterLine, Impl->Name));
+		manager->AccountSyncLoad(
+			FString::Format("{}:{} (load set {})", unfinished->RequesterFile, unfinished->RequesterLine, Impl->Name));
 	}
 	return manager->WaitForRequests(requests, TimeoutSeconds);
 }
 
 bool CLoadSet::IsComplete () const
 {
-	return std::all_of(Impl->Requests.begin(), Impl->Requests.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
+	return std::all_of(
+		Impl->Requests.begin(), Impl->Requests.end(),
+		[] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
 }
 
 float CLoadSet::GetProgress () const
@@ -398,13 +403,18 @@ void CLoadSet::Clear ()
 	}
 }
 
-void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetId64> NewIds, std::initializer_list<FStringView> Bundles,
+void CLoadSet::Transition (
+	CLoadSet& Old,
+	CLoadSet& New,
+	std::span<const SAssetId64> NewIds,
+	std::initializer_list<FStringView> Bundles,
 	std::source_location Where)
 {
 	// Copies: the caller may have read them from an asset of Old's (a level names the next one), which does not outlive step 4.
 	const std::vector<SAssetId64> ids(NewIds.begin(), NewIds.end());
 	SRequestPart part;
-	part.Bundles = CStreamableManager::SImpl::CopyBundleNames(std::span<const FStringView>(Bundles.begin(), Bundles.size()));
+	part.Bundles =
+		CStreamableManager::SImpl::CopyBundleNames(std::span<const FStringView>(Bundles.begin(), Bundles.size()));
 	CStreamableManager::SImpl* const manager = CStreamableManager::SImpl::GetCurrent();
 	if (manager == nullptr)
 	{
@@ -419,14 +429,16 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 	frt_assert(manager->IsMainThread());
 	// It unloads assets, so nothing may be in the middle of one (Finalize, Unload, a pool or a registry tick), hold raw pointers
 	// across a wait, or be replacing the code of their types.
-	[[maybe_unused]] const bool bAllowedHere = manager->NoWaitDepth == 0u && manager->WaitDepth == 0u && !manager->bGated;
+	[[maybe_unused]] const bool bAllowedHere =
+		manager->NoWaitDepth == 0u && manager->WaitDepth == 0u && !manager->bGated;
 	frt_assert(bAllowedHere);
 
 	// 1. What New will need, from the catalog: the ids, the members of their bundles, and everything those reference. In dev the
 	// catalog knows it once its scan is complete; this wait is the engine's own, no synchronous load of the caller's.
 	if (!manager->Catalog.IsInitialScanComplete())
 	{
-		(void)manager->PumpUntil([manager] { return manager->Catalog.IsInitialScanComplete(); }, -1.0, EPumpScope::Wait);
+		(void)manager->PumpUntil(
+			[manager] { return manager->Catalog.IsInitialScanComplete(); }, -1.0, EPumpScope::Wait);
 	}
 	std::vector<SAssetId64> toVisit;
 	if (part.Bundles.empty())
@@ -462,7 +474,8 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 		{
 			continue;
 		}
-		manager->Catalog.ForEachHardDependency(id, [&] (SAssetId64 Target, bool /*bRow*/) { toVisit.push_back(Target); });
+		manager->Catalog.ForEachHardDependency(
+			id, [&] (SAssetId64 Target, bool /*bRow*/) { toVisit.push_back(Target); });
 		const HAsset slot = table.Find(id);
 		if (!table.IsLive(slot))
 		{
@@ -497,8 +510,8 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 	// assets would load beside it otherwise. Only these slots: the zero queue and the pools' own victims are every user's.
 	for (const HAsset slot : closure)
 	{
-		if (!table.IsLive(slot) || table.GetCount(slot, ESlotCount::Public) != 0u || table.GetCount(slot, ESlotCount::Private) != 0u
-			|| table.GetCount(slot, ESlotCount::InFlight) != 0u)
+		if (!table.IsLive(slot) || table.GetCount(slot, ESlotCount::Public) != 0u
+			|| table.GetCount(slot, ESlotCount::Private) != 0u || table.GetCount(slot, ESlotCount::InFlight) != 0u)
 		{
 			continue;
 		}
@@ -525,8 +538,8 @@ void CLoadSet::Transition (CLoadSet& Old, CLoadSet& New, std::span<const SAssetI
 	}
 	else
 	{
-		CStreamableHandle handle = manager->MakeBundleRequest(std::move(part), false, ELoadPriority::High, Where.file_name(), Where.line(),
-			New.Impl->Tag);
+		CStreamableHandle handle = manager->MakeBundleRequest(
+			std::move(part), false, ELoadPriority::High, Where.file_name(), Where.line(), New.Impl->Tag);
 		if (handle.IsValid())
 		{
 			New.Impl->Requests.push_back(std::move(handle));

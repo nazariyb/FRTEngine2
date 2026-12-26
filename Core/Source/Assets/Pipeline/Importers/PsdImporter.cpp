@@ -21,7 +21,7 @@ namespace frt::assets::importers
 namespace
 {
 #if FRT_WITH_DEV_TOOLS
-std::atomic<void (*) (const std::filesystem::path&, uint32)> ReadHook { nullptr };
+std::atomic<void (*)(const std::filesystem::path&, uint32)> ReadHook { nullptr };
 #endif
 
 // The ranges Analyze reads: the first holds the header and the usual image resources; a field past the range in hand reads
@@ -33,6 +33,7 @@ constexpr uint64 RangeBytes = 4u * 1024u;
 // ranges (one per large resource block, and the layer section's fields); only a damaged walk of thousands of far-apart
 // blocks reaches it, and fails.
 constexpr uint64 MaxReadBytes = 16u * 1024u * 1024u;
+
 
 /**
  * Texture.Psd (§7.11, §7.12; M9c decisions 9, 10 and 12): a Photoshop file's flattened composite is a texture with the
@@ -47,13 +48,16 @@ constexpr uint64 MaxReadBytes = 16u * 1024u * 1024u;
 class CPsdImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("Texture.Psd");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		SAnalyzeResult& Out) const override
 	{
 		std::vector<ETextureColorSpace> variants;
 		if (!ReadTextureVariants(In, Settings, Out, variants))
@@ -67,15 +71,18 @@ public:
 		const std::optional<platform::SFileStat> before = platform::Stat(In.Path, &error);
 		if (!before.has_value() || before->bDirectory)
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the PSD: {}",
-				before.has_value() ? FString("it is a directory") : error)));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
+				FString::Format("cannot open the PSD: {}", before.has_value() ? FString("it is a directory") : error)));
 			return false;
 		}
 		platform::CBlockingFileReader reader;
 		if (!reader.Open(In.Path, &error))
 		{
-			Out.bSourceChanged = reader.GetLastFailure() == platform::EFileFailure::InUse || reader.GetLastFailure() == platform::EFileFailure::NotFound;
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the PSD: {}", error)));
+			Out.bSourceChanged = reader.GetLastFailure() == platform::EFileFailure::InUse
+				|| reader.GetLastFailure() == platform::EFileFailure::NotFound;
+			Out.Diagnostics.push_back(
+				MakeFileDiagnostic(In, ESeverity::Error, FString::Format("cannot open the PSD: {}", error)));
 			return false;
 		}
 		const uint64 size = reader.GetSize();
@@ -98,20 +105,24 @@ public:
 		{
 			if (Offset >= rangeAt && Offset - rangeAt <= range.size() && range.size() - (Offset - rangeAt) >= Length)
 			{
-				return std::span<const uint8>(range).subspan(static_cast<size_t>(Offset - rangeAt), static_cast<size_t>(Length));
+				return std::span<const uint8>(range).subspan(
+					static_cast<size_t>(Offset - rangeAt), static_cast<size_t>(Length));
 			}
 			// Offset + Length <= size: ReadPsdInfo checked it.
-			const uint64 length = (std::min)(size - Offset, (std::max)(Length, readBytes == 0u ? FirstRangeBytes : RangeBytes));
+			const uint64 length =
+				(std::min)(size - Offset, (std::max)(Length, readBytes == 0u ? FirstRangeBytes : RangeBytes));
 			if (readBytes + length > MaxReadBytes)
 			{
 				fault = EReadFault::TooMuch;
-				Error = FString::Format("FRT reads at most {} MiB of a PSD's header sections", MaxReadBytes / (1024u * 1024u));
+				Error = FString::Format(
+					"FRT reads at most {} MiB of a PSD's header sections", MaxReadBytes / (1024u * 1024u));
 				return std::nullopt;
 			}
 #if FRT_WITH_DEV_TOOLS
 			if (reads > 0u)
 			{
-				if (void (*const hook) (const std::filesystem::path&, uint32) = ReadHook.load(std::memory_order_acquire); hook != nullptr)
+				if (void (*const hook)(const std::filesystem::path&, uint32) = ReadHook.load(std::memory_order_acquire);
+					hook != nullptr)
 				{
 					hook(In.Path, reads);
 				}
@@ -147,24 +158,29 @@ public:
 		const bool bRead = ReadPsdInfo(bytes, size, info, error);
 		reader.Close();
 		const std::optional<platform::SFileStat> after = platform::Stat(In.Path);
-		if (bMoved || !after.has_value() || after->bDirectory || after->Size != before->Size || after->LastWriteTime != before->LastWriteTime
-			|| !(after->Identity == before->Identity))
+		if (bMoved || !after.has_value() || after->bDirectory || after->Size != before->Size
+			|| after->LastWriteTime != before->LastWriteTime || !(after->Identity == before->Identity))
 		{
 			Out.bSourceChanged = true;
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error,
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
 				"the PSD changed while it was read (a save still copying it?): it is read again once it settles"));
 			return false;
 		}
 		if (!bRead)
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, fault == EReadFault::Failed
-				? FString::Format("cannot read the PSD: {}", readError) : FString::Format("the PSD cannot be read: {}", error)));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error,
+				fault == EReadFault::Failed
+					? FString::Format("cannot read the PSD: {}", readError)
+					: FString::Format("the PSD cannot be read: {}", error)));
 			return false;
 		}
 		FString unsupported;
 		if (!CheckPsdSupported(info, unsupported))
 		{
-			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the PSD's composite cannot be read: {}", unsupported), Imp011));
+			Out.Diagnostics.push_back(MakeFileDiagnostic(
+				In, ESeverity::Error, FString::Format("the PSD's composite cannot be read: {}", unsupported), Imp011));
 			return false;
 		}
 		const bool bAlpha = info.HasMergedAlpha();
@@ -172,12 +188,13 @@ public:
 		return true;
 	}
 
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		GetTextureBuilds(Analysis, Out);
 	}
 };
 }
+
 
 const IAssetImporter& GetPsdImporter () noexcept
 {
@@ -186,7 +203,7 @@ const IAssetImporter& GetPsdImporter () noexcept
 }
 
 #if FRT_WITH_DEV_TOOLS
-void SetPsdReadHookForTest (void (*Hook) (const std::filesystem::path& File, uint32 Read))
+void SetPsdReadHookForTest (void (*Hook)(const std::filesystem::path& File, uint32 Read))
 {
 	ReadHook.store(Hook, std::memory_order_release);
 }

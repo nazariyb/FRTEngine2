@@ -60,7 +60,8 @@ constexpr const char* Prefix = "[krita]";
 constexpr uint64 DecodeMaxTexels = FRT_BUILD_DEBUG ? 4096ull * 4096ull : ~0ull;
 
 // Where Krita keeps its templates below a Steam library.
-const std::filesystem::path KritaTemplates = std::filesystem::path("steamapps") / "common" / "Krita" / "krita" / "share" / "krita" / "templates";
+const std::filesystem::path KritaTemplates =
+	std::filesystem::path("steamapps") / "common" / "Krita" / "krita" / "share" / "krita" / "templates";
 
 // Steam's state of the Krita a library installed (its steamapps/appmanifest_*.acf whose "installdir" is "Krita"): the
 // manifest's "StateFlags" (4: fully installed; anything else an update pending or running, which may be replacing the very
@@ -75,7 +76,9 @@ std::optional<std::pair<uint32, FString>> ReadKritaSteamState (const std::filesy
 		uint32 at = Text.Find(quoted.View());
 		at = at == FStringView::NotFound ? at : Text.Find('"', at + quoted.View().Len());
 		const uint32 end = at == FStringView::NotFound ? at : Text.Find('"', at + 1u);
-		return end == FStringView::NotFound ? std::nullopt : std::optional<FStringView>(Text.Mid(at + 1u, end - at - 1u));
+		return end == FStringView::NotFound
+			? std::nullopt
+			: std::optional<FStringView>(Text.Mid(at + 1u, end - at - 1u));
 	};
 	std::error_code ec;
 	std::vector<std::filesystem::path> manifests;
@@ -101,7 +104,8 @@ std::optional<std::pair<uint32, FString>> ReadKritaSteamState (const std::filesy
 		}
 		// A value that is no number reads as 0, which is not 4: "updating", as before.
 		const std::optional<FStringView> flags = value(text.View(), "StateFlags");
-		return std::pair<uint32, FString>(flags.has_value() ? flags->ToUInt32().value_or(0u) : 0u, FString::FromPath(manifest.filename()));
+		return std::pair<uint32, FString>(
+			flags.has_value() ? flags->ToUInt32().value_or(0u) : 0u, FString::FromPath(manifest.filename()));
 	}
 	return std::nullopt;
 }
@@ -131,7 +135,8 @@ std::optional<std::filesystem::path> FindKritaTemplates (FString& Why, std::file
 		}
 		looked += looked.IsEmpty() ? FString::FromPath(templates) : ", " + FString::FromPath(templates);
 	}
-	Why = FString::Format("no Krita templates folder in the Steam libraries of {} ({})", FString::FromPath(*steam), looked);
+	Why = FString::Format(
+		"no Krita templates folder in the Steam libraries of {} ({})", FString::FromPath(*steam), looked);
 	return std::nullopt;
 }
 
@@ -150,7 +155,8 @@ std::vector<std::filesystem::path> ListKritaFiles (const std::filesystem::path& 
 		}
 		for (const std::filesystem::directory_entry& file : std::filesystem::directory_iterator(source, inner))
 		{
-			if (file.is_regular_file(inner) && FString::FromPath(file.path().extension()).View().Equals<ESearchCase::IgnoreCaseAscii>(".kra"))
+			if (file.is_regular_file(inner)
+				&& FString::FromPath(file.path().extension()).View().Equals<ESearchCase::IgnoreCaseAscii>(".kra"))
 			{
 				files.push_back(file.path());
 			}
@@ -160,42 +166,53 @@ std::vector<std::filesystem::path> ListKritaFiles (const std::filesystem::path& 
 	return files;
 }
 
+
 // A build context of a Translate step over Source: the bytes, and nothing else answered.
 class CSampleTranslateContext final : public IBuildContext
 {
 public:
-	CSampleTranslateContext (std::span<const uint8> InSource, FStringView MountPath) : Source(InSource), Path(MountPath)
+	CSampleTranslateContext (std::span<const uint8> InSource, FStringView MountPath)
+		: Source(InSource)
+		, Path(MountPath)
 	{
 		Asset.MountPath = Path.View();
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
-	std::span<const uint8> ReadSource () override { return Source; }
-	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
-	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { return EInputResult::Missing; }
-	EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
-	reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
-	SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
-	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
-	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
-	void* AllocScratch (size_t, size_t) override { return nullptr; }
-	const STargetView& GetTarget () const override { return Target; }
-	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
-	bool IsCancelled () const override { return false; }
-	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	EInputResult GetIntermediate (FStringView, SBlobView& Out) override
+	virtual std::span<const uint8> ReadSource () override { return Source; }
+	virtual EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
+
+	virtual EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override
+	{
+		return EInputResult::Missing;
+	}
+
+	virtual EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
+	virtual reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
+	virtual SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
+	virtual uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
+	virtual bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	virtual void* AllocScratch (size_t, size_t) override { return nullptr; }
+	virtual const STargetView& GetTarget () const override { return Target; }
+	virtual void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	virtual bool IsCancelled () const override { return false; }
+	virtual const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	virtual EInputResult GetIntermediate (FStringView, SBlobView& Out) override
 	{
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+
+	virtual bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
-	EInputResult RunTool (const SToolRequest&, SToolResult&) override { return EInputResult::Missing; }
-	bool HasTranslate () const override { return true; }
+
+	virtual EInputResult RunTool (const SToolRequest&, SToolResult&) override { return EInputResult::Missing; }
+	virtual bool HasTranslate () const override { return true; }
 
 	std::vector<SDiagnostic> Diagnostics;
 
@@ -206,9 +223,12 @@ private:
 	STargetView Target { "D3D12", "Win64-D3D12" };
 };
 
+
 bool HasCode (std::span<const SDiagnostic> Diagnostics, uint32 Code)
 {
-	return std::any_of(Diagnostics.begin(), Diagnostics.end(), [Code] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Code; });
+	return std::any_of(
+		Diagnostics.begin(), Diagnostics.end(),
+		[Code] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Code; });
 }
 
 FString Describe (std::span<const SDiagnostic> Diagnostics)
@@ -234,13 +254,16 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 	}
 	// Never while Steam updates Krita: its files may be half written or gone, which would read as an importer's fault. A reason
 	// of its own, which the orchestrator tells from "Krita not found".
-	if (const std::optional<std::pair<uint32, FString>> steam = ReadKritaSteamState(library); steam.has_value() && steam->first != 4u)
+	if (const std::optional<std::pair<uint32, FString>> steam = ReadKritaSteamState(library);
+		steam.has_value() && steam->first != 4u)
 	{
-		GTEST_SKIP() << "Steam is updating Krita (" << steam->second.CStr() << ": StateFlags " << steam->first << ", not 4): its templates are not "
-			"read meanwhile; run the test again once the update is done";
+		GTEST_SKIP() << "Steam is updating Krita (" << steam->second.CStr() << ": StateFlags " << steam->first
+			<< ", not 4): its templates are not "
+				"read meanwhile; run the test again once the update is done";
 	}
 	const std::vector<std::filesystem::path> files = ListKritaFiles(*templates);
-	ASSERT_FALSE(files.empty()) << "Krita's templates folder holds no .source/*.kra file: " << FString::FromPath(*templates).CStr();
+	ASSERT_FALSE(files.empty()) << "Krita's templates folder holds no .source/*.kra file: "
+		<< FString::FromPath(*templates).CStr();
 	const SImporterDesc* const krita = FindImporter("Texture.Krita");
 	ASSERT_NE(krita, nullptr);
 
@@ -250,7 +273,7 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 	uint32 undecoded = 0u;   // Debug's cap
 	uint64 largestTexels = 0u;
 	FString largest;
-	uint32 judged = 0u;      // files whose every check ran (a fatal check of one file ends that file's checks alone)
+	uint32 judged = 0u;   // files whose every check ran (a fatal check of one file ends that file's checks alone)
 	const auto start = std::chrono::steady_clock::now();
 	// One file's checks: an ASSERT returns from this lambda only, so the next file is judged all the same.
 	const auto judge = [&] (const std::filesystem::path& file)
@@ -284,14 +307,17 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 		if (result.Status == EImportStatus::Analyzed)
 		{
 			++merged;
-			EXPECT_EQ(rootMerged, 1u) << "Analyzed, but its directory holds " << rootMerged << " root " << KritaMergedImageName.CStr();
+			EXPECT_EQ(rootMerged, 1u) << "Analyzed, but its directory holds " << rootMerged << " root "
+				<< KritaMergedImageName.CStr();
 			EXPECT_FALSE(HasCode(result.Diagnostics, Imp011)) << DescribeDiagnostics(result).CStr();
 			const std::optional<int64> width = GetIntTag(result.Tags, "Width");
 			const std::optional<int64> height = GetIntTag(result.Tags, "Height");
-			ASSERT_TRUE(width.has_value() && height.has_value() && *width > 0 && *height > 0) << DescribeDiagnostics(result).CStr();
+			ASSERT_TRUE(width.has_value() && height.has_value() && *width > 0 && *height > 0)
+				<< DescribeDiagnostics(result).CStr();
 			ASSERT_EQ(translated, EBuildResult::Ok) << Describe(context.Diagnostics).CStr();
 			const SBuildOutputValue* value = out.Find(TranslatedImageValueName);
-			ASSERT_NE(value, nullptr) << "the Translate step wrote no " << FStringView(TranslatedImageValueName).ToStdString();
+			ASSERT_NE(value, nullptr) << "the Translate step wrote no "
+				<< FStringView(TranslatedImageValueName).ToStdString();
 			const std::optional<STranslatedImage> image = ReadTranslatedImage(value->Bytes);
 			ASSERT_TRUE(image.has_value()) << "its value is no translated image";
 			const std::optional<assets::importers::SImageInfo> header = assets::importers::GetImageInfo(image->Image);
@@ -325,20 +351,25 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 			++missing;
 			EXPECT_EQ(rootMerged, 0u) << "IMP011, but its directory holds a root " << KritaMergedImageName.CStr();
 			EXPECT_EQ(translated, EBuildResult::Failed);
-			EXPECT_TRUE(HasCode(context.Diagnostics, Imp011)) << "its Translate step: " << Describe(context.Diagnostics).CStr();
+			EXPECT_TRUE(HasCode(context.Diagnostics, Imp011))
+				<< "its Translate step: " << Describe(context.Diagnostics).CStr();
 			++judged;
 			return;
 		}
-		ADD_FAILURE() << "neither a texture nor IMP011: status " << static_cast<uint32>(result.Status) << "; " << DescribeDiagnostics(result).CStr();
+		ADD_FAILURE() << "neither a texture nor IMP011: status " << static_cast<uint32>(result.Status) << "; "
+			<< DescribeDiagnostics(result).CStr();
 	};
 	for (const std::filesystem::path& file : files)
 	{
 		judge(file);
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("%s %u file(s) in %s: %u with a root mergedimage.png (%u decoded to their IHDR's size%s; the largest %s), %u without (IMP011); "
-		"%u judged to the end; %.1f s\n", Prefix, static_cast<uint32>(files.size()), FString::FromPath(*templates).CStr(), merged, decoded,
-		undecoded != 0u ? FString::Format(", {} over 4096x4096 not decoded in Debug", undecoded).CStr() : "", largest.CStr(), missing, judged, seconds);
+	std::printf(
+		"%s %u file(s) in %s: %u with a root mergedimage.png (%u decoded to their IHDR's size%s; the largest %s), %u without (IMP011); "
+		"%u judged to the end; %.1f s\n",
+		Prefix, static_cast<uint32>(files.size()), FString::FromPath(*templates).CStr(), merged, decoded,
+		undecoded != 0u ? FString::Format(", {} over 4096x4096 not decoded in Debug", undecoded).CStr() : "",
+		largest.CStr(), missing, judged, seconds);
 	EXPECT_GE(merged, 1u) << "no template with a merged image: the importer's main case went unseen";
 	EXPECT_GE(missing, 1u) << "no template without a merged image: IMP011's case went unseen";
 	EXPECT_GE(decoded, 1u) << "no merged image was decoded";

@@ -147,7 +147,11 @@ SGuid MakeDerivedGuid (const SGuid& Parent, FStringView Generator, FStringView L
 	return FinalizeGuid(hasher, 8u);
 }
 
-SGuid MakeAutoGuidCandidate (FStringView Salt, FStringView Generator, std::span<const uint8> Input, uint32 Attempt) noexcept
+SGuid MakeAutoGuidCandidate (
+	FStringView Salt,
+	FStringView Generator,
+	std::span<const uint8> Input,
+	uint32 Attempt) noexcept
 {
 	hash::CContentHasher hasher = hash::CContentHasher::ForDeriveKey(AutoGuidContext);
 	AppendField(hasher, Salt.AsBytes());
@@ -155,8 +159,10 @@ SGuid MakeAutoGuidCandidate (FStringView Salt, FStringView Generator, std::span<
 	AppendField(hasher, Input);
 	if (Attempt > 0u)
 	{
-		const uint8 counter[4] = { static_cast<uint8>(Attempt), static_cast<uint8>(Attempt >> 8u),
-			static_cast<uint8>(Attempt >> 16u), static_cast<uint8>(Attempt >> 24u) };
+		const uint8 counter[4] = {
+			static_cast<uint8>(Attempt), static_cast<uint8>(Attempt >> 8u), static_cast<uint8>(Attempt >> 16u),
+			static_cast<uint8>(Attempt >> 24u)
+		};
 		hasher.Update(std::span<const uint8>(counter));
 	}
 	return FinalizeGuid(hasher, 4u);

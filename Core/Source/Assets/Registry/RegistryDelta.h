@@ -111,9 +111,21 @@
 namespace frt::assets
 {
 // "Engine", "Project", "Plugin.X"; idempotent; Id from CMountTable.
-struct SMountUpsert    { FString Name; bool bCaseSensitive = false; MountId Id = InvalidMountId; };
+struct SMountUpsert
+{
+	FString Name;
+	bool bCaseSensitive = false;
+	MountId Id = InvalidMountId;
+};
+
+
 // A missing parent is created.
-struct SFolderUpsert   { FString MountPath; };
+struct SFolderUpsert
+{
+	FString MountPath;
+};
+
+
 /**
  * A FILES row's meta columns (§5.2): State, and Hash = Xxh3_64 of the meta's raw bytes (MetaFile.h HashMetaBytes; 0 for
  * none). A source row holds its meta's (Paired, PendingMeta, Broken from a scan; the lifecycle's other states), a Meta
@@ -121,20 +133,41 @@ struct SFolderUpsert   { FString MountPath; };
  */
 struct SFileMetaState
 {
-	EMetaState State = EMetaState::PendingMeta; uint64 Hash = 0;
+	EMetaState State = EMetaState::PendingMeta;
+	uint64 Hash = 0;
 	bool operator== (const SFileMetaState&) const = default;
 };
+
+
 struct SFileUpsert
 {
-	FString MountPath; uint64 Size = 0; int64 MTime = 0; platform::SFileIdentity Identity;
+	FString MountPath;
+	uint64 Size = 0;
+	int64 MTime = 0;
+	platform::SFileIdentity Identity;
 	std::optional<hash::SContentHash> ContentHash;   // nullopt: keep the stored hash (identity-only refresh); zero: changed, not hashed
 	EFileClass Class = EFileClass::Unclaimed;
-	std::optional<SFileMetaState> Meta;              // nullopt: keep the stored values (as ContentHash's nullopt); a new row starts PendingMeta
+	std::optional<SFileMetaState> Meta;   // nullopt: keep the stored values (as ContentHash's nullopt); a new row starts PendingMeta
 };
+
+
 // Empty folder = the mount's Config/Assets.yml.
-struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };
+struct SRuleFileUpsert
+{
+	FString MountName;
+	FString FolderMountPath;
+	uint64 RulesHash = 0;
+};
+
+
 // A key of the record type's table; MultiValue keys repeat.
-struct STagDecl        { FString Key; STagValue Value; };
+struct STagDecl
+{
+	FString Key;
+	STagValue Value;
+};
+
+
 // A tag key of a type table as a snapshot stores it: name, type, flags (TYPETABLES, SPendingType::Keys).
 struct SImageTagKey
 {
@@ -143,6 +176,8 @@ struct SImageTagKey
 	ETagFlags Flags = ETagFlags::None;
 	bool operator== (const SImageTagKey&) const = default;
 };
+
+
 /**
  * A reflected type name this process does not know, with the TagSchemaHash its tags were gathered under (M5, §5.3): only
  * a snapshot's or a journal's decode sets it, for a record or sub-entry gathered by a process with another module. The
@@ -157,15 +192,24 @@ struct SPendingType
 	FString Name;
 	uint64 TagSchemaHash = 0u;
 	std::shared_ptr<const std::vector<SImageTagKey>> Keys;
-	bool operator== (const SPendingType& Other) const noexcept { return Name == Other.Name && TagSchemaHash == Other.TagSchemaHash; }
+
+	bool operator== (const SPendingType& Other) const noexcept
+	{
+		return Name == Other.Name && TagSchemaHash == Other.TagSchemaHash;
+	}
 };
+
+
 struct SSubEntryDecl
 {
-	FString Label; uint64 SubId = 0;
+	FString Label;
+	uint64 SubId = 0;
 	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected (a row's row type); Invalid: frt.Unknown
-	ERecordFlags Flags{}; std::vector<STagDecl> Tags;
-	SPendingType Pending;                            // empty Name: none
+	ERecordFlags Flags {};
+	std::vector<STagDecl> Tags;
+	SPendingType Pending;   // empty Name: none
 };
+
 
 [[nodiscard]] FRT_CORE_API uint64 MakeRowId (FStringView Key) noexcept;   // RegistryTables.h: MakeSubId("row:" + Key)
 
@@ -191,17 +235,22 @@ inline void AppendRenamedSubAliases (const SGuid& Guid, std::span<const SSubEntr
 		}
 	}
 }
+
+
 struct SEdgeDecl
 {
-	uint64 FromSub = 0;      // 0 = the record; else one of its SubIds
-	SAssetId Target;         // valid: by id (canonical, then alias index); invalid: by TargetPath
-	FString TargetPath;      // mount path, relative URIs already resolved against the source's folder, '..' collapsed; "#label" allowed
-	EDepFlags Flags{}; FString FieldPath;
+	uint64 FromSub = 0;   // 0 = the record; else one of its SubIds
+	SAssetId Target;      // valid: by id (canonical, then alias index); invalid: by TargetPath
+	FString TargetPath;   // mount path, relative URIs already resolved against the source's folder, '..' collapsed; "#label" allowed
+	EDepFlags Flags {};
+	FString FieldPath;
 	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the reflected type the field's reference names (REF003)
 	// M5: a name target (ETargetKind::Name) instead of Target and TargetPath: a primary id "Alias:Name" or a row
 	// "DataTable:T#Row" as the source wrote it. Stored and persisted unresolved; name resolution is I5's.
 	FString TargetName;
 };
+
+
 /**
  * The result of the main-thread step of computed tags for a record Analyze committed TagsPending (M5 decision 11): the
  * computed tags of the record (a data asset) or of its rows (a table), written in place. Every computed key of the
@@ -220,6 +269,8 @@ struct SComputedTagRow
 	uint64 SubId = 0u;
 	std::vector<STagDecl> Tags;
 };
+
+
 struct SComputedTagsSet
 {
 	FString FileMountPath;
@@ -229,59 +280,115 @@ struct SComputedTagsSet
 	std::vector<SComputedTagRow> Rows;                  // each row's (RowType valid)
 	bool bReplayed = false;
 };
+
+
 // A bundle member of a record (§10.3): the target of the record's edge Edge (an index into SRecordUpsert::Edges)
 // is in bundle Bundle, declared by the field at FieldPath.
 struct SBundleDecl
 {
-	FString Bundle;          // the spelling of the type's first declaration (GetDeclaredBundles)
+	FString Bundle;   // the spelling of the type's first declaration (GetDeclaredBundles)
 	FString FieldPath;
 	uint32 Edge = 0u;
 };
+
+
 // Whether a bundle holds an edge with these flags: declared in one, and followed by the cook. Only such an edge gives a
 // member (SetBundleDecls); a member that names another one is damage or a producer's mistake, wherever it is read.
 [[nodiscard]] constexpr bool IsBundleEdge (EDepFlags Flags) noexcept
 {
 	return HasAnyFlags(Flags, EDepFlags::Bundle) && !HasAnyFlags(Flags, EDepFlags::EditorOnly);
 }
-struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
+
+
+struct SRecordUpsert   // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
-	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
+	FString FileMountPath;
+	SGuid Guid;   // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
 	// The reflected type (ASSETS.Type: which type table holds the tags; Invalid: frt.Unknown) and the asset type
 	// (ASSETS.AssetType; Invalid: GetDefaultAssetType(Type), the same-named asset type for every Core type).
-	reflect::TypeId Type = reflect::InvalidTypeId; EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
-	FString Importer;                                // the store interns importer names into its own u16 table
-	ERecordFlags Flags{}; ECookRule CookRule = ECookRule::Auto; uint16 Chunk = 0; std::vector<FString> RuleLabels;
-	std::vector<FString> AuthoredLabels;             // the meta's Labels (LABELS without the rule flag), beside RuleLabels
-	FString PrimaryName;                             // empty unless ERecordFlags::Primary
-	EImportStatus ImportStatus = EImportStatus::NotAnalyzed; uint64 AnalyzeStamp = 0;
-	std::vector<STagDecl> Tags; std::vector<SSubEntryDecl> SubEntries; std::vector<SEdgeDecl> Edges;
-	std::vector<FString> Companions;                 // mount paths this record's importer reads besides the file (glTF .bin)
-	std::vector<SAssetId> Aliases;                   // ids that resolve to this record: {B,0} consolidated, {own GUID,XXH3(new label)} renamed sub-asset
-	std::vector<FString> FormerPaths;                // the meta's: mount paths path lookups and path edges still resolve through
-	SPendingType Pending;                            // M5: the record's reflected type name this process lacks (see SPendingType)
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	FString Importer;   // the store interns importer names into its own u16 table
+	ERecordFlags Flags {};
+	ECookRule CookRule = ECookRule::Auto;
+	uint16 Chunk = 0;
+	std::vector<FString> RuleLabels;
+	std::vector<FString> AuthoredLabels;   // the meta's Labels (LABELS without the rule flag), beside RuleLabels
+	FString PrimaryName;                   // empty unless ERecordFlags::Primary
+	EImportStatus ImportStatus = EImportStatus::NotAnalyzed;
+	uint64 AnalyzeStamp = 0;
+	std::vector<STagDecl> Tags;
+	std::vector<SSubEntryDecl> SubEntries;
+	std::vector<SEdgeDecl> Edges;
+	std::vector<FString> Companions;                    // mount paths this record's importer reads besides the file (glTF .bin)
+	std::vector<SAssetId> Aliases;                      // ids that resolve to this record: {B,0} consolidated, {own GUID,XXH3(new label)} renamed sub-asset
+	std::vector<FString> FormerPaths;                   // the meta's: mount paths path lookups and path edges still resolve through
+	SPendingType Pending;                               // M5: the record's reflected type name this process lacks (see SPendingType)
 	reflect::TypeId RowType = reflect::InvalidTypeId;   // a table's row type; Invalid for any other record
-	FString PendingRowType;                          // a decode's: the name of a row type this process lacks (RowType Invalid)
-	std::vector<FString> FormerNames;                // the meta's: names Alias:Name lookups still find the record by
-	std::vector<SBundleDecl> Bundles;                // SetBundleDecls
+	FString PendingRowType;                             // a decode's: the name of a row type this process lacks (RowType Invalid)
+	std::vector<FString> FormerNames;                   // the meta's: names Alias:Name lookups still find the record by
+	std::vector<SBundleDecl> Bundles;                   // SetBundleDecls
 };
+
+
 /**
  * METAS (§5.3): the raw bytes of a meta's last Ok parse, verified by Hash (MetaFile.h HashMetaBytes, the source row's
  * MetaHash) and restored byte for byte by the lifecycle. SourcePath is the source's mount path, which decides the
  * snapshot file and journal the copy goes to.
  */
-struct SMetaCopy { SGuid Guid; uint64 Hash = 0u; std::vector<uint8> Bytes; FString SourcePath; };
+struct SMetaCopy
+{
+	SGuid Guid;
+	uint64 Hash = 0u;
+	std::vector<uint8> Bytes;
+	FString SourcePath;
+};
+
+
 /**
  * TOMBSTONES (§4.6, §5.3): what is left of a removed asset with a meta-given identity, for the lifecycle's grace period,
  * its orphan pairing and dangling-reference reports. RemovedFileTime: 100 ns ticks since 1601 (SFileStat's unit), the
  * producer's clock. Pruned at snapshot write after 30 days.
  */
-struct STombstone { SGuid Guid; FString LastPath; hash::SContentHash Hash; platform::SFileIdentity Identity; int64 RemovedFileTime = 0; };
+struct STombstone
+{
+	SGuid Guid;
+	FString LastPath;
+	hash::SContentHash Hash;
+	platform::SFileIdentity Identity;
+	int64 RemovedFileTime = 0;
+};
+
+
 // Values are stored: append only.
-enum class EProblemSource : uint8 { Scan, Rules, Analyze, Registry, Unclaimed, Lifecycle };
+enum class EProblemSource : uint8
+{
+	Scan,
+	Rules,
+	Analyze,
+	Registry,
+	Unclaimed,
+	Lifecycle
+};
+
+
 // Replaces that pair's list; empty clears.
-struct SProblemsSet { FString Subject; EProblemSource Source = EProblemSource::Scan; std::vector<SDiagnostic> Diagnostics; };
+struct SProblemsSet
+{
+	FString Subject;
+	EProblemSource Source = EProblemSource::Scan;
+	std::vector<SDiagnostic> Diagnostics;
+};
+
+
 // Clears every list of Source whose Subject equals MountPath or continues it with '/' or '#' (byte-exact).
-struct SProblemsClear { FString MountPath; EProblemSource Source = EProblemSource::Scan; };
+struct SProblemsClear
+{
+	FString MountPath;
+	EProblemSource Source = EProblemSource::Scan;
+};
+
+
 /**
  * The redirects of one owner root's id ledger (Meta/IdLedger.h, §4.6, decision 16; M5): Retired resolves to Canonical
  * through the alias index when Retired is no live id and no record's own redirect (a meta's or a table's) has it: a live
@@ -299,6 +406,8 @@ struct SIdLedgerAlias
 	SAssetId Canonical;
 	bool operator== (const SIdLedgerAlias&) const = default;
 };
+
+
 // A former primary name the ledger keeps ("Alias:Name", its asset): a claim like one of the asset's own FormerNames, once
 // the meta lists it no more. It counts only while the asset still has that alias.
 struct SIdLedgerName
@@ -308,12 +417,15 @@ struct SIdLedgerName
 	SGuid Asset;
 	bool operator== (const SIdLedgerName&) const = default;
 };
+
+
 struct SIdLedgerSet
 {
 	FString Root;
 	std::vector<SIdLedgerAlias> Aliases;
 	std::vector<SIdLedgerName> Names;
 };
+
 
 // SRegistryDelta::ValidatedAtRevision of a delta read back from a journal whose validators looked things up before some
 // earlier commit of the process that journaled it. A replay gives such a delta its view (ValidatedIn, AdoptSnapshots), but for
@@ -323,26 +435,27 @@ inline constexpr uint64 ValidatedBeforeAnEarlierCommit = ~uint64(0);
 
 class CRegistryView;
 
+
 struct SRegistryDelta
 {
 	uint64 Sequence = 0;
 	std::vector<SMountUpsert> Mounts;
-	std::vector<FString> FolderRemoves;              // subtree: folders, files, records, rule files, problems at or below
-	std::vector<FString> FileRemoves;                // removes the file's record too
+	std::vector<FString> FolderRemoves;   // subtree: folders, files, records, rule files, problems at or below
+	std::vector<FString> FileRemoves;     // removes the file's record too
 	std::vector<FString> RecordRemoves;
 	std::vector<SRuleFileUpsert> RuleFileRemoves;
-	std::vector<SProblemsClear> ProblemClears;       // after the other removes, before every upsert
+	std::vector<SProblemsClear> ProblemClears;   // after the other removes, before every upsert
 	std::vector<SFolderUpsert> FolderUpserts;
 	std::vector<SFileUpsert> FileUpserts;
 	std::vector<SRuleFileUpsert> RuleFileUpserts;
 	std::vector<SRecordUpsert> RecordUpserts;
 	std::vector<SProblemsSet> Problems;
-	std::vector<SMetaCopy> MetaCopies;               // replace that GUID's copy
+	std::vector<SMetaCopy> MetaCopies;   // replace that GUID's copy
 	std::vector<SGuid> MetaCopyRemoves;
-	std::vector<STombstone> Tombstones;              // replace that GUID's tombstone
+	std::vector<STombstone> Tombstones;   // replace that GUID's tombstone
 	std::vector<SGuid> TombstoneRemoves;
-	std::vector<SIdLedgerSet> IdLedgers;             // M5: replace that root's ledger redirects (after the record upserts)
-	std::vector<SComputedTagsSet> ComputedTags;      // M5: the main-thread step's results (after the record upserts)
+	std::vector<SIdLedgerSet> IdLedgers;          // M5: replace that root's ledger redirects (after the record upserts)
+	std::vector<SComputedTagsSet> ComputedTags;   // M5: the main-thread step's results (after the record upserts)
 	/**
 	 * M5: the revision of the view the delta's validators looked things up in (an Analyze job's, or a main-thread step's
 	 * as it began); 0: none, or unknown. A record the delta brings with a DATA007 is validated again when a record its
@@ -366,7 +479,8 @@ struct SRegistryDelta
 		return Mounts.empty() && FolderRemoves.empty() && FileRemoves.empty() && RecordRemoves.empty()
 			&& RuleFileRemoves.empty() && ProblemClears.empty() && FolderUpserts.empty() && FileUpserts.empty()
 			&& RuleFileUpserts.empty() && RecordUpserts.empty() && Problems.empty() && MetaCopies.empty()
-			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty() && IdLedgers.empty() && ComputedTags.empty();
+			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty() && IdLedgers.empty()
+			&& ComputedTags.empty();
 	}
 };
 }

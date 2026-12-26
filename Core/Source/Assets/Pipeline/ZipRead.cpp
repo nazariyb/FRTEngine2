@@ -17,7 +17,7 @@ namespace frt::assets
 {
 namespace
 {
-constexpr uint32 EndSignature = 0x06054B50u;          // end of central directory record
+constexpr uint32 EndSignature = 0x06054B50u;   // end of central directory record
 constexpr uint32 Zip64LocatorSignature = 0x07064B50u;
 constexpr uint32 Zip64EndSignature = 0x06064B50u;
 constexpr uint32 CentralSignature = 0x02014B50u;
@@ -37,8 +37,8 @@ uint16 Le16 (std::span<const uint8> Bytes, size_t At) noexcept
 
 uint32 Le32 (std::span<const uint8> Bytes, size_t At) noexcept
 {
-	return static_cast<uint32>(Bytes[At]) | (static_cast<uint32>(Bytes[At + 1u]) << 8u) | (static_cast<uint32>(Bytes[At + 2u]) << 16u)
-		| (static_cast<uint32>(Bytes[At + 3u]) << 24u);
+	return static_cast<uint32>(Bytes[At]) | (static_cast<uint32>(Bytes[At + 1u]) << 8u)
+		| (static_cast<uint32>(Bytes[At + 2u]) << 16u) | (static_cast<uint32>(Bytes[At + 3u]) << 24u);
 }
 
 uint64 Le64 (std::span<const uint8> Bytes, size_t At) noexcept
@@ -85,7 +85,8 @@ EZipRead CheckReadable (const SZipEntry& Entry, FString& OutError)
 	}
 	if (Entry.Method != 0u && Entry.Method != 8u)
 	{
-		OutError = FString::Format("entry '{}' is compressed with method {} ({}): FRT reads stored (0) and deflated (8) entries",
+		OutError = FString::Format(
+			"entry '{}' is compressed with method {} ({}): FRT reads stored (0) and deflated (8) entries",
 			NameOf(Entry), Entry.Method, DescribeMethod(Entry.Method));
 		return EZipRead::Unsupported;
 	}
@@ -101,11 +102,14 @@ EZipRead CheckInflatable (const SZipEntry& Entry, FString& OutError)
 		return EZipRead::Ok;
 	}
 	const uint64 most = Entry.CompressedSize >= (~uint64 { 0u } - ZipDeflateMaxRatio) / ZipDeflateMaxRatio
-		? ~uint64 { 0u } : (Entry.CompressedSize + 1u) * ZipDeflateMaxRatio;
+		? ~uint64 { 0u }
+		: (Entry.CompressedSize + 1u) * ZipDeflateMaxRatio;
 	if (Entry.UncompressedSize > most)
 	{
-		OutError = FString::Format("entry '{}' is {} bytes uncompressed from {} deflated bytes, which inflate to {} at most: the central directory's "
-			"sizes are damaged", NameOf(Entry), Entry.UncompressedSize, Entry.CompressedSize, most);
+		OutError = FString::Format(
+			"entry '{}' is {} bytes uncompressed from {} deflated bytes, which inflate to {} at most: the central directory's "
+			"sizes are damaged",
+			NameOf(Entry), Entry.UncompressedSize, Entry.CompressedSize, most);
 		return EZipRead::Damaged;
 	}
 	return EZipRead::Ok;
@@ -151,7 +155,8 @@ bool ApplyZip64Extra (std::span<const uint8> Extra, bool bUsize, bool bCsize, bo
 				read += 8u;
 				return true;
 			};
-			if ((bUsize && !take(Entry.UncompressedSize)) || (bCsize && !take(Entry.CompressedSize)) || (bOffset && !take(Entry.LocalHeaderOffset)))
+			if ((bUsize && !take(Entry.UncompressedSize)) || (bCsize && !take(Entry.CompressedSize))
+				|| (bOffset && !take(Entry.LocalHeaderOffset)))
 			{
 				return false;
 			}
@@ -199,7 +204,8 @@ EZipRead CheckZipEntryExtractable (const SZipEntry& Entry, FString& OutError)
 	}
 	if (Entry.UncompressedSize > ZipEntryMaxBytes || Entry.CompressedSize > static_cast<uint64>(INT_MAX))
 	{
-		OutError = FString::Format("entry '{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB", NameOf(Entry),
+		OutError = FString::Format(
+			"entry '{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB", NameOf(Entry),
 			Entry.UncompressedSize, Entry.CompressedSize, ZipEntryMaxBytes / (1024u * 1024u));
 		return EZipRead::TooLarge;
 	}
@@ -209,7 +215,8 @@ EZipRead CheckZipEntryExtractable (const SZipEntry& Entry, FString& OutError)
 	}
 	if (Entry.Method == 0u && Entry.CompressedSize != Entry.UncompressedSize)
 	{
-		OutError = FString::Format("stored entry '{}' is {} bytes compressed and {} uncompressed", NameOf(Entry), Entry.CompressedSize,
+		OutError = FString::Format(
+			"stored entry '{}' is {} bytes compressed and {} uncompressed", NameOf(Entry), Entry.CompressedSize,
 			Entry.UncompressedSize);
 		return EZipRead::Damaged;
 	}
@@ -244,7 +251,8 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 	}
 	if (!end)
 	{
-		OutError = FString::Format("no zip end record in the file's last {} bytes (not a zip archive, or one cut short)", Tail.size());
+		OutError = FString::Format(
+			"no zip end record in the file's last {} bytes (not a zip archive, or one cut short)", Tail.size());
 		return false;
 	}
 	const uint64 endOffset = tailStart + *end;
@@ -288,12 +296,14 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 		{
 			if (FileSize - zip64End > ZipDirectoryMaxBytes + ZipTailMaxBytes)
 			{
-				OutError = FString::Format("the ZIP64 end record lies {} bytes before the file's end: FRT reads at most {} MiB of a file's end",
+				OutError = FString::Format(
+					"the ZIP64 end record lies {} bytes before the file's end: FRT reads at most {} MiB of a file's end",
 					FileSize - zip64End, (ZipDirectoryMaxBytes + ZipTailMaxBytes) / (1024u * 1024u));
 				return false;
 			}
 			Out.TailBytesNeeded = FileSize - zip64End;
-			OutError = FString::Format("the ZIP64 end record lies {} bytes before the file's end, before the bytes read", FileSize - zip64End);
+			OutError = FString::Format(
+				"the ZIP64 end record lies {} bytes before the file's end, before the bytes read", FileSize - zip64End);
 			return false;
 		}
 		const size_t record = static_cast<size_t>(zip64End - tailStart);
@@ -318,36 +328,43 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 	uint64 directoryEnd = 0u;
 	if (!AddChecked(directoryOffset, directorySize, directoryEnd) || directoryEnd > directoryLimit)
 	{
-		OutError = FString::Format("the central directory ({} bytes at {}) runs past its end record at {}", directorySize, directoryOffset,
+		OutError = FString::Format(
+			"the central directory ({} bytes at {}) runs past its end record at {}", directorySize, directoryOffset,
 			directoryLimit);
 		return false;
 	}
 	if (entries > directorySize / CentralBytes)
 	{
-		OutError = FString::Format("the end record counts {} entries, more than a {}-byte central directory holds", entries, directorySize);
+		OutError = FString::Format(
+			"the end record counts {} entries, more than a {}-byte central directory holds", entries, directorySize);
 		return false;
 	}
 	if (directoryOffset < tailStart)
 	{
 		if (directorySize > ZipDirectoryMaxBytes || FileSize - directoryOffset > ZipDirectoryMaxBytes + ZipTailMaxBytes)
 		{
-			OutError = FString::Format("the central directory is {} bytes, {} bytes before the file's end: FRT reads at most {} MiB of a file's end",
+			OutError = FString::Format(
+				"the central directory is {} bytes, {} bytes before the file's end: FRT reads at most {} MiB of a file's end",
 				directorySize, FileSize - directoryOffset, (ZipDirectoryMaxBytes + ZipTailMaxBytes) / (1024u * 1024u));
 			return false;
 		}
 		Out.TailBytesNeeded = FileSize - directoryOffset;
-		OutError = FString::Format("the central directory starts {} bytes before the file's end, before the bytes read", FileSize - directoryOffset);
+		OutError = FString::Format(
+			"the central directory starts {} bytes before the file's end, before the bytes read",
+			FileSize - directoryOffset);
 		return false;
 	}
 
-	const std::span<const uint8> directory = Tail.subspan(static_cast<size_t>(directoryOffset - tailStart), static_cast<size_t>(directorySize));
+	const std::span<const uint8> directory =
+		Tail.subspan(static_cast<size_t>(directoryOffset - tailStart), static_cast<size_t>(directorySize));
 	Out.Entries.reserve(static_cast<size_t>(entries));
 	size_t at = 0u;
 	for (uint64 index = 0u; index < entries; ++index)
 	{
 		if (at + CentralBytes > directory.size() || Le32(directory, at) != CentralSignature)
 		{
-			OutError = FString::Format("the central directory is cut short or damaged at its record {} of {}", index + 1u, entries);
+			OutError = FString::Format(
+				"the central directory is cut short or damaged at its record {} of {}", index + 1u, entries);
 			Out.Entries.clear();
 			return false;
 		}
@@ -363,13 +380,16 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 		entry.LocalHeaderOffset = Le32(directory, at + 42u);
 		if (at + CentralBytes + nameLength + extraLength + commentLength > directory.size())
 		{
-			OutError = FString::Format("the central directory is cut short in its record {} of {}", index + 1u, entries);
+			OutError =
+				FString::Format("the central directory is cut short in its record {} of {}", index + 1u, entries);
 			Out.Entries.clear();
 			return false;
 		}
-		entry.Name = FString::FromUtf8Lossy(FStringView(reinterpret_cast<const char*>(directory.data() + at + CentralBytes), nameLength));
+		entry.Name = FString::FromUtf8Lossy(
+			FStringView(reinterpret_cast<const char*>(directory.data() + at + CentralBytes), nameLength));
 		entry.NameBytes = static_cast<uint32>(nameLength);
-		if (!ApplyZip64Extra(directory.subspan(at + CentralBytes + nameLength, extraLength), entry.UncompressedSize == 0xFFFFFFFFu,
+		if (!ApplyZip64Extra(
+			directory.subspan(at + CentralBytes + nameLength, extraLength), entry.UncompressedSize == 0xFFFFFFFFu,
 			entry.CompressedSize == 0xFFFFFFFFu, entry.LocalHeaderOffset == 0xFFFFFFFFu, entry))
 		{
 			OutError = FString::Format("entry '{}' has a damaged extra field", NameOf(entry));
@@ -378,10 +398,11 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 		}
 		// Never a read past the file: the local header and the data must fit before its end, with no sum wrapping.
 		uint64 last = 0u;
-		if (!AddChecked(entry.LocalHeaderOffset, ZipLocalHeaderBytes + nameLength, last) || !AddChecked(last, entry.CompressedSize, last)
-			|| last > FileSize)
+		if (!AddChecked(entry.LocalHeaderOffset, ZipLocalHeaderBytes + nameLength, last)
+			|| !AddChecked(last, entry.CompressedSize, last) || last > FileSize)
 		{
-			OutError = FString::Format("entry '{}' ({} bytes at {}) passes the file's end", NameOf(entry), entry.CompressedSize,
+			OutError = FString::Format(
+				"entry '{}' ({} bytes at {}) passes the file's end", NameOf(entry), entry.CompressedSize,
 				entry.LocalHeaderOffset);
 			Out.Entries.clear();
 			return false;
@@ -392,9 +413,11 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 	// mergedimage.png, which a reader walking the directory by its size sees and this one would not. Only a digital signature
 	// record (APPNOTE 4.3.13) that ends the directory exactly may follow them.
 	if (const std::span<const uint8> rest = directory.subspan(at);
-		!rest.empty() && !(rest.size() >= 6u && Le32(rest, 0u) == DigitalSignatureSignature && 6u + Le16(rest, 4u) == rest.size()))
+		!rest.empty()
+		&& !(rest.size() >= 6u && Le32(rest, 0u) == DigitalSignatureSignature && 6u + Le16(rest, 4u) == rest.size()))
 	{
-		OutError = FString::Format("the central directory holds {} bytes past the {} records its end record counts", rest.size(), entries);
+		OutError = FString::Format(
+			"the central directory holds {} bytes past the {} records its end record counts", rest.size(), entries);
 		Out.Entries.clear();
 		return false;
 	}
@@ -403,7 +426,12 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 	return true;
 }
 
-EZipRead ReadZipLocalHeader (std::span<const uint8> Header, const SZipEntry& Entry, uint64 FileSize, uint64& OutDataOffset, FString& OutError)
+EZipRead ReadZipLocalHeader (
+	std::span<const uint8> Header,
+	const SZipEntry& Entry,
+	uint64 FileSize,
+	uint64& OutDataOffset,
+	FString& OutError)
 {
 	OutDataOffset = 0u;
 	if (Header.size() < ZipLocalHeaderBytes || Le32(Header, 0u) != LocalSignature)
@@ -413,26 +441,35 @@ EZipRead ReadZipLocalHeader (std::span<const uint8> Header, const SZipEntry& Ent
 	}
 	const size_t nameLength = Le16(Header, 26u);
 	const uint64 extraLength = Le16(Header, 28u);
-	if (Le16(Header, 8u) != Entry.Method || nameLength != Entry.NameBytes || Header.size() < ZipLocalHeaderBytes + nameLength
-		|| FString::FromUtf8Lossy(FStringView(reinterpret_cast<const char*>(Header.data() + ZipLocalHeaderBytes), nameLength)) != Entry.Name)
+	if (Le16(Header, 8u) != Entry.Method || nameLength != Entry.NameBytes
+		|| Header.size() < ZipLocalHeaderBytes + nameLength
+		|| FString::FromUtf8Lossy(
+			FStringView(reinterpret_cast<const char*>(Header.data() + ZipLocalHeaderBytes), nameLength)) != Entry.Name)
 	{
-		OutError = FString::Format("the local header at {} does not match the central directory's entry '{}'", Entry.LocalHeaderOffset, NameOf(Entry));
+		OutError = FString::Format(
+			"the local header at {} does not match the central directory's entry '{}'", Entry.LocalHeaderOffset,
+			NameOf(Entry));
 		return EZipRead::Damaged;
 	}
 	uint64 data = 0u;
 	uint64 last = 0u;
-	if (!AddChecked(Entry.LocalHeaderOffset, ZipLocalHeaderBytes + nameLength + extraLength, data) || !AddChecked(data, Entry.CompressedSize, last)
-		|| last > FileSize)
+	if (!AddChecked(Entry.LocalHeaderOffset, ZipLocalHeaderBytes + nameLength + extraLength, data)
+		|| !AddChecked(data, Entry.CompressedSize, last) || last > FileSize)
 	{
-		OutError = FString::Format("entry '{}' ({} bytes after its local header at {}) passes the file's end", NameOf(Entry), Entry.CompressedSize,
-			Entry.LocalHeaderOffset);
+		OutError = FString::Format(
+			"entry '{}' ({} bytes after its local header at {}) passes the file's end", NameOf(Entry),
+			Entry.CompressedSize, Entry.LocalHeaderOffset);
 		return EZipRead::Damaged;
 	}
 	OutDataOffset = data;
 	return EZipRead::Ok;
 }
 
-EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry, std::vector<uint8>& Out, FString& OutError)
+EZipRead ExtractZipEntry (
+	std::span<const uint8> Archive,
+	const SZipEntry& Entry,
+	std::vector<uint8>& Out,
+	FString& OutError)
 {
 	Out.clear();
 	if (const EZipRead extractable = CheckZipEntryExtractable(Entry, OutError); extractable != EZipRead::Ok)
@@ -441,17 +478,20 @@ EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry
 	}
 	if (Entry.LocalHeaderOffset >= Archive.size())
 	{
-		OutError = FString::Format("entry '{}' has its local header at {}, past the archive's {} bytes", NameOf(Entry), Entry.LocalHeaderOffset,
-			Archive.size());
+		OutError = FString::Format(
+			"entry '{}' has its local header at {}, past the archive's {} bytes", NameOf(Entry),
+			Entry.LocalHeaderOffset, Archive.size());
 		return EZipRead::Damaged;
 	}
 	uint64 dataOffset = 0u;
-	if (const EZipRead header = ReadZipLocalHeader(Archive.subspan(static_cast<size_t>(Entry.LocalHeaderOffset)), Entry, Archive.size(), dataOffset,
-		OutError); header != EZipRead::Ok)
+	if (const EZipRead header = ReadZipLocalHeader(
+			Archive.subspan(static_cast<size_t>(Entry.LocalHeaderOffset)), Entry, Archive.size(), dataOffset, OutError);
+		header != EZipRead::Ok)
 	{
 		return header;
 	}
-	const std::span<const uint8> data = Archive.subspan(static_cast<size_t>(dataOffset), static_cast<size_t>(Entry.CompressedSize));
+	const std::span<const uint8> data =
+		Archive.subspan(static_cast<size_t>(dataOffset), static_cast<size_t>(Entry.CompressedSize));
 	if (Entry.Method == 0u)
 	{
 		Out.assign(data.begin(), data.end());   // its two sizes are equal (CheckZipEntryExtractable)
@@ -463,39 +503,49 @@ EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry
 		char empty = 0;
 		char* const buffer = Out.empty() ? &empty : reinterpret_cast<char*>(Out.data());
 		ResetStbFailureReason();
-		const int decoded = stbi_zlib_decode_noheader_buffer(buffer, static_cast<int>(Out.size()), reinterpret_cast<const char*>(data.data()),
+		const int decoded = stbi_zlib_decode_noheader_buffer(
+			buffer, static_cast<int>(Out.size()), reinterpret_cast<const char*>(data.data()),
 			static_cast<int>(data.size()));
 		if (decoded < 0 || static_cast<uint64>(decoded) != Entry.UncompressedSize)
 		{
 			const char* const reason = stbi_failure_reason();
 			OutError = decoded < 0
-				? FString::Format("entry '{}' does not inflate to its {} bytes: {}", NameOf(Entry), Entry.UncompressedSize,
+				? FString::Format(
+					"entry '{}' does not inflate to its {} bytes: {}", NameOf(Entry), Entry.UncompressedSize,
 					reason != nullptr ? FStringView(reason) : FStringView("no reason given"))
-				: FString::Format("entry '{}' inflates to {} bytes, and the central directory says {}", NameOf(Entry), decoded, Entry.UncompressedSize);
+				: FString::Format(
+					"entry '{}' inflates to {} bytes, and the central directory says {}", NameOf(Entry), decoded,
+					Entry.UncompressedSize);
 			Out.clear();
 			return EZipRead::Damaged;
 		}
 	}
 	if (const uint32 crc = hash::Crc32(Out); crc != Entry.Crc32)
 	{
-		OutError = FString::Format("entry '{}' has CRC-32 {:08x}, and the central directory says {:08x}", NameOf(Entry), crc, Entry.Crc32);
+		OutError = FString::Format(
+			"entry '{}' has CRC-32 {:08x}, and the central directory says {:08x}", NameOf(Entry), crc, Entry.Crc32);
 		Out.clear();
 		return EZipRead::Damaged;
 	}
 	return EZipRead::Ok;
 }
 
-EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Entry, std::vector<uint8>& Out, FString& OutError)
+EZipRead DecodeZipEntryPrefix (
+	std::span<const uint8> Data,
+	const SZipEntry& Entry,
+	std::vector<uint8>& Out,
+	FString& OutError)
 {
 	Out.clear();
 	if (const EZipRead extractable = CheckZipEntryExtractable(Entry, OutError); extractable != EZipRead::Ok)
 	{
 		return extractable;   // Analyze refuses what the extraction would, from the same directory facts
 	}
-	const size_t want =static_cast<size_t>((std::min)(Entry.UncompressedSize, uint64 { ZipPrefixOutputBytes }));
+	const size_t want = static_cast<size_t>((std::min)(Entry.UncompressedSize, uint64 { ZipPrefixOutputBytes }));
 	if (Entry.Method == 0u || want == 0u)
 	{
-		const size_t available = (std::min)(Data.size(), static_cast<size_t>((std::min)(Entry.CompressedSize, uint64 { want })));
+		const size_t available =
+			(std::min)(Data.size(), static_cast<size_t>((std::min)(Entry.CompressedSize, uint64 { want })));
 		Out.assign(Data.begin(), Data.begin() + static_cast<ptrdiff_t>(available));
 		return EZipRead::Ok;
 	}
@@ -513,13 +563,17 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 	// The bounded inflate. stb stops at the buffer's end having written all of it but at most the last symbol (258 bytes) or
 	// the last stored block (65535 bytes, copied whole or not at all), so the first ZipPrefixOutputBytes are complete.
 	const bool bWhole = Entry.UncompressedSize <= ZipPrefixOutputBytes + ZipStoredBlockMaxBytes;
-	const size_t room = static_cast<size_t>(bWhole ? Entry.UncompressedSize : uint64 { ZipPrefixOutputBytes + ZipStoredBlockMaxBytes });
-	const size_t input = (std::min)({ Data.size(), static_cast<size_t>(ZipPrefixInputBytes), static_cast<size_t>((std::min)(Entry.CompressedSize,
-		uint64 { ZipPrefixInputBytes })) });
+	const size_t room =
+		static_cast<size_t>(bWhole ? Entry.UncompressedSize : uint64 { ZipPrefixOutputBytes + ZipStoredBlockMaxBytes });
+	const size_t input = (std::min)({
+		Data.size(), static_cast<size_t>(ZipPrefixInputBytes),
+		static_cast<size_t>((std::min)(Entry.CompressedSize, uint64 { ZipPrefixInputBytes }))
+	});
 	Out.resize(room);
 	ResetStbFailureReason();   // "output buffer limit" below must be this call's
-	const int decoded = stbi_zlib_decode_noheader_buffer(reinterpret_cast<char*>(Out.data()), static_cast<int>(room),
-		reinterpret_cast<const char*>(Data.data()), static_cast<int>(input));
+	const int decoded = stbi_zlib_decode_noheader_buffer(
+		reinterpret_cast<char*>(Out.data()), static_cast<int>(room), reinterpret_cast<const char*>(Data.data()),
+		static_cast<int>(input));
 	if (decoded >= 0)
 	{
 		// The stream ended inside the buffer. Within data cut short of the entry's end that proves nothing: the zero bits stb
@@ -527,15 +581,17 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 		// starting with zeros), and a symbol across the cut can be finished from them. Only the whole entry decides.
 		if (input < Entry.CompressedSize)
 		{
-			OutError = FString::Format("entry '{}' ends after {} bytes within its first {} of {} bytes of data: its whole data decides", NameOf(Entry),
-				decoded, input, Entry.CompressedSize);
+			OutError = FString::Format(
+				"entry '{}' ends after {} bytes within its first {} of {} bytes of data: its whole data decides",
+				NameOf(Entry), decoded, input, Entry.CompressedSize);
 			Out.clear();
 			return EZipRead::Undecided;
 		}
 		// The whole data: the stream is the whole entry, which must be exactly the directory's size.
 		if (static_cast<uint64>(decoded) != Entry.UncompressedSize)
 		{
-			OutError = FString::Format("entry '{}' inflates to {} bytes, and the central directory says {}", NameOf(Entry), decoded,
+			OutError = FString::Format(
+				"entry '{}' inflates to {} bytes, and the central directory says {}", NameOf(Entry), decoded,
 				Entry.UncompressedSize);
 			Out.clear();
 			return EZipRead::Damaged;
@@ -555,11 +611,14 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 	if (input < Entry.CompressedSize)
 	{
 		// The data was cut: a stored block or a symbol across the cut fails as damage would. Only the whole entry decides.
-		OutError = FString::Format("entry '{}' does not inflate from its first {} of {} bytes ({}): its whole data decides", NameOf(Entry), input,
-			Entry.CompressedSize, why);
+		OutError = FString::Format(
+			"entry '{}' does not inflate from its first {} of {} bytes ({}): its whole data decides", NameOf(Entry),
+			input, Entry.CompressedSize, why);
 		return EZipRead::Undecided;
 	}
-	OutError = bLimit ? FString::Format("entry '{}' inflates past the {} bytes the central directory says", NameOf(Entry), Entry.UncompressedSize)
+	OutError = bLimit
+		? FString::Format(
+			"entry '{}' inflates past the {} bytes the central directory says", NameOf(Entry), Entry.UncompressedSize)
 		: FString::Format("entry '{}' does not inflate: {}", NameOf(Entry), why);
 	return EZipRead::Damaged;
 }

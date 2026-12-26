@@ -87,10 +87,11 @@ enum class ECaseMapping : uint8
 
 // ---- Single code point codecs ----
 
+
 struct SDecodedCodePoint
 {
 	char32_t CodePoint = ReplacementCharacter;
-	uint32 Length = 1;          // code units consumed, >= 1
+	uint32 Length = 1;   // code units consumed, >= 1
 	bool bWellFormed = false;
 };
 
@@ -169,8 +170,7 @@ constexpr SDecodedCodePoint DecodeUtf8Unit (const char* Data, uint32 Available) 
 		// Canonical WTF-8: a lead surrogate directly followed by a trail surrogate must have been
 		// written as one 4-byte pair. The lead alone is the ill-formed unit; the trail that follows
 		// decodes on its own.
-		if (IsHighSurrogate(codePoint) && Available >= 6u
-			&& static_cast<unsigned char>(Data[3]) == 0xEDu
+		if (IsHighSurrogate(codePoint) && Available >= 6u && static_cast<unsigned char>(Data[3]) == 0xEDu
 			&& static_cast<unsigned char>(Data[4]) >= 0xB0u && static_cast<unsigned char>(Data[4]) <= 0xBFu
 			&& IsContinuationByte(Data[5]))
 		{
@@ -217,7 +217,7 @@ constexpr SDecodedCodePoint DecodeUtf8Unit (const char* Data, uint32 Available) 
 	}
 
 	const SDecodedCodePoint decoded = DecodeUtf8(p, static_cast<uint32>(End - p));
-	return p + decoded.Length == End ? decoded : SDecodedCodePoint{ ReplacementCharacter, 1u, false };
+	return p + decoded.Length == End ? decoded : SDecodedCodePoint { ReplacementCharacter, 1u, false };
 }
 
 // Bytes EncodeUtf8 writes: 1-4, and 3 for anything that is not a scalar value (U+FFFD).
@@ -380,15 +380,18 @@ enum ECharFlags : uint8
 	Lowercase = 1u << 3,    // Lowercase
 };
 
+
 struct SCharRecord
 {
-	int32 UpperDelta;            // simple uppercase mapping = C + UpperDelta
+	int32 UpperDelta;   // simple uppercase mapping = C + UpperDelta
 	int32 LowerDelta;
-	int32 FoldDelta;             // simple case folding (C and S status)
+	int32 FoldDelta;   // simple case folding (C and S status)
 	EGeneralCategory Category;
-	uint8 Flags;                 // ECharFlags
+	uint8 Flags;   // ECharFlags
 	uint8 Padding[2];
 };
+
+
 static_assert(sizeof(SCharRecord) == 16);
 
 // Table lookup for any code point (> 10FFFF returns the Cn record). Out-of-line (Unicode.cpp) for
@@ -419,25 +422,27 @@ static_assert(sizeof(SCharRecord) == 16);
 
 	switch (C)
 	{
-	case ' ':
-		return EGeneralCategory::SpaceSeparator;
-	case '$':
-		return EGeneralCategory::CurrencySymbol;
-	case '+': case '<': case '=': case '>': case '|': case '~':
-		return EGeneralCategory::MathSymbol;
-	case '^': case '`':
-		return EGeneralCategory::ModifierSymbol;
-	case '(': case '[': case '{':
-		return EGeneralCategory::OpenPunctuation;
-	case ')': case ']': case '}':
-		return EGeneralCategory::ClosePunctuation;
-	case '-':
-		return EGeneralCategory::DashPunctuation;
-	case '_':
-		return EGeneralCategory::ConnectorPunctuation;
-	default:
-		// ! " # % & ' * , . / : ; ? @ backslash
-		return EGeneralCategory::OtherPunctuation;
+		case ' ': return EGeneralCategory::SpaceSeparator;
+		case '$': return EGeneralCategory::CurrencySymbol;
+		case '+':
+		case '<':
+		case '=':
+		case '>':
+		case '|':
+		case '~': return EGeneralCategory::MathSymbol;
+		case '^':
+		case '`': return EGeneralCategory::ModifierSymbol;
+		case '(':
+		case '[':
+		case '{': return EGeneralCategory::OpenPunctuation;
+		case ')':
+		case ']':
+		case '}': return EGeneralCategory::ClosePunctuation;
+		case '-': return EGeneralCategory::DashPunctuation;
+		case '_': return EGeneralCategory::ConnectorPunctuation;
+		default:
+			// ! " # % & ' * , . / : ; ? @ backslash
+			return EGeneralCategory::OtherPunctuation;
 	}
 }
 
@@ -445,12 +450,9 @@ static_assert(sizeof(SCharRecord) == 16);
 {
 	switch (Mapping)
 	{
-	case ECaseMapping::Upper:
-		return Record.UpperDelta;
-	case ECaseMapping::Lower:
-		return Record.LowerDelta;
-	default:
-		return Record.FoldDelta;
+		case ECaseMapping::Upper: return Record.UpperDelta;
+		case ECaseMapping::Lower: return Record.LowerDelta;
+		default: return Record.FoldDelta;
 	}
 }
 
@@ -464,8 +466,8 @@ static_assert(sizeof(SCharRecord) == 16);
 [[nodiscard]] constexpr char32_t MapAsciiCase (char32_t C, ECaseMapping Mapping) noexcept
 {
 	const char byte = static_cast<char>(C);
-	return static_cast<char32_t>(static_cast<unsigned char>(
-		Mapping == ECaseMapping::Upper ? ascii::ToUpper(byte) : ascii::ToLower(byte)));
+	return static_cast<char32_t>(
+		static_cast<unsigned char>(Mapping == ECaseMapping::Upper ? ascii::ToUpper(byte) : ascii::ToLower(byte)));
 }
 
 // The members of ExtendsPrevious that are not marks: ZWJ, emoji modifiers, tags. (The variation
@@ -490,16 +492,14 @@ static_assert(sizeof(SCharRecord) == 16);
 {
 	switch (Category)
 	{
-	case EGeneralCategory::Unassigned:
-	case EGeneralCategory::Control:
-	case EGeneralCategory::Format:
-	case EGeneralCategory::Surrogate:
-	case EGeneralCategory::PrivateUse:
-	case EGeneralCategory::LineSeparator:
-	case EGeneralCategory::ParagraphSeparator:
-		return false;
-	default:
-		return true;
+		case EGeneralCategory::Unassigned:
+		case EGeneralCategory::Control:
+		case EGeneralCategory::Format:
+		case EGeneralCategory::Surrogate:
+		case EGeneralCategory::PrivateUse:
+		case EGeneralCategory::LineSeparator:
+		case EGeneralCategory::ParagraphSeparator: return false;
+		default: return true;
 	}
 }
 }

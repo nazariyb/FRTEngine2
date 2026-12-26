@@ -16,15 +16,15 @@ namespace frt::editor
  */
 enum class EEditorCommand : uint8
 {
-	Play,                 // enter play mode
-	Stop,                 // leave play mode
+	Play,   // enter play mode
+	Stop,   // leave play mode
 	TogglePlay,
-	TogglePause,          // in edit mode: start the next session paused
-	Step,                 // one game frame, then paused
-	ToggleMaximize,       // the viewport fills the editor
-	ToggleFullscreen,     // the viewport fills the screen
-	ExitFullscreen,       // back from fullscreen; nothing otherwise
-	ToggleRenderMode,     // path traced <-> raster preview
+	TogglePause,        // in edit mode: start the next session paused
+	Step,               // one game frame, then paused
+	ToggleMaximize,     // the viewport fills the editor
+	ToggleFullscreen,   // the viewport fills the screen
+	ExitFullscreen,     // back from fullscreen; nothing otherwise
+	ToggleRenderMode,   // path traced <-> raster preview
 	ResetLayout,
 	Exit,
 	Count
@@ -33,10 +33,11 @@ enum class EEditorCommand : uint8
 // Which viewport a viewport command acts on.
 enum class EViewportTarget : int8
 {
-	Active = -1,          // the one under the cursor, else the last one used
+	Active = -1,   // the one under the cursor, else the last one used
 	Scene = 0,
 	Game = 1,
 };
+
 
 struct SEditorCommand
 {
@@ -59,5 +60,4 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::editor::EEditorCommand, ExitFullscreen),
 	FRT_ENUM_ENTRY(frt::editor::EEditorCommand, ToggleRenderMode),
 	FRT_ENUM_ENTRY(frt::editor::EEditorCommand, ResetLayout),
-	FRT_ENUM_ENTRY(frt::editor::EEditorCommand, Exit)
-);
+	FRT_ENUM_ENTRY(frt::editor::EEditorCommand, Exit));

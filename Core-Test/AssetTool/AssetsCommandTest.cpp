@@ -38,23 +38,25 @@ namespace
 class AssetsCommandTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Premake = paths::GetEngineDir() / "ThirdParty" / "premake-5.0.0-beta2-windows" / "premake5.exe";
 		ASSERT_TRUE(platform::Stat(Premake).has_value()) << FString::FromPath(Premake).CStr();
 
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Команда 资产 {}", platform::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Команда 资产 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		Engine = Dir / FStringView("Рушій").ToPath();
 		ASSERT_TRUE(std::filesystem::create_directories(Engine, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 		std::filesystem::copy_file(paths::GetEngineDir() / "premake5.lua", Engine / "premake5.lua", ec);
 		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-		std::filesystem::copy(paths::GetEngineDir() / "Premake", Engine / "Premake", std::filesystem::copy_options::recursive, ec);
+		std::filesystem::copy(
+			paths::GetEngineDir() / "Premake", Engine / "Premake", std::filesystem::copy_options::recursive, ec);
 		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		if (!Dir.empty())
 		{
@@ -78,12 +80,15 @@ protected:
 	static FString ReadBytes (const std::filesystem::path& Path)
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Path);
-		return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+		return bytes.has_value()
+			? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			: FString();
 	}
 
 	static void Write (const std::filesystem::path& Path, FStringView Bytes)
 	{
-		ASSERT_TRUE(platform::WriteFileBytes(Path, std::span(reinterpret_cast<const uint8*>(Bytes.GetData()), Bytes.Len())))
+		ASSERT_TRUE(
+			platform::WriteFileBytes(Path, std::span(reinterpret_cast<const uint8*>(Bytes.GetData()), Bytes.Len())))
 			<< FString::FromPath(Path).CStr();
 	}
 
@@ -100,7 +105,8 @@ TEST_F(AssetsCommandTest, PremakesHelpAndVersionNeverTakeTheRunOver)
 	{
 		SCOPED_TRACE(FString(option).CStr());
 		// The action runs, so the project it is named fails it: AssetTool's usage error, not Premake's text.
-		const test::SProcessResult run = RunAssets({ "newguid", FString(option), "--json", "--project=" + MissingProject() });
+		const test::SProcessResult run =
+			RunAssets({ "newguid", FString(option), "--json", "--project=" + MissingProject() });
 		EXPECT_EQ(run.ExitCode, 2) << run.Output.CStr() << run.Errors.CStr();
 		EXPECT_FALSE(run.Output.Contains("Premake")) << run.Output.CStr();
 		EXPECT_FALSE(run.Output.Contains("Usage:")) << run.Output.CStr();
@@ -126,7 +132,9 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 	Write(Engine / "Engine.frtengine", "[Engine]\nName=FrtNewTestEngine\n");
 	std::error_code ec;
 	std::filesystem::create_directories(Engine / "Templates" / "Common", ec);
-	std::filesystem::copy_file(paths::GetEngineDir() / "Templates" / "Common" / ".gitattributes", Engine / "Templates" / "Common" / ".gitattributes", ec);
+	std::filesystem::copy_file(
+		paths::GetEngineDir() / "Templates" / "Common" / ".gitattributes",
+		Engine / "Templates" / "Common" / ".gitattributes", ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	const std::filesystem::path tiny = Engine / "Templates" / "Tiny";
 	constexpr FStringView Png = "PNG\r\nnot an image: bytes that must arrive as they are\r\n";
@@ -146,17 +154,26 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 	ASSERT_FALSE(HasFatalFailure());
 
 	const std::filesystem::path location = Dir / FStringView("Проєкти").ToPath();
-	const test::SProcessResult created = test::RunProcess(Premake, std::vector<FString> { "--file=" + FString::FromPath(Engine / "premake5.lua"),
-		"new", "--name=Game", "--template=Tiny", "--location=" + FString::FromPath(location), "--no-generate" }, Engine);
+	const test::SProcessResult created = test::RunProcess(
+		Premake,
+		std::vector<FString> {
+			"--file=" + FString::FromPath(Engine / "premake5.lua"), "new", "--name=Game", "--template=Tiny",
+			"--location=" + FString::FromPath(location), "--no-generate"
+		},
+		Engine);
 	ASSERT_EQ(created.ExitCode, 0) << created.Output.CStr() << created.Errors.CStr();
 
 	const std::filesystem::path game = location / "Game";
 	EXPECT_EQ(ReadBytes(game / "Content" / "Game.png"), Png);
 	EXPECT_EQ(ReadBytes(game / "Content" / "Game.png.meta"), Meta) << "a meta's text is copied, never templated";
 	EXPECT_EQ(ReadBytes(game / "Content" / "Rocks" / "GameRock.png"), Png);
-	EXPECT_EQ(ReadBytes(game / "Content" / "Rocks" / "GameRock.png.meta"), "FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\n");
-	for (const std::filesystem::path& stale : { game / "Content" / "Tiny.png", game / "Content" / "Tiny.png.meta", game / "Content" / "Rocks" / "TinyRock.png.meta",
-		game / "Tiny.frtproject", game / "Template.ini" })
+	EXPECT_EQ(
+		ReadBytes(game / "Content" / "Rocks" / "GameRock.png.meta"),
+		"FormatVersion: 1\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\n");
+	for (const std::filesystem::path& stale : {
+		game / "Content" / "Tiny.png", game / "Content" / "Tiny.png.meta",
+		game / "Content" / "Rocks" / "TinyRock.png.meta", game / "Tiny.frtproject", game / "Template.ini"
+	})
 	{
 		EXPECT_FALSE(std::filesystem::exists(stale, ec)) << FString::FromPath(stale).CStr();
 	}
@@ -168,10 +185,12 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 
 	// Its IDE hints: the engine's schema until the project writes its own, and the two VS Code keys.
 	EXPECT_EQ(ReadBytes(game / "Local" / "Schemas" / "frt.schema.json"), EngineSchema);
-	EXPECT_EQ(ReadBytes(game / ".vscode" / "settings.json"), "{\n    \"files.associations\": {\n        \"*.frt\": \"yaml\"\n    },\n"
+	EXPECT_EQ(
+		ReadBytes(game / ".vscode" / "settings.json"),
+		"{\n    \"files.associations\": {\n        \"*.frt\": \"yaml\"\n    },\n"
 		"    \"yaml.schemas\": {\n        \"./Local/Schemas/frt.schema.json\": \"*.frt\"\n    }\n}\n");
-	EXPECT_TRUE(ReadBytes(game / ".idea" / ".idea.Game" / ".idea" / "jsonSchemas.xml").Contains(
-		"<option name=\"relativePathToSchema\" value=\"Local/Schemas/frt.schema.json\" />"));
+	EXPECT_TRUE(ReadBytes(game / ".idea" / ".idea.Game" / ".idea" / "jsonSchemas.xml")
+		.Contains("<option name=\"relativePathToSchema\" value=\"Local/Schemas/frt.schema.json\" />"));
 }
 
 // FRT.bat setup --project=<project>: the project's IDE hints, merged into what is there (another settings key keeps its
@@ -195,19 +214,27 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	Write(Engine / "Schemas" / "frt.schema.json", EngineSchema);
 	const std::filesystem::path project = Dir / FStringView("Гра 游戏").ToPath();
 	Write(project / "Game.frtproject", FString::Format("[Project]\nName=Game\nEngine={}\n", FString::FromPath(Engine)));
-	Write(project / ".vscode" / "settings.json", "{\n  \"editor.tabSize\": 2,\n  \"files.associations\": { \"*.inl\": \"cpp\" },\n"
+	Write(
+		project / ".vscode" / "settings.json",
+		"{\n  \"editor.tabSize\": 2,\n  \"files.associations\": { \"*.inl\": \"cpp\" },\n"
 		"  \"x\": [ 2.50, \"a\\\"b\", null ],\n  \"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": [ \"*.yaml\" ] }\n}\n");
 	const std::filesystem::path rider = project / ".idea" / ".idea.Game" / ".idea" / "jsonSchemas.xml";
-	Write(rider, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<project version=\"4\">\r\n"
+	Write(
+		rider,
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<project version=\"4\">\r\n"
 		"  <component name=\"JsonSchemaMappingsProjectConfiguration\">\r\n    <state>\r\n      <map>\r\n        <entry key=\"Other\">\r\n"
 		"          <value />\r\n        </entry>\r\n      </map>\r\n    </state>\r\n  </component>\r\n</project>\r\n");
 	ASSERT_FALSE(HasFatalFailure());
 
-	const std::vector<FString> arguments { "--file=" + FString::FromPath(Engine / "premake5.lua"), "setup",
-		"--project=" + FString::FromPath(project / "Game.frtproject") };
+	const std::vector<FString> arguments {
+		"--file=" + FString::FromPath(Engine / "premake5.lua"), "setup",
+		"--project=" + FString::FromPath(project / "Game.frtproject")
+	};
 	const test::SProcessResult first = test::RunProcess(Premake, arguments, Engine);
 	ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
-	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), "{\n  \"editor.tabSize\": 2,\n  \"files.associations\": {\n"
+	EXPECT_EQ(
+		ReadBytes(project / ".vscode" / "settings.json"),
+		"{\n  \"editor.tabSize\": 2,\n  \"files.associations\": {\n"
 		"    \"*.inl\": \"cpp\",\n    \"*.frt\": \"yaml\"\n  },\n  \"x\": [\n    2.50,\n    \"a\\\"b\",\n    null\n  ],\n"
 		"  \"yaml.schemas\": {\n    \"./Local/Schemas/frt.schema.json\": [\n      \"*.yaml\",\n      \"*.frt\"\n    ]\n  }\n}\n");
 	const FString riderMapping = ReadBytes(rider);
@@ -215,7 +242,8 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	EXPECT_TRUE(riderMapping.Contains("<option name=\"path\" value=\"*.frt\" />\r\n")) << riderMapping.CStr();
 	EXPECT_FALSE(riderMapping.Replace("\r\n", "").Contains('\n')) << "CRLF kept: " << riderMapping.CStr();
 	const FString folderMapping = ReadBytes(project / ".idea" / "jsonSchemas.xml");
-	EXPECT_TRUE(folderMapping.Contains("<option name=\"relativePathToSchema\" value=\"Local/Schemas/frt.schema.json\" />\n"))
+	EXPECT_TRUE(
+		folderMapping.Contains("<option name=\"relativePathToSchema\" value=\"Local/Schemas/frt.schema.json\" />\n"))
 		<< folderMapping.CStr();
 	EXPECT_EQ(ReadBytes(project / "Local" / "Schemas" / "frt.schema.json"), EngineSchema);
 	std::error_code ec;
@@ -224,7 +252,8 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 
 	// Again: every file up to date, byte for byte; a settings.json laid out by hand that has both keys (the schema's among
 	// other globs) stays as it is.
-	constexpr FStringView HandLaidOut = "{\n  \"editor.rulers\": [80, 120],\n  \"files.associations\": {\"*.frt\": \"yaml\"},\n\n"
+	constexpr FStringView HandLaidOut =
+		"{\n  \"editor.rulers\": [80, 120],\n  \"files.associations\": {\"*.frt\": \"yaml\"},\n\n"
 		"  \"yaml.schemas\": {\"./Local/Schemas/frt.schema.json\": [\"*.yml\", \"*.frt\"]}\n}\n";
 	Write(project / ".vscode" / "settings.json", HandLaidOut);
 	const FString settings = ReadBytes(project / ".vscode" / "settings.json");
@@ -245,16 +274,20 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	const test::SProcessResult commented = test::RunProcess(Premake, arguments, Engine);
 	ASSERT_EQ(commented.ExitCode, 0) << commented.Output.CStr() << commented.Errors.CStr();
 	EXPECT_TRUE(commented.Output.Contains("warning: could not write")) << commented.Output.CStr();
-	EXPECT_TRUE(commented.Output.Contains("map *.frt to YAML once")) << "the hints after it still run: " << commented.Output.CStr();
+	EXPECT_TRUE(commented.Output.Contains("map *.frt to YAML once"))
+		<< "the hints after it still run: " << commented.Output.CStr();
 	EXPECT_EQ(ReadBytes(project / ".idea" / ".idea.Game"), "not a folder");
 	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), Commented);
 	EXPECT_TRUE(commented.Output.Contains("is not plain JSON")) << commented.Output.CStr();
-	EXPECT_TRUE(commented.Output.Contains("\"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": \"*.frt\" }")) << commented.Output.CStr();
+	EXPECT_TRUE(commented.Output.Contains("\"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": \"*.frt\" }"))
+		<< commented.Output.CStr();
 
 	Write(project / ".vscode" / "settings.json", " \r\n");
 	const test::SProcessResult empty = test::RunProcess(Premake, arguments, Engine);
 	ASSERT_EQ(empty.ExitCode, 0) << empty.Output.CStr() << empty.Errors.CStr();
-	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), "{\r\n    \"files.associations\": {\r\n        \"*.frt\": \"yaml\"\r\n    },\r\n"
+	EXPECT_EQ(
+		ReadBytes(project / ".vscode" / "settings.json"),
+		"{\r\n    \"files.associations\": {\r\n        \"*.frt\": \"yaml\"\r\n    },\r\n"
 		"    \"yaml.schemas\": {\r\n        \"./Local/Schemas/frt.schema.json\": \"*.frt\"\r\n    }\r\n}\r\n");
 }
 
@@ -274,7 +307,9 @@ TEST_F(AssetsCommandTest, AFailureBeforeAssetToolPrintsItsErrorObjectWithJson)
 		SCOPED_TRACE(FString(json).CStr());
 		const test::SProcessResult broken = RunAssets({ "help", "line\nbreak", FString(json) });
 		EXPECT_EQ(broken.ExitCode, 2) << broken.Errors.CStr();
-		EXPECT_EQ(broken.Output, "{\"error\":\"an argument holds a line break, which cmd.exe cannot pass on: line\\u000abreak\","
+		EXPECT_EQ(
+			broken.Output,
+			"{\"error\":\"an argument holds a line break, which cmd.exe cannot pass on: line\\u000abreak\","
 			"\"exitCode\":2}\r\n");
 	}
 

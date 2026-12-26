@@ -132,6 +132,7 @@ constexpr double WaitSeconds = 20.0;
 	return Values.empty() ? 0.0 : Values[Values.size() / 2u];
 }
 
+
 // frt.Texture's loader, timed: what its Finalize takes (on the main thread, so a plain sum).
 class CTimedTextureType final : public IAssetType
 {
@@ -143,9 +144,14 @@ public:
 		Info.Runtime = this;
 	}
 
-	const SAssetTypeInfo& GetInfo () const override { return Info; }
-	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override { return Inner.Decode(In, Out); }
-	EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const override
+	virtual const SAssetTypeInfo& GetInfo () const override { return Info; }
+
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	{
+		return Inner.Decode(In, Out);
+	}
+
+	virtual EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
 		const double start = NowSeconds();
 		const EFinalizeResult result = Inner.Finalize(Ctx, std::move(In), InOutPayload);
@@ -153,13 +159,16 @@ public:
 		++Finalizes;
 		return result;
 	}
-	void Unload (void* Payload, SUnloadContext& Ctx) const override { Inner.Unload(Payload, Ctx); }
-	const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const override
+
+	virtual void Unload (void* Payload, SUnloadContext& Ctx) const override { Inner.Unload(Payload, Ctx); }
+
+	virtual const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const override
 	{
 		return Inner.GetPlaceholder(Kind, Type, RowType);
 	}
-	IResidencyPool* GetPool () const override { return Inner.GetPool(); }
-	uint64 GetReloadCost (const void* Payload) const override { return Inner.GetReloadCost(Payload); }
+
+	virtual IResidencyPool* GetPool () const override { return Inner.GetPool(); }
+	virtual uint64 GetReloadCost (const void* Payload) const override { return Inner.GetReloadCost(Payload); }
 
 	mutable double FinalizeSeconds = 0.0;
 	mutable uint32 Finalizes = 0u;
@@ -169,25 +178,31 @@ private:
 	SAssetTypeInfo Info;
 };
 
+
 // The fake device, timed: the CPU time its calls take inside the GPU ticks (Create allocates and zeroes the texture's
 // memory). Main thread.
 class CTimedDevice final : public graphics::ITextureDeviceOps
 {
 public:
-	graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
+	virtual graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
 	{
 		const double start = ThreadSeconds();
 		const graphics::STextureGpu gpu = Device.Create(Desc);
 		Seconds += ThreadSeconds() - start;
 		return gpu;
 	}
-	void Publish (graphics::STextureGpu Texture, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+
+	virtual void Publish (
+		graphics::STextureGpu Texture,
+		const platform::SNativeFence& Fence,
+		graphics::CRenderContext& Render) override
 	{
 		const double start = ThreadSeconds();
 		Device.Publish(Texture, Fence, Render);
 		Seconds += ThreadSeconds() - start;
 	}
-	void Release (graphics::STextureGpu Texture) override
+
+	virtual void Release (graphics::STextureGpu Texture) override
 	{
 		const double start = ThreadSeconds();
 		Device.Release(Texture);
@@ -197,6 +212,7 @@ public:
 	test::CFakeTextureDevice Device;
 	double Seconds = 0.0;   // CPU time
 };
+
 
 // The I/O backend the dispatcher sees, timed: it forwards every call to the fake (which wraps the blocking backend) and
 // sums the main thread's CPU time inside Issue (the dispatcher issues on its owner thread only) - the blocking backend's
@@ -208,15 +224,23 @@ class CTimedIoBackend final : public platform::IIoBackend
 public:
 	explicit CTimedIoBackend (platform::IIoBackend& InInner)
 		: Inner(InInner)
+	{}
+
+	virtual FStringView GetName () const noexcept override { return Inner.GetName(); }
+	virtual uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
+
+	virtual platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override
 	{
+		return Inner.OpenFile(Path, OutError);
 	}
 
-	FStringView GetName () const noexcept override { return Inner.GetName(); }
-	uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
-	platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override { return Inner.OpenFile(Path, OutError); }
-	void CloseFile (platform::HIoFile File) override { Inner.CloseFile(File); }
-	void AttachGpuDevice (void* NativeDevice) override { Inner.AttachGpuDevice(NativeDevice); }
-	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
+	virtual void CloseFile (platform::HIoFile File) override { Inner.CloseFile(File); }
+	virtual void AttachGpuDevice (void* NativeDevice) override { Inner.AttachGpuDevice(NativeDevice); }
+
+	virtual platform::HIoBatch Issue (
+		std::span<const platform::SIoRead> Reads,
+		std::span<const uint32> GroupEnds,
+		platform::EIoPriority Priority,
 		platform::IIoCompletionSink& Sink) override
 	{
 		const double start = ThreadSeconds();
@@ -224,13 +248,20 @@ public:
 		IssueSeconds += ThreadSeconds() - start;
 		return batch;
 	}
-	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
-	bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override { return Inner.GetGpuFence(Batch, Out); }
-	platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
+
+	virtual void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
+
+	virtual bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override
+	{
+		return Inner.GetGpuFence(Batch, Out);
+	}
+
+	virtual platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
 
 	platform::IIoBackend& Inner;
 	double IssueSeconds = 0.0;   // the main thread's CPU time
 };
+
 
 /**
  * A loose cook of Count synthetic textures under a non-ASCII temp directory: Content/Chunks/<aa>/<id>.chunk written by the
@@ -240,7 +271,8 @@ class CCookedTextures
 {
 public:
 	CCookedTextures (uint32 Count, uint32 Size)
-		: Root(std::filesystem::temp_directory_path()
+		: Root(
+			std::filesystem::temp_directory_path()
 			/ FString::Format("FRT Текстури {} {}", platform::GetCurrentProcessId(), NextRoot.fetch_add(1u)).ToPath())
 	{
 		std::error_code ec;
@@ -248,7 +280,8 @@ public:
 		SCookedRegistryDesc desc;
 		desc.Target = GetCurrentTarget();
 		desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::Texture));
-		const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
+		const std::optional<SCookedTypeDesc> reflected =
+			DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
 		if (reflected.has_value())
 		{
 			desc.Types.push_back(*reflected);
@@ -278,7 +311,8 @@ public:
 				bytes.insert(bytes.end(), chunk.begin(), chunk.end());
 			}
 			EXPECT_TRUE(platform::WriteFileBytes(values, bytes));
-			const SChunkFileResult written = WriteLooseChunkFile(Root / "Content" / GetLooseChunkPath(Ids.back()).ToPath(), copies);
+			const SChunkFileResult written =
+				WriteLooseChunkFile(Root / "Content" / GetLooseChunkPath(Ids.back()).ToPath(), copies);
 			EXPECT_TRUE(written.bWritten) << written.Error.CStr();
 
 			SCookedRecordDesc& record = desc.Records.emplace_back();
@@ -330,6 +364,7 @@ private:
 	static inline std::atomic<uint32> NextRoot { 0u };
 };
 
+
 #if FRT_WITH_DEV_TOOLS
 /**
  * The warm-DDC case's project: Count images of Size x Size (32-bit TGAs of seeded noise) with their metas under a non-ASCII
@@ -357,11 +392,12 @@ public:
 			std::memcpy(guid.Bytes + 4u, &i, sizeof(i));
 			guid.Bytes[15] = 0x02u;
 			Ids.push_back(MakeAssetId64(SAssetId { guid, 0u }));
-			const std::filesystem::path image = Tree.Tree.ProjectContent() / FString::Format("Текстури/Т{:02}.tga", i).ToPath();
+			const std::filesystem::path image =
+				Tree.Tree.ProjectContent() / FString::Format("Текстури/Т{:02}.tga", i).ToPath();
 			const std::vector<uint8> tga = MakeNoiseTga(Size, i + 1u);
 			const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid.ToString());
-			bWritten = platform::WriteFileBytes(image, tga) && platform::WriteFileBytes(std::filesystem::path(image) += ".meta", meta.View().AsBytes())
-				&& bWritten;
+			bWritten = platform::WriteFileBytes(image, tga)
+				&& platform::WriteFileBytes(std::filesystem::path(image) += ".meta", meta.View().AsBytes()) && bWritten;
 			if (i + 1u == Count)
 			{
 				last = tga;
@@ -384,7 +420,7 @@ public:
 
 	test::rules::CRulesTree Tree;   // removed with the project
 	uint32 Count = 0u;
-	std::vector<SAssetId64> Ids;    // image I's id at index I
+	std::vector<SAssetId64> Ids;   // image I's id at index I
 	STextureMips LastMips;
 	CDerivedDataCache Ddc;
 	bool bWritten = true;
@@ -393,8 +429,10 @@ private:
 	// An uncompressed 32-bit TGA of Size x Size RGBA8 noise (an LCG: the same bytes on every machine; rows top to bottom).
 	static std::vector<uint8> MakeNoiseTga (uint32 Size, uint32 Seed)
 	{
-		std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<uint8>(Size), static_cast<uint8>(Size >> 8u),
-			static_cast<uint8>(Size), static_cast<uint8>(Size >> 8u), 32u, 0x28u };
+		std::vector<uint8> tga = {
+			0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<uint8>(Size), static_cast<uint8>(Size >> 8u),
+			static_cast<uint8>(Size), static_cast<uint8>(Size >> 8u), 32u, 0x28u
+		};
 		tga.reserve(tga.size() + static_cast<size_t>(Size) * Size * 4u);
 		uint32 state = Seed * 2654435761u + 1u;
 		for (size_t i = 0u; i < static_cast<size_t>(Size) * Size * 4u; ++i)
@@ -408,6 +446,7 @@ private:
 	static inline std::atomic<uint32> NextTree { 0u };
 };
 #endif
+
 
 /**
  * One run of a host's texture path: a slot table, the blocking backend wrapped by the fake (whose GPU writes land in the
@@ -439,8 +478,12 @@ public:
 		registryDesc.Pool = &Pool;
 		Registry = std::make_unique<CAssetRegistry>(std::move(registryDesc));
 		Registry->Start();
-		const bool bScanned = Registry->WaitForInitialScan(WaitSeconds)
-			&& test::WaitUntil([this] { Pool.PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(20));
+		const bool bScanned = Registry->WaitForInitialScan(WaitSeconds) && test::WaitUntil([this]
+		{
+			Pool.PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(20));
 		EXPECT_TRUE(bScanned) << "the registry's scan of the project did not end";
 		Catalog = std::make_unique<CRegistryCatalog>(*Registry);
 		SBuildServiceDesc serviceDesc;
@@ -515,7 +558,9 @@ public:
 		const auto progress = [&] ()
 		{
 			const STexturePoolStats stats = TexturePool.GetStats();
-			return std::array<uint64, 4> { Timed.Finalizes, stats.Claimed + stats.Published, stats.StagingBytes, stats.PendingCount };
+			return std::array<uint64, 4> {
+				Timed.Finalizes, stats.Claimed + stats.Published, stats.StagingBytes, stats.PendingCount
+			};
 		};
 		while (!(TexturePool.IsIdle() && Manager->IsIdle() && TexturePool.GetStats().Published == Ids.size()))
 		{
@@ -543,8 +588,8 @@ public:
 	std::unique_ptr<CAssetRegistry> Registry;   // the dev stage's (null over a cook)
 	std::unique_ptr<IChunkSource> Source;
 	CIoDispatcher Dispatcher;
-	std::unique_ptr<CRegistryCatalog> Catalog;  // the dev stage's
-	std::unique_ptr<CBuildService> Service;     // the dev stage's
+	std::unique_ptr<CRegistryCatalog> Catalog;   // the dev stage's
+	std::unique_ptr<CBuildService> Service;      // the dev stage's
 	CTimedTextureType Timed;
 	CAssetTypeRegistry Types;
 	std::unique_ptr<CStreamableManager> Manager;
@@ -616,7 +661,8 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 		EXPECT_EQ(stats.IssueOrderBreaks, 0u);
 		// One texture's bytes on the fake GPU, every mip its own.
 		const uint32 last = Count - 1u;
-		const test::CFakeTextureDevice::STexture* const gpu = run.Device.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles[last].GetSlot()));
+		const test::CFakeTextureDevice::STexture* const gpu =
+			run.Device.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles[last].GetSlot()));
 		ASSERT_NE(gpu, nullptr);
 		for (uint32 mip = 0u; mip < cook.Textures[last].Plan.MipCount; ++mip)
 		{
@@ -634,13 +680,18 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 	// Guards (decision 42, from M8's merge on d4570ab: 10 runs alone and 3 whole-suite runs per build; the formula's value,
 	// then db6dff8's): Finalize 5.1 (6.3) us -> 8 us in Development, 4.1 (4.0) us -> 6 us in Release; Issue 4.2 (5.0) us
 	// in Development and 4.1 (3.7) us in Release -> 6 us.
-	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0, -1.0, 6.0, 8.0 }, "us",
+	CheckBudget(
+		Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0, -1.0, 6.0, 8.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
-	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget { -1.0, -1.0, 6.0, 6.0 }, "us",
+	CheckBudget(
+		Prefix, "IssueUsPerTexture", Median(issueUs), SBudget { -1.0, -1.0, 6.0, 6.0 }, "us",
 		"(median of 5 passes: the GPU ticks' CPU time per texture, less the fake device's calls)");
-	CheckBudget(Prefix, "DeviceUsPerTexture", Median(deviceUs), SBudget {}, "us",
+	CheckBudget(
+		Prefix, "DeviceUsPerTexture", Median(deviceUs), SBudget {}, "us",
 		"(median of 5 passes: the fake device's calls' CPU time inside those ticks, not the pool's cost)", false);
-	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms", "(median of 5 passes: 64 claims to 64 published, 256x256 each)");
+	CheckBudget(
+		Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms",
+		"(median of 5 passes: 64 claims to 64 published, 256x256 each)");
 }
 
 TEST(TextureStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentTextures)
@@ -670,14 +721,16 @@ TEST(TextureStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentTextures)
 	EXPECT_TRUE(run.TexturePool.IsIdle());
 	// Guard (decision 42, M8's merge): the formula gives 4.8 (2.8) us in Development, 2.8 (3.0) us in Release, at the
 	// timer's 0.1 us steps -> 5 us in both builds.
-	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget { -1.0, -1.0, 5.0, 5.0 }, "us",
+	CheckBudget(
+		Prefix, "IdlePumpUs", Median(idle), SBudget { -1.0, -1.0, 5.0, 5.0 }, "us",
 		"(median of 1000 frames: the full Pump and the GPU tick, 200 textures published, nothing to do)");
 }
 
 TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarmDdc)
 {
 #if !FRT_WITH_DEV_TOOLS
-	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry, the build service and the Texture builder are dev tools";
+	GTEST_SKIP()
+		<< "a warm DDC is the dev hosts' path: the registry, the build service and the Texture builder are dev tools";
 #else
 	FRT_TEST_MEMORY_POOL();
 	const uint32 count = FixtureSize(64u);
@@ -725,7 +778,8 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 			EXPECT_EQ(GetImagesDecodedCount(), decodedBefore) << "a warm start decodes no image (decision 31)";
 		}
 		// The last texture's bytes on the fake GPU: every mip the kernel's mip of its image.
-		const test::CFakeTextureDevice::STexture* const gpu = run.Device.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles.back().GetSlot()));
+		const test::CFakeTextureDevice::STexture* const gpu =
+			run.Device.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles.back().GetSlot()));
 		ASSERT_NE(gpu, nullptr);
 		ASSERT_EQ(project.LastMips.Mips.size(), 9u);
 		for (uint32 mip = 0u; mip < project.LastMips.Mips.size(); ++mip)
@@ -755,25 +809,33 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 	// Guards (decision 42, M8's merge on d4570ab; Development only, the case is dev-only; the formula's value, then
 	// db6dff8's): LoadMs 29.3 (24.9) ms -> 35 ms; MainThreadUsPerTexture 129 (130) us -> 150 us; Finalize 6.6 (5.6) us
 	// -> 8 us; Issue 6.5 (4.9) us -> 8 us.
-	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget { -1.0, -1.0, -1.0, 35.0 }, "ms",
+	CheckBudget(
+		Prefix, "LoadMs", Median(loadMs), SBudget { -1.0, -1.0, -1.0, 35.0 }, "ms",
 		"(median of 5 passes, each a new stage over the warm BuildState and DDC: the claims to every texture published, 256x256 each)");
 	if (bThreadClock)
 	{
-		CheckBudget(Prefix, "MainThreadUsPerTexture", Median(mainThreadUs), SBudget { -1.0, -1.0, -1.0, 150.0 }, "us",
+		CheckBudget(
+			Prefix, "MainThreadUsPerTexture", Median(mainThreadUs), SBudget { -1.0, -1.0, -1.0, 150.0 }, "us",
 			"(median of 5 passes: the main thread's CPU time, less the test doubles' calls' CPU time on it)");
-		CheckBudget(Prefix, "DoublesUsPerTexture", Median(doublesUs), SBudget {}, "us",
+		CheckBudget(
+			Prefix, "DoublesUsPerTexture", Median(doublesUs), SBudget {}, "us",
 			"(median of 5 passes: those calls' CPU time - the I/O backend's Issue with the blocking reads, and the fake device - not "
-			"the engine's cost)", false);
+			"the engine's cost)",
+			false);
 	}
 	else
 	{
 		std::printf("%s MainThreadUsPerTexture not measured: no thread clock on this platform\n", Prefix);
 	}
-	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0, -1.0, -1.0, 8.0 }, "us",
+	CheckBudget(
+		Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0, -1.0, -1.0, 8.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
-	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget { -1.0, -1.0, -1.0, 8.0 }, "us",
+	CheckBudget(
+		Prefix, "IssueUsPerTexture", Median(issueUs), SBudget { -1.0, -1.0, -1.0, 8.0 }, "us",
 		"(median of 5 passes: the GPU ticks' CPU time per texture, less the fake device's calls)");
-	std::printf("%s %u textures: cold pass (every texture built) %.1f ms, warm-up %.1f ms; passes (ms):", Prefix, count, coldMs, warmUpMs);
+	std::printf(
+		"%s %u textures: cold pass (every texture built) %.1f ms, warm-up %.1f ms; passes (ms):", Prefix, count, coldMs,
+		warmUpMs);
 	for (const double ms : loadMs)
 	{
 		std::printf(" %.2f", ms);

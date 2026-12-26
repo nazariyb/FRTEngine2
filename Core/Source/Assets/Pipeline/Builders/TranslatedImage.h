@@ -72,12 +72,14 @@ inline constexpr uint8 TranslatedImageMagic[4] = { 'F', 'R', 'I', 'M' };
 inline constexpr uint8 TranslatedImageVersion = 1u;
 inline constexpr size_t TranslatedImageHeaderBytes = 8u;
 
+
 // What a translated image holds: its colour space and the image's bytes (a view of the value read).
 struct STranslatedImage
 {
 	ETranslatedImageSpace Space = ETranslatedImageSpace::FromSettings;
 	std::span<const uint8> Image;
 };
+
 
 // Space's header, then Image's bytes, appended to Out (an output value's bytes).
 inline void WriteTranslatedImage (ETranslatedImageSpace Space, std::span<const uint8> Image, std::vector<uint8>& Out)
@@ -94,8 +96,9 @@ inline void WriteTranslatedImage (ETranslatedImageSpace Space, std::span<const u
 // one of ETranslatedImageSpace's, nonzero reserved bytes, or a value shorter than the header.
 [[nodiscard]] inline std::optional<STranslatedImage> ReadTranslatedImage (std::span<const uint8> Value) noexcept
 {
-	if (Value.size() < TranslatedImageHeaderBytes || Value[0] != TranslatedImageMagic[0] || Value[1] != TranslatedImageMagic[1]
-		|| Value[2] != TranslatedImageMagic[2] || Value[3] != TranslatedImageMagic[3] || Value[4] != TranslatedImageVersion
+	if (Value.size() < TranslatedImageHeaderBytes || Value[0] != TranslatedImageMagic[0]
+		|| Value[1] != TranslatedImageMagic[1] || Value[2] != TranslatedImageMagic[2]
+		|| Value[3] != TranslatedImageMagic[3] || Value[4] != TranslatedImageVersion
 		|| Value[5] > static_cast<uint8>(ETranslatedImageSpace::Normal) || Value[6] != 0u || Value[7] != 0u)
 	{
 		return std::nullopt;

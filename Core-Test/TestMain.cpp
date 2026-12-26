@@ -25,11 +25,13 @@ namespace
 {
 std::vector<frt::FString> gMainArguments;
 
+
 struct SChildMode
 {
 	frt::FString Name;
 	frt::test::FChildMain Main = nullptr;
 };
+
 
 /**
  * M8 decision 40: a test that needs a texture pool installs its own (assets::CScopedTexturePool)
@@ -43,17 +45,19 @@ struct SChildMode
 class CTexturePoolLeakCheck final : public ::testing::EmptyTestEventListener
 {
 public:
-	void OnTestEnd (const ::testing::TestInfo& Info) override
+	virtual void OnTestEnd (const ::testing::TestInfo& Info) override
 	{
 		if (frt::assets::GetInstalledTexturePool() == nullptr)
 		{
 			return;
 		}
-		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a texture pool installed "
-			"(assets::GetInstalledTexturePool() != nullptr): install one with assets::CScopedTexturePool";
+		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name()
+			<< " left a texture pool installed "
+				"(assets::GetInstalledTexturePool() != nullptr): install one with assets::CScopedTexturePool";
 		frt::assets::SetTexturePool(nullptr);
 	}
 };
+
 
 /**
  * M9a decision 57, as for texture pools: a test that needs a geometry pool installs its own (assets::CScopedGeometryPool)
@@ -65,17 +69,20 @@ public:
 class CGeometryPoolLeakCheck final : public ::testing::EmptyTestEventListener
 {
 public:
-	void OnTestEnd (const ::testing::TestInfo& Info) override
+	virtual void OnTestEnd (const ::testing::TestInfo& Info) override
 	{
 		if (frt::assets::GetInstalledGeometryPool() == nullptr)
 		{
 			return;
 		}
-		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a geometry pool installed "
-			"(assets::GetInstalledGeometryPool() != nullptr): install one with assets::CScopedGeometryPool";
+		ADD_FAILURE()
+			<< Info.test_suite_name() << "." << Info.name()
+			<< " left a geometry pool installed "
+				"(assets::GetInstalledGeometryPool() != nullptr): install one with assets::CScopedGeometryPool";
 		frt::assets::SetGeometryPool(nullptr);
 	}
 };
+
 
 // A function-local static: test files register from their own static initializers, in any order
 // relative to this file's.
@@ -99,6 +106,7 @@ int RunChildMode (frt::FStringView Name, std::span<const frt::FString> Arguments
 	return 2;
 }
 }
+
 
 const std::vector<frt::FString>& frt::test::GetMainArguments ()
 {
@@ -132,7 +140,8 @@ bool frt::test::RenameWithRetry (const std::filesystem::path& From, const std::f
 		{
 			if (OutError != nullptr)
 			{
-				*OutError = FString::Format("{} could not be renamed to {}: {}", FString::FromPath(From), FString::FromPath(To),
+				*OutError = FString::Format(
+					"{} could not be renamed to {}: {}", FString::FromPath(From), FString::FromPath(To),
 					FString::FromUtf8Lossy(ec.message()));
 			}
 			return false;
@@ -140,7 +149,8 @@ bool frt::test::RenameWithRetry (const std::filesystem::path& From, const std::f
 	}
 	if (OutError != nullptr)
 	{
-		*OutError = FString::Format("%TEMP% refusal: {} could not be renamed to {} after {} retries: {}", FString::FromPath(From),
+		*OutError = FString::Format(
+			"%TEMP% refusal: {} could not be renamed to {} after {} retries: {}", FString::FromPath(From),
 			FString::FromPath(To), Retries, FString::FromUtf8Lossy(ec.message()));
 	}
 	return false;
@@ -196,8 +206,10 @@ int main (int ArgCount, char** Args)
 		const std::filesystem::path temp = std::filesystem::canonical(std::filesystem::temp_directory_path(ec), ec);
 		if (!ec)
 		{
-			frt::FString ceilings = frt::FString::FromPath(frt::platform::NormalizePath(temp), frt::EPathStyle::Generic);
-			if (const std::optional<frt::FString> previous = frt::platform::GetEnvironmentValue("GIT_CEILING_DIRECTORIES");
+			frt::FString ceilings =
+				frt::FString::FromPath(frt::platform::NormalizePath(temp), frt::EPathStyle::Generic);
+			if (const std::optional<frt::FString> previous =
+				frt::platform::GetEnvironmentValue("GIT_CEILING_DIRECTORIES");
 				previous.has_value() && !previous->IsEmpty())
 			{
 				ceilings.Append(";").Append(*previous);

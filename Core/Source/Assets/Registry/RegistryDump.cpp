@@ -24,6 +24,7 @@ namespace frt::assets
 {
 using json::CJsonObject;
 
+
 namespace
 {
 void AppendHex64 (FString& Out, uint64 Value)
@@ -40,33 +41,19 @@ void AppendTagValue (FString& Out, const STagValue& Value)
 {
 	switch (Value.Type)
 	{
-	case ETagType::Int64:
-		Out.AppendNumber(Value.AsInt64());
-		break;
-	case ETagType::Double:
-		Out.AppendNumber(Value.AsDouble());
-		break;
-	case ETagType::Bool:
-		Out += Value.AsBool() ? "true" : "false";
-		break;
-	case ETagType::Name:
-		Out += Value.Text;
-		break;
-	case ETagType::String:
-		Out += '"';
-		Out += FString::Escape(Value.Text);
-		Out += '"';
-		break;
-	case ETagType::Enum:
-		Out.AppendNumber(Value.Bits);
-		break;
-	case ETagType::AssetRef:
-	case ETagType::RowRef:
-		AppendHex64(Out, Value.Bits);
-		break;
-	case ETagType::None:
-		Out += '-';
-		break;
+		case ETagType::Int64: Out.AppendNumber(Value.AsInt64()); break;
+		case ETagType::Double: Out.AppendNumber(Value.AsDouble()); break;
+		case ETagType::Bool: Out += Value.AsBool() ? "true" : "false"; break;
+		case ETagType::Name: Out += Value.Text; break;
+		case ETagType::String:
+			Out += '"';
+			Out += FString::Escape(Value.Text);
+			Out += '"';
+			break;
+		case ETagType::Enum: Out.AppendNumber(Value.Bits); break;
+		case ETagType::AssetRef:
+		case ETagType::RowRef: AppendHex64(Out, Value.Bits); break;
+		case ETagType::None: Out += '-'; break;
 	}
 }
 
@@ -87,11 +74,13 @@ void AppendShown (FString& Out, FStringView Text)
 
 // ---- The model of one mount ----
 
+
 struct SDumpTag
 {
 	FString Key;
 	FString Value;   // the text form (AppendTagValue)
 };
+
 
 struct SDumpSub
 {
@@ -101,6 +90,7 @@ struct SDumpSub
 	std::vector<SDumpTag> Tags;
 };
 
+
 struct SDumpEdge
 {
 	FString Target;
@@ -109,9 +99,10 @@ struct SDumpEdge
 	FString FieldPath;
 	FString From;
 	FStringLiteral State;
-	bool bRedirected = false;   // through an alias, a former path, name or row key
+	bool bRedirected = false;           // through an alias, a former path, name or row key
 	std::vector<FStringView> Bundles;   // the bundles its target is a member of (a primary record's)
 };
+
 
 struct SDumpLabel
 {
@@ -119,13 +110,14 @@ struct SDumpLabel
 	bool bRule = false;
 };
 
+
 struct SDumpRecord
 {
 	SGuid Guid;
 	bool bShowGuid = false;   // the GUID is no provisional id (it came from a meta): one never reaches a golden
 	FStringView Type;
-	FStringView AssetType;    // printed only when it is not Type (a data asset: frt.DataAsset beside Game.WeaponData)
-	FStringView RowType;      // a table's, also when it has no rows; empty for any other record
+	FStringView AssetType;   // printed only when it is not Type (a data asset: frt.DataAsset beside Game.WeaponData)
+	FStringView RowType;     // a table's, also when it has no rows; empty for any other record
 	FStringView Importer;
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	uint64 Stamp = 0u;
@@ -139,10 +131,11 @@ struct SDumpRecord
 	std::vector<SDumpSub> Subs;
 	std::vector<SDumpEdge> Edges;
 	std::vector<FStringView> Companions;
-	std::vector<FString> Aliases;            // "{guid}" or "{guid}#<sub id hex>", in stored order (M4)
-	std::vector<FStringView> FormerPaths;    // as stored (M4)
-	std::vector<FStringView> FormerNames;    // the meta's, as stored
+	std::vector<FString> Aliases;           // "{guid}" or "{guid}#<sub id hex>", in stored order (M4)
+	std::vector<FStringView> FormerPaths;   // as stored (M4)
+	std::vector<FStringView> FormerNames;   // the meta's, as stored
 };
+
 
 struct SDumpFile
 {
@@ -154,6 +147,7 @@ struct SDumpFile
 	SDumpRecord Record;
 };
 
+
 struct SDumpProblem
 {
 	const SDiagnostic* Diagnostic = nullptr;
@@ -161,13 +155,15 @@ struct SDumpProblem
 	EProblemSource Source = EProblemSource::Scan;
 };
 
+
 struct SDumpRuleFile
 {
-	FString File;    // "Config/Assets.yml", or "<folder mount path>/Assets.yml"
+	FString File;   // "Config/Assets.yml", or "<folder mount path>/Assets.yml"
 	FStringView Folder;
 	uint64 RulesHash = 0u;
 	bool bConfig = false;
 };
+
 
 struct SDumpMount
 {
@@ -177,6 +173,7 @@ struct SDumpMount
 	std::vector<SDumpFile> Files;
 	std::vector<const SDumpProblem*> Problems;
 };
+
 
 // Tags sorted by key name (the values of a MultiValue key keep their order).
 // Pending: the record's pending tags (SPendingTypeTags), which stand in for its type row's while its type is unknown.
@@ -201,7 +198,9 @@ std::vector<SDumpTag> CollectTags (const CRegistryView& View, SRecordId Record, 
 	{
 		View.ForEachTag(Record, add);
 	}
-	std::stable_sort(tags.begin(), tags.end(), [] (const SDumpTag& A, const SDumpTag& B) { return LessPortableThenBytes(A.Key, B.Key); });
+	std::stable_sort(
+		tags.begin(), tags.end(),
+		[] (const SDumpTag& A, const SDumpTag& B) { return LessPortableThenBytes(A.Key, B.Key); });
 	return tags;
 }
 
@@ -246,13 +245,18 @@ bool IsDumped (std::span<const MountId> Mounts, MountId Id) noexcept
 }
 }
 
+
 /**
  * The model of one mount, in dump order. A member (a friend of the tables) so that it reads the view's columns
  * directly; Printed marks the problems it took (the rest are printed as unmounted).
  */
 struct CRegistryView::SDumpBuilder
 {
-	static SDumpMount Build (const CRegistryView& View, const SMountRow& Mount, EDumpFlags Flags, std::span<const SDumpProblem> Problems,
+	static SDumpMount Build (
+		const CRegistryView& View,
+		const SMountRow& Mount,
+		EDumpFlags Flags,
+		std::span<const SDumpProblem> Problems,
 		std::vector<uint8>& Printed)
 	{
 		const SRegistryTables& tables = View.Tables;
@@ -262,7 +266,9 @@ struct CRegistryView::SDumpBuilder
 		// Rule files: the mount's Config/Assets.yml first, then folder files by path.
 		if (Mount.ConfigRuleFile != InvalidRow)
 		{
-			out.RuleFiles.push_back(SDumpRuleFile { FString("Config/Assets.yml"), FStringView(), tables.RuleFiles.RulesHash[Mount.ConfigRuleFile], true });
+			out.RuleFiles.push_back(SDumpRuleFile {
+				FString("Config/Assets.yml"), FStringView(), tables.RuleFiles.RulesHash[Mount.ConfigRuleFile], true
+			});
 		}
 		std::vector<SDumpRuleFile> folderRules;
 		View.ForEachRuleFile([&] (uint32 Row)
@@ -275,7 +281,9 @@ struct CRegistryView::SDumpBuilder
 				folderRules.push_back(std::move(rule));
 			}
 		});
-		std::sort(folderRules.begin(), folderRules.end(), [] (const SDumpRuleFile& A, const SDumpRuleFile& B) { return LessPortableThenBytes(A.Folder, B.Folder); });
+		std::sort(
+			folderRules.begin(), folderRules.end(),
+			[] (const SDumpRuleFile& A, const SDumpRuleFile& B) { return LessPortableThenBytes(A.Folder, B.Folder); });
 		for (SDumpRuleFile& rule : folderRules)
 		{
 			rule.File = FString(rule.Folder) + "/Assets.yml";
@@ -304,7 +312,8 @@ struct CRegistryView::SDumpBuilder
 		});
 		std::sort(files.begin(), files.end(), [&] (uint32 A, uint32 B)
 		{
-			return LessPortableThenBytes(tables.Paths.Get(tables.Files.Path[A]), tables.Paths.Get(tables.Files.Path[B]));
+			return LessPortableThenBytes(
+				tables.Paths.Get(tables.Files.Path[A]), tables.Paths.Get(tables.Files.Path[B]));
 		});
 		out.Files.reserve(files.size());
 		for (const uint32 file : files)
@@ -342,11 +351,13 @@ struct CRegistryView::SDumpBuilder
 		const SRecordId record = View.MakeRecordId(Row);
 		const SAssetsTable& assets = tables.Assets;
 		const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, assets.AssetId64[Row]);
-		Out.Type = pending != nullptr ? tables.Pending->Types[pending->Type].Name.View() : GetTypeName(assets.Type[Row]);
+		Out.Type =
+			pending != nullptr ? tables.Pending->Types[pending->Type].Name.View() : GetTypeName(assets.Type[Row]);
 		Out.AssetType = CAssetTypeRegistry::Get().Get(assets.AssetType[Row]).Name;
 		const FStringView pendingRowType = FindPendingRowType(tables, assets.AssetId64[Row]);
 		Out.RowType = !pendingRowType.IsEmpty() ? pendingRowType
-			: assets.RowType[Row] != reflect::InvalidTypeId ? GetTypeName(assets.RowType[Row]) : FStringView();
+			: assets.RowType[Row] != reflect::InvalidTypeId ? GetTypeName(assets.RowType[Row])
+			: FStringView();
 		Out.Importer = View.GetImporterName(record);
 		Out.Status = assets.ImportStatus[Row];
 		Out.Stamp = assets.AnalyzeStamp[Row];
@@ -358,21 +369,25 @@ struct CRegistryView::SDumpBuilder
 			Out.bPrimary = true;
 			Out.Primary = tables.Names.Get(assets.PrimaryName[Row]);
 		}
-		View.ForEachLabel(record, [&] (FStringView Label, bool bRule) { Out.Labels.push_back(SDumpLabel { Label, bRule }); });
+		View.ForEachLabel(
+			record, [&] (FStringView Label, bool bRule) { Out.Labels.push_back(SDumpLabel { Label, bRule }); });
 		Out.Tags = CollectTags(View, record, pending);
 
 		std::vector<uint32> subs;
 		View.ForEachSubEntry(record, [&] (SRecordId Sub) { subs.push_back(Sub.Value & ~SubEntryBit); });
 		std::sort(subs.begin(), subs.end(), [&] (uint32 A, uint32 B)
 		{
-			return LessPortableThenBytes(tables.Names.Get(tables.SubEntries.Key[A]), tables.Names.Get(tables.SubEntries.Key[B]));
+			return LessPortableThenBytes(
+				tables.Names.Get(tables.SubEntries.Key[A]), tables.Names.Get(tables.SubEntries.Key[B]));
 		});
 		for (const uint32 sub : subs)
 		{
 			SDumpSub& entry = Out.Subs.emplace_back();
 			entry.Label = tables.Names.Get(tables.SubEntries.Key[sub]);
 			const SPendingTypeTags::SEntry* subPending = FindPendingTags(tables, tables.SubEntries.AssetId64[sub]);
-			entry.Type = subPending != nullptr ? tables.Pending->Types[subPending->Type].Name.View() : GetTypeName(tables.SubEntries.Type[sub]);
+			entry.Type = subPending != nullptr
+				? tables.Pending->Types[subPending->Type].Name.View()
+				: GetTypeName(tables.SubEntries.Type[sub]);
 			entry.Flags = tables.SubEntries.Flags[sub];
 			entry.Tags = CollectTags(View, View.MakeRecordId(SubEntryBit | sub), subPending);
 		}
@@ -408,7 +423,8 @@ struct CRegistryView::SDumpBuilder
 			{
 				const uint32 fromSub = GetEdgeSourceSub(tables, Row, edgeRow);
 				edge.From = fromSub < tables.SubEntries.Owner.Size() && tables.SubEntries.Owner[fromSub] == Row
-					? FString(tables.Names.Get(tables.SubEntries.Key[fromSub])) : FString("?");
+					? FString(tables.Names.Get(tables.SubEntries.Key[fromSub]))
+					: FString("?");
 			}
 			edge.State = enum_::ToString(target.State);
 			edge.bRedirected = target.State == ETargetState::Resolved && target.bRedirected;
@@ -431,7 +447,8 @@ struct CRegistryView::SDumpBuilder
 			{
 				return LessPortableThenBytes(A.Target, B.Target);
 			}
-			return std::tie(A.TargetSub, A.Flags, A.FieldPath, A.From) < std::tie(B.TargetSub, B.Flags, B.FieldPath, B.From);
+			return std::tie(A.TargetSub, A.Flags, A.FieldPath, A.From)
+				< std::tie(B.TargetSub, B.Flags, B.FieldPath, B.From);
 		});
 
 		View.ForEachCompanion(record, [&] (FStringView Companion) { Out.Companions.push_back(Companion); });
@@ -460,7 +477,12 @@ struct CRegistryView::SDumpBuilder
 	// Calls Visit(SDumpMount&&) per dumped mount, by MountId, then Unmounted(problems no mount took) when every
 	// mount is dumped.
 	template <typename TVisit, typename TUnmounted>
-	static void ForEachMount (const CRegistryView& View, EDumpFlags Flags, std::span<const MountId> Mounts, TVisit&& Visit, TUnmounted&& Unmounted)
+	static void ForEachMount (
+		const CRegistryView& View,
+		EDumpFlags Flags,
+		std::span<const MountId> Mounts,
+		TVisit&& Visit,
+		TUnmounted&& Unmounted)
 	{
 		std::vector<SDumpProblem> problems;
 		if (!HasDumpFlag(Flags, EDumpFlags::NoProblems))
@@ -493,6 +515,7 @@ struct CRegistryView::SDumpBuilder
 		}
 	}
 };
+
 
 namespace
 {
@@ -722,11 +745,16 @@ CJsonObject ProblemObject (FStringView Mount, const SDumpProblem& Problem)
 {
 	const SDiagnostic& diagnostic = *Problem.Diagnostic;
 	CJsonObject object;
-	object.AddString("kind", "problem").AddString("mount", Mount)
+	object.AddString("kind", "problem")
+		.AddString("mount", Mount)
 		.AddString("code", diagnostic.Code != 0u ? FormatDiagnosticCode(diagnostic.Code) : FString())
-		.AddString("severity", GetSeverityName(diagnostic.Severity)).AddString("source", enum_::ToString(Problem.Source))
-		.AddString("subject", Problem.Subject).AddString("file", diagnostic.File).AddUInt("line", diagnostic.Line)
-		.AddUInt("column", diagnostic.Column).AddString("field", diagnostic.FieldPath)
+		.AddString("severity", GetSeverityName(diagnostic.Severity))
+		.AddString("source", enum_::ToString(Problem.Source))
+		.AddString("subject", Problem.Subject)
+		.AddString("file", diagnostic.File)
+		.AddUInt("line", diagnostic.Line)
+		.AddUInt("column", diagnostic.Column)
+		.AddString("field", diagnostic.FieldPath)
 		.AddString("message", diagnostic.Code != 0u ? diagnostic.Message.View() : FStringView());
 	return object;
 }
@@ -741,8 +769,12 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 	// from theirs, which are relative to the mount's owner root (Core/Config/Assets.yml for /Engine).
 	for (const SDumpRuleFile& rule : Mount.RuleFiles)
 	{
-		Emit(CJsonObject().AddString("kind", "rules").AddString("mount", mount).AddString("folder", rule.bConfig ? mount : rule.Folder)
-			.AddString("level", rule.bConfig ? "Mount" : "Folder").AddString("hash", Hex64(rule.RulesHash)));
+		Emit(CJsonObject()
+			.AddString("kind", "rules")
+			.AddString("mount", mount)
+			.AddString("folder", rule.bConfig ? mount : rule.Folder)
+			.AddString("level", rule.bConfig ? "Mount" : "Folder")
+			.AddString("hash", Hex64(rule.RulesHash)));
 	}
 	for (const FStringView folder : Mount.Folders)
 	{
@@ -751,8 +783,11 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 	for (const SDumpFile& file : Mount.Files)
 	{
 		CJsonObject fileObject;
-		fileObject.AddString("kind", "file").AddString("mount", mount).AddString("path", file.Path)
-			.AddString("class", enum_::ToString(file.Class)).AddUInt("size", file.Size);
+		fileObject.AddString("kind", "file")
+			.AddString("mount", mount)
+			.AddString("path", file.Path)
+			.AddString("class", enum_::ToString(file.Class))
+			.AddUInt("size", file.Size);
 		if (file.MetaState != EMetaState::PendingMeta)
 		{
 			fileObject.AddString("meta", enum_::ToString(file.MetaState));
@@ -773,7 +808,10 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 		{
 			const std::vector<FString> flags = enum_::GetFlagNames(sub.Flags);
 			const std::vector<CJsonObject> tags = TagObjects(sub.Tags);
-			subs.push_back(CJsonObject().AddString("label", sub.Label).AddString("type", sub.Type).AddStringArray("flags", flags)
+			subs.push_back(CJsonObject()
+				.AddString("label", sub.Label)
+				.AddString("type", sub.Type)
+				.AddStringArray("flags", flags)
 				.AddObjectArray("tags", tags));
 		}
 		std::vector<CJsonObject> edges;
@@ -781,8 +819,12 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 		{
 			const std::vector<FString> flags = enum_::GetFlagNames(edge.Flags);
 			CJsonObject edgeObject;
-			edgeObject.AddString("target", edge.Target).AddString("sub", Hex64(edge.TargetSub)).AddStringArray("flags", flags)
-				.AddString("field", edge.FieldPath).AddString("from", edge.From).AddString("state", edge.State);
+			edgeObject.AddString("target", edge.Target)
+				.AddString("sub", Hex64(edge.TargetSub))
+				.AddStringArray("flags", flags)
+				.AddString("field", edge.FieldPath)
+				.AddString("from", edge.From)
+				.AddString("state", edge.State);
 			if (edge.bRedirected)
 			{
 				edgeObject.AddBool("redirected", true);
@@ -812,18 +854,30 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 		{
 			recordObject.AddString("rowType", record.RowType);
 		}
-		Emit(recordObject
-			.AddString("importer", record.Importer).AddString("status", enum_::ToString(record.Status)).AddString("stamp", Hex64(record.Stamp))
-			.AddString("cook", enum_::ToString(record.Cook)).AddUInt("chunk", record.Chunk).AddStringArray("flags", flags)
-			.AddString("primary", record.Primary).AddStringArray("labels", labels).AddObjectArray("tags", tags)
-			.AddObjectArray("subEntries", subs).AddObjectArray("edges", edges).AddStringArray("companions", companions));
+		Emit(recordObject.AddString("importer", record.Importer)
+			.AddString("status", enum_::ToString(record.Status))
+			.AddString("stamp", Hex64(record.Stamp))
+			.AddString("cook", enum_::ToString(record.Cook))
+			.AddUInt("chunk", record.Chunk)
+			.AddStringArray("flags", flags)
+			.AddString("primary", record.Primary)
+			.AddStringArray("labels", labels)
+			.AddObjectArray("tags", tags)
+			.AddObjectArray("subEntries", subs)
+			.AddObjectArray("edges", edges)
+			.AddStringArray("companions", companions));
 		if (!record.Aliases.empty() || !record.FormerPaths.empty() || !record.FormerNames.empty())
 		{
 			// A record's redirects only when it has any, so metaless content dumps as it did before M4.
 			const std::vector<FString> formerPaths(record.FormerPaths.begin(), record.FormerPaths.end());
 			const std::vector<FString> formerNames(record.FormerNames.begin(), record.FormerNames.end());
-			Emit(CJsonObject().AddString("kind", "redirects").AddString("mount", mount).AddString("path", file.Path)
-				.AddStringArray("aliases", record.Aliases).AddStringArray("formerPaths", formerPaths).AddStringArray("formerNames", formerNames));
+			Emit(CJsonObject()
+				.AddString("kind", "redirects")
+				.AddString("mount", mount)
+				.AddString("path", file.Path)
+				.AddStringArray("aliases", record.Aliases)
+				.AddStringArray("formerPaths", formerPaths)
+				.AddStringArray("formerNames", formerNames));
 		}
 	}
 	for (const SDumpProblem* problem : Mount.Problems)
@@ -833,29 +887,35 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 }
 }
 
+
 void CRegistryView::DumpText (FString& Out, EDumpFlags Flags, std::span<const MountId> Mounts) const
 {
-	SDumpBuilder::ForEachMount(*this, Flags, Mounts, [&] (const SDumpMount& Mount) { AppendMountText(Out, Mount); },
+	SDumpBuilder::ForEachMount(
+		*this, Flags, Mounts, [&] (const SDumpMount& Mount) { AppendMountText(Out, Mount); },
 		[&] (const std::vector<const SDumpProblem*>& Rest)
+	{
+		Out += "unmounted\n";
+		for (const SDumpProblem* problem : Rest)
 		{
-			Out += "unmounted\n";
-			for (const SDumpProblem* problem : Rest)
-			{
-				AppendDiagnostic(Out, *problem);
-			}
-		});
+			AppendDiagnostic(Out, *problem);
+		}
+	});
 }
 
-void CRegistryView::DumpJson (TFunctionRef<void (FStringView Line)> Emit, EDumpFlags Flags, std::span<const MountId> Mounts) const
+void CRegistryView::DumpJson (
+	TFunctionRef<void(FStringView Line)> Emit,
+	EDumpFlags Flags,
+	std::span<const MountId> Mounts) const
 {
 	const auto emit = [&] (const CJsonObject& Object) { Emit(Object.ToString()); };
-	SDumpBuilder::ForEachMount(*this, Flags, Mounts, [&] (const SDumpMount& Mount) { EmitMountJson(Mount, emit); },
+	SDumpBuilder::ForEachMount(
+		*this, Flags, Mounts, [&] (const SDumpMount& Mount) { EmitMountJson(Mount, emit); },
 		[&] (const std::vector<const SDumpProblem*>& Rest)
+	{
+		for (const SDumpProblem* problem : Rest)
 		{
-			for (const SDumpProblem* problem : Rest)
-			{
-				emit(ProblemObject(FStringView(), *problem));
-			}
-		});
+			emit(ProblemObject(FStringView(), *problem));
+		}
+	});
 }
 }

@@ -28,8 +28,12 @@ using namespace frt;
 
 namespace projectschematest
 {
-struct SThing { int32 Count = 1; };
+struct SThing
+{
+	int32 Count = 1;
+};
 }
+
 
 FRT_DECLARE_TYPE(projectschematest::SThing, "SchemaHook.Thing");
 FRT_REFLECT_STRUCT(projectschematest::SThing, meta::DataAsset)
@@ -46,8 +50,8 @@ std::optional<FString> ReadSchema (const std::filesystem::path& Project)
 
 std::filesystem::path MakeProjectDir (FStringView Name)
 {
-	const std::filesystem::path dir = std::filesystem::temp_directory_path() / FString::Format("FRT Схема {} {}", Name,
-		platform::GetCurrentProcessId()).ToPath();
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Схема {} {}", Name, platform::GetCurrentProcessId()).ToPath();
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
 	std::filesystem::create_directories(dir, ec);
@@ -60,7 +64,8 @@ TEST(ProjectSchema, OnlyTheProjectsUnscriptedWriterRegenerates)
 {
 	using assets::EOwnerRole;
 	EXPECT_TRUE(CProjectSchemaHook::IsEnabledFor(EOwnerRole::Writer, false));
-	EXPECT_FALSE(CProjectSchemaHook::IsEnabledFor(EOwnerRole::Writer, true)) << "a scripted run writes nothing, its writer neither";
+	EXPECT_FALSE(CProjectSchemaHook::IsEnabledFor(EOwnerRole::Writer, true))
+		<< "a scripted run writes nothing, its writer neither";
 	EXPECT_FALSE(CProjectSchemaHook::IsEnabledFor(EOwnerRole::ReadOnly, false));
 	EXPECT_FALSE(CProjectSchemaHook::IsEnabledFor(EOwnerRole::Guest, false));
 	const CProjectSchemaHook guest({ std::filesystem::temp_directory_path(), nullptr, EOwnerRole::Guest, false });
@@ -88,7 +93,8 @@ TEST(ProjectSchema, TheSchemaIsWrittenOnlyWhenItsBytesChange)
 	ASSERT_TRUE(MakeProjectSchema({}, core, &error));
 	EXPECT_FALSE(core.Contains("SchemaHook.Thing")) << "without a module: Core's types alone";
 #else
-	EXPECT_EQ(WriteProjectSchema(project, "SchemaHook.Module", &error), EProjectSchemaWrite::Failed) << "no editor data: no schema";
+	EXPECT_EQ(WriteProjectSchema(project, "SchemaHook.Module", &error), EProjectSchemaWrite::Failed)
+		<< "no editor data: no schema";
 	EXPECT_FALSE(error.IsEmpty());
 	EXPECT_FALSE(ReadSchema(project).has_value());
 #endif
@@ -148,7 +154,8 @@ TEST(ProjectSchema, TheOwnersHookWritesOnceAfterAReloadThatChangedATypeAndNoOthe
 		EXPECT_EQ(readOnlyHook.Refresh(), EProjectSchemaWrite::Unchanged);
 		for (const std::filesystem::path& other : { readOnly, guest, scripted })
 		{
-			EXPECT_FALSE(ReadSchema(other).has_value()) << FString::FromPath(other).CStr() << ": only the unscripted writer writes";
+			EXPECT_FALSE(ReadSchema(other).has_value())
+				<< FString::FromPath(other).CStr() << ": only the unscripted writer writes";
 		}
 		EXPECT_EQ(readOnlyHook.GetWriteCount() + guestHook.GetWriteCount() + scriptedHook.GetWriteCount(), 0u);
 	}
@@ -161,6 +168,7 @@ TEST(ProjectSchema, TheOwnersHookWritesOnceAfterAReloadThatChangedATypeAndNoOthe
 #else
 TEST(ProjectSchema, TheOwnersHookWritesOnceAfterAReloadThatChangedATypeAndNoOtherHostWrites)
 {
-	GTEST_SKIP() << "Core-TestGame is a game DLL (Release links the game in and loads none), and the schema needs editor data";
+	GTEST_SKIP()
+		<< "Core-TestGame is a game DLL (Release links the game in and loads none), and the schema needs editor data";
 }
 #endif

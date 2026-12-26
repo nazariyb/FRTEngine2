@@ -17,8 +17,12 @@ namespace
  * The overlay and the derived state over Live, which holds the default's fields on entry: what the asset decides, then
  * the derived state. Every ApplyMaterialData form runs it, so the payload and the migrations share one rule.
  */
-void OverlayAndDerive (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool (assets::SAssetId64)> TextureExists,
-	std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Live)
+void OverlayAndDerive (
+	const SMaterialData& Data,
+	uint64 Mask,
+	TFunctionRef<bool(assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds,
+	SMaterialFields& Live)
 {
 	frt_assert(TextureIds.empty() || TextureIds.size() == MaterialTextureCount);
 
@@ -106,7 +110,8 @@ void OverlayAndDerive (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool
 	// The derived state, as the legacy library derives it (UpdateDerivedState): a base colour texture that resolves - a
 	// decided id with a record (what made today's decided file non-empty), or a non-empty default string. bAlphaBlend still
 	// holds the default's (no leaf decides it).
-	const bool bBaseColorTexture = decides(EMaterialLeaf::AlbedoTexture) ? textureId(0u).IsValid() && TextureExists(textureId(0u))
+	const bool bBaseColorTexture = decides(EMaterialLeaf::AlbedoTexture)
+		? textureId(0u).IsValid() && TextureExists(textureId(0u))
 		: !Live.BaseColorTexturePath.IsEmpty();
 	Live.Flags << (EMaterialFlags::UseBaseColorTexture + bBaseColorTexture);
 	Live.bAlphaBlend = Live.bAlphaBlend || Live.AlphaMode == EAlphaMode::Blend;
@@ -114,8 +119,13 @@ void OverlayAndDerive (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool
 }
 
 
-void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterialFields& Default,
-	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Out)
+void ApplyMaterialData (
+	const SMaterialData& Data,
+	uint64 Mask,
+	const SMaterialFields& Default,
+	TFunctionRef<bool(assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds,
+	SMaterialFields& Out)
 {
 	frt_assert(&Out != &Default);
 
@@ -124,8 +134,13 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterialF
 	OverlayAndDerive(Data, Mask, TextureExists, TextureIds, Out);
 }
 
-void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool (assets::SAssetId64)> TextureExists,
-	std::span<const assets::SAssetId64> TextureIds, FStringView Name, SMaterial& Out)
+void ApplyMaterialData (
+	const SMaterialData& Data,
+	uint64 Mask,
+	TFunctionRef<bool(assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds,
+	FStringView Name,
+	SMaterial& Out)
 {
 	// The rule over SMaterial{}'s record (SMaterialFields{}: no texture string, so an undecided texture leaf stays without
 	// one), then the payload: the fields as the rule left them, each decided texture leaf its id.
@@ -180,8 +195,10 @@ FString DescribeFloat (float Value)
 
 FString DescribeColor (const SColor& Color)
 {
-	return FString::Format("[{}, {}, {}, {}] ({:08x} {:08x} {:08x} {:08x})", Color.R, Color.G, Color.B, Color.A,
-		std::bit_cast<uint32>(Color.R), std::bit_cast<uint32>(Color.G), std::bit_cast<uint32>(Color.B), std::bit_cast<uint32>(Color.A));
+	return FString::Format(
+		"[{}, {}, {}, {}] ({:08x} {:08x} {:08x} {:08x})", Color.R, Color.G, Color.B, Color.A,
+		std::bit_cast<uint32>(Color.R), std::bit_cast<uint32>(Color.G), std::bit_cast<uint32>(Color.B),
+		std::bit_cast<uint32>(Color.A));
 }
 
 bool SameBits (float A, float B) noexcept
@@ -205,18 +222,22 @@ std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMate
 {
 	const auto color = [&] (FStringView Field, const SColor& ValueA, const SColor& ValueB) -> std::optional<FString>
 	{
-		return SameBits(ValueA, ValueB) ? std::nullopt
+		return SameBits(ValueA, ValueB)
+			? std::nullopt
 			: std::optional<FString>(Differs(Field, DescribeColor(ValueA).View(), DescribeColor(ValueB).View()));
 	};
 	const auto number = [&] (FStringView Field, float ValueA, float ValueB) -> std::optional<FString>
 	{
-		return SameBits(ValueA, ValueB) ? std::nullopt
+		return SameBits(ValueA, ValueB)
+			? std::nullopt
 			: std::optional<FString>(Differs(Field, DescribeFloat(ValueA).View(), DescribeFloat(ValueB).View()));
 	};
 	const auto text = [&] (FStringView Field, const FString& ValueA, const FString& ValueB) -> std::optional<FString>
 	{
-		return ValueA == ValueB ? std::nullopt
-			: std::optional<FString>(Differs(Field, FString::Format("'{}'", ValueA).View(), FString::Format("'{}'", ValueB).View()));
+		return ValueA == ValueB
+			? std::nullopt
+			: std::optional<FString>(
+				Differs(Field, FString::Format("'{}'", ValueA).View(), FString::Format("'{}'", ValueB).View()));
 	};
 
 	if (std::optional<FString> diff = color("DiffuseAlbedo", A.DiffuseAlbedo, B.DiffuseAlbedo))
@@ -247,7 +268,8 @@ std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMate
 	{
 		return diff;
 	}
-	if (std::optional<FString> diff = text("MetallicRoughnessTexturePath", A.MetallicRoughnessTexturePath, B.MetallicRoughnessTexturePath))
+	if (std::optional<FString> diff =
+		text("MetallicRoughnessTexturePath", A.MetallicRoughnessTexturePath, B.MetallicRoughnessTexturePath))
 	{
 		return diff;
 	}
@@ -293,7 +315,8 @@ std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMate
 	}
 	if (A.Flags.Flags != B.Flags.Flags)
 	{
-		return Differs("Flags", FString::Format("{:#x}", A.Flags.Flags).View(), FString::Format("{:#x}", B.Flags.Flags).View());
+		return Differs(
+			"Flags", FString::Format("{:#x}", A.Flags.Flags).View(), FString::Format("{:#x}", B.Flags.Flags).View());
 	}
 	return std::nullopt;
 }

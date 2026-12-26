@@ -20,11 +20,11 @@
 
 // Catches views bound to temporaries (C26815/C26816 under /analyze; clang -Wdangling).
 #if defined(__has_cpp_attribute) && __has_cpp_attribute(msvc::lifetimebound)
-	#define FRT_LIFETIMEBOUND [[msvc::lifetimebound]]
+#define FRT_LIFETIMEBOUND [[msvc::lifetimebound]]
 #elif defined(__has_cpp_attribute) && __has_cpp_attribute(clang::lifetimebound)
-	#define FRT_LIFETIMEBOUND [[clang::lifetimebound]]
+#define FRT_LIFETIMEBOUND [[clang::lifetimebound]]
 #else
-	#define FRT_LIFETIMEBOUND
+#define FRT_LIFETIMEBOUND
 #endif
 
 
@@ -46,7 +46,7 @@ enum class ESearchCase : uint8
 	CaseSensitive,     // byte-exact
 	IgnoreCase,        // Unicode simple case folding (CaseFolding.txt C+S), ASCII fast path; locale-free
 	IgnoreCaseAscii,   // A-Z == a-z, every other byte exact. INI files, command line, enum names: the rules
-	                   // Premake/project.lua implements with Lua's string.lower
+					   // Premake/project.lua implements with Lua's string.lower
 };
 
 enum class EStringSplit : uint8
@@ -92,14 +92,14 @@ namespace concepts
 // Arithmetic but not text: bool and the character types are excluded (plain char is text, int8/uint8
 // are numbers).
 template <typename T>
-concept StringNumber = std::is_arithmetic_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char>
-	&& !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char8_t> && !std::is_same_v<T, char16_t>
-	&& !std::is_same_v<T, char32_t>;
+concept StringNumber =
+	std::is_arithmetic_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char> && !std::is_same_v<T, wchar_t>
+	&& !std::is_same_v<T, char8_t> && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>;
 
 // Values that must never reach a char/bool parameter by a standard conversion (deleted overloads use it).
 template <typename T>
-concept NonTextScalar = (std::is_arithmetic_v<T> || std::is_enum_v<T>) && !std::is_same_v<T, char>
-	&& !std::is_same_v<T, char32_t>;
+concept NonTextScalar =
+	(std::is_arithmetic_v<T> || std::is_enum_v<T>) && !std::is_same_v<T, char> && !std::is_same_v<T, char32_t>;
 }
 
 
@@ -109,9 +109,11 @@ template <typename T>
 struct TIsStdString : std::false_type
 {};
 
+
 template <typename TAlloc>
 struct TIsStdString<std::basic_string<char, std::char_traits<char>, TAlloc>> : std::true_type
 {};
+
 
 // Contiguous char storage that is text by construction: converts to FStringView implicitly.
 template <typename T>

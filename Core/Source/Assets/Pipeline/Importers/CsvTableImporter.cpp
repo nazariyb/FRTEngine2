@@ -34,10 +34,11 @@ using reflect::TypeId;
 // How a mapped column's cells are written into the tree.
 enum class ECellKind : uint8
 {
-	Text,      // a string, an enum name, a reference's text form: as the cell holds it
-	Number,    // an integer or a float: ReadCsvNumber's spelling for the file's decimal separator
-	Bool,      // true or false in any case: lower case
+	Text,     // a string, an enum name, a reference's text form: as the cell holds it
+	Number,   // an integer or a float: ReadCsvNumber's spelling for the file's decimal separator
+	Bool,     // true or false in any case: lower case
 };
+
 
 /**
  * One node of the column plan: the root, a struct a dotted column steps into (Children), or a column (Column >= 0). Field
@@ -49,17 +50,23 @@ struct SPlanNode
 {
 	const SFieldInfo* Field = nullptr;
 	FString Key;
-	int32 Column = -1;              // into SCsvReadResult::Columns
+	int32 Column = -1;   // into SCsvReadResult::Columns
 	ECellKind Kind = ECellKind::Text;
 	std::vector<uint32> Children;   // into the plan's nodes
 	uint32 Line = 0u;
 	uint32 ColumnPos = 0u;
 };
 
+
 // The field Name of Type or of its bases, by name and then by FormerNames (bOutFormer); null if none.
-const SFieldInfo* FindField (const CTypeRegistry& Registry, const STypeInfo& Type, FStringView Name, bool& bOutFormer) noexcept
+const SFieldInfo* FindField (
+	const CTypeRegistry& Registry,
+	const STypeInfo& Type,
+	FStringView Name,
+	bool& bOutFormer) noexcept
 {
-	for (const STypeInfo* level = &Type; level != nullptr; level = level->Base != reflect::InvalidTypeId ? Registry.Get(level->Base) : nullptr)
+	for (const STypeInfo* level = &Type; level != nullptr;
+		level = level->Base != reflect::InvalidTypeId ? Registry.Get(level->Base) : nullptr)
 	{
 		for (const SFieldInfo& field : level->Fields)
 		{
@@ -96,28 +103,28 @@ FString DescribeUnfitKind (const STypeInfo& Type, const SFieldInfo& Field, ECell
 {
 	switch (Type.Kind)
 	{
-	case EKind::Bool:
-		OutKind = ECellKind::Bool;
-		return FString();
-	case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-	case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64:
-	case EKind::Float: case EKind::Double:
-		OutKind = ECellKind::Number;
-		return FString();
-	case EKind::String: case EKind::Enum:
-	case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
-		OutKind = ECellKind::Text;
-		return FString();
-	case EKind::Array:
-		return FString(Field.KeyField.IsEmpty() ? "an array" : "a keyed array");
-	case EKind::StringMap:
-		return FString("a string map");
-	case EKind::Flags:
-		return FString("a set of flags");
-	case EKind::Custom:
-		return FString::Format("a {} value", Type.Name);
-	default:
-		return FString::Format("a value of kind {}", enum_::ToString(Type.Kind));
+		case EKind::Bool: OutKind = ECellKind::Bool; return FString();
+		case EKind::Int8:
+		case EKind::Int16:
+		case EKind::Int32:
+		case EKind::Int64:
+		case EKind::UInt8:
+		case EKind::UInt16:
+		case EKind::UInt32:
+		case EKind::UInt64:
+		case EKind::Float:
+		case EKind::Double: OutKind = ECellKind::Number; return FString();
+		case EKind::String:
+		case EKind::Enum:
+		case EKind::AssetRef:
+		case EKind::SoftAssetRef:
+		case EKind::RowRef:
+		case EKind::SoftRowRef: OutKind = ECellKind::Text; return FString();
+		case EKind::Array: return FString(Field.KeyField.IsEmpty() ? "an array" : "a keyed array");
+		case EKind::StringMap: return FString("a string map");
+		case EKind::Flags: return FString("a set of flags");
+		case EKind::Custom: return FString::Format("a {} value", Type.Name);
+		default: return FString::Format("a value of kind {}", enum_::ToString(Type.Kind));
 	}
 }
 
@@ -137,8 +144,14 @@ SDiagnostic MakeColumnDiagnostic (ESeverity Severity, uint32 Code, const reflect
  * Adds Column to the plan (its leaf below the struct nodes of its dotted segments), or reports why it cannot be read
  * (TYPE003, DATA006) and leaves it out.
  */
-void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const reflect::SCsvColumn& Column, int32 ColumnIndex,
-	std::vector<SPlanNode>& Nodes, std::vector<SDiagnostic>& Out, bool& bOutFormer)
+void PlanColumn (
+	const CTypeRegistry& Registry,
+	const STypeInfo& RowType,
+	const reflect::SCsvColumn& Column,
+	int32 ColumnIndex,
+	std::vector<SPlanNode>& Nodes,
+	std::vector<SDiagnostic>& Out,
+	bool& bOutFormer)
 {
 	const FStringView name = Column.Name.View();
 	const STypeInfo* level = &RowType;
@@ -155,9 +168,14 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 		const SFieldInfo* field = segment.IsEmpty() ? nullptr : FindField(Registry, *level, segment, bFormer);
 		if (field == nullptr)
 		{
-			Out.push_back(MakeColumnDiagnostic(ESeverity::Warning, Type003, Column, walked.IsEmpty()
-				? FString::Format("the column '{}' names no field of {}: its cells are not read", name, RowType.Name)
-				: FString::Format("the column '{}' names no field of {} ({}): its cells are not read", name, level->Name, walked)));
+			Out.push_back(MakeColumnDiagnostic(
+				ESeverity::Warning, Type003, Column,
+				walked.IsEmpty()
+					? FString::Format(
+						"the column '{}' names no field of {}: its cells are not read", name, RowType.Name)
+					: FString::Format(
+						"the column '{}' names no field of {} ({}): its cells are not read", name, level->Name,
+						walked)));
 			return;
 		}
 		bAnyFormer = bAnyFormer || bFormer;
@@ -165,7 +183,8 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 		const STypeInfo* type = Unwrap(Registry, Registry.Get(field->Type));
 		if (type == nullptr)
 		{
-			Out.push_back(MakeColumnDiagnostic(ESeverity::Warning, Type003, Column,
+			Out.push_back(MakeColumnDiagnostic(
+				ESeverity::Warning, Type003, Column,
 				FString::Format("the column '{}' names a field of an unknown type: its cells are not read", name)));
 			return;
 		}
@@ -177,13 +196,20 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 				const FString unfit = DescribeUnfitKind(*type, *field, ignored);
 				if (unfit.IsEmpty())
 				{
-					Out.push_back(MakeColumnDiagnostic(ESeverity::Warning, Type003, Column,
-						FString::Format("the column '{}' steps into {}, which holds no fields: its cells are not read", name, walked)));
+					Out.push_back(MakeColumnDiagnostic(
+						ESeverity::Warning, Type003, Column,
+						FString::Format(
+							"the column '{}' steps into {}, which holds no fields: its cells are not read", name,
+							walked)));
 				}
 				else
 				{
-					Out.push_back(MakeColumnDiagnostic(ESeverity::Error, Data006, Column, FString::Format("the column '{}' steps into {}, {}, "
-						"which a CSV cell cannot hold: write this table as a .frt document", name, walked, unfit)));
+					Out.push_back(MakeColumnDiagnostic(
+						ESeverity::Error, Data006, Column,
+						FString::Format(
+							"the column '{}' steps into {}, {}, "
+							"which a CSV cell cannot hold: write this table as a .frt document",
+							name, walked, unfit)));
 				}
 				return;
 			}
@@ -219,14 +245,22 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 		const FString unfit = type->Kind == EKind::Struct ? FString() : DescribeUnfitKind(*type, *field, kind);
 		if (type->Kind == EKind::Struct)
 		{
-			Out.push_back(MakeColumnDiagnostic(ESeverity::Error, Data006, Column, FString::Format("the column '{}' names {}, a struct, which a CSV "
-				"cell cannot hold: give each of its fields a column of its own ('{}.<field>')", name, walked, name)));
+			Out.push_back(MakeColumnDiagnostic(
+				ESeverity::Error, Data006, Column,
+				FString::Format(
+					"the column '{}' names {}, a struct, which a CSV "
+					"cell cannot hold: give each of its fields a column of its own ('{}.<field>')",
+					name, walked, name)));
 			return;
 		}
 		if (!unfit.IsEmpty())
 		{
-			Out.push_back(MakeColumnDiagnostic(ESeverity::Error, Data006, Column, FString::Format("the column '{}' names {}, {}, which a CSV cell "
-				"cannot hold: write this table as a .frt document", name, walked, unfit)));
+			Out.push_back(MakeColumnDiagnostic(
+				ESeverity::Error, Data006, Column,
+				FString::Format(
+					"the column '{}' names {}, {}, which a CSV cell "
+					"cannot hold: write this table as a .frt document",
+					name, walked, unfit)));
 			return;
 		}
 		// A second column of one field (the codec already dropped a repeated spelling; this is another one, a FormerName).
@@ -234,8 +268,10 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 		{
 			if (Nodes[existing].Field == field)
 			{
-				Out.push_back(MakeColumnDiagnostic(ESeverity::Warning, Type003, Column,
-					FString::Format("the column '{}' repeats the column of field {}: its cells are not read", name, walked)));
+				Out.push_back(MakeColumnDiagnostic(
+					ESeverity::Warning, Type003, Column,
+					FString::Format(
+						"the column '{}' repeats the column of field {}: its cells are not read", name, walked)));
 				return;
 			}
 		}
@@ -261,11 +297,15 @@ bool HasCells (const std::vector<SPlanNode>& Nodes, uint32 Node, const std::vect
 	{
 		return Cells[static_cast<uint32>(node.Column)].IsValid();
 	}
-	return std::any_of(node.Children.begin(), node.Children.end(), [&] (uint32 Child) { return HasCells(Nodes, Child, Cells); });
+	return std::any_of(
+		node.Children.begin(), node.Children.end(), [&] (uint32 Child) { return HasCells(Nodes, Child, Cells); });
 }
 
 // The first cell below Node, for a struct map's position.
-reflect::HDataNode FirstCell (const std::vector<SPlanNode>& Nodes, uint32 Node, const std::vector<reflect::HDataNode>& Cells) noexcept
+reflect::HDataNode FirstCell (
+	const std::vector<SPlanNode>& Nodes,
+	uint32 Node,
+	const std::vector<reflect::HDataNode>& Cells) noexcept
 {
 	const SPlanNode& node = Nodes[Node];
 	if (node.Column >= 0)
@@ -282,8 +322,13 @@ reflect::HDataNode FirstCell (const std::vector<SPlanNode>& Nodes, uint32 Node, 
 	return reflect::HDataNode();
 }
 
-void EmitChildren (const std::vector<SPlanNode>& Nodes, uint32 Node, const std::vector<reflect::HDataNode>& Cells, char DecimalSeparator,
-	reflect::CDataTreeBuilder& Builder, FString& Scratch)
+void EmitChildren (
+	const std::vector<SPlanNode>& Nodes,
+	uint32 Node,
+	const std::vector<reflect::HDataNode>& Cells,
+	char DecimalSeparator,
+	reflect::CDataTreeBuilder& Builder,
+	FString& Scratch)
 {
 	for (const uint32 child : Nodes[Node].Children)
 	{
@@ -312,10 +357,13 @@ void EmitChildren (const std::vector<SPlanNode>& Nodes, uint32 Node, const std::
 		{
 			Builder.Scalar(Scratch, reflect::EScalarStyle::Plain, cell.GetLine(), cell.GetColumn());
 		}
-		else if (node.Kind == ECellKind::Bool && (text.Equals<ESearchCase::IgnoreCaseAscii>("true") || text.Equals<ESearchCase::IgnoreCaseAscii>("false")))
+		else if (node.Kind == ECellKind::Bool
+			&& (text.Equals<ESearchCase::IgnoreCaseAscii>("true")
+				|| text.Equals<ESearchCase::IgnoreCaseAscii>("false")))
 		{
-			Builder.Scalar(text.Equals<ESearchCase::IgnoreCaseAscii>("true") ? FStringView("true") : FStringView("false"), reflect::EScalarStyle::Plain,
-				cell.GetLine(), cell.GetColumn());
+			Builder.Scalar(
+				text.Equals<ESearchCase::IgnoreCaseAscii>("true") ? FStringView("true") : FStringView("false"),
+				reflect::EScalarStyle::Plain, cell.GetLine(), cell.GetColumn());
 		}
 		else
 		{
@@ -332,13 +380,18 @@ void EmitChildren (const std::vector<SPlanNode>& Nodes, uint32 Node, const std::
  * The meta's line is what it was at this Analyze: a meta edit that changes no setting does not analyze the file again,
  * so the stored problem keeps the old line until something else does (CsvTableImporter.h).
  */
-bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
+bool LocateSetting (
+	const SAnalyzeInput& In,
+	const SResolvedSettings& Settings,
+	FStringView Field,
+	SDiagnostic& Diagnostic)
 {
 	if (Settings.Table != nullptr)
 	{
 		for (const SSettingValue& value : Settings.Values)
 		{
-			if (value.Field < Settings.Table->Fields.size() && Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
+			if (value.Field < Settings.Table->Fields.size()
+				&& Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
 				&& !value.Source.File.IsEmpty())
 			{
 				Diagnostic.File = value.Source.File;
@@ -375,20 +428,32 @@ bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, 
 }
 
 // A DATA008 error at the settings field Field (LocateSetting: the meta or rule to fix, not the CSV): the table is not read.
-void ReportSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out, FStringView Field, FString Message)
+void ReportSetting (
+	const SAnalyzeInput& In,
+	const SResolvedSettings& Settings,
+	SAnalyzeResult& Out,
+	FStringView Field,
+	FString Message)
 {
-	SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("{}: the table is not read", Message), Data008);
+	SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+		In, ESeverity::Error, FString::Format("{}: the table is not read", Message), Data008);
 	diagnostic.FieldPath = FString::Format("Settings.{}", Field);
 	if (!LocateSetting(In, Settings, Field, diagnostic))
 	{
-		diagnostic.Message += FString::Format(" (not in the file's meta: a rule or the default sets {}; `FRT.bat assets explain {}` says which)",
-			Field, In.FileMountPath);
+		diagnostic.Message += FString::Format(
+			" (not in the file's meta: a rule or the default sets {}; `FRT.bat assets explain {}` says which)", Field,
+			In.FileMountPath);
 	}
 	Out.Diagnostics.push_back(std::move(diagnostic));
 }
 
 // One character of a settings field (Delimiter, DecimalSeparator), or nullopt with an error in Out.
-std::optional<char> ReadSettingChar (const SResolvedSettings& Settings, FStringView Field, char Default, const SAnalyzeInput& In, SAnalyzeResult& Out)
+std::optional<char> ReadSettingChar (
+	const SResolvedSettings& Settings,
+	FStringView Field,
+	char Default,
+	const SAnalyzeInput& In,
+	SAnalyzeResult& Out)
 {
 	if (Settings.Table == nullptr)
 	{
@@ -399,7 +464,8 @@ std::optional<char> ReadSettingChar (const SResolvedSettings& Settings, FStringV
 	{
 		return text[0];
 	}
-	ReportSetting(In, Settings, Out, Field, FString::Format("the setting {} must be one character, not '{}'", Field, text));
+	ReportSetting(
+		In, Settings, Out, Field, FString::Format("the setting {} must be one character, not '{}'", Field, text));
 	return std::nullopt;
 }
 
@@ -407,7 +473,12 @@ std::optional<char> ReadSettingChar (const SResolvedSettings& Settings, FStringV
  * The Delimiter and the DecimalSeparator, checked as the codec checks them (ReadCsv refuses the same values) but reported
  * at the setting that is wrong. False with the error in Out.
  */
-bool ReadSeparators (const SResolvedSettings& Settings, const SAnalyzeInput& In, SAnalyzeResult& Out, char& OutDelimiter, char& OutDecimal)
+bool ReadSeparators (
+	const SResolvedSettings& Settings,
+	const SAnalyzeInput& In,
+	SAnalyzeResult& Out,
+	char& OutDelimiter,
+	char& OutDecimal)
 {
 	const std::optional<char> delimiter = ReadSettingChar(Settings, "Delimiter", ',', In, Out);
 	const std::optional<char> decimal = ReadSettingChar(Settings, "DecimalSeparator", '.', In, Out);
@@ -417,18 +488,25 @@ bool ReadSeparators (const SResolvedSettings& Settings, const SAnalyzeInput& In,
 	}
 	if (*delimiter == '"' || *delimiter == '\r' || *delimiter == '\n' || *delimiter == '\0')
 	{
-		ReportSetting(In, Settings, Out, "Delimiter", FString("the setting Delimiter cannot be a quote or a line break"));
+		ReportSetting(
+			In, Settings, Out, "Delimiter", FString("the setting Delimiter cannot be a quote or a line break"));
 		return false;
 	}
 	if (*decimal != '.' && *decimal != ',')
 	{
-		ReportSetting(In, Settings, Out, "DecimalSeparator", FString::Format("the setting DecimalSeparator is '.' or ',', not '{}'", *decimal));
+		ReportSetting(
+			In, Settings, Out, "DecimalSeparator",
+			FString::Format("the setting DecimalSeparator is '.' or ',', not '{}'", *decimal));
 		return false;
 	}
 	if (*delimiter == *decimal)
 	{
-		ReportSetting(In, Settings, Out, "Delimiter", FString::Format("the settings Delimiter and DecimalSeparator are both '{}' (a file with decimal commas "
-			"is delimited by ';')", *delimiter));
+		ReportSetting(
+			In, Settings, Out, "Delimiter",
+			FString::Format(
+				"the settings Delimiter and DecimalSeparator are both '{}' (a file with decimal commas "
+				"is delimited by ';')",
+				*delimiter));
 		return false;
 	}
 	OutDelimiter = *delimiter;
@@ -440,8 +518,11 @@ bool ReadSeparators (const SResolvedSettings& Settings, const SAnalyzeInput& In,
 bool IsKeyColumnMissing (FStringView KeyColumn, const reflect::SCsvReadResult& Csv) noexcept
 {
 	return !KeyColumn.IsEmpty() && !Csv.Columns.empty()
-		&& std::none_of(Csv.Columns.begin(), Csv.Columns.end(), [KeyColumn] (const reflect::SCsvColumn& Column) { return Column.Name.View() == KeyColumn; });
+		&& std::none_of(
+			Csv.Columns.begin(), Csv.Columns.end(),
+			[KeyColumn] (const reflect::SCsvColumn& Column) { return Column.Name.View() == KeyColumn; });
 }
+
 
 /**
  * `.csv` data tables (CsvTableImporter.h). Settings: frt.CsvTableSettings.
@@ -449,13 +530,16 @@ bool IsKeyColumnMissing (FStringView KeyColumn, const reflect::SCsvReadResult& C
 class CCsvTableImporter final : public IAssetImporter
 {
 public:
-	const SImporterDesc& GetInfo () const noexcept override
+	virtual const SImporterDesc& GetInfo () const noexcept override
 	{
 		static const SImporterDesc* const desc = FindImporter("DataTable.Csv");
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
+	virtual bool Analyze (
+		const SAnalyzeInput& In,
+		const SResolvedSettings& Settings,
+		SAnalyzeResult& Out) const override
 	{
 		static const SAnalyzeContext noContext;
 		const SAnalyzeContext& context = In.Context != nullptr ? *In.Context : noContext;
@@ -484,7 +568,8 @@ public:
 		// The text: UTF-16 (Excel's "Unicode Text") transcoded with a DATA008 warning, as the codec warns about a UTF-8
 		// byte order mark; anything else as stored, so that the codec sees that mark. The bytes go as soon as the text holds
 		// them, so a big table is not held twice.
-		const bool bUtf16 = bytes->size() >= 2u && (((*bytes)[0] == 0xFFu && (*bytes)[1] == 0xFEu) || ((*bytes)[0] == 0xFEu && (*bytes)[1] == 0xFFu));
+		const bool bUtf16 = bytes->size() >= 2u
+			&& (((*bytes)[0] == 0xFFu && (*bytes)[1] == 0xFEu) || ((*bytes)[0] == 0xFEu && (*bytes)[1] == 0xFFu));
 		std::optional<FString> text;
 		if (bUtf16)
 		{
@@ -496,8 +581,10 @@ public:
 			}
 			if (text.has_value())
 			{
-				SDiagnostic warning = importers::MakeFileDiagnostic(In, ESeverity::Warning,
-					"the file is UTF-16 text; FRT's text files are UTF-8 without a byte order mark (save the CSV as UTF-8)", Data008);
+				SDiagnostic warning = importers::MakeFileDiagnostic(
+					In, ESeverity::Warning,
+					"the file is UTF-16 text; FRT's text files are UTF-8 without a byte order mark (save the CSV as UTF-8)",
+					Data008);
 				warning.Line = 1u;
 				warning.Column = 1u;
 				Out.Diagnostics.push_back(std::move(warning));
@@ -505,7 +592,8 @@ public:
 		}
 		else if (bytes->size() <= 0xFFFFFFFFull)
 		{
-			text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
+			text =
+				FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
 		}
 		bytes.reset();
 		if (!text.has_value())
@@ -514,8 +602,9 @@ public:
 		}
 		if (!text->IsValidUtf8())
 		{
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error,
-				"the file is not UTF-8 text (save the CSV as UTF-8): the table is not read", Data008));
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error, "the file is not UTF-8 text (save the CSV as UTF-8): the table is not read",
+				Data008));
 			return false;
 		}
 
@@ -550,13 +639,16 @@ public:
 		bool bUnknownName = false;
 		if (rowTypeName.IsEmpty())
 		{
-			problem = FString("the table has no RowType setting (frt.CsvTableSettings): its rows are gathered without their type");
+			problem = FString(
+				"the table has no RowType setting (frt.CsvTableSettings): its rows are gathered without their type");
 		}
 		else if (rowType == nullptr)
 		{
 			bUnknownName = true;
-			problem = FString::Format("the RowType setting names no registered type '{}' (the game module not built or loaded, the type removed or "
-				"renamed, a typo)", rowTypeName);
+			problem = FString::Format(
+				"the RowType setting names no registered type '{}' (the game module not built or loaded, the type removed or "
+				"renamed, a typo)",
+				rowTypeName);
 		}
 		else if (rowType->Role != reflect::ETypeRole::TableRow || rowType->Kind != EKind::Struct)
 		{
@@ -564,7 +656,8 @@ public:
 		}
 		if (!problem.IsEmpty())
 		{
-			SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("{}: the data is preserved", problem), Type001);
+			SDiagnostic diagnostic = importers::MakeFileDiagnostic(
+				In, ESeverity::Error, FString::Format("{}: the data is preserved", problem), Type001);
 			diagnostic.FieldPath = FString("Settings.RowType");
 			(void)LocateSetting(In, Settings, "RowType", diagnostic);
 			Out.Diagnostics.push_back(std::move(diagnostic));
@@ -582,7 +675,8 @@ public:
 		SDiagnostic error;
 		if (!MapCsvColumns(csv, rowType->Id, decimal, mapping, &error))
 		{
-			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error,
+			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(
+				In, ESeverity::Error,
 				FString::Format("the table could not be mapped to {}: {}", rowType->Name, error.Message), 0u));
 			return false;
 		}
@@ -593,7 +687,8 @@ public:
 		{
 			// For the Data Browser's slow columns (CsvTableImporter.h step 6); a failed write only costs them a "?".
 			const uint64 stamp = MakeAnalyzeStamp(GetInfo().AnalyzeVersion, Settings.AnalyzeHash);
-			(void)context.TreeCache->Put(MakeCsvTreeKey(*Out.ContentHash, stamp, rowType->Schema.SchemaHashDev), mapping.Tree);
+			(void)context.TreeCache->Put(
+				MakeCsvTreeKey(*Out.ContentHash, stamp, rowType->Schema.SchemaHashDev), mapping.Tree);
 		}
 		DropRepeatedRowProblems(codecDiagnostics, Out);
 		Out.bThroughRedirect = Out.bThroughRedirect || bRedirect;
@@ -607,7 +702,7 @@ public:
 
 	// The builder of its table (M7 decision 21: Core's importers name their own builds): DataTable, which reads what the
 	// Translate step below wrote - for a record of asset type frt.DataTable, as GetImporterBuilds' Core routing named it.
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
 		if (Analysis.AssetType == EAssetTypeIndex::DataTable)
 		{
@@ -615,7 +710,10 @@ public:
 		}
 	}
 
-	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	virtual EBuildResult Translate (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
 		{
@@ -628,7 +726,9 @@ public:
 		}
 		// DataTree.cpp, which writes the form, is a source of this step's row and DataTree.h, which numbers it, is not: a new
 		// number fails here, in a file that is, so the step gets a new version with it.
-		static_assert(reflect::CDataTree::BinaryVersion == 1u, "the stored intermediate has a new form: Translate:DataTable.Csv needs a new version");
+		static_assert(
+			reflect::CDataTree::BinaryVersion == 1u,
+			"the stored intermediate has a new form: Translate:DataTable.Csv needs a new version");
 		table.Serialize(Out.Add("Intermediate"));
 		return EBuildResult::Ok;
 	}
@@ -694,7 +794,12 @@ private:
 namespace
 {
 // A Translate problem about the step's asset, at FieldPath.
-void ReportTranslate (IBuildContext& Context, ESeverity Severity, uint32 Code, FString Message, FStringView FieldPath = FStringView())
+void ReportTranslate (
+	IBuildContext& Context,
+	ESeverity Severity,
+	uint32 Code,
+	FString Message,
+	FStringView FieldPath = FStringView())
 {
 	SDiagnostic diagnostic;
 	diagnostic.Severity = Severity;
@@ -729,7 +834,11 @@ FStringView FindTranslateSetting (const SResolvedSettings& Settings, FStringView
 }
 
 // One character of a settings field for Translate (the type's default without settings); nullopt after a DATA008.
-std::optional<char> ReadTranslateChar (IBuildContext& Context, const SResolvedSettings& Settings, FStringView Field, char Default)
+std::optional<char> ReadTranslateChar (
+	IBuildContext& Context,
+	const SResolvedSettings& Settings,
+	FStringView Field,
+	char Default)
 {
 	if (Settings.Table == nullptr)
 	{
@@ -740,11 +849,14 @@ std::optional<char> ReadTranslateChar (IBuildContext& Context, const SResolvedSe
 	{
 		return text[0];
 	}
-	ReportTranslate(Context, ESeverity::Error, Data008, FString::Format("the setting {} must be one character, not '{}'", Field, text),
+	ReportTranslate(
+		Context, ESeverity::Error, Data008,
+		FString::Format("the setting {} must be one character, not '{}'", Field, text),
 		FString::Format("Settings.{}", Field).View());
 	return std::nullopt;
 }
 }
+
 
 bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Settings, reflect::CDataTree& Out)
 {
@@ -752,16 +864,21 @@ bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Setting
 	const std::span<const uint8> bytes = Context.ReadSource();
 	if (bytes.size() > MaxCsvTableBytes)
 	{
-		ReportTranslate(Context, ESeverity::Error, Data008, FString::Format("the table is larger than {} bytes", MaxCsvTableBytes));
+		ReportTranslate(
+			Context, ESeverity::Error, Data008, FString::Format("the table is larger than {} bytes", MaxCsvTableBytes));
 		return false;
 	}
 	// The text as Analyze reads it: UTF-16 transcoded, anything else as stored (the codec warns about a byte order mark).
 	FString raw(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
-	const bool bUtf16 = bytes.size() >= 2u && ((bytes[0] == 0xFFu && bytes[1] == 0xFEu) || (bytes[0] == 0xFEu && bytes[1] == 0xFFu));
-	std::optional<FString> text = bUtf16 ? platform::DecodeTextFile(std::move(raw)) : std::optional<FString>(std::move(raw));
+	const bool bUtf16 =
+		bytes.size() >= 2u && ((bytes[0] == 0xFFu && bytes[1] == 0xFEu) || (bytes[0] == 0xFEu && bytes[1] == 0xFFu));
+	std::optional<FString> text =
+		bUtf16 ? platform::DecodeTextFile(std::move(raw)) : std::optional<FString>(std::move(raw));
 	if (!text.has_value() || !text->IsValidUtf8())
 	{
-		ReportTranslate(Context, ESeverity::Error, Data008, FString("the file is not UTF-8 text (save the CSV as UTF-8): the table is not read"));
+		ReportTranslate(
+			Context, ESeverity::Error, Data008,
+			FString("the file is not UTF-8 text (save the CSV as UTF-8): the table is not read"));
 		return false;
 	}
 	const std::optional<char> delimiter = ReadTranslateChar(Context, Settings, "Delimiter", ',');
@@ -798,18 +915,26 @@ bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Setting
 
 	const FStringView rowTypeName = FindTranslateSetting(Settings, "RowType");
 	const TypeId rowTypeId = rowTypeName.IsEmpty() ? reflect::InvalidTypeId : Context.GetType(rowTypeName);
-	const STypeInfo* const rowType = rowTypeId != reflect::InvalidTypeId ? CTypeRegistry::Get().Get(rowTypeId) : nullptr;
-	if (rowType == nullptr || !rowType->bBound || rowType->Role != reflect::ETypeRole::TableRow || rowType->Kind != EKind::Struct)
+	const STypeInfo* const rowType =
+		rowTypeId != reflect::InvalidTypeId ? CTypeRegistry::Get().Get(rowTypeId) : nullptr;
+	if (rowType == nullptr || !rowType->bBound || rowType->Role != reflect::ETypeRole::TableRow
+		|| rowType->Kind != EKind::Struct)
 	{
-		ReportTranslate(Context, ESeverity::Error, Type001, rowTypeName.IsEmpty() ? FString("the table has no RowType setting (frt.CsvTableSettings)")
-			: FString::Format("the RowType setting '{}' names no bound row type (role TableRow)", rowTypeName), "Settings.RowType");
+		ReportTranslate(
+			Context, ESeverity::Error, Type001,
+			rowTypeName.IsEmpty()
+				? FString("the table has no RowType setting (frt.CsvTableSettings)")
+				: FString::Format("the RowType setting '{}' names no bound row type (role TableRow)", rowTypeName),
+			"Settings.RowType");
 		return false;
 	}
 	SCsvMapping mapping;
 	SDiagnostic error;
 	if (!MapCsvColumns(csv, rowTypeId, *decimal, mapping, &error))
 	{
-		ReportTranslate(Context, ESeverity::Error, 0u, FString::Format("the table could not be mapped to {}: {}", rowType->Name, error.Message));
+		ReportTranslate(
+			Context, ESeverity::Error, 0u,
+			FString::Format("the table could not be mapped to {}: {}", rowType->Name, error.Message));
 		return false;
 	}
 	for (SDiagnostic& diagnostic : mapping.Diagnostics)
@@ -831,13 +956,17 @@ bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Setting
 	builder.End();
 	if (!builder.Finish(Out, &error))
 	{
-		ReportTranslate(Context, ESeverity::Error, 0u, FString::Format("the table document could not be built: {}", error.Message));
+		ReportTranslate(
+			Context, ESeverity::Error, 0u, FString::Format("the table document could not be built: {}", error.Message));
 		return false;
 	}
 	return true;
 }
 
-hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64 AnalyzeStamp, const hash::SContentHash& RowSchemaHash) noexcept
+hash::SContentHash MakeCsvTreeKey (
+	const hash::SContentHash& ContentHash,
+	uint64 AnalyzeStamp,
+	const hash::SContentHash& RowSchemaHash) noexcept
 {
 	std::array<uint8, sizeof(ContentHash.Bytes) + sizeof(uint64) + sizeof(RowSchemaHash.Bytes)> input {};
 	uint8* at = input.data();
@@ -861,7 +990,12 @@ hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64
 	return key;
 }
 
-bool MapCsvColumns (const reflect::SCsvReadResult& Csv, TypeId RowType, char DecimalSeparator, SCsvMapping& Out, SDiagnostic* OutError)
+bool MapCsvColumns (
+	const reflect::SCsvReadResult& Csv,
+	TypeId RowType,
+	char DecimalSeparator,
+	SCsvMapping& Out,
+	SDiagnostic* OutError)
 {
 	Out = SCsvMapping {};
 	const CTypeRegistry& registry = CTypeRegistry::Get();
@@ -881,7 +1015,9 @@ bool MapCsvColumns (const reflect::SCsvReadResult& Csv, TypeId RowType, char Dec
 	{
 		if (i != Csv.KeyColumnIndex && !Csv.Columns[i].Name.IsEmpty())
 		{
-			PlanColumn(registry, *rowType, Csv.Columns[i], static_cast<int32>(i), nodes, Out.Diagnostics, Out.bThroughRedirect);
+			PlanColumn(
+				registry, *rowType, Csv.Columns[i], static_cast<int32>(i), nodes, Out.Diagnostics,
+				Out.bThroughRedirect);
 		}
 	}
 	TStringMap<uint32> columnOf;
@@ -916,6 +1052,7 @@ bool MapCsvColumns (const reflect::SCsvReadResult& Csv, TypeId RowType, char Dec
 	builder.End();
 	return builder.Finish(Out.Tree, OutError);
 }
+
 
 namespace importers
 {

@@ -122,10 +122,12 @@ struct SDevOnly
 	int32 Value = 1;
 };
 
+
 struct SRow
 {
 	int32 Damage = 5;
 };
+
 
 // The shipping data asset: a Required name (DATA001), a soft, a hard, a hard row and a NoCook hard reference.
 struct SItem
@@ -137,6 +139,7 @@ struct SItem
 	assets::TRowRef<SRow> Ammo;
 	assets::TAssetRef<SItem> Preview;
 };
+
 
 // CookDataTest.Item as a later build has it: one field more (another cook SchemaHash). Only V29's "changed" child
 // registers it; its references name itself, so registering it never pulls SItem in.
@@ -151,6 +154,7 @@ struct SItemChanged
 	int32 Weight = 0;
 };
 
+
 // A primary asset with the members of two bundles.
 struct SPack
 {
@@ -160,6 +164,7 @@ struct SPack
 	assets::TSoftAssetRef<SItem> Other;
 };
 }
+
 
 FRT_DECLARE_TYPE(cookdatatest::SDevOnly, "CookDataTest.DevOnly");
 FRT_DECLARE_TYPE(cookdatatest::SRow, "CookDataTest.Row");
@@ -265,10 +270,13 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	{
 		if (it->is_regular_file(ec))
 		{
-			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+			files.push_back(
+				FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
 		}
 	}
-	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		files.begin(), files.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	return files;
 }
 
@@ -311,12 +319,18 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	FString text;
 	for (const SDiagnostic& problem : Problems)
 	{
-		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+		text.AppendFormat(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath,
+			problem.Message);
 	}
 	return text;
 }
 
-const SDiagnostic* FindProblem (std::span<const SDiagnostic> Problems, uint32 Code, FStringView Subject, FStringView FieldPath)
+const SDiagnostic* FindProblem (
+	std::span<const SDiagnostic> Problems,
+	uint32 Code,
+	FStringView Subject,
+	FStringView FieldPath)
 {
 	const auto it = std::find_if(Problems.begin(), Problems.end(), [&] (const SDiagnostic& Problem)
 	{
@@ -327,7 +341,8 @@ const SDiagnostic* FindProblem (std::span<const SDiagnostic> Problems, uint32 Co
 
 uint32 CountCode (std::span<const SDiagnostic> Problems, uint32 Code)
 {
-	return static_cast<uint32>(std::count_if(Problems.begin(), Problems.end(), [Code] (const SDiagnostic& Problem) { return Problem.Code == Code; }));
+	return static_cast<uint32>(std::count_if(
+		Problems.begin(), Problems.end(), [Code] (const SDiagnostic& Problem) { return Problem.Code == Code; }));
 }
 
 // A validator over CookDataTest.Item that reports an error on each id of GReportOn, whatever the records hold: the
@@ -335,12 +350,16 @@ uint32 CountCode (std::span<const SDiagnostic> Problems, uint32 Code)
 std::vector<SAssetId64> GReportOn;
 constexpr FStringLiteral ReportingValidatorName = "CookDataTest.Reports";
 
+
 class CReportingValidator final : public IDataValidator
 {
 public:
-	SDataValidatorInfo GetInfo () const noexcept override { return SDataValidatorInfo { ReportingValidatorName, ItemTypeName }; }
+	virtual SDataValidatorInfo GetInfo () const noexcept override
+	{
+		return SDataValidatorInfo { ReportingValidatorName, ItemTypeName };
+	}
 
-	void Validate (const SDataValidatorLookup& /*Lookup*/, SDataValidateContext& Context) const override
+	virtual void Validate (const SDataValidatorLookup& /*Lookup*/, SDataValidateContext& Context) const override
 	{
 		for (const SAssetId64 id : GReportOn)
 		{
@@ -349,13 +368,11 @@ public:
 	}
 };
 
+
 class CScopedReportingValidator
 {
 public:
-	CScopedReportingValidator ()
-	{
-		bRegistered = RegisterDataValidator(Validator, &Image);
-	}
+	CScopedReportingValidator () { bRegistered = RegisterDataValidator(Validator, &Image); }
 
 	~CScopedReportingValidator ()
 	{
@@ -377,10 +394,11 @@ private:
 
 // ---------------- The fixture ----------------
 
+
 class CookDataTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
@@ -399,13 +417,16 @@ protected:
 		// The dev-only type first, in every test of this file: whichever registers these names first in the process, the
 		// shipping types' TypeIds come after it (later registrations rebind the same ids), so they differ from those of a
 		// process that registers the shipping types alone (V29's child).
-		Types = std::make_unique<test::CScopedTestTypes>(std::initializer_list<const reflect::STypeDesc*> {
-			test::TypeDescOf<SDevOnly>(), test::TypeDescOf<SItem>(), test::TypeDescOf<SRow>() }, "Core-Test.CookData");
+		Types = std::make_unique<test::CScopedTestTypes>(
+			std::initializer_list<const reflect::STypeDesc*> {
+				test::TypeDescOf<SDevOnly>(), test::TypeDescOf<SItem>(), test::TypeDescOf<SRow>()
+			},
+			"Core-Test.CookData");
 		ASSERT_TRUE(Types->IsRegistered());
 #endif
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		StopRegistry();
 #if !FRT_MONOLITHIC
@@ -445,11 +466,13 @@ protected:
 	// registry starts; unloaded in TearDown after the registry stops.
 	::testing::AssertionResult LoadTestGame ()
 	{
-		const std::filesystem::path file = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+		const std::filesystem::path file =
+			test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
 		std::error_code ec;
 		if (!std::filesystem::is_regular_file(file, ec))
 		{
-			return ::testing::AssertionFailure() << FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)";
+			return ::testing::AssertionFailure()
+				<< FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)";
 		}
 		GameVariant.emplace("FRT_TEST_GAME_VARIANT", "base");
 		CoreListener = std::make_unique<CCoreModuleReleaseListener>();
@@ -471,7 +494,12 @@ protected:
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
-		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		EXPECT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 		return *Registry;
 	}
 
@@ -484,7 +512,12 @@ protected:
 			paths.emplace_back(path);
 		}
 		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
-		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		ASSERT_TRUE(test::WaitUntil([this]
+		{
+			Pool->PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60)));
 	}
 
 	void StopRegistry ()
@@ -600,11 +633,14 @@ int RunCookDataMount (std::span<const FString> Arguments)
 	std::optional<test::CScopedTestTypes> types;
 	if (Arguments[1] == "changed")
 	{
-		types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SItemChanged>(), test::TypeDescOf<SRow>() });
+		types.emplace(std::initializer_list<const reflect::STypeDesc*> {
+			test::TypeDescOf<SItemChanged>(), test::TypeDescOf<SRow>()
+		});
 	}
 	else
 	{
-		types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SItem>(), test::TypeDescOf<SRow>() });
+		types.emplace(
+			std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SItem>(), test::TypeDescOf<SRow>() });
 	}
 	if (!types->IsRegistered())
 	{
@@ -621,26 +657,31 @@ int RunCookDataMount (std::span<const FString> Arguments)
 	{
 		if (type.Kind == ECookedTypeKind::Reflected)
 		{
-			std::printf("reflected %s mapped=%u own=%u\n", FString(type.Name).CStr(), static_cast<unsigned>(type.Type),
+			std::printf(
+				"reflected %s mapped=%u own=%u\n", FString(type.Name).CStr(), static_cast<unsigned>(type.Type),
 				static_cast<unsigned>(reflect::CTypeRegistry::Get().Find(type.Name).Type));
 		}
 		else
 		{
 			const std::optional<EAssetTypeIndex> own = CAssetTypeRegistry::Get().FindExact(type.Name);
-			std::printf("asset %s mapped=%u own=%u\n", FString(type.Name).CStr(), static_cast<unsigned>(type.AssetType),
+			std::printf(
+				"asset %s mapped=%u own=%u\n", FString(type.Name).CStr(), static_cast<unsigned>(type.AssetType),
 				static_cast<unsigned>(own.value_or(EAssetTypeIndex::Invalid)));
 		}
 	}
 	for (const uint64 id : registry.GetIds())
 	{
 		const std::optional<SCatalogEntry> entry = registry.Find(SAssetId64 { id });
-		std::printf("record %016llx type=%u row=%u\n", static_cast<unsigned long long>(id),
-			static_cast<unsigned>(entry ? entry->Type : reflect::InvalidTypeId), static_cast<unsigned>(entry ? entry->RowType : reflect::InvalidTypeId));
+		std::printf(
+			"record %016llx type=%u row=%u\n", static_cast<unsigned long long>(id),
+			static_cast<unsigned>(entry ? entry->Type : reflect::InvalidTypeId),
+			static_cast<unsigned>(entry ? entry->RowType : reflect::InvalidTypeId));
 	}
 	return 0;
 }
 
 const bool GCookDataMountChildRegistered = test::RegisterChildMode("cook-data-mount", &RunCookDataMount);
+
 
 // One line of the child's output: its kind and name (or id), and its numbers by key.
 struct SChildLine
@@ -649,6 +690,7 @@ struct SChildLine
 	FString Name;
 	std::unordered_map<FString, uint32> Values;
 };
+
 
 std::vector<SChildLine> ParseChildLines (FStringView Output)
 {
@@ -684,13 +726,20 @@ std::vector<SChildLine> ParseChildLines (FStringView Output)
 }
 
 
-TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutItThatRemapsEveryTypeByNameAndRefusesAChangedSchemaHash)
+TEST_F(
+	CookDataTest,
+	ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutItThatRemapsEveryTypeByNameAndRefusesAChangedSchemaHash)
 {
 	ASSERT_TRUE(GCookDataMountChildRegistered);
 	// A data asset with a hard row reference, its table, a Raw file, and the dev-only type's one document (EditorOnly by
 	// rule, so nothing of that type is cooked).
-	WriteDocument("Data/Меч.frt", SwordGuid, FString::Format("$type: CookDataTest.Item\nDisplayName: Меч\nAmmo: {{ $asset: {}, row: Heavy }}\n", AmmoGuid).View());
-	WriteDocument("Data/Набої.frt", AmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Heavy: { Damage: 40 }\n  Light: { Damage: 10 }\n");
+	WriteDocument(
+		"Data/Меч.frt", SwordGuid,
+		FString::Format("$type: CookDataTest.Item\nDisplayName: Меч\nAmmo: {{ $asset: {}, row: Heavy }}\n", AmmoGuid)
+			.View());
+	WriteDocument(
+		"Data/Набої.frt", AmmoGuid,
+		"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Heavy: { Damage: 40 }\n  Light: { Damage: 10 }\n");
 	WriteDocument("Bin/Шрифт.bin", FontGuid, "glyphs glyphs glyphs");
 	WriteDocument("Editor/Інструмент.frt", ToolGuid, "$type: CookDataTest.DevOnly\nValue: 3\n");
 	StartRegistry();
@@ -700,7 +749,8 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 	ASSERT_EQ(result.Report.Assets.size(), 3u);
 	ASSERT_EQ(result.Report.Excluded.size(), 1u);
 	EXPECT_EQ(result.Report.Excluded[0].Path, "/Project/Editor/Інструмент.frt");
-	EXPECT_TRUE(result.Report.Excluded[0].Reason.Contains("Cook: EditorOnly")) << result.Report.Excluded[0].Reason.CStr();
+	EXPECT_TRUE(result.Report.Excluded[0].Reason.Contains("Cook: EditorOnly"))
+		<< result.Report.Excluded[0].Reason.CStr();
 
 	// This process mounts its own cook; TYPES names the shipping types, and the dev-only one without an asset.
 	const std::filesystem::path content = Output() / "Content";
@@ -718,17 +768,21 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 	ASSERT_TRUE(parentTypes.contains(FString(DevOnlyTypeName))) << "it has a cooked key";
 	for (uint32 record = 0u; record < cooked.GetRecordCount(); ++record)
 	{
-		EXPECT_TRUE(cooked.GetType(record) == nullptr || cooked.GetType(record)->Name != DevOnlyTypeName) << "an EditorOnly document is not cooked";
+		EXPECT_TRUE(cooked.GetType(record) == nullptr || cooked.GetType(record)->Name != DevOnlyTypeName)
+			<< "an EditorOnly document is not cooked";
 	}
 	ASSERT_TRUE(parentTypes.contains(FString(ItemTypeName)));
 	ASSERT_TRUE(parentTypes.contains(FString(RowTypeName)));
 	EXPECT_EQ(parentTypes[FString(ItemTypeName)], test::CScopedTestTypes::Find<SItem>());
-	EXPECT_LT(test::CScopedTestTypes::Find<SDevOnly>(), test::CScopedTestTypes::Find<SItem>()) << "the dev-only type was registered first";
+	EXPECT_LT(test::CScopedTestTypes::Find<SDevOnly>(), test::CScopedTestTypes::Find<SItem>())
+		<< "the dev-only type was registered first";
 
 	// The child registers the shipping types alone and mounts the same files.
 	const std::filesystem::path self = platform::GetExecutablePath();
-	const test::SProcessResult same = test::RunProcess(self, std::vector<FString> { FString(test::ChildModeSwitch) + "cook-data-mount",
-		FString::FromPath(content), "same" }, {}, std::chrono::seconds(60));
+	const test::SProcessResult same = test::RunProcess(
+		self,
+		std::vector<FString> { FString(test::ChildModeSwitch) + "cook-data-mount", FString::FromPath(content), "same" },
+		{}, std::chrono::seconds(60));
 	ASSERT_EQ(same.ExitCode, 0) << same.Output.CStr() << same.Errors.CStr();
 	const std::vector<SChildLine> lines = ParseChildLines(same.Output.View());
 	std::unordered_map<FString, uint32> childTypes;   // reflected and asset type names -> the child's own id or index
@@ -741,9 +795,14 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 			++typeLines;
 			const uint32 mapped = line.Values.contains("mapped") ? line.Values.at("mapped") : ~0u;
 			const uint32 own = line.Values.contains("own") ? line.Values.at("own") : ~1u;
-			EXPECT_EQ(mapped, own) << line.Name.CStr() << ": every TYPES entry is remapped by name onto the child's own registry";
-			EXPECT_EQ(own == (line.Kind == "reflected" ? static_cast<uint32>(reflect::InvalidTypeId) : static_cast<uint32>(EAssetTypeIndex::Invalid)),
-				line.Name == DevOnlyTypeName) << line.Name.CStr() << ": the child has every type but the dev-only one";
+			EXPECT_EQ(mapped, own) << line.Name.CStr()
+				<< ": every TYPES entry is remapped by name onto the child's own registry";
+			EXPECT_EQ(
+				own == (line.Kind == "reflected"
+					? static_cast<uint32>(reflect::InvalidTypeId)
+					: static_cast<uint32>(EAssetTypeIndex::Invalid)),
+				line.Name == DevOnlyTypeName)
+				<< line.Name.CStr() << ": the child has every type but the dev-only one";
 			childTypes[line.Name] = own;
 		}
 	}
@@ -768,31 +827,50 @@ TEST_F(CookDataTest, ACookWithADevOnlyTypeRegisteredFirstMountsInAChildWithoutIt
 		const SCookedType* type = cooked.GetType(record);
 		const SCookedType* rowType = cooked.GetRowType(record);
 		ASSERT_NE(type, nullptr) << line.Name.CStr();
-		EXPECT_EQ(line.Values.at("type"), childTypes[FString(type->Name)]) << line.Name.CStr() << " " << FString(type->Name).CStr();
-		EXPECT_EQ(line.Values.at("row"), rowType != nullptr ? childTypes[FString(rowType->Name)] : static_cast<uint32>(reflect::InvalidTypeId))
+		EXPECT_EQ(line.Values.at("type"), childTypes[FString(type->Name)])
+			<< line.Name.CStr() << " " << FString(type->Name).CStr();
+		EXPECT_EQ(
+			line.Values.at("row"),
+			rowType != nullptr ? childTypes[FString(rowType->Name)] : static_cast<uint32>(reflect::InvalidTypeId))
 			<< line.Name.CStr();
 	}
 	EXPECT_EQ(recordLines, 3u) << same.Output.CStr();
 	const std::optional<uint32> ammo = cooked.FindRecord(IdOfGuid(AmmoGuid));
 	ASSERT_TRUE(ammo.has_value());
 	ASSERT_NE(cooked.GetRowType(*ammo), nullptr);
-	EXPECT_EQ(cooked.GetRowType(*ammo)->Name, RowTypeName) << "the table's row type is in TYPES and remapped with the rest";
+	EXPECT_EQ(cooked.GetRowType(*ammo)->Name, RowTypeName)
+		<< "the table's row type is in TYPES and remapped with the rest";
 
 	// A child whose CookDataTest.Item has one field more refuses the mount, naming the type and the hash.
-	const test::SProcessResult changed = test::RunProcess(self, std::vector<FString> { FString(test::ChildModeSwitch) + "cook-data-mount",
-		FString::FromPath(content), "changed" }, {}, std::chrono::seconds(60));
+	const test::SProcessResult changed = test::RunProcess(
+		self,
+		std::vector<FString> {
+			FString(test::ChildModeSwitch) + "cook-data-mount", FString::FromPath(content), "changed"
+		},
+		{}, std::chrono::seconds(60));
 	EXPECT_EQ(changed.ExitCode, 3) << changed.Output.CStr() << changed.Errors.CStr();
 	EXPECT_TRUE(changed.Output.Contains("LOAD005")) << changed.Output.CStr();
-	EXPECT_TRUE(changed.Output.Contains(FString::Format("was cooked with a different {} layout (SchemaHash differs)", ItemTypeName))) << changed.Output.CStr();
+	EXPECT_TRUE(changed.Output.Contains(
+		FString::Format("was cooked with a different {} layout (SchemaHash differs)", ItemTypeName)))
+		<< changed.Output.CStr();
 }
 
-TEST_F(CookDataTest, ADataAssetReferencingANeverAssetIsCook001WithEachReferrersInstigatorChainAndCooksOnceTheReferencesGo)
+TEST_F(
+	CookDataTest, ADataAssetReferencingANeverAssetIsCook001WithEachReferrersInstigatorChainAndCooksOnceTheReferencesGo)
 {
 	WriteDocument("Data/Ніколи.frt", NeverGuid, "$type: CookDataTest.Item\nDisplayName: Ніколи\n");
-	WriteDocument("Data/Набої ніколи.frt", NeverAmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Heavy: { Damage: 40 }\n");
-	WriteDocument("Data/Завжди.frt", AlwaysGuid, "$type: CookDataTest.Item\nDisplayName: Завжди\nUpgrade: /Project/Data/Ніколи.frt\n");
-	WriteDocument("Data/Гвинтівка.frt", RifleGuid, FString::Format("$type: CookDataTest.Item\nDisplayName: Гвинтівка\nPart: /Project/Data/Ніколи.frt\n"
-		"Ammo: {{ $asset: {}, row: Heavy }}\n", NeverAmmoGuid).View());
+	WriteDocument(
+		"Data/Набої ніколи.frt", NeverAmmoGuid,
+		"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Heavy: { Damage: 40 }\n");
+	WriteDocument(
+		"Data/Завжди.frt", AlwaysGuid,
+		"$type: CookDataTest.Item\nDisplayName: Завжди\nUpgrade: /Project/Data/Ніколи.frt\n");
+	WriteDocument(
+		"Data/Гвинтівка.frt", RifleGuid,
+		FString::Format(
+			"$type: CookDataTest.Item\nDisplayName: Гвинтівка\nPart: /Project/Data/Ніколи.frt\n"
+			"Ammo: {{ $asset: {}, row: Heavy }}\n",
+			NeverAmmoGuid).View());
 	StartRegistry();
 	MakeService();
 	WriteLastGood(Output());
@@ -810,14 +888,18 @@ TEST_F(CookDataTest, ADataAssetReferencingANeverAssetIsCook001WithEachReferrersI
 	ASSERT_NE(part, nullptr) << DescribeProblems(all.Problems).CStr();
 	ASSERT_NE(row, nullptr) << DescribeProblems(all.Problems).CStr();
 	EXPECT_EQ(upgrade->Severity, ESeverity::Error);
-	EXPECT_EQ(upgrade->Message, FString::Format("{} → {}.Upgrade → {}: {}", AlwaysInstigator, AlwaysPath, NeverPath, NeverRule));
+	EXPECT_EQ(
+		upgrade->Message,
+		FString::Format("{} → {}.Upgrade → {}: {}", AlwaysInstigator, AlwaysPath, NeverPath, NeverRule));
 	EXPECT_EQ(part->Message, FString::Format("AllIncluded → {}.Part → {}: {}", RiflePath, NeverPath, NeverRule));
-	EXPECT_EQ(row->Message, FString::Format("AllIncluded → {}.Ammo → {}#Heavy: {}", RiflePath, NeverAmmoPath, NeverAmmoRule))
+	EXPECT_EQ(
+		row->Message, FString::Format("AllIncluded → {}.Ammo → {}#Heavy: {}", RiflePath, NeverAmmoPath, NeverAmmoRule))
 		<< "a row's dependency is its table: the table's rule";
 	ASSERT_EQ(all.Report.Excluded.size(), 2u);
 	for (const SCookReportExcluded& excluded : all.Report.Excluded)
 	{
-		EXPECT_EQ(excluded.Reason, excluded.Path == NeverPath ? FString(NeverRule) : FString(NeverAmmoRule)) << excluded.Path.CStr();
+		EXPECT_EQ(excluded.Reason, excluded.Path == NeverPath ? FString(NeverRule) : FString(NeverAmmoRule))
+			<< excluded.Path.CStr();
 	}
 
 	// Without --keep-going the cook stops at the first: the first referrer in path order (Гвинтівка before Завжди).
@@ -830,7 +912,9 @@ TEST_F(CookDataTest, ADataAssetReferencingANeverAssetIsCook001WithEachReferrersI
 	EXPECT_TRUE(HoldsOnlyTheLastGoodCook(Output()));
 
 	// The references go: the same data assets build and cook, each with its first instigator.
-	WriteDocument("Data/Завжди.frt", AlwaysGuid, "$type: CookDataTest.Item\nDisplayName: Завжди\nUpgrade: /Project/Data/Гвинтівка.frt\n");
+	WriteDocument(
+		"Data/Завжди.frt", AlwaysGuid,
+		"$type: CookDataTest.Item\nDisplayName: Завжди\nUpgrade: /Project/Data/Гвинтівка.frt\n");
 	WriteDocument("Data/Гвинтівка.frt", RifleGuid, "$type: CookDataTest.Item\nDisplayName: Гвинтівка\n");
 	Rescan({ AlwaysPath, RiflePath });
 	const SCookResult fixed = Cook();
@@ -840,7 +924,8 @@ TEST_F(CookDataTest, ADataAssetReferencingANeverAssetIsCook001WithEachReferrersI
 	{
 		EXPECT_EQ(asset.AssetType, "frt.DataAsset") << asset.Path.CStr();
 		EXPECT_EQ(asset.Type, ItemTypeName) << asset.Path.CStr();
-		EXPECT_EQ(asset.Instigator, asset.Path == AlwaysPath ? FString(AlwaysInstigator) : FString("AllIncluded")) << asset.Path.CStr();
+		EXPECT_EQ(asset.Instigator, asset.Path == AlwaysPath ? FString(AlwaysInstigator) : FString("AllIncluded"))
+			<< asset.Path.CStr();
 	}
 	EXPECT_EQ(fixed.Builds.Builds + fixed.Builds.DdcHits + fixed.Builds.StateHits + fixed.Builds.WorkerStateHits, 2u);
 	CCookedRegistry cooked;
@@ -848,15 +933,20 @@ TEST_F(CookDataTest, ADataAssetReferencingANeverAssetIsCook001WithEachReferrersI
 	EXPECT_EQ(cooked.GetRecordCount(), 2u);
 	EXPECT_FALSE(cooked.Find(IdOfGuid(NeverGuid)).has_value());
 	EXPECT_EQ(cooked.ResolvePath(AlwaysPath), IdOfGuid(AlwaysGuid));
-	EXPECT_FALSE(std::filesystem::exists(Output() / LastGoodFile.View().ToPath())) << "the good cook replaced the last one";
+	EXPECT_FALSE(std::filesystem::exists(Output() / LastGoodFile.View().ToPath()))
+		<< "the good cook replaced the last one";
 }
 
 TEST_F(CookDataTest, ANoCookFieldReferencingANeverAssetIsNoCook001AndTheCookedAssetDoesNotDependOnIt)
 {
 	// Ескіз's Preview is a hard reference under meta::NoCook; Звичайний names the same asset in a plain hard field.
 	WriteDocument("Data/Ніколи.frt", NeverGuid, "$type: CookDataTest.Item\nDisplayName: Ніколи\n");
-	WriteDocument("Data/Ескіз.frt", SketchGuid, "$type: CookDataTest.Item\nDisplayName: Ескіз\nPreview: /Project/Data/Ніколи.frt\n");
-	WriteDocument("Data/Звичайний.frt", PlainGuid, "$type: CookDataTest.Item\nDisplayName: Звичайний\nPart: /Project/Data/Ніколи.frt\n");
+	WriteDocument(
+		"Data/Ескіз.frt", SketchGuid,
+		"$type: CookDataTest.Item\nDisplayName: Ескіз\nPreview: /Project/Data/Ніколи.frt\n");
+	WriteDocument(
+		"Data/Звичайний.frt", PlainGuid,
+		"$type: CookDataTest.Item\nDisplayName: Звичайний\nPart: /Project/Data/Ніколи.frt\n");
 	StartRegistry();
 	MakeService();
 
@@ -908,7 +998,8 @@ TEST_F(CookDataTest, ANoCookFieldReferencingANeverAssetIsNoCook001AndTheCookedAs
 TEST_F(CookDataTest, ADataAssetWithAData001ErrorAndTwoNamedDocumentsWithAData010ErrorFailTheCookAndKeepGoingListsBoth)
 {
 #if FRT_MONOLITHIC
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame (Test.Named and its validator) exists in Debug and Development only";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame (Test.Named and its validator) exists in Debug and Development only";
 #else
 	ASSERT_TRUE(LoadTestGame());
 	// Безіменний has no DisplayName (Required: DATA001, Analyze); Alpha and Gamma share Sword (Test.UniqueDisplayName:
@@ -945,17 +1036,22 @@ TEST_F(CookDataTest, ADataAssetWithAData001ErrorAndTwoNamedDocumentsWithAData010
 	EXPECT_EQ(shared.Severity, ESeverity::Error);
 	EXPECT_EQ(shared.Subject, alphaPath);
 	EXPECT_EQ(shared.FieldPath, "DisplayName");
-	EXPECT_EQ(shared.Message, FString::Format("{}: DisplayName 'Sword' is shared by 2 {} records: {}, /Project/Named/Gamma.frt",
-		test_game::UniqueDisplayNameValidatorName, test_game::NamedTypeName, alphaPath));
+	EXPECT_EQ(
+		shared.Message,
+		FString::Format(
+			"{}: DisplayName 'Sword' is shared by 2 {} records: {}, /Project/Named/Gamma.frt",
+			test_game::UniqueDisplayNameValidatorName, test_game::NamedTypeName, alphaPath));
 
 	// Both fixed: the same records cook, Core-TestGame's type among them.
-	WriteDocument("Data/Безіменний.frt", NamelessGuid, "$type: CookDataTest.Item\nDisplayName: Тепер з іменем\nCount: 4\n");
+	WriteDocument(
+		"Data/Безіменний.frt", NamelessGuid, "$type: CookDataTest.Item\nDisplayName: Тепер з іменем\nCount: 4\n");
 	WriteDocument("Named/Gamma.frt", GammaGuid, "$type: Test.Named\nDisplayName: Mace\n");
 	Rescan({ namelessPath, "/Project/Named/Gamma.frt" });
 	const SCookResult fixed = Cook();
 	ASSERT_TRUE(fixed.bSucceeded) << DescribeProblems(fixed.Problems).CStr();
 	EXPECT_EQ(fixed.Report.Assets.size(), 4u);
-	const auto named = std::count_if(fixed.Report.Assets.begin(), fixed.Report.Assets.end(),
+	const auto named = std::count_if(
+		fixed.Report.Assets.begin(), fixed.Report.Assets.end(),
 		[] (const SCookReportAsset& Asset) { return Asset.Type == test_game::NamedTypeName; });
 	EXPECT_EQ(named, 3);
 #endif
@@ -1000,8 +1096,11 @@ TEST_F(CookDataTest, AValidatorErrorFailsTheCookOnACookedRecordOnARecordTheCookL
 	ASSERT_EQ(nowhere.Problems.size(), 1u) << DescribeProblems(nowhere.Problems).CStr();
 	EXPECT_EQ(nowhere.Problems[0].Code, Data010);
 	EXPECT_TRUE(nowhere.Problems[0].Subject.IsEmpty()) << nowhere.Problems[0].Subject.CStr();
-	EXPECT_EQ(nowhere.Problems[0].Message, FString::Format("{}: the test reports it (reported on asset 0123456789abcdef, which the registry does not hold)",
-		ReportingValidatorName));
+	EXPECT_EQ(
+		nowhere.Problems[0].Message,
+		FString::Format(
+			"{}: the test reports it (reported on asset 0123456789abcdef, which the registry does not hold)",
+			ReportingValidatorName));
 }
 
 TEST_F(CookDataTest, AValidatorResultFailsTheCookWithTheSeverityAFoldersValidationListGivesItInValidate)
@@ -1045,11 +1144,13 @@ TEST_F(CookDataTest, AValidatorResultFailsTheCookWithTheSeverityAFoldersValidati
 		ESeverity Severity;
 	};
 	constexpr SAssetId64 unknown { 0x0123456789ABCDEFull };
-	const SCase cases[] =
-	{
+	const SCase cases[] = {
 		{ "a record in Data/ (Data/Assets.yml: an error)", IdOf(SwordPath), SwordPath, ESeverity::Error },
 		{ "a record outside Data/ (Config/Assets.yml: a warning)", IdOf(sketchPath), sketchPath, ESeverity::Warning },
-		{ "an id the registry does not hold (the project's root, Config/Assets.yml: a warning)", unknown, "/Project", ESeverity::Warning },
+		{
+			"an id the registry does not hold (the project's root, Config/Assets.yml: a warning)", unknown, "/Project",
+			ESeverity::Warning
+		},
 	};
 	for (const SCase& step : cases)
 	{
@@ -1076,7 +1177,8 @@ TEST_F(CookDataTest, AValidatorResultFailsTheCookWithTheSeverityAFoldersValidati
 TEST_F(CookDataTest, ANameTwoCookedRecordsShareFailsTheCookThoughTheValidatorReportsItOnARecordTheCookLeavesOut)
 {
 #if FRT_MONOLITHIC
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame (Test.Named and its validator) exists in Debug and Development only";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame (Test.Named and its validator) exists in Debug and Development only";
 #else
 	ASSERT_TRUE(LoadTestGame());
 	// Three Test.Named documents named Sword: Ніколи (Cook: Never) comes first in the query's order, so Core-TestGame's
@@ -1096,8 +1198,11 @@ TEST_F(CookDataTest, ANameTwoCookedRecordsShareFailsTheCookThoughTheValidatorRep
 	ASSERT_EQ(shared.Problems.size(), 1u) << DescribeProblems(shared.Problems).CStr();
 	EXPECT_EQ(shared.Problems[0].Code, Data010);
 	EXPECT_EQ(shared.Problems[0].Subject, NeverPath) << "the first of the three in the query's order";
-	EXPECT_EQ(shared.Problems[0].Message, FString::Format("{}: DisplayName 'Sword' is shared by 3 {} records: {}, {}, {}",
-		test_game::UniqueDisplayNameValidatorName, test_game::NamedTypeName, NeverPath, alphaPath, gammaPath));
+	EXPECT_EQ(
+		shared.Problems[0].Message,
+		FString::Format(
+			"{}: DisplayName 'Sword' is shared by 3 {} records: {}, {}, {}", test_game::UniqueDisplayNameValidatorName,
+			test_game::NamedTypeName, NeverPath, alphaPath, gammaPath));
 
 	// Gamma renamed: Alpha shares its name with Ніколи alone, which ships nothing, and the result still fails the cook:
 	// its subject is all the cook knows of it (`validate --ci` fails on it as well).
@@ -1122,10 +1227,16 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	// Rifle was renamed Rifle556 and keeps its old id through a `$id` pin; Door is pinned to an id of its own; Pistol is
 	// derived (row keys are identifiers, so ASCII). Меч's hard row reference still says the old key.
 	const uint64 oldRifleId = MakeRowId("Rifle");
-	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n"
-		"  Pistol: {{ Damage: 10 }}\n  Rifle556: {{ $id: ${:016x}, Damage: 20 }}\n  Door: {{ $id: $00000000000000ab, Damage: 30 }}\n",
-		oldRifleId).View());
-	WriteDocument("Data/Меч.frt", SwordGuid, FString::Format("$type: CookDataTest.Item\nDisplayName: Меч\nAmmo: {{ $asset: {}, row: Rifle }}\n", AmmoGuid).View());
+	WriteDocument(
+		"Data/Набої.frt", AmmoGuid,
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n"
+			"  Pistol: {{ Damage: 10 }}\n  Rifle556: {{ $id: ${:016x}, Damage: 20 }}\n  Door: {{ $id: $00000000000000ab, Damage: 30 }}\n",
+			oldRifleId).View());
+	WriteDocument(
+		"Data/Меч.frt", SwordGuid,
+		FString::Format("$type: CookDataTest.Item\nDisplayName: Меч\nAmmo: {{ $asset: {}, row: Rifle }}\n", AmmoGuid)
+			.View());
 	StartRegistry();
 	MakeService();
 	const SCookResult result = Cook();
@@ -1144,7 +1255,8 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	const SAssetId64 tableId = IdOfGuid(AmmoGuid);
 	const SAssetId64 rifle = IdOfGuid(AmmoGuid, oldRifleId);
 	const SAssetId64 door = IdOfGuid(AmmoGuid, 0xABu);
-	EXPECT_EQ(idOf(view.FindRow(*table, "Rifle556")), std::optional<SAssetId64>(rifle)) << "dev: the renamed row keeps its old id";
+	EXPECT_EQ(idOf(view.FindRow(*table, "Rifle556")), std::optional<SAssetId64>(rifle))
+		<< "dev: the renamed row keeps its old id";
 	EXPECT_EQ(idOf(view.FindRow(*table, "Door")), std::optional<SAssetId64>(door));
 
 	// Every key the table has, by key as dev's FindRow answers it and by "path#key" as dev's FindByPath answers it (the file
@@ -1153,8 +1265,11 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	{
 		EXPECT_EQ(cooked.ResolveRow(tableId, key), idOf(view.FindRow(*table, key))) << FString(key).CStr();
 	}
-	for (const FStringView path : { FStringView("/Project/Data/Набої.frt#Pistol"), FStringView("/Project/Data/Набої.frt#Rifle556"),
-		FStringView("/Project/Data/Набої.frt#Door"), FStringView("/project/DATA/набої.FRT#Door"), FStringView("/Project/Data/Набої.frt") })
+	for (const FStringView path : {
+		FStringView("/Project/Data/Набої.frt#Pistol"), FStringView("/Project/Data/Набої.frt#Rifle556"),
+		FStringView("/Project/Data/Набої.frt#Door"), FStringView("/project/DATA/набої.FRT#Door"),
+		FStringView("/Project/Data/Набої.frt")
+	})
 	{
 		const std::optional<SAssetId64> dev = idOf(view.FindByPath(path));
 		EXPECT_TRUE(dev.has_value()) << FString(path).CStr();
@@ -1164,17 +1279,20 @@ TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)
 	// stores that id (`row: Rifle`, Меч's) is canonical in both. A key no row ever had leads nowhere.
 	EXPECT_FALSE(view.FindRow(*table, "Rifle").has_value());
 	SDiagnostic notice;
-	EXPECT_EQ(idOf(view.FindByPath("/Project/Data/Набої.frt#Rifle", nullptr, &notice)), std::optional<SAssetId64>(rifle));
+	EXPECT_EQ(
+		idOf(view.FindByPath("/Project/Data/Набої.frt#Rifle", nullptr, &notice)), std::optional<SAssetId64>(rifle));
 	EXPECT_EQ(notice.Code, Ref006) << notice.Message.CStr();
 	EXPECT_FALSE(view.FindByPath("/Project/Data/Набої.frt#Cannon").has_value());
-	EXPECT_EQ(cooked.ResolveRow(tableId, "Rifle"), std::optional<SAssetId64>(rifle)) << "the old key's derived id is the pin";
+	EXPECT_EQ(cooked.ResolveRow(tableId, "Rifle"), std::optional<SAssetId64>(rifle))
+		<< "the old key's derived id is the pin";
 	EXPECT_EQ(cooked.ResolvePath("/Project/Data/Набої.frt#Rifle"), std::optional<SAssetId64>(rifle));
 	EXPECT_FALSE(cooked.ResolveRow(tableId, "Cannon").has_value());
 	EXPECT_FALSE(cooked.ResolvePath("/Project/Data/Набої.frt#Cannon").has_value());
 
 	// Меч depends on the table through its row (the old key resolved to the renamed row in dev).
 	std::vector<std::pair<SAssetId64, bool>> dependencies;
-	cooked.ForEachHardDependency(IdOfGuid(SwordGuid), [&] (SAssetId64 Target, bool bRow) { dependencies.emplace_back(Target, bRow); });
+	cooked.ForEachHardDependency(
+		IdOfGuid(SwordGuid), [&] (SAssetId64 Target, bool bRow) { dependencies.emplace_back(Target, bRow); });
 	ASSERT_EQ(dependencies.size(), 1u);
 	EXPECT_EQ(dependencies[0].first, tableId);
 	EXPECT_TRUE(dependencies[0].second) << "a row of the target table";
@@ -1185,8 +1303,13 @@ TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAn
 	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
 	SAssetMeta meta;
 	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
-	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: {{ Damage: 10 }}\n"
-		"  Rifle556: {{ $id: ${:016x}, Damage: 20 }}\n  Door: {{ Damage: 30 }}\n", MakeRowId("Rifle")).View(), std::move(meta));
+	WriteDocument(
+		"Data/Набої.frt", AmmoGuid,
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: {{ Damage: 10 }}\n"
+			"  Rifle556: {{ $id: ${:016x}, Damage: 20 }}\n  Door: {{ Damage: 30 }}\n",
+			MakeRowId("Rifle")).View(),
+		std::move(meta));
 	// The table that is gone had a Door of its own, which became a Pistol.
 	SIdLedgerEntry entry;
 	entry.Retired = SAssetId { SGuid::Parse(RetiredGuid).value_or(SGuid {}), MakeRowId("Door") };
@@ -1203,7 +1326,11 @@ TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAn
 	ASSERT_TRUE(cooked.Mount(Output() / "Content", GetCurrentTarget()));
 	const CRegistryCatalog dev(*Registry);
 	EXPECT_EQ(cooked.ResolveAlias(IdOfGuid(RetiredGuid)), IdOfGuid(AmmoGuid));
-	for (const auto& [former, now] : std::initializer_list<std::pair<FStringView, FStringView>> { { "Pistol", "Pistol" }, { "Rifle", "Rifle" }, { "Door", "Pistol" } })
+	for (const auto& [former, now] : std::initializer_list<std::pair<FStringView, FStringView>> {
+		{ "Pistol", "Pistol" },
+		{ "Rifle", "Rifle" },
+		{ "Door", "Pistol" }
+	})
 	{
 		const SAssetId64 id = IdOfGuid(RetiredGuid, MakeRowId(former));
 		EXPECT_EQ(dev.ResolveAlias(id), IdOfGuid(AmmoGuid, MakeRowId(now))) << FString(former).CStr();
@@ -1212,17 +1339,23 @@ TEST_F(CookDataTest, TheRowsOfATableResolveByTheirIdsUnderAGuidItAbsorbedWhereAn
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(RetiredGuid, MakeRowId("Cannon"))).IsValid());
 }
 
-TEST_F(CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOfThatIdInTheTableThatAbsorbedItsOwnAsInDev)
+TEST_F(
+	CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOfThatIdInTheTableThatAbsorbedItsOwnAsInDev)
 {
 	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
 	SAssetMeta meta;
 	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
-	WriteDocument("Data/Набої.frt", AmmoGuid, "$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: { Damage: 10 }\n  Door: { Damage: 30 }\n",
+	WriteDocument(
+		"Data/Набої.frt", AmmoGuid,
+		"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n  Pistol: { Damage: 10 }\n  Door: { Damage: 30 }\n",
 		std::move(meta));
 	// The row Rifle was renamed Rifle556, and the absorbed table's Door became Cannon; both are deleted since. A sub-asset the
 	// document never had is a third entry that leads nowhere.
-	WriteLedger({ { LedgerId(AmmoGuid, "Rifle556"), LedgerId(AmmoGuid, "Rifle") }, { LedgerId(RetiredGuid, "Door"), LedgerId(AmmoGuid, "Cannon") },
-		{ LedgerId(NamelessGuid, "Pistol"), LedgerId(AmmoGuid, "Shotgun") } });
+	WriteLedger({
+		{ LedgerId(AmmoGuid, "Rifle556"), LedgerId(AmmoGuid, "Rifle") },
+		{ LedgerId(RetiredGuid, "Door"), LedgerId(AmmoGuid, "Cannon") },
+		{ LedgerId(NamelessGuid, "Pistol"), LedgerId(AmmoGuid, "Shotgun") }
+	});
 	StartRegistry();
 	MakeService();
 	const SCookResult result = Cook(true);
@@ -1235,24 +1368,31 @@ TEST_F(CookDataTest, AnEntryOfTheLedgerForARowThatIsGoneLeadsNowhereOrToTheRowOf
 	EXPECT_FALSE(cooked.ResolveAlias(renamed).IsValid()) << "a row that is gone, by the id its key had after a rename";
 	const SAssetId64 absorbed = IdOfGuid(RetiredGuid, MakeRowId("Door"));
 	EXPECT_EQ(dev.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door")));
-	EXPECT_EQ(cooked.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door"))) << "the row of that id, as of any other of the absorbed table";
+	EXPECT_EQ(cooked.ResolveAlias(absorbed), IdOfGuid(AmmoGuid, MakeRowId("Door")))
+		<< "the row of that id, as of any other of the absorbed table";
 	const std::optional<SRecordId> door = Registry->Live().Find(LedgerId(RetiredGuid, "Door"));
 	SAssetData found;
-	ASSERT_TRUE(door && Registry->Live().GetRecord(*door, found)) << "the registry's own lookup, which the catalog's answer goes by";
+	ASSERT_TRUE(door && Registry->Live().GetRecord(*door, found))
+		<< "the registry's own lookup, which the catalog's answer goes by";
 	EXPECT_EQ(found.Id64, IdOfGuid(AmmoGuid, MakeRowId("Door")));
 	EXPECT_FALSE(dev.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 	EXPECT_FALSE(cooked.ResolveAlias(IdOfGuid(NamelessGuid, MakeRowId("Pistol"))).IsValid());
 }
 
-TEST_F(CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfTheLedgersTwoWinsAsInDevSoNoHistoryStopsACook)
+TEST_F(
+	CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfTheLedgersTwoWinsAsInDevSoNoHistoryStopsACook)
 {
 	// Gold was renamed Coin and then Money, and Silver took the key Coin: the ledger has Coin -> Gold for good, beside what the
 	// table's pins say now. The same with a GUID: the sword absorbed one that the rifle's meta lists now. Alpha and Beta both
 	// absorbed another, which neither lists any more: the ledger's later line, the greater id, wins. And an asset that was
 	// consolidated once is there again, under its own id.
 	Tree->WriteProjectRules(FString(ProjectRules) + "Safety: { IdLedger: true }\n");
-	WriteDocument("Data/Набої.frt", AmmoGuid, FString::Format("$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n"
-		"  Money: {{ $id: ${:016x}, Damage: 10 }}\n  Coin: {{ $id: ${:016x}, Damage: 20 }}\n", MakeRowId("Gold"), MakeRowId("Silver")).View());
+	WriteDocument(
+		"Data/Набої.frt", AmmoGuid,
+		FString::Format(
+			"$type: frt.DataTable\n$rowType: CookDataTest.Row\nRows:\n"
+			"  Money: {{ $id: ${:016x}, Damage: 10 }}\n  Coin: {{ $id: ${:016x}, Damage: 20 }}\n",
+			MakeRowId("Gold"), MakeRowId("Silver")).View());
 	const FStringView item = "$type: CookDataTest.Item\nDisplayName: Річ\n";
 	SAssetMeta meta;
 	meta.Aliases.push_back(SGuid::Parse(RetiredGuid).value_or(SGuid {}));
@@ -1261,10 +1401,16 @@ TEST_F(CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfThe
 	WriteDocument("Data/Альфа.frt", AlphaGuid, item);
 	WriteDocument("Data/Бета.frt", BetaGuid, item);
 	WriteDocument("Data/Знову.frt", GammaGuid, item);
-	WriteLedger({ { LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Gold") }, { LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold") },
-		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Silver") }, { LedgerId(RetiredGuid), LedgerId(SwordGuid) },
-		{ LedgerId(RetiredGuid), LedgerId(RifleGuid) }, { LedgerId(NamelessGuid), LedgerId(BetaGuid) }, { LedgerId(NamelessGuid), LedgerId(AlphaGuid) },
-		{ LedgerId(GammaGuid), LedgerId(SwordGuid) } });
+	WriteLedger({
+		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Gold") },
+		{ LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold") },
+		{ LedgerId(AmmoGuid, "Coin"), LedgerId(AmmoGuid, "Silver") },
+		{ LedgerId(RetiredGuid), LedgerId(SwordGuid) },
+		{ LedgerId(RetiredGuid), LedgerId(RifleGuid) },
+		{ LedgerId(NamelessGuid), LedgerId(BetaGuid) },
+		{ LedgerId(NamelessGuid), LedgerId(AlphaGuid) },
+		{ LedgerId(GammaGuid), LedgerId(SwordGuid) }
+	});
 	StartRegistry();
 	MakeService();
 	const SCookResult result = Cook(true);
@@ -1277,11 +1423,14 @@ TEST_F(CookDataTest, ALiveRedirectWinsOverTheLedgersEntryForItsIdAndTheLastOfThe
 		{ LedgerId(AmmoGuid, "Money"), LedgerId(AmmoGuid, "Gold"), "the row whose key it is now" },
 		{ LedgerId(RetiredGuid), LedgerId(RifleGuid), "the asset whose meta lists it" },
 		{ LedgerId(NamelessGuid), LedgerId(BetaGuid), "the ledger's last line" },
-		{ LedgerId(GammaGuid), LedgerId(GammaGuid), "an asset's own id" } };
+		{ LedgerId(GammaGuid), LedgerId(GammaGuid), "an asset's own id" }
+	};
 	for (const auto& [retired, now, why] : expected)
 	{
-		EXPECT_EQ(dev.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now)) << FormatLedgerId(retired).CStr() << ": " << why;
-		EXPECT_EQ(cooked.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now)) << FormatLedgerId(retired).CStr() << ": " << why;
+		EXPECT_EQ(dev.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now))
+			<< FormatLedgerId(retired).CStr() << ": " << why;
+		EXPECT_EQ(cooked.ResolveAlias(MakeAssetId64(retired)), MakeAssetId64(now))
+			<< FormatLedgerId(retired).CStr() << ": " << why;
 	}
 }
 
@@ -1338,8 +1487,12 @@ TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001AndALine
 {
 	const test::CScopedTestTypes pack({ test::TypeDescOf<SPack>() }, "Core-Test.CookDataPack");
 	ASSERT_TRUE(pack.IsRegistered());
-	WriteDocument("Data/Набір.frt", SwordGuid, FString::Format("$type: CookDataTest.Pack\nFirst: /Project/Data/Немає.frt\nSecond: /Project/Data/Зник.frt\n"
-		"Again: /Project/Data/Немає.frt\nOther: {{ $asset: {} }}\n", NeverGuid).View());
+	WriteDocument(
+		"Data/Набір.frt", SwordGuid,
+		FString::Format(
+			"$type: CookDataTest.Pack\nFirst: /Project/Data/Немає.frt\nSecond: /Project/Data/Зник.frt\n"
+			"Again: /Project/Data/Немає.frt\nOther: {{ $asset: {} }}\n",
+			NeverGuid).View());
 	StartRegistry();
 	MakeService();
 	SCookResult result;
@@ -1356,10 +1509,14 @@ TEST_F(CookDataTest, BundleMembersThatNameNoAssetFailTheCookWithACook001AndALine
 		}
 	}
 	std::sort(said.begin(), said.end());
-	EXPECT_EQ(said, (std::vector<FString> {
-		"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Зник.frt, which names no asset",
-		"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Немає.frt, which names no asset",
-		FString::Format("the cook of /Project/Data/Набір.frt: bundle Others leaves out {}, which names no asset", NeverGuid) }));
+	EXPECT_EQ(
+		said,
+		(std::vector<FString> {
+			"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Зник.frt, which names no asset",
+			"the cook of /Project/Data/Набір.frt: bundle Extras leaves out /Project/Data/Немає.frt, which names no asset",
+			FString::Format(
+				"the cook of /Project/Data/Набір.frt: bundle Others leaves out {}, which names no asset", NeverGuid)
+		}));
 	EXPECT_FALSE(result.bSucceeded);
 	EXPECT_EQ(CountCode(result.Problems, Cook001), 3u) << DescribeProblems(result.Problems).CStr();
 	for (const FStringView field : { FStringView("First"), FStringView("Second"), FStringView("Other") })
@@ -1451,6 +1608,7 @@ TEST_F(CookDataTest, ATableWithNoRowsKeepsItsRowTypeInTheCookWhileItLoadsOnceLoa
 
 // ---------------- Through AssetTool ----------------
 
+
 namespace
 {
 #if !FRT_MONOLITHIC && FRT_WITH_DEV_TOOLS
@@ -1462,6 +1620,7 @@ std::filesystem::path GetAssetToolPath ()
 	const FString suffix(stem.View().RightChop(stem.StartsWith(prefix) ? prefix.Len() : stem.Len()));
 	return platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
 }
+
 
 // Dir removed however the test ends.
 class CScopedDirectory
@@ -1487,10 +1646,12 @@ private:
 	std::filesystem::path Dir;
 };
 
+
 FString JsonText (const reflect::CDataTree& Tree, FStringView Path)
 {
 	return FString(Tree.Find(Path).AsText().value_or(FStringView()));
 }
+
 
 // The cook verb's --json output: its "problem" lines (code, subject) and its "cook" line's succeeded and problems.
 struct SCookVerbOutput
@@ -1499,6 +1660,7 @@ struct SCookVerbOutput
 	std::optional<bool> bSucceeded;
 	std::optional<int64> CookProblems;
 };
+
 
 SCookVerbOutput ParseCookVerbOutput (FStringView Output)
 {
@@ -1531,6 +1693,7 @@ SCookVerbOutput ParseCookVerbOutput (FStringView Output)
 #endif
 }
 
+
 // One AssetTool launch: it scans /Engine and, going on past the problems, builds the engine's four fonts into its empty
 // DDC. The first-failure-ends-it half is the in-process test's (the verb's exit code comes from the same result).
 TEST(CookDataVerbTest, ACookWithADataErrorAndAValidatorErrorExitsOneMovesNothingIntoPlaceAndKeepGoingListsBoth)
@@ -1541,7 +1704,8 @@ TEST(CookDataVerbTest, ACookWithADataErrorAndAValidatorErrorExitsOneMovesNothing
 	using namespace frt::test_game;
 	const std::filesystem::path module = GetModuleFile(GetTestBinariesDir(), ModuleName);
 	std::error_code ec;
-	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec)) << FString::FromPath(module).CStr() << " is not built: build Core-TestGame";
+	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec))
+		<< FString::FromPath(module).CStr() << " is not built: build Core-TestGame";
 	const std::filesystem::path assetTool = GetAssetToolPath();
 	ASSERT_TRUE(std::filesystem::is_regular_file(assetTool, ec)) << FString::FromPath(assetTool).CStr();
 	const std::filesystem::path dir = std::filesystem::temp_directory_path()
@@ -1557,14 +1721,16 @@ TEST(CookDataVerbTest, ACookWithADataErrorAndAValidatorErrorExitsOneMovesNothing
 	constexpr FStringLiteral moduleName = "TestGame";
 	const std::filesystem::path binaries = project / "Binaries" / GetTestBinariesDir().filename();
 	ASSERT_TRUE(std::filesystem::create_directories(binaries, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
-	std::filesystem::copy_file(module, GetModuleFile(binaries, moduleName), std::filesystem::copy_options::overwrite_existing, ec);
+	std::filesystem::copy_file(
+		module, GetModuleFile(binaries, moduleName), std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	const std::filesystem::path projectFile = project / "Game.frtproject";
-	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=Game\nModule={}\nEngine={}\n", moduleName,
-		FString::FromPath(paths::GetEngineDir()))));
+	ASSERT_TRUE(platform::WriteFileText(
+		projectFile,
+		FString::Format(
+			"[Project]\nName=Game\nModule={}\nEngine={}\n", moduleName, FString::FromPath(paths::GetEngineDir()))));
 	test::meta::WriteCurrentMigrations(project);
-	constexpr FStringLiteral documents[][3] =
-	{
+	constexpr FStringLiteral documents[][3] = {
 		{ "Data/Ґаджет.frt", "$type: TestGame.Gadget\nCharges: багато\n", "d6b1000fa1b24c3d8e4f5a6b7c8d9e0f" },
 		{ "Named/Alpha.frt", "$type: Test.Named\nDisplayName: Sword\n", AlphaGuid },
 		{ "Named/Beta.frt", "$type: Test.Named\nDisplayName: Axe\n", BetaGuid },
@@ -1575,7 +1741,8 @@ TEST(CookDataVerbTest, ACookWithADataErrorAndAValidatorErrorExitsOneMovesNothing
 		const std::filesystem::path file = project / "Content" / relative.View().ToPath();
 		std::filesystem::create_directories(file.parent_path(), ec);
 		ASSERT_TRUE(platform::WriteFileText(file, text));
-		ASSERT_TRUE(platform::WriteFileText(WithSuffix(file, ".meta"), FString::Format("FormatVersion: 1\nGuid: {}\n", guid)));
+		ASSERT_TRUE(
+			platform::WriteFileText(WithSuffix(file, ".meta"), FString::Format("FormatVersion: 1\nGuid: {}\n", guid)));
 	}
 	const std::filesystem::path cooked = GetCookedDir(project, GetCurrentTarget());
 	WriteLastGood(cooked);
@@ -1609,7 +1776,8 @@ TEST(CookDataVerbTest, ACookWithADataErrorAndAValidatorErrorExitsOneMovesNothing
 	EXPECT_EQ(allOutput.CookProblems, std::optional<int64>(3)) << all.Output.CStr();
 	const std::vector<FString> allCodes = codes(allOutput);
 	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), gadget), allCodes.end()) << all.Output.CStr();
-	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), alpha), allCodes.end()) << "Core-TestGame's validator ran in the cook: " << all.Output.CStr();
+	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), alpha), allCodes.end())
+		<< "Core-TestGame's validator ran in the cook: " << all.Output.CStr();
 	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), FString("BUILD001 /Project/Data/Ґаджет.frt")), allCodes.end())
 		<< "its failed build, BUILD001 (M7, stage-1 orchestrator decision 3): " << all.Output.CStr();
 	EXPECT_TRUE(all.Output.Contains("its build failed")) << all.Output.CStr();

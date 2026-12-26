@@ -17,7 +17,9 @@ SVcsResult CNoneVcsProvider::Move (std::span<const SVcsMove> Moves)
 	{
 		if (IsCaseOnlyRename(One) && !bCaseWarned.exchange(true))
 		{
-			log::Warning(log::Assets, "A version control system the editor does not know may miss a case-only rename on a "
+			log::Warning(
+				log::Assets,
+				"A version control system the editor does not know may miss a case-only rename on a "
 				"case-insensitive file system.");
 		}
 		return MoveFilePlain(One);

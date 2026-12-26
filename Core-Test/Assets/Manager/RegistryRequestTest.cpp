@@ -76,6 +76,7 @@ struct SRigBefore
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
 
+
 struct SRigAfter
 {
 	int32 Power = 0;
@@ -85,6 +86,7 @@ struct SRigAfter
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
 }
+
 
 FRT_DECLARE_TYPE(frt::test::registry_request::SRigBefore, "RequestTest.Rig");
 FRT_DECLARE_TYPE(frt::test::registry_request::SRigAfter, "RequestTest.Rig");
@@ -170,6 +172,7 @@ uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
 	return count;
 }
 
+
 /**
  * A scratch project and what a dev host loads it through, as the asset stage builds them: the registry, a DDC of its own, the
  * build service, the dispatcher over plain file reads, the catalog and the two managers. Declare it after the types and
@@ -179,7 +182,8 @@ class CRequestWorld
 {
 public:
 	CRequestWorld ()
-		: Tree(FString::Format("Запити 请求 {}", ::testing::UnitTest::GetInstance()->current_test_info()->line()).View())
+		: Tree(
+			FString::Format("Запити 请求 {}", ::testing::UnitTest::GetInstance()->current_test_info()->line()).View())
 		, Pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT Requests" })
 		, Backend(platform::CreateBlockingIoBackend())
 	{
@@ -275,13 +279,11 @@ public:
 		desc.CpuDataBudgetBytes = CpuDataBudgetBytes;
 		Streamable = std::make_unique<CStreamableManager>(desc);
 		SetDataTypesPool(&GetCpuDataPool(*Streamable));
-		Assets = std::make_unique<CAssetManager>(SAssetManagerDesc { .Catalog = Catalog.get(), .Streamable = Streamable.get() });
+		Assets = std::make_unique<CAssetManager>(
+			SAssetManagerDesc { .Catalog = Catalog.get(), .Streamable = Streamable.get() });
 	}
 
-	void Pump ()
-	{
-		test::CStreamableTestAccess::Engine(*Streamable).Pump(SPumpParams { ++Frame, 1000.0 });
-	}
+	void Pump () { test::CStreamableTestAccess::Engine(*Streamable).Pump(SPumpParams { ++Frame, 1000.0 }); }
 
 	// Frames until nothing is left to do. EachFrame runs after every one of them.
 	template <typename F>
@@ -294,7 +296,11 @@ public:
 			return Registry->IsIdle() && Service->IsIdle() && Streamable->IsIdle();
 		}, std::chrono::seconds(60));
 	}
-	[[nodiscard]] bool RunUntilIdle () { return RunUntilIdle([] {}); }
+
+	[[nodiscard]] bool RunUntilIdle ()
+	{
+		return RunUntilIdle([] {});
+	}
 
 	// The files below Relative are read again, as a watcher's event makes the registry do it.
 	void Rescan (FStringView Relative)
@@ -308,12 +314,14 @@ public:
 		const HAsset slot = Table.Find(Id);
 		return Table.IsLive(slot) ? Table.GetState(slot) : EAssetState::Registered;
 	}
+
 	// The requests' refs on the asset.
 	[[nodiscard]] uint32 RefsOf (SAssetId64 Id) const
 	{
 		const HAsset slot = Table.Find(Id);
 		return Table.IsLive(slot) ? Table.GetCount(slot, ESlotCount::Public) : 0u;
 	}
+
 	[[nodiscard]] bool IsLoaded (const CStreamableHandle& Handle) const
 	{
 		for (uint32 i = 0u; i < Handle.GetNum(); ++i)
@@ -342,6 +350,7 @@ public:
 	uint64 Frame = 0u;
 };
 
+
 /**
  * The module that has the rig's type, over a world that has nothing in flight. Unload and Load are the two halves of a reload as
  * CEngine::ReloadGameModule runs it: the module's release; its types from the new build, every listener told of the load, and
@@ -362,7 +371,8 @@ public:
 	void FailToLoad ()
 	{
 		const uint16 rig = test::CScopedTestTypes::Find<SRigBefore>();
-		platform::NotifyModuleLoaded(platform::SModuleLoadInfo { platform::SModuleImage {}, std::span<const uint16>(&rig, 1u) });
+		platform::NotifyModuleLoaded(
+			platform::SModuleLoadInfo { platform::SModuleImage {}, std::span<const uint16>(&rig, 1u) });
 		bFailed = true;
 	}
 
@@ -375,7 +385,8 @@ public:
 		Types.emplace(std::initializer_list<const reflect::STypeDesc*> { Rig }, "Core-Test.Rig");
 		ASSERT_TRUE(Types->IsRegistered());
 		const uint16 rig = test::CScopedTestTypes::Find<SRigBefore>();
-		platform::NotifyModuleLoaded(platform::SModuleLoadInfo { Types->GetImage(), std::span<const uint16>(&rig, bChanged ? 1u : 0u) });
+		platform::NotifyModuleLoaded(
+			platform::SModuleLoadInfo { Types->GetImage(), std::span<const uint16>(&rig, bChanged ? 1u : 0u) });
 		// What the host waits for before the game's code runs again: the records of a changed type are gathered after the load.
 		EXPECT_EQ(World.Registry->IsIdle(), !bChanged);
 		ASSERT_TRUE(World.Registry->WaitUntilSettled(60.0));
@@ -408,10 +419,16 @@ TEST(RegistryRequestTest, APrimaryAssetLoadsWithTheMembersOfItsBundles)
 	ASSERT_TRUE(types.IsRegistered());
 	CRequestWorld world;
 	world.WriteParts({ "Stock", "Icon", "Mesh", "Decal", "Reticle", "Sticker", "Manual", "Portrait", "Lines" });
-	world.Write("Tables/Ammo.frt", "$type: frt.DataTable\n$rowType: ManagerTest.AmmoRow\nRows:\n  Light: { Damage: 4 }\n  Heavy: { Damage: 12 }\n");
-	world.Write("Heroes/Hero.frt", "$type: ManagerTest.Character\nPortrait: /Project/Parts/Portrait.frt\nSidearm: /Project/Weapons/Rifle.frt\n"
+	world.Write(
+		"Tables/Ammo.frt",
+		"$type: frt.DataTable\n$rowType: ManagerTest.AmmoRow\nRows:\n  Light: { Damage: 4 }\n  Heavy: { Damage: 12 }\n");
+	world.Write(
+		"Heroes/Hero.frt",
+		"$type: ManagerTest.Character\nPortrait: /Project/Parts/Portrait.frt\nSidearm: /Project/Weapons/Rifle.frt\n"
 		"Lines: /Project/Parts/Lines.frt\n");
-	world.Write("Weapons/Rifle.frt", "$type: ManagerTest.Weapon\nDamage: 42\nFrame: /Project/Parts/Stock.frt\nIcon: /Project/Parts/Icon.frt\n"
+	world.Write(
+		"Weapons/Rifle.frt",
+		"$type: ManagerTest.Weapon\nDamage: 42\nFrame: /Project/Parts/Stock.frt\nIcon: /Project/Parts/Icon.frt\n"
 		"Mesh: /Project/Parts/Mesh.frt\nSkin:\n  Decal: /Project/Parts/Decal.frt\n  Reticle: /Project/Parts/Reticle.frt\n"
 		"  Stickers: [ /Project/Parts/Sticker.frt ]\nOwner: /Project/Heroes/Hero.frt\nAmmo: DataTable:Ammo#Heavy\nManual: /Project/Parts/Manual.frt\n");
 	world.Start();
@@ -434,8 +451,13 @@ TEST(RegistryRequestTest, APrimaryAssetLoadsWithTheMembersOfItsBundles)
 	world.Assets->ChangeBundles(request, { "World" }, {});
 	EXPECT_FALSE(request.IsComplete());
 	ASSERT_TRUE(world.RunUntilIdle());
-	EXPECT_EQ(IdsOf(request), Join({ { rifle }, ById({ "Parts/Icon.frt", "Parts/Reticle.frt" }),
-		ById({ "Parts/Mesh.frt", "Parts/Decal.frt", "Parts/Sticker.frt", "Heroes/Hero.frt", "Tables/Ammo.frt" }) }))
+	EXPECT_EQ(
+		IdsOf(request),
+		Join({
+			{ rifle },
+			ById({ "Parts/Icon.frt", "Parts/Reticle.frt" }),
+			ById({ "Parts/Mesh.frt", "Parts/Decal.frt", "Parts/Sticker.frt", "Heroes/Hero.frt", "Tables/Ammo.frt" })
+		}))
 		<< "the hero's own World names the weapon again, and nothing asked for its other bundles";
 	ASSERT_TRUE(world.IsLoaded(request));
 	const SAmmoRow* const row = weapon->Ammo.Get();
@@ -458,8 +480,10 @@ TEST(RegistryRequestTest, AQuerysRequestIsWhatTheQueryAnswers)
 	world.Start();
 	ASSERT_TRUE(world.RunUntilIdle());
 
-	CStreamableHandle strong = world.Assets->LoadByQuery(SAssetQuery().Where(&SWeapon::Damage, ECompare::Ge, 20).OrderBy("Damage", false));
-	EXPECT_EQ(IdsOf(strong), IdsOf({ "Weapons/Musket.frt", "Weapons/Rifle.frt" })) << "the order of the query, without what does not ship";
+	CStreamableHandle strong =
+		world.Assets->LoadByQuery(SAssetQuery().Where(&SWeapon::Damage, ECompare::Ge, 20).OrderBy("Damage", false));
+	EXPECT_EQ(IdsOf(strong), IdsOf({ "Weapons/Musket.frt", "Weapons/Rifle.frt" }))
+		<< "the order of the query, without what does not ship";
 	ASSERT_TRUE(world.RunUntilIdle());
 	ASSERT_TRUE(world.IsLoaded(strong));
 	EXPECT_EQ(strong.Get<SWeapon>(1u)->Damage, 42);
@@ -492,16 +516,21 @@ TEST(RegistryRequestTest, ARequestWaitsForTheScanAndFollowsWhatItsMembersShip)
 	CRequestWorld world;
 	world.WriteParts({ "Icon" });
 	world.Write("Parts/Reticle.frt", "$type: ManagerTest.Part\n", ECookRule::Never);
-	world.Write("Weapons/Rifle.frt", "$type: ManagerTest.Weapon\nDamage: 42\nIcon: /Project/Parts/Icon.frt\nSkin: { Reticle: /Project/Parts/Reticle.frt }\n");
+	world.Write(
+		"Weapons/Rifle.frt",
+		"$type: ManagerTest.Weapon\nDamage: 42\nIcon: /Project/Parts/Icon.frt\nSkin: { Reticle: /Project/Parts/Reticle.frt }\n");
 	world.Start();
 	ASSERT_FALSE(world.Streamable->IsInitialScanComplete());
 	test::CLogCapture capture;
 	const SAssetId64 rifle = IdOf("Weapons/Rifle.frt");
 	const SAssetId64 icon = IdOf("Parts/Icon.frt");
 	const SAssetId64 reticle = IdOf("Parts/Reticle.frt");
-	CStreamableHandle request = world.Assets->LoadPrimary(SPrimaryAssetId { InternPrimaryAlias("TestWeapon"), "Rifle" }, { "UI" });
+	CStreamableHandle request =
+		world.Assets->LoadPrimary(SPrimaryAssetId { InternPrimaryAlias("TestWeapon"), "Rifle" }, { "UI" });
 	CStreamableHandle query = world.Assets->LoadByQuery(SAssetQuery().Where(&SWeapon::Damage, ECompare::Ge, 20));
-	CStreamableHandle sources[] = { world.Assets->LoadPrimary(rifle, { "UI" }), world.Assets->LoadByQuery(SAssetQuery().OfType<SWeapon>()) };
+	CStreamableHandle sources[] = {
+		world.Assets->LoadPrimary(rifle, { "UI" }), world.Assets->LoadByQuery(SAssetQuery().OfType<SWeapon>())
+	};
 	CStreamableHandle combined = CStreamableHandle::Combine(sources);
 	for (CStreamableHandle& source : sources)
 	{
@@ -532,7 +561,8 @@ TEST(RegistryRequestTest, ARequestWaitsForTheScanAndFollowsWhatItsMembersShip)
 	world.WriteCook("Parts/Reticle.frt", {});
 	follows(reticle, Join({ { rifle }, ById({ "Parts/Icon.frt", "Parts/Reticle.frt" }) }));
 	EXPECT_EQ(CountLines(capture, "leaves out ManagerTest.Part:Icon, which the cook does not ship"), 1u);
-	EXPECT_EQ(CountLines(capture, "leaves out ManagerTest.Part:Reticle, which the cook does not ship"), 2u) << "the first request and the combined one";
+	EXPECT_EQ(CountLines(capture, "leaves out ManagerTest.Part:Reticle, which the cook does not ship"), 2u)
+		<< "the first request and the combined one";
 }
 
 // A module that comes back as it went, at once or some frames later. In every frame the catalog knows the rig as the primary
@@ -545,7 +575,9 @@ TEST(RegistryRequestTest, AModuleThatComesBackUnchangedMovesNoMember)
 	CRigModule module(test::TypeDescOf<SRigBefore>());
 	CRequestWorld world;
 	world.WriteParts({ "Badge", "Body" });
-	world.Write("Rigs/Big.frt", "$type: RequestTest.Rig\nPower: 20\nBadge: /Project/Parts/Badge.frt\nBody: /Project/Parts/Body.frt\n");
+	world.Write(
+		"Rigs/Big.frt",
+		"$type: RequestTest.Rig\nPower: 20\nBadge: /Project/Parts/Badge.frt\nBody: /Project/Parts/Body.frt\n");
 	world.Start();
 	const SAssetId64 rig = IdOf("Rigs/Big.frt");
 	const SAssetId64 badge = IdOf("Parts/Badge.frt");
@@ -563,7 +595,8 @@ TEST(RegistryRequestTest, AModuleThatComesBackUnchangedMovesNoMember)
 		EXPECT_TRUE(world.Catalog->GetPrimaryId(rig, name)) << "frame " << frames;
 		EXPECT_EQ(name.Name, "Big");
 		std::vector<SAssetId64> members;
-		EXPECT_TRUE(world.Catalog->ForEachBundleMember(rig, "UI", [&] (SAssetId64 Id) { members.push_back(Id); })) << "frame " << frames;
+		EXPECT_TRUE(world.Catalog->ForEachBundleMember(rig, "UI", [&] (SAssetId64 Id) { members.push_back(Id); }))
+			<< "frame " << frames;
 		EXPECT_EQ(members, (std::vector<SAssetId64> { badge })) << "frame " << frames;
 		EXPECT_EQ(IdsOf(request), (std::vector<SAssetId64> { rig, badge })) << "frame " << frames;
 		EXPECT_EQ(world.RefsOf(badge), 1u) << "frame " << frames;
@@ -604,7 +637,9 @@ TEST(RegistryRequestTest, WhatAModuleBringsBackChangedReachesTheRequestsBeforeAn
 	CRigModule module(test::TypeDescOf<SRigBefore>());
 	CRequestWorld world;
 	world.WriteParts({ "Badge", "Body" });
-	world.Write("Rigs/Big.frt", "$type: RequestTest.Rig\nPower: 20\nBadge: /Project/Parts/Badge.frt\nBody: /Project/Parts/Body.frt\n");
+	world.Write(
+		"Rigs/Big.frt",
+		"$type: RequestTest.Rig\nPower: 20\nBadge: /Project/Parts/Badge.frt\nBody: /Project/Parts/Body.frt\n");
 	world.Write("Rigs/Small.frt", "$type: RequestTest.Rig\nPower: 2\nBadge: /Project/Parts/Badge.frt\n");
 	world.Start();
 	const SAssetId64 big = IdOf("Rigs/Big.frt");
@@ -619,7 +654,9 @@ TEST(RegistryRequestTest, WhatAModuleBringsBackChangedReachesTheRequestsBeforeAn
 	const SAssetQuery strongRigs = SAssetQuery().Where(&SRigAfter::Power, ECompare::Ge, 10);
 	CStreamableHandle query = world.Assets->LoadByQuery(strongRigs);
 	CStreamableHandle live = world.Assets->LoadPrimary(IdOf("Rigs/Small.frt"), { "UI" });
-	CStreamableHandle sources[] = { world.Assets->LoadPrimary(IdOf("Rigs/Small.frt"), { "UI" }), world.Assets->LoadPrimary(big, { "World" }) };
+	CStreamableHandle sources[] = {
+		world.Assets->LoadPrimary(IdOf("Rigs/Small.frt"), { "UI" }), world.Assets->LoadPrimary(big, { "World" })
+	};
 	CStreamableHandle combined = CStreamableHandle::Combine(sources);
 	for (CStreamableHandle& source : sources)
 	{
@@ -637,8 +674,12 @@ TEST(RegistryRequestTest, WhatAModuleBringsBackChangedReachesTheRequestsBeforeAn
 	}));
 	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big }));
 	EXPECT_EQ(IdsOf(live), IdsOf({ "Rigs/Small.frt" }));
-	EXPECT_EQ(IdsOf(combined), Join({ IdsOf({ "Rigs/Small.frt", "Rigs/Big.frt" }), ById({ "Parts/Badge.frt", "Parts/Body.frt" }) }));
-	EXPECT_TRUE(world.IsLoaded(ui) && world.IsLoaded(whole) && world.IsLoaded(query) && world.IsLoaded(live) && world.IsLoaded(combined));
+	EXPECT_EQ(
+		IdsOf(combined),
+		Join({ IdsOf({ "Rigs/Small.frt", "Rigs/Big.frt" }), ById({ "Parts/Badge.frt", "Parts/Body.frt" }) }));
+	EXPECT_TRUE(
+		world.IsLoaded(ui) && world.IsLoaded(whole) && world.IsLoaded(query) && world.IsLoaded(live)
+		&& world.IsLoaded(combined));
 	const TAssetPtr<SRigAfter> rig = query.Get<SRigAfter>();
 	ASSERT_TRUE(rig);
 	EXPECT_EQ(rig->Power, 20);
@@ -664,16 +705,22 @@ TEST(RegistryRequestTest, WhatAdmissionHoldsThroughAReloadIsReadFromTheNewBuilds
 	const SAssetId64 little = IdOf("Rigs/Small.frt");
 	const SAssetId64 badge = IdOf("Parts/Badge.frt");
 	const SAssetId64 weight = IdOf("Parts/Weight.frt");
-	const auto load = [&] (SAssetId64 Id) { return world.Streamable->Request(std::span<const SAssetId64>(&Id, 1u), ELoadPriority::High); };
+	const auto load = [&] (SAssetId64 Id)
+	{
+		return world.Streamable->Request(std::span<const SAssetId64>(&Id, 1u), ELoadPriority::High);
+	};
 	CStreamableHandle filler = load(weight);
 	ASSERT_TRUE(world.RunUntilIdle());
 	ASSERT_EQ(world.StateOf(weight), EAssetState::Ready);
 
 	// A combined request has something to expand only when its sources wait for the scan or, as here, for a module.
 	module.Unload(world);
-	CStreamableHandle query = world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Lt, 3).OrderBy("Grade", false));
+	CStreamableHandle query =
+		world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Lt, 3).OrderBy("Grade", false));
 	CStreamableHandle live = world.Assets->LoadPrimary(big, { "UI" });
-	CStreamableHandle sources[] = { world.Assets->LoadPrimary(big, { "UI" }), world.Assets->LoadPrimary(little, { "UI" }) };
+	CStreamableHandle sources[] = {
+		world.Assets->LoadPrimary(big, { "UI" }), world.Assets->LoadPrimary(little, { "UI" })
+	};
 	CStreamableHandle combined = CStreamableHandle::Combine(sources);
 	for (CStreamableHandle& source : sources)
 	{
@@ -703,7 +750,8 @@ TEST(RegistryRequestTest, WhatAdmissionHoldsThroughAReloadIsReadFromTheNewBuilds
 	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big })) << "the other's grade is 5 now";
 	EXPECT_EQ(IdsOf(live), (std::vector<SAssetId64> { big }));
 	EXPECT_EQ(IdsOf(combined), (std::vector<SAssetId64> { big, little }));
-	ASSERT_TRUE(world.RunUntilIdle([&] { EXPECT_NE(world.StateOf(badge), EAssetState::Ready) << "no request asks for it"; }));
+	ASSERT_TRUE(
+		world.RunUntilIdle([&] { EXPECT_NE(world.StateOf(badge), EAssetState::Ready) << "no request asks for it"; }));
 	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big }));
 	EXPECT_EQ(IdsOf(combined), (std::vector<SAssetId64> { big, little }));
 	EXPECT_TRUE(world.IsLoaded(query) && world.IsLoaded(live) && world.IsLoaded(combined));
@@ -743,10 +791,13 @@ TEST(RegistryRequestTest, WhatWasAskedForAfterAFailedReloadIsReadAgainWhenAModul
 	std::vector<CStreamableHandle> combined;
 	const auto ask = [&]
 	{
-		queries.push_back(world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Lt, 3).OrderBy("Grade", false)));
+		queries.push_back(world.Assets->LoadByQuery(
+			SAssetQuery().Where(&SRigBefore::Grade, ECompare::Lt, 3).OrderBy("Grade", false)));
 		empty.push_back(world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Gt, 100)));
-		CStreamableHandle sources[] = { world.Assets->LoadPrimary(big, { "Spare" }), world.Assets->LoadPrimary(rifle, { "UI" }),
-			world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Eq, 2)) };
+		CStreamableHandle sources[] = {
+			world.Assets->LoadPrimary(big, { "Spare" }), world.Assets->LoadPrimary(rifle, { "UI" }),
+			world.Assets->LoadByQuery(SAssetQuery().Where(&SRigBefore::Grade, ECompare::Eq, 2))
+		};
 		combined.push_back(CStreamableHandle::Combine(sources));
 		for (CStreamableHandle& source : sources)
 		{

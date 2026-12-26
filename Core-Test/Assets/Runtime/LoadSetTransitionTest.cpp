@@ -59,21 +59,23 @@ uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
 	return count;
 }
 
+
 // A pool of the blobs' own, as a GPU pool is: it charges each its size (Sizes, by id) from Finalize to Unload.
 class CGpuLikePool final : public IResidencyPool
 {
 public:
-	[[nodiscard]] FStringLiteral GetName () const override { return "Test.Gpu"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
-	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
-	void TickCpu (const SResidencyContext& /*Context*/) override {}
-	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
-	[[nodiscard]] bool IsIdle () const override { return true; }
+	[[nodiscard]] virtual FStringLiteral GetName () const override { return "Test.Gpu"; }
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] virtual uint64 GetResidentBytes () const override { return Resident; }
+	virtual void TickCpu (const SResidencyContext& /*Context*/) override {}
+	virtual uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] virtual bool IsIdle () const override { return true; }
 
 	uint64 Budget = ~0ull;
 	uint64 Resident = 0u;
 	std::map<uint32, std::pair<HAsset, uint64>> Charges;   // by slot index
 };
+
 
 class CTransitionWorld
 {
@@ -152,13 +154,15 @@ public:
 			{
 				bytes = World.Table.GetResidentBytes(Slot, CpuDataPoolColumn);
 			}
-			else if (const auto it = Gpu->Charges.find(Slot.Index); it != Gpu->Charges.end() && it->second.first == Slot)
+			else if (const auto it = Gpu->Charges.find(Slot.Index);
+				it != Gpu->Charges.end() && it->second.first == Slot)
 			{
 				bytes = it->second.second;
 			}
 			resident += bytes;
 			const bool bReferred = World.CountOf(Slot, ESlotCount::Public) + World.CountOf(Slot, ESlotCount::Private)
-				+ World.CountOf(Slot, ESlotCount::InFlight) != 0u;
+					+ World.CountOf(Slot, ESlotCount::InFlight)
+				!= 0u;
 			referenced += bReferred ? bytes : 0u;
 		});
 		PeakResident = std::max(PeakResident, resident);
@@ -167,13 +171,16 @@ public:
 	}
 
 	[[nodiscard]] HAsset SlotOf (uint32 Number) const { return World.Table.Find(TestId(Number)); }
+
 	// Registered: no slot at all.
 	[[nodiscard]] EAssetState StateOf (uint32 Number) const
 	{
 		const HAsset slot = SlotOf(Number);
 		return World.Table.IsLive(slot) ? World.StateOf(slot) : EAssetState::Registered;
 	}
+
 	[[nodiscard]] uint32 ReadsOf (uint32 Number) { return Reads[World.FileOf(TestId(Number))]; }
+
 	[[nodiscard]] bool Finish (const CLoadSet& Set)
 	{
 		return World.Get().PumpUntil([&]
@@ -191,6 +198,7 @@ public:
 	uint64 PeakReferenced = 0u;
 	uint32 Samples = 0u;
 };
+
 
 constexpr uint32 AssetA = 1u;
 constexpr uint32 AssetB = 2u;
@@ -242,7 +250,8 @@ TEST(LoadSetTransition, TheSharedAssetsStayAndNoChargeExceedsTheLargerSet)
 			EXPECT_TRUE(x.IsEmpty());
 			EXPECT_FALSE(y.IsEmpty());
 			EXPECT_EQ(world.StateOf(AssetA), EAssetState::Registered) << "gone with the call, however young";
-			EXPECT_EQ(world.World.Get().GetStats().EvictionsTotal, evictions + (bGpu ? 0u : 1u)) << "CpuData's count: another pool keeps its own";
+			EXPECT_EQ(world.World.Get().GetStats().EvictionsTotal, evictions + (bGpu ? 0u : 1u))
+				<< "CpuData's count: another pool keeps its own";
 			EXPECT_EQ(world.StateOf(AssetB), EAssetState::Ready);
 			ASSERT_TRUE(world.Finish(y));
 			world.Sample(bGpu ? &gpu : nullptr);
@@ -547,7 +556,12 @@ TEST(LoadSetTransition, AFailureInTheNewSetDoesNotBringTheOldOneBack)
 #if FRT_ASSERTIONS_ENABLED
 namespace
 {
-enum class EPlace : uint8 { Finalize, Wait, ModuleBarrier };
+enum class EPlace : uint8
+{
+	Finalize,
+	Wait,
+	ModuleBarrier
+};
 
 void TransitionInside (EPlace Place)
 {
@@ -584,6 +598,7 @@ void TransitionInside (EPlace Place)
 	}
 }
 }
+
 
 TEST(LoadSetTransitionDeathTest, ItAssertsWhereNothingMayUnload)
 {

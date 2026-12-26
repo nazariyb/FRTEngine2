@@ -40,23 +40,27 @@ enum class EInputActionKind : uint8
 	Axis
 };
 
+
 struct SInputActionData
 {
 	EInputActionKind Kind = EInputActionKind::Button;   // authoritative: a map overrides it only with KindOverride
 };
+
 
 struct SInputActionEntry
 {
 	FString Name;   // the entry's key in the document: what game code asks the evaluator for
 	assets::TAssetRef<SInputActionData> Action;
 	std::optional<EInputActionKind> KindOverride;   // the action's own kind when absent
-	TArray<FString> Bindings;   // one control a line (ParseInputBinding)
+	TArray<FString> Bindings;                       // one control a line (ParseInputBinding)
 };
+
 
 struct SInputActionMapData
 {
 	TArray<SInputActionEntry> Actions;   // in name order, as every keyed array is written
 };
+
 
 // What a player does with one action: this evaluation's answer against the one before.
 struct SInputActionState
@@ -68,11 +72,11 @@ struct SInputActionState
 };
 }
 
+
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::input::EInputActionKind,
 	FRT_ENUM_ENTRY(frt::input::EInputActionKind, Button),
-	FRT_ENUM_ENTRY(frt::input::EInputActionKind, Axis)
-);
+	FRT_ENUM_ENTRY(frt::input::EInputActionKind, Axis));
 
 FRT_DECLARE_TYPE(frt::input::EInputActionKind, "frt.InputActionKind");
 FRT_DECLARE_TYPE(frt::input::SInputActionData, "frt.InputAction");

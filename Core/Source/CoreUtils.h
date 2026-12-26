@@ -1,5 +1,6 @@
 #pragma once
 
+
 template <typename T>
 struct TGuardValue
 {
@@ -12,10 +13,7 @@ struct TGuardValue
 		Variable = TempValue;
 	}
 
-	~TGuardValue ()
-	{
-		Variable = OldValue;
-	}
+	~TGuardValue () { Variable = OldValue; }
 
 private:
 	T& Variable;

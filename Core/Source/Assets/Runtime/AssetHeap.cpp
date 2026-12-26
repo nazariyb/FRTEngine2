@@ -60,12 +60,14 @@ void RemoveBlock (SAssetHeapCounters& Counters, uint64 Bytes, bool bLarge) noexc
 	Counters.VirtualRanges -= bLarge ? 1u : 0u;
 }
 
+
 // A decommitted large range Debug keeps reserved for a while (see the file comment).
 struct SQuarantinedRange
 {
 	void* Base = nullptr;
 	uint64 ReservedBytes = 0u;
 };
+
 
 // One heap's counters, behind its mutex, and Debug's quarantine.
 struct SHeapState
@@ -78,6 +80,7 @@ struct SHeapState
 	std::deque<SQuarantinedRange> Quarantine;
 };
 
+
 // The live blocks of every heap, by data address (the test hooks; tracked after EnableLiveTracking).
 struct SLiveBlock
 {
@@ -85,11 +88,13 @@ struct SLiveBlock
 	uint64 Serial = 0u;
 };
 
+
 struct SLiveTable
 {
 	std::mutex Mutex;
 	std::map<uintptr_t, SLiveBlock> Blocks;
 };
+
 
 SLiveTable& GetLiveTable ()
 {
@@ -101,6 +106,7 @@ std::atomic<bool> GLiveTracking { false };
 std::atomic<uint64> GNextSerial { 1u };
 }
 
+
 struct SAssetHeapBlock::SHeader
 {
 	std::atomic<uint32> RefCount { 1u };
@@ -108,10 +114,11 @@ struct SAssetHeapBlock::SHeader
 	SHeapState* State = nullptr;   // the allocating heap's counters
 	void* Data = nullptr;
 	uint64 Size = 0u;
-	uint64 Serial = 0u;            // nonzero while the block is in the live table
+	uint64 Serial = 0u;   // nonzero while the block is in the live table
 	SAssetHeapTag Tag;
-	bool bLarge = false;           // Data is a range of its own, reserved with Size bytes
+	bool bLarge = false;   // Data is a range of its own, reserved with Size bytes
 };
+
 
 struct CAssetHeap::SImpl
 {
@@ -125,6 +132,7 @@ struct CAssetHeap::SImpl
 		}
 	}
 };
+
 
 namespace
 {
@@ -207,8 +215,8 @@ SAssetHeapBlock::SHeader* AllocateSmall (uint64 Bytes, uint32 Align) noexcept
 {
 	const uint64 allocAlign = Align > alignof(SAssetHeapBlock::SHeader) ? Align : alignof(SAssetHeapBlock::SHeader);
 	const uint64 dataOffset = RoundUp(sizeof(SAssetHeapBlock::SHeader), allocAlign);
-	void* memory = ::operator new(static_cast<size_t>(dataOffset + Bytes), std::align_val_t { static_cast<size_t>(allocAlign) },
-		std::nothrow);
+	void* memory = ::operator new(
+		static_cast<size_t>(dataOffset + Bytes), std::align_val_t { static_cast<size_t>(allocAlign) }, std::nothrow);
 	if (memory == nullptr)
 	{
 		return nullptr;

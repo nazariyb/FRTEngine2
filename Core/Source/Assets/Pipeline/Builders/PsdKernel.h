@@ -50,36 +50,42 @@ enum class EPsdColorMode : uint16
 	Lab = 9,
 };
 
+
 // What ReadPsdInfo read of a file: its header, the version info resource, the layer count and where the composite is.
 struct SPsdInfo
 {
-	uint16 Version = 0u;            // 1 PSD, 2 PSB (the large document format)
-	uint16 Channels = 0u;           // the composite's channels: the colour ones, then alpha and spot channels
+	uint16 Version = 0u;    // 1 PSD, 2 PSB (the large document format)
+	uint16 Channels = 0u;   // the composite's channels: the colour ones, then alpha and spot channels
 	uint32 Width = 0u;
 	uint32 Height = 0u;
-	uint16 Depth = 0u;              // bits per channel
-	uint16 ColorMode = 0u;          // EPsdColorMode's numbers
-	bool bVersionInfo = false;      // image resource 0x0421 is present
-	bool bRealMergedData = true;    // its hasRealMergedData; true without one
-	uint64 LayerSectionOffset = 0u; // the layer and mask section's data, after its length
+	uint16 Depth = 0u;                // bits per channel
+	uint16 ColorMode = 0u;            // EPsdColorMode's numbers
+	bool bVersionInfo = false;        // image resource 0x0421 is present
+	bool bRealMergedData = true;      // its hasRealMergedData; true without one
+	uint64 LayerSectionOffset = 0u;   // the layer and mask section's data, after its length
 	uint64 LayerSectionLength = 0u;
-	int32 LayerCount = 0;           // negative: the first alpha channel is the merged result's transparency
-	uint64 CompositeOffset = 0u;    // the composite: its 2-byte compression, then the data
+	int32 LayerCount = 0;                // negative: the first alpha channel is the merged result's transparency
+	uint64 CompositeOffset = 0u;         // the composite: its 2-byte compression, then the data
 	std::optional<uint16> Compression;   // read when the bytes given reach it (else the caller reads CompositeOffset's two)
 	// Set (non-zero) by a ReadPsdInfo over a prefix that failed only because the prefix ends before what it must read next:
 	// call again with at least the file's first PrefixBytesNeeded bytes (a later field may ask again). 0 for every other failure.
 	uint64 PrefixBytesNeeded = 0u;
 
 	// The colour channels: 1 for Grayscale, 3 otherwise.
-	[[nodiscard]] uint32 GetColorChannels () const noexcept { return ColorMode == static_cast<uint16>(EPsdColorMode::Grayscale) ? 1u : 3u; }
+	[[nodiscard]] uint32 GetColorChannels () const noexcept
+	{
+		return ColorMode == static_cast<uint16>(EPsdColorMode::Grayscale) ? 1u : 3u;
+	}
+
 	// Whether the composite carries the merged result's transparency (a negative layer count, and a channel for it).
 	[[nodiscard]] bool HasMergedAlpha () const noexcept { return LayerCount < 0 && Channels > GetColorChannels(); }
 };
 
+
 // Where ReadPsdInfo gets a PSD's bytes: Length bytes at Offset (ReadPsdInfo checked they lie inside the file), valid until
 // the next call, or an empty optional with OutError saying why they cannot be had. Asked for field by field, at most 12 bytes
 // at a time.
-using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>> (uint64 Offset, uint64 Length, FString& OutError)>;
+using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>>(uint64 Offset, uint64 Length, FString& OutError)>;
 
 /**
  * The header of a PSD file of FileSize bytes through Bytes: the header, the colour mode data's length, the image resources
@@ -98,7 +104,11 @@ using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>> (uint64 Off
  * reaches it. A field past Prefix fails the call with Out.PrefixBytesNeeded set: call again with at least the file's first
  * PrefixBytesNeeded bytes (a later field may ask again; never past the composite's compression field).
  */
-[[nodiscard]] FRT_CORE_API bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out, FString& OutError);
+[[nodiscard]] FRT_CORE_API bool ReadPsdInfo (
+	std::span<const uint8> Prefix,
+	uint64 FileSize,
+	SPsdInfo& Out,
+	FString& OutError);
 
 /**
  * Whether the reader takes Info's composite (decision 10), else false with OutMessage the IMP011 text - one function, so
@@ -115,5 +125,9 @@ using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>> (uint64 Off
  * damaged or cut short (with its offset; every channel the header counts must be in the file, the ones past the planes read
  * too), or an image of more than INT_MAX bytes as RGBA8 (stb's limit).
  */
-[[nodiscard]] FRT_CORE_API bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FString& OutError, bool* bOutUnsupported = nullptr);
+[[nodiscard]] FRT_CORE_API bool DecodePsdComposite (
+	std::span<const uint8> File,
+	STextureImage& Out,
+	FString& OutError,
+	bool* bOutUnsupported = nullptr);
 }

@@ -58,6 +58,7 @@ constexpr EDepFlags UpstreamExclude = EDepFlags::Path;
 	return HasAllFlags(Flags, UpstreamRequire) && !HasAnyFlags(Flags, UpstreamExclude);
 }
 
+
 // A few words hashed as one.
 class CWords
 {
@@ -71,6 +72,7 @@ public:
 		}
 		Words[Count++] = Word;
 	}
+
 	// Short fixed-size bytes (a GUID, a file identity) as words of their own, the last one zero-padded.
 	void AddBytes (std::span<const uint8> Bytes) noexcept
 	{
@@ -81,6 +83,7 @@ public:
 			Add(word);
 		}
 	}
+
 	void AddText (FStringView Text) noexcept { Add(hash::Xxh3_64(Text.AsBytes())); }
 
 	[[nodiscard]] uint64 Hash () const noexcept
@@ -93,6 +96,7 @@ private:
 	uint32 Count = 0u;
 };
 }
+
 
 struct CRegistryCatalog::SImpl
 {
@@ -164,7 +168,8 @@ struct CRegistryCatalog::SImpl
 		{
 			view.ForEachSubEntry(*record, [&] (SRecordId Sub) { Note(IdOf(Sub).Value); });
 		}
-		if (bRecordChanged && id != 0u && (OwnerCompanions.contains(id) || (bAssetRecord && IsUnwatchedFollowedOwner(*record, id))))
+		if (bRecordChanged && id != 0u
+			&& (OwnerCompanions.contains(id) || (bAssetRecord && IsUnwatchedFollowedOwner(*record, id))))
 		{
 			ReadCompanions(id);
 		}
@@ -365,7 +370,8 @@ struct CRegistryCatalog::SImpl
 		std::vector<SRecordId> frontier;
 		for (const SAssetId& root : Roots)
 		{
-			if (const std::optional<SRecordId> record = view.Find(root); record && visited.insert(IdOf(*record).Value).second)
+			if (const std::optional<SRecordId> record = view.Find(root);
+				record && visited.insert(IdOf(*record).Value).second)
 			{
 				frontier.push_back(*record);
 			}
@@ -383,7 +389,8 @@ struct CRegistryCatalog::SImpl
 		{
 			const SRecordId record = frontier.back();
 			frontier.pop_back();
-			view.ForEachReferencer(record, UpstreamRequire, UpstreamExclude, [&] (const SDependencyView& Edge) { reach(Edge.From); });
+			view.ForEachReferencer(
+				record, UpstreamRequire, UpstreamExclude, [&] (const SDependencyView& Edge) { reach(Edge.From); });
 		}
 	}
 
@@ -395,7 +402,8 @@ struct CRegistryCatalog::SImpl
 			// The registry asks for a refresh both when its ring cannot list the window and when no record changed in it (file
 			// rows, problems, a compaction). The ring, asked for this catalog's own window, tells the two apart: a window it
 			// lists names every record that changed - none, for the second.
-			const bool bListed = Registry.ForEachChangeSince(SeenRevision, [&] (const SRecordChange& Change) { NoteRecord(Change.Id, roots); });
+			const bool bListed = Registry.ForEachChangeSince(
+				SeenRevision, [&] (const SRecordChange& Change) { NoteRecord(Change.Id, roots); });
 			bFullCheck = bFullCheck || !bListed;
 		}
 		for (const std::vector<SAssetChange>* list : { &Set.Added, &Set.Modified, &Set.Moved, &Set.Removed })
@@ -479,7 +487,11 @@ struct CRegistryCatalog::SImpl
 
 	// InputsOf's own part of one valid record, its upstreams left out (the whole InputsOf of a record without any), its bundle
 	// members with bBundles; the records its resolved upstream edges reach are added to Upstreams.
-	[[nodiscard]] uint64 OwnInputsOf (SRecordId Record, bool bBundles, std::unordered_map<uint32, uint64>* Owners, std::vector<SRecordId>& Upstreams) const
+	[[nodiscard]] uint64 OwnInputsOf (
+		SRecordId Record,
+		bool bBundles,
+		std::unordered_map<uint32, uint64>* Owners,
+		std::vector<SRecordId>& Upstreams) const
 	{
 		const CRegistryView& view = View();
 		const SRegistryTables& tables = GetTables(view);
@@ -524,11 +536,14 @@ struct CRegistryCatalog::SImpl
 			edge.AddBytes(Edge.TargetId.Guid.Bytes);
 			edge.Add(Edge.TargetId.SubId);
 			edge.Add(Edge.TargetSub);
-			edge.Add(!Edge.To.IsValid() ? 0u
-				: Edge.To.IsSubEntry() ? tables.SubEntries.AssetId64[Edge.To.Value & ~SubEntryBit] : tables.Assets.AssetId64[Edge.To.Value]);
+			edge.Add(
+				!Edge.To.IsValid() ? 0u
+					: Edge.To.IsSubEntry() ? tables.SubEntries.AssetId64[Edge.To.Value & ~SubEntryBit]
+					: tables.Assets.AssetId64[Edge.To.Value]);
 			edge.Add(Edge.FromSub);
-			edge.Add(static_cast<uint64>(Edge.Flags) | (Edge.bRedirected ? 1ull << 32u : 0u) | (Edge.bAmbiguous ? 1ull << 33u : 0u)
-				| (Edge.bCompanion ? 1ull << 34u : 0u));
+			edge.Add(
+				static_cast<uint64>(Edge.Flags) | (Edge.bRedirected ? 1ull << 32u : 0u)
+				| (Edge.bAmbiguous ? 1ull << 33u : 0u) | (Edge.bCompanion ? 1ull << 34u : 0u));
 			edgeSum += edge.Hash();
 			++edgeCount;
 			if (IsUpstreamEdge(Edge.Flags) && Edge.To.IsValid())
@@ -578,7 +593,8 @@ struct CRegistryCatalog::SImpl
 		{
 			words.AddText(Path);
 			SFileData companion;
-			if (const std::optional<uint32> companionRow = view.FindFile(Path); companionRow && view.GetFile(*companionRow, companion))
+			if (const std::optional<uint32> companionRow = view.FindFile(Path);
+				companionRow && view.GetFile(*companionRow, companion))
 			{
 				words.Add(companion.Size);
 				words.Add(static_cast<uint64>(companion.MTime));
@@ -706,7 +722,11 @@ struct CRegistryCatalog::SImpl
 	 * The direct members of Id's bundle, by id, each once: those the cook ships, or with bOmitted the others - a record it
 	 * does not ship, and an id that finds no record. A row is its table. False: no primary asset, or no such bundle.
 	 */
-	bool VisitBundle (SAssetId64 Id, FStringView Bundle, bool bOmitted, TFunctionRef<void (SAssetId64 Member)> Visit) const
+	bool VisitBundle (
+		SAssetId64 Id,
+		FStringView Bundle,
+		bool bOmitted,
+		TFunctionRef<void(SAssetId64 Member)> Visit) const
 	{
 		const CRegistryView& view = View();
 		const std::optional<SRecordId> record = view.Find(Id);
@@ -758,7 +778,8 @@ struct CRegistryCatalog::SImpl
 CRegistryCatalog::CRegistryCatalog (CAssetRegistry& Registry)
 	: Impl(std::make_unique<SImpl>(Registry))
 {
-	Impl->Subscription = Registry.OnAssetsChanged().Add([impl = Impl.get()] (const SAssetChangeSet& Set) { impl->OnChanged(Set); });
+	Impl->Subscription =
+		Registry.OnAssetsChanged().Add([impl = Impl.get()] (const SAssetChangeSet& Set) { impl->OnChanged(Set); });
 }
 
 CRegistryCatalog::~CRegistryCatalog ()
@@ -803,7 +824,9 @@ std::optional<SCatalogEntry> CRegistryCatalog::Find (SAssetId64 Id) const
 	return entry;
 }
 
-void CRegistryCatalog::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const
+void CRegistryCatalog::ForEachHardDependency (
+	SAssetId64 Id,
+	TFunctionRef<void(SAssetId64 Target, bool bRow)> Visit) const
 {
 	const CRegistryView& view = Impl->View();
 	const std::optional<SRecordId> record = view.Find(Id);
@@ -812,7 +835,8 @@ void CRegistryCatalog::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (
 		return;
 	}
 	std::vector<uint64> visited;
-	view.ForEachDependency(*record, EDepFlags::Hard, EDepFlags::EditorOnly | EDepFlags::Build, [&] (const SDependencyView& Edge)
+	view.ForEachDependency(
+		*record, EDepFlags::Hard, EDepFlags::EditorOnly | EDepFlags::Build, [&] (const SDependencyView& Edge)
 	{
 		if (!Edge.To.IsValid())
 		{
@@ -821,7 +845,8 @@ void CRegistryCatalog::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (
 		const bool bRow = (Edge.Flags & EDepFlags::Row) == EDepFlags::Row;
 		const SRecordId target = bRow ? view.GetOwner(Edge.To) : Edge.To;
 		const SAssetId64 targetId = Impl->IdOf(target);
-		if (!targetId.IsValid() || targetId == Id || std::find(visited.begin(), visited.end(), targetId.Value) != visited.end())
+		if (!targetId.IsValid() || targetId == Id
+			|| std::find(visited.begin(), visited.end(), targetId.Value) != visited.end())
 		{
 			return;
 		}
@@ -906,7 +931,7 @@ double CRegistryCatalog::GetNextDeadline () const
 	return seconds < 0.0 ? -1.0 : NowSeconds() + seconds;
 }
 
-void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
+void CRegistryCatalog::DrainChanged (TFunctionRef<void(SAssetId64 Id)> Visit)
 {
 	SImpl& impl = *Impl;
 	// The owners whose companion lists this drain read, the full check's included (WatchClosure): each once, in one view.
@@ -983,12 +1008,17 @@ std::optional<SAssetId> CRegistryCatalog::FindAssetId (SAssetId64 Id) const
 	return data.Id;
 }
 
-bool CRegistryCatalog::ForEachBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+bool CRegistryCatalog::ForEachBundleMember (
+	SAssetId64 Id,
+	FStringView Bundle,
+	TFunctionRef<void(SAssetId64 Member)> Visit) const
 {
 	return Impl->VisitBundle(Id, Bundle, false, Visit);
 }
 
-void CRegistryCatalog::ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const
+void CRegistryCatalog::ForEachPrimary (
+	FStringView Alias,
+	TFunctionRef<void(FStringView Name, SAssetId64 Id)> Visit) const
 {
 	struct SPrimary
 	{
@@ -1018,10 +1048,9 @@ void CRegistryCatalog::ForEachPrimary (FStringView Alias, TFunctionRef<void (FSt
 			primaries.push_back(SPrimary { FString(name).FoldCase(), name, tables.Assets.AssetId64[row] });
 		}
 	}
-	std::sort(primaries.begin(), primaries.end(), [] (const SPrimary& A, const SPrimary& B)
-	{
-		return A.Folded != B.Folded ? A.Folded < B.Folded : A.Id < B.Id;
-	});
+	std::sort(
+		primaries.begin(), primaries.end(),
+		[] (const SPrimary& A, const SPrimary& B) { return A.Folded != B.Folded ? A.Folded < B.Folded : A.Id < B.Id; });
 	for (const SPrimary& primary : primaries)
 	{
 		Visit(primary.Name, SAssetId64 { primary.Id });
@@ -1038,7 +1067,8 @@ bool CRegistryCatalog::GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const
 	}
 	const SRegistryTables& tables = GetTables(view);
 	const FStringView name = GetPrimaryName(view, *record);
-	const std::optional<uint32> alias = FindPrimaryAlias(GetPrimaryAlias(tables.Assets.AssetType[record->Value], tables.Assets.Type[record->Value]));
+	const std::optional<uint32> alias =
+		FindPrimaryAlias(GetPrimaryAlias(tables.Assets.AssetType[record->Value], tables.Assets.Type[record->Value]));
 	if (name.IsEmpty() || !alias)
 	{
 		return false;
@@ -1053,7 +1083,10 @@ const SCatalogView* CRegistryCatalog::GetView () const
 	return Impl->DevView.GetView();
 }
 
-void CRegistryCatalog::ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const
+void CRegistryCatalog::ForEachOmittedBundleMember (
+	SAssetId64 Id,
+	FStringView Bundle,
+	TFunctionRef<void(SAssetId64 Member)> Visit) const
 {
 	(void)Impl->VisitBundle(Id, Bundle, true, Visit);
 }

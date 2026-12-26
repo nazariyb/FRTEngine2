@@ -65,11 +65,12 @@ namespace frt
 {
 using assets::CStreamableManager;
 
+
 struct CAssetStage::SImpl
 {
 	SAssetStageDesc Desc;
-	bool bStartUpRan = false;     // StartUp was called (whatever its result): ShutDown has something to undo
-	bool bRunning = false;        // StartUp succeeded and ShutDown has not run
+	bool bStartUpRan = false;   // StartUp was called (whatever its result): ShutDown has something to undo
+	bool bRunning = false;      // StartUp succeeded and ShutDown has not run
 	bool bShutDown = false;
 	bool bExitUnloaded = false;   // UnloadGameModuleForExit ran
 	bool bExitLinePrinted = false;
@@ -122,7 +123,7 @@ struct CAssetStage::SImpl
 	std::unordered_set<FString> ReportedLeaks;
 	// M9a decision 44: an armed module-reload line (ArmModuleReloadLine), printed by the Pump that finds its frames rendered.
 	std::optional<SAssetStageFigures> PendingReload;
-	TUniqueFunction<uint64 ()> PendingReloadUpdates;
+	TUniqueFunction<uint64()> PendingReloadUpdates;
 	uint64 PendingReloadBase = 0u;
 
 	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged;
@@ -133,15 +134,18 @@ struct CAssetStage::SImpl
 	uint32 PumpsSinceArmed = 0u;
 	std::unordered_map<uint64, assets::EAssetTypeIndex> Published;
 
+
 	// Decision 25's transient builds (UpdateTransientBuilds), by the document's main id.
 	struct STransientDocument
 	{
-		uint64 Revision = 0u;            // the document's revision last looked at
-		bool bBuilt = false;             // a transient build of it was asked for
-		hash::SContentHash FileHash;     // the registry's hash of its file at the last build
+		uint64 Revision = 0u;          // the document's revision last looked at
+		bool bBuilt = false;           // a transient build of it was asked for
+		hash::SContentHash FileHash;   // the registry's hash of its file at the last build
 	};
+
+
 	std::unordered_map<uint64, STransientDocument> TransientDocuments;
-	uint64 TransientRevision = 0u;       // the stage's own revisions, one per RunTransient: always newer
+	uint64 TransientRevision = 0u;   // the stage's own revisions, one per RunTransient: always newer
 	uint64 TransientRegistryRevision = ~0ull;
 
 	// Waits for what follows a complete scan and a module's load: the records' computed tags, which this thread gives them,
@@ -172,6 +176,7 @@ struct CAssetStage::SImpl
 	}
 };
 
+
 namespace
 {
 // IsIdle's dev half (§8.10, decision 52): the registry's initial scan is done - a quiesced registry counts as done, its
@@ -193,6 +198,7 @@ bool IsPipelineIdle (void* User)
 	return true;
 }
 
+
 // The [Assets] keys of decision 38 (and M8 decision 35's GPU keys), read once at StartUp.
 struct SAssetKeys
 {
@@ -204,6 +210,7 @@ struct SAssetKeys
 	assets::SGpuResidencyDesc Gpu;
 };
 
+
 SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 {
 	SAssetKeys keys;
@@ -214,8 +221,10 @@ SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 	// [Assets] section); the renderer hands them to the GpuTextures pool at its attach.
 	const assets::SGpuResidencyDesc defaults;
 	keys.Gpu.UploadBudgetMB = Config.Get("Assets", "UploadBudgetMB", defaults.UploadBudgetMB);
-	keys.Gpu.DeterministicGpuBudgetMB = Config.Get("Assets", "DeterministicGpuBudgetMB", defaults.DeterministicGpuBudgetMB);
-	keys.Gpu.GpuTextureShare = std::clamp(Config.Get("Assets", "GpuTextureShare", defaults.GpuTextureShare), 0.0f, 1.0f);
+	keys.Gpu.DeterministicGpuBudgetMB =
+		Config.Get("Assets", "DeterministicGpuBudgetMB", defaults.DeterministicGpuBudgetMB);
+	keys.Gpu.GpuTextureShare =
+		std::clamp(Config.Get("Assets", "GpuTextureShare", defaults.GpuTextureShare), 0.0f, 1.0f);
 	keys.Gpu.IoStagingMB = Config.Get("Assets", "IoStagingMB", defaults.IoStagingMB);
 	// M9b decision 16: the GpuGeometry pool's BLAS builds per Update (0: unlimited), which reaches the pool at its attach.
 	keys.Gpu.BlasBuildsPerFrame = Config.Get("Assets", "BlasBuildsPerFrame", defaults.BlasBuildsPerFrame);
@@ -275,12 +284,17 @@ void LogToolLine (FStringView Tool)
 	const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus(Tool);
 	if (status.bAvailable)
 	{
-		log::Info(log::Assets, "tools: {} {} {}", Tool, status.Exe,
-			status.Identity.has_value() ? status.Identity->Version : FString("(its version is learnt at its first export)"));
+		log::Info(
+			log::Assets, "tools: {} {} {}", Tool, status.Exe,
+			status.Identity.has_value()
+				? status.Identity->Version
+				: FString("(its version is learnt at its first export)"));
 	}
 	else
 	{
-		log::Info(log::Assets, "tools: {} unavailable ({}): {}", Tool, FormatDiagnosticCode(assets::Imp010), assets::DescribeToolUnavailable(status));
+		log::Info(
+			log::Assets, "tools: {} unavailable ({}): {}", Tool, FormatDiagnosticCode(assets::Imp010),
+			assets::DescribeToolUnavailable(status));
 	}
 }
 
@@ -313,8 +327,9 @@ void WatchToolAvailability (CAssetStage::SImpl& Stage)
 		for (const FString& importer : Stage.PendingLabels->GetImportersOf(Tool))
 		{
 			const uint32 files = Stage.Registry->RequestAnalyzeImporter(importer.View());
-			log::Info(log::Assets, "tools: {} is {} now: {} file(s) of {} analyzed again", Tool, bAvailable ? "available" : "unavailable", files,
-				importer);
+			log::Info(
+				log::Assets, "tools: {} is {} now: {} file(s) of {} analyzed again", Tool,
+				bAvailable ? "available" : "unavailable", files, importer);
 		}
 	});
 }
@@ -331,10 +346,12 @@ void LogTexturesLine (CAssetStage::SImpl& Stage)
 	Stage.bTexturesLinePrinted = true;
 	const assets::STexturePoolStats stats = pool->GetStats();
 	constexpr double MiB = 1024.0 * 1024.0;
-	log::Info(log::Assets, "textures: claimed {} (distinct), published {} (distinct), replaced {}, failed {}, issue-order breaks {}, claim-order "
-		"breaks {}, uploaded {:.1f} MiB, peak staging {:.1f} MiB", stats.Claimed, stats.Published, stats.Replaced, stats.Failed,
-		stats.IssueOrderBreaks, stats.ClaimOrderBreaks, static_cast<double>(stats.UploadedBytes) / MiB,
-		static_cast<double>(stats.PeakStagingBytes) / MiB);
+	log::Info(
+		log::Assets,
+		"textures: claimed {} (distinct), published {} (distinct), replaced {}, failed {}, issue-order breaks {}, claim-order "
+		"breaks {}, uploaded {:.1f} MiB, peak staging {:.1f} MiB",
+		stats.Claimed, stats.Published, stats.Replaced, stats.Failed, stats.IssueOrderBreaks, stats.ClaimOrderBreaks,
+		static_cast<double>(stats.UploadedBytes) / MiB, static_cast<double>(stats.PeakStagingBytes) / MiB);
 }
 #endif
 
@@ -352,12 +369,16 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 	const assets::IGeometryPool* const pool = assets::GetInstalledGeometryPool();
 	const assets::SGeometryPoolStats stats = pool != nullptr ? pool->GetStats() : assets::SGeometryPoolStats {};
 	constexpr double MiB = 1024.0 * 1024.0;
-	log::Info(log::Assets, "geometry: used {} (cooked {}, transient {}), published {}, replaced {}, released {} (lru {}), kept {:.1f} MiB, uploaded "
+	log::Info(
+		log::Assets,
+		"geometry: used {} (cooked {}, transient {}), published {}, replaced {}, released {} (lru {}), kept {:.1f} MiB, uploaded "
 		"{:.1f} MiB, wait {:.1f} ms total, {:.1f} ms max, blas built {} (cooked {}, deferred {}), compacted {}, blas {:.1f} MiB, imports {}, heaps "
-		"{} ({:.1f} MiB placed)", stats.Used, stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released,
-		stats.LruReleases, static_cast<double>(stats.KeptBytes) / MiB, static_cast<double>(stats.UploadedBytes) / MiB, stats.WaitMsTotal,
-		stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted, static_cast<double>(stats.BlasBytes) / MiB,
-		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
+		"{} ({:.1f} MiB placed)",
+		stats.Used, stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released,
+		stats.LruReleases, static_cast<double>(stats.KeptBytes) / MiB, static_cast<double>(stats.UploadedBytes) / MiB,
+		stats.WaitMsTotal, stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted,
+		static_cast<double>(stats.BlasBytes) / MiB, assets::GetModelImportsCount(), stats.Heaps,
+		static_cast<double>(stats.PlacedBytes) / MiB);
 }
 
 // The synchronous loads of the whole run, once per stage while its manager is still there, in every configuration (so a packaged
@@ -375,8 +396,9 @@ void LogSyncLoadsLine (const CStreamableManager& Manager, const CStreamableManag
 	{
 		names.AppendFormat("{}{}", names.IsEmpty() ? "" : ", ", name);
 	}
-	log::Info(log::Assets, "sync loads: gameplay {}, phases {} in {:.1f} ms ({})", Manager.GetStats().SyncLoadsInGameplay, phases.Count,
-		phases.Seconds * 1000.0, names);
+	log::Info(
+		log::Assets, "sync loads: gameplay {}, phases {} in {:.1f} ms ({})", Manager.GetStats().SyncLoadsInGameplay,
+		phases.Count, phases.Seconds * 1000.0, names);
 }
 
 // M9a decision 23's honest CPU total for the exit line: every slot's CPU charge, whatever its pool, which from M9b is the
@@ -459,8 +481,10 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	Stage.Lifecycle->bLive = true;
 	Stage.Lifecycle->bRepairs = !request.bReadOnly;   // what this host asks for; the claim below settles it
 	registry.Lifecycle = Stage.Lifecycle.get();
-	if (engine != nullptr && assets::ClaimsEngineOwnership(assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root,
-		config.Get("Assets", "EngineWritable", false)), registry.Lifecycle))
+	if (engine != nullptr
+		&& assets::ClaimsEngineOwnership(
+			assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root, config.Get("Assets", "EngineWritable", false)),
+			registry.Lifecycle))
 	{
 		request.EngineRoot = engine->OwnerRoot;
 	}
@@ -472,21 +496,27 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	if (assets::IsMigrationGateOn(config))
 	{
 		bool bNewerEngine = false;
-		if (const std::optional<SDiagnostic> gap = assets::FindMigrationGap(request.Root, "/Project", false, &bNewerEngine))
+		if (const std::optional<SDiagnostic> gap =
+			assets::FindMigrationGap(request.Root, "/Project", false, &bNewerEngine))
 		{
 			Stage.MigrationNotice = gap->Message;
 			Stage.bMigrationNoticeOfNewerEngine = bNewerEngine;
-			log::Error(log::Assets, "MIG001 {}: this {} opens it read-only", gap->Message, Stage.Desc.bAssetWriter ? "editor" : "host");
+			log::Error(
+				log::Assets, "MIG001 {}: this {} opens it read-only", gap->Message,
+				Stage.Desc.bAssetWriter ? "editor" : "host");
 			config.SetOverride("Assets", "ReadOnly", "1");
 			request.bReadOnly = true;
 			if (Stage.Desc.bAssetWriter)
 			{
-				Stage.TitleSuffix += bNewerEngine ? " (read-only: content of a newer engine, MIG001)" : " (read-only: content behind the engine, MIG001)";
+				Stage.TitleSuffix += bNewerEngine
+					? " (read-only: content of a newer engine, MIG001)"
+					: " (read-only: content behind the engine, MIG001)";
 			}
 		}
 		else if (!request.EngineRoot.empty())
 		{
-			if (const std::optional<SDiagnostic> engineGap = assets::FindMigrationGap(request.EngineRoot, "/Engine", true))
+			if (const std::optional<SDiagnostic> engineGap =
+				assets::FindMigrationGap(request.EngineRoot, "/Engine", true))
 			{
 				log::Warning(log::Assets, "MIG001 {}: /Engine stays read-only for this editor", engineGap->Message);
 				request.EngineRoot.clear();
@@ -501,7 +531,8 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	if (!request.bReadOnly)
 	{
 		request.Mounts = &mounts;
-		request.DetectProviders = [&Stage, &rollProviders, &mounts] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
+		request.DetectProviders =
+			[&Stage, &rollProviders, &mounts] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
 		{
 			if (Stage.VcsProviders == nullptr)
 			{
@@ -513,30 +544,36 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 		};
 	}
 	assets::SAssetOwnership ownership = assets::ClaimAssetOwnership(request);
-	const std::vector<FString> unfinished = assets::DescribeUnfinishedOperations(request, ownership, ownership.IsWriter()
-		&& registry.Lifecycle != nullptr && registry.Lifecycle->bRepairs);
+	const std::vector<FString> unfinished = assets::DescribeUnfinishedOperations(
+		request, ownership, ownership.IsWriter() && registry.Lifecycle != nullptr && registry.Lifecycle->bRepairs);
 	switch (ownership.Role)
 	{
-	case assets::EOwnerRole::Writer:
-		Stage.AssetOwnerLock = std::make_unique<platform::CExclusiveFileLock>(std::move(*ownership.Root.Lock));
-		registry.bWriter = true;
-		break;
-	case assets::EOwnerRole::Guest:
-		log::Info(log::Assets, "{} owns /Project: this editor runs as a read-only guest (Safety.GuestProcesses) and writes no registry "
-			"files or metas", ownership.Root.Owner);
-		Stage.TitleSuffix += " (read-only guest)";
-		Stage.Lifecycle->Owner = ownership.Root.Owner;   // its META001 names the process that creates the meta (§5.9)
-		break;
-	case assets::EOwnerRole::Refused:
-		Stage.StartUpError = FString::Format("{} owns /Project.\n\nClose it, or set Safety.GuestProcesses: true in the project's "
-			"Config/Assets.yml to open it read-only beside it.", ownership.Root.Owner);
-		log::Error(log::Assets, "{} owns /Project: this editor does not start", ownership.Root.Owner);
-		return false;
-	case assets::EOwnerRole::Failed:
-		log::Warning(log::Assets, "cannot take the writer lock of /Project ({}): this editor writes no registry files", ownership.Root.Error);
-		break;
-	case assets::EOwnerRole::ReadOnly:
-		break;
+		case assets::EOwnerRole::Writer:
+			Stage.AssetOwnerLock = std::make_unique<platform::CExclusiveFileLock>(std::move(*ownership.Root.Lock));
+			registry.bWriter = true;
+			break;
+		case assets::EOwnerRole::Guest:
+			log::Info(
+				log::Assets,
+				"{} owns /Project: this editor runs as a read-only guest (Safety.GuestProcesses) and writes no registry "
+				"files or metas",
+				ownership.Root.Owner);
+			Stage.TitleSuffix += " (read-only guest)";
+			Stage.Lifecycle->Owner = ownership.Root.Owner;   // its META001 names the process that creates the meta (§5.9)
+			break;
+		case assets::EOwnerRole::Refused:
+			Stage.StartUpError = FString::Format(
+				"{} owns /Project.\n\nClose it, or set Safety.GuestProcesses: true in the project's "
+				"Config/Assets.yml to open it read-only beside it.",
+				ownership.Root.Owner);
+			log::Error(log::Assets, "{} owns /Project: this editor does not start", ownership.Root.Owner);
+			return false;
+		case assets::EOwnerRole::Failed:
+			log::Warning(
+				log::Assets, "cannot take the writer lock of /Project ({}): this editor writes no registry files",
+				ownership.Root.Error);
+			break;
+		case assets::EOwnerRole::ReadOnly: break;
 	}
 	for (const FString& line : unfinished)
 	{
@@ -549,9 +586,11 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	}
 	else if (!request.EngineRoot.empty() && registry.bWriter)
 	{
-		log::Info(log::Assets, "{}: /Engine stays read-only for this editor", ownership.Engine.Owner.IsEmpty()
-			? FString::Format("cannot take the writer lock of /Engine ({})", ownership.Engine.Error)
-			: FString::Format("{} owns /Engine", ownership.Engine.Owner));
+		log::Info(
+			log::Assets, "{}: /Engine stays read-only for this editor",
+			ownership.Engine.Owner.IsEmpty()
+				? FString::Format("cannot take the writer lock of /Engine ({})", ownership.Engine.Error)
+				: FString::Format("{} owns /Engine", ownership.Engine.Owner));
 	}
 	// The writer's providers, one per mount (/Engine's too, which engine-owner mode repairs): already detected for the
 	// roll-forward, or detected on a worker now and handed to the repairs as each arrives (CAssetRepairs::SetProvider; every
@@ -569,15 +608,16 @@ bool StartProjectRegistry (CAssetStage::SImpl& Stage)
 	if (bDetectProviders)
 	{
 		Stage.VcsProviders = std::make_unique<assets::CVcsProviderSet>();
-		Stage.VcsProviders->DetectAsync(*Stage.Desc.Pool, mounts, {}, Stage.Lifecycle->Settings.VcsProvider,
+		Stage.VcsProviders->DetectAsync(
+			*Stage.Desc.Pool, mounts, {}, Stage.Lifecycle->Settings.VcsProvider,
 			[&Stage] (assets::MountId Mount, assets::IVcsProvider* Provider)
+		{
+			// The registry may have gone first (ShutDown); the providers outlive it either way.
+			if (Stage.Registry != nullptr && Stage.Registry->GetRepairs() != nullptr)
 			{
-				// The registry may have gone first (ShutDown); the providers outlive it either way.
-				if (Stage.Registry != nullptr && Stage.Registry->GetRepairs() != nullptr)
-				{
-					Stage.Registry->GetRepairs()->SetProvider(Mount, Provider);
-				}
-			});
+				Stage.Registry->GetRepairs()->SetProvider(Mount, Provider);
+			}
+		});
 	}
 	return true;
 }
@@ -620,7 +660,8 @@ void StartEngineRegistry (CAssetStage::SImpl& Stage)
 // through a loose chunk source.
 bool MountCook (CAssetStage::SImpl& Stage)
 {
-	const std::filesystem::path content = !Stage.Desc.CookedContentDir.empty() ? Stage.Desc.CookedContentDir
+	const std::filesystem::path content = !Stage.Desc.CookedContentDir.empty()
+		? Stage.Desc.CookedContentDir
 		: platform::GetExecutablePath().parent_path() / "Content";
 	Stage.Cooked = std::make_unique<assets::CCookedRegistry>();
 	SDiagnostic error;
@@ -629,7 +670,8 @@ bool MountCook (CAssetStage::SImpl& Stage)
 		std::error_code ec;
 		const std::filesystem::path file = content / assets::CookedRegistryFileName.ToPath();
 		Stage.StartUpError = !std::filesystem::exists(file, ec)
-			? FString::Format("No cooked registry at {}: this build reads cooked data only. Make a package with FRT.bat package.",
+			? FString::Format(
+				"No cooked registry at {}: this build reads cooked data only. Make a package with FRT.bat package.",
 				FString::FromPath(file))
 			: FString::Format("{} {}: {}", FormatDiagnosticCode(error.Code), error.Subject, error.Message);
 		log::Error(log::Assets, "{}", Stage.StartUpError);
@@ -659,9 +701,13 @@ bool MountCookedSlots (CAssetStage::SImpl& Stage)
 		Out.AssetType = assetType != nullptr ? assetType->AssetType : assets::EAssetTypeIndex::Invalid;
 		Out.Type = type != nullptr ? type->Type : reflect::InvalidTypeId;
 		Out.RowType = rowType != nullptr ? rowType->Type : reflect::InvalidTypeId;
-		const assets::IAssetType* runtime = Out.AssetType != assets::EAssetTypeIndex::Invalid && types.IsValid(Out.AssetType)
-			? types.Get(Out.AssetType).Runtime : nullptr;
-		Out.Payload = runtime != nullptr ? runtime->GetPlaceholder(assets::EPlaceholder::Loading, Out.Type, Out.RowType) : nullptr;
+		const assets::IAssetType* runtime =
+			Out.AssetType != assets::EAssetTypeIndex::Invalid && types.IsValid(Out.AssetType)
+				? types.Get(Out.AssetType).Runtime
+				: nullptr;
+		Out.Payload = runtime != nullptr
+			? runtime->GetPlaceholder(assets::EPlaceholder::Loading, Out.Type, Out.RowType)
+			: nullptr;
 		Out.DebugName = cooked.GetDebugNameOf(Index);
 		closure.clear();
 		for (const reflect::TypeId reflected : { Out.Type, Out.RowType })
@@ -772,9 +818,12 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	{
 		if (s.Desc.Ddc == nullptr)
 		{
-			log::Warning(log::Assets, "no derived-data cache: data assets, tables and raw files cannot build, and every load of them fails");
+			log::Warning(
+				log::Assets,
+				"no derived-data cache: data assets, tables and raw files cannot build, and every load of them fails");
 		}
-		auto source = std::make_unique<assets::CDdcChunkSource>(s.Desc.Ddc != nullptr ? s.Desc.Ddc->GetRoot() : std::filesystem::path());
+		auto source = std::make_unique<assets::CDdcChunkSource>(
+			s.Desc.Ddc != nullptr ? s.Desc.Ddc->GetRoot() : std::filesystem::path());
 		s.DdcSource = source.get();
 		s.ChunkSource = std::move(source);
 	}
@@ -815,7 +864,8 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	s.bSlotTableStarted = true;
 	if (s.Cooked != nullptr && !MountCookedSlots(s))
 	{
-		s.StartUpError = FString::Format("the slot table cannot hold the {} records of the cook", s.Cooked->GetRecordCount());
+		s.StartUpError =
+			FString::Format("the slot table cannot hold the {} records of the cook", s.Cooked->GetRecordCount());
 		log::Error(log::Assets, "{}", s.StartUpError);
 		return false;
 	}
@@ -840,8 +890,11 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	// backend refuses the larger writes and their textures fail (decision 17). A host with a GPU pool says so once.
 	if (keys.Gpu.IoStagingMB < 16u)
 	{
-		log::Warning(log::Assets, "[Assets] IoStagingMB={} is below 16: a texture write larger than {} MiB (a chunk may be 16 MiB) is refused and "
-			"its texture fails", keys.Gpu.IoStagingMB, keys.Gpu.IoStagingMB);
+		log::Warning(
+			log::Assets,
+			"[Assets] IoStagingMB={} is below 16: a texture write larger than {} MiB (a chunk may be 16 MiB) is refused and "
+			"its texture fails",
+			keys.Gpu.IoStagingMB, keys.Gpu.IoStagingMB);
 	}
 #endif
 	assets::SAssetManagerDesc front;
@@ -863,8 +916,9 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 #endif
 	s.StartReads = s.Dispatcher->GetStats().GroupsIssued;
 
-	log::Info(log::Assets, "stage: backend={} target={} source={}", s.Backend->GetName(), assets::GetTargetDesc(s.Desc.Target).Name,
-		s.Desc.Mode == EAssetStageMode::Dev ? "ddc" : "loose");
+	log::Info(
+		log::Assets, "stage: backend={} target={} source={}", s.Backend->GetName(),
+		assets::GetTargetDesc(s.Desc.Target).Name, s.Desc.Mode == EAssetStageMode::Dev ? "ddc" : "loose");
 	s.bRunning = true;
 	return true;
 }
@@ -929,7 +983,8 @@ void CAssetStage::Pump (uint64 Frame)
 		{
 			const assets::EAssetState state = table.GetState(Slot);
 			const assets::EAssetTypeIndex type = table.GetAssetType(Slot);
-			if ((state != assets::EAssetState::Ready && state != assets::EAssetState::Cached) || table.Find(table.GetId64(Slot)) == Slot
+			if ((state != assets::EAssetState::Ready && state != assets::EAssetState::Cached)
+				|| table.Find(table.GetId64(Slot)) == Slot
 				|| (type != assets::EAssetTypeIndex::Model && type != assets::EAssetTypeIndex::Mesh))
 			{
 				return;
@@ -939,9 +994,11 @@ void CAssetStage::Pump (uint64 Frame)
 			++transients;
 		});
 		const assets::SStreamingStats stats = s.Manager->GetStats();
-		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}, model {}, mesh {}), failed {}, sync loads {}",
-			Frame, s.Published.size() - unknown + transients, data, raw, material, texture, model, mesh, stats.FailedTotal,
-			stats.SyncLoadsInGameplay);
+		log::Info(
+			log::Assets,
+			"idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}, model {}, mesh {}), failed {}, sync loads {}",
+			Frame, s.Published.size() - unknown + transients, data, raw, material, texture, model, mesh,
+			stats.FailedTotal, stats.SyncLoadsInGameplay);
 		s.bIdleLineLogged = true;
 		s.Published = {};
 	}
@@ -1007,11 +1064,12 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 		}
 	});
 	Module.Unload();
-	const auto released = std::count_if(loaded.begin(), loaded.end(), [&] (assets::HAsset Slot)
-	{
-		return table.GetState(Slot) == assets::EAssetState::Unbound;
-	});
-	log::Info(log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", released, leaked, ChargedMiB(*s.Manager));
+	const auto released = std::count_if(
+		loaded.begin(), loaded.end(),
+		[&] (assets::HAsset Slot) { return table.GetState(Slot) == assets::EAssetState::Unbound; });
+	log::Info(
+		log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", released, leaked,
+		ChargedMiB(*s.Manager));
 	s.bExitLinePrinted = true;
 #endif
 }
@@ -1073,7 +1131,8 @@ void CAssetStage::ShutDown ()
 			table.ForEachLive([&] (assets::HAsset Slot)
 			{
 				const assets::EAssetState state = table.GetState(Slot);
-				if ((state == assets::EAssetState::Ready || state == assets::EAssetState::Cached) && IsGameSlot(table, Slot))
+				if ((state == assets::EAssetState::Ready || state == assets::EAssetState::Cached)
+					&& IsGameSlot(table, Slot))
 				{
 					++gamePayloads;
 				}
@@ -1083,7 +1142,9 @@ void CAssetStage::ShutDown ()
 		(void)s.Dispatcher->DrainCompletions([] (assets::SIoGroupResult&) {});
 		if (!s.bExitLinePrinted)
 		{
-			log::Info(log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", gamePayloads, leaked, chargedMiB);
+			log::Info(
+				log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", gamePayloads,
+				leaked, chargedMiB);
 			s.bExitLinePrinted = true;
 		}
 		LogSyncLoadsLine(*s.Manager, engine);
@@ -1114,14 +1175,20 @@ void CAssetStage::ShutDown ()
 		const assets::SBuildServiceCounters counters = s.BuildService->GetCounters();
 		if (s.DdcVerifyPercent > 0.0f)
 		{
-			log::Info(log::Assets, "ddc verify: {} checked, {} differed (BUILD002)", counters.VerifyChecks, counters.VerifyMismatches);
+			log::Info(
+				log::Assets, "ddc verify: {} checked, {} differed (BUILD002)", counters.VerifyChecks,
+				counters.VerifyMismatches);
 		}
 		// M8 decision 31: the state hits of the main thread's fast path told from the worker path's, and the images the
 		// texture kernel decoded in this process (the builder's decodes: a warm run decodes none). M9a decision 44: the
 		// Translate runs (P9's counter: a warm run translates nothing) and the process's Assimp imports (decision 18).
-		log::Info(log::Assets, "builds: {} run, {} ddc hits, {} state hits ({} main thread), {} state appends, {} images decoded, {} translated, {} "
-			"imports", counters.Builds, counters.DdcHits, counters.StateHits + counters.WorkerStateHits, counters.StateHits, counters.StateAppends,
-			assets::GetImagesDecodedCount(), counters.Translated, assets::GetModelImportsCount());
+		log::Info(
+			log::Assets,
+			"builds: {} run, {} ddc hits, {} state hits ({} main thread), {} state appends, {} images decoded, {} translated, {} "
+			"imports",
+			counters.Builds, counters.DdcHits, counters.StateHits + counters.WorkerStateHits, counters.StateHits,
+			counters.StateAppends, assets::GetImagesDecodedCount(), counters.Translated,
+			assets::GetModelImportsCount());
 	}
 	s.PendingLabels.reset();   // its hook is the service's
 	s.BuildService.reset();
@@ -1130,8 +1197,9 @@ void CAssetStage::ShutDown ()
 	assets::CExternalTools& tools = assets::CExternalTools::Get();
 	tools.Shutdown();
 	const assets::SExternalToolCounters toolCounters = tools.GetCounters();
-	log::Info(log::Assets, "tools: located {} started {} exports {} retries {} kills {}", toolCounters.Locates, toolCounters.Starts,
-		toolCounters.Exports, toolCounters.Retries, toolCounters.Kills);
+	log::Info(
+		log::Assets, "tools: located {} started {} exports {} retries {} kills {}", toolCounters.Locates,
+		toolCounters.Starts, toolCounters.Exports, toolCounters.Retries, toolCounters.Kills);
 #endif
 	s.Dispatcher.reset();
 	s.DdcSource = nullptr;
@@ -1271,7 +1339,7 @@ void CAssetStage::SetDeterministic (bool bEnabled, uint32 LatencyFrames)
 	}
 }
 
-void CAssetStage::SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook)
+void CAssetStage::SetDirtyDocumentsHook (TUniqueFunction<void()> Hook)
 {
 	if (Impl->bRunning)
 	{
@@ -1315,9 +1383,12 @@ SAssetStageFigures CAssetStage::GetFigures () const
 void CAssetStage::SImpl::SettleRecords (assets::CAssetRegistry& ProjectRegistry) const
 {
 	std::vector<FString> pending;
-	if (Manager->IsInitialScanComplete() && !ProjectRegistry.IsQuiesced() && !ProjectRegistry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	if (Manager->IsInitialScanComplete() && !ProjectRegistry.IsQuiesced()
+		&& !ProjectRegistry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
 	{
-		log::Error(log::Assets, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags",
+		log::Error(
+			log::Assets,
+			"{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags",
 			pending.size(), pending.front());
 	}
 }
@@ -1353,14 +1424,17 @@ double CAssetStage::WaitBeforeBuildWorld ()
 				break;
 			}
 			const assets::SAssetRegistryCounters& counters = registry->GetCounters();
-			log::Info(log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
+			log::Info(
+				log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
 		}
 	}
 	s.SettleRecords(*registry);
 	const double waited = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	const assets::SInitialScanReport& report = registry->GetInitialScanReport();
-	log::Info(log::Assets, "initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})", report.Files,
-		report.Records, report.TotalMs, waited, report.Analyzed, report.Hashed);
+	log::Info(
+		log::Assets,
+		"initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})",
+		report.Files, report.Records, report.TotalMs, waited, report.Analyzed, report.Hashed);
 	return waited;
 }
 
@@ -1376,12 +1450,18 @@ void CAssetStage::LogModuleReload (const SAssetStageFigures& Before, uint32 Fram
 	uint32 revived = 0u;
 	for (const assets::HAsset slot : Before.ResidentSlots)
 	{
-		revived += std::find(after.ResidentSlots.begin(), after.ResidentSlots.end(), slot) != after.ResidentSlots.end() ? 1u : 0u;
+		revived += std::find(after.ResidentSlots.begin(), after.ResidentSlots.end(), slot) != after.ResidentSlots.end()
+			? 1u
+			: 0u;
 	}
-	log::Info("module", "reload: resident {} -> {}, builds {}, reads {}, imports {}, cooked mesh uploads {}, cooked blas builds {}, transient "
-		"meshes {}, slots revived {}, frames {}", Before.Resident, after.Resident, delta(after.Builds, Before.Builds),
-		delta(after.Reads, Before.Reads), delta(after.Imports, Before.Imports), delta(after.CookedMeshUploads, Before.CookedMeshUploads),
-		delta(after.CookedBlasBuilds, Before.CookedBlasBuilds), delta(after.TransientMeshes, Before.TransientMeshes), revived, Frames);
+	log::Info(
+		"module",
+		"reload: resident {} -> {}, builds {}, reads {}, imports {}, cooked mesh uploads {}, cooked blas builds {}, transient "
+		"meshes {}, slots revived {}, frames {}",
+		Before.Resident, after.Resident, delta(after.Builds, Before.Builds), delta(after.Reads, Before.Reads),
+		delta(after.Imports, Before.Imports), delta(after.CookedMeshUploads, Before.CookedMeshUploads),
+		delta(after.CookedBlasBuilds, Before.CookedBlasBuilds), delta(after.TransientMeshes, Before.TransientMeshes),
+		revived, Frames);
 }
 
 void CAssetStage::FlushModuleReloadLine (bool bAtExit)
@@ -1400,7 +1480,7 @@ void CAssetStage::FlushModuleReloadLine (bool bAtExit)
 	}
 }
 
-void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64 ()> RenderedUpdates)
+void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64()> RenderedUpdates)
 {
 	SImpl& s = *Impl;
 	s.PendingReload = Before;
@@ -1408,8 +1488,12 @@ void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUnique
 	s.PendingReloadUpdates = std::move(RenderedUpdates);
 }
 
-assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
-	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports,
+assets::CStreamableHandle CAssetStage::RegisterTransient (
+	assets::CStreamableManager& Manager,
+	const assets::SDerivedIdentity& Identity,
+	FStringView AssetType,
+	std::span<const assets::SAssetHeapBlock> Chunks,
+	std::span<const assets::STransientImport> Imports,
 	std::source_location Where)
 {
 	// The asset type by name in the manager's own registry (the process's in a stage; a test world's may hold the Core types at
@@ -1423,8 +1507,8 @@ assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableMan
 		return {};
 	}
 	const reflect::TypeId type = assets::detail::FindRefTypeId(AssetType);
-	return CStreamableManager::CEngineAccess(Manager).RegisterTransient(Identity, *index, type, Chunks, Imports,
-		assets::ETransientPublish::Now, assets::ELoadPriority::High, Where);
+	return CStreamableManager::CEngineAccess(Manager).RegisterTransient(
+		Identity, *index, type, Chunks, Imports, assets::ETransientPublish::Now, assets::ELoadPriority::High, Where);
 }
 
 void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll)

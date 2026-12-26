@@ -87,12 +87,14 @@ namespace
 {
 using assets::ToDisplayText;
 
+
 // The build service goes before the run's registry, whatever way the verb returns.
 struct SReleaseBuildService
 {
 	CCommandletContext& Context;
 	~SReleaseBuildService () { Context.ReleaseBuildService(); }
 };
+
 
 FString JoinTargetNames ()
 {
@@ -108,7 +110,10 @@ FString JoinTargetNames ()
  * The targets --target names: a target, or a platform (every target of it, in table order). Without --target: Fallback (or
  * nothing when it is empty). nullopt, with the usage error reported (OutExit), for a name that is neither.
  */
-std::optional<std::vector<assets::ETarget>> FindTargets (const CCommandletContext& Context, FStringView Verb, std::vector<assets::ETarget> Fallback,
+std::optional<std::vector<assets::ETarget>> FindTargets (
+	const CCommandletContext& Context,
+	FStringView Verb,
+	std::vector<assets::ETarget> Fallback,
 	int32& OutExit)
 {
 	const std::optional<FString> option = Context.FindOption("target");
@@ -130,8 +135,10 @@ std::optional<std::vector<assets::ETarget>> FindTargets (const CCommandletContex
 	}
 	if (targets.empty())
 	{
-		OutExit = Context.Fail(ExitUsage, FString::Format("{}: --target={} names no target or platform (the targets: {})", Verb, *option,
-			JoinTargetNames()));
+		OutExit = Context.Fail(
+			ExitUsage,
+			FString::Format(
+				"{}: --target={} names no target or platform (the targets: {})", Verb, *option, JoinTargetNames()));
 		return std::nullopt;
 	}
 	return targets;
@@ -166,9 +173,12 @@ std::optional<std::vector<FString>> ListFiles (const std::filesystem::path& Root
 			return std::nullopt;
 		}
 	}
-	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return assets::binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		files.begin(), files.end(),
+		[] (const FString& A, const FString& B) { return assets::binary::CompareBytes(A.View(), B.View()) < 0; });
 	return files;
 }
+
 
 /**
  * What the run's label resolution before the cook did (M9c decision 30): its Translate runs and its Assimp imports, counted
@@ -182,8 +192,15 @@ struct SResolved
 	uint64 Imports = 0u;
 };
 
-void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Result, FStringView Target, const std::filesystem::path& Output,
-	double Seconds, bool bWriter, const SResolved& Resolved = {})
+
+void PrintCookResult (
+	CCommandletContext& Context,
+	const assets::SCookResult& Result,
+	FStringView Target,
+	const std::filesystem::path& Output,
+	double Seconds,
+	bool bWriter,
+	const SResolved& Resolved = {})
 {
 	for (const SDiagnostic& problem : Result.Problems)
 	{
@@ -195,38 +212,56 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 	const uint64 hits = builds.DdcHits + builds.StateHits + builds.WorkerStateHits;
 	if (Result.bSucceeded)
 	{
-		Context.Print(FString::Format("cooked {} asset(s) for {} into {} in {:.2f} s: {} chunk-file bytes, registry {} bytes, cook id {}; built {}, hit {} "
+		Context.Print(FString::Format(
+			"cooked {} asset(s) for {} into {} in {:.2f} s: {} chunk-file bytes, registry {} bytes, cook id {}; built {}, hit {} "
 			"(DDC {}, BuildState {}){}; translated {}, imports {}; {} excluded; "
 			"loose (the .frtpak container lands in M12){}",
-			Result.Report.Assets.size(), Target, ToDisplayText(FString::FromPath(Output)), Seconds, Result.ChunkFileBytes, Result.RegistryBytes,
-			Result.Report.CookId, builds.Builds, hits, builds.DdcHits, builds.StateHits + builds.WorkerStateHits, Result.Retried > 0u
-			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), builds.Translated, imports,
-			Result.Report.Excluded.size(),
+			Result.Report.Assets.size(), Target, ToDisplayText(FString::FromPath(Output)), Seconds,
+			Result.ChunkFileBytes, Result.RegistryBytes, Result.Report.CookId, builds.Builds, hits, builds.DdcHits,
+			builds.StateHits + builds.WorkerStateHits,
+			Result.Retried > 0u
+				? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried)
+				: FString(),
+			builds.Translated, imports, Result.Report.Excluded.size(),
 			bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
 	else
 	{
-		Context.Print(FString::Format("the cook for {} failed with {} problem(s) in {:.2f} s; {} is unchanged", Target, Result.Problems.size(), Seconds,
-			ToDisplayText(FString::FromPath(Output))));
+		Context.Print(FString::Format(
+			"the cook for {} failed with {} problem(s) in {:.2f} s; {} is unchanged", Target, Result.Problems.size(),
+			Seconds, ToDisplayText(FString::FromPath(Output))));
 	}
 	// M9c decision 41 in the text output too: FRT.bat package runs this cook without --json (Premake/tools.lua's -Run=Cook),
 	// and verify's package step checks by this line that a template's cook located and started no tool ([15], [72]).
 	{
 		const assets::SExternalToolCounters tools = assets::CExternalTools::Get().GetCounters();
-		Context.Print(FString::Format("tools: located {} started {} exports {} retries {} kills {}", tools.Locates, tools.Starts, tools.Exports,
+		Context.Print(FString::Format(
+			"tools: located {} started {} exports {} retries {} kills {}", tools.Locates, tools.Starts, tools.Exports,
 			tools.Retries, tools.Kills));
 	}
 	// M9c decision 41: the "tools" counters, last ("translated" was the cook's already).
 	CJsonObject summary;
-	summary.AddString("kind", "cook").AddString("target", Target).AddBool("succeeded", Result.bSucceeded)
-		.AddString("output", FString::FromPath(Output)).AddUInt("assets", Result.Report.Assets.size()).AddUInt("problems", Result.Problems.size())
-		.AddUInt("chunkFileBytes", Result.ChunkFileBytes).AddUInt("registryBytes", Result.RegistryBytes).AddString("cookId", Result.Report.CookId)
-		.AddUInt("built", builds.Builds).AddUInt("hit", hits).AddUInt("ddcHits", builds.DdcHits).AddUInt("stateHits", builds.StateHits + builds.WorkerStateHits)
-		.AddUInt("translated", builds.Translated).AddUInt("imports", imports)
-		.AddUInt("retried", Result.Retried).AddUInt("excluded", Result.Report.Excluded.size())
+	summary.AddString("kind", "cook")
+		.AddString("target", Target)
+		.AddBool("succeeded", Result.bSucceeded)
+		.AddString("output", FString::FromPath(Output))
+		.AddUInt("assets", Result.Report.Assets.size())
+		.AddUInt("problems", Result.Problems.size())
+		.AddUInt("chunkFileBytes", Result.ChunkFileBytes)
+		.AddUInt("registryBytes", Result.RegistryBytes)
+		.AddString("cookId", Result.Report.CookId)
+		.AddUInt("built", builds.Builds)
+		.AddUInt("hit", hits)
+		.AddUInt("ddcHits", builds.DdcHits)
+		.AddUInt("stateHits", builds.StateHits + builds.WorkerStateHits)
+		.AddUInt("translated", builds.Translated)
+		.AddUInt("imports", imports)
+		.AddUInt("retried", Result.Retried)
+		.AddUInt("excluded", Result.Report.Excluded.size())
 		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0));
 	Context.PrintJson(AddToolCounters(summary));
 }
+
 
 // What --verify's package-side check found (M8 decisions 2 and 29): the chunks it read back and the ones that differ.
 struct SChunkCheck
@@ -236,6 +271,7 @@ struct SChunkCheck
 	std::vector<FString> Mismatches;
 };
 
+
 /**
  * --verify's package-side check of a cook's chunks against the DDC (M8 decision 2: a value's raw hash is checked when it is
  * read in dev, and a package does no hash check, so the cook proves its own bytes): every chunk of every cooked asset - a
@@ -244,7 +280,10 @@ struct SChunkCheck
  * for that chunk, and so must the cooked registry's CHUNKS entry. So the cooked bytes are the builder's.
  * Owner thread, with the cook's service still alive.
  */
-SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const assets::SCookResult& Result, const std::filesystem::path& Output)
+SChunkCheck CheckChunksAgainstDdc (
+	const assets::CBuildService& Service,
+	const assets::SCookResult& Result,
+	const std::filesystem::path& Output)
 {
 	SChunkCheck check;
 	const std::filesystem::path content = Output / "Content";
@@ -253,7 +292,8 @@ SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const a
 	options.Target = Service.GetTarget();
 	options.bRemapTypes = false;
 	SDiagnostic mountError;
-	const std::optional<std::vector<uint8>> registryBytes = platform::ReadFileBytes(content / assets::CookedRegistryFileName.ToPath());
+	const std::optional<std::vector<uint8>> registryBytes =
+		platform::ReadFileBytes(content / assets::CookedRegistryFileName.ToPath());
 	if (!registryBytes || !registry.MountBytes(*registryBytes, options, FString::FromPath(content), &mountError))
 	{
 		check.Mismatches.push_back(FString::Format("the first cook's registry does not mount: {}", mountError.Message));
@@ -263,11 +303,13 @@ SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const a
 	{
 		const std::optional<uint64> id = asset.Id.View().TryParse<uint64>(16u);
 		const std::optional<uint32> record = id ? registry.FindRecord(assets::SAssetId64 { *id }) : std::nullopt;
-		const std::optional<std::vector<assets::SDdcValueLocation>> locations = id ? Service.GetLocations(assets::SAssetId64 { *id }) : std::nullopt;
+		const std::optional<std::vector<assets::SDdcValueLocation>> locations =
+			id ? Service.GetLocations(assets::SAssetId64 { *id }) : std::nullopt;
 		const auto [first, count] = record ? registry.GetChunkRange(*record) : std::pair<uint32, uint32>(0u, 0u);
 		if (!record || !locations || locations->size() != count)
 		{
-			check.Mismatches.push_back(FString::Format("{} has {} chunk(s) in the cooked registry and {} DDC value(s)", asset.Path, count,
+			check.Mismatches.push_back(FString::Format(
+				"{} has {} chunk(s) in the cooked registry and {} DDC value(s)", asset.Path, count,
 				locations ? locations->size() : 0u));
 			continue;
 		}
@@ -285,14 +327,21 @@ SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const a
 			std::optional<std::vector<uint8>> raw;
 			if (bOpen && (chunk.StoredSize == 0u || reader.ReadExactAt(chunk.Offset, stored, &error)))
 			{
-				raw = chunk.Codec == assets::EChunkCodec::Zstd ? compression::DecompressZstd(stored, chunk.RawSize) : std::optional(std::move(stored));
+				raw = chunk.Codec == assets::EChunkCodec::Zstd
+					? compression::DecompressZstd(stored, chunk.RawSize)
+					: std::optional(std::move(stored));
 			}
 			const hash::SContentHash cooked = raw ? hash::HashContent(*raw) : hash::SContentHash {};
 			if (!raw || raw->size() != value.RawSize || cooked != value.RawHash || chunk.RawHash != value.RawHash)
 			{
-				check.Mismatches.push_back(FString::Format("{} chunk {}: its cooked bytes {} (CHUNKS says {}), its DDC value's raw hash is {} ({} bytes){}",
-					asset.Path, c, raw ? FString::Format("hash to {} ({} bytes)", cooked.ToString(), raw->size()) : FString("cannot be read or decoded"),
-					chunk.RawHash.ToString(), value.RawHash.ToString(), value.RawSize, error.IsEmpty() ? FString() : FString::Format(": {}", error)));
+				check.Mismatches.push_back(FString::Format(
+					"{} chunk {}: its cooked bytes {} (CHUNKS says {}), its DDC value's raw hash is {} ({} bytes){}",
+					asset.Path, c,
+					raw
+						? FString::Format("hash to {} ({} bytes)", cooked.ToString(), raw->size())
+						: FString("cannot be read or decoded"),
+					chunk.RawHash.ToString(), value.RawHash.ToString(), value.RawSize,
+					error.IsEmpty() ? FString() : FString::Format(": {}", error)));
 			}
 		}
 	}
@@ -301,8 +350,14 @@ SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const a
 
 // One --verify cook: an empty DDC of its own under Dir, no BuildState, the output in Dir/Out; with OutCheck, its chunks
 // checked against that DDC's values before the service goes (CheckChunksAgainstDdc).
-assets::SCookResult CookIntoEmptyDdc (CCommandletContext& Context, const assets::CAssetRegistry& Registry, assets::ETarget Target,
-	const std::filesystem::path& Dir, const assets::SCookOptions& Options, FString& OutError, SChunkCheck* OutCheck = nullptr)
+assets::SCookResult CookIntoEmptyDdc (
+	CCommandletContext& Context,
+	const assets::CAssetRegistry& Registry,
+	assets::ETarget Target,
+	const std::filesystem::path& Dir,
+	const assets::SCookOptions& Options,
+	FString& OutError,
+	SChunkCheck* OutCheck = nullptr)
 {
 	assets::SCookResult result;
 	assets::CDerivedDataCache ddc;
@@ -336,6 +391,7 @@ assets::SCookResult CookIntoEmptyDdc (CCommandletContext& Context, const assets:
 	return result;
 }
 
+
 /**
  * A service over the run's DDC - the one the run's registry reads the label index from - whose BuildState is kept in memory:
  * --verify's label resolution when the run's service cannot be made (the XF3-rq review's Codex 1). The registry opened that DDC
@@ -349,7 +405,12 @@ struct SStatelessService
 	std::unique_ptr<assets::CBuildService> Service;   // declared after Chunks: destroyed before it
 };
 
-void MakeStatelessService (CCommandletContext& Context, const assets::CAssetRegistry& Registry, assets::ETarget Target, SStatelessService& Out,
+
+void MakeStatelessService (
+	CCommandletContext& Context,
+	const assets::CAssetRegistry& Registry,
+	assets::ETarget Target,
+	SStatelessService& Out,
 	FString& OutError)
 {
 	assets::CDerivedDataCache* const ddc = Context.GetDdc(&OutError);
@@ -391,10 +452,13 @@ int32 RunCook (CCommandletContext& Context)
 {
 	if (!Context.Arguments.empty())
 	{
-		return Context.Fail(ExitUsage, "cook: takes no arguments (cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify])");
+		return Context.Fail(
+			ExitUsage,
+			"cook: takes no arguments (cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify])");
 	}
 	int32 exitCode = ExitSuccess;
-	const std::optional<std::vector<assets::ETarget>> targets = FindTargets(Context, "cook", { assets::GetCurrentTarget() }, exitCode);
+	const std::optional<std::vector<assets::ETarget>> targets =
+		FindTargets(Context, "cook", { assets::GetCurrentTarget() }, exitCode);
 	if (!targets)
 	{
 		return exitCode;
@@ -472,9 +536,13 @@ int32 RunCook (CCommandletContext& Context)
 	std::vector<FString> pending;
 	if (!run.Registry->WaitUntilSettled(-1.0, &pending))
 	{
-		return Context.Fail(ExitInternalError, pending.empty() ? FString("cook: the registry's records did not settle")
-			: FString::Format("cook: {} still waits for its computed tags ({} record(s) in all): its type went while it was read",
-				ToDisplayText(pending.front()), pending.size()));
+		return Context.Fail(
+			ExitInternalError,
+			pending.empty()
+				? FString("cook: the registry's records did not settle")
+				: FString::Format(
+					"cook: {} still waits for its computed tags ({} record(s) in all): its type went while it was read",
+					ToDisplayText(pending.front()), pending.size()));
 	}
 	bool bFailed = false;
 	bool bFirst = true;
@@ -486,7 +554,10 @@ int32 RunCook (CCommandletContext& Context)
 		{
 			start = std::chrono::steady_clock::now();
 		}
-		const auto seconds = [&start] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+		const auto seconds = [&start]
+		{
+			return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		};
 		if (!bVerify)
 		{
 			FString error;
@@ -501,7 +572,9 @@ int32 RunCook (CCommandletContext& Context)
 			desc.OutputDir = output;
 			desc.Options = options;
 			const assets::SCookResult result = assets::RunCook(desc);
-			PrintCookResult(Context, result, targetName, output, seconds(), service->IsWriter(), std::exchange(resolved, SResolved {}));
+			PrintCookResult(
+				Context, result, targetName, output, seconds(), service->IsWriter(),
+				std::exchange(resolved, SResolved {}));
 			bFailed = bFailed || !result.bSucceeded;
 			continue;
 		}
@@ -514,12 +587,18 @@ int32 RunCook (CCommandletContext& Context)
 		FString error;
 		if (!platform::RemoveTree(verifyDir, &error))
 		{
-			return Context.Fail(ExitInternalError, FString::Format("cook --verify: the last verify's directory cannot be removed, so its "
-				"DDCs would not start empty: {}", error));
+			return Context.Fail(
+				ExitInternalError,
+				FString::Format(
+					"cook --verify: the last verify's directory cannot be removed, so its "
+					"DDCs would not start empty: {}",
+					error));
 		}
 		SChunkCheck check;
-		const assets::SCookResult first = CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "A", options, error, &check);
-		const assets::SCookResult second = error.IsEmpty() ? CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "B", options, error)
+		const assets::SCookResult first =
+			CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "A", options, error, &check);
+		const assets::SCookResult second = error.IsEmpty()
+			? CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "B", options, error)
 			: assets::SCookResult {};
 		if (!error.IsEmpty())
 		{
@@ -527,15 +606,19 @@ int32 RunCook (CCommandletContext& Context)
 		}
 		if (!first.bSucceeded || !second.bSucceeded)
 		{
-			PrintCookResult(Context, first.bSucceeded ? second : first, targetName, verifyDir, seconds(), false, std::exchange(resolved, SResolved {}));
+			PrintCookResult(
+				Context, first.bSucceeded ? second : first, targetName, verifyDir, seconds(), false,
+				std::exchange(resolved, SResolved {}));
 			bFailed = true;
 			continue;
 		}
 		const std::optional<std::vector<FString>> listedA = ListFiles(verifyDir / "A" / "Out", error);
-		const std::optional<std::vector<FString>> listedB = listedA ? ListFiles(verifyDir / "B" / "Out", error) : std::nullopt;
+		const std::optional<std::vector<FString>> listedB =
+			listedA ? ListFiles(verifyDir / "B" / "Out", error) : std::nullopt;
 		if (!listedA || !listedB)
 		{
-			return Context.Fail(ExitInternalError, FString::Format("cook --verify: the cooks cannot be compared: {}", error));
+			return Context.Fail(
+				ExitInternalError, FString::Format("cook --verify: the cooks cannot be compared: {}", error));
 		}
 		const std::vector<FString>& filesA = *listedA;
 		const std::vector<FString>& filesB = *listedB;
@@ -547,11 +630,14 @@ int32 RunCook (CCommandletContext& Context)
 				differences.push_back(FString::Format("{} is only in the first cook", file));
 				continue;
 			}
-			const std::optional<std::vector<uint8>> a = platform::ReadFileBytes(verifyDir / "A" / "Out" / file.ToPath());
-			const std::optional<std::vector<uint8>> b = platform::ReadFileBytes(verifyDir / "B" / "Out" / file.ToPath());
+			const std::optional<std::vector<uint8>> a =
+				platform::ReadFileBytes(verifyDir / "A" / "Out" / file.ToPath());
+			const std::optional<std::vector<uint8>> b =
+				platform::ReadFileBytes(verifyDir / "B" / "Out" / file.ToPath());
 			if (!a || !b || *a != *b)
 			{
-				differences.push_back(FString::Format("{} differs ({} and {} bytes)", file, a ? a->size() : 0u, b ? b->size() : 0u));
+				differences.push_back(
+					FString::Format("{} differs ({} and {} bytes)", file, a ? a->size() : 0u, b ? b->size() : 0u));
 			}
 		}
 		for (const FString& file : filesB)
@@ -569,35 +655,50 @@ int32 RunCook (CCommandletContext& Context)
 		for (const FString& difference : differences)
 		{
 			Context.Print(FString::Format("  DIFFERS {}", difference));
-			Context.PrintJson(CJsonObject().AddString("kind", "difference").AddString("target", targetName).AddString("message", difference));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "difference")
+				.AddString("target", targetName)
+				.AddString("message", difference));
 		}
 		if (differences.empty())
 		{
 			if (!platform::RemoveTree(verifyDir, &error))
 			{
-				Context.PrintError(FString::Format("cook --verify: the verify's directory stays, and the next verify has to remove it: {}", error));
+				Context.PrintError(FString::Format(
+					"cook --verify: the verify's directory stays, and the next verify has to remove it: {}", error));
 			}
-			Context.Print(FString::Format("cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}), and the first "
-				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes; translated {} and {}, imports {} and {}, in {:.2f} s", targetName,
-				filesA.size(), first.Report.CookId, check.Chunks, check.Assets, first.Builds.Translated, second.Builds.Translated, first.Imports,
-				second.Imports, seconds()));
+			Context.Print(FString::Format(
+				"cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}), and the first "
+				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes; translated {} and {}, imports {} and {}, in {:.2f} s",
+				targetName, filesA.size(), first.Report.CookId, check.Chunks, check.Assets, first.Builds.Translated,
+				second.Builds.Translated, first.Imports, second.Imports, seconds()));
 		}
 		else
 		{
-			Context.Print(FString::Format("cook --verify for {}: {} difference(s) between two cooks from empty DDCs or between the first and its DDC "
-				"values; both are kept in {}", targetName, differences.size(), ToDisplayText(FString::FromPath(verifyDir))));
+			Context.Print(FString::Format(
+				"cook --verify for {}: {} difference(s) between two cooks from empty DDCs or between the first and its DDC "
+				"values; both are kept in {}",
+				targetName, differences.size(), ToDisplayText(FString::FromPath(verifyDir))));
 			bFailed = true;
 		}
 		// Each cook's Translate runs and Assimp imports (M9a decision 38): from an empty DDC, each cooked glTF record's once.
 		const CJsonObject cooks[] = {
 			CJsonObject().AddUInt("translated", first.Builds.Translated).AddUInt("imports", first.Imports),
-			CJsonObject().AddUInt("translated", second.Builds.Translated).AddUInt("imports", second.Imports) };
+			CJsonObject().AddUInt("translated", second.Builds.Translated).AddUInt("imports", second.Imports)
+		};
 		CJsonObject summary;
-		summary.AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
-			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId).AddUInt("assetsChecked", check.Assets)
-			.AddUInt("chunksChecked", check.Chunks).AddObjectArray("cooks", cooks)
+		summary.AddString("kind", "verify")
+			.AddString("target", targetName)
+			.AddUInt("files", filesA.size())
+			.AddUInt("differences", differences.size())
+			.AddString("cookId", first.Report.CookId)
+			.AddUInt("assetsChecked", check.Assets)
+			.AddUInt("chunksChecked", check.Chunks)
+			.AddObjectArray("cooks", cooks)
 			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0))
-			.AddUInt("translated", first.Builds.Translated + second.Builds.Translated + std::exchange(resolved, SResolved {}).Translates);
+			.AddUInt(
+				"translated",
+				first.Builds.Translated + second.Builds.Translated + std::exchange(resolved, SResolved {}).Translates);
 		Context.PrintJson(AddToolCounters(summary));
 	}
 	return bFailed ? ExitProblems : ExitSuccess;
@@ -608,7 +709,8 @@ int32 RunWhy (CCommandletContext& Context)
 {
 	if (Context.Arguments.size() != 1u)
 	{
-		return Context.Fail(ExitUsage, "why: takes one asset: a mount path (with #label for a sub-asset) or a unique name");
+		return Context.Fail(
+			ExitUsage, "why: takes one asset: a mount path (with #label for a sub-asset) or a unique name");
 	}
 	const FString& asset = Context.Arguments[0];
 	SRegistryRun run;
@@ -639,15 +741,18 @@ int32 RunWhy (CCommandletContext& Context)
 		stepAsset.AppendFormat("#{:016x}", data.Id.SubId);
 	}
 	uint32 steps = 0u;
-	(void)assets::CBuildStateLog::ReadEntries(assets::GetBuildStatePath(Context.GetMountRoot()), [&] (const assets::SBuildStateEntry& Entry)
+	(void)assets::CBuildStateLog::ReadEntries(
+		assets::GetBuildStatePath(Context.GetMountRoot()), [&] (const assets::SBuildStateEntry& Entry)
 	{
 		if (Entry.Step.Asset != stepAsset)
 		{
 			return;
 		}
 		++steps;
-		Context.Print(FString::Format("  step {}{}{}: {}, key {}, {} input(s), {} value(s)", Entry.Step.Builder, Entry.Step.Label.IsEmpty() ? "" : " #",
-			Entry.Step.Label, assets::GetBuildStatusName(Entry.Status), Entry.Key.ToString(), Entry.Inputs.size(), Entry.Locations.size()));
+		Context.Print(FString::Format(
+			"  step {}{}{}: {}, key {}, {} input(s), {} value(s)", Entry.Step.Builder,
+			Entry.Step.Label.IsEmpty() ? "" : " #", Entry.Step.Label, assets::GetBuildStatusName(Entry.Status),
+			Entry.Key.ToString(), Entry.Inputs.size(), Entry.Locations.size()));
 		if (!Entry.Step.Target.IsEmpty())
 		{
 			Context.Print(FString::Format("    target facet {}", Entry.Step.Target));
@@ -660,9 +765,16 @@ int32 RunWhy (CCommandletContext& Context)
 		{
 			Context.Print(FString::Format("    {}", diagnostic));
 		}
-		Context.PrintJson(CJsonObject().AddString("kind", "step").AddString("asset", data.MountPath).AddString("builder", Entry.Step.Builder)
-			.AddString("label", Entry.Step.Label).AddString("target", Entry.Step.Target).AddString("status", assets::GetBuildStatusName(Entry.Status))
-			.AddString("key", Entry.Key.ToString()).AddUInt("inputs", Entry.Inputs.size()).AddStringArray("diagnostics", Entry.Diagnostics));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "step")
+			.AddString("asset", data.MountPath)
+			.AddString("builder", Entry.Step.Builder)
+			.AddString("label", Entry.Step.Label)
+			.AddString("target", Entry.Step.Target)
+			.AddString("status", assets::GetBuildStatusName(Entry.Status))
+			.AddString("key", Entry.Key.ToString())
+			.AddUInt("inputs", Entry.Inputs.size())
+			.AddStringArray("diagnostics", Entry.Diagnostics));
 	});
 	if (steps == 0u)
 	{
@@ -672,7 +784,8 @@ int32 RunWhy (CCommandletContext& Context)
 	// Each target's last cook.
 	for (const assets::STargetDesc& target : assets::GetTargets())
 	{
-		const std::filesystem::path cookDir = assets::GetCookedDir(Context.GetMountRoot(), *assets::FindTarget(target.Name));
+		const std::filesystem::path cookDir =
+			assets::GetCookedDir(Context.GetMountRoot(), *assets::FindTarget(target.Name));
 		FString reportError;
 		const std::optional<assets::SCookReport> report = ReadReport(cookDir, reportError);
 		if (!report)
@@ -702,8 +815,12 @@ int32 RunWhy (CCommandletContext& Context)
 			}
 		}
 		Context.Print(FString::Format("  cook {}: {}{}{}", target.Name, state, chain.IsEmpty() ? "" : ": ", chain));
-		Context.PrintJson(CJsonObject().AddString("kind", "cook").AddString("asset", data.MountPath).AddString("target", target.Name)
-			.AddString("state", state).AddString("chain", chain));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "cook")
+			.AddString("asset", data.MountPath)
+			.AddString("target", target.Name)
+			.AddString("state", state)
+			.AddString("chain", chain));
 	}
 	return ExitSuccess;
 }
@@ -730,15 +847,20 @@ struct SDdcValueTotal
 	}
 };
 
+
 // The asset type of a BuildState step's asset ("<guid>" or "<guid>#<16 hex digits of the SubId>", BuildState.h) by the
 // run's registry; "(no record)" when the registry no longer has it.
 FString GetStepAssetType (const assets::CRegistryView& View, FStringView Asset)
 {
 	const uint32 hashMark = Asset.Find('#');
-	const std::optional<assets::SGuid> guid = assets::SGuid::Parse(hashMark == FStringView::NotFound ? Asset : Asset.Left(hashMark));
-	const std::optional<uint64> subId = hashMark == FStringView::NotFound ? std::optional<uint64>(0u) : Asset.RightChop(hashMark + 1u).TryParse<uint64>(16u);
+	const std::optional<assets::SGuid> guid =
+		assets::SGuid::Parse(hashMark == FStringView::NotFound ? Asset : Asset.Left(hashMark));
+	const std::optional<uint64> subId = hashMark == FStringView::NotFound
+		? std::optional<uint64>(0u)
+		: Asset.RightChop(hashMark + 1u).TryParse<uint64>(16u);
 	assets::SAssetData data;
-	const std::optional<assets::SRecordId> record = guid && subId ? View.Find(assets::SAssetId { *guid, *subId }) : std::nullopt;
+	const std::optional<assets::SRecordId> record =
+		guid && subId ? View.Find(assets::SAssetId { *guid, *subId }) : std::nullopt;
 	if (!record || !View.GetRecord(*record, data) || !assets::CAssetTypeRegistry::Get().IsValid(data.AssetType))
 	{
 		return "(no record)";
@@ -781,7 +903,9 @@ int32 RunSizeDdc (CCommandletContext& Context)
 {
 	if (Context.FindOption("target") || Context.FindOption("top"))
 	{
-		return Context.Fail(ExitUsage, "size --ddc: takes no --target or --top (the DDC half is the BuildState's, whatever target built it)");
+		return Context.Fail(
+			ExitUsage,
+			"size --ddc: takes no --target or --top (the DDC half is the BuildState's, whatever target built it)");
 	}
 	const std::filesystem::path root = Context.GetMountRoot();
 	if (root.empty())
@@ -791,10 +915,16 @@ int32 RunSizeDdc (CCommandletContext& Context)
 	const std::filesystem::path log = assets::GetBuildStatePath(root);
 	if (!platform::Stat(log).has_value())
 	{
-		Context.Print(FString::Format("size --ddc: no {}: nothing has been built for {} by its owner yet", ToDisplayText(FString::FromPath(log)),
+		Context.Print(FString::Format(
+			"size --ddc: no {}: nothing has been built for {} by its owner yet", ToDisplayText(FString::FromPath(log)),
 			Context.GetMountName()));
-		Context.PrintJson(CJsonObject().AddString("kind", "ddc").AddString("buildState", FString::FromPath(log)).AddUInt("steps", 0u)
-			.AddUInt("values", 0u).AddUInt("storedBytes", 0u).AddUInt("rawBytes", 0u));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "ddc")
+			.AddString("buildState", FString::FromPath(log))
+			.AddUInt("steps", 0u)
+			.AddUInt("values", 0u)
+			.AddUInt("storedBytes", 0u)
+			.AddUInt("rawBytes", 0u));
 		return ExitSuccess;
 	}
 	SRegistryRun run;
@@ -803,7 +933,10 @@ int32 RunSizeDdc (CCommandletContext& Context)
 		return result;
 	}
 	const assets::CRegistryView& view = run.View();
-	std::map<FString, SDdcValueTotal, decltype([] (const FString& A, const FString& B) { return assets::binary::CompareBytes(A.View(), B.View()) < 0; })> byType;
+	std::map<FString, SDdcValueTotal, decltype([] (const FString& A, const FString& B)
+	{
+		return assets::binary::CompareBytes(A.View(), B.View()) < 0;
+	})> byType;
 	SDdcValueTotal total;
 	uint32 steps = 0u;
 	FString error;
@@ -819,19 +952,33 @@ int32 RunSizeDdc (CCommandletContext& Context)
 	}, &error);
 	if (!bRead)
 	{
-		return Context.Fail(ExitInternalError, FString::Format("size --ddc: {} cannot be read: {}", ToDisplayText(FString::FromPath(log)), error));
+		return Context.Fail(
+			ExitInternalError,
+			FString::Format("size --ddc: {} cannot be read: {}", ToDisplayText(FString::FromPath(log)), error));
 	}
-	Context.Print(FString::Format("{}: {} value(s) in the DDC, {} stored, {} raw, that the {} step(s) of {} point at (each value once, by its raw hash)",
-		Context.GetMountName(), total.Values, FormatBytes(total.StoredBytes), FormatBytes(total.RawBytes), steps, ToDisplayText(FString::FromPath(log))));
-	Context.PrintJson(CJsonObject().AddString("kind", "ddc").AddString("buildState", FString::FromPath(log)).AddUInt("steps", steps)
-		.AddUInt("values", total.Values).AddUInt("storedBytes", total.StoredBytes).AddUInt("rawBytes", total.RawBytes));
+	Context.Print(FString::Format(
+		"{}: {} value(s) in the DDC, {} stored, {} raw, that the {} step(s) of {} point at (each value once, by its raw hash)",
+		Context.GetMountName(), total.Values, FormatBytes(total.StoredBytes), FormatBytes(total.RawBytes), steps,
+		ToDisplayText(FString::FromPath(log))));
+	Context.PrintJson(CJsonObject()
+		.AddString("kind", "ddc")
+		.AddString("buildState", FString::FromPath(log))
+		.AddUInt("steps", steps)
+		.AddUInt("values", total.Values)
+		.AddUInt("storedBytes", total.StoredBytes)
+		.AddUInt("rawBytes", total.RawBytes));
 	Context.Print("  by asset type:");
 	for (const auto& [name, type] : byType)
 	{
-		Context.Print(FString::Format("    {:<18} {:>6} value(s) {:>12} stored {:>12} raw", name, type.Values, FormatBytes(type.StoredBytes),
+		Context.Print(FString::Format(
+			"    {:<18} {:>6} value(s) {:>12} stored {:>12} raw", name, type.Values, FormatBytes(type.StoredBytes),
 			FormatBytes(type.RawBytes)));
-		Context.PrintJson(CJsonObject().AddString("kind", "ddcType").AddString("assetType", name).AddUInt("values", type.Values)
-			.AddUInt("storedBytes", type.StoredBytes).AddUInt("rawBytes", type.RawBytes));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "ddcType")
+			.AddString("assetType", name)
+			.AddUInt("values", type.Values)
+			.AddUInt("storedBytes", type.StoredBytes)
+			.AddUInt("rawBytes", type.RawBytes));
 	}
 	return ExitSuccess;
 }
@@ -897,25 +1044,45 @@ int32 RunSize (CCommandletContext& Context)
 			stored += asset.StoredBytes;
 			file += asset.FileBytes;
 		}
-		Context.Print(FString::Format("{}: {} asset(s), {} raw, {} stored, {} in chunk files; {} excluded (cook id {})", report->Target,
-			report->Assets.size(), FormatBytes(raw), FormatBytes(stored), FormatBytes(file), report->Excluded.size(), report->CookId));
-		Context.PrintJson(CJsonObject().AddString("kind", "cook").AddString("target", report->Target).AddUInt("assets", report->Assets.size())
-			.AddUInt("rawBytes", raw).AddUInt("storedBytes", stored).AddUInt("fileBytes", file).AddString("cookId", report->CookId));
+		Context.Print(FString::Format(
+			"{}: {} asset(s), {} raw, {} stored, {} in chunk files; {} excluded (cook id {})", report->Target,
+			report->Assets.size(), FormatBytes(raw), FormatBytes(stored), FormatBytes(file), report->Excluded.size(),
+			report->CookId));
+		Context.PrintJson(CJsonObject()
+			.AddString("kind", "cook")
+			.AddString("target", report->Target)
+			.AddUInt("assets", report->Assets.size())
+			.AddUInt("rawBytes", raw)
+			.AddUInt("storedBytes", stored)
+			.AddUInt("fileBytes", file)
+			.AddString("cookId", report->CookId));
 		Context.Print("  by asset type:");
 		for (const assets::SCookReportTotal& total : assets::GetCookReportTypeTotals(*report))
 		{
-			Context.Print(FString::Format("    {:<18} {:>6} asset(s) {:>12} stored {:>12} raw", total.Name, total.Assets, FormatBytes(total.StoredBytes),
-				FormatBytes(total.RawBytes)));
-			Context.PrintJson(CJsonObject().AddString("kind", "type").AddString("target", report->Target).AddString("assetType", total.Name)
-				.AddUInt("assets", total.Assets).AddUInt("rawBytes", total.RawBytes).AddUInt("storedBytes", total.StoredBytes));
+			Context.Print(FString::Format(
+				"    {:<18} {:>6} asset(s) {:>12} stored {:>12} raw", total.Name, total.Assets,
+				FormatBytes(total.StoredBytes), FormatBytes(total.RawBytes)));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "type")
+				.AddString("target", report->Target)
+				.AddString("assetType", total.Name)
+				.AddUInt("assets", total.Assets)
+				.AddUInt("rawBytes", total.RawBytes)
+				.AddUInt("storedBytes", total.StoredBytes));
 		}
 		Context.Print("  by chunk:");
 		for (const assets::SCookReportTotal& total : assets::GetCookReportChunkTotals(*report))
 		{
-			Context.Print(FString::Format("    chunk {:<12} {:>6} asset(s) {:>12} stored {:>12} raw", total.Name, total.Assets, FormatBytes(total.StoredBytes),
-				FormatBytes(total.RawBytes)));
-			Context.PrintJson(CJsonObject().AddString("kind", "chunk").AddString("target", report->Target).AddString("chunk", total.Name)
-				.AddUInt("assets", total.Assets).AddUInt("rawBytes", total.RawBytes).AddUInt("storedBytes", total.StoredBytes));
+			Context.Print(FString::Format(
+				"    chunk {:<12} {:>6} asset(s) {:>12} stored {:>12} raw", total.Name, total.Assets,
+				FormatBytes(total.StoredBytes), FormatBytes(total.RawBytes)));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "chunk")
+				.AddString("target", report->Target)
+				.AddString("chunk", total.Name)
+				.AddUInt("assets", total.Assets)
+				.AddUInt("rawBytes", total.RawBytes)
+				.AddUInt("storedBytes", total.StoredBytes));
 		}
 		if (!report->RegistrySections.empty())
 		{
@@ -923,16 +1090,27 @@ int32 RunSize (CCommandletContext& Context)
 		}
 		for (const assets::SCookReportRegistrySection& section : report->RegistrySections)
 		{
-			Context.Print(FString::Format("    {:<18} {:>6} entries {:>12}", section.Name, section.Entries, FormatBytes(section.Bytes)));
-			Context.PrintJson(CJsonObject().AddString("kind", "registrySection").AddString("target", report->Target).AddString("section", section.Name)
-				.AddUInt("entries", section.Entries).AddUInt("bytes", section.Bytes));
+			Context.Print(FString::Format(
+				"    {:<18} {:>6} entries {:>12}", section.Name, section.Entries, FormatBytes(section.Bytes)));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "registrySection")
+				.AddString("target", report->Target)
+				.AddString("section", section.Name)
+				.AddUInt("entries", section.Entries)
+				.AddUInt("bytes", section.Bytes));
 		}
 		Context.Print(FString::Format("  the {} largest:", top));
 		for (const assets::SCookReportAsset* asset : assets::GetCookReportLargest(*report, top))
 		{
-			Context.Print(FString::Format("    {:>12}  {}  {}", FormatBytes(asset->StoredBytes), asset->AssetType, ToDisplayText(asset->Path)));
-			Context.PrintJson(CJsonObject().AddString("kind", "asset").AddString("target", report->Target).AddString("path", asset->Path)
-				.AddString("assetType", asset->AssetType).AddUInt("storedBytes", asset->StoredBytes).AddUInt("rawBytes", asset->RawBytes));
+			Context.Print(FString::Format(
+				"    {:>12}  {}  {}", FormatBytes(asset->StoredBytes), asset->AssetType, ToDisplayText(asset->Path)));
+			Context.PrintJson(CJsonObject()
+				.AddString("kind", "asset")
+				.AddString("target", report->Target)
+				.AddString("path", asset->Path)
+				.AddString("assetType", asset->AssetType)
+				.AddUInt("storedBytes", asset->StoredBytes)
+				.AddUInt("rawBytes", asset->RawBytes));
 		}
 	}
 	if (reports == 0u)

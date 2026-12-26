@@ -41,5 +41,7 @@ class ICatalog;
  * null. Name is not written (a transient's payload takes its generator's name). An empty block when the frt.Material type
  * is not registered or no memory can be had. Any thread that may read Catalog.
  */
-[[nodiscard]] FRT_CORE_API SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material, const ICatalog* Catalog = nullptr);
+[[nodiscard]] FRT_CORE_API SAssetHeapBlock MakeTransientMaterialChunk (
+	const graphics::SMaterial& Material,
+	const ICatalog* Catalog = nullptr);
 }

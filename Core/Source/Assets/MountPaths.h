@@ -29,7 +29,9 @@ class CMountTable;
  * answer is nullopt. nullopt also for an empty Texture (no claim) and for a RequestedMountPath that is neither a
  * well-formed mount path nor, with Mounts, an absolute path. Pure text without Mounts; any thread.
  */
-[[nodiscard]] FRT_CORE_API std::optional<FString> AnchorTextureMountPath (FStringView RequestedMountPath, FStringView Texture,
+[[nodiscard]] FRT_CORE_API std::optional<FString> AnchorTextureMountPath (
+	FStringView RequestedMountPath,
+	FStringView Texture,
 	const CMountTable* Mounts = nullptr);
 
 /**

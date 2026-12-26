@@ -23,13 +23,15 @@ namespace frt::assets
 {
 class CAssetRegistry;
 
+
 struct SDevCatalogViewCounters
 {
-	uint32 TypeTables = 0u;        // tables made, over its life
+	uint32 TypeTables = 0u;   // tables made, over its life
 	uint32 RowTables = 0u;
 	uint32 WholeBuilds = 0u;
-	uint32 RulesResolved = 0u;     // cook rules resolved in full since the last whole build (CStoredCookRules)
+	uint32 RulesResolved = 0u;   // cook rules resolved in full since the last whole build (CStoredCookRules)
 };
+
 
 class FRT_CORE_API CDevCatalogView final
 {

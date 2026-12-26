@@ -17,6 +17,7 @@ namespace frt
 class CEngine;
 }
 
+
 namespace frt::editor
 {
 // Why the project manager is showing, when it is not just the editor started without a project.
@@ -28,6 +29,7 @@ struct SProjectManagerRequest
 	bool bOfferBuild = false;        // its game would not load: offer to build it and try again
 	bool bOfferMigrate = false;      // its content is behind this engine (MIG001): offer to migrate it, then open it
 };
+
 
 /**
  * The project manager (Unity's Hub, Unreal's project browser): what the editor shows when it is
@@ -68,13 +70,14 @@ private:
 		std::filesystem::path File;
 		FString Name;
 		FString Location;
-		FString EngineText;              // which engine it uses, or why none was found
+		FString EngineText;   // which engine it uses, or why none was found
 		FString LastOpened;
-		bool bMissing = false;           // the project file is gone
+		bool bMissing = false;   // the project file is gone
 		bool bEngineMissing = false;
-		FString Behind;                  // MIG001: its content is behind this engine's migrations (the gate is on)
-		bool bNewerEngine = false;       // ... that MIG001 is a newer engine's Schemas/Migrations.yml: no Migrate offered
+		FString Behind;              // MIG001: its content is behind this engine's migrations (the gate is on)
+		bool bNewerEngine = false;   // ... that MIG001 is a newer engine's Schemas/Migrations.yml: no Migrate offered
 	};
+
 
 	struct STemplate
 	{
@@ -82,19 +85,20 @@ private:
 		FString Description;
 	};
 
+
 	enum class ETask : uint8
 	{
 		None,
-		Build,                           // FRT.bat build, then open
-		Create,                          // FRT.bat new --build, then open
-		Migrate,                         // FRT.bat assets migrate --all, then open
+		Build,     // FRT.bat build, then open
+		Create,    // FRT.bat new --build, then open
+		Migrate,   // FRT.bat assets migrate --all, then open
 	};
 
 	enum class EBrowse : uint8
 	{
 		None,
-		Location,                        // a folder for a new project
-		Project,                         // a project file to open
+		Location,   // a folder for a new project
+		Project,    // a project file to open
 	};
 
 	void Refresh ();
@@ -133,7 +137,7 @@ private:
 
 	std::vector<SRecentProject> Recent;
 	int32 Selected = -1;
-	bool bShowNewProject = false;        // select the New Project tab on the next frame
+	bool bShowNewProject = false;   // select the New Project tab on the next frame
 
 	std::vector<STemplate> Templates;
 	int32 SelectedTemplate = 0;
@@ -143,9 +147,9 @@ private:
 
 	ETask Task = ETask::None;
 	FString TaskTitle;
-	std::filesystem::path TaskProject;   // opened when the task succeeds
-	std::filesystem::path FailedProject; // its build failed on a file this process holds
-	ETask FailedTask = ETask::None;      // the task that failed so (a migration rebuilds AssetTool first)
+	std::filesystem::path TaskProject;     // opened when the task succeeds
+	std::filesystem::path FailedProject;   // its build failed on a file this process holds
+	ETask FailedTask = ETask::None;        // the task that failed so (a migration rebuilds AssetTool first)
 	CToolProcess Tool;
 	size_t ShownOutputSize = 0u;
 

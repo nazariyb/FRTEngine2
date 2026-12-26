@@ -89,7 +89,9 @@ enum class EModelMaterialSlot : uint8
 	Emissive = 3,
 	Occlusion = 4,
 };
+
 inline constexpr uint32 ModelMaterialSlotCount = 5u;
+
 
 // One section of the flattened mesh: a range of its indices drawn with one material (MaterialIndex: Assimp's index).
 struct SModelSection
@@ -102,6 +104,7 @@ struct SModelSection
 
 	constexpr bool operator== (const SModelSection&) const noexcept = default;
 };
+
 
 /**
  * One Assimp material (decisions 10, 13, 15). Label: decision 10's (`material:<glTF name>`, `material:#<glTF index>`,
@@ -136,6 +139,7 @@ struct SModelMaterial
 	[[nodiscard]] FRT_CORE_API bool IsStoredEqual (const SModelMaterial& Other) const noexcept;
 };
 
+
 // The source's settings as Translate read them (the intermediate's echo).
 struct SModelSettingsEcho
 {
@@ -143,6 +147,7 @@ struct SModelSettingsEcho
 	EModelTangents Tangents = EModelTangents::Generate;
 	double ScaleFactor = 1.0;
 };
+
 
 /**
  * An intermediate as ReadModelIntermediate read it: the echo, views of the two streams in the value's bytes (valid while
@@ -164,17 +169,26 @@ struct SModelIntermediate
 	FRT_CORE_API void ReadIndices (std::vector<uint32>& Out) const;
 };
 
+
 /**
  * Appends one intermediate value to Out (see the layout above). False with OutError, appending nothing, for one no reader
  * would accept (a section outside the streams or naming no material, a label or mount path the reader refuses).
  */
-[[nodiscard]] FRT_CORE_API bool WriteModelIntermediate (const SModelSettingsEcho& Settings, std::span<const graphics::SVertex> Vertices,
-	std::span<const uint32> Indices, std::span<const SModelSection> Sections, std::span<const SModelMaterial> Materials, std::vector<uint8>& Out,
+[[nodiscard]] FRT_CORE_API bool WriteModelIntermediate (
+	const SModelSettingsEcho& Settings,
+	std::span<const graphics::SVertex> Vertices,
+	std::span<const uint32> Indices,
+	std::span<const SModelSection> Sections,
+	std::span<const SModelMaterial> Materials,
+	std::vector<uint8>& Out,
 	FString* OutError = nullptr);
 
 /**
  * Reads an intermediate value (see the layout and the refusals above). False with Error naming the first malformed field;
  * Out is then empty.
  */
-[[nodiscard]] FRT_CORE_API bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ReadModelIntermediate (
+	std::span<const uint8> Value,
+	SModelIntermediate& Out,
+	FString& Error);
 }

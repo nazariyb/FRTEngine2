@@ -44,12 +44,25 @@ using namespace frt::test::documents;
 namespace documentregistry
 {
 // A data asset renamed from DocTest.OldCrate: its documents keep the old $type.
-struct SCrate { int32 Slots = 4; };
+struct SCrate
+{
+	int32 Slots = 4;
+};
+
 
 // One data asset type in two builds: the second changes a default, so its TagSchemaHash moves.
-struct SCacheWeaponA { int32 Damage = 10; };
-struct SCacheWeaponB { int32 Damage = 11; };
+struct SCacheWeaponA
+{
+	int32 Damage = 10;
+};
+
+
+struct SCacheWeaponB
+{
+	int32 Damage = 11;
+};
 }
+
 
 FRT_DECLARE_TYPE(documentregistry::SCrate, "DocTest.Crate");
 FRT_REFLECT_STRUCT(documentregistry::SCrate, meta::DataAsset, meta::FormerTypeNames("DocTest.OldCrate"))
@@ -67,7 +80,10 @@ FRT_REFLECT_END()
 
 namespace
 {
-SAssetRegistryDesc MakeDesc (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool, CDerivedDataCache* Ddc = nullptr)
+SAssetRegistryDesc MakeDesc (
+	const test::rules::CRulesTree& Tree,
+	jobs::CWorkerPool& Pool,
+	CDerivedDataCache* Ddc = nullptr)
 {
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
@@ -78,7 +94,12 @@ SAssetRegistryDesc MakeDesc (const test::rules::CRulesTree& Tree, jobs::CWorkerP
 
 bool Settle (jobs::CWorkerPool& Pool, CAssetRegistry& Registry)
 {
-	return test::WaitUntil([&] { Pool.PumpCompletions(); Registry.Pump(); return Registry.IsIdle(); }, std::chrono::seconds(60));
+	return test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		Registry.Pump();
+		return Registry.IsIdle();
+	}, std::chrono::seconds(60));
 }
 
 std::optional<int64> GetIntTag (const CRegistryView& View, SRecordId Record, FStringView Key)
@@ -146,7 +167,8 @@ TEST(DocumentRegistryTest, ADataAssetAndATableCommitTheirTagsRowsAndEdgesAndAnsw
 	const test::rules::CRulesTree tree("Документи в реєстрі");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	tree.WriteProjectContent("Data/Ammo.frt",
+	tree.WriteProjectContent(
+		"Data/Ammo.frt",
 		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10, Caliber: \"5.56\" }\n  Pistol9: { Caliber: 9mm }\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	CAssetRegistry registry(MakeDesc(tree, pool));
@@ -157,10 +179,15 @@ TEST(DocumentRegistryTest, ADataAssetAndATableCommitTheirTagsRowsAndEdgesAndAnsw
 
 	// The weapons come once the table is committed: their validator looks its rows up in the registry.
 	const FString ammo = MakeProvisionalGuid("/Project/Data/Ammo.frt").ToString();
-	tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format(
-		"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo).View());
-	tree.WriteProjectContent("Weapons/Broken.frt", FString::Format(
-		"$type: DocTest.Weapon\nDisplayName: Broken\nAmmo: {{ $asset: {}, row: Missing }}\n", ammo).View());
+	tree.WriteProjectContent(
+		"Weapons/Rifle.frt",
+		FString::Format(
+			"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo)
+			.View());
+	tree.WriteProjectContent(
+		"Weapons/Broken.frt",
+		FString::Format("$type: DocTest.Weapon\nDisplayName: Broken\nAmmo: {{ $asset: {}, row: Missing }}\n", ammo)
+			.View());
 	const FString paths[] = { FString("/Project/Weapons") };
 	ASSERT_TRUE(registry.ScanPathsSynchronous(paths, 60.0));
 	ASSERT_TRUE(Settle(pool, registry));
@@ -216,7 +243,8 @@ TEST(DocumentRegistryTest, ADocumentThatNamesARenamedTypeIsLoadedThroughRedirect
 	EXPECT_EQ(data.Type, test::CScopedTestTypes::Find<documentregistry::SCrate>());
 	EXPECT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::LoadedThroughRedirect));
 	EXPECT_EQ(GetIntTag(view, old, "Slots"), 6);
-	EXPECT_FALSE(HasAnyFlags(GetFlags(view, FindRecord(view, "/Project/Crates/New.frt")), ERecordFlags::LoadedThroughRedirect));
+	EXPECT_FALSE(
+		HasAnyFlags(GetFlags(view, FindRecord(view, "/Project/Crates/New.frt")), ERecordFlags::LoadedThroughRedirect));
 	registry.ShutDown();
 }
 
@@ -243,7 +271,8 @@ TEST(DocumentRegistryTest, ATypesExcludedDocumentIsRegisteredTypeExcludedWithout
 	EXPECT_EQ(registry.GetCounters().Analyzed, 1u);
 	// The rule files are YAML too (two Assets.yml reads); the document is not.
 	EXPECT_LE(parsed, 2u);
-	EXPECT_TRUE(GetProblems(registry.Live(), "/Project/Weapons/Hidden.frt", 0u).empty()) << Dump(registry.Live()).CStr();
+	EXPECT_TRUE(GetProblems(registry.Live(), "/Project/Weapons/Hidden.frt", 0u).empty())
+		<< Dump(registry.Live()).CStr();
 	registry.ShutDown();
 }
 
@@ -283,7 +312,8 @@ TEST(DocumentRegistryTest, ComputedTagsOfATypeNoWorkerMayConstructArriveFromTheO
 		registry.Pump();
 		++pump;
 		const SRecordId gear = FindRecord(registry.Live(), GearPath);
-		bSawPending = bSawPending || (gear.IsValid() && HasAnyFlags(GetFlags(registry.Live(), gear), ERecordFlags::TagsPending));
+		bSawPending =
+			bSawPending || (gear.IsValid() && HasAnyFlags(GetFlags(registry.Live(), gear), ERecordFlags::TagsPending));
 		return registry.IsInitialScanComplete() && registry.IsIdle();
 	}, std::chrono::seconds(60));
 	probe.SpinMicroseconds.store(0u);
@@ -371,7 +401,10 @@ TEST(DocumentRegistryTest, AModuleBarrierDropsAWaitingMainThreadStepAndRunsItOnc
 	const CRegistryView& view = registry.Live();
 	for (uint32 i = 0u; i < RowCount; ++i)
 	{
-		EXPECT_EQ(GetIntTag(view, FindRow(view, GearPath, FString::Format("Gear{:03}", i).View()), "PartCount"), static_cast<int64>(i % 5u)) << i;
+		EXPECT_EQ(
+			GetIntTag(view, FindRow(view, GearPath, FString::Format("Gear{:03}", i).View()), "PartCount"),
+			static_cast<int64>(i % 5u))
+			<< i;
 	}
 	registry.ShutDown();
 }
@@ -384,7 +417,9 @@ TEST(DocumentRegistryTest, ARegatherAfterATagSchemaChangeParsesNothingAndReadsTh
 	constexpr uint32 Documents = 3u;
 	for (uint32 i = 0u; i < Documents; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Weapons/W{}.frt", i).View(), FString::Format("$type: DocTest.CacheWeapon\n# weapon {}\n", i).View());
+		tree.WriteProjectContent(
+			FString::Format("Weapons/W{}.frt", i).View(),
+			FString::Format("$type: DocTest.CacheWeapon\n# weapon {}\n", i).View());
 	}
 	tree.WriteProjectContent("Weapons/Strong.frt", "$type: DocTest.CacheWeapon\nDamage: 40\n");
 	CDerivedDataCache ddc;
@@ -393,7 +428,8 @@ TEST(DocumentRegistryTest, ARegatherAfterATagSchemaChangeParsesNothingAndReadsTh
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 
 	std::optional<test::CScopedTestTypes> first;
-	first.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<documentregistry::SCacheWeaponA>() });
+	first.emplace(
+		std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<documentregistry::SCacheWeaponA>() });
 	const reflect::TypeId weapon = test::CScopedTestTypes::Find<documentregistry::SCacheWeaponA>();
 	CAssetRegistry registry(MakeDesc(tree, pool, &ddc));
 	// The tree cache is the given DDC's (what CEngine::StartUp hands its registry: registry.Ddc = DerivedData.get()).
@@ -414,7 +450,8 @@ TEST(DocumentRegistryTest, ARegatherAfterATagSchemaChangeParsesNothingAndReadsTh
 	ASSERT_TRUE(Settle(pool, registry));
 	EXPECT_EQ(registry.GetCounters().TypeTablesDropped, 1u);
 	EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, Documents + 1u) << "every record of the type, once";
-	EXPECT_EQ(reflect::GetYamlParseCount(), parsesBefore) << "a re-gather parses nothing: one tree-cache hit per document";
+	EXPECT_EQ(reflect::GetYamlParseCount(), parsesBefore)
+		<< "a re-gather parses nothing: one tree-cache hit per document";
 	EXPECT_EQ(GetIntTag(registry.Live(), FindRecord(registry.Live(), "/Project/Weapons/W0.frt"), "Damage"), 11);
 	EXPECT_EQ(GetIntTag(registry.Live(), FindRecord(registry.Live(), "/Project/Weapons/Strong.frt"), "Damage"), 40);
 	registry.ShutDown();
@@ -428,11 +465,14 @@ TEST(DocumentRegistryTest, AReleasedTypesDocumentsKeepTheirTagsStaleUntilTheType
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
 	tree.WriteProjectContent("Weapons/Strong.frt", "$type: DocTest.CacheWeapon\nDamage: 40\n");
-	tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10 }\n");
+	tree.WriteProjectContent(
+		"Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10 }\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	std::optional<test::CScopedTestTypes> first;
-	first.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<documentregistry::SCacheWeaponA>(), test::TypeDescOf<SAmmoRow>(),
-		test::TypeDescOf<SWeaponData>() });
+	first.emplace(std::initializer_list<const reflect::STypeDesc*> {
+		test::TypeDescOf<documentregistry::SCacheWeaponA>(), test::TypeDescOf<SAmmoRow>(),
+		test::TypeDescOf<SWeaponData>()
+	});
 	ASSERT_TRUE(first->IsRegistered());
 	const reflect::TypeId weapon = test::CScopedTestTypes::Find<documentregistry::SCacheWeaponA>();
 	const reflect::TypeId ammo = test::CScopedTestTypes::Find<SAmmoRow>();
@@ -447,7 +487,8 @@ TEST(DocumentRegistryTest, AReleasedTypesDocumentsKeepTheirTagsStaleUntilTheType
 		const SRecordId strong = FindRecord(view, "/Project/Weapons/Strong.frt");
 		const SRecordId table = FindRecord(view, "/Project/Data/Ammo.frt");
 		EXPECT_EQ(GetIntTag(view, strong, "Damage"), 40) << Dump(view).CStr();
-		EXPECT_EQ(GetIntTag(view, FindRow(view, "/Project/Data/Ammo.frt", "Rifle556"), "Damage"), 10) << Dump(view).CStr();
+		EXPECT_EQ(GetIntTag(view, FindRow(view, "/Project/Data/Ammo.frt", "Rifle556"), "Damage"), 10)
+			<< Dump(view).CStr();
 		EXPECT_EQ(HasAnyFlags(GetFlags(view, strong), ERecordFlags::StaleTags), bStale);
 		EXPECT_EQ(HasAnyFlags(GetFlags(view, table), ERecordFlags::StaleTags), bStale);
 		EXPECT_FALSE(HasAnyFlags(GetFlags(view, strong), ERecordFlags::Schemaless));
@@ -459,13 +500,17 @@ TEST(DocumentRegistryTest, AReleasedTypesDocumentsKeepTheirTagsStaleUntilTheType
 	first.reset();
 	static const uint8 image[16] = {};
 	const uint16 gone[] = { weapon, ammo, weaponData };
-	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { platform::SModuleImage { image, image + sizeof(image) }, gone });
+	platform::NotifyModuleLoaded(
+		platform::SModuleLoadInfo { platform::SModuleImage { image, image + sizeof(image) }, gone });
 	ASSERT_TRUE(Settle(pool, registry));
 	check(true);
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "no Analyze without the types: it would lose the tags";
 
 	// The types return (the same TagSchemaHash): the waiting documents are gathered again.
-	const test::CScopedTestTypes second { test::TypeDescOf<documentregistry::SCacheWeaponA>(), test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	const test::CScopedTestTypes second {
+		test::TypeDescOf<documentregistry::SCacheWeaponA>(), test::TypeDescOf<SAmmoRow>(),
+		test::TypeDescOf<SWeaponData>()
+	};
 	ASSERT_TRUE(second.IsRegistered());
 	ASSERT_EQ(test::CScopedTestTypes::Find<documentregistry::SCacheWeaponA>(), weapon);
 	ASSERT_EQ(test::CScopedTestTypes::Find<SAmmoRow>(), ammo);
@@ -480,22 +525,26 @@ TEST(DocumentRegistryTest, AReleasedTypesDocumentsKeepTheirTagsStaleUntilTheType
 TEST(DocumentRegistryTest, ValidationOverridesApplyToTheMainThreadStepsProblemsAsToTheWorkers)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::CScopedTestTypes types { test::TypeDescOf<SLoadout>(), test::TypeDescOf<SGearRow>(), test::TypeDescOf<SAmmoRow>(),
-		test::TypeDescOf<SWeaponData>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<SLoadout>(), test::TypeDescOf<SGearRow>(), test::TypeDescOf<SAmmoRow>(),
+		test::TypeDescOf<SWeaponData>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const test::rules::CRulesTree tree("Перевизначення серйозності");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\nValidation: { DATA007: Warning }\n");
 	tree.WriteProjectContent("Loadouts/Heavy.frt", "$type: DocTest.Loadout\nWeight: -1\n");
 	tree.WriteProjectContent("Data/Gear.frt", MakeGearTable(5u, 2u).View());
-	tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Big: { Damage: 2000 }\n");
+	tree.WriteProjectContent(
+		"Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Big: { Damage: 2000 }\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	CAssetRegistry registry(MakeDesc(tree, pool));
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
 	ASSERT_TRUE(Settle(pool, registry));
 	const CRegistryView& view = registry.Live();
-	for (const FStringView path : { FStringView("/Project/Loadouts/Heavy.frt"), FStringView(GearPath), FStringView("/Project/Data/Ammo.frt") })
+	for (const FStringView path :
+		{ FStringView("/Project/Loadouts/Heavy.frt"), FStringView(GearPath), FStringView("/Project/Data/Ammo.frt") })
 	{
 		const std::vector<SDiagnostic> problems = GetProblems(view, path, Data007);
 		ASSERT_EQ(problems.size(), 1u) << path.ToStdString() << "\n" << Dump(view).CStr();
@@ -513,7 +562,8 @@ TEST(DocumentRegistryTest, TheMainThreadStepSkipsTheRowsAnalyzeRefused)
 	const test::rules::CRulesTree tree("Відхилені рядки");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	tree.WriteProjectContent("Data/Gear.frt",
+	tree.WriteProjectContent(
+		"Data/Gear.frt",
 		"$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  G1: { Level: 1 }\n  g1: { Level: 120 }\n  9x: { Level: 130 }\n");
 	SProbe& probe = GetProbe();
 	const uint32 before = probe.GearComputes.load();
@@ -524,7 +574,8 @@ TEST(DocumentRegistryTest, TheMainThreadStepSkipsTheRowsAnalyzeRefused)
 	ASSERT_TRUE(Settle(pool, registry));
 	const CRegistryView& view = registry.Live();
 	EXPECT_EQ(GetProblems(view, GearPath, Row001).size(), 2u) << Dump(view).CStr();
-	EXPECT_TRUE(GetProblems(view, GearPath, Data007).empty()) << "the refused rows' levels are past the cap, but no row of theirs exists";
+	EXPECT_TRUE(GetProblems(view, GearPath, Data007).empty())
+		<< "the refused rows' levels are past the cap, but no row of theirs exists";
 	EXPECT_EQ(probe.GearComputes.load() - before, 1u) << "G1 alone";
 	EXPECT_EQ(GetIntTag(view, FindRow(view, GearPath, "G1"), "PartCount"), 0);
 	registry.ShutDown();
@@ -577,7 +628,8 @@ TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrd
 		auto document = std::make_shared<reflect::CDataTree>();
 		ASSERT_TRUE(reflect::ParseYaml(text.View(), *document));
 		SRegistryDelta delta;
-		SRecordUpsert& record = delta.RecordUpserts.emplace_back(MakeRecordUpsertFromView(registry.Live(), FindRecord(registry.Live(), GearPath)));
+		SRecordUpsert& record = delta.RecordUpserts.emplace_back(
+			MakeRecordUpsertFromView(registry.Live(), FindRecord(registry.Live(), GearPath)));
 		ASSERT_EQ(record.SubEntries.size(), RowCount);
 		record.Flags |= ERecordFlags::TagsPending;
 		for (SSubEntryDecl& sub : record.SubEntries)
@@ -589,12 +641,13 @@ TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrd
 		{
 			std::reverse(record.SubEntries.begin(), record.SubEntries.end());
 		}
-		SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(delta), GearPath, reflect::core_types::Get().DataTable, gearRow, std::move(document));
+		SAssetRegistryTestAccess::QueueAnalyzed(
+			registry, std::move(delta), GearPath, reflect::core_types::Get().DataTable, gearRow, std::move(document));
 
 		const uint32 before = probe.GearComputes.load();
 		bool bRanEveryRow = false;
-		double lastRowMs = 0.0;             // what the Pump that ran the last row took
-		uint32 pumpsToThePublication = 0u;  // after it: 0 when it published the follow-up itself
+		double lastRowMs = 0.0;              // what the Pump that ran the last row took
+		uint32 pumpsToThePublication = 0u;   // after it: 0 when it published the follow-up itself
 		bool bPublished = false;
 		FString firstLabel;
 		ASSERT_TRUE(test::WaitUntil([&]
@@ -630,15 +683,18 @@ TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrd
 		EXPECT_EQ(firstLabel, bReversed ? "Gear011" : "Gear000") << "the view lists the rows in the record's order";
 		EXPECT_TRUE(bRanEveryRow) << bReversed;
 		EXPECT_TRUE(bPublished) << bReversed;
-		EXPECT_LE(pumpsToThePublication, 1u) << "the frame after a used-up slice starts with the follow-up, reversed " << bReversed;
+		EXPECT_LE(pumpsToThePublication, 1u)
+			<< "the frame after a used-up slice starts with the follow-up, reversed " << bReversed;
 		EXPECT_TRUE(pumpsToThePublication == 0u || lastRowMs >= SliceWithTimeLeftMs)
-			<< "the Pump of the last row took " << lastRowMs << " ms and left a 12-row table's follow-up for the next one, reversed " << bReversed;
+			<< "the Pump of the last row took " << lastRowMs
+			<< " ms and left a 12-row table's follow-up for the next one, reversed " << bReversed;
 		const CRegistryView& view = registry.Live();
 		EXPECT_FALSE(HasAnyFlags(GetFlags(view, FindRecord(view, GearPath)), ERecordFlags::TagsPending));
 		for (uint32 i = 0u; i < RowCount; ++i)
 		{
 			const SRecordId row = FindRow(view, GearPath, FString::Format("Gear{:03}", i).View());
-			EXPECT_EQ(GetIntTag(view, row, "PartCount"), static_cast<int64>(partsOf(i))) << "row " << i << ", reversed " << bReversed;
+			EXPECT_EQ(GetIntTag(view, row, "PartCount"), static_cast<int64>(partsOf(i)))
+				<< "row " << i << ", reversed " << bReversed;
 			EXPECT_FALSE(HasAnyFlags(GetFlags(view, row), ERecordFlags::TagsPending)) << i;
 		}
 	}

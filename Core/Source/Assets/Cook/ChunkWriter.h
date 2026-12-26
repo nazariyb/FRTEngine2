@@ -41,6 +41,7 @@ struct SChunkCopy
 	EIoChunkKind Kind = EIoChunkKind::Header;
 };
 
+
 struct SChunkFileResult
 {
 	bool bWritten = false;
@@ -52,12 +53,17 @@ struct SChunkFileResult
 	uint64 FileBytes = 0u;
 };
 
+
 // Where each chunk of these stored sizes starts in a loose chunk file (decision 33), and the file's size: Offsets[0] = 0.
-[[nodiscard]] FRT_CORE_API uint64 LayOutLooseChunks (std::span<const uint32> StoredSizes, std::vector<uint64>& OutOffsets);
+[[nodiscard]] FRT_CORE_API uint64 LayOutLooseChunks (
+	std::span<const uint32> StoredSizes,
+	std::vector<uint64>& OutOffsets);
 
 /**
  * Writes the chunk file at Path (its folders created; an existing file replaced) from Chunks, in index order. The result's
  * Chunks are the CHUNKS entries of the asset. bWritten false: see FailedChunk and Error; nothing was written then.
  */
-[[nodiscard]] FRT_CORE_API SChunkFileResult WriteLooseChunkFile (const std::filesystem::path& Path, std::span<const SChunkCopy> Chunks);
+[[nodiscard]] FRT_CORE_API SChunkFileResult WriteLooseChunkFile (
+	const std::filesystem::path& Path,
+	std::span<const SChunkCopy> Chunks);
 }

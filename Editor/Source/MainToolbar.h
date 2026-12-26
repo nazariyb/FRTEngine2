@@ -15,17 +15,18 @@ namespace frt::editor
 struct SToolbarState
 {
 	bool bPlaying = false;
-	bool bCanPlay = true;          // a game is loaded
-	bool bPaused = false;          // in edit mode: the next session starts paused
-	double PlaySeconds = 0.0;      // the session's game time
-	uint64 PlayFrames = 0u;        // ... and simulated frames
-	FStringView Message;           // a notice to show, or empty
+	bool bCanPlay = true;       // a game is loaded
+	bool bPaused = false;       // in edit mode: the next session starts paused
+	double PlaySeconds = 0.0;   // the session's game time
+	uint64 PlayFrames = 0u;     // ... and simulated frames
+	FStringView Message;        // a notice to show, or empty
 	bool bMessageIsError = false;
 	// Shortcut texts for the tooltips (empty when unbound).
 	FStringView PlayShortcut;
 	FStringView PauseShortcut;
 	FStringView StepShortcut;
 };
+
 
 /**
  * Unity's toolbar: Play, Pause and Step centred under the main menu, the play state on the

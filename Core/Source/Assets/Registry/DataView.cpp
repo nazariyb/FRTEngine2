@@ -114,10 +114,18 @@ void AppendPreview (FString& Out, reflect::HDataNode Node, uint32 Depth)
 
 // ---- Slow reads: the state the workers share ----
 
+
 struct CDataView::SShared
 {
 	// Changed: the file's bytes no longer hash to the registry's content hash (edited, not rescanned yet).
-	enum class EOutcome : uint8 { FromCache, Parsed, Unreadable, Changed };
+	enum class EOutcome : uint8
+	{
+		FromCache,
+		Parsed,
+		Unreadable,
+		Changed
+	};
+
 
 	struct SFinished
 	{
@@ -127,11 +135,11 @@ struct CDataView::SShared
 		std::shared_ptr<const reflect::CDataTree> Tree;
 	};
 
+
 	SShared (CDerivedDataCache* Ddc, uint64 LruBytes)
 		: Cache(Ddc)
 		, Lru(LruBytes)
-	{
-	}
+	{}
 
 	// A table's or a document's tree: the binary tree Analyze cached under Hash (a document's content hash, or a CSV
 	// table's MakeCsvTreeKey), else, given File (documents only), the file parsed - only when its bytes still hash to
@@ -146,13 +154,17 @@ struct CDataView::SShared
 		}
 		else if (File.has_value())
 		{
-			if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(*File); bytes.has_value())
+			if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(*File);
+				bytes.has_value())
 			{
 				if (hash::HashContent(*bytes) != Hash)
 				{
 					outcome = EOutcome::Changed;
 				}
-				else if (reflect::ParseYaml(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), *tree))
+				else if (reflect::ParseYaml(
+					FStringView(
+						reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())),
+					*tree))
 				{
 					outcome = EOutcome::Parsed;
 				}
@@ -181,6 +193,7 @@ struct CDataView::SShared
 	std::mutex Mutex;
 	std::vector<SFinished> Finished;
 };
+
 
 // What a record type contributes, resolved from the type registry and dropped whenever the pool epoch moves.
 struct CDataView::STypeLayout
@@ -233,7 +246,9 @@ void CDataView::SetQuery (FStringView Text)
 
 void CDataView::SetColumnFilter (FStringView Column, FStringView Text)
 {
-	const auto found = std::find_if(Filters.begin(), Filters.end(), [&] (const SDataColumnFilter& Filter) { return EqualKey(Filter.Column.View(), Column); });
+	const auto found = std::find_if(
+		Filters.begin(), Filters.end(),
+		[&] (const SDataColumnFilter& Filter) { return EqualKey(Filter.Column.View(), Column); });
 	const FStringView text = Text.TrimStartAndEnd();
 	if (text.IsEmpty())
 	{
@@ -287,7 +302,8 @@ void CDataView::SetSort (FStringView Column, bool bDescending)
 
 void CDataView::ShowColumn (FStringView Key, bool bShow)
 {
-	const auto found = std::find_if(ShownOptional.begin(), ShownOptional.end(), [&] (const FString& Shown) { return EqualKey(Shown.View(), Key); });
+	const auto found = std::find_if(
+		ShownOptional.begin(), ShownOptional.end(), [&] (const FString& Shown) { return EqualKey(Shown.View(), Key); });
 	if (bShow && found == ShownOptional.end())
 	{
 		ShownOptional.emplace_back(Key);
@@ -302,7 +318,8 @@ void CDataView::ShowColumn (FStringView Key, bool bShow)
 
 bool CDataView::IsColumnShown (FStringView Key) const noexcept
 {
-	return std::any_of(ShownOptional.begin(), ShownOptional.end(), [&] (const FString& Shown) { return EqualKey(Shown.View(), Key); });
+	return std::any_of(
+		ShownOptional.begin(), ShownOptional.end(), [&] (const FString& Shown) { return EqualKey(Shown.View(), Key); });
 }
 
 SDataViewSettings CDataView::GetSettings () const
@@ -412,8 +429,8 @@ std::optional<SQueryPredicate> CDataView::ParseColumnFilter (FStringView Column,
 	}
 	SAssetQuery rest = *parsed;
 	rest.Predicates.clear();
-	if (parsed->Predicates.size() != 1u || !rest.IsUnrestricted() || rest.Records != SAssetQuery().Records || rest.Order.has_value()
-		|| rest.LimitCount != 0u || rest.OffsetCount != 0u)
+	if (parsed->Predicates.size() != 1u || !rest.IsUnrestricted() || rest.Records != SAssetQuery().Records
+		|| rest.Order.has_value() || rest.LimitCount != 0u || rest.OffsetCount != 0u)
 	{
 		if (OutError != nullptr)
 		{
@@ -478,7 +495,7 @@ void CDataView::DropLayouts ()
 	CsvMisses.clear();
 }
 
-void CDataView::SetAnalyzeAgain (TUniqueFunction<bool (FStringView MountPath)> Request)
+void CDataView::SetAnalyzeAgain (TUniqueFunction<bool(FStringView MountPath)> Request)
 {
 	AnalyzeAgain = std::move(Request);
 }
@@ -511,7 +528,8 @@ bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
 	else if (wanted > Records.size() && Records.size() < GetRowCount())
 	{
 		// Scrolled past the window: at least double it, so a deep scroll costs a few runs rather than one per page.
-		const uint32 doubled = static_cast<uint32>((std::min)(static_cast<uint64>(Window) * 2u, static_cast<uint64>(0xFFFFFFFFu)));
+		const uint32 doubled =
+			static_cast<uint32>((std::min)(static_cast<uint64>(Window) * 2u, static_cast<uint64>(0xFFFFFFFFu)));
 		Window = (std::max)(RoundUpToPage(wanted + PageRows / 2u), doubled);
 		bRun = true;
 	}
@@ -558,7 +576,8 @@ void CDataView::Run (const CRegistryView& View)
 		for (const SDataColumnFilter& filter : Filters)
 		{
 			FString why;
-			if (std::optional<SQueryPredicate> predicate = ParseColumnFilter(filter.Column.View(), filter.Text.View(), &why))
+			if (std::optional<SQueryPredicate> predicate =
+				ParseColumnFilter(filter.Column.View(), filter.Text.View(), &why))
 			{
 				query->Predicates.push_back(std::move(*predicate));
 			}
@@ -621,7 +640,8 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 	for (size_t i = 0u; i < sample; ++i)
 	{
 		SAssetData data;
-		if (View.GetRecord(Records[i], data) && std::none_of(types.begin(), types.end(), [&] (const auto& Known) { return Known.first == data.Type; }))
+		if (View.GetRecord(Records[i], data)
+			&& std::none_of(types.begin(), types.end(), [&] (const auto& Known) { return Known.first == data.Type; }))
 		{
 			types.emplace_back(data.Type, Records[i]);
 		}
@@ -636,7 +656,8 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 		for (const SQueryType& term : Parsed->Types)
 		{
 			const reflect::STypeLookup lookup = registry.Find(term.Name.View());
-			const reflect::STypeInfo* info = lookup.Type != reflect::InvalidTypeId ? registry.Get(lookup.Type) : nullptr;
+			const reflect::STypeInfo* info =
+				lookup.Type != reflect::InvalidTypeId ? registry.Get(lookup.Type) : nullptr;
 			if (info == nullptr)
 			{
 				continue;
@@ -645,7 +666,9 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 			for (const reflect::STagKeyInfo& key : info->TagKeys)
 			{
 				if (!HasAnyFlags(key.Flags, ETagFlags::Hidden)
-					&& std::none_of(keys.begin(), keys.end(), [&] (const FString& Known) { return EqualKey(Known.View(), key.Name); }))
+					&& std::none_of(
+						keys.begin(), keys.end(),
+						[&] (const FString& Known) { return EqualKey(Known.View(), key.Name); }))
 				{
 					keys.emplace_back(key.Name);
 				}
@@ -668,7 +691,8 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 			}
 			else if (const reflect::STypeInfo* info = registry.Get(type))
 			{
-				const auto found = std::find_if(info->TagKeys.begin(), info->TagKeys.end(),
+				const auto found = std::find_if(
+					info->TagKeys.begin(), info->TagKeys.end(),
 					[&] (const reflect::STagKeyInfo& Key) { return EqualKey(Key.Name, column.Key.View()); });
 				if (found != info->TagKeys.end() && !found->Unit.IsEmpty())
 				{
@@ -683,8 +707,11 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 	// The optional columns: Hidden tag keys, then fields with no tag (slow), type by type.
 	const auto addOptional = [this] (FStringView Key, EDataColumnKind Kind)
 	{
-		const bool bKnown = std::any_of(OptionalColumns.begin(), OptionalColumns.end(), [&] (const SDataColumn& Known) { return EqualKey(Known.Key.View(), Key); })
-			|| std::any_of(Columns.begin(), Columns.end(), [&] (const SDataColumn& Known) { return EqualKey(Known.Key.View(), Key); });
+		const bool bKnown = std::any_of(
+			OptionalColumns.begin(), OptionalColumns.end(),
+			[&] (const SDataColumn& Known) { return EqualKey(Known.Key.View(), Key); })
+			|| std::any_of(Columns.begin(), Columns.end(),
+				[&] (const SDataColumn& Known) { return EqualKey(Known.Key.View(), Key); });
 		if (!bKnown)
 		{
 			OptionalColumns.push_back(SDataColumn { FString(Key), Kind, {} });
@@ -708,7 +735,9 @@ void CDataView::ResolveColumns (const CRegistryView& View, const SAssetQuery* Pa
 	// asked for (a saved view) and simply not shown.
 	for (const FString& shown : ShownOptional)
 	{
-		const auto found = std::find_if(OptionalColumns.begin(), OptionalColumns.end(), [&] (const SDataColumn& Column) { return EqualKey(Column.Key.View(), shown.View()); });
+		const auto found = std::find_if(
+			OptionalColumns.begin(), OptionalColumns.end(),
+			[&] (const SDataColumn& Column) { return EqualKey(Column.Key.View(), shown.View()); });
 		if (found != OptionalColumns.end())
 		{
 			Columns.push_back(*found);
@@ -733,7 +762,8 @@ const CDataView::STypeLayout* CDataView::GetLayout (reflect::TypeId Type)
 	if (info != nullptr && info->Kind == reflect::EKind::Struct)
 	{
 		// Only documents have trees to read a field from: data assets and table rows.
-		const bool bDocumentData = info->Role == reflect::ETypeRole::DataAsset || info->Role == reflect::ETypeRole::TableRow;
+		const bool bDocumentData =
+			info->Role == reflect::ETypeRole::DataAsset || info->Role == reflect::ETypeRole::TableRow;
 		for (const reflect::SComputedTagInfo& computed : info->ComputedTags)
 		{
 			layout->ComputedKeys.emplace_back(computed.Key);
@@ -760,9 +790,12 @@ const CDataView::STypeLayout* CDataView::GetLayout (reflect::TypeId Type)
 				{
 					continue;
 				}
-				const bool bTagged = std::any_of(info->TagKeys.begin(), info->TagKeys.end(), [&] (const reflect::STagKeyInfo& Key)
+				const bool bTagged = std::any_of(
+					info->TagKeys.begin(), info->TagKeys.end(), [&] (const reflect::STagKeyInfo& Key)
 				{
-					return Key.Name == field.Name || (Key.Name.StartsWith(field.Name) && Key.Name.Len() > field.Name.Len() && Key.Name[field.Name.Len()] == '.');
+					return Key.Name == field.Name
+						|| (Key.Name.StartsWith(field.Name) && Key.Name.Len() > field.Name.Len()
+							&& Key.Name[field.Name.Len()] == '.');
 				});
 				if (!bTagged)
 				{
@@ -792,21 +825,19 @@ void CDataView::PumpReads ()
 		InFlight.erase(finished.Hash);
 		switch (finished.Outcome)
 		{
-		case SShared::EOutcome::FromCache:
-			++Stats.SlowFilesRead;
-			++Stats.SlowFromCache;
-			break;
-		case SShared::EOutcome::Parsed:
-			++Stats.SlowFilesRead;
-			++Stats.SlowParsed;
-			break;
-		case SShared::EOutcome::Unreadable:
-			++Stats.SlowUnreadable;
-			Unreadable.insert(finished.Hash);
-			break;
-		case SShared::EOutcome::Changed:
-			Changed.insert(finished.Hash);
-			break;
+			case SShared::EOutcome::FromCache:
+				++Stats.SlowFilesRead;
+				++Stats.SlowFromCache;
+				break;
+			case SShared::EOutcome::Parsed:
+				++Stats.SlowFilesRead;
+				++Stats.SlowParsed;
+				break;
+			case SShared::EOutcome::Unreadable:
+				++Stats.SlowUnreadable;
+				Unreadable.insert(finished.Hash);
+				break;
+			case SShared::EOutcome::Changed: Changed.insert(finished.Hash); break;
 		}
 		if (finished.Tree != nullptr)
 		{
@@ -833,7 +864,10 @@ std::shared_ptr<const reflect::CDataTree> CDataView::FindReady (const hash::SCon
 	return nullptr;
 }
 
-std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath, bool bParseOnMiss)
+std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (
+	const hash::SContentHash& Hash,
+	FStringView MountPath,
+	bool bParseOnMiss)
 {
 	if (std::shared_ptr<const reflect::CDataTree> tree = Shared->Lru.Find(Hash))
 	{
@@ -852,7 +886,8 @@ std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const has
 	{
 		return nullptr;
 	}
-	std::optional<std::filesystem::path> path = bParseOnMiss && Mounts != nullptr ? Mounts->FromMountPath(MountPath) : std::nullopt;
+	std::optional<std::filesystem::path> path =
+		bParseOnMiss && Mounts != nullptr ? Mounts->FromMountPath(MountPath) : std::nullopt;
 	if (Pool == nullptr)
 	{
 		Shared->Read(Hash, path);
@@ -861,7 +896,8 @@ std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const has
 	}
 	InFlight.insert(Hash);
 	// The work holds the shared state, never this view model: it may finish after the panel is gone.
-	const uint64 submitted = Pool->Submit(jobs::EWorkPriority::Normal, CancelGroup,
+	const uint64 submitted = Pool->Submit(
+		jobs::EWorkPriority::Normal, CancelGroup,
 		[shared = Shared, hash = Hash, path = std::move(path)] { shared->Read(hash, path); });
 	if (submitted == 0u)
 	{
@@ -878,7 +914,10 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 		return {};
 	}
 	const STypeLayout* layout = GetLayout(data.Type);
-	if (layout == nullptr || std::none_of(layout->SlowFields.begin(), layout->SlowFields.end(), [&] (const FString& Field) { return EqualKey(Field.View(), Column.Key.View()); }))
+	if (layout == nullptr
+		|| std::none_of(
+			layout->SlowFields.begin(), layout->SlowFields.end(),
+			[&] (const FString& Field) { return EqualKey(Field.View(), Column.Key.View()); }))
 	{
 		return {};
 	}
@@ -904,8 +943,9 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 	{
 		const std::optional<SStoredFile> stored = FindStoredFile(View, ownerData.MountPath.View());
 		const reflect::STypeInfo* rowType = reflect::CTypeRegistry::Get().Get(data.Type);
-		if (!Record.IsSubEntry() || !stored.has_value() || stored->Importer != importers::GetCsvTableImporter().GetInfo().Name.View()
-			|| rowType == nullptr || !rowType->bBound)
+		if (!Record.IsSubEntry() || !stored.has_value()
+			|| stored->Importer != importers::GetCsvTableImporter().GetInfo().Name.View() || rowType == nullptr
+			|| !rowType->bBound)
 		{
 			return {};
 		}
@@ -918,7 +958,8 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 		if (bFirst)
 		{
 			miss->second.Revision = ownerData.Revision;
-			miss->second.bAwaiting = AnalyzeAgain && Shared->Cache.HasStore() && AnalyzeAgain(ownerData.MountPath.View());
+			miss->second.bAwaiting =
+				AnalyzeAgain && Shared->Cache.HasStore() && AnalyzeAgain(ownerData.MountPath.View());
 		}
 		else if (miss->second.Revision != ownerData.Revision)
 		{
@@ -946,7 +987,8 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 		{
 			tree = LastUpgraded;
 		}
-		else if (const reflect::SUpgradeOptions options { nullptr, ownerData.MountPath.View() }; reflect::NeedsUpgraders(ownerData.Type, tree->GetRoot(), options))
+		else if (const reflect::SUpgradeOptions options { nullptr, ownerData.MountPath.View() };
+			reflect::NeedsUpgraders(ownerData.Type, tree->GetRoot(), options))
 		{
 			reflect::CDataTreeEdit edit(*tree);
 			(void)reflect::RunUpgraders(ownerData.Type, edit, options);
@@ -1000,39 +1042,42 @@ FString CDataView::FormatCell (const CRegistryView& View, uint32 Row, uint32 Col
 	const SDataColumn& column = Columns[ColumnIndex];
 	switch (column.Kind)
 	{
-	case EDataColumnKind::System:
-	{
-		const FString text = FormatColumnValues(View, record, column.Key.View());
-		return column.Key.View().Equals("$Name") || column.Key.View().Equals("$Path") ? unicode::ToDisplayText(text.View()) : text;
-	}
-	case EDataColumnKind::Slow:
-	{
-		const uint64 key = (static_cast<uint64>(Row) << 16u) | ColumnIndex;
-		if (const auto found = SlowCells.find(key); found != SlowCells.end())
+		case EDataColumnKind::System:
 		{
-			return found->second;
+			const FString text = FormatColumnValues(View, record, column.Key.View());
+			return column.Key.View().Equals("$Name") || column.Key.View().Equals("$Path")
+				? unicode::ToDisplayText(text.View())
+				: text;
 		}
-		FString text = FormatSlowCell(View, record, column);
-		if (text.View() != LoadingText)
+		case EDataColumnKind::Slow:
 		{
-			if (SlowCells.size() >= MaxSlowCells)
+			const uint64 key = (static_cast<uint64>(Row) << 16u) | ColumnIndex;
+			if (const auto found = SlowCells.find(key); found != SlowCells.end())
 			{
-				SlowCells.clear();
+				return found->second;
 			}
-			SlowCells.emplace(key, text);
+			FString text = FormatSlowCell(View, record, column);
+			if (text.View() != LoadingText)
+			{
+				if (SlowCells.size() >= MaxSlowCells)
+				{
+					SlowCells.clear();
+				}
+				SlowCells.emplace(key, text);
+			}
+			return text;
 		}
-		return text;
-	}
-	case EDataColumnKind::Tag:
-	case EDataColumnKind::Hidden:
-		break;
+		case EDataColumnKind::Tag:
+		case EDataColumnKind::Hidden: break;
 	}
 
 	SAssetData data;
 	if (View.GetRecord(record, data) && HasAnyFlags(data.Flags, ERecordFlags::TagsPending))
 	{
 		if (const STypeLayout* layout = GetLayout(data.Type);
-			layout != nullptr && std::any_of(layout->ComputedKeys.begin(), layout->ComputedKeys.end(), [&] (const FString& Key) { return EqualKey(Key.View(), column.Key.View()); }))
+			layout != nullptr
+			&& std::any_of(layout->ComputedKeys.begin(), layout->ComputedKeys.end(),
+				[&] (const FString& Key) { return EqualKey(Key.View(), column.Key.View()); }))
 		{
 			return FString(PendingText);   // decision 11: absent until the main-thread step, never a stale value
 		}
@@ -1076,7 +1121,10 @@ ERecordFlags CDataView::GetRowFlags (const CRegistryView& View, uint32 Row) cons
 	return Row < Records.size() && View.GetRecord(Records[Row], data) ? data.Flags : ERecordFlags::None;
 }
 
-std::optional<SRecordId> CDataView::FindReferenceTarget (const CRegistryView& View, uint32 Row, uint32 ColumnIndex) const
+std::optional<SRecordId> CDataView::FindReferenceTarget (
+	const CRegistryView& View,
+	uint32 Row,
+	uint32 ColumnIndex) const
 {
 	if (Row >= Records.size() || ColumnIndex >= Columns.size() || !View.IsValid(Records[Row]))
 	{
@@ -1104,11 +1152,14 @@ FString CDataView::MakeOpenQuery (const CRegistryView& View, SRecordId Record)
 	SAssetData owner;
 	if (Record.IsSubEntry() && !data.Name.View().Contains(':') && View.GetRecord(View.GetOwner(Record), owner))
 	{
-		return FString::Format("table:{} $Name={}", QuoteQueryValue(owner.MountPath.View()), QuoteQueryValue(data.Name.View()));
+		return FString::Format(
+			"table:{} $Name={}", QuoteQueryValue(owner.MountPath.View()), QuoteQueryValue(data.Name.View()));
 	}
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(data.Type);
 	const FString path = QuoteQueryValue(data.MountPath.View());
-	return info != nullptr ? FString::Format("type={} $Path={}", QuoteQueryValue(info->Name), path) : FString::Format("$Path={}", path);
+	return info != nullptr
+		? FString::Format("type={} $Path={}", QuoteQueryValue(info->Name), path)
+		: FString::Format("$Path={}", path);
 }
 
 FString CDataView::MakeReferencersQuery (const CRegistryView& View, SRecordId Record)
@@ -1119,6 +1170,7 @@ FString CDataView::MakeReferencersQuery (const CRegistryView& View, SRecordId Re
 
 
 // ---- Saved views ----
+
 
 namespace
 {
@@ -1141,6 +1193,7 @@ void AddText (reflect::CDataTreeBuilder& Builder, FStringView Key, FStringView T
 	return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
 }
 }
+
 
 FString EmitSavedViews (std::span<const SDataViewSettings> Views)
 {
@@ -1181,7 +1234,8 @@ FString EmitSavedViews (std::span<const SDataViewSettings> Views)
 		{
 			AddText(builder, "Sort", view.SortColumn.View());
 			builder.Key("Descending", 0u, 0u);
-			builder.Scalar(view.bDescending ? FStringView("true") : FStringView("false"), reflect::EScalarStyle::Plain, 0u, 0u);
+			builder.Scalar(
+				view.bDescending ? FStringView("true") : FStringView("false"), reflect::EScalarStyle::Plain, 0u, 0u);
 		}
 		builder.End();
 	}
@@ -1289,7 +1343,12 @@ bool ParseSavedViews (FStringView Text, std::vector<SDataViewSettings>& Out, FSt
 	return true;
 }
 
-bool UpsertSavedView (FStringView FileText, const SDataViewSettings& View, FString& OutText, std::vector<SDataViewSettings>& OutViews, FString* OutError)
+bool UpsertSavedView (
+	FStringView FileText,
+	const SDataViewSettings& View,
+	FString& OutText,
+	std::vector<SDataViewSettings>& OutViews,
+	FString* OutError)
 {
 	OutText.Clear();
 	FString error;
@@ -1301,7 +1360,9 @@ bool UpsertSavedView (FStringView FileText, const SDataViewSettings& View, FStri
 		}
 		return false;
 	}
-	const auto found = std::find_if(OutViews.begin(), OutViews.end(), [&] (const SDataViewSettings& Saved) { return Saved.Name.View() == View.Name.View(); });
+	const auto found = std::find_if(
+		OutViews.begin(), OutViews.end(),
+		[&] (const SDataViewSettings& Saved) { return Saved.Name.View() == View.Name.View(); });
 	if (found != OutViews.end())
 	{
 		*found = View;

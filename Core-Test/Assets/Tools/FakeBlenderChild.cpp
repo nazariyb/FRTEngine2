@@ -33,7 +33,7 @@ using FBehaviour = std::map<FString, FString>;
 FBehaviour ParseBehaviour (FStringView Text)
 {
 	FBehaviour behaviour;
-	for (FStringView rest = Text; !rest.IsEmpty(); )
+	for (FStringView rest = Text; !rest.IsEmpty();)
 	{
 		FStringView line = rest.ConsumeToken('\n').TrimEnd("\r");
 		const FStringView key = line.ConsumeToken('=');
@@ -64,7 +64,7 @@ bool InList (FStringView List, uint64 N)
 	{
 		return true;
 	}
-	for (FStringView rest = List; !rest.IsEmpty(); )
+	for (FStringView rest = List; !rest.IsEmpty();)
 	{
 		if (rest.ConsumeToken(',').TrimStart().TrimEnd().TryParse<uint64>() == std::optional<uint64>(N))
 		{
@@ -80,7 +80,8 @@ uint32 Claim (const std::filesystem::path& Control, FStringView Prefix)
 	for (uint32 n = 1u; n < 100000u; ++n)
 	{
 		const std::filesystem::path path = Control / FString::Format("{}-{}", Prefix, n).ToPath();
-		const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE file =
+			CreateFileW(path.c_str(), GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (file != INVALID_HANDLE_VALUE)
 		{
 			const FString pid = FString::Format("{}\n", GetCurrentProcessId());
@@ -115,7 +116,8 @@ HANDLE OpenPipe (FStringView Name)
 	const ULONGLONG deadline = GetTickCount64() + 20000u;
 	for (;;)
 	{
-		const HANDLE pipe = CreateFileW(name.CStr(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
+		const HANDLE pipe =
+			CreateFileW(name.CStr(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
 		if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY || GetTickCount64() >= deadline)
 		{
 			return pipe;
@@ -126,7 +128,7 @@ HANDLE OpenPipe (FStringView Name)
 
 bool ReadAll (HANDLE Pipe, void* Out, uint32 Count)
 {
-	for (uint32 done = 0u; done < Count; )
+	for (uint32 done = 0u; done < Count;)
 	{
 		DWORD got = 0u;
 		if (!ReadFile(Pipe, static_cast<uint8*>(Out) + done, Count - done, &got, nullptr) || got == 0u)
@@ -140,7 +142,7 @@ bool ReadAll (HANDLE Pipe, void* Out, uint32 Count)
 
 bool WriteAll (HANDLE Pipe, const void* Bytes, uint32 Count)
 {
-	for (uint32 done = 0u; done < Count; )
+	for (uint32 done = 0u; done < Count;)
 	{
 		DWORD written = 0u;
 		if (!WriteFile(Pipe, static_cast<const uint8*>(Bytes) + done, Count - done, &written, nullptr) || written == 0u)
@@ -189,8 +191,7 @@ int64 Ticks ()
 	*nowhere = 1;
 	TerminateProcess(GetCurrentProcess(), 0xC0000005u);
 	for (;;)
-	{
-	}
+	{}
 }
 
 [[noreturn]] void SleepForever ()
@@ -209,8 +210,10 @@ FString DescribeLaunch (std::span<const FString> Arguments)
 	{
 		text.AppendFormat("{}\n", argument);
 	}
-	for (const FStringView name : { FStringView("PYTHONHASHSEED"), FStringView("PYTHONNOUSERSITE"), FStringView("BLENDER_USER_RESOURCES"),
-		FStringView("TEMP"), FStringView("TMP") })
+	for (const FStringView name : {
+		FStringView("PYTHONHASHSEED"), FStringView("PYTHONNOUSERSITE"), FStringView("BLENDER_USER_RESOURCES"),
+		FStringView("TEMP"), FStringView("TMP")
+	})
 	{
 		if (const std::optional<FString> value = platform::GetEnvironmentValue(name))
 		{
@@ -218,8 +221,10 @@ FString DescribeLaunch (std::span<const FString> Arguments)
 		}
 	}
 	// The variables a test sets in its own environment before it runs the tool (BlenderBridgeTest): the bridge removes them.
-	for (const FStringView name : { FStringView("PYTHONPATH"), FStringView("BLENDER_SYSTEM_SCRIPTS"), FStringView("BLENDER_USER_CONFIG"),
-		FStringView("BLENDER_OCIO"), FStringView("OCIO"), FStringView("OCIO_ACTIVE_DISPLAYS"), FStringView("TMPDIR") })
+	for (const FStringView name : {
+		FStringView("PYTHONPATH"), FStringView("BLENDER_SYSTEM_SCRIPTS"), FStringView("BLENDER_USER_CONFIG"),
+		FStringView("BLENDER_OCIO"), FStringView("OCIO"), FStringView("OCIO_ACTIVE_DISPLAYS"), FStringView("TMPDIR")
+	})
 	{
 		if (platform::GetEnvironmentValue(name).has_value())
 		{
@@ -253,7 +258,8 @@ int RunFakeBlender (std::span<const FString> Arguments)
 	const uint32 start = Claim(control, "start");
 	FBehaviour behaviour = ReadBehaviour(control);
 	WriteRecord(control, FString::Format("launch-{}.txt", start).View(), DescribeLaunch(Arguments).View());
-	WriteStream(STD_OUTPUT_HANDLE, FString::Format("fake-blender {} starts (pid {})\n", start, GetCurrentProcessId()).View());
+	WriteStream(
+		STD_OUTPUT_HANDLE, FString::Format("fake-blender {} starts (pid {})\n", start, GetCurrentProcessId()).View());
 	if (InList(Find(behaviour, "exit-before-connect"), start))
 	{
 		WriteStream(STD_ERROR_HANDLE, "fake-blender: told to exit before it connects\n");
@@ -266,7 +272,8 @@ int RunFakeBlender (std::span<const FString> Arguments)
 	const HANDLE pipe = OpenPipe(pipeName.View());
 	if (pipe == INVALID_HANDLE_VALUE)
 	{
-		WriteStream(STD_ERROR_HANDLE, FString::Format("fake-blender: cannot open {}: {}\n", pipeName, GetLastError()).View());
+		WriteStream(
+			STD_ERROR_HANDLE, FString::Format("fake-blender: cannot open {}: {}\n", pipeName, GetLastError()).View());
 		return 10;
 	}
 	WriteRecord(control, FString::Format("connected-{}", GetCurrentProcessId()).View(), "connected\n");
@@ -283,14 +290,16 @@ int RunFakeBlender (std::span<const FString> Arguments)
 
 	assets::SToolHello hello;
 	const FStringView ownVersion = Find(behaviour, FString::Format("version-{}", start).View());
-	hello.VersionString = !ownVersion.IsEmpty() ? FString(ownVersion) : !Find(behaviour, "version").IsEmpty() ? FString(Find(behaviour, "version"))
+	hello.VersionString = !ownVersion.IsEmpty() ? FString(ownVersion)
+		: !Find(behaviour, "version").IsEmpty() ? FString(Find(behaviour, "version"))
 		: FString("4.5.3");
 	hello.BuildHash = "0123456789abcdef";
 	hello.ExporterVersion = "4.5.47";
 	hello.Python = "3.11.9";
 	const std::optional<FString> seed = platform::GetEnvironmentValue("PYTHONHASHSEED");
-	hello.HashRandomization = Find(behaviour, "hash-randomization").TryParse<int64>().value_or(seed && *seed == "0" ? 0 : 1);
-	for (FStringView rest = Find(behaviour, "missing"); !rest.IsEmpty(); )
+	hello.HashRandomization =
+		Find(behaviour, "hash-randomization").TryParse<int64>().value_or(seed && *seed == "0" ? 0 : 1);
+	for (FStringView rest = Find(behaviour, "missing"); !rest.IsEmpty();)
 	{
 		hello.MissingArguments.emplace_back(rest.ConsumeToken(','));
 	}
@@ -306,7 +315,9 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		if (!json)
 		{
 			// EOF: the host closed the pipe.
-			WriteRecord(control, FString::Format("eof-{}", GetCurrentProcessId()).View(), FString::Format("{}\n", Ticks()).View());
+			WriteRecord(
+				control, FString::Format("eof-{}", GetCurrentProcessId()).View(),
+				FString::Format("{}\n", Ticks()).View());
 			if (!Find(ReadBehaviour(control), "ignore-eof").IsEmpty())
 			{
 				WriteStream(STD_ERROR_HANDLE, "fake-blender: ignores the end of its pipe\n");
@@ -327,11 +338,16 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		// Its lines first: a test that sees exporting-<id> and kills it finds them in the process's last lines.
 		WriteStream(STD_OUTPUT_HANDLE, FString::Format("fake-blender: exporting {}\n", request.Source).View());
 		WriteStream(STD_ERROR_HANDLE, FString::Format("fake-blender: a warning of request {}\n", request.Id).View());
-		WriteRecord(control, FString::Format("exporting-{}", request.Id).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
+		WriteRecord(
+			control, FString::Format("exporting-{}", request.Id).View(),
+			FString::Format("{}\n", GetCurrentProcessId()).View());
 		const std::filesystem::path temp = platform::GetEnvironmentPath("TEMP");
 		std::error_code ec;
-		WriteRecord(control, FString::Format("temp-{}.txt", request.Id).View(), FString::Format("{}\n{}\n", FString::FromPath(temp),
-			std::filesystem::is_directory(temp, ec) ? "exists" : "missing").View());
+		WriteRecord(
+			control, FString::Format("temp-{}.txt", request.Id).View(),
+			FString::Format(
+				"{}\n{}\n", FString::FromPath(temp), std::filesystem::is_directory(temp, ec) ? "exists" : "missing")
+				.View());
 		const int64 begin = Ticks();
 		if (request.bCrash || InList(Find(behaviour, "crash-exports"), exportIndex))
 		{
@@ -347,15 +363,20 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			// Held until the test lets it through (release-<export> or release-all in the control folder): an export in flight
 			// that no delay decides (log decision 22). A kill or the bridge's abort ends the process meanwhile. Never longer than
 			// HoldBoundMs: a case that fails before it lets the export go must not hold its request for ToolTimeoutSec.
-			WriteRecord(control, FString::Format("held-{}", exportIndex).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
+			WriteRecord(
+				control, FString::Format("held-{}", exportIndex).View(),
+				FString::Format("{}\n", GetCurrentProcessId()).View());
 			const std::filesystem::path release = control / FString::Format("release-{}", exportIndex).ToPath();
 			const std::filesystem::path releaseAll = control / "release-all";
-			const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(test::CFakeBlender::HoldBoundMs);
+			const auto holdEnd =
+				std::chrono::steady_clock::now() + std::chrono::milliseconds(test::CFakeBlender::HoldBoundMs);
 			while (!std::filesystem::exists(release, ec) && !std::filesystem::exists(releaseAll, ec))
 			{
 				if (std::chrono::steady_clock::now() >= holdEnd)
 				{
-					WriteRecord(control, FString::Format("hold-timeout-{}", exportIndex).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
+					WriteRecord(
+						control, FString::Format("hold-timeout-{}", exportIndex).View(),
+						FString::Format("{}\n", GetCurrentProcessId()).View());
 					break;
 				}
 				Sleep(2u);
@@ -367,13 +388,15 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		}
 		if (!Find(behaviour, "temp-write").IsEmpty())
 		{
-			(void)platform::WriteFileText(temp / FString::Format("fake-export-{}.tmp", request.Id).ToPath(), "a re-encoded image\n");
+			(void)platform::WriteFileText(
+				temp / FString::Format("fake-export-{}.tmp", request.Id).ToPath(), "a re-encoded image\n");
 		}
 
 		// The export: three files, as Blender's GLTF_SEPARATE writes a .gltf, its .bin and an image.
 		const std::filesystem::path out = request.OutDir.ToPath();
-		FString gltf = FString::Format("{{\"asset\":{{\"version\":\"2.0\"}},\"source\":\"{}\",\"settings\":{}", FString::FromPath(std::filesystem::path(
-			request.Source.ToPath()).filename()), request.Settings.size());
+		FString gltf = FString::Format(
+			"{{\"asset\":{{\"version\":\"2.0\"}},\"source\":\"{}\",\"settings\":{}",
+			FString::FromPath(std::filesystem::path(request.Source.ToPath()).filename()), request.Settings.size());
 		if (!Find(behaviour, "nondeterministic").IsEmpty())
 		{
 			gltf.AppendFormat(",\"export\":{}", exportIndex);
@@ -389,7 +412,8 @@ int RunFakeBlender (std::span<const FString> Arguments)
 				CloseHandle(held);
 			}
 			// Held without delete sharing until the next request or the exit: the bridge's delete of out_dir is refused.
-			held = CreateFileW((out / "held.bin").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS,
+			held = CreateFileW(
+				(out / "held.bin").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS,
 				FILE_ATTRIBUTE_NORMAL, nullptr);
 		}
 
@@ -404,7 +428,7 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		{
 			reply.Kind = assets::EToolReplyKind::Exported;
 			reply.Files = { "export.bin", "export.gltf", "tex.png" };
-			for (FStringView rest = Find(behaviour, "inputs"); !rest.IsEmpty(); )
+			for (FStringView rest = Find(behaviour, "inputs"); !rest.IsEmpty();)
 			{
 				const FStringView path = rest.ConsumeToken('|');
 				assets::SToolInput input = test::StatToolInput(path.ToPath());
@@ -414,19 +438,23 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			if (FStringView passthrough = Find(behaviour, "passthrough"); !passthrough.IsEmpty())
 			{
 				const FStringView file = passthrough.ConsumeToken('|');
-				reply.PassThrough.push_back(assets::SToolPassThrough { FString(file), FString(passthrough), FString() });
+				reply.PassThrough.push_back(
+					assets::SToolPassThrough { FString(file), FString(passthrough), FString() });
 			}
 			reply.Warnings = { FString::Format("a warning of the fake's export {}", exportIndex) };
 		}
-		WriteRecord(control, FString::Format("span-{}.txt", request.Id).View(), FString::Format("{} {} {}\n", GetCurrentProcessId(), begin,
-			Ticks()).View());
+		WriteRecord(
+			control, FString::Format("span-{}.txt", request.Id).View(),
+			FString::Format("{} {} {}\n", GetCurrentProcessId(), begin, Ticks()).View());
 		const FString marker = FString::Format("{}\n", assets::MakeToolLogMarker(request.Id));
 		const bool bLateLog = InList(Find(behaviour, "late-log-exports"), exportIndex);
 		const bool bExitAfter = InList(Find(behaviour, "exit-after-exports"), exportIndex);
 		if (bExitAfter)
 		{
 			// Before the reply: a test that has the reply knows this process is ending.
-			WriteRecord(control, FString::Format("exit-after-{}", GetCurrentProcessId()).View(), FString::Format("{}\n", exportIndex).View());
+			WriteRecord(
+				control, FString::Format("exit-after-{}", GetCurrentProcessId()).View(),
+				FString::Format("{}\n", exportIndex).View());
 		}
 		if (!bLateLog)
 		{
@@ -442,8 +470,10 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			// The reply first, the request's last lines and its markers 300 ms later: the host's drain running late, as
 			// under load (the bridge waits for the markers).
 			Sleep(300u);
-			WriteStream(STD_OUTPUT_HANDLE, FString::Format("fake-blender: a late line of request {}\n", request.Id).View());
-			WriteStream(STD_ERROR_HANDLE, FString::Format("fake-blender: a late traceback of request {}\n", request.Id).View());
+			WriteStream(
+				STD_OUTPUT_HANDLE, FString::Format("fake-blender: a late line of request {}\n", request.Id).View());
+			WriteStream(
+				STD_ERROR_HANDLE, FString::Format("fake-blender: a late traceback of request {}\n", request.Id).View());
 			WriteStream(STD_OUTPUT_HANDLE, marker.View());
 			WriteStream(STD_ERROR_HANDLE, marker.View());
 		}
@@ -546,7 +576,8 @@ std::vector<std::pair<uint32, uint32>> CFakeBlender::GetHeld () const
 			continue;
 		}
 		const std::optional<FString> text = platform::ReadFileText(it->path());
-		const std::optional<uint32> pid = text && text->View().EndsWith("\n") ? text->View().TrimEnd("\n").TryParse<uint32>() : std::nullopt;
+		const std::optional<uint32> pid =
+			text && text->View().EndsWith("\n") ? text->View().TrimEnd("\n").TryParse<uint32>() : std::nullopt;
 		const std::optional<uint32> exportIndex = name.View().RightChop(5u).TryParse<uint32>();
 		if (pid && exportIndex)
 		{
@@ -608,13 +639,21 @@ std::optional<uint64> CFakeBlender::WaitAnyExporting (std::chrono::milliseconds 
 bool CFakeBlender::WaitEof (uint32 ProcessId, std::chrono::milliseconds Timeout) const
 {
 	const std::filesystem::path file = Control / FString::Format("eof-{}", ProcessId).ToPath();
-	return WaitUntil([&] () { std::error_code ec; return std::filesystem::exists(file, ec); }, Timeout);
+	return WaitUntil([&] ()
+	{
+		std::error_code ec;
+		return std::filesystem::exists(file, ec);
+	}, Timeout);
 }
 
 bool CFakeBlender::WaitConnected (uint32 ProcessId, std::chrono::milliseconds Timeout) const
 {
 	const std::filesystem::path file = Control / FString::Format("connected-{}", ProcessId).ToPath();
-	return WaitUntil([&] () { std::error_code ec; return std::filesystem::exists(file, ec); }, Timeout);
+	return WaitUntil([&] ()
+	{
+		std::error_code ec;
+		return std::filesystem::exists(file, ec);
+	}, Timeout);
 }
 
 std::vector<SFakeBlenderSpan> CFakeBlender::GetSpans () const
@@ -641,7 +680,8 @@ std::vector<SFakeBlenderSpan> CFakeBlender::GetSpans () const
 		span.End = rest.TryParse<int64>().value_or(0);
 		spans.push_back(span);
 	}
-	std::sort(spans.begin(), spans.end(), [] (const SFakeBlenderSpan& A, const SFakeBlenderSpan& B) { return A.Id < B.Id; });
+	std::sort(
+		spans.begin(), spans.end(), [] (const SFakeBlenderSpan& A, const SFakeBlenderSpan& B) { return A.Id < B.Id; });
 	return spans;
 }
 
@@ -653,7 +693,9 @@ uint32 CFakeBlender::GetPeakConcurrency () const
 		events.emplace_back(span.Start, 1);
 		events.emplace_back(span.End, -1);
 	}
-	std::sort(events.begin(), events.end(), [] (const auto& A, const auto& B) { return A.first != B.first ? A.first < B.first : A.second < B.second; });
+	std::sort(
+		events.begin(), events.end(),
+		[] (const auto& A, const auto& B) { return A.first != B.first ? A.first < B.first : A.second < B.second; });
 	int32 now = 0;
 	int32 peak = 0;
 	for (const auto& [tick, change] : events)

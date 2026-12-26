@@ -37,8 +37,15 @@ constexpr FStringLiteral Alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
 // static-initialization-order problems.
 constinit FString GConstantInitialized;
 
-enum EUnscopedTestEnum { UnscopedTestValue = 65 };
-enum class EScopedTestEnum : uint8 { Value = 65 };
+enum EUnscopedTestEnum
+{
+	UnscopedTestValue = 65
+};
+
+enum class EScopedTestEnum : uint8
+{
+	Value = 65
+};
 
 uint64 GetAllocations ()
 {
@@ -65,7 +72,7 @@ std::string MakeAscii (uint32 Len)
 bool IsAllZero (const FString& Text)
 {
 	const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&Text);
-	return std::all_of(bytes, bytes + sizeof(FString), [](unsigned char Byte) { return Byte == 0; });
+	return std::all_of(bytes, bytes + sizeof(FString), [] (unsigned char Byte) { return Byte == 0; });
 }
 
 std::string ReplaceAll (std::string Text, std::string_view From, std::string_view To)
@@ -339,7 +346,7 @@ TEST(String, ConstructsFromEveryTextSource)
 	const std::string stdString = "from std::string";
 	const FString fromView(FStringView(stdString).Left(4));
 	EXPECT_EQ(fromView, "from");
-	const FString fromStdString{ FStringView(stdString) };
+	const FString fromStdString { FStringView(stdString) };
 	EXPECT_EQ(fromStdString, stdString);
 
 	const char* nullText = nullptr;
@@ -418,7 +425,7 @@ TEST(String, AllocatorCountsThisThreadOnly)
 
 	// Strings built on another thread (job workers, async texture decode) do not disturb this thread's count.
 	const uint64 beforeThread = GetAllocations();
-	std::thread worker([]()
+	std::thread worker([] ()
 	{
 		const FString heap = "built on a worker thread, longer than inline";
 		(void)heap.Len();
@@ -729,24 +736,49 @@ TEST(StringAliasing, ArgumentsViewingTheStringItself)
 	struct SAliasCase
 	{
 		const char* Name;
-		void (*Apply) (FString& Text);
-		std::string (*Expected) (const std::string& Text);
+		void (*Apply)(FString& Text);
+		std::string (*Expected)(const std::string& Text);
 	};
 
-	const std::array<SAliasCase, 11> cases =
-	{{
-		{ "Append(S)", [](FString& S) { S.Append(S); }, [](const std::string& R) { return R + R; } },
-		{ "Append(S.View().Mid(3))", [](FString& S) { S.Append(S.View().Mid(3)); }, [](const std::string& R) { return R + R.substr(3); } },
-		{ "S += S", [](FString& S) { S += S; }, [](const std::string& R) { return R + R; } },
-		{ "InsertAt(2, S.View())", [](FString& S) { S.InsertAt(2, S.View()); }, [](const std::string& R) { return R.substr(0, 2) + R + R.substr(2); } },
-		{ "InsertAt(0, S.View().Right(3))", [](FString& S) { S.InsertAt(0, S.View().Right(3)); }, [](const std::string& R) { return R.substr(R.size() - 3) + R; } },
-		{ "S = S.View().Mid(2)", [](FString& S) { S = S.View().Mid(2); }, [](const std::string& R) { return R.substr(2); } },
-		{ "S = S.CStr() + 2", [](FString& S) { S = S.CStr() + 2; }, [](const std::string& R) { return R.substr(2); } },
-		{ "ReplaceInline(\"a\", S.View().Left(2))", [](FString& S) { (void)S.ReplaceInline("a", S.View().Left(2)); }, [](const std::string& R) { return ReplaceAll(R, "a", R.substr(0, 2)); } },
-		{ "RemoveAll(S.View().Left(1))", [](FString& S) { (void)S.RemoveAll(S.View().Left(1)); }, [](const std::string& R) { return ReplaceAll(R, R.substr(0, 1), ""); } },
-		{ "AppendFormat(\"{}{}\", S, S)", [](FString& S) { S.AppendFormat("{}{}", S, S); }, [](const std::string& R) { return R + R + R; } },
-		{ "Appendf(\"%s\", S.CStr())", [](FString& S) { S.Appendf("%s", S.CStr()); }, [](const std::string& R) { return R + R; } },
-	}};
+	const std::array<SAliasCase, 11> cases = { {
+		{ "Append(S)", [] (FString& S) { S.Append(S); }, [] (const std::string& R) { return R + R; } },
+		{
+			"Append(S.View().Mid(3))", [] (FString& S) { S.Append(S.View().Mid(3)); },
+			[] (const std::string& R) { return R + R.substr(3); }
+		},
+		{ "S += S", [] (FString& S) { S += S; }, [] (const std::string& R) { return R + R; } },
+		{
+			"InsertAt(2, S.View())", [] (FString& S) { S.InsertAt(2, S.View()); },
+			[] (const std::string& R) { return R.substr(0, 2) + R + R.substr(2); }
+		},
+		{
+			"InsertAt(0, S.View().Right(3))", [] (FString& S) { S.InsertAt(0, S.View().Right(3)); },
+			[] (const std::string& R) { return R.substr(R.size() - 3) + R; }
+		},
+		{
+			"S = S.View().Mid(2)", [] (FString& S) { S = S.View().Mid(2); },
+			[] (const std::string& R) { return R.substr(2); }
+		},
+		{
+			"S = S.CStr() + 2", [] (FString& S) { S = S.CStr() + 2; }, [] (const std::string& R) { return R.substr(2); }
+		},
+		{
+			"ReplaceInline(\"a\", S.View().Left(2))", [] (FString& S) { (void)S.ReplaceInline("a", S.View().Left(2)); },
+			[] (const std::string& R) { return ReplaceAll(R, "a", R.substr(0, 2)); }
+		},
+		{
+			"RemoveAll(S.View().Left(1))", [] (FString& S) { (void)S.RemoveAll(S.View().Left(1)); },
+			[] (const std::string& R) { return ReplaceAll(R, R.substr(0, 1), ""); }
+		},
+		{
+			"AppendFormat(\"{}{}\", S, S)", [] (FString& S) { S.AppendFormat("{}{}", S, S); },
+			[] (const std::string& R) { return R + R + R; }
+		},
+		{
+			"Appendf(\"%s\", S.CStr())", [] (FString& S) { S.Appendf("%s", S.CStr()); },
+			[] (const std::string& R) { return R + R; }
+		},
+	} };
 
 	for (const SAliasCase& aliasCase : cases)
 	{
@@ -773,20 +805,25 @@ TEST(StringAliasing, ReplaceWithANeedleViewingTheStringItself)
 	struct SAliasCase
 	{
 		const char* Name;
-		void (*Apply) (FString& Text);
+		void (*Apply)(FString& Text);
 		std::string To;
 	};
 
-	const std::array<SAliasCase, 3> cases =
-	{{
-		{ "RemoveAll(S.View().Left(2))", [](FString& S) { (void)S.RemoveAll(S.View().Left(2)); }, "" },
-		{ "ReplaceInline(S.View().Left(2), \"-\")", [](FString& S) { (void)S.ReplaceInline(S.View().Left(2), "-"); }, "-" },
-		{ "ReplaceInline(S.View().Left(2), \"<longer>\")", [](FString& S) { (void)S.ReplaceInline(S.View().Left(2), "<longer>"); }, "<longer>" },
-	}};
+	const std::array<SAliasCase, 3> cases = { {
+		{ "RemoveAll(S.View().Left(2))", [] (FString& S) { (void)S.RemoveAll(S.View().Left(2)); }, "" },
+		{
+			"ReplaceInline(S.View().Left(2), \"-\")", [] (FString& S) { (void)S.ReplaceInline(S.View().Left(2), "-"); },
+			"-"
+		},
+		{
+			"ReplaceInline(S.View().Left(2), \"<longer>\")",
+			[] (FString& S) { (void)S.ReplaceInline(S.View().Left(2), "<longer>"); }, "<longer>"
+		},
+	} };
 
 	// Inline, heap, and heap with slack (the rewrite stays in the same block).
 	const std::string pattern = "abXabYab";
-	const auto makeText = [&pattern](uint32 Variant)
+	const auto makeText = [&pattern] (uint32 Variant)
 	{
 		FString text(Variant == 0 ? pattern : pattern + pattern + pattern + pattern);
 		if (Variant == 2)
@@ -804,7 +841,8 @@ TEST(StringAliasing, ReplaceWithANeedleViewingTheStringItself)
 			const std::string reference = text.ToStdString();
 
 			aliasCase.Apply(text);
-			EXPECT_EQ(text, ReplaceAll(reference, reference.substr(0, 2), aliasCase.To)) << aliasCase.Name << " on " << reference;
+			EXPECT_EQ(text, ReplaceAll(reference, reference.substr(0, 2), aliasCase.To))
+				<< aliasCase.Name << " on " << reference;
 			EXPECT_EQ(text.CStr()[text.Len()], '\0');
 		}
 	}
@@ -840,8 +878,16 @@ TEST(String, AppendFamily)
 	EXPECT_EQ(replaced, "\xEF\xBF\xBD\xEF\xBF\xBD");
 
 	FString numbers;
-	numbers.AppendNumber(-42).AppendChar(' ').AppendNumber(42u).AppendChar(' ').AppendNumber(static_cast<int8>(-5))
-		.AppendChar(' ').AppendNumber(0.5).AppendChar(' ').AppendBool(true).AppendBool(false);
+	numbers.AppendNumber(-42)
+		.AppendChar(' ')
+		.AppendNumber(42u)
+		.AppendChar(' ')
+		.AppendNumber(static_cast<int8>(-5))
+		.AppendChar(' ')
+		.AppendNumber(0.5)
+		.AppendChar(' ')
+		.AppendBool(true)
+		.AppendBool(false);
 	EXPECT_EQ(numbers, "-42 42 -5 0.5 truefalse");
 
 	FString chars;
@@ -1023,17 +1069,21 @@ TEST(String, Replace)
 
 TEST(String, RvalueReplaceReusesTheBuffer)
 {
-	for (const std::pair<FStringView, FStringView> fromTo : { std::pair<FStringView, FStringView>("-", "+"),
-		std::pair<FStringView, FStringView>("--", "-"), std::pair<FStringView, FStringView>("-", "--") })
+	for (const std::pair<FStringView, FStringView> fromTo : {
+		std::pair<FStringView, FStringView>("-", "+"), std::pair<FStringView, FStringView>("--", "-"),
+		std::pair<FStringView, FStringView>("-", "--")
+	})
 	{
 		FString text = "a--b--c--d--e--f--g--h--i";
 		text.Reserve(128);
 		const char* block = text.GetData();
-		const std::string expected = ReplaceAll(text.ToStdString(), fromTo.first.ToStdString(), fromTo.second.ToStdString());
+		const std::string expected =
+			ReplaceAll(text.ToStdString(), fromTo.first.ToStdString(), fromTo.second.ToStdString());
 
 		const FString result = std::move(text).Replace(fromTo.first, fromTo.second);
 		EXPECT_EQ(result, expected);
-		EXPECT_EQ(result.GetData(), block) << ::testing::PrintToString(fromTo.first) << " -> " << ::testing::PrintToString(fromTo.second);
+		EXPECT_EQ(result.GetData(), block)
+			<< ::testing::PrintToString(fromTo.first) << " -> " << ::testing::PrintToString(fromTo.second);
 	}
 }
 
@@ -1264,7 +1314,7 @@ TEST(StringConcatenation, Values)
 
 TEST(StringConcatenation, RvaluesKeepTheirBuffer)
 {
-	const auto makeHeap = []()
+	const auto makeHeap = [] ()
 	{
 		FString text = "a heap string that is long enough";
 		text.Reserve(100);
@@ -1320,7 +1370,7 @@ TEST(StringBuilders, JoinAndJoinBy)
 	const std::vector<FStringView> views = { "a", "b", "c" };
 	EXPECT_EQ(FString::Join(views, ", "), "a, b, c");
 	EXPECT_TRUE(FString::Join(std::vector<FStringView>(), ",").IsEmpty());
-	EXPECT_EQ(FString::Join(std::vector<FString>{ FString("x") }, ","), "x");
+	EXPECT_EQ(FString::Join(std::vector<FString> { FString("x") }, ","), "x");
 
 	constexpr std::array<FStringLiteral, 3> names = { "Один", "Два", "Три" };
 	EXPECT_EQ(FString::Join(names, "·"), "Один·Два·Три");
@@ -1328,17 +1378,17 @@ TEST(StringBuilders, JoinAndJoinBy)
 	EXPECT_EQ(FString::Join(stdStrings, "-"), "s-t");
 
 	const std::vector<int32> numbers = { 1, 2, 3 };
-	EXPECT_EQ(FString::JoinBy(numbers, "+", [](int32 Value) { return FString::FromNumber(Value); }), "1+2+3");
+	EXPECT_EQ(FString::JoinBy(numbers, "+", [] (int32 Value) { return FString::FromNumber(Value); }), "1+2+3");
 
 	const std::vector<char> letters = { 'x', 'y', 'z' };
-	EXPECT_EQ(FString::JoinBy(letters, "", [](char Letter) { return Letter; }), "xyz");
+	EXPECT_EQ(FString::JoinBy(letters, "", [] (char Letter) { return Letter; }), "xyz");
 
 	struct SNamed
 	{
 		FStringView Name;
 	};
 	const std::vector<SNamed> named = { { "Ґанок" }, { "Їжак" } };
-	EXPECT_EQ(FString::JoinBy(named, " & ", [](const SNamed& Item) { return Item.Name; }), "Ґанок & Їжак");
+	EXPECT_EQ(FString::JoinBy(named, " & ", [] (const SNamed& Item) { return Item.Name; }), "Ґанок & Їжак");
 }
 
 TEST(StringBuilders, RepeatAndHex)
@@ -1371,8 +1421,7 @@ TEST(StringBuilders, EscapeControlsIllFormedAndInvisibleCharacters)
 	EXPECT_EQ(FString::Escape("ї漢😀"), "ї漢😀");
 
 	// C1 controls, line/paragraph separators and bidi controls can hide or reorder text in logs.
-	const std::array<std::pair<FStringView, FStringView>, 8> invisible =
-	{{
+	const std::array<std::pair<FStringView, FStringView>, 8> invisible = { {
 		{ "\xC2\x85", "\\xc2\\x85" },
 		{ "\xC2\x9B", "\\xc2\\x9b" },
 		{ "\u2028", "\\xe2\\x80\\xa8" },
@@ -1381,7 +1430,7 @@ TEST(StringBuilders, EscapeControlsIllFormedAndInvisibleCharacters)
 		{ "\u2066", "\\xe2\\x81\\xa6" },
 		{ "\u061C", "\\xd8\\x9c" },
 		{ "\u200E", "\\xe2\\x80\\x8e" },
-	}};
+	} };
 	for (const std::pair<FStringView, FStringView>& item : invisible)
 	{
 		const FString escaped = FString::Escape(item.first);
@@ -1467,19 +1516,19 @@ TEST(StringMap, PathMapComparesTheNtfsWay)
 	EXPECT_TRUE(paths.try_emplace("\U00010428.png", 8).second);
 	EXPECT_EQ(paths.size(), 6u);
 
-	EXPECT_EQ(SPathHash{}("C:/Dir/A.png"), SPathHash{}("c:/dir/a.PNG"));
-	EXPECT_TRUE(SPathEqual{}("C:/Dir/A.png", "c:/dir/a.PNG"));
-	EXPECT_FALSE(SPathEqual{}("\u212A", "k"));
-	EXPECT_FALSE(SPathEqual{}("\U00010400", "\U00010428"));
+	EXPECT_EQ(SPathHash {}("C:/Dir/A.png"), SPathHash {}("c:/dir/a.PNG"));
+	EXPECT_TRUE(SPathEqual {}("C:/Dir/A.png", "c:/dir/a.PNG"));
+	EXPECT_FALSE(SPathEqual {}("\u212A", "k"));
+	EXPECT_FALSE(SPathEqual {}("\U00010400", "\U00010428"));
 
 	// Letters Unicode upper-cases and NTFS does not: two files can have these names side by side, so they
 	// are two keys. Final sigma against capital sigma (the medial one matches), dotless i, long s, micro.
-	EXPECT_FALSE(SPathEqual{}("λογος.png", "ΛΟΓΟΣ.png"));
-	EXPECT_TRUE(SPathEqual{}("λογοσ.png", "ΛΟΓΟΣ.png"));
-	EXPECT_FALSE(SPathEqual{}("kapı.png", "KAPI.png"));
-	EXPECT_TRUE(SPathEqual{}("kapi.png", "KAPI.png"));
-	EXPECT_FALSE(SPathEqual{}("\u017F", "S"));
-	EXPECT_FALSE(SPathEqual{}("\u00B5", "\u039C"));
+	EXPECT_FALSE(SPathEqual {}("λογος.png", "ΛΟΓΟΣ.png"));
+	EXPECT_TRUE(SPathEqual {}("λογοσ.png", "ΛΟΓΟΣ.png"));
+	EXPECT_FALSE(SPathEqual {}("kapı.png", "KAPI.png"));
+	EXPECT_TRUE(SPathEqual {}("kapi.png", "KAPI.png"));
+	EXPECT_FALSE(SPathEqual {}("\u017F", "S"));
+	EXPECT_FALSE(SPathEqual {}("\u00B5", "\u039C"));
 	TPathMap<int32> greek;
 	EXPECT_TRUE(greek.try_emplace("λογος.png", 1).second);
 	EXPECT_TRUE(greek.try_emplace("ΛΟΓΟΣ.png", 2).second);
@@ -1495,11 +1544,12 @@ TEST(StringMap, PathKeysAsStringsCompareAndContainAsTheMapDoes)
 	EXPECT_NE(MakePathKey("k"), MakePathKey("\u212a")) << "nor is KELVIN SIGN 'k'";
 	EXPECT_EQ(MakePathKey("a/b/c").CountOccurrences("/"), 2u);
 	EXPECT_TRUE(MakePathKey("Корінь/Під/x").View().StartsWith(MakePathKey("корінь/під")));
-	for (const FStringView text : { FStringView("Ab/Ω/ß/ǅ"), FStringView("\u017f/\u03c2/\u0131"), FStringView("😀/Deseret \U00010400") })
+	for (const FStringView text :
+		{ FStringView("Ab/Ω/ß/ǅ"), FStringView("\u017f/\u03c2/\u0131"), FStringView("😀/Deseret \U00010400") })
 	{
 		FString upper(text);
 		upper.ToUpperInline();
-		EXPECT_EQ(MakePathKey(text) == MakePathKey(upper), SPathEqual{}(text, upper)) << text;
+		EXPECT_EQ(MakePathKey(text) == MakePathKey(upper), SPathEqual {}(text, upper)) << text;
 		EXPECT_EQ(MakePathKey(text), MakePathKey(MakePathKey(text))) << "a key is its own key";
 	}
 }
@@ -1510,8 +1560,9 @@ TEST(StringMap, PathKeysAsStringsCompareAndContainAsTheMapDoes)
 // merge 225 units that NTFS keeps apart.
 TEST(StringMap, PathKeysAgreeWithTheOsOnEveryBmpUnit)
 {
-	using RtlUpcaseFunction = WCHAR (NTAPI*) (WCHAR);
-	const auto rtlUpcase = reinterpret_cast<RtlUpcaseFunction>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlUpcaseUnicodeChar"));
+	using RtlUpcaseFunction = WCHAR(NTAPI*)(WCHAR);
+	const auto rtlUpcase =
+		reinterpret_cast<RtlUpcaseFunction>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlUpcaseUnicodeChar"));
 
 	const auto oneUnit = [] (char32_t Unit)
 	{
@@ -1528,8 +1579,10 @@ TEST(StringMap, PathKeysAgreeWithTheOsOnEveryBmpUnit)
 		{
 			continue;
 		}
-		const char32_t partners[] = { unicode::ToUpper(unit), unicode::ToLower(unit), unicode::FoldCase(unit),
-			rtlUpcase != nullptr ? static_cast<char32_t>(rtlUpcase(static_cast<WCHAR>(unit))) : unit };
+		const char32_t partners[] = {
+			unicode::ToUpper(unit), unicode::ToLower(unit), unicode::FoldCase(unit),
+			rtlUpcase != nullptr ? static_cast<char32_t>(rtlUpcase(static_cast<WCHAR>(unit))) : unit
+		};
 		for (const char32_t partner : partners)
 		{
 			if (partner == unit || partner > 0xFFFF || unicode::IsSurrogate(partner))
@@ -1543,15 +1596,16 @@ TEST(StringMap, PathKeysAgreeWithTheOsOnEveryBmpUnit)
 			const bool bOsEqual = CompareStringOrdinal(&a, 1, &b, 1, TRUE) == CSTR_EQUAL;
 			const FString textA = oneUnit(unit);
 			const FString textB = oneUnit(partner);
-			const bool bKeysEqual = SPathEqual{}(textA, textB);
+			const bool bKeysEqual = SPathEqual {}(textA, textB);
 			if (bKeysEqual != bOsEqual && mismatches++ < 16u)
 			{
-				ADD_FAILURE() << std::hex << std::uppercase << "U+" << static_cast<uint32>(unit) << " and U+" << static_cast<uint32>(partner)
-					<< ": path keys " << (bKeysEqual ? "equal" : "differ") << ", the OS says " << (bOsEqual ? "equal" : "different");
+				ADD_FAILURE() << std::hex << std::uppercase << "U+" << static_cast<uint32>(unit) << " and U+"
+					<< static_cast<uint32>(partner) << ": path keys " << (bKeysEqual ? "equal" : "differ")
+					<< ", the OS says " << (bOsEqual ? "equal" : "different");
 			}
 			if (bKeysEqual)
 			{
-				EXPECT_EQ(SPathHash{}(textA), SPathHash{}(textB));
+				EXPECT_EQ(SPathHash {}(textA), SPathHash {}(textB));
 			}
 		}
 	}

@@ -69,10 +69,11 @@ uint64 Fnv1a (uint64 Hash, FStringView Bytes)
 	return Hash;
 }
 
+
 class BuilderHashesTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Git = platform::FindOnPath("git");
 		if (Git.empty())
@@ -82,14 +83,17 @@ protected:
 		Premake = paths::GetEngineDir() / "ThirdParty" / "premake-5.0.0-beta2-windows" / "premake5.exe";
 		ASSERT_TRUE(platform::Stat(Premake).has_value()) << FString::FromPath(Premake).CStr();
 
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Збирачі 构建器 {}", platform::GetCurrentProcessId()).ToPath();
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Збирачі 构建器 {}", platform::GetCurrentProcessId()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		Engine = Dir / FStringView("Рушій 引擎").ToPath();
-		ASSERT_TRUE(std::filesystem::create_directories(Engine / "Core" / "Source" / "Assets", ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+		ASSERT_TRUE(std::filesystem::create_directories(Engine / "Core" / "Source" / "Assets", ec))
+			<< FString::FromUtf8Lossy(ec.message()).CStr();
 		std::filesystem::copy_file(paths::GetEngineDir() / "premake5.lua", Engine / "premake5.lua", ec);
 		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
-		std::filesystem::copy(paths::GetEngineDir() / "Premake", Engine / "Premake", std::filesystem::copy_options::recursive, ec);
+		std::filesystem::copy(
+			paths::GetEngineDir() / "Premake", Engine / "Premake", std::filesystem::copy_options::recursive, ec);
 		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 
 		Write("Core/Source/Alpha/A.cpp", "int Alpha () { return 1; }\n");
@@ -101,7 +105,7 @@ protected:
 		WriteTable(MakeTable(AlphaGuid, ZeroHash, BetaGuid, ZeroHash));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		if (!Dir.empty())
 		{
@@ -115,26 +119,28 @@ protected:
 		ASSERT_TRUE(platform::WriteFileText(Engine / Relative.ToPath(), Text)) << FString(Relative).CStr();
 	}
 
-	void WriteTable (FStringView Text)
-	{
-		Write("Core/Source/Assets/BuilderVersions.inl", Text);
-	}
+	void WriteTable (FStringView Text) { Write("Core/Source/Assets/BuilderVersions.inl", Text); }
 
 	[[nodiscard]] FString ReadTable () const
 	{
-		return platform::ReadFileText(Engine / "Core" / "Source" / "Assets" / "BuilderVersions.inl").value_or(FString());
+		return platform::ReadFileText(Engine / "Core" / "Source" / "Assets" / "BuilderVersions.inl")
+			.value_or(FString());
 	}
 
 	// The documented source hash of Files (engine-relative, any order).
 	[[nodiscard]] FString ExpectedHash (std::vector<FString> Files) const
 	{
-		std::sort(Files.begin(), Files.end(), [] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
+		std::sort(
+			Files.begin(), Files.end(),
+			[] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
 		uint64 hash = 0xcbf29ce484222325ull;
 		for (const FString& file : Files)
 		{
-			FString content = platform::ReadFileText(Engine / file.ToPath(), ETextFileEncoding::Raw).value_or(FString());
+			FString content =
+				platform::ReadFileText(Engine / file.ToPath(), ETextFileEncoding::Raw).value_or(FString());
 			content.RemoveAll('\r');
-			hash = Fnv1a(hash, file + FStringView("\0", 1u) + FString::Format("{}", content.Len()) + FStringView("\0", 1u));
+			hash = Fnv1a(
+				hash, file + FStringView("\0", 1u) + FString::Format("{}", content.Len()) + FStringView("\0", 1u));
 			hash = Fnv1a(hash, content);
 		}
 		return FString::Format("{:016x}", hash);
@@ -159,7 +165,8 @@ protected:
 	void RunGit (std::vector<FString> Arguments) const
 	{
 		const test::SProcessResult result = test::RunGit(Git, Engine, Arguments);
-		ASSERT_EQ(result.ExitCode, 0) << Arguments.back().CStr() << ": " << result.Errors.CStr() << result.Output.CStr();
+		ASSERT_EQ(result.ExitCode, 0) << Arguments.back().CStr() << ": " << result.Errors.CStr()
+			<< result.Output.CStr();
 	}
 
 	void CommitAll (FStringView Message)
@@ -173,7 +180,8 @@ protected:
 	{
 		std::vector<FString> found;
 		std::error_code ec;
-		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(Engine / Relative.ToPath(), ec))
+		for (const std::filesystem::directory_entry& entry :
+			std::filesystem::directory_iterator(Engine / Relative.ToPath(), ec))
 		{
 			if (entry.path().extension() == ".tmp")
 			{
@@ -201,15 +209,19 @@ TEST_F(BuilderHashesTest, BuilderHashesWritesTheDocumentedHashesAndThePipelineLi
 	const std::filesystem::path header = Engine / "Intermediate" / "Generated" / "BuilderSourceHashes.gen.h";
 	const std::optional<FString> text = platform::ReadFileText(header);
 	ASSERT_TRUE(text.has_value());
-	EXPECT_TRUE(text->Contains(FString::Format("FRT_BUILDER_SOURCE_HASH(\"Test.Alpha\", \"{}\")\n", AlphaHash()))) << text->CStr();
-	EXPECT_TRUE(text->Contains(FString::Format("FRT_BUILDER_SOURCE_HASH(\"Test.Beta\", \"{}\")\n", BetaHash()))) << text->CStr();
+	EXPECT_TRUE(text->Contains(FString::Format("FRT_BUILDER_SOURCE_HASH(\"Test.Alpha\", \"{}\")\n", AlphaHash())))
+		<< text->CStr();
+	EXPECT_TRUE(text->Contains(FString::Format("FRT_BUILDER_SOURCE_HASH(\"Test.Beta\", \"{}\")\n", BetaHash())))
+		<< text->CStr();
 	EXPECT_FALSE(text->Contains("Commented.Out")) << text->CStr();
 	EXPECT_FALSE(text->Contains("Also.Out")) << text->CStr();
 	EXPECT_FALSE(text->Contains('\r'));
 
 	const std::optional<FString> list = platform::ReadFileText(Engine / "Local" / "Build" / "PipelineSources.txt");
 	ASSERT_TRUE(list.has_value());
-	EXPECT_EQ(*list, "Core/Source/Alpha/A.cpp\nCore/Source/Alpha/Б.cpp\nCore/Source/Beta/Deep/Нутро.inl\nCore/Source/Beta/Top.h\n"
+	EXPECT_EQ(
+		*list,
+		"Core/Source/Alpha/A.cpp\nCore/Source/Alpha/Б.cpp\nCore/Source/Beta/Deep/Нутро.inl\nCore/Source/Beta/Top.h\n"
 		"Core/Source/Shared/Common.h\n");
 
 	// Unchanged sources rewrite nothing (a rewrite would recompile what includes the header).
@@ -253,8 +265,9 @@ TEST_F(BuilderHashesTest, AReaderHoldingTheHeaderKeepsTheOldContentAndOnlyDelays
 	ASSERT_TRUE(old.has_value());
 
 	Write("Core/Source/Beta/Top.h", "#pragma once // beta, changed\n");
-	const HANDLE reader = CreateFileW(header.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-		FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE reader = CreateFileW(
+		header.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+		nullptr);
 	ASSERT_NE(reader, INVALID_HANDLE_VALUE);
 	std::vector<uint8> seen;
 	std::thread holder([reader, &seen] ()
@@ -276,7 +289,8 @@ TEST_F(BuilderHashesTest, AReaderHoldingTheHeaderKeepsTheOldContentAndOnlyDelays
 	EXPECT_EQ(seen, std::vector<uint8>(old->View().begin(), old->View().end()));
 	const std::optional<FString> now = platform::ReadFileText(header);
 	ASSERT_TRUE(now.has_value());
-	EXPECT_TRUE(now->Contains(FString::Format("FRT_BUILDER_SOURCE_HASH(\"Test.Beta\", \"{}\")\n", BetaHash()))) << now->CStr();
+	EXPECT_TRUE(now->Contains(FString::Format("FRT_BUILDER_SOURCE_HASH(\"Test.Beta\", \"{}\")\n", BetaHash())))
+		<< now->CStr();
 	EXPECT_TRUE(FindTemporaryFiles("Intermediate/Generated").empty());
 }
 
@@ -285,13 +299,14 @@ TEST_F(BuilderHashesTest, ABrokenTableFailsTheBuildStepWithItsLine)
 	WriteTable("FRT_BUILDER(\"Bad\", \"not a guid\", \"0000000000000000\", \"Core/**\")\n");
 	const test::SProcessResult bad = RunPremake({ "builder-hashes" });
 	EXPECT_NE(bad.ExitCode, 0);
-	EXPECT_TRUE((bad.Errors + bad.Output).Contains("BuilderVersions.inl:1: Bad: the version GUID")) << bad.Errors.CStr() << bad.Output.CStr();
+	EXPECT_TRUE((bad.Errors + bad.Output).Contains("BuilderVersions.inl:1: Bad: the version GUID"))
+		<< bad.Errors.CStr() << bad.Output.CStr();
 
 	WriteTable(FString::Format("FRT_BUILDER(\"Two\", \"{}\", \"{}\")\n", AlphaGuid, ZeroHash));
 	const test::SProcessResult tooShort = RunPremake({ "check-builders" });
 	EXPECT_NE(tooShort.ExitCode, 0);
-	EXPECT_TRUE((tooShort.Errors + tooShort.Output).Contains("FRT_BUILDER takes 4 arguments")) << tooShort.Errors.CStr()
-		<< tooShort.Output.CStr();
+	EXPECT_TRUE((tooShort.Errors + tooShort.Output).Contains("FRT_BUILDER takes 4 arguments"))
+		<< tooShort.Errors.CStr() << tooShort.Output.CStr();
 }
 
 TEST_F(BuilderHashesTest, CheckBuildersWantsANewGuidForChangedSourcesAndUpdateRecordsOnlyBumpedOnes)
@@ -314,7 +329,8 @@ TEST_F(BuilderHashesTest, CheckBuildersWantsANewGuidForChangedSourcesAndUpdateRe
 	EXPECT_EQ(stale.ExitCode, 1);
 	EXPECT_TRUE(stale.Output.Contains("BUILD003 Test.Alpha")) << stale.Output.CStr();
 	EXPECT_TRUE(stale.Output.Contains("bump the GUID (FRT.bat assets newguid)")) << stale.Output.CStr();
-	EXPECT_TRUE((stale.Errors + stale.Output).Contains("2 without a new version GUID (BUILD003)")) << stale.Errors.CStr();
+	EXPECT_TRUE((stale.Errors + stale.Output).Contains("2 without a new version GUID (BUILD003)"))
+		<< stale.Errors.CStr();
 	EXPECT_EQ(RunPremake({ "check-builders", "--update" }).ExitCode, 1);
 	EXPECT_EQ(ReadTable(), table);
 
@@ -325,11 +341,14 @@ TEST_F(BuilderHashesTest, CheckBuildersWantsANewGuidForChangedSourcesAndUpdateRe
 	const test::SProcessResult half = RunPremake({ "check-builders" });
 	EXPECT_EQ(half.ExitCode, 1);
 	EXPECT_FALSE(half.Output.Contains("BUILD003 Test.Alpha")) << half.Output.CStr();
-	EXPECT_TRUE(half.Output.Contains("its version GUID is new: record the new hash with FRT.bat check-builders --update")) << half.Output.CStr();
+	EXPECT_TRUE(
+		half.Output.Contains("its version GUID is new: record the new hash with FRT.bat check-builders --update"))
+		<< half.Output.CStr();
 	EXPECT_TRUE(half.Output.Contains("BUILD003 Test.Beta")) << half.Output.CStr();
 	const test::SProcessResult refused = RunPremake({ "check-builders", "--update" });
 	EXPECT_EQ(refused.ExitCode, 1);
-	EXPECT_TRUE((refused.Errors + refused.Output).Contains("nothing written")) << refused.Errors.CStr() << refused.Output.CStr();
+	EXPECT_TRUE((refused.Errors + refused.Output).Contains("nothing written"))
+		<< refused.Errors.CStr() << refused.Output.CStr();
 	EXPECT_EQ(ReadTable(), halfBumped);
 
 	// Both bumped: --update records the hashes, in place, and the check passes.
@@ -379,10 +398,12 @@ TEST_F(BuilderHashesTest, UpdateRecordsAGuidOnceSoALaterChangeNeedsAnotherNewGui
 	const test::SProcessResult again = RunPremake({ "check-builders" });
 	EXPECT_EQ(again.ExitCode, 1);
 	EXPECT_TRUE(again.Output.Contains("BUILD003 Test.Alpha")) << again.Output.CStr();
-	EXPECT_TRUE(again.Output.Contains("its sources changed after its version GUID was recorded")) << again.Output.CStr();
+	EXPECT_TRUE(again.Output.Contains("its sources changed after its version GUID was recorded"))
+		<< again.Output.CStr();
 	const test::SProcessResult refused = RunPremake({ "check-builders", "--update" });
 	EXPECT_EQ(refused.ExitCode, 1);
-	EXPECT_TRUE(refused.Output.Contains("this GUID was already recorded with hash " + firstHash)) << refused.Output.CStr();
+	EXPECT_TRUE(refused.Output.Contains("this GUID was already recorded with hash " + firstHash))
+		<< refused.Output.CStr();
 	EXPECT_TRUE((refused.Errors + refused.Output).Contains("nothing written")) << refused.Errors.CStr();
 	EXPECT_EQ(ReadTable(), MakeTable(AlphaGuid2, firstHash, BetaGuid, BetaHash()));
 
@@ -412,7 +433,8 @@ TEST_F(BuilderHashesTest, AHashWrittenByHandBesideAnOldGuidIsBuild003EvenCommitt
 	const test::SProcessResult pasted = RunPremake({ "check-builders" });
 	EXPECT_EQ(pasted.ExitCode, 1);
 	EXPECT_TRUE(pasted.Output.Contains("BUILD003 Test.Beta")) << pasted.Output.CStr();
-	EXPECT_TRUE(pasted.Output.Contains("its version GUID was recorded with another source hash before, " + committedBeta))
+	EXPECT_TRUE(
+		pasted.Output.Contains("its version GUID was recorded with another source hash before, " + committedBeta))
 		<< pasted.Output.CStr();
 	EXPECT_FALSE(pasted.Output.Contains("Test.Alpha")) << pasted.Output.CStr();
 	EXPECT_EQ(RunPremake({ "check-builders", "--update" }).ExitCode, 1);
@@ -422,5 +444,6 @@ TEST_F(BuilderHashesTest, AHashWrittenByHandBesideAnOldGuidIsBuild003EvenCommitt
 	const test::SProcessResult committed = RunPremake({ "check-builders" });
 	EXPECT_EQ(committed.ExitCode, 1);
 	EXPECT_TRUE(committed.Output.Contains("BUILD003 Test.Beta")) << committed.Output.CStr();
-	EXPECT_TRUE((committed.Errors + committed.Output).Contains("1 without a new version GUID (BUILD003)")) << committed.Errors.CStr();
+	EXPECT_TRUE((committed.Errors + committed.Output).Contains("1 without a new version GUID (BUILD003)"))
+		<< committed.Errors.CStr();
 }

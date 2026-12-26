@@ -46,6 +46,7 @@ struct TNamed
 };
 }
 
+
 FRT_DECLARE_TYPE(frt::test::former_names::TNamed<1u>, "FormerNamesTest.Named");
 FRT_DECLARE_TYPE(frt::test::former_names::TNamed<2u>, "FormerNamesTest.Named");
 FRT_DECLARE_TYPE(frt::test::former_names::TNamed<3u>, "FormerNamesTest.Named");
@@ -67,7 +68,11 @@ namespace
 {
 constexpr FStringView WeaponAlias = "TestWeapon";
 
-SRecordUpsert MakeNamed (FStringView Path, reflect::TypeId Type, std::vector<FString> FormerNames = {}, FStringView GuidLabel = {})
+SRecordUpsert MakeNamed (
+	FStringView Path,
+	reflect::TypeId Type,
+	std::vector<FString> FormerNames = {},
+	FStringView GuidLabel = {})
 {
 	SRecordUpsert record = MakeRecord(Path, Type, "Document");
 	record.Guid = MakeTestGuid(GuidLabel.IsEmpty() ? Path : GuidLabel);
@@ -118,6 +123,7 @@ std::vector<FString> Name003At (const CRegistryView& View, FStringView Path)
 	return messages;
 }
 
+
 struct SNamesFixture
 {
 	CManagerTestTypes Types;
@@ -125,7 +131,11 @@ struct SNamesFixture
 
 	SNamesFixture () { Store.Commit(MakeMountsDelta()); }
 
-	void Put (FStringView Path, std::vector<FString> FormerNames = {}, FStringView GuidLabel = {}, ECookRule Rule = ECookRule::Auto)
+	void Put (
+		FStringView Path,
+		std::vector<FString> FormerNames = {},
+		FStringView GuidLabel = {},
+		ECookRule Rule = ECookRule::Auto)
 	{
 		SRegistryDelta delta;
 		SRecordUpsert record = MakeNamed(Path, Types.Weapon, std::move(FormerNames), GuidLabel);
@@ -197,7 +207,8 @@ TEST(FormerNamesTest, ANameTwoAssetsClaimFindsNothingAndIsName003OnBoth)
 	const std::vector<FString> sniper = Name003At(names.View(), "/Project/W/Sniper.frt");
 	ASSERT_EQ(carbine.size(), 1u);
 	ASSERT_EQ(sniper.size(), 1u);
-	EXPECT_TRUE(carbine[0].Contains("/Project/W/Sniper.frt") && !carbine[0].Contains("/Project/W/Carbine.frt")) << carbine[0].CStr();
+	EXPECT_TRUE(carbine[0].Contains("/Project/W/Sniper.frt") && !carbine[0].Contains("/Project/W/Carbine.frt"))
+		<< carbine[0].CStr();
 	EXPECT_TRUE(sniper[0].Contains("/Project/W/Carbine.frt")) << sniper[0].CStr();
 
 	// A live asset of the name settles it for both; it goes, and one of them drops the name.
@@ -233,16 +244,21 @@ TEST(FormerNamesTest, AFormerNameIsOneStepAndOneEqualToTheCurrentNameIsNone)
 	EXPECT_EQ(Named(names.View(), "B"), "/Project/W/C.frt former");
 
 	names.Put("/Project/W/Rifle.frt", { "rifle", "RIFLE", "Old", "old" });
-	EXPECT_EQ(Named(names.View(), "RIFLE"), "/Project/W/Rifle.frt") << "its current name, in whatever case the meta lists it";
+	EXPECT_EQ(Named(names.View(), "RIFLE"), "/Project/W/Rifle.frt")
+		<< "its current name, in whatever case the meta lists it";
 	EXPECT_TRUE(Name003At(names.View(), "/Project/W/Rifle.frt").empty());
 	std::vector<FString> former;
-	names.View().ForEachFormerName(FindRecord(names.View(), "/Project/W/Rifle.frt"), [&] (FStringView Name, EFormerNameSource Source, bool bResolves)
+	names.View().ForEachFormerName(
+		FindRecord(names.View(), "/Project/W/Rifle.frt"),
+		[&] (FStringView Name, EFormerNameSource Source, bool bResolves)
 	{
 		former.push_back(FString::Format("{} {} {}", Name, Source == EFormerNameSource::Meta, bResolves));
 	});
 	EXPECT_EQ(former, std::vector<FString> { "Old true true" });
-	EXPECT_EQ(GetStoredFormerNames(names.View(), FindRecord(names.View(), "/Project/W/Rifle.frt")),
-		(std::vector<FString> { "rifle", "Old" })) << "the current name stays listed (it may change back), each name once";
+	EXPECT_EQ(
+		GetStoredFormerNames(names.View(), FindRecord(names.View(), "/Project/W/Rifle.frt")),
+		(std::vector<FString> { "rifle", "Old" }))
+		<< "the current name stays listed (it may change back), each name once";
 }
 
 TEST(FormerNamesTest, WhoWinsDoesNotAskWhatShips)
@@ -255,7 +271,8 @@ TEST(FormerNamesTest, WhoWinsDoesNotAskWhatShips)
 		SCOPED_TRACE(static_cast<int>(rule));
 		names.Put("/Project/W/Carbine.frt", { "Rifle" });
 		names.Put("/Project/W/Rifle.frt", {}, {}, rule);
-		EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Rifle.frt") << "a live asset that does not ship still has its name";
+		EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Rifle.frt")
+			<< "a live asset that does not ship still has its name";
 		names.Remove("/Project/W/Rifle.frt");
 		names.Put("/Project/W/Carbine.frt", { "Rifle" }, {}, rule);
 		EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Carbine.frt former");
@@ -286,13 +303,18 @@ TEST(FormerNamesTest, ATextReferenceThroughAFormerNameResolvesAsARedirectAndFoll
 		std::vector<FString> targets;
 		for (const SDependencyView& edge : GetDependencies(names.View(), FindRecord(names.View(), "/Project/Shop.frt")))
 		{
-			targets.push_back(FString::Format("{} {}{}", edge.FieldPath, PathOf(names.View(), edge.To.IsValid() ? std::optional(edge.To) : std::nullopt),
+			targets.push_back(FString::Format(
+				"{} {}{}", edge.FieldPath,
+				PathOf(names.View(), edge.To.IsValid() ? std::optional(edge.To) : std::nullopt),
 				edge.bRedirected ? " redirected" : ""));
 		}
 		std::sort(targets.begin(), targets.end());
 		return targets;
 	};
-	const auto notices = [&] { return GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006).size(); };
+	const auto notices = [&]
+	{
+		return GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006).size();
+	};
 	EXPECT_EQ(resolved(), (std::vector<FString> { "Ammo /Project/Data/Ammo.frt#9mm redirected", "Sidearm nothing" }));
 	EXPECT_EQ(notices(), 1u);
 
@@ -306,7 +328,8 @@ TEST(FormerNamesTest, ATextReferenceThroughAFormerNameResolvesAsARedirectAndFoll
 	EXPECT_EQ(resolved()[1], "Sidearm /Project/W/Carbine.frt redirected");
 	names.Put("/Project/W/Carbine.frt");
 	EXPECT_EQ(resolved()[1], "Sidearm nothing") << "the meta lists the name no more";
-	EXPECT_EQ(PathOf(names.View(), names.View().FindPrimaryText("DataTable:Bullets#9mm")), "/Project/Data/Ammo.frt#9mm");
+	EXPECT_EQ(
+		PathOf(names.View(), names.View().FindPrimaryText("DataTable:Bullets#9mm")), "/Project/Data/Ammo.frt#9mm");
 }
 
 TEST(FormerNamesTest, TheNoticeOfAFormerNameFollowsTheNameThatItsAssetHasNow)
@@ -327,13 +350,16 @@ TEST(FormerNamesTest, TheNoticeOfAFormerNameFollowsTheNameThatItsAssetHasNow)
 		weapon.PrimaryName = FString(name);
 		Add(delta, std::move(weapon));
 		names.Store.Commit(std::move(delta));
-		const std::vector<SDiagnostic> notices = GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006);
+		const std::vector<SDiagnostic> notices =
+			GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006);
 		ASSERT_EQ(notices.size(), 1u);
-		EXPECT_TRUE(notices[0].Message.View().Contains(FString::Format("'TestWeapon:{}'", name))) << notices[0].Message.CStr();
+		EXPECT_TRUE(notices[0].Message.View().Contains(FString::Format("'TestWeapon:{}'", name)))
+			<< notices[0].Message.CStr();
 	}
 }
 
 // ---------------- Any order, any storage ----------------
+
 
 namespace
 {
@@ -346,9 +372,13 @@ FString DescribeNames (const CRegistryView& View, std::span<const FString> Names
 		for (const FString& name : Names)
 		{
 			const SPrimaryNameMatch match = ResolvePrimaryName(GetTables(View), alias, name);
-			text.AppendFormat("{}:{} -> {} live {} former {} {} {}\n", alias, name,
-				match.Row != InvalidRow ? PathOf(View, SRecordId { match.Row, static_cast<uint32>(View.GetRevision()) }) : FString("nothing"),
-				match.LiveCount, match.FormerCount, match.bFormer, match.bFormer && match.Source == EFormerNameSource::Ledger);
+			text.AppendFormat(
+				"{}:{} -> {} live {} former {} {} {}\n", alias, name,
+				match.Row != InvalidRow
+					? PathOf(View, SRecordId { match.Row, static_cast<uint32>(View.GetRevision()) })
+					: FString("nothing"),
+				match.LiveCount, match.FormerCount, match.bFormer,
+				match.bFormer && match.Source == EFormerNameSource::Ledger);
 		}
 	}
 	return text + Dump(View);
@@ -374,12 +404,15 @@ FString WithoutHistory (const FString& Text)
 }
 }
 
+
 TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 {
 	FRT_TEST_MEMORY_POOL();
 	const CManagerTestTypes types;
 	ASSERT_TRUE(types.IsRegistered());
-	const std::vector<FString> pool { "Rifle", "rifle", "Carbine", "Musket", "MUSKET", "Sniper", "Гвинтівка", "ГВИНТІВКА", "Pistol" };
+	const std::vector<FString> pool {
+		"Rifle", "rifle", "Carbine", "Musket", "MUSKET", "Sniper", "Гвинтівка", "ГВИНТІВКА", "Pistol"
+	};
 	struct SSlot
 	{
 		bool bExists = false;
@@ -395,12 +428,15 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 	const auto below = [&] (uint32 Count) { return static_cast<uint32>(random() % Count); };
 	const auto pathOf = [&] (uint32 Slot)
 	{
-		return FString::Format("/Project/S{}/{}.frt", Slot, slots[Slot].bStored ? FString("Stored") : pool[slots[Slot].Name]);
+		return FString::Format(
+			"/Project/S{}/{}.frt", Slot, slots[Slot].bStored ? FString("Stored") : pool[slots[Slot].Name]);
 	};
 	const auto makeRecord = [&] (uint32 Slot)
 	{
 		const SSlot& slot = slots[Slot];
-		SRecordUpsert record = MakeNamed(pathOf(Slot), slot.bWeapon ? types.Weapon : types.Character, slot.Former, FString::Format("slot {}", Slot).View());
+		SRecordUpsert record = MakeNamed(
+			pathOf(Slot), slot.bWeapon ? types.Weapon : types.Character, slot.Former,
+			FString::Format("slot {}", Slot).View());
 		record.PrimaryName = slot.bStored ? pool[slot.Name] : FString();
 		for (const FString& reference : slot.References)
 		{
@@ -431,18 +467,21 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 			slot.References.clear();
 			if (below(3u) == 0u)
 			{
-				slot.References.push_back(FString::Format("TestWeapon:{}", pool[below(static_cast<uint32>(pool.size()))]));
+				slot.References.push_back(
+					FString::Format("TestWeapon:{}", pool[below(static_cast<uint32>(pool.size()))]));
 			}
 			if (bExisted && (!slot.bExists || pathOf(index) != before))
 			{
-				std::erase_if(delta.RecordUpserts, [&] (const SRecordUpsert& Record) { return Record.FileMountPath == before; });
+				std::erase_if(
+					delta.RecordUpserts, [&] (const SRecordUpsert& Record) { return Record.FileMountPath == before; });
 				std::erase_if(delta.FileUpserts, [&] (const SFileUpsert& File) { return File.MountPath == before; });
 				delta.FileRemoves.push_back(before);
 			}
 			if (slot.bExists)
 			{
 				const FString path = pathOf(index);
-				std::erase_if(delta.RecordUpserts, [&] (const SRecordUpsert& Record) { return Record.FileMountPath == path; });
+				std::erase_if(
+					delta.RecordUpserts, [&] (const SRecordUpsert& Record) { return Record.FileMountPath == path; });
 				std::erase_if(delta.FileUpserts, [&] (const SFileUpsert& File) { return File.MountPath == path; });
 				Add(delta, makeRecord(index));
 			}
@@ -452,8 +491,10 @@ TEST(FormerNamesTest, AnySequenceOfEditsEndsWhereOneCommitOfTheResultEnds)
 			ledger.clear();
 			for (uint32 i = below(4u); i != 0u; --i)
 			{
-				ledger.push_back(SIdLedgerName { below(4u) != 0u ? "TestWeapon" : "TestCharacter", pool[below(static_cast<uint32>(pool.size()))],
-					MakeTestGuid(FString::Format("slot {}", below(static_cast<uint32>(slots.size()))).View()) });
+				ledger.push_back(SIdLedgerName {
+					below(4u) != 0u ? "TestWeapon" : "TestCharacter", pool[below(static_cast<uint32>(pool.size()))],
+					MakeTestGuid(FString::Format("slot {}", below(static_cast<uint32>(slots.size()))).View())
+				});
 			}
 			delta.IdLedgers.push_back(SIdLedgerSet { "Project", {}, ledger });
 		}
@@ -516,8 +557,11 @@ TEST(FormerNamesTest, AReloadThatChangesATypesAliasAloneFilesItsRecordsUnderTheN
 	store.Commit(std::move(delta));
 	const auto usesTarget = [&]
 	{
-		const std::vector<SDependencyView> edges = GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/K/Uses.frt"));
-		return edges.size() == 1u ? PathOf(store.Live(), edges[0].To.IsValid() ? std::optional<SRecordId>(edges[0].To) : std::nullopt) : FString("?");
+		const std::vector<SDependencyView> edges =
+			GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/K/Uses.frt"));
+		return edges.size() == 1u
+			? PathOf(store.Live(), edges[0].To.IsValid() ? std::optional<SRecordId>(edges[0].To) : std::nullopt)
+			: FString("?");
 	};
 	EXPECT_EQ(Named(store.Live(), "Blade", "AliasOne"), "/Project/K/Blade.frt");
 	EXPECT_EQ(Named(store.Live(), "Knife", "AliasOne"), "/Project/K/Blade.frt former");
@@ -561,7 +605,8 @@ TEST_F(SnapshotTest, FormerNamesSurviveASnapshotAJournalAndAnImage)
 	CRegistryStore store;
 	store.Commit(SRegistryDelta(content));
 	const FString expected = DescribeNames(store.Live(), names);
-	EXPECT_TRUE(expected.Contains("TestWeapon:Musket -> /Project/W/Sniper.frt live 0 former 1 true false\n")) << expected.CStr();
+	EXPECT_TRUE(expected.Contains("TestWeapon:Musket -> /Project/W/Sniper.frt live 0 former 1 true false\n"))
+		<< expected.CStr();
 	EXPECT_TRUE(expected.Contains("TestWeapon:Rifle -> nothing live 0 former 2 false false\n")) << expected.CStr();
 	EXPECT_TRUE(expected.Contains("    formername Musket\n")) << expected.CStr();
 
@@ -602,9 +647,13 @@ TEST(FormerNamesTest, ALedgersNameCountsLikeAMetasWhileItsAssetHasTheAliasAndIsA
 		delta.IdLedgers.push_back(SIdLedgerSet { "Project", {}, std::move(Names) });
 		names.Store.Commit(std::move(delta));
 	};
-	setLedger({ SIdLedgerName { "TestWeapon", "Musket", MakeTestGuid("carbine") }, SIdLedgerName { "TestWeapon", "Rifle", MakeTestGuid("carbine") },
-		SIdLedgerName { "TestCharacter", "Hero", MakeTestGuid("carbine") } });
-	EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Carbine.frt former") << "the meta pruned it, the ledger keeps it";
+	setLedger({
+		SIdLedgerName { "TestWeapon", "Musket", MakeTestGuid("carbine") },
+		SIdLedgerName { "TestWeapon", "Rifle", MakeTestGuid("carbine") },
+		SIdLedgerName { "TestCharacter", "Hero", MakeTestGuid("carbine") }
+	});
+	EXPECT_EQ(Named(names.View(), "Musket"), "/Project/W/Carbine.frt former")
+		<< "the meta pruned it, the ledger keeps it";
 	EXPECT_EQ(Named(names.View(), "Rifle"), "/Project/W/Carbine.frt former") << "in both: one claim";
 	EXPECT_EQ(Named(names.View(), "Hero", "TestCharacter"), "nothing") << "the asset has another alias now";
 
@@ -643,10 +692,15 @@ TEST(FormerNamesTest, ALedgersNameCountsLikeAMetasWhileItsAssetHasTheAliasAndIsA
 	names.Store.Commit(std::move(delta));
 	const auto expectNotice = [&] (FStringView Cause)
 	{
-		const std::vector<SDiagnostic> notices = GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006);
+		const std::vector<SDiagnostic> notices =
+			GetDiagnostics(names.View(), FindRecord(names.View(), "/Project/Shop.frt"), Ref006);
 		ASSERT_EQ(notices.size(), 1u);
-		EXPECT_EQ(notices[0].Message, FString::Format("reference 'TestWeapon:Rifle' resolves to '/Project/W/Carbine.frt' through a former name of "
-			"'TestWeapon:Carbine' ({})", Cause));
+		EXPECT_EQ(
+			notices[0].Message,
+			FString::Format(
+				"reference 'TestWeapon:Rifle' resolves to '/Project/W/Carbine.frt' through a former name of "
+				"'TestWeapon:Carbine' ({})",
+				Cause));
 	};
 	expectNotice("its meta's FormerNames");
 	names.Put("/Project/W/Carbine.frt", {}, "carbine");
@@ -668,7 +722,9 @@ TEST(FormerNamesTest, AMetasFormerNamesReachTheCatalogAndValidateNamesTheUnusedO
 	const FString guid = MakeTestGuid("carbine").ToString();
 	const auto writeMeta = [&] (FStringView FormerNames)
 	{
-		tree.WriteProjectContent("Weapons/Carbine.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\nImporter: Document\n{}", guid, FormerNames).View());
+		tree.WriteProjectContent(
+			"Weapons/Carbine.frt.meta",
+			FString::Format("FormatVersion: 1\nGuid: {}\nImporter: Document\n{}", guid, FormerNames).View());
 	};
 	tree.WriteProjectContent("Weapons/Carbine.frt", "$type: ManagerTest.Weapon\nDamage: 12\n");
 	tree.WriteProjectContent("Heroes/Kira.frt", "$type: ManagerTest.Character\nSidearm: TestWeapon:Rifle\n");
@@ -708,7 +764,8 @@ TEST(FormerNamesTest, AMetasFormerNamesReachTheCatalogAndValidateNamesTheUnusedO
 		}
 		return found;
 	};
-	EXPECT_EQ(unused(false), std::vector<FString> { "FormerNames[Musket]" }) << "Kira names the Rifle; nothing names the Musket";
+	EXPECT_EQ(unused(false), std::vector<FString> { "FormerNames[Musket]" })
+		<< "Kira names the Rifle; nothing names the Musket";
 	EXPECT_TRUE(unused(true).empty()) << "a quick run leaves information out";
 
 	// The meta edited alone: the names follow, and the record is not analyzed again.
@@ -762,7 +819,8 @@ TEST(FormerNamesTest, TheCatalogListsThePrimaryAssetsOfAnAliasByFoldedNameAndNev
 	EXPECT_EQ(list("testcharacter"), std::vector<FString> { "Kira" });
 	EXPECT_TRUE(list("NoSuchAlias").empty());
 	SPrimaryAssetId untouched { 7u, "kept" };
-	EXPECT_FALSE(catalog.GetPrimaryId(MakeAssetId64(SAssetId { MakeTestGuid("/Project/P/Bolt.frt"), 0u }), untouched)) << "no primary asset";
+	EXPECT_FALSE(catalog.GetPrimaryId(MakeAssetId64(SAssetId { MakeTestGuid("/Project/P/Bolt.frt"), 0u }), untouched))
+		<< "no primary asset";
 	EXPECT_EQ(untouched.AliasId, 7u);
 	EXPECT_EQ(untouched.Name, "kept");
 	registry.ShutDown();

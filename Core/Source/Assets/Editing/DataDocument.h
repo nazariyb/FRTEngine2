@@ -67,19 +67,22 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+
 namespace frt::assets
 {
 class CAssetWriter;
 class CMountTable;
 struct SAssetCommandResult;
 
+
 // Who writes a document's file in this process (IDataDocumentHost::GetWriteAccess).
 struct SDocumentWriteAccess
 {
 	CAssetWriter* Writer = nullptr;   // the owner root's writer; null: nothing is written at that path, Reason says why
 	FString Reason;
-	bool bBusy = false;               // a writer whose own op is in flight (the lifecycle's): try again at the next frame
+	bool bBusy = false;   // a writer whose own op is in flight (the lifecycle's): try again at the next frame
 };
+
 
 /**
  * What a document needs from its process: the mount table its paths resolve in, and the writer of a path's owner root
@@ -100,6 +103,7 @@ public:
 	virtual void AfterWrite (const SAssetOp& /*Op*/) {}
 };
 
+
 /**
  * What a field reads as when a whole value holding it leaves it out (ReadEffective's rule, which the document's edits
  * inside a whole value and the accessor's reads share): what ReadTyped leaves there, the C++ default it read the value
@@ -109,11 +113,16 @@ public:
  * ElementDefault in TreeWalkers.cpp). CanonicalPath is from ObjectType's root (CanonicalReflectedPath). Invalid where no
  * default is known (a path that names nothing, a scalar item). Any thread (CTypeRegistry::GetDefaultsTree).
  */
-[[nodiscard]] FRT_CORE_API reflect::HDataNode FindLeftOutDefault (reflect::TypeId ObjectType, FStringView CanonicalPath);
+[[nodiscard]] FRT_CORE_API reflect::HDataNode FindLeftOutDefault (
+	reflect::TypeId ObjectType,
+	FStringView CanonicalPath);
 // The defaults a struct value written whole at CanonicalPath takes what it leaves out from: FindLeftOutDefault there, or
 // the struct's own defaults tree when the path ends on an optional (its value is constructed afresh) or finds no map.
 // Invalid for a value that is no struct.
-[[nodiscard]] FRT_CORE_API reflect::HDataNode FindWholeValueDefaults (reflect::TypeId ObjectType, FStringView CanonicalPath);
+[[nodiscard]] FRT_CORE_API reflect::HDataNode FindWholeValueDefaults (
+	reflect::TypeId ObjectType,
+	FStringView CanonicalPath);
+
 
 class FRT_CORE_API CDataDocument
 {
@@ -123,7 +132,10 @@ public:
 	 * cannot be read or parsed, or its `$type`/`$rowType` names no type this build has (TYPE001: nothing to draw it by).
 	 * Host may be null (a read-only document, "no host").
 	 */
-	[[nodiscard]] static std::unique_ptr<CDataDocument> Open (IDataDocumentHost* Host, const SAssetId& Id, FStringView MountPath,
+	[[nodiscard]] static std::unique_ptr<CDataDocument> Open (
+		IDataDocumentHost* Host,
+		const SAssetId& Id,
+		FStringView MountPath,
 		SDiagnostic* OutProblem = nullptr);
 
 	~CDataDocument ();
@@ -184,6 +196,7 @@ public:
 	// Whether Command would apply now; changes nothing and asks the VCS nothing.
 	[[nodiscard]] bool CanApply (const SAssetCommand& Command, FString* OutError = nullptr);
 
+
 	/**
 	 * The first check-out in three steps, so CDocumentSet can run the VCS's part on a worker (the calls spawn processes,
 	 * VcsProvider.h) while the edit that needs it waits in its queue; Apply runs the three at once when it is not done.
@@ -195,11 +208,15 @@ public:
 		IVcsProvider* Provider = nullptr;   // the mount's provider (the writer's FindProvider); outlives the task
 		FString File;                       // absolute
 	};
+
+
 	struct SCheckOutOutcome
 	{
 		SVcsResult Result;
-		FString Owner;                      // who holds it, when refused and the provider says
+		FString Owner;   // who holds it, when refused and the provider says
 	};
+
+
 	enum class ECheckOutStep : uint8
 	{
 		Done,      // checked out already: nothing to ask
@@ -207,6 +224,7 @@ public:
 		Busy,      // the writer is busy (the lifecycle's op): try again at the next frame
 		Refused,   // read-only (now, or already): OutError says why
 	};
+
 	// No check-out yet, and nothing that makes the document read-only.
 	[[nodiscard]] bool NeedsCheckOut () const noexcept { return !bReadOnly && !bCheckedOut; }
 	[[nodiscard]] ECheckOutStep PrepareCheckOut (SCheckOutTask& OutTask, FString* OutError);
@@ -256,8 +274,8 @@ private:
 	reflect::TypeId RowType = reflect::InvalidTypeId;
 	reflect::CDataTreeEdit Tree;
 	reflect::CDataTree Finished;
-	FString SavedText;                 // EmitDocument's bytes when last read or saved: IsDirty compares with them
-	hash::SContentHash DiskHash;       // hash::HashContent of the file's bytes when last read or saved
+	FString SavedText;             // EmitDocument's bytes when last read or saved: IsDirty compares with them
+	hash::SContentHash DiskHash;   // hash::HashContent of the file's bytes when last read or saved
 	uint64 Revision = 0u;
 	bool bDirty = false;
 	bool bReadOnly = false;

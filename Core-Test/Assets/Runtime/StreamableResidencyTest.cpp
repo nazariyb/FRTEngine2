@@ -62,10 +62,24 @@ using test::TestId;
 // second, under the same name, has not.
 namespace streamabletest
 {
-struct SNested { int32 Value = 1; };
-struct SItemV1 { SNested Inner; };
-struct SItemV2 { int32 Count = 2; };
+struct SNested
+{
+	int32 Value = 1;
+};
+
+
+struct SItemV1
+{
+	SNested Inner;
+};
+
+
+struct SItemV2
+{
+	int32 Count = 2;
+};
 }
+
 
 FRT_DECLARE_TYPE(streamabletest::SNested, "StreamableTest.Nested");
 FRT_DECLARE_TYPE(streamabletest::SItemV1, "StreamableTest.Item");
@@ -106,7 +120,8 @@ FString Repeat (uint32 Count, char Ch)
 
 uint32 CountChanges (std::span<const SStreamableChange> Changes, EAssetChange Change)
 {
-	return static_cast<uint32>(std::count_if(Changes.begin(), Changes.end(), [&] (const SStreamableChange& Entry) { return Entry.Change == Change; }));
+	return static_cast<uint32>(std::count_if(
+		Changes.begin(), Changes.end(), [&] (const SStreamableChange& Entry) { return Entry.Change == Change; }));
 }
 
 SStreamableWorldDesc ManualDev ()
@@ -118,7 +133,7 @@ SStreamableWorldDesc ManualDev ()
 }
 
 // Pumps the manager's waits (no frame) until Done holds, at most 10 s. A bare predicate escalates no request.
-bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool ()> Done)
+bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool()> Done)
 {
 	return World.Get().PumpUntil(Done, 10.0);
 }
@@ -129,7 +144,10 @@ bool WaitForReads (CStreamableTestWorld& World, uint32 Count)
 	return WaitFor(World, [&] { return World.Fake.GetPendingGroupCount() >= Count; });
 }
 
-CStreamableHandle RequestOne (CStreamableTestWorld& World, SAssetId64 Id, ELoadPriority Priority = ELoadPriority::Normal)
+CStreamableHandle RequestOne (
+	CStreamableTestWorld& World,
+	SAssetId64 Id,
+	ELoadPriority Priority = ELoadPriority::Normal)
 {
 	return World.Get().Request(std::span<const SAssetId64>(&Id, 1u), Priority);
 }
@@ -154,7 +172,9 @@ CStreamableHandle LoadManual (CStreamableTestWorld& World, SAssetId64 Id)
 
 const SStreamableChange* FindChange (std::span<const SStreamableChange> Changes, HAsset Slot, EAssetChange Change)
 {
-	const auto it = std::find_if(Changes.begin(), Changes.end(), [&] (const SStreamableChange& Entry) { return Entry.Slot == Slot && Entry.Change == Change; });
+	const auto it = std::find_if(
+		Changes.begin(), Changes.end(),
+		[&] (const SStreamableChange& Entry) { return Entry.Slot == Slot && Entry.Change == Change; });
 	return it != Changes.end() ? &*it : nullptr;
 }
 }
@@ -371,7 +391,9 @@ TEST(StreamableReload, AnAssetRetypedWhileItsSlotReadsFailsOnceAndTheNextRequest
 	ASSERT_TRUE(WaitForReads(world, 1u));
 
 	world.SetChunks(a, { "now a model" });
-	world.Catalog.Add(a, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", a.Value));
+	world.Catalog.Add(
+		a, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId,
+		FString::Format("/Project/Test/{:016x}", a.Value));
 	world.Republish(a);
 	world.Catalog.MarkChanged(a);
 	world.Pump();   // step 2: the change restarts the load, which fails before it reads
@@ -390,7 +412,8 @@ TEST(StreamableReload, AnAssetRetypedWhileItsSlotReadsFailsOnceAndTheNextRequest
 	world.Fake.CompleteAll();
 	ASSERT_TRUE(again.WaitUntilComplete(10.0));
 	EXPECT_FALSE(again.HasFailures());
-	EXPECT_EQ(world.Table.GetAssetType(again.GetSlot()), test::STestAssetTypes::ModelIndex) << "made again with its new type";
+	EXPECT_EQ(world.Table.GetAssetType(again.GetSlot()), test::STestAssetTypes::ModelIndex)
+		<< "made again with its new type";
 	EXPECT_EQ(world.TextOf(again.GetSlot()), "now a model");
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 }
@@ -404,7 +427,8 @@ TEST(StreamableReload, AReloadPinsItsNewClosureAndTheSwapMovesTheOwnersHardRefer
 	const SAssetId64 owner = TestId(1u);
 	const SAssetId64 first = TestId(2u);
 	const SAssetId64 second = TestId(3u);
-	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	world.AddAsset(
+		owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
 	world.AddAsset(first, test::STestAssetTypes::BlobIndex, { "first" });
 	world.AddAsset(second, test::STestAssetTypes::BlobIndex, { "second" });
 	world.Catalog.AddHardDependency(owner, first);
@@ -418,7 +442,9 @@ TEST(StreamableReload, AReloadPinsItsNewClosureAndTheSwapMovesTheOwnersHardRefer
 	world.SetChunks(owner, { FString::Format("model hard {}", test::TestGuid(3u).ToString()) });
 	world.Republish(owner);
 	world.Catalog.Remove(owner);
-	world.Catalog.Add(owner, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", owner.Value));
+	world.Catalog.Add(
+		owner, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId,
+		FString::Format("/Project/Test/{:016x}", owner.Value));
 	world.Catalog.AddHardDependency(owner, second);
 	world.Catalog.MarkChanged(owner);
 	world.Pump();
@@ -608,7 +634,8 @@ TEST(StreamableAdmission, ABackgroundRequestHeldByAdmissionPinsNothingSoTheEvict
 	const SAssetId64 owner = TestId(1u);
 	const SAssetId64 dep = TestId(2u);
 	const SAssetId64 filler = TestId(3u);
-	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	world.AddAsset(
+		owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
 	world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { Repeat(12u, 'd') });
 	world.AddAsset(filler, test::STestAssetTypes::BlobIndex, { Repeat(12u, 'f') });
 	world.Catalog.AddHardDependency(owner, dep);
@@ -720,7 +747,8 @@ TEST(StreamableCancel, CancellingTheInstigatingRequestWhileQueuedLeavesTheLoadTo
 	ASSERT_TRUE(slot.IsValid());
 	EXPECT_EQ(second.GetSlot(), slot) << "one asset, one HAsset";
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Queued);
-	EXPECT_TRUE(world.Table.GetFirstRequester(slot).File.EndsWith("StreamableResidencyTest.cpp")) << "the first request instigated it";
+	EXPECT_TRUE(world.Table.GetFirstRequester(slot).File.EndsWith("StreamableResidencyTest.cpp"))
+		<< "the first request instigated it";
 	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 2u);
 
 	first.Cancel();
@@ -768,7 +796,9 @@ TEST(StreamableAdmission, AReservedSlotWhoseAssetIsRetypedOrRemovedWhileHeldFail
 	test::CLogCapture capture;
 
 	world.SetChunks(retyped, { "now a model" });
-	world.Catalog.Add(retyped, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", retyped.Value));
+	world.Catalog.Add(
+		retyped, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId,
+		FString::Format("/Project/Test/{:016x}", retyped.Value));
 	world.Republish(retyped);
 	world.Catalog.Remove(removed);
 	world.Catalog.MarkChanged(retyped);
@@ -810,7 +840,8 @@ TEST(StreamableAdmission, ANormalRequestInsideALoadingPhaseEndsThePhaseWithinOne
 		const SAssetId64 needed = TestId(4u);
 		for (uint32 i = 0u; i < 3u; ++i)
 		{
-			world.AddAsset(cached[i], test::STestAssetTypes::BlobIndex, { Repeat(400u * 1024u, static_cast<char>('a' + i)) });
+			world.AddAsset(
+				cached[i], test::STestAssetTypes::BlobIndex, { Repeat(400u * 1024u, static_cast<char>('a' + i)) });
 		}
 		world.AddAsset(needed, test::STestAssetTypes::BlobIndex, { "needed" });
 		{
@@ -886,7 +917,8 @@ TEST(StreamableBarrier, ReleaseImageUnbindsTheImagesSlotsAndTheResumeLoadsTheHel
 	for (const HAsset slot : { heldSlot, cachedSlot, loadingSlot })
 	{
 		EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound);
-		EXPECT_EQ(world.Table.GetPayload(slot), CSlotTable::GetUnboundSentinel()) << "a payload or a placeholder, repointed";
+		EXPECT_EQ(world.Table.GetPayload(slot), CSlotTable::GetUnboundSentinel())
+			<< "a payload or a placeholder, repointed";
 		EXPECT_FALSE(assets::detail::IsBound(slot));
 	}
 	EXPECT_EQ(world.Types.Blob.Destroyed, 2u) << "held's and cached's payloads, destroyed with the old code";
@@ -916,7 +948,10 @@ TEST(StreamableBarrier, ReleaseImageUnbindsTheImagesSlotsAndTheResumeLoadsTheHel
 	EXPECT_NE(world.StateOf(heldSlot), EAssetState::Unbound);
 	ASSERT_TRUE(WaitForReads(world, 2u));
 	world.Fake.CompleteAll();
-	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(heldSlot) == EAssetState::Ready && world.StateOf(loadingSlot) == EAssetState::Ready; }));
+	ASSERT_TRUE(WaitFor(world, [&]
+	{
+		return world.StateOf(heldSlot) == EAssetState::Ready && world.StateOf(loadingSlot) == EAssetState::Ready;
+	}));
 	EXPECT_EQ(world.TextOf(heldSlot), "held");
 	EXPECT_EQ(typed->Text, "held") << "the same typed handle reads the payload again";
 	EXPECT_EQ(world.TextOf(loadingSlot), "loading");
@@ -930,6 +965,7 @@ TEST(StreamableBarrier, ReleaseImageUnbindsTheImagesSlotsAndTheResumeLoadsTheHel
 	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
 
+
 namespace
 {
 uint32 GImageCallbackRuns = 0u;
@@ -939,6 +975,7 @@ void CallbackInTheImage (CStreamableHandle& /*Handle*/)
 	++GImageCallbackRuns;
 }
 }
+
 
 // §6.7 steps 1-4 over an image that holds one callback's code: Discard remembers the loads whose reads are in flight (back
 // to Queued under a new LoadEpoch, issued again after the resume, completing normally); Callbacks destroys the pending
@@ -965,13 +1002,16 @@ TEST(StreamableBarrier, ABarrierDropsTheImagesCallbacksClearsTheModuleSetAndIssu
 	const uint32 epoch = world.Table.GetLoadEpoch(slot);
 	test::CLogCapture capture;
 
-	const platform::SModuleImage image { reinterpret_cast<const void*>(&CallbackInTheImage), reinterpret_cast<const uint8*>(&CallbackInTheImage) + 1 };
+	const platform::SModuleImage image {
+		reinterpret_cast<const void*>(&CallbackInTheImage), reinterpret_cast<const uint8*>(&CallbackInTheImage) + 1
+	};
 	platform::SModuleReleaseSteps steps;
 	steps.DrainPool = [&] { world.Pool.CancelAllAndDrain(); };
 	platform::RunModuleRelease(image, steps);
 	world.Pool.BumpEpoch();
 	EXPECT_TRUE(module.IsEmpty()) << "the stage's ModuleAssets set, cleared";
-	EXPECT_EQ(world.StateOf(slot), EAssetState::Queued) << "remembered: its read came back cancelled, it reads again after the resume";
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Queued)
+		<< "remembered: its read came back cancelled, it reads again after the resume";
 	EXPECT_EQ(world.Table.GetLoadEpoch(slot), epoch) << "nothing of that load is left in flight to tell apart";
 	EXPECT_EQ(world.Fake.GetPendingGroupCount(), 0u) << "the dispatcher's drain: every read reported";
 	EXPECT_EQ(CountLines(capture, "module barrier: 0 slot(s) unbound, 2 load(s) to issue again"), 1u);
@@ -1089,21 +1129,24 @@ TEST(StreamableBarrier, AHeldSlotWhoseTypeLostANestedStructInTheReloadLoadsAgain
 	ASSERT_TRUE(held.WaitUntilComplete(10.0));
 	const HAsset slot = held.GetSlot();
 	const std::span<const reflect::TypeId> closure = world.Table.GetCodeTypeClosure(slot);
-	ASSERT_NE(std::find(closure.begin(), closure.end(), nestedType), closure.end()) << "its field's struct is code it runs";
+	ASSERT_NE(std::find(closure.begin(), closure.end(), nestedType), closure.end())
+		<< "its field's struct is code it runs";
 	test::CLogCapture capture;
 
 	first.Release();
 	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
 	test::CScopedTestTypes second { test::TypeDescOf<streamabletest::SItemV2>() };
 	ASSERT_TRUE(second.IsRegistered());
-	ASSERT_EQ(test::CScopedTestTypes::Find<streamabletest::SItemV2>(), itemType) << "the same name rebinds the same TypeId";
+	ASSERT_EQ(test::CScopedTestTypes::Find<streamabletest::SItemV2>(), itemType)
+		<< "the same name rebinds the same TypeId";
 	EXPECT_FALSE(reflect::CTypeRegistry::Get().IsBound(nestedType)) << "the nested struct stays a released stub";
 	world.Engine().OnModuleLoaded();
 	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Ready; }));
 	EXPECT_EQ(world.TextOf(slot), "item");
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
 	const std::span<const reflect::TypeId> refreshed = world.Table.GetCodeTypeClosure(slot);
-	EXPECT_EQ(std::find(refreshed.begin(), refreshed.end(), nestedType), refreshed.end()) << "its closure as the new layout has it";
+	EXPECT_EQ(std::find(refreshed.begin(), refreshed.end(), nestedType), refreshed.end())
+		<< "its closure as the new layout has it";
 	EXPECT_NE(std::find(refreshed.begin(), refreshed.end(), itemType), refreshed.end());
 	world.Pump();
 	EXPECT_NE(FindChange(world.Get().GetChanges(), slot, EAssetChange::Reloaded), nullptr);
@@ -1127,8 +1170,9 @@ TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackLoadsAgainWhileARemovedAsse
 	ASSERT_TRUE(heldRemoved.WaitUntilComplete(10.0));
 	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 	std::memcpy(bytes.GetData(), "transient", 9u);
-	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Inspector", 3u }, test::STestAssetTypes::BlobIndex,
-		blobType, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	CStreamableHandle transient = world.Engine().RegisterTransient(
+		SDerivedIdentity { "Test.Inspector", 3u }, test::STestAssetTypes::BlobIndex, blobType,
+		std::span<const SAssetHeapBlock>(&bytes, 1u));
 	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
 	const HAsset transientSlot = transient.GetSlot();
 	const HAsset removedSlot = heldRemoved.GetSlot();
@@ -1147,7 +1191,8 @@ TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackLoadsAgainWhileARemovedAsse
 	EXPECT_EQ(CountLines(capture, "its type is gone"), 0u);
 	EXPECT_EQ(CountLines(capture, "its asset is gone or now another type"), 1u);
 	world.Pump();
-	const SStreamableChange* const reloaded = FindChange(world.Get().GetChanges(), transientSlot, EAssetChange::Reloaded);
+	const SStreamableChange* const reloaded =
+		FindChange(world.Get().GetChanges(), transientSlot, EAssetChange::Reloaded);
 	ASSERT_NE(reloaded, nullptr);
 	EXPECT_EQ(reloaded->ContentVersion, 2u);
 	world.Engine().OnModuleLoaded();
@@ -1187,6 +1232,7 @@ void ReleaseAnImageAGlobalSetRequestedFrom ()
 	platform::RunModuleRelease(image, platform::SModuleReleaseSteps {});
 }
 }
+
 
 // §8.9: a typed read of an Unbound slot asserts in Debug (Development and Release read null, tested above).
 TEST(StreamableBarrierDeathTest, ATypedReadOfAnUnboundSlotAssertsInDebug)
@@ -1307,7 +1353,8 @@ TEST(StreamableDiagnostics, ExplainResidencyDumpLoadedAndTheLeakReportNameWhatHo
 	CStreamableTestWorld world;
 	const SAssetId64 owner = TestId(1u);
 	const SAssetId64 dep = TestId(2u);
-	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	world.AddAsset(
+		owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
 	world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
 	world.Catalog.AddHardDependency(owner, dep);
 	CLoadSet level("Level:Diagnostics");
@@ -1324,7 +1371,8 @@ TEST(StreamableDiagnostics, ExplainResidencyDumpLoadedAndTheLeakReportNameWhatHo
 	EXPECT_TRUE(explained.Contains("resident since frame")) << explained.CStr();
 	FString explainedDep;
 	world.Get().ExplainResidency(dep, explainedDep);
-	EXPECT_TRUE(explainedDep.Contains(FString::Format("owner /Project/Test/{:016x}", owner.Value))) << explainedDep.CStr();
+	EXPECT_TRUE(explainedDep.Contains(FString::Format("owner /Project/Test/{:016x}", owner.Value)))
+		<< explainedDep.CStr();
 	EXPECT_TRUE(explainedDep.Contains("a hard reference")) << explainedDep.CStr();
 	EXPECT_EQ(level.GetResidentBytes(), GetCpuDataPool(world.Get()).GetCharge(ownerSlot));
 	EXPECT_GT(level.GetResidentBytes(), 0u);

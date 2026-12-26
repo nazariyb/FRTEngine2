@@ -22,25 +22,30 @@ namespace frt
 class CGameModule;
 }
 
+
 namespace frt::config
 {
 class CConfig;
 }
+
 
 namespace frt::jobs
 {
 class CWorkerPool;
 }
 
+
 namespace frt::memory
 {
 class CMemoryPool;
 }
 
+
 namespace frt::platform
 {
 class IIoBackend;
 }
+
 
 namespace frt::assets
 {
@@ -69,7 +74,9 @@ enum class EAssetStageMode : uint8
 	Cooked,
 };
 
-inline constexpr EAssetStageMode DefaultAssetStageMode = FRT_WITH_DEV_TOOLS ? EAssetStageMode::Dev : EAssetStageMode::Cooked;
+inline constexpr EAssetStageMode DefaultAssetStageMode =
+	FRT_WITH_DEV_TOOLS ? EAssetStageMode::Dev : EAssetStageMode::Cooked;
+
 
 /**
  * What CAssetStage::StartUp builds the stage over (CEngine fills it from its own services and the paths; Core-Test from a
@@ -114,19 +121,21 @@ struct SAssetStageDesc
 	std::filesystem::path CookedContentDir;
 };
 
+
 // What the stage's loads and builds come to, for the hosts' "[module] reload: ..." line (M6 decision 27; M9a decision 44's
 // counters: the process's Assimp imports and the installed GpuGeometry pool's, zero where none is installed).
 struct SAssetStageFigures
 {
-	uint32 Resident = 0u;              // slots Ready or Cached
-	uint64 Builds = 0u;                // builder runs since the stage started (dev)
-	uint64 Reads = 0u;                 // I/O groups issued since the stage started
-	uint64 Imports = 0u;               // Assimp imports in the process (assets::GetModelImportsCount)
-	uint32 CookedMeshUploads = 0u;     // the pool's writes of cooked meshes' buffers
-	uint32 CookedBlasBuilds = 0u;      // the pool's BLAS builds over cooked meshes
-	uint32 TransientMeshes = 0u;       // the transient meshes the pool gave a GPU use
+	uint32 Resident = 0u;                        // slots Ready or Cached
+	uint64 Builds = 0u;                          // builder runs since the stage started (dev)
+	uint64 Reads = 0u;                           // I/O groups issued since the stage started
+	uint64 Imports = 0u;                         // Assimp imports in the process (assets::GetModelImportsCount)
+	uint32 CookedMeshUploads = 0u;               // the pool's writes of cooked meshes' buffers
+	uint32 CookedBlasBuilds = 0u;                // the pool's BLAS builds over cooked meshes
+	uint32 TransientMeshes = 0u;                 // the transient meshes the pool gave a GPU use
 	std::vector<assets::HAsset> ResidentSlots;   // the Ready or Cached slots ("slots revived" counts those resident again)
 };
+
 
 /**
  * The asset stage (AssetManager-Design §8.1 steps 6-7; M6 decisions 6, 35, 38, 39, 50, 52; piece K6): the one owner of the
@@ -270,7 +279,7 @@ public:
 	void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
 	// Decision 25: re-runs the transient build of every dirty document after a module load (the editor's:
 	// UpdateTransientBuilds with bAll).
-	void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
+	void SetDirtyDocumentsHook (TUniqueFunction<void()> Hook);
 	[[nodiscard]] SAssetStageFigures GetFigures () const;
 
 	/**
@@ -282,8 +291,12 @@ public:
 	 * not a second one. Where names the handle's request. An empty handle when the registry has no such type. Main thread;
 	 * never inside Finalize, Unload, a pool tick or a registry callback.
 	 */
-	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
-		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {},
+	static assets::CStreamableHandle RegisterTransient (
+		assets::CStreamableManager& Manager,
+		const assets::SDerivedIdentity& Identity,
+		FStringView AssetType,
+		std::span<const assets::SAssetHeapBlock> Chunks,
+		std::span<const assets::STransientImport> Imports = {},
 		std::source_location Where = std::source_location::current());
 
 	// ---- The hosts' services (decisions 25, 27, 52; the stable log lines of piece K6) ----
@@ -326,7 +339,7 @@ public:
 	 * so far (a run that ends right after the fourth frame, before the next Pump, keeps its line; one that ends earlier shows
 	 * fewer frames), while the renderer is still there; ShutDown drops one only when no exit ran.
 	 */
-	void ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64 ()> RenderedUpdates);
+	void ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64()> RenderedUpdates);
 	/**
 	 * Decision 25, the editor's half: Documents' unsaved edits load as transient builds (CBuildService::RunTransient: the
 	 * document's builder over a copy of its working tree, never written to the DDC or BuildState; a result publishes only

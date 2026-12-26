@@ -113,14 +113,18 @@
 
 #include <Windows.h>
 
+
 // Defined in Platform/Windows/DirectStorageIoBackend.cpp, which has no header (no SDK type leaves it); its other
 // declaration is HostIoBackendWindows.cpp's. A signature that drifts fails to link.
 namespace frt::platform
 {
-FRT_CORE_API std::unique_ptr<IIoBackend> CreateDirectStorageIoBackend (const SIoBackendDesc& Desc, const std::filesystem::path& RuntimeDirectory,
+FRT_CORE_API std::unique_ptr<IIoBackend> CreateDirectStorageIoBackend (
+	const SIoBackendDesc& Desc,
+	const std::filesystem::path& RuntimeDirectory,
 	FString* OutError);
 FRT_CORE_API FString DescribeDirectStorageConfiguration (const SIoBackendDesc& Desc);
 }
+
 
 using namespace frt;
 using platform::HIoBatch;
@@ -176,6 +180,7 @@ SIoRead MakeRead (HIoFile File, uint64 Offset, std::span<uint8> Destination, uin
 	return read;
 }
 
+
 // Records every report, in the order the sink heard them, with the thread that made it, as the dispatcher's sink would
 // post it; OnReport runs first, on the reporting thread. It notifies under its lock: a waiter whose count is reached may
 // return and destroy the sink as soon as it gets the lock, so the reporting thread touches nothing of it after the unlock.
@@ -190,7 +195,8 @@ public:
 		FString ThreadName;
 	};
 
-	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
 	{
 		for (const SIoGroupStatus& status : Groups)
 		{
@@ -242,9 +248,10 @@ private:
 	uint32 Calls = 0u;
 };
 
+
 class CSink final : public CRecordingSink
-{
-};
+{};
+
 
 /**
  * A sink that holds its first call - on the I/O thread, deliberately against IIoCompletionSink's rule - until Release, so
@@ -254,7 +261,7 @@ class CSink final : public CRecordingSink
 class CHeldSink final : public CRecordingSink
 {
 public:
-	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Statuses) override
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Statuses) override
 	{
 		{
 			std::unique_lock lock(GateMutex);
@@ -295,12 +302,14 @@ private:
 	bool bReleased = false;
 };
 
+
 // Releases Sink on every way out of a scope, so a backend destroyed after it never waits on a held call.
 struct SReleaseOnExit
 {
 	CHeldSink& Sink;
 	~SReleaseOnExit () { Sink.Release(); }
 };
+
 
 // A dev host's configuration (the editor and the dev Launcher, which read the DDC): what this process's backends use.
 // The layout proof's child runs a packaged game's (bDevHost false), so both reach DirectStorage.
@@ -326,16 +335,17 @@ std::filesystem::path MakeTempDir (FStringView Name)
 	return dir;
 }
 
+
 class DirectStorageIoBackendTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		Dir = MakeTempDir(FStringView(::testing::UnitTest::GetInstance()->current_test_info()->name()));
 		ASSERT_TRUE(std::filesystem::is_directory(Dir));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -372,7 +382,9 @@ protected:
 }
 
 
-TEST_F(DirectStorageIoBackendTest, ReadsOfManyGroupsAtEveryPriorityLandInTheirOwnDestinationsAndAFailedReadFailsOnlyItsGroup)
+TEST_F(
+	DirectStorageIoBackendTest,
+	ReadsOfManyGroupsAtEveryPriorityLandInTheirOwnDestinationsAndAFailedReadFailsOnlyItsGroup)
 {
 	struct SFile
 	{
@@ -380,7 +392,11 @@ TEST_F(DirectStorageIoBackendTest, ReadsOfManyGroupsAtEveryPriorityLandInTheirOw
 		uint64 Seed;
 		uint64 Size;
 	};
-	const SFile files[] = { { "Перший 第一.bin", 11u, 300000u }, { "Другий 第二 😀.bin", 22u, 70001u }, { "Третій 第三.bin", 33u, 1u << 20u } };
+	const SFile files[] = {
+		{ "Перший 第一.bin", 11u, 300000u },
+		{ "Другий 第二 😀.bin", 22u, 70001u },
+		{ "Третій 第三.bin", 33u, 1u << 20u }
+	};
 	std::unique_ptr<IIoBackend> backend = CreateBackend();
 	ASSERT_NE(backend, nullptr);
 	EXPECT_EQ(backend->GetName(), FStringView("DirectStorage"));
@@ -446,7 +462,8 @@ TEST_F(DirectStorageIoBackendTest, ReadsOfManyGroupsAtEveryPriorityLandInTheirOw
 	CSink sink;
 	for (uint32 priority = 0u; priority < platform::IoPriorityCount; ++priority)
 	{
-		plans[priority].Batch = backend->Issue(plans[priority].IoReads, plans[priority].GroupEnds, static_cast<platform::EIoPriority>(priority), sink);
+		plans[priority].Batch = backend->Issue(
+			plans[priority].IoReads, plans[priority].GroupEnds, static_cast<platform::EIoPriority>(priority), sink);
 		ASSERT_TRUE(plans[priority].Batch.IsValid());
 	}
 	ASSERT_TRUE(sink.WaitFor(platform::IoPriorityCount * groupsPerBatch)) << sink.GetCount();
@@ -485,8 +502,9 @@ TEST_F(DirectStorageIoBackendTest, ReadsOfManyGroupsAtEveryPriorityLandInTheirOw
 			{
 				const SExpected& expected = plan.Reads[read];
 				const size_t wrong = FindWrongByte(expected.Destination, files[expected.File].Seed, expected.Offset);
-				EXPECT_EQ(wrong, expected.Destination.size()) << "priority " << priority << " group " << group << " read " << read
-					<< ": byte " << wrong << " of " << expected.Destination.size() << " at offset " << expected.Offset;
+				EXPECT_EQ(wrong, expected.Destination.size())
+					<< "priority " << priority << " group " << group << " read " << read << ": byte " << wrong << " of "
+					<< expected.Destination.size() << " at offset " << expected.Offset;
 			}
 		}
 		for (uint32 group = 0u; group < groupsPerBatch; ++group)
@@ -495,7 +513,9 @@ TEST_F(DirectStorageIoBackendTest, ReadsOfManyGroupsAtEveryPriorityLandInTheirOw
 		}
 	}
 	// The error record usually names the failed read itself; FirstFailure falls back to the group's first read.
-	std::printf("[          ] FirstFailure named the read past the end in %u of %u failed groups\n", namedExactly, platform::IoPriorityCount);
+	std::printf(
+		"[          ] FirstFailure named the read past the end in %u of %u failed groups\n", namedExactly,
+		platform::IoPriorityCount);
 
 	const platform::SIoBackendStats stats = backend->GetStats();
 	EXPECT_EQ(stats.FilesOpened, 3u);
@@ -529,7 +549,8 @@ TEST_F(DirectStorageIoBackendTest, TwentyThousandSingleReadGroupsInOneIssueEachR
 	groupEnds.reserve(Groups);
 	for (uint32 group = 0u; group < Groups; ++group)
 	{
-		reads.push_back(MakeRead(file, uint64(group) * Stride, std::span<uint8>(destination).subspan(group * Stride, Stride), group));
+		reads.push_back(MakeRead(
+			file, uint64(group) * Stride, std::span<uint8>(destination).subspan(group * Stride, Stride), group));
 		groupEnds.push_back(group + 1u);
 	}
 	CSink sink;
@@ -583,7 +604,10 @@ TEST_F(DirectStorageIoBackendTest, WorkersOpeningAndClosingFilesWhileTheOwnerRea
 	std::vector<SOwned> owned;
 	for (uint32 i = 0u; i < 4u; ++i)
 	{
-		owned.push_back(SOwned { Open(*backend, WriteTestFile(FString::Format("Власник {} 主人.bin", i), 300u + i, 200000u)), 300u + i, 200000u });
+		owned.push_back(SOwned {
+			Open(*backend, WriteTestFile(FString::Format("Власник {} 主人.bin", i), 300u + i, 200000u)), 300u + i,
+			200000u
+		});
 		ASSERT_TRUE(owned.back().File.IsValid());
 	}
 
@@ -640,13 +664,15 @@ TEST_F(DirectStorageIoBackendTest, WorkersOpeningAndClosingFilesWhileTheOwnerRea
 			offsets.push_back(offset);
 		}
 		CSink sink;
-		backend->Issue(reads, groupEnds, static_cast<platform::EIoPriority>(random() % platform::IoPriorityCount), sink);
+		backend->Issue(
+			reads, groupEnds, static_cast<platform::EIoPriority>(random() % platform::IoPriorityCount), sink);
 		ASSERT_TRUE(sink.WaitFor(groups)) << "batch " << batches;
 		for (const CRecordingSink::SReport& report : sink.GetReports())
 		{
 			const uint32 g = report.Status.Group;
 			EXPECT_FALSE(report.Status.bFailed) << "batch " << batches << " group " << g;
-			EXPECT_EQ(FindWrongByte(destinations[g], owned[which[g]].Seed, offsets[g]), destinations[g].size()) << "batch " << batches << " group " << g;
+			EXPECT_EQ(FindWrongByte(destinations[g], owned[which[g]].Seed, offsets[g]), destinations[g].size())
+				<< "batch " << batches << " group " << g;
 		}
 		++batches;
 	}
@@ -680,7 +706,7 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 	// reported without I/O, so the first call comes while the 1 MiB groups 0..47 are still on the queue. The batch holds
 	// 8448 groups, more than the status ring's 8192 entries (a queue's capacity), so its last ones cannot have been
 	// enqueued before the first report however fast the reads are: their cancels are decided exactly in every run.
-	constexpr uint32 BigGroups = 48u;          // 0..47: two halves of 512 KiB each
+	constexpr uint32 BigGroups = 48u;   // 0..47: two halves of 512 KiB each
 	constexpr uint32 BigBytes = 1u << 20u;
 	constexpr uint32 EmptyGroup = BigGroups;   // 48: one read of no bytes
 	constexpr uint32 Groups = 8448u;           // 49..8447: one read of 64 bytes each
@@ -697,11 +723,12 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 	{
 	public:
 		CCanarySink (std::vector<std::vector<uint8>>& InDestinations, const std::vector<uint64>& InOffsets)
-			: Destinations(InDestinations), Offsets(InOffsets), BytesRight(InDestinations.size(), 0u)
-		{
-		}
+			: Destinations(InDestinations)
+			, Offsets(InOffsets)
+			, BytesRight(InDestinations.size(), 0u)
+		{}
 
-		void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Statuses) override
+		virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Statuses) override
 		{
 			{
 				std::unique_lock lock(GateMutex);
@@ -739,10 +766,11 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 		std::vector<uint8> BytesRight;   // the group's bytes were the file's when it was reported (written by the I/O thread)
 
 	protected:
-		void OnReport (uint64 /*Batch*/, const SIoGroupStatus& Status) override
+		virtual void OnReport (uint64 /*Batch*/, const SIoGroupStatus& Status) override
 		{
 			std::vector<uint8>& destination = Destinations[Status.Group];
-			BytesRight[Status.Group] = FindWrongByte(destination, Seed, Offsets[Status.Group]) == destination.size() ? 1u : 0u;
+			BytesRight[Status.Group] =
+				FindWrongByte(destination, Seed, Offsets[Status.Group]) == destination.size() ? 1u : 0u;
 			if (!destination.empty())
 			{
 				std::memset(destination.data(), Canary, destination.size());
@@ -781,8 +809,10 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 		{
 			offsets[group] = uint64(group) * BigBytes;
 			destination.assign(BigBytes, 0u);
-			reads.push_back(MakeRead(file, offsets[group], std::span<uint8>(destination).first(BigBytes / 2u), tagOf(group)));
-			reads.push_back(MakeRead(file, offsets[group] + BigBytes / 2u, std::span<uint8>(destination).last(BigBytes / 2u), tagOf(group)));
+			reads.push_back(
+				MakeRead(file, offsets[group], std::span<uint8>(destination).first(BigBytes / 2u), tagOf(group)));
+			reads.push_back(MakeRead(
+				file, offsets[group] + BigBytes / 2u, std::span<uint8>(destination).last(BigBytes / 2u), tagOf(group)));
 		}
 		else if (group == EmptyGroup)
 		{
@@ -829,16 +859,25 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 
 	const std::vector<CRecordingSink::SReport> reports = sink.GetReports();
 	ASSERT_EQ(reports.size(), Groups);
-	const auto isCancelledAtOnce = [] (uint32 Group) { return (Group >= 32u && Group < 40u) || (Group > 40u && Group < BigGroups && Group % 2u == 1u); };
-	const auto isCancelledWhileHeld = [] (uint32 Group) { return (Group >= 20u && Group < 24u) || (Group >= 8432u && (Group >= 8440u || Group % 2u == 0u)); };
-	const auto wasReportedFirst = [&] (uint32 Group) { return std::find(firstCall.begin(), firstCall.end(), Group) != firstCall.end(); };
+	const auto isCancelledAtOnce = [] (uint32 Group)
+	{
+		return (Group >= 32u && Group < 40u) || (Group > 40u && Group < BigGroups && Group % 2u == 1u);
+	};
+	const auto isCancelledWhileHeld = [] (uint32 Group)
+	{
+		return (Group >= 20u && Group < 24u) || (Group >= 8432u && (Group >= 8440u || Group % 2u == 0u));
+	};
+	const auto wasReportedFirst = [&] (uint32 Group)
+	{
+		return std::find(firstCall.begin(), firstCall.end(), Group) != firstCall.end();
+	};
 	std::vector<uint8> seen(Groups, 0u);
-	uint32 othersFailed = 0u;        // groups no cancel matched: each must succeed with its bytes
-	uint32 othersCancelled = 0u;     // and none says bCancelled
+	uint32 othersFailed = 0u;      // groups no cancel matched: each must succeed with its bytes
+	uint32 othersCancelled = 0u;   // and none says bCancelled
 	uint32 othersWrong = 0u;
 	uint32 firstBadOther = Groups;
 	uint32 cancelledFailed = 0u;
-	uint32 decidedExactly = 0u;      // cancelled groups that were not reported when their cancel returned
+	uint32 decidedExactly = 0u;   // cancelled groups that were not reported when their cancel returned
 	uint32 cancelledLanded = 0u;
 	for (const CRecordingSink::SReport& report : reports)
 	{
@@ -888,16 +927,19 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 	EXPECT_EQ(othersWrong, 0u) << "first: group " << firstBadOther;
 	// The last twelve at least: none of them was enqueued before the first report.
 	EXPECT_GE(decidedExactly, 12u);
-	const auto lateReportedFirst = std::count_if(firstCall.begin(), firstCall.end(), [] (uint32 Group) { return Group >= 20u && Group < 24u; });
-	std::printf("[          ] the sink's first call held %zu group(s), %d of groups 20..23 among them; %u cancelled groups failed, %u of them "
-		"not reported when their cancel returned, %u with their bytes landed anyway\n", firstCall.size(), static_cast<int>(lateReportedFirst),
-		cancelledFailed, decidedExactly, cancelledLanded);
+	const auto lateReportedFirst =
+		std::count_if(firstCall.begin(), firstCall.end(), [] (uint32 Group) { return Group >= 20u && Group < 24u; });
+	std::printf(
+		"[          ] the sink's first call held %zu group(s), %d of groups 20..23 among them; %u cancelled groups failed, %u of them "
+		"not reported when their cancel returned, %u with their bytes landed anyway\n",
+		firstCall.size(), static_cast<int>(lateReportedFirst), cancelledFailed, decidedExactly, cancelledLanded);
 
 	// Every canary intact: nothing was written into any destination after its group was reported.
 	uint32 changed = 0u;
 	for (uint32 group = 0u; group < Groups; ++group)
 	{
-		const auto wrong = std::find_if(destinations[group].begin(), destinations[group].end(), [] (uint8 Byte) { return Byte != Canary; });
+		const auto wrong = std::find_if(
+			destinations[group].begin(), destinations[group].end(), [] (uint8 Byte) { return Byte != Canary; });
 		if (wrong != destinations[group].end())
 		{
 			ADD_FAILURE() << "group " << group << " changed at byte " << (wrong - destinations[group].begin())
@@ -955,7 +997,9 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupWhoseReadFailedOnItsOwnIsNoCan
 		sink.Release();
 		ASSERT_TRUE(sink.WaitFor(2u)) << sink.GetCount() << " of 2 reported";
 		const std::vector<CRecordingSink::SReport> reports = sink.GetReports();
-		const auto failing = std::find_if(reports.begin(), reports.end(), [] (const CRecordingSink::SReport& Report) { return Report.Status.Group == 0u; });
+		const auto failing = std::find_if(
+			reports.begin(), reports.end(),
+			[] (const CRecordingSink::SReport& Report) { return Report.Status.Group == 0u; });
 		ASSERT_NE(failing, reports.end());
 		EXPECT_EQ(failing->Batch, batch.Value);
 		EXPECT_TRUE(failing->Status.bFailed) << "attempt " << attempts;
@@ -975,9 +1019,12 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupWhoseReadFailedOnItsOwnIsNoCan
 			bSeen = true;
 		}
 	}
-	EXPECT_TRUE(bSeen) << "no attempt of " << attempts << " saw a failed read beside a cancel reported as anything but cancelled ("
-		<< decidedFirst << " decided before the cancel, " << abortedFirst << " cancelled before their read failed)";
-	std::printf("[          ] %u attempt(s): %u decided before the cancel, %u cancelled before their read failed\n", attempts, decidedFirst, abortedFirst);
+	EXPECT_TRUE(bSeen) << "no attempt of " << attempts
+		<< " saw a failed read beside a cancel reported as anything but cancelled (" << decidedFirst
+		<< " decided before the cancel, " << abortedFirst << " cancelled before their read failed)";
+	std::printf(
+		"[          ] %u attempt(s): %u decided before the cancel, %u cancelled before their read failed\n", attempts,
+		decidedFirst, abortedFirst);
 	backend->CloseFile(file);
 }
 
@@ -1003,7 +1050,8 @@ TEST_F(DirectStorageIoBackendTest, WithNoDeviceAttachedCpuDestinationsWorkAndAGp
 	const HIoBatch batch = backend->Issue(reads, groupEnds, platform::EIoPriority::High, sink);
 	ASSERT_TRUE(sink.WaitFor(3u));
 	std::vector<CRecordingSink::SReport> reports = sink.GetReports();
-	std::sort(reports.begin(), reports.end(), [] (const auto& A, const auto& B) { return A.Status.Group < B.Status.Group; });
+	std::sort(
+		reports.begin(), reports.end(), [] (const auto& A, const auto& B) { return A.Status.Group < B.Status.Group; });
 	ASSERT_EQ(reports.size(), 3u);
 	EXPECT_FALSE(reports[0].Status.bFailed);
 	EXPECT_TRUE(reports[1].Status.bFailed);
@@ -1092,21 +1140,21 @@ TEST_F(DirectStorageIoBackendTest, GpuWritesItNeverTakesAreRefusedInTheirOwnGrou
 	buffer.BufferOffset = 4096u;
 	buffer.Size = 0u;
 	buffer.RawSize = 0u;
-	addGroup({ buffer });                                  // 0: a buffer write of 0 bytes (M9a)
+	addGroup({ buffer });   // 0: a buffer write of 0 bytes (M9a)
 	SIoRead fileSource = gpuWrite();
 	fileSource.File = HIoFile { 1u };
-	addGroup({ fileSource });                              // 1: a file source (M12's paks)
+	addGroup({ fileSource });   // 1: a file source (M12's paks)
 	SIoRead noSource = gpuWrite();
 	noSource.SourceMemory = nullptr;
-	addGroup({ noSource });                                // 2: no source memory
+	addGroup({ noSource });   // 2: no source memory
 	SIoRead codec = gpuWrite();
 	codec.Codec = platform::EIoCodec::GDeflate;
-	addGroup({ codec });                                   // 3: a backend codec (M12)
+	addGroup({ codec });   // 3: a backend codec (M12)
 	SIoRead tooLarge = gpuWrite();
 	tooLarge.Size = backend->GetMaxReadBytes() + 1u;
 	tooLarge.RawSize = tooLarge.Size;
-	addGroup({ tooLarge });                                // 4: longer than one request: never split
-	addGroup({ buffer, fileSource });                      // 5: two refusals, the first named
+	addGroup({ tooLarge });             // 4: longer than one request: never split
+	addGroup({ buffer, fileSource });   // 5: two refusals, the first named
 	CSink sink;
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::High, sink);
 	ASSERT_TRUE(sink.WaitFor(groupEnds.size()));
@@ -1152,14 +1200,26 @@ TEST(DirectStorageIoBackendConfiguration, GpuDecompressionOffSetsDisableGpuDecom
 		desc.bDisableGpuDecompression = bDisableGpuDecompression;
 		return platform::DescribeDirectStorageConfiguration(desc);
 	};
-	EXPECT_EQ(describe(false, false), FStringView("NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
-		"DisableBypassIO=0 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=0 ForceFileBuffering=0"));
-	EXPECT_EQ(describe(false, true), FStringView("NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
-		"DisableBypassIO=0 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=1 ForceFileBuffering=0"));
-	EXPECT_EQ(describe(true, false), FStringView("NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
-		"DisableBypassIO=1 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=0 ForceFileBuffering=1"));
-	EXPECT_EQ(describe(true, true), FStringView("NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
-		"DisableBypassIO=1 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=1 ForceFileBuffering=1"));
+	EXPECT_EQ(
+		describe(false, false),
+		FStringView(
+			"NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
+			"DisableBypassIO=0 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=0 ForceFileBuffering=0"));
+	EXPECT_EQ(
+		describe(false, true),
+		FStringView(
+			"NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
+			"DisableBypassIO=0 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=1 ForceFileBuffering=0"));
+	EXPECT_EQ(
+		describe(true, false),
+		FStringView(
+			"NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
+			"DisableBypassIO=1 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=0 ForceFileBuffering=1"));
+	EXPECT_EQ(
+		describe(true, true),
+		FStringView(
+			"NumSubmitThreads=0 NumBuiltInCpuDecompressionThreads=0 ForceMappingLayer=0 "
+			"DisableBypassIO=1 DisableTelemetry=1 DisableGpuDecompressionMetacommand=0 DisableGpuDecompression=1 ForceFileBuffering=1"));
 }
 
 
@@ -1168,11 +1228,12 @@ namespace
 constexpr FStringLiteral LayoutChildMode = "dstorage-layout";
 constexpr FStringLiteral EntryPointChildMode = "dstorage-entry-point";
 
+
 // A sink one group long that a thread can wait on: the children's.
 class COneGroupSink final : public platform::IIoCompletionSink
 {
 public:
-	void OnGroupsComplete (HIoBatch /*Batch*/, std::span<const SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (HIoBatch /*Batch*/, std::span<const SIoGroupStatus> Groups) override
 	{
 		const std::lock_guard lock(Mutex);
 		for (const SIoGroupStatus& status : Groups)
@@ -1195,6 +1256,7 @@ public:
 	uint32 Reported = 0u;
 	bool bFailed = false;
 };
+
 
 void WriteOutput (const FString& Text)
 {
@@ -1240,7 +1302,9 @@ int RunLayoutChild (std::span<const FString> Arguments)
 			backend->CloseFile(file);
 		}
 	}
-	WriteOutput(FString::Format("dstorage={}\ndstoragecore={}\nread={}\nerror={}\n", FString::FromPath(platform::GetLoadedModulePath("dstorage.dll")),
+	WriteOutput(FString::Format(
+		"dstorage={}\ndstoragecore={}\nread={}\nerror={}\n",
+		FString::FromPath(platform::GetLoadedModulePath("dstorage.dll")),
 		FString::FromPath(platform::GetLoadedModulePath("dstoragecore.dll")), read, error));
 	return read == FStringView("ok") ? 0 : 1;
 }
@@ -1254,7 +1318,8 @@ int RunEntryPointChild (std::span<const FString> Arguments)
 		return 2;
 	}
 	FString error;
-	const std::unique_ptr<IIoBackend> backend = platform::CreateDirectStorageIoBackend(DevHostDesc(), Arguments[0].ToPath(), &error);
+	const std::unique_ptr<IIoBackend> backend =
+		platform::CreateDirectStorageIoBackend(DevHostDesc(), Arguments[0].ToPath(), &error);
 	WriteOutput(FString::Format("error={}\n", error));
 	return backend == nullptr ? 0 : 1;
 }
@@ -1298,7 +1363,8 @@ std::optional<std::vector<FString>> ReadImportedModules (const std::filesystem::
 	}
 	const auto readAt = [&] (uint64 Offset, void* Out, size_t Size)
 	{
-		return Offset + Size <= reader.GetSize() && reader.ReadExactAt(Offset, std::span<uint8>(static_cast<uint8*>(Out), Size));
+		return Offset + Size <= reader.GetSize()
+			&& reader.ReadExactAt(Offset, std::span<uint8>(static_cast<uint8*>(Out), Size));
 	};
 	IMAGE_DOS_HEADER dos {};
 	IMAGE_NT_HEADERS64 nt {};
@@ -1309,7 +1375,8 @@ std::optional<std::vector<FString>> ReadImportedModules (const std::filesystem::
 		return std::nullopt;
 	}
 	std::vector<IMAGE_SECTION_HEADER> sections(nt.FileHeader.NumberOfSections);
-	const uint64 sectionTable = static_cast<uint64>(dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
+	const uint64 sectionTable = static_cast<uint64>(dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader)
+		+ nt.FileHeader.SizeOfOptionalHeader;
 	if (!sections.empty() && !readAt(sectionTable, sections.data(), sections.size() * sizeof(IMAGE_SECTION_HEADER)))
 	{
 		return std::nullopt;
@@ -1334,7 +1401,8 @@ std::optional<std::vector<FString>> ReadImportedModules (const std::filesystem::
 			return std::nullopt;
 		}
 		char name[260] {};
-		if (!readAt(*offset, name, static_cast<size_t>(std::min<uint64>(sizeof(name) - 1u, reader.GetSize() - *offset))))
+		if (!readAt(
+			*offset, name, static_cast<size_t>(std::min<uint64>(sizeof(name) - 1u, reader.GetSize() - *offset))))
 		{
 			return std::nullopt;
 		}
@@ -1389,7 +1457,8 @@ std::optional<std::vector<FString>> ReadImportedModules (const std::filesystem::
 				break;
 			}
 			// Every MSVC link writes RVA-based descriptors; an old VA-based one holds an address.
-			const uint32 rva = descriptor.Attributes.RvaBased ? descriptor.DllNameRVA
+			const uint32 rva = descriptor.Attributes.RvaBased
+				? descriptor.DllNameRVA
 				: static_cast<uint32>(descriptor.DllNameRVA - nt.OptionalHeader.ImageBase);
 			const std::optional<FString> name = readName(rva);
 			if (!name)
@@ -1410,12 +1479,14 @@ TEST_F(DirectStorageIoBackendTest, AMissingRuntimeFailsWithAMessageNamingTheFile
 	const std::filesystem::path exeDir = platform::GetExecutablePath().parent_path();
 	for (const bool bCoreOnly : { false, true })
 	{
-		const std::filesystem::path runtime = Dir / (bCoreOnly ? FStringView("Лише ядро 仅核心") : FStringView("Без рантайму 无运行时")).ToPath();
+		const std::filesystem::path runtime =
+			Dir / (bCoreOnly ? FStringView("Лише ядро 仅核心") : FStringView("Без рантайму 无运行时")).ToPath();
 		std::error_code ec;
 		ASSERT_TRUE(std::filesystem::create_directories(runtime, ec));
 		if (bCoreOnly)
 		{
-			ASSERT_TRUE(std::filesystem::copy_file(exeDir / "dstoragecore.dll", runtime / "dstoragecore.dll", ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+			ASSERT_TRUE(std::filesystem::copy_file(exeDir / "dstoragecore.dll", runtime / "dstoragecore.dll", ec))
+				<< FString::FromUtf8Lossy(ec.message()).CStr();
 		}
 		FString error;
 		EXPECT_EQ(platform::CreateDirectStorageIoBackend(DevHostDesc(), runtime, &error), nullptr);
@@ -1429,9 +1500,11 @@ TEST_F(DirectStorageIoBackendTest, AMissingRuntimeFailsWithAMessageNamingTheFile
 	const std::filesystem::path impostor = Dir / FStringView("Самозванець 冒名").ToPath();
 	std::error_code ec;
 	ASSERT_TRUE(std::filesystem::create_directories(impostor, ec));
-	ASSERT_TRUE(std::filesystem::copy_file(test::GetTestModulePath(), impostor / "dstorage.dll", ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	ASSERT_TRUE(std::filesystem::copy_file(test::GetTestModulePath(), impostor / "dstorage.dll", ec))
+		<< FString::FromUtf8Lossy(ec.message()).CStr();
 	const FString arguments[] = { FString(test::ChildModeSwitch) + EntryPointChildMode, FString::FromPath(impostor) };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	ASSERT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
 	const FString error = OutputValue(child.Output, "error");
 	EXPECT_TRUE(error.Contains("has no entry point")) << error.CStr();
@@ -1453,16 +1526,19 @@ TEST_F(DirectStorageIoBackendTest, TheRuntimeLoadsBesideTheExecutableAndItsCoreC
 	const UINT systemLength = GetSystemDirectoryW(systemDirectory, MAX_PATH + 1u);
 	std::error_code ec;
 	const std::filesystem::path systemCore = systemLength != 0u && systemLength <= MAX_PATH
-		? std::filesystem::path(systemDirectory) / L"dstoragecore.dll" : std::filesystem::path();
+		? std::filesystem::path(systemDirectory) / L"dstoragecore.dll"
+		: std::filesystem::path();
 	const bool bSystemCore = !systemCore.empty() && std::filesystem::is_regular_file(systemCore, ec);
 	const auto isExpectedCore = [&] (const FString& Core)
 	{
-		return IsSameFile(Core.ToPath(), exeDir / "dstoragecore.dll") || (bSystemCore && IsSameFile(Core.ToPath(), systemCore));
+		return IsSameFile(Core.ToPath(), exeDir / "dstoragecore.dll")
+			|| (bSystemCore && IsSameFile(Core.ToPath(), systemCore));
 	};
 
 	// The host's way: both from beside the executable (or the core from System32), and a read through them lands.
 	const FString hostArguments[] = { FString(test::ChildModeSwitch) + LayoutChildMode, file, "88", "70000" };
-	const test::SProcessResult host = test::RunProcess(platform::GetExecutablePath(), hostArguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult host =
+		test::RunProcess(platform::GetExecutablePath(), hostArguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(host.ExitCode, 0) << host.Output.CStr() << host.Errors.CStr();
 	EXPECT_EQ(OutputValue(host.Output, "read"), FStringView("ok")) << host.Output.CStr();
 	const FString hostRuntime = OutputValue(host.Output, "dstorage");
@@ -1478,16 +1554,21 @@ TEST_F(DirectStorageIoBackendTest, TheRuntimeLoadsBesideTheExecutableAndItsCoreC
 	ASSERT_TRUE(std::filesystem::create_directories(elsewhere, ec));
 	ASSERT_TRUE(std::filesystem::copy_file(exeDir / "dstorage.dll", elsewhere / "dstorage.dll", ec));
 	ASSERT_TRUE(std::filesystem::copy_file(exeDir / "dstoragecore.dll", elsewhere / "dstoragecore.dll", ec));
-	const FString elsewhereArguments[] = { FString(test::ChildModeSwitch) + LayoutChildMode, file, "88", "70000", FString::FromPath(elsewhere) };
-	const test::SProcessResult other = test::RunProcess(platform::GetExecutablePath(), elsewhereArguments, {}, std::chrono::seconds(60));
+	const FString elsewhereArguments[] = {
+		FString(test::ChildModeSwitch) + LayoutChildMode, file, "88", "70000", FString::FromPath(elsewhere)
+	};
+	const test::SProcessResult other =
+		test::RunProcess(platform::GetExecutablePath(), elsewhereArguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(other.ExitCode, 0) << other.Output.CStr() << other.Errors.CStr();
 	const FString otherRuntime = OutputValue(other.Output, "dstorage");
 	const FString otherCore = OutputValue(other.Output, "dstoragecore");
 	EXPECT_TRUE(IsSameFile(otherRuntime.ToPath(), elsewhere / "dstorage.dll")) << otherRuntime.CStr();
 	EXPECT_TRUE(isExpectedCore(otherCore)) << otherCore.CStr() << " (not the one beside its loader)";
 	EXPECT_FALSE(IsSameFile(otherCore.ToPath(), elsewhere / "dstoragecore.dll")) << otherCore.CStr();
-	std::printf("[          ] host: dstorage=%s dstoragecore=%s\n[          ] runtime elsewhere: dstorage=%s dstoragecore=%s\n"
-		"[          ] System32: %s\n", hostRuntime.CStr(), hostCore.CStr(), otherRuntime.CStr(), otherCore.CStr(),
+	std::printf(
+		"[          ] host: dstorage=%s dstoragecore=%s\n[          ] runtime elsewhere: dstorage=%s dstoragecore=%s\n"
+		"[          ] System32: %s\n",
+		hostRuntime.CStr(), hostCore.CStr(), otherRuntime.CStr(), otherCore.CStr(),
 		bSystemCore ? FString::FromPath(systemCore).CStr() : "no dstoragecore.dll");
 }
 
@@ -1512,7 +1593,8 @@ TEST_F(DirectStorageIoBackendTest, ADirectStorageHandleSharesOnlyReadingSoItBloc
 		// Which access another opener gets beside the DirectStorage handle, sharing everything itself (no retries).
 		const auto canOpen = [&] (DWORD Access)
 		{
-			const HANDLE handle = CreateFileW(win32.c_str(), Access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+			const HANDLE handle = CreateFileW(
+				win32.c_str(), Access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 				FILE_ATTRIBUTE_NORMAL, nullptr);
 			const DWORD error = handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
 			if (handle != INVALID_HANDLE_VALUE)
@@ -1560,8 +1642,9 @@ TEST_F(DirectStorageIoBackendTest, AnOpenThatADeleteAccessHandleRefusesIsTriedAg
 		const std::filesystem::path win32 = path.ToPath();
 		const auto holdForDelete = [&win32] ()
 		{
-			return CreateFileW(win32.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-				FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+			return CreateFileW(
+				win32.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+				OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 		};
 
 		// Let go 5 ms after the open began: the open waits for it, and the file reads whole through the handle it gives. The
@@ -1593,7 +1676,9 @@ TEST_F(DirectStorageIoBackendTest, AnOpenThatADeleteAccessHandleRefusesIsTriedAg
 			read.Memory = bytes.data();
 			CSink sink;
 			const uint32 end = 1u;
-			(void)backend->Issue(std::span<const SIoRead>(&read, 1u), std::span<const uint32>(&end, 1u), platform::EIoPriority::Normal, sink);
+			(void)backend->Issue(
+				std::span<const SIoRead>(&read, 1u), std::span<const uint32>(&end, 1u), platform::EIoPriority::Normal,
+				sink);
 			ASSERT_TRUE(sink.WaitFor(1u));
 			EXPECT_FALSE(sink.GetReports()[0].Status.bFailed);
 			EXPECT_EQ(bytes, FileBytes(66u, 65536u));
@@ -1604,7 +1689,11 @@ TEST_F(DirectStorageIoBackendTest, AnOpenThatADeleteAccessHandleRefusesIsTriedAg
 		{
 			const HANDLE holder = holdForDelete();
 			ASSERT_NE(holder, INVALID_HANDLE_VALUE);
-			std::thread release([holder] { std::this_thread::sleep_for(1000ms); CloseHandle(holder); });
+			std::thread release([holder]
+			{
+				std::this_thread::sleep_for(1000ms);
+				CloseHandle(holder);
+			});
 			const auto start = std::chrono::steady_clock::now();
 			FString error;
 			const HIoFile file = backend->OpenFile(path, &error);
@@ -1619,7 +1708,8 @@ TEST_F(DirectStorageIoBackendTest, AnOpenThatADeleteAccessHandleRefusesIsTriedAg
 		// A missing file fails at once.
 		const auto start = std::chrono::steady_clock::now();
 		FString error;
-		EXPECT_FALSE(backend->OpenFile(FString::FromPath(Dir / FStringView("Немає 没有.val").ToPath()), &error).IsValid());
+		EXPECT_FALSE(
+			backend->OpenFile(FString::FromPath(Dir / FStringView("Немає 没有.val").ToPath()), &error).IsValid());
 		EXPECT_LT(elapsedMs(start), int64(platform::IoOpenRetryBudgetMs) / 2) << error.CStr();
 		EXPECT_TRUE(error.Contains("0x80070002")) << error.CStr();
 	}
@@ -1651,18 +1741,22 @@ TEST(DirectStorageIoBackendImages, NoImageImportsTheDirectStorageRuntime)
 	const std::filesystem::path frozen = exeDir.parent_path().parent_path() / "Intermediate" / "FrozenTemplates";
 	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(frozen, ec))
 	{
-		if (const std::filesystem::path binaries = entry.path() / "Binaries" / "Win64"; std::filesystem::is_directory(binaries, ec))
+		if (const std::filesystem::path binaries = entry.path() / "Binaries" / "Win64";
+			std::filesystem::is_directory(binaries, ec))
 		{
 			addImages(binaries);
 		}
 	}
 	// The image the backend is compiled into is one of them.
 	HMODULE backendModule = nullptr;
-	ASSERT_TRUE(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	ASSERT_TRUE(GetModuleHandleExW(
+		GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 		reinterpret_cast<LPCWSTR>(&platform::CreateHostIoBackend), &backendModule));
 	const std::filesystem::path backendImage = platform::GetModulePath(backendModule);
 	ASSERT_FALSE(backendImage.empty());
-	EXPECT_NE(std::find_if(images.begin(), images.end(), [&] (const auto& Image) { return IsSameFile(Image, backendImage); }), images.end())
+	EXPECT_NE(
+		std::find_if(images.begin(), images.end(), [&] (const auto& Image) { return IsSameFile(Image, backendImage); }),
+		images.end())
 		<< FString::FromPath(backendImage).CStr();
 
 	uint32 checked = 0u;
@@ -1671,16 +1765,23 @@ TEST(DirectStorageIoBackendImages, NoImageImportsTheDirectStorageRuntime)
 		const std::optional<std::vector<FString>> modules = ReadImportedModules(image);
 		ASSERT_TRUE(modules.has_value()) << FString::FromPath(image).CStr();
 		// The reader finds what every image imports, so it is reading the tables.
-		EXPECT_NE(std::find_if(modules->begin(), modules->end(), [] (const FString& Name) { return Name.ToLower() == FStringView("kernel32.dll"); }),
-			modules->end()) << FString::FromPath(image).CStr();
+		EXPECT_NE(
+			std::find_if(
+				modules->begin(), modules->end(),
+				[] (const FString& Name) { return Name.ToLower() == FStringView("kernel32.dll"); }),
+			modules->end())
+			<< FString::FromPath(image).CStr();
 		for (const FString& module : *modules)
 		{
-			const FStringView name = module.View().StartsWith("delay-load ") ? module.View().RightChop(11u) : module.View();
-			EXPECT_FALSE(IsDirectStorageRuntime(name)) << FString::FromPath(image).CStr() << " imports " << module.CStr();
+			const FStringView name =
+				module.View().StartsWith("delay-load ") ? module.View().RightChop(11u) : module.View();
+			EXPECT_FALSE(IsDirectStorageRuntime(name))
+				<< FString::FromPath(image).CStr() << " imports " << module.CStr();
 		}
 		++checked;
 	}
-	std::printf("[          ] %u images checked (the backend's: %s), none imports dstorage.dll or dstoragecore.dll\n", checked,
+	std::printf(
+		"[          ] %u images checked (the backend's: %s), none imports dstorage.dll or dstoragecore.dll\n", checked,
 		FString::FromPath(backendImage.filename()).CStr());
 }
 
@@ -1693,16 +1794,22 @@ TEST_F(DirectStorageIoBackendTest, AssetToolStartsInADirectoryWithoutTheDirectSt
 	// linked into a directory of its own beside Binaries/Win64 (the same depth, so it finds the engine as it would).
 	const std::filesystem::path exeDir = platform::GetExecutablePath().parent_path();
 	const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
-	const std::filesystem::path assetTool = exeDir / ("AssetTool" + FString(stem.View().RightChop(FStringView("Core-Test").Len())) + ".exe").ToPath();
+	const std::filesystem::path assetTool =
+		exeDir / ("AssetTool" + FString(stem.View().RightChop(FStringView("Core-Test").Len())) + ".exe").ToPath();
 	ASSERT_TRUE(std::filesystem::is_regular_file(assetTool)) << FString::FromPath(assetTool).CStr();
-	const std::filesystem::path bare = exeDir.parent_path() / FString::Format("FRT Без DirectStorage 无 {}", GetCurrentProcessId()).ToPath();
+	const std::filesystem::path bare =
+		exeDir.parent_path() / FString::Format("FRT Без DirectStorage 无 {}", GetCurrentProcessId()).ToPath();
 	std::error_code ec;
 	std::filesystem::remove_all(bare, ec);
 	ASSERT_TRUE(std::filesystem::create_directories(bare, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	struct SRemove
 	{
 		std::filesystem::path Dir;
-		~SRemove () { std::error_code error; std::filesystem::remove_all(Dir, error); }
+		~SRemove ()
+		{
+			std::error_code error;
+			std::filesystem::remove_all(Dir, error);
+		}
 	} remove { bare };
 
 	// Hard links (one volume), else copies.
@@ -1721,7 +1828,8 @@ TEST_F(DirectStorageIoBackendTest, AssetToolStartsInADirectoryWithoutTheDirectSt
 	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(exeDir, ec))
 	{
 		const FString name = FString::FromPath(entry.path().filename());
-		if (entry.is_regular_file(ec) && FString::FromPath(entry.path().extension()).ToLower() == FStringView(".dll") && !IsDirectStorageRuntime(name))
+		if (entry.is_regular_file(ec) && FString::FromPath(entry.path().extension()).ToLower() == FStringView(".dll")
+			&& !IsDirectStorageRuntime(name))
 		{
 			ASSERT_TRUE(place(entry.path())) << name.CStr();
 		}
@@ -1731,20 +1839,26 @@ TEST_F(DirectStorageIoBackendTest, AssetToolStartsInADirectoryWithoutTheDirectSt
 	ASSERT_FALSE(std::filesystem::exists(bare / "DirectStorage"));
 
 	const FString arguments[] = { FString("-Run=Help") };
-	const test::SProcessResult help = test::RunProcess(bare / assetTool.filename(), arguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult help =
+		test::RunProcess(bare / assetTool.filename(), arguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(help.ExitCode, 0) << help.Output.CStr() << help.Errors.CStr();
 	EXPECT_TRUE(help.Output.ToLower().Contains("newguid")) << help.Output.CStr();
 #endif
 }
 
-TEST_F(DirectStorageIoBackendTest, DdcFilesTheDispatcherReadsThroughDirectStorageCloseOnceTheirGroupsReportedSoAReplaceAndADeleteGoThrough)
+TEST_F(
+	DirectStorageIoBackendTest,
+	DdcFilesTheDispatcherReadsThroughDirectStorageCloseOnceTheirGroupsReportedSoAReplaceAndADeleteGoThrough)
 {
 	// The share-mode finding's consequence (A6's dispatcher, the D6b follow-up): DirectStorage shares reading only, so
 	// under CDdcChunkSource the dispatcher keeps no idle DDC file open - once a file's groups reported, its handle is
 	// closed and the DDC can replace or delete the file at once - while with a backend that shares delete (the blocking
 	// one) the files stay in the LRU for the next batch.
 	const std::filesystem::path root = Dir / FStringView("Сховище 存储").ToPath();
-	const assets::SAssetId64 assetsToLoad[2] = { assets::SAssetId64 { 0xD6B0000000000001ull }, assets::SAssetId64 { 0xD6B0000000000002ull } };
+	const assets::SAssetId64 assetsToLoad[2] = {
+		assets::SAssetId64 { 0xD6B0000000000001ull },
+		assets::SAssetId64 { 0xD6B0000000000002ull }
+	};
 	const char* const files[2] = { "Values/d6/один.val", "Values/b0/два.val" };
 	assets::CDdcChunkSource source(root);
 	for (uint32 a = 0u; a < 2u; ++a)
@@ -1773,14 +1887,19 @@ TEST_F(DirectStorageIoBackendTest, DdcFilesTheDispatcherReadsThroughDirectStorag
 			assets::CIoBatch batch = dispatcher.NewBatch(assets::ELoadPriority::Normal);
 			for (uint32 a = 0u; a < 2u; ++a)
 			{
-				batch.Add(assets::SIoChunkId::Make(assetsToLoad[a], 0u, assets::EIoChunkKind::Header), {}, assets::HAsset { a + 1u, 1u }, LoadEpoch);
+				batch.Add(
+					assets::SIoChunkId::Make(assetsToLoad[a], 0u, assets::EIoChunkKind::Header), {},
+					assets::HAsset { a + 1u, 1u }, LoadEpoch);
 			}
 			EXPECT_EQ(batch.Issue(), 2u);
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 			while (!dispatcher.IsIdle() || results.size() < 2u)
 			{
 				pool.PumpCompletions();
-				dispatcher.DrainCompletions([&] (assets::SIoGroupResult& Result) { results.push_back(std::move(Result)); });
+				dispatcher.DrainCompletions([&] (assets::SIoGroupResult& Result)
+				{
+					results.push_back(std::move(Result));
+				});
 				if (std::chrono::steady_clock::now() > deadline)
 				{
 					ADD_FAILURE() << "the dispatcher did not finish";
@@ -1798,8 +1917,10 @@ TEST_F(DirectStorageIoBackendTest, DdcFilesTheDispatcherReadsThroughDirectStorag
 					ADD_FAILURE() << "asset " << a << " has " << result.Chunks.size() << " chunks";
 					continue;
 				}
-				const std::span<const uint8> bytes(static_cast<const uint8*>(result.Chunks[0].Block.GetData()), result.Chunks[0].StoredSize);
-				EXPECT_EQ(std::vector<uint8>(bytes.begin(), bytes.end()), FileBytes(100u + a, 5000u + a * 1000u)) << "asset " << a;
+				const std::span<const uint8> bytes(
+					static_cast<const uint8*>(result.Chunks[0].Block.GetData()), result.Chunks[0].StoredSize);
+				EXPECT_EQ(std::vector<uint8>(bytes.begin(), bytes.end()), FileBytes(100u + a, 5000u + a * 1000u))
+					<< "asset " << a;
 			}
 			EXPECT_EQ(dispatcher.GetStats().FilesOpen, Backend.GetStats().FilesOpen);
 			results.clear();
@@ -1811,7 +1932,9 @@ TEST_F(DirectStorageIoBackendTest, DdcFilesTheDispatcherReadsThroughDirectStorag
 			// Nothing holds the files: the DDC's own writes go through at once.
 			const auto start = std::chrono::steady_clock::now();
 			FString error;
-			EXPECT_TRUE(platform::WriteFileAtomic(root / FStringView(files[0]).ToPath(), FileBytes(100u, 5000u), true, &error)) << error.CStr();
+			EXPECT_TRUE(
+				platform::WriteFileAtomic(root / FStringView(files[0]).ToPath(), FileBytes(100u, 5000u), true, &error))
+				<< error.CStr();
 			EXPECT_TRUE(platform::TouchFile(root / FStringView(files[1]).ToPath(), &error)) << error.CStr();
 			EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
 		}
@@ -1845,7 +1968,10 @@ TEST_F(DirectStorageIoBackendTest, AValueLongerThanTheStagingBufferIsReadThrough
 		uint32 MaxRead;
 		uint32 Reads;
 	};
-	const SCase cases[] = { { 1u, (3u << 20u) + 4097u, 1u << 20u, 4u }, { 17u, (17u << 20u) + 1u, platform::MaxIoRequestBytes, 2u } };
+	const SCase cases[] = {
+		{ 1u, (3u << 20u) + 4097u, 1u << 20u, 4u },
+		{ 17u, (17u << 20u) + 1u, platform::MaxIoRequestBytes, 2u }
+	};
 	const std::filesystem::path root = Dir / FStringView("Сховище 存储").ToPath();
 	assets::CAssetHeap heap;
 	jobs::SWorkerPoolDesc poolDesc;
@@ -1877,13 +2003,17 @@ TEST_F(DirectStorageIoBackendTest, AValueLongerThanTheStagingBufferIsReadThrough
 		{
 			assets::CIoDispatcher dispatcher(*backend, source, pool, &heap);
 			assets::CIoBatch batch = dispatcher.NewBatch(assets::ELoadPriority::Normal);
-			batch.Add(assets::SIoChunkId::Make(asset, 0u, assets::EIoChunkKind::Bulk), {}, assets::HAsset { 1u, 1u }, 1u);
+			batch.Add(
+				assets::SIoChunkId::Make(asset, 0u, assets::EIoChunkKind::Bulk), {}, assets::HAsset { 1u, 1u }, 1u);
 			ASSERT_EQ(batch.Issue(), 1u);
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 			while (!dispatcher.IsIdle() || results.empty())
 			{
 				pool.PumpCompletions();
-				dispatcher.DrainCompletions([&] (assets::SIoGroupResult& Result) { results.push_back(std::move(Result)); });
+				dispatcher.DrainCompletions([&] (assets::SIoGroupResult& Result)
+				{
+					results.push_back(std::move(Result));
+				});
 				if (std::chrono::steady_clock::now() > deadline)
 				{
 					ADD_FAILURE() << "the dispatcher did not finish";
@@ -1895,9 +2025,11 @@ TEST_F(DirectStorageIoBackendTest, AValueLongerThanTheStagingBufferIsReadThrough
 		ASSERT_EQ(results.size(), 1u);
 		ASSERT_FALSE(results[0].bFailed) << results[0].Error.CStr();
 		ASSERT_EQ(results[0].Chunks.size(), 1u);
-		const std::span<const uint8> read(static_cast<const uint8*>(results[0].Chunks[0].Block.GetData()), results[0].Chunks[0].StoredSize);
+		const std::span<const uint8> read(
+			static_cast<const uint8*>(results[0].Chunks[0].Block.GetData()), results[0].Chunks[0].StoredSize);
 		EXPECT_EQ(read.size(), bytes.size());
-		EXPECT_TRUE(std::equal(read.begin(), read.end(), bytes.begin(), bytes.end())) << "at byte " << FindWrongByte(read, 200u + c, 0u);
+		EXPECT_TRUE(std::equal(read.begin(), read.end(), bytes.begin(), bytes.end()))
+			<< "at byte " << FindWrongByte(read, 200u + c, 0u);
 		const platform::SIoBackendStats stats = backend->GetStats();
 		EXPECT_EQ(stats.ReadsIssued, test.Reads);
 		EXPECT_EQ(stats.GroupsFailed, 0u);
@@ -1909,6 +2041,7 @@ TEST_F(DirectStorageIoBackendTest, AValueLongerThanTheStagingBufferIsReadThrough
 
 
 // ---------------- Through the streamable manager (piece D6c) ----------------
+
 
 namespace
 {
@@ -1928,16 +2061,18 @@ constexpr uint32 FixturePublished = FixtureBlobs + 3u;
 // The script's last frame.
 constexpr uint64 ScriptFrames = 8u;
 
+
 struct SFixtureAsset
 {
 	uint32 Number = 0u;
 	assets::EAssetTypeIndex Type = STestAssetTypes::BlobIndex;
-	std::vector<FString> Chunks;                       // raw bytes, the Header first
+	std::vector<FString> Chunks;   // raw bytes, the Header first
 	assets::EChunkCodec Codec = assets::EChunkCodec::None;
-	std::vector<uint32> HardDependencies;              // a model's, in its Header's order
-	std::vector<assets::SDdcValueLocation> Locations;  // its values below the fixture's root, in chunk order
-	uint64 Digest = 0u;                                // PayloadDigest of the payload it must load as
+	std::vector<uint32> HardDependencies;               // a model's, in its Header's order
+	std::vector<assets::SDdcValueLocation> Locations;   // its values below the fixture's root, in chunk order
+	uint64 Digest = 0u;                                 // PayloadDigest of the payload it must load as
 };
+
 
 struct SManagerFixture
 {
@@ -1955,10 +2090,12 @@ struct SManagerFixture
 
 	[[nodiscard]] const SFixtureAsset* Find (uint32 Number) const
 	{
-		const auto it = std::find_if(Assets.begin(), Assets.end(), [&] (const SFixtureAsset& Asset) { return Asset.Number == Number; });
+		const auto it = std::find_if(
+			Assets.begin(), Assets.end(), [&] (const SFixtureAsset& Asset) { return Asset.Number == Number; });
 		return it != Assets.end() ? &*it : nullptr;
 	}
 };
+
 
 // XXH3-64 of a payload's canonical bytes: its text (a blob's chunks joined by '|', a model's Header), then for a model
 // its hard dependencies' numbers in its order and whether every one had settled when it finalized.
@@ -2039,11 +2176,17 @@ SManagerFixture DescribeManagerFixture (const std::filesystem::path& Root, bool 
 		}
 		asset.Codec = n % 4u == 1u ? assets::EChunkCodec::Zstd : assets::EChunkCodec::None;
 	}
-	fixture.Assets.push_back(SFixtureAsset { .Number = FailingBlob, .Chunks = { FString::Format("fail-decode {}", FailingBlob) } });
-	fixture.Assets.push_back(SFixtureAsset { .Number = CancelledBlob,
-		.Chunks = { FString::Format("blob {} ", CancelledBlob) + Filler(CancelledBlob, 64u) } });
-	const std::pair<uint32, std::vector<uint32>> models[] = { { ModelLeaf, { 1u, 2u, 3u } }, { ModelMiddle, { ModelLeaf, 4u } },
-		{ ModelRoot, { ModelMiddle, 5u, 6u } } };
+	fixture.Assets.push_back(
+		SFixtureAsset { .Number = FailingBlob, .Chunks = { FString::Format("fail-decode {}", FailingBlob) } });
+	fixture.Assets.push_back(SFixtureAsset {
+		.Number = CancelledBlob,
+		.Chunks = { FString::Format("blob {} ", CancelledBlob) + Filler(CancelledBlob, 64u) }
+	});
+	const std::pair<uint32, std::vector<uint32>> models[] = {
+		{ ModelLeaf, { 1u, 2u, 3u } },
+		{ ModelMiddle, { ModelLeaf, 4u } },
+		{ ModelRoot, { ModelMiddle, 5u, 6u } }
+	};
 	for (const auto& [number, dependencies] : models)
 	{
 		SFixtureAsset& asset = fixture.Assets.emplace_back();
@@ -2102,10 +2245,12 @@ SManagerFixture DescribeManagerFixture (const std::filesystem::path& Root, bool 
 		{
 			fixture.Files += !bWriteFiles || WriteFixtureFile(Root, asset.Locations[0].File, record) ? 1u : 0u;
 		}
-		asset.Digest = PayloadDigest(text.View(), asset.Type == STestAssetTypes::ModelIndex ? &asset.HardDependencies : nullptr, true);
+		asset.Digest = PayloadDigest(
+			text.View(), asset.Type == STestAssetTypes::ModelIndex ? &asset.HardDependencies : nullptr, true);
 	}
 	return fixture;
 }
+
 
 /**
  * One run's streamable manager, as CStreamableTestWorld builds one but with the backend under the dispatcher chosen by
@@ -2132,7 +2277,8 @@ public:
 		{
 			const assets::SAssetId64 id = test::TestId(asset.Number);
 			bPublished = Source.Publish(id, asset.Locations) && bPublished;
-			Catalog.Add(id, asset.Type, reflect::InvalidTypeId, FString::Format("/Project/D6c/{}", asset.Number).View());
+			Catalog.Add(
+				id, asset.Type, reflect::InvalidTypeId, FString::Format("/Project/D6c/{}", asset.Number).View());
 			for (const uint32 dependency : asset.HardDependencies)
 			{
 				Catalog.AddHardDependency(id, test::TestId(dependency));
@@ -2150,10 +2296,7 @@ public:
 		Engine().SetDeterministic(true, 0u);
 	}
 
-	~CManagerRunWorld ()
-	{
-		ShutDown();
-	}
+	~CManagerRunWorld () { ShutDown(); }
 
 	CManagerRunWorld (const CManagerRunWorld&) = delete;
 	CManagerRunWorld& operator= (const CManagerRunWorld&) = delete;
@@ -2177,7 +2320,11 @@ public:
 	}
 
 	[[nodiscard]] assets::CStreamableManager& Get () { return *Manager; }
-	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(*Manager); }
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine ()
+	{
+		return test::CStreamableTestAccess::Engine(*Manager);
+	}
 
 	// One frame: the full Pump with the next frame number.
 	void Pump ()
@@ -2203,14 +2350,15 @@ public:
 	bool bPublished = true;
 };
 
+
 // What one run of the script saw.
 struct SManagerRun
 {
-	std::vector<FString> Sequence;    // "frame:asset:change:content version:payload digest", in GetChanges order
-	uint32 Published = 0u;            // of the fixture's publishable assets
-	uint32 Failed = 0u;               // of blob 101
-	uint32 OtherChanges = 0u;         // anything else: must stay 0
-	uint32 WrongPayloads = 0u;        // published payloads whose digest is not the fixture's
+	std::vector<FString> Sequence;   // "frame:asset:change:content version:payload digest", in GetChanges order
+	uint32 Published = 0u;           // of the fixture's publishable assets
+	uint32 Failed = 0u;              // of blob 101
+	uint32 OtherChanges = 0u;        // anything else: must stay 0
+	uint32 WrongPayloads = 0u;       // published payloads whose digest is not the fixture's
 	FString FirstWrong;
 	uint64 ReadFailures = 0u;         // the manager's ReadFailuresTotal: a raw-hash mismatch or a failed read, each a rebuild
 	uint32 Rebuilds = 0u;             // the provider's ReportReadFailure calls
@@ -2218,11 +2366,12 @@ struct SManagerRun
 	uint32 IdleFilesOpen = 0u;        // the dispatcher's open files once every load settled
 	uint64 BackendReads = 0u;         // reads the backend under the dispatcher (or under the fake) was issued in the run
 	uint64 BackendFilesOpenAfter = 0u;
-	std::vector<uint64> Orders;       // the fake's completion orders (wrapped runs)
-	uint32 Violations = 0u;           // the fake's
+	std::vector<uint64> Orders;   // the fake's completion orders (wrapped runs)
+	uint32 Violations = 0u;       // the fake's
 	uint32 LeakedSlots = 0u;
 	FString Problem;
 };
+
 
 /**
  * The script, over eight frames in deterministic mode: frame 0 requests blobs 1..30; frame 1 the model 112 (High; its
@@ -2243,8 +2392,11 @@ SManagerRun RunManagerScript (const SManagerFixture& Fixture, IIoBackend& Backen
 			return run;
 		}
 		world.Handles.reserve(8u);
-		const auto request = [&] (uint32 First, uint32 Last, std::initializer_list<uint32> More, assets::ELoadPriority Priority)
-			-> assets::CStreamableHandle&
+		const auto request = [&] (
+			uint32 First,
+			uint32 Last,
+			std::initializer_list<uint32> More,
+			assets::ELoadPriority Priority) -> assets::CStreamableHandle&
 		{
 			std::vector<assets::SAssetId64> ids;
 			for (uint32 n = First; n != 0u && n <= Last; ++n)
@@ -2266,7 +2418,8 @@ SManagerRun RunManagerScript (const SManagerFixture& Fixture, IIoBackend& Backen
 				const uint32 number = Fixture.NumberOf(change.Id);
 				const SFixtureAsset* asset = Fixture.Find(number);
 				FString digest("-");
-				if (change.Change == assets::EAssetChange::Published && asset != nullptr && number != FailingBlob && number != CancelledBlob)
+				if (change.Change == assets::EAssetChange::Published && asset != nullptr && number != FailingBlob
+					&& number != CancelledBlob)
 				{
 					++run.Published;
 					const uint64 value = DigestOfSlot(Fixture, *asset, change.Slot);
@@ -2274,7 +2427,9 @@ SManagerRun RunManagerScript (const SManagerFixture& Fixture, IIoBackend& Backen
 					if (value != asset->Digest && run.WrongPayloads++ == 0u)
 					{
 						const auto* blob = static_cast<const test::STestBlob*>(assets::detail::GetPayload(change.Slot));
-						run.FirstWrong = FString::Format("asset {}: '{}'", number, blob != nullptr ? blob->Text.View().Left(80u) : FStringView("<null>"));
+						run.FirstWrong = FString::Format(
+							"asset {}: '{}'", number,
+							blob != nullptr ? blob->Text.View().Left(80u) : FStringView("<null>"));
 					}
 				}
 				else if (change.Change == assets::EAssetChange::Failed && number == FailingBlob)
@@ -2285,8 +2440,9 @@ SManagerRun RunManagerScript (const SManagerFixture& Fixture, IIoBackend& Backen
 				{
 					++run.OtherChanges;
 				}
-				run.Sequence.push_back(FString::Format("{}:{}:{}:{}:{}", world.Frame, number, static_cast<int>(change.Change),
-					change.ContentVersion, digest));
+				run.Sequence.push_back(FString::Format(
+					"{}:{}:{}:{}:{}", world.Frame, number, static_cast<int>(change.Change), change.ContentVersion,
+					digest));
 			}
 		};
 
@@ -2310,7 +2466,9 @@ SManagerRun RunManagerScript (const SManagerFixture& Fixture, IIoBackend& Backen
 			const assets::CStreamableHandle& handle = world.Handles[i];
 			if (handle.IsValid() && (!handle.IsComplete() || handle.HasFailures() != (i == 3u)))
 			{
-				run.Problem = FString::Format("request {} at frame {}: complete {}, failures {}", i, world.Frame, handle.IsComplete(), handle.HasFailures());
+				run.Problem = FString::Format(
+					"request {} at frame {}: complete {}, failures {}", i, world.Frame, handle.IsComplete(),
+					handle.HasFailures());
 			}
 		}
 		if (!world.Get().IsIdle())
@@ -2379,7 +2537,8 @@ int RunManagerRunsChild (std::span<const FString> Arguments)
 	const bool bWrapped = kind == FStringView("wrapped");
 	const uint32 runs = Arguments[2].View().ToUInt32().value_or(0u);
 	FString error;
-	const std::unique_ptr<IIoBackend> backend = kind == FStringView("blocking") ? platform::CreateBlockingIoBackend()
+	const std::unique_ptr<IIoBackend> backend = kind == FStringView("blocking")
+		? platform::CreateBlockingIoBackend()
 		: platform::CreateHostIoBackend(DevHostDesc(), &error);
 	if (backend == nullptr || runs == 0u)
 	{
@@ -2402,12 +2561,13 @@ int RunManagerRunsChild (std::span<const FString> Arguments)
 			joined += entry.View();
 			joined += '\n';
 		}
-		FString text = FString::Format("run={} seed={} sequence={:016x} changes={} published={} failed={} other={} wrong={} readfailures={} "
-			"rebuilds={} waits={} idlefiles={} reads={} filesafter={} violations={} leaked={} late={} orders={:016x}\n", run,
-			bWrapped ? wrap.Seed : 0u, hash::Xxh3_64(joined.View()), result.Sequence.size(), result.Published, result.Failed,
-			result.OtherChanges, result.WrongPayloads, result.ReadFailures, result.Rebuilds, result.DeterministicWaits, result.IdleFilesOpen,
-			result.BackendReads, result.BackendFilesOpenAfter, result.Violations, result.LeakedSlots, CountLateReports(result.Orders),
-			HashOrders(result.Orders));
+		FString text = FString::Format(
+			"run={} seed={} sequence={:016x} changes={} published={} failed={} other={} wrong={} readfailures={} "
+			"rebuilds={} waits={} idlefiles={} reads={} filesafter={} violations={} leaked={} late={} orders={:016x}\n",
+			run, bWrapped ? wrap.Seed : 0u, hash::Xxh3_64(joined.View()), result.Sequence.size(), result.Published,
+			result.Failed, result.OtherChanges, result.WrongPayloads, result.ReadFailures, result.Rebuilds,
+			result.DeterministicWaits, result.IdleFilesOpen, result.BackendReads, result.BackendFilesOpenAfter,
+			result.Violations, result.LeakedSlots, CountLateReports(result.Orders), HashOrders(result.Orders));
 		if (!result.Problem.IsEmpty())
 		{
 			text.AppendFormat("problem {}: {}\n", run, result.Problem);
@@ -2430,7 +2590,8 @@ int RunManagerRunsChild (std::span<const FString> Arguments)
 		WriteOutput(text);
 	}
 	const platform::SIoBackendStats stats = backend->GetStats();
-	WriteOutput(FString::Format("backend-files-open={} backend-groups-in-flight={}\n", stats.FilesOpen, stats.GroupsInFlight));
+	WriteOutput(
+		FString::Format("backend-files-open={} backend-groups-in-flight={}\n", stats.FilesOpen, stats.GroupsInFlight));
 	return 0;
 }
 
@@ -2438,22 +2599,30 @@ const bool bManagerRunsChildRegistered = test::RegisterChildMode(ManagerRunsChil
 
 using FRunFigures = std::unordered_map<FString, uint64>;
 
+
 // One child's runs, as its output says.
 struct SChildRuns
 {
 	test::SProcessResult Process;
 	FString Backend;
-	std::vector<FRunFigures> Runs;    // each run's figures by key ("sequence" and "orders" read as hexadecimal)
-	std::vector<FString> Notes;       // problem, wrong-payload, error lines, and the sequences of runs that differ from run 0
-	std::vector<FString> Sequence;    // run 0's full sequence
+	std::vector<FRunFigures> Runs;   // each run's figures by key ("sequence" and "orders" read as hexadecimal)
+	std::vector<FString> Notes;      // problem, wrong-payload, error lines, and the sequences of runs that differ from run 0
+	std::vector<FString> Sequence;   // run 0's full sequence
 	uint64 BackendFilesOpen = ~0ull;
 };
 
-SChildRuns RunManagerRunsInChild (const std::filesystem::path& Root, FStringView Kind, uint32 Runs, std::chrono::seconds Timeout)
+
+SChildRuns RunManagerRunsInChild (
+	const std::filesystem::path& Root,
+	FStringView Kind,
+	uint32 Runs,
+	std::chrono::seconds Timeout)
 {
 	SChildRuns result;
-	const FString arguments[] = { FString(test::ChildModeSwitch) + ManagerRunsChildMode, FString::FromPath(Root), FString(Kind),
-		FString::Format("{}", Runs) };
+	const FString arguments[] = {
+		FString(test::ChildModeSwitch) + ManagerRunsChildMode, FString::FromPath(Root), FString(Kind),
+		FString::Format("{}", Runs)
+	};
 	result.Process = test::RunProcess(platform::GetExecutablePath(), arguments, {}, Timeout);
 	for (const FStringView line : result.Process.Output.View().Lines())
 	{
@@ -2500,11 +2669,14 @@ SChildRuns RunManagerRunsInChild (const std::filesystem::path& Root, FStringView
 void ExpectChildRan (const SChildRuns& Child, uint32 Runs, FStringView Backend)
 {
 	const FStringView errors = Child.Process.Errors.View();
-	ASSERT_EQ(Child.Process.ExitCode, 0) << "-1 is the timeout: a group never reported?\n" << Child.Process.Output.CStr()
+	ASSERT_EQ(Child.Process.ExitCode, 0)
+		<< "-1 is the timeout: a group never reported?\n"
+		<< Child.Process.Output.CStr()
 		<< FString(errors.RightChop(errors.Len() > 4000u ? errors.Len() - 4000u : 0u)).CStr();
 	ASSERT_EQ(Child.Runs.size(), Runs) << Child.Process.Output.CStr();
 	EXPECT_EQ(Child.Backend, Backend);
-	EXPECT_TRUE(Child.Notes.empty()) << Child.Notes.size() << " note(s), the first: " << (Child.Notes.empty() ? "" : Child.Notes[0].CStr());
+	EXPECT_TRUE(Child.Notes.empty()) << Child.Notes.size()
+		<< " note(s), the first: " << (Child.Notes.empty() ? "" : Child.Notes[0].CStr());
 	EXPECT_EQ(Child.BackendFilesOpen, 0u);
 }
 
@@ -2531,7 +2703,9 @@ void ExpectSoundRun (const FRunFigures& Run, const SManagerFixture& Fixture, con
 }
 
 
-TEST_F(DirectStorageIoBackendTest, TheManagerPublishesOneSequenceOfTheSamePayloadsThroughDirectStorageAndTheBlockingBackendTenRunsEach)
+TEST_F(
+	DirectStorageIoBackendTest,
+	TheManagerPublishesOneSequenceOfTheSamePayloadsThroughDirectStorageAndTheBlockingBackendTenRunsEach)
 {
 	// V11 (piece D6c): the script over the fixture, 10 runs with CBlockingIoBackend and 10 with DirectStorage directly
 	// under the dispatcher (a dev host's backend, as the editor reads the DDC), in two child processes (120 s each), in
@@ -2550,7 +2724,8 @@ TEST_F(DirectStorageIoBackendTest, TheManagerPublishesOneSequenceOfTheSamePayloa
 	const SChildRuns direct = RunManagerRunsInChild(root, "directstorage", Runs, std::chrono::seconds(120));
 	ASSERT_NO_FATAL_FAILURE(ExpectChildRan(direct, Runs, "DirectStorage"));
 	ASSERT_EQ(blocking.Sequence.size(), FixturePublished + 1u);
-	EXPECT_EQ(direct.Sequence, blocking.Sequence) << "DirectStorage's first run published another sequence than the blocking backend's";
+	EXPECT_EQ(direct.Sequence, blocking.Sequence)
+		<< "DirectStorage's first run published another sequence than the blocking backend's";
 
 	const uint64 reference = FigureOf(blocking.Runs[0], "sequence");
 	uint64 blockingIdleFiles = 0u;
@@ -2559,23 +2734,28 @@ TEST_F(DirectStorageIoBackendTest, TheManagerPublishesOneSequenceOfTheSamePayloa
 	{
 		ExpectSoundRun(blocking.Runs[run], fixture, FString::Format("blocking run {}", run));
 		ExpectSoundRun(direct.Runs[run], fixture, FString::Format("DirectStorage run {}", run));
-		EXPECT_EQ(FigureOf(blocking.Runs[run], "sequence"), reference) << "blocking run " << run << ": another publish sequence than run 0's";
-		EXPECT_EQ(FigureOf(direct.Runs[run], "sequence"), reference) << "DirectStorage run " << run
-			<< ": another publish sequence than the blocking backend's";
-		EXPECT_EQ(FigureOf(direct.Runs[run], "idlefiles"), 0u) << "DirectStorage run " << run << ": an idle DDC file stayed open";
+		EXPECT_EQ(FigureOf(blocking.Runs[run], "sequence"), reference)
+			<< "blocking run " << run << ": another publish sequence than run 0's";
+		EXPECT_EQ(FigureOf(direct.Runs[run], "sequence"), reference)
+			<< "DirectStorage run " << run << ": another publish sequence than the blocking backend's";
+		EXPECT_EQ(FigureOf(direct.Runs[run], "idlefiles"), 0u)
+			<< "DirectStorage run " << run << ": an idle DDC file stayed open";
 		blockingIdleFiles = std::max(blockingIdleFiles, FigureOf(blocking.Runs[run], "idlefiles"));
 		waits += FigureOf(direct.Runs[run], "waits");
 	}
 	EXPECT_GT(blockingIdleFiles, 0u) << "the blocking backend's runs keep their DDC files in the dispatcher's LRU";
 	// How many Pumps had to block for DirectStorage's reads is printed, not judged: it depends on the build and the
 	// machine (a Debug main thread often finds them done), and the next test's delays make the wait block every run.
-	std::printf("[          ] %u assets in %u files, %u reads a run, %zu changes; 10 + 10 runs: the blocking backend kept up to %llu DDC "
-		"files idle, DirectStorage none; %llu DirectStorage Pumps blocked in the deterministic wait\n", static_cast<uint32>(fixture.Assets.size()),
-		fixture.Files, fixture.Reads, blocking.Sequence.size(), static_cast<unsigned long long>(blockingIdleFiles),
-		static_cast<unsigned long long>(waits));
+	std::printf(
+		"[          ] %u assets in %u files, %u reads a run, %zu changes; 10 + 10 runs: the blocking backend kept up to %llu DDC "
+		"files idle, DirectStorage none; %llu DirectStorage Pumps blocked in the deterministic wait\n",
+		static_cast<uint32>(fixture.Assets.size()), fixture.Files, fixture.Reads, blocking.Sequence.size(),
+		static_cast<unsigned long long>(blockingIdleFiles), static_cast<unsigned long long>(waits));
 }
 
-TEST_F(DirectStorageIoBackendTest, DelayedAndReorderedDirectStorageCompletionsPublishTheBlockingBackendsSequenceForEverySeed)
+TEST_F(
+	DirectStorageIoBackendTest,
+	DelayedAndReorderedDirectStorageCompletionsPublishTheBlockingBackendsSequenceForEverySeed)
 {
 	// I25's random completion order, V15's DirectStorage half (piece D6c): FixtureSize(100) runs of the script (20 in
 	// Debug), seed s for run s from 1, each through a CFakeIoBackend wrapping the one DirectStorage backend - which reads,
@@ -2608,7 +2788,8 @@ TEST_F(DirectStorageIoBackendTest, DelayedAndReorderedDirectStorageCompletionsPu
 	{
 		const uint64 seed = FigureOf(run, "seed");
 		ExpectSoundRun(run, fixture, FString::Format("seed {} of 1..{}", seed, runs));
-		EXPECT_EQ(FigureOf(run, "sequence"), sequence) << "seed " << seed << ": another publish sequence than the blocking backend's";
+		EXPECT_EQ(FigureOf(run, "sequence"), sequence)
+			<< "seed " << seed << ": another publish sequence than the blocking backend's";
 		orders.insert(FigureOf(run, "orders"));
 		const uint64 late = FigureOf(run, "late");
 		reordered += late != 0u ? 1u : 0u;
@@ -2616,10 +2797,13 @@ TEST_F(DirectStorageIoBackendTest, DelayedAndReorderedDirectStorageCompletionsPu
 		waits += FigureOf(run, "waits");
 	}
 	EXPECT_GE(reordered, runs / 2u) << "the seeds must reorder the completions";
-	EXPECT_GE(orders.size(), runs / 2u) << "the seeds must change the completion order (" << orders.size() << " distinct of " << runs << ")";
+	EXPECT_GE(orders.size(), runs / 2u) << "the seeds must change the completion order (" << orders.size()
+		<< " distinct of " << runs << ")";
 	EXPECT_GT(waits, 0u) << "the deterministic wait never blocked: the runs would prove nothing";
-	std::printf("[          ] %u seeds: %u reordered (%llu reports after a later-issued group's), %zu distinct completion orders, %llu Pumps "
-		"blocked in the deterministic wait\n", runs, reordered, static_cast<unsigned long long>(lateReports), orders.size(),
+	std::printf(
+		"[          ] %u seeds: %u reordered (%llu reports after a later-issued group's), %zu distinct completion orders, %llu Pumps "
+		"blocked in the deterministic wait\n",
+		runs, reordered, static_cast<unsigned long long>(lateReports), orders.size(),
 		static_cast<unsigned long long>(waits));
 }
 
@@ -2634,7 +2818,8 @@ TEST_F(DirectStorageIoBackendTest, DISABLED_TenThousandSmallDataAssetsLoadFromAW
 	// orchestrator's runs alone on CCD0; run both in one process and the set is built cold only once. Development only: a
 	// warm DDC is the dev hosts' path. Design target only, no guard (a DISABLED_ size).
 #if !FRT_WITH_DEV_TOOLS
-	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
+	GTEST_SKIP()
+		<< "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 #else
 	FRT_TEST_MEMORY_POOL();
 	std::unique_ptr<IIoBackend> backend = CreateBackend(DevHostDesc());
@@ -2642,7 +2827,8 @@ TEST_F(DirectStorageIoBackendTest, DISABLED_TenThousandSmallDataAssetsLoadFromAW
 	ASSERT_EQ(backend->GetName(), FStringView("DirectStorage"));
 	test::dataset::SWarmLoadBudgets budgets;
 	budgets.LoadMs = assets::bench::SBudget { 300.0 };   // §8.6
-	test::dataset::MeasureWarmDdcLoad(assets::bench::FixtureSize(10000u), budgets,
+	test::dataset::MeasureWarmDdcLoad(
+		assets::bench::FixtureSize(10000u), budgets,
 		test::dataset::SDataAssetRuntimeDesc { .Backend = std::move(backend) });
 #endif
 }
@@ -2658,17 +2844,31 @@ TEST_F(DirectStorageIoBackendTest, DISABLED_TenThousandSmallDataAssetsLoadFromAW
 namespace frt::graphics::rhi::gputest
 {
 FRT_CORE_API void* GetHardwareIoTestDevice (FString* OutError);
-FRT_CORE_API void* CreateIoTestTextureOn (void* NativeDevice, uint32 Width, uint32 Height, uint32 MipCount, FString* OutError);
+FRT_CORE_API void* CreateIoTestTextureOn (
+	void* NativeDevice,
+	uint32 Width,
+	uint32 Height,
+	uint32 MipCount,
+	FString* OutError);
 FRT_CORE_API void ReleaseIoTestTexture (void* Texture);
-FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out,
+FRT_CORE_API bool ReadBackIoTestTextureMip (
+	void* Texture,
+	uint32 Mip,
+	const platform::SNativeFence& Fence,
+	std::vector<uint8>& Out,
 	FString* OutError);
 FRT_CORE_API void* CreateIoTestBufferOn (void* NativeDevice, uint64 Bytes, FString* OutError);
 FRT_CORE_API void ReleaseIoTestBuffer (void* Buffer);
-FRT_CORE_API bool ReadBackIoTestBuffer (void* Buffer, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError);
+FRT_CORE_API bool ReadBackIoTestBuffer (
+	void* Buffer,
+	const platform::SNativeFence& Fence,
+	std::vector<uint8>& Out,
+	FString* OutError);
 FRT_CORE_API uint64 GetNativeFenceCompletedValue (const platform::SNativeFence& Fence);
 FRT_CORE_API void SetIoTestReadBackTimeout (uint32 Milliseconds);
 FRT_CORE_API bool RemoveIoTestDevice (void* NativeDevice);
 }
+
 
 namespace
 {
@@ -2689,6 +2889,7 @@ void FillRow (uint8* Out, uint32 Texture, uint32 Mip, uint32 Row, uint32 Bytes)
 	}
 }
 
+
 /**
  * A Width x Height RGBA8 texture of its full mip chain in COMMON on Device: GpuTestSupport's CIoTestTexture on the I/O test
  * device, else the exported functions (the hardware adapter). Id names its texels (FillRow).
@@ -2697,7 +2898,10 @@ class CTestTexture
 {
 public:
 	CTestTexture (void* Device, uint32 InId, uint32 InWidth, uint32 InHeight, uint32 InMips = 0u)
-		: Id(InId), Width(InWidth), Height(InHeight), Mips(InMips != 0u ? InMips : assets::ComputeTextureMipCount(InWidth, InHeight))
+		: Id(InId)
+		, Width(InWidth)
+		, Height(InHeight)
+		, Mips(InMips != 0u ? InMips : assets::ComputeTextureMipCount(InWidth, InHeight))
 	{
 		if (Device == gputest::GetIoTestDevice())
 		{
@@ -2709,10 +2913,7 @@ public:
 		}
 	}
 
-	~CTestTexture ()
-	{
-		gputest::ReleaseIoTestTexture(Raw);
-	}
+	~CTestTexture () { gputest::ReleaseIoTestTexture(Raw); }
 
 	CTestTexture (const CTestTexture&) = delete;
 	CTestTexture& operator= (const CTestTexture&) = delete;
@@ -2721,7 +2922,9 @@ public:
 
 	bool ReadBack (uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
 	{
-		return Io ? Io->ReadBackMip(Mip, Fence, Out, OutError) : gputest::ReadBackIoTestTextureMip(Raw, Mip, Fence, Out, OutError);
+		return Io
+			? Io->ReadBackMip(Mip, Fence, Out, OutError)
+			: gputest::ReadBackIoTestTextureMip(Raw, Mip, Fence, Out, OutError);
 	}
 
 	const uint32 Id;
@@ -2735,9 +2938,15 @@ private:
 	void* Raw = nullptr;
 };
 
+
 // A write of mips [First, First + Count) of Texture as one range (MULTIPLE_SUBRESOURCES_RANGE): Source gets the range's
 // footprint layout, its padding 0xCD.
-SIoRead MakeRangeWrite (const CTestTexture& Texture, uint32 First, uint32 Count, std::vector<uint8>& Source, uint64 CancelTag = 0u)
+SIoRead MakeRangeWrite (
+	const CTestTexture& Texture,
+	uint32 First,
+	uint32 Count,
+	std::vector<uint8>& Source,
+	uint64 CancelTag = 0u)
 {
 	std::vector<assets::STextureFootprint> footprints(Count);
 	const uint64 total = assets::ComputeTextureFootprints(Texture.Width, Texture.Height, First, Count, footprints);
@@ -2747,7 +2956,9 @@ SIoRead MakeRangeWrite (const CTestTexture& Texture, uint32 First, uint32 Count,
 		const assets::STextureFootprint& footprint = footprints[i];
 		for (uint32 row = 0u; row < footprint.RowCount; ++row)
 		{
-			FillRow(Source.data() + footprint.Offset + static_cast<uint64>(row) * footprint.RowPitch, Texture.Id, First + i, row, footprint.RowBytes);
+			FillRow(
+				Source.data() + footprint.Offset + static_cast<uint64>(row) * footprint.RowPitch, Texture.Id, First + i,
+				row, footprint.RowBytes);
 		}
 	}
 	SIoRead write;
@@ -2763,15 +2974,24 @@ SIoRead MakeRangeWrite (const CTestTexture& Texture, uint32 First, uint32 Count,
 
 // A write of rows [Top, Bottom) of mip Mip of Texture (TEXTURE_REGION, a band): its rows at the mip's pitch, the last
 // unpadded, whether or not they are inside the mip (a bad band's are not).
-SIoRead MakeBandWrite (const CTestTexture& Texture, uint32 Mip, uint32 Top, uint32 Bottom, std::vector<uint8>& Source, uint64 CancelTag = 0u)
+SIoRead MakeBandWrite (
+	const CTestTexture& Texture,
+	uint32 Mip,
+	uint32 Top,
+	uint32 Bottom,
+	std::vector<uint8>& Source,
+	uint64 CancelTag = 0u)
 {
 	assets::STextureFootprint footprint;
-	(void)assets::ComputeTextureFootprints(Texture.Width, Texture.Height, Mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
+	(void)assets::ComputeTextureFootprints(
+		Texture.Width, Texture.Height, Mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
 	const uint64 bytes = assets::GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, Bottom - Top);
 	Source.assign(static_cast<size_t>(bytes), 0xCDu);
 	for (uint32 row = Top; row < Bottom; ++row)
 	{
-		FillRow(Source.data() + static_cast<size_t>(row - Top) * footprint.RowPitch, Texture.Id, Mip, row, footprint.RowBytes);
+		FillRow(
+			Source.data() + static_cast<size_t>(row - Top) * footprint.RowPitch, Texture.Id, Mip, row,
+			footprint.RowBytes);
 	}
 	SIoRead write;
 	write.SourceMemory = Source.data();
@@ -2800,7 +3020,11 @@ std::vector<uint8> ExpectedMip (const CTestTexture& Texture, uint32 Mip)
 }
 
 // Whether mips [First, First + Count) of Texture read back as written, after Fence; names the first wrong byte.
-::testing::AssertionResult ReadsBackAsWritten (CTestTexture& Texture, const platform::SNativeFence& Fence, uint32 First, uint32 Count)
+::testing::AssertionResult ReadsBackAsWritten (
+	CTestTexture& Texture,
+	const platform::SNativeFence& Fence,
+	uint32 First,
+	uint32 Count)
 {
 	for (uint32 mip = First; mip < First + Count; ++mip)
 	{
@@ -2813,13 +3037,16 @@ std::vector<uint8> ExpectedMip (const CTestTexture& Texture, uint32 Mip)
 		const std::vector<uint8> expected = ExpectedMip(Texture, mip);
 		if (bytes.size() != expected.size())
 		{
-			return ::testing::AssertionFailure() << "texture " << Texture.Id << " mip " << mip << ": " << bytes.size() << " bytes, not " << expected.size();
+			return ::testing::AssertionFailure() << "texture " << Texture.Id << " mip " << mip << ": " << bytes.size()
+				<< " bytes, not " << expected.size();
 		}
 		const auto wrong = std::mismatch(bytes.begin(), bytes.end(), expected.begin());
 		if (wrong.first != bytes.end())
 		{
-			return ::testing::AssertionFailure() << "texture " << Texture.Id << " (" << Texture.Width << "x" << Texture.Height << ") mip " << mip
-				<< ": byte " << (wrong.first - bytes.begin()) << " is " << uint32(*wrong.first) << ", not " << uint32(*wrong.second);
+			return ::testing::AssertionFailure()
+				<< "texture " << Texture.Id << " (" << Texture.Width << "x" << Texture.Height << ") mip " << mip
+				<< ": byte " << (wrong.first - bytes.begin()) << " is " << uint32(*wrong.first) << ", not "
+				<< uint32(*wrong.second);
 		}
 	}
 	return ::testing::AssertionSuccess();
@@ -2847,6 +3074,7 @@ void FillBufferBytes (uint8* Out, uint32 Buffer, uint64 Offset, size_t Count)
 	}
 }
 
+
 /**
  * A Size-byte buffer in COMMON on Device (M9a decision 27): GpuTestSupport's CIoTestBuffer on the I/O test device, else the
  * exported functions (the hardware adapter). Bytes are its contents as the tests write them (FillBufferBytes of its Id),
@@ -2856,7 +3084,9 @@ class CTestBuffer
 {
 public:
 	CTestBuffer (void* Device, uint32 InId, uint64 InSize)
-		: Id(InId), Size(InSize), Bytes(MakeBytes(InId, InSize))
+		: Id(InId)
+		, Size(InSize)
+		, Bytes(MakeBytes(InId, InSize))
 	{
 		if (Device == gputest::GetIoTestDevice())
 		{
@@ -2868,10 +3098,7 @@ public:
 		}
 	}
 
-	~CTestBuffer ()
-	{
-		gputest::ReleaseIoTestBuffer(Raw);
-	}
+	~CTestBuffer () { gputest::ReleaseIoTestBuffer(Raw); }
 
 	CTestBuffer (const CTestBuffer&) = delete;
 	CTestBuffer& operator= (const CTestBuffer&) = delete;
@@ -2900,6 +3127,7 @@ private:
 	void* Raw = nullptr;
 };
 
+
 // One write of Size bytes at Offset of Buffer from Source (a buffer write: SubresourceCount 0).
 SIoRead MakeBufferWrite (void* NativeBuffer, uint64 Offset, const void* Source, uint32 Size, uint64 CancelTag = 0u)
 {
@@ -2916,13 +3144,20 @@ SIoRead MakeBufferWrite (void* NativeBuffer, uint64 Offset, const void* Source, 
 
 // Bytes [Begin, End) of Buffer from its own Bytes as Pieces writes at increasing offsets - the GpuGeometry pool's split of a
 // stream, all in one group - their bounds at Begin + (End - Begin) * i / Pieces (odd offsets and sizes for an odd range).
-void AddBufferWrites (const CTestBuffer& Buffer, uint64 Begin, uint64 End, uint32 Pieces, std::vector<SIoRead>& Out, uint64 CancelTag = 0u)
+void AddBufferWrites (
+	const CTestBuffer& Buffer,
+	uint64 Begin,
+	uint64 End,
+	uint32 Pieces,
+	std::vector<SIoRead>& Out,
+	uint64 CancelTag = 0u)
 {
 	for (uint32 i = 0u; i < Pieces; ++i)
 	{
 		const uint64 from = Begin + (End - Begin) * i / Pieces;
 		const uint64 to = Begin + (End - Begin) * (i + 1u) / Pieces;
-		Out.push_back(MakeBufferWrite(Buffer.GetNative(), from, Buffer.Bytes.data() + from, static_cast<uint32>(to - from), CancelTag));
+		Out.push_back(MakeBufferWrite(
+			Buffer.GetNative(), from, Buffer.Bytes.data() + from, static_cast<uint32>(to - from), CancelTag));
 	}
 }
 
@@ -2942,15 +3177,22 @@ FString DescribeDifference (std::span<const uint8> Bytes, std::span<const uint8>
 		}
 		if (count++ < MaxListed)
 		{
-			listed.AppendFormat("{}byte {} is {}, not {}", listed.IsEmpty() ? "" : "; ", i, uint32 { Bytes[i] }, uint32 { Expected[i] });
+			listed.AppendFormat(
+				"{}byte {} is {}, not {}", listed.IsEmpty() ? "" : "; ", i, uint32 { Bytes[i] },
+				uint32 { Expected[i] });
 		}
 		last = i;
 	}
-	return count == 0u ? FString("no byte differs") : FString::Format("{} byte(s) differ, the last at {}: {}", count, last, listed);
+	return count == 0u
+		? FString("no byte differs")
+		: FString::Format("{} byte(s) differ, the last at {}: {}", count, last, listed);
 }
 
 // Whether Buffer reads back, after Fence, as Expected; names what differs.
-::testing::AssertionResult BufferReadsBackAs (CTestBuffer& Buffer, const platform::SNativeFence& Fence, std::span<const uint8> Expected)
+::testing::AssertionResult BufferReadsBackAs (
+	CTestBuffer& Buffer,
+	const platform::SNativeFence& Fence,
+	std::span<const uint8> Expected)
 {
 	std::vector<uint8> bytes;
 	FString error;
@@ -2960,19 +3202,24 @@ FString DescribeDifference (std::span<const uint8> Bytes, std::span<const uint8>
 	}
 	if (bytes.size() != Buffer.Size)
 	{
-		return ::testing::AssertionFailure() << "buffer " << Buffer.Id << ": " << bytes.size() << " bytes, not " << Buffer.Size;
+		return ::testing::AssertionFailure()
+			<< "buffer " << Buffer.Id << ": " << bytes.size() << " bytes, not " << Buffer.Size;
 	}
 	if (std::memcmp(bytes.data(), Expected.data(), bytes.size()) != 0)
 	{
-		return ::testing::AssertionFailure() << "buffer " << Buffer.Id << " (" << Buffer.Size << " bytes): "
-			<< DescribeDifference(bytes, Expected).CStr();
+		return ::testing::AssertionFailure() << "buffer " << Buffer.Id << " (" << Buffer.Size
+			<< " bytes): " << DescribeDifference(bytes, Expected).CStr();
 	}
 	return ::testing::AssertionSuccess();
 }
 
 // Whether Buffer reads back, after Fence, as its Bytes in [Begin, End) and zero elsewhere (a committed buffer starts
 // zero-filled: a write that landed outside its range shows).
-::testing::AssertionResult BufferReadsBackAsWritten (CTestBuffer& Buffer, const platform::SNativeFence& Fence, uint64 Begin, uint64 End)
+::testing::AssertionResult BufferReadsBackAsWritten (
+	CTestBuffer& Buffer,
+	const platform::SNativeFence& Fence,
+	uint64 Begin,
+	uint64 End)
 {
 	std::vector<uint8> expected(static_cast<size_t>(Buffer.Size), uint8 { 0u });
 	std::memcpy(expected.data() + Begin, Buffer.Bytes.data() + Begin, static_cast<size_t>(End - Begin));
@@ -2983,6 +3230,7 @@ FString DescribeDifference (std::span<const uint8> Bytes, std::span<const uint8>
 	}
 	return result;
 }
+
 
 /**
  * The GPU writes' sink: each report with what GetGpuFence answered for its batch at that moment and the fence's completed
@@ -3002,16 +3250,20 @@ public:
 		uint32 Call = 0u;
 	};
 
+
 	// bFakeFences: Backend is a CFakeIoBackend, whose fences are SFakeGpuFence objects, not native ones.
 	explicit CGpuSink (const IIoBackend& InBackend, bool bInFakeFences = false)
-		: Backend(InBackend), bFakeFences(bInFakeFences)
+		: Backend(InBackend)
+		, bFakeFences(bInFakeFences)
 	{}
 
-	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
 	{
 		platform::SNativeFence fence;
 		const bool bFence = Backend.GetGpuFence(Batch, fence);
-		const uint64 completed = !bFence ? 0u : bFakeFences ? test::GetFakeFenceCompletedValue(fence) : gputest::GetNativeFenceCompletedValue(fence);
+		const uint64 completed = !bFence ? 0u
+			: bFakeFences ? test::GetFakeFenceCompletedValue(fence)
+			: gputest::GetNativeFenceCompletedValue(fence);
 		const std::lock_guard lock(Mutex);
 		++Calls;
 		for (const SIoGroupStatus& status : Groups)
@@ -3047,9 +3299,13 @@ public:
 		std::vector<SReport> reports;
 		{
 			const std::lock_guard lock(Mutex);
-			std::copy_if(Reports.begin(), Reports.end(), std::back_inserter(reports), [&] (const SReport& Report) { return Report.Batch == Batch.Value; });
+			std::copy_if(
+				Reports.begin(), Reports.end(), std::back_inserter(reports),
+				[&] (const SReport& Report) { return Report.Batch == Batch.Value; });
 		}
-		std::sort(reports.begin(), reports.end(), [] (const SReport& A, const SReport& B) { return A.Status.Group < B.Status.Group; });
+		std::sort(
+			reports.begin(), reports.end(),
+			[] (const SReport& A, const SReport& B) { return A.Status.Group < B.Status.Group; });
 		return reports;
 	}
 
@@ -3075,6 +3331,7 @@ private:
 	uint32 FencedReports = 0u;
 	uint32 Violations = 0u;
 };
+
 
 /**
  * Declared after everything a test's GPU batches read, write or report to - their sources, their textures and their sink
@@ -3106,6 +3363,7 @@ public:
 private:
 	std::unique_ptr<IIoBackend>* Backend;
 };
+
 
 // DirectStorage's error-record lines (RetrieveErrorRecords) in a capture: none is expected where every write is valid.
 uint32 CountDirectStorageErrors (const test::CLogCapture& Capture)
@@ -3149,7 +3407,13 @@ bool AreGpuTestsOn ()
  * source address, and each such buffer is read back whole at its batch's publication (on the hardware adapter the pool's
  * split alone never leaves offsets 0 and 16 MiB or the vector's aligned base: D9's review).
  */
-uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 LargeSide, uint64 Seed, bool bBuffers = false)
+uint32 RunGpuBatches (
+	void* Device,
+	uint32 Batches,
+	uint32 MaxSide,
+	uint32 LargeSide,
+	uint64 Seed,
+	bool bBuffers = false)
 {
 	std::unique_ptr<IIoBackend> backend;
 	{
@@ -3192,10 +3456,12 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 			SIssued& front = unpublished.front();
 			platform::SNativeFence fence;
 			EXPECT_TRUE(backend->GetGpuFence(front.Batch, fence)) << "batch " << front.Batch.Value;
-			EXPECT_GE(gputest::GetNativeFenceCompletedValue(fence), fence.Value) << "batch " << front.Batch.Value << ": published before its fence";
+			EXPECT_GE(gputest::GetNativeFenceCompletedValue(fence), fence.Value)
+				<< "batch " << front.Batch.Value << ": published before its fence";
 			for (const CGpuSink::SReport& report : sink.Of(front.Batch))
 			{
-				EXPECT_FALSE(report.Status.bFailed) << "batch " << front.Batch.Value << " group " << report.Status.Group;
+				EXPECT_FALSE(report.Status.bFailed)
+					<< "batch " << front.Batch.Value << " group " << report.Status.Group;
 			}
 			const bool bReadBack = publishOrder.size() % 5u == 0u;
 			if (bReadBack)
@@ -3229,7 +3495,8 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 		{
 			const uint32 width = 1u + static_cast<uint32>(random() % side);
 			const uint32 height = 1u + static_cast<uint32>(random() % side);
-			CTestTexture& texture = *issued.Textures.emplace_back(std::make_unique<CTestTexture>(Device, nextTexture++, width, height));
+			CTestTexture& texture =
+				*issued.Textures.emplace_back(std::make_unique<CTestTexture>(Device, nextTexture++, width, height));
 			EXPECT_NE(texture.GetNative(), nullptr) << texture.Error.CStr();
 			for (uint32 mip = 0u; mip < texture.Mips; ++mip)
 			{
@@ -3242,7 +3509,8 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 		{
 			const uint64 limit = random() % 8u == 0u ? uint64 { 20u << 20u } : uint64 { MaxSide } * MaxSide * 4u;
 			const uint64 size = 1u + random() % limit;
-			CTestBuffer& buffer = *issued.Buffers.emplace_back(std::make_unique<CTestBuffer>(Device, nextTexture++, size));
+			CTestBuffer& buffer =
+				*issued.Buffers.emplace_back(std::make_unique<CTestBuffer>(Device, nextTexture++, size));
 			EXPECT_NE(buffer.GetNative(), nullptr) << buffer.Error.CStr();
 			// The first write: GetMaxReadBytes() (or the whole buffer), or an odd length in [1, that] - after which every
 			// write of the buffer starts at an odd offset (GetMaxReadBytes() is even) from an unaligned source address.
@@ -3251,7 +3519,8 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 			for (uint64 offset = 0u; offset < size;)
 			{
 				const uint64 bytes = offset == 0u ? first : std::min<uint64>(maxWriteBytes, size - offset);
-				writes.push_back(MakeBufferWrite(buffer.GetNative(), offset, buffer.Bytes.data() + offset, static_cast<uint32>(bytes)));
+				writes.push_back(MakeBufferWrite(
+					buffer.GetNative(), offset, buffer.Bytes.data() + offset, static_cast<uint32>(bytes)));
 				offset += bytes;
 			}
 			groupEnds.push_back(static_cast<uint32>(writes.size()));
@@ -3262,7 +3531,8 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 		}
 		issued.Groups = textures + buffers;
 		groupsIssued += textures + buffers;
-		const platform::EIoPriority priority = random() % 2u == 0u ? platform::EIoPriority::Normal : platform::EIoPriority::High;
+		const platform::EIoPriority priority =
+			random() % 2u == 0u ? platform::EIoPriority::Normal : platform::EIoPriority::High;
 		issued.Batch = backend->Issue(writes, groupEnds, priority, sink);
 		issueOrder.push_back(issued.Batch.Value);
 		publish();
@@ -3296,9 +3566,11 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 		EXPECT_GT(oddBuffersReadBack, 0u) << "no buffer written at odd offsets was read back";
 		EXPECT_EQ(oddBuffersReadBack, buffersAtOddOffsets) << "every buffer written at odd offsets is read back";
 	}
-	std::printf("[          ] %u batches, %zu groups (%u buffers, %u split, %u at odd offsets), %u reported after a later-issued batch, "
-		"%u fenced reports, %u before their fence\n", Batches, groupsIssued, buffersWritten, buffersSplit, buffersAtOddOffsets, lateReports,
-		sink.GetFencedReports(), sink.GetViolations());
+	std::printf(
+		"[          ] %u batches, %zu groups (%u buffers, %u split, %u at odd offsets), %u reported after a later-issued batch, "
+		"%u fenced reports, %u before their fence\n",
+		Batches, groupsIssued, buffersWritten, buffersSplit, buffersAtOddOffsets, lateReports, sink.GetFencedReports(),
+		sink.GetViolations());
 	return lateReports;
 }
 
@@ -3386,7 +3658,8 @@ int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
 {
 	FString error;
 	void* const device = gputest::GetIoTestDevice(&error);
-	std::unique_ptr<IIoBackend> backend = device != nullptr ? platform::CreateHostIoBackend(DevHostDesc(), &error) : nullptr;
+	std::unique_ptr<IIoBackend> backend =
+		device != nullptr ? platform::CreateHostIoBackend(DevHostDesc(), &error) : nullptr;
 	if (backend == nullptr)
 	{
 		WriteOutput(FString::Format("error=no WARP device or backend: {}\n", error));
@@ -3399,7 +3672,8 @@ int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
 	std::vector<uint32> groupEnds;
 	for (uint32 t = 0u; t < 4u; ++t)
 	{
-		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 80u + t, 2048u, 2048u, 1u));
+		CTestTexture& texture =
+			*textures.emplace_back(std::make_unique<CTestTexture>(device, 80u + t, 2048u, 2048u, 1u));
 		writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back()));
 		groupEnds.push_back(static_cast<uint32>(writes.size()));
 	}
@@ -3422,7 +3696,8 @@ int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
 		return 1;
 	}
 	const bool bReported = sink.WaitFor(1u + groupEnds.size(), std::chrono::seconds(30));
-	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	const auto ms =
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 	uint32 failed = 0u;
 	uint32 removedFence = 0u;
 	std::vector<uint32> calls;
@@ -3436,7 +3711,8 @@ int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
 			calls.push_back(report.Call);
 		}
 	}
-	WriteOutput(FString::Format("removed reported={} ms={} groups={} failed={} removedfence={} calls={}\n", bReported ? 1 : 0, ms,
+	WriteOutput(FString::Format(
+		"removed reported={} ms={} groups={} failed={} removedfence={} calls={}\n", bReported ? 1 : 0, ms,
 		reports.size(), failed, removedFence, calls.size()));
 	return 0;
 }
@@ -3514,7 +3790,8 @@ int RunFirstGpuQueueChild (std::span<const FString> Arguments)
 		for (uint32 g = 0u; g < FirstGpuQueueGroups; ++g)
 		{
 			const uint64 offset = uint64 { (g * 37u) % blocks } * FirstGpuQueueReadBytes;
-			const std::span<uint8> into = std::span<uint8>(destination).subspan(size_t { g } * FirstGpuQueueReadBytes, FirstGpuQueueReadBytes);
+			const std::span<uint8> into =
+				std::span<uint8>(destination).subspan(size_t { g } * FirstGpuQueueReadBytes, FirstGpuQueueReadBytes);
 			reads.push_back(MakeRead(file, offset, into));
 			groupEnds.push_back(FirstGpuQueueFillerGroups + g + 1u);
 		}
@@ -3528,7 +3805,8 @@ int RunFirstGpuQueueChild (std::span<const FString> Arguments)
 		(void)backend->Issue(reads, groupEnds, platform::EIoPriority::Normal, sink);
 		// The first group reported: the I/O thread took the batch onto the file queue, and DirectStorage reads the rest.
 		const bool bStarted = sink.WaitFor(1u, std::chrono::seconds(20));
-		const HIoBatch gpuBatch = backend->Issue(std::span<const SIoRead>(&write, 1u), writeEnd, platform::EIoPriority::Normal, gpuSink);
+		const HIoBatch gpuBatch =
+			backend->Issue(std::span<const SIoRead>(&write, 1u), writeEnd, platform::EIoPriority::Normal, gpuSink);
 		const bool bAll = bStarted && sink.WaitFor(Groups, std::chrono::seconds(20));
 		const bool bGpu = gpuSink.WaitFor(1u, std::chrono::seconds(20));
 		if (!bAll || !bGpu)
@@ -3644,7 +3922,8 @@ TEST_F(DirectStorageIoBackendTest, AHundredGpuBatchesOfRandomSizesPublishInIssue
 	ASSERT_NE(device, nullptr);
 	// The publication rule is only exercised when some batch reports before one issued earlier, held until that one
 	// reports (the two priorities' queues complete in no common order: 17 to 88 such reports of 201 in 20 runs here).
-	EXPECT_GT(RunGpuBatches(device, 100u, 96u, 600u, 8u), 0u) << "every batch reported in issue order: nothing was held";
+	EXPECT_GT(RunGpuBatches(device, 100u, 96u, 600u, 8u), 0u)
+		<< "every batch reported in issue order: nothing was held";
 }
 
 // A cancelled write (decision 16's cancel tags) fails its group alone, cancelled alone (bCancelled, unrefused), and its
@@ -3687,9 +3966,11 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 		std::vector<uint32> groupEnds;
 		for (uint32 t = 0u; t < 3u; ++t)
 		{
-			CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 20u + 3u * attempts + t, 2048u, 2048u, 1u));
+			CTestTexture& texture = *textures.emplace_back(
+				std::make_unique<CTestTexture>(device, 20u + 3u * attempts + t, 2048u, 2048u, 1u));
 			ASSERT_NE(texture.GetNative(), nullptr);
-			writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back(), (uint64 { attempts } << 32u) | (100u + t)));
+			writes.push_back(
+				MakeRangeWrite(texture, 0u, 1u, sources.emplace_back(), (uint64 { attempts } << 32u) | (100u + t)));
 			groupEnds.push_back(static_cast<uint32>(writes.size()));
 		}
 		ASSERT_EQ(writes[1].Size, 16u << 20u);
@@ -3715,25 +3996,30 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 		if (reports[1].Status.bFailed)
 		{
 			++landed;
-			EXPECT_TRUE(reports[1].Status.bCancelled) << "a cancel alone failed it: the same write issued again may land";
+			EXPECT_TRUE(reports[1].Status.bCancelled)
+				<< "a cancel alone failed it: the same write issued again may land";
 			EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
 		}
 		else
 		{
 			++late;
-			EXPECT_FALSE(bBeforeFence) << "the fence was not reached as Cancel returned, so the batch was not reported yet: the cancel must fail it";
+			EXPECT_FALSE(bBeforeFence)
+				<< "the fence was not reached as Cancel returned, so the batch was not reported yet: the cancel must fail it";
 			EXPECT_FALSE(reports[1].Status.bCancelled);
 		}
 		// The cancelled group too was reported with its batch, in the one call that came once the fence was reached: never
 		// at the cancel, never before DirectStorage was done with its source.
 		for (const CGpuSink::SReport& report : reports)
 		{
-			EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "group " << report.Status.Group << " reported before its fence";
-			EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
+			EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value)
+				<< "group " << report.Status.Group << " reported before its fence";
+			EXPECT_EQ(report.Call, reports[0].Call)
+				<< "group " << report.Status.Group << " reported apart from its batch";
 		}
 		ASSERT_TRUE(backend->GetGpuFence(batch, fence));
 		EXPECT_TRUE(ReadsBackAsWritten(*textures[0], fence, 0u, 1u));
-		EXPECT_TRUE(ReadsBackAsWritten(*textures[1], fence, 0u, 1u)) << "a write on the queue lands whole, from its source as the caller left it";
+		EXPECT_TRUE(ReadsBackAsWritten(*textures[1], fence, 0u, 1u))
+			<< "a write on the queue lands whole, from its source as the caller left it";
 		EXPECT_TRUE(ReadsBackAsWritten(*textures[2], fence, 0u, 1u));
 	}
 	EXPECT_GE(landed, 1u) << "no cancel of " << attempts << " attempt(s) came before its batch was reported";
@@ -3765,7 +4051,9 @@ TEST_F(DirectStorageIoBackendTest, AGpuWriteCancelledWhileStillWaitingGoesOnTheQ
 	const SReleaseOnExit release { held };
 	for (uint32 t = 0u; t < 4u; ++t)
 	{
-		ASSERT_NE(textures.emplace_back(std::make_unique<CTestTexture>(device, 40u + t, 256u, 256u, 1u))->GetNative(), nullptr);
+		ASSERT_NE(
+			textures.emplace_back(std::make_unique<CTestTexture>(device, 40u + t, 256u, 256u, 1u))->GetNative(),
+			nullptr);
 	}
 	const SIoRead firstWrite = MakeRangeWrite(*textures[3], 0u, 1u, sources.emplace_back());
 	const uint32 firstEnd[] = { 1u };
@@ -3798,7 +4086,8 @@ TEST_F(DirectStorageIoBackendTest, AGpuWriteCancelledWhileStillWaitingGoesOnTheQ
 	EXPECT_FALSE(reports[2].Status.bFailed);
 	for (const CGpuSink::SReport& report : reports)
 	{
-		EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "group " << report.Status.Group << " reported before its fence";
+		EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value)
+			<< "group " << report.Status.Group << " reported before its fence";
 		EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
 	}
 	EXPECT_EQ(sink.GetViolations(), 0u);
@@ -3808,7 +4097,8 @@ TEST_F(DirectStorageIoBackendTest, AGpuWriteCancelledWhileStillWaitingGoesOnTheQ
 	std::vector<uint8> cancelled;
 	FString error;
 	ASSERT_TRUE(textures[1]->ReadBack(0u, fence, cancelled, &error)) << error.CStr();
-	EXPECT_EQ(static_cast<size_t>(std::count(cancelled.begin(), cancelled.end(), uint8 { 0u })), cancelled.size()) << "the cancelled write was written";
+	EXPECT_EQ(static_cast<size_t>(std::count(cancelled.begin(), cancelled.end(), uint8 { 0u })), cancelled.size())
+		<< "the cancelled write was written";
 	backend->AttachGpuDevice(nullptr);
 	backend.reset();
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
@@ -3840,7 +4130,8 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchOfMoreGroupsThanTheStatusRingHoldsRe
 	CGpuSink sink(*backend);
 	CBackendFirst backendFirst(backend);
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
-	ASSERT_TRUE(sink.WaitFor(Rows, std::chrono::seconds(30))) << sink.GetCount() << " of " << Rows << " groups reported";
+	ASSERT_TRUE(sink.WaitFor(Rows, std::chrono::seconds(30)))
+		<< sink.GetCount() << " of " << Rows << " groups reported";
 	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
 	ASSERT_EQ(reports.size(), Rows);
 	uint32 failed = 0u;
@@ -3868,7 +4159,8 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchOfMoreGroupsThanTheStatusRingHoldsRe
 TEST_F(DirectStorageIoBackendTest, AGpuBatchInFlightWhenItsDeviceIsRemovedReportsEveryGroupFailedInOneCall)
 {
 	const FString arguments[] = { FString(test::ChildModeSwitch) + RemovedDeviceChildMode };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	ASSERT_EQ(child.ExitCode, 0) << "-1 is the timeout\n" << child.Output.CStr() << child.Errors.CStr();
 	FString line;
 	for (const FStringView text : child.Output.View().Lines())
@@ -3908,14 +4200,19 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchInFlightWhenItsDeviceIsRemovedReport
 // DirectStorage's queue: every read reports with its bytes, the GPU write lands, and the child ends normally. The race is
 // DirectStorage's, so no test can make it certain; without the wait the child crashed (0xC0000005) in its first round in
 // 10 runs of 10, a breakpoint trace showing about 200 reads in flight as the registration ran and took one's completion.
-TEST_F(DirectStorageIoBackendTest, ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead)
+TEST_F(
+	DirectStorageIoBackendTest,
+	ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead)
 {
 	constexpr uint64 Seed = 61u;
 	constexpr uint32 FileSize = 8u << 20u;
 	const FString file = WriteTestFile("first-gpu-queue.bin", Seed, FileSize);
-	const FString arguments[] = { FString(test::ChildModeSwitch) + FirstGpuQueueChildMode, file, FString::Format("{}", Seed),
-		FString::Format("{}", FileSize), FString("12") };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
+	const FString arguments[] = {
+		FString(test::ChildModeSwitch) + FirstGpuQueueChildMode, file, FString::Format("{}", Seed),
+		FString::Format("{}", FileSize), FString("12")
+	};
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
 	FString line;
 	for (const FStringView text : child.Output.View().Lines())
 	{
@@ -3925,7 +4222,8 @@ TEST_F(DirectStorageIoBackendTest, ABackendsFirstGpuQueueWaitsForItsFileReadsInF
 		}
 	}
 	std::printf("[          ] %s (exit %d)\n", line.IsEmpty() ? "no summary line" : line.CStr(), child.ExitCode);
-	ASSERT_EQ(child.ExitCode, 0) << "-1 is the timeout; 3 or 0xC0000005 a crash\n" << child.Output.CStr() << child.Errors.CStr();
+	ASSERT_EQ(child.ExitCode, 0) << "-1 is the timeout; 3 or 0xC0000005 a crash\n"
+		<< child.Output.CStr() << child.Errors.CStr();
 	EXPECT_EQ(line, FStringView("first-gpu-queue rounds=12 lost=0 wrong=0 gpu=0")) << child.Output.CStr();
 }
 
@@ -3938,7 +4236,9 @@ TEST_F(DirectStorageIoBackendTest, ABackendsFirstGpuQueueWaitsForItsFileReadsInF
 // batch makes the queue and lands the write instead; attempts are made until one saw the batch wait (at most 8, and 20 s).
 // Every file group lands unfailed; the platform log names a GPU queue made for each attempt that landed its write and none
 // for one that saw it wait; and a device attached again gets its queue, and its write lands.
-TEST_F(DirectStorageIoBackendTest, AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead)
+TEST_F(
+	DirectStorageIoBackendTest,
+	AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead)
 {
 	constexpr uint32 MaxAttempts = 8u;
 	constexpr uint32 FillerGroups = 2u * 2047u;
@@ -3984,20 +4284,23 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwr
 		++attempts;
 		SCOPED_TRACE(FString::Format("attempt {}", attempts).CStr());
 		backend->AttachGpuDevice(device);
-		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 40u + attempts, 64u, 64u, 1u));
+		CTestTexture& texture =
+			*textures.emplace_back(std::make_unique<CTestTexture>(device, 40u + attempts, 64u, 64u, 1u));
 		ASSERT_NE(texture.GetNative(), nullptr);
 		const SIoRead write = MakeRangeWrite(texture, 0u, 1u, sources.emplace_back());
 		const uint32 writeEnd[] = { 1u };
 		(void)backend->Issue(reads, groupEnds, platform::EIoPriority::Normal, fileSink);
 		// The first slice reported: the second is on DirectStorage's queue, read for a while yet.
 		ASSERT_TRUE(fileSink.WaitFor(fileReported + 1u, std::chrono::seconds(20)));
-		const HIoBatch batch = backend->Issue(std::span<const SIoRead>(&write, 1u), writeEnd, platform::EIoPriority::Normal, gpuSink);
+		const HIoBatch batch =
+			backend->Issue(std::span<const SIoRead>(&write, 1u), writeEnd, platform::EIoPriority::Normal, gpuSink);
 		backend->AttachGpuDevice(nullptr);
 		const size_t readsAtDetach = fileSink.GetCount() - fileReported;
 		const std::vector<CGpuSink::SReport> reports = gpuSink.Of(batch);
 		ASSERT_EQ(reports.size(), 1u) << "the detach returned before its GPU batch reported";
 		const SIoGroupStatus& status = reports[0].Status;
-		EXPECT_FALSE(status.bRefused || status.bCancelled) << "the batch's device was attached at its Issue, and no Cancel came";
+		EXPECT_FALSE(status.bRefused || status.bCancelled)
+			<< "the batch's device was attached at its Issue, and no Cancel came";
 		if (status.bFailed)
 		{
 			++held;
@@ -4009,8 +4312,9 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwr
 			++landed;
 			EXPECT_TRUE(reports[0].bFence);
 		}
-		std::printf("[          ] attempt %u: the GPU batch %s, %zu of %u file groups reported as the detach returned\n", attempts,
-			status.bFailed ? "failed unwritten" : "landed", readsAtDetach, FillerGroups);
+		std::printf(
+			"[          ] attempt %u: the GPU batch %s, %zu of %u file groups reported as the detach returned\n",
+			attempts, status.bFailed ? "failed unwritten" : "landed", readsAtDetach, FillerGroups);
 		ASSERT_TRUE(fileSink.WaitFor(fileReported + FillerGroups, std::chrono::seconds(30)));
 		fileReported += FillerGroups;
 	}
@@ -4027,7 +4331,8 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwr
 	backend->AttachGpuDevice(device);
 	const SIoRead againWrite = MakeRangeWrite(again, 0u, again.Mips, sources.emplace_back());
 	const uint32 againEnd[] = { 1u };
-	const HIoBatch next = backend->Issue(std::span<const SIoRead>(&againWrite, 1u), againEnd, platform::EIoPriority::High, gpuSink);
+	const HIoBatch next =
+		backend->Issue(std::span<const SIoRead>(&againWrite, 1u), againEnd, platform::EIoPriority::High, gpuSink);
 	ASSERT_TRUE(gpuSink.WaitFor(attempts + 1u));
 	EXPECT_FALSE(gpuSink.Of(next).at(0).Status.bFailed);
 	platform::SNativeFence fence;
@@ -4048,7 +4353,9 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwr
 	EXPECT_EQ(made, landed + 1u) << "a GPU queue was made for a batch that failed unwritten";
 	EXPECT_EQ(failedUnwritten, held);
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
-	std::printf("[          ] %u attempt(s): the GPU batch waited and failed unwritten in %u, landed in %u\n", attempts, held, landed);
+	std::printf(
+		"[          ] %u attempt(s): the GPU batch waited and failed unwritten in %u, landed in %u\n", attempts, held,
+		landed);
 }
 
 // The readback helper's own failure path (decision 40: every wait bounded, and a failure fails its test alone): a readback
@@ -4081,12 +4388,14 @@ TEST_F(DirectStorageIoBackendTest, AReadBackPastItsTimeoutRetiresTheDevicesReadB
 	EXPECT_FALSE(texture.ReadBack(0u, fence.At(1u), bytes, &error));
 	EXPECT_TRUE(error.Contains("did not complete in 200 ms")) << error.CStr();
 	error.Clear();
-	EXPECT_FALSE(texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error)) << "a readback reset the list still pending";
+	EXPECT_FALSE(texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error))
+		<< "a readback reset the list still pending";
 	EXPECT_TRUE(error.Contains("retired")) << error.CStr();
 
 	fence.Signal(1u);
 	bool bServed = false;
-	for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10); !bServed && std::chrono::steady_clock::now() < deadline;)
+	for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		!bServed && std::chrono::steady_clock::now() < deadline;)
 	{
 		bServed = texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error);
 		if (!bServed)
@@ -4100,7 +4409,8 @@ TEST_F(DirectStorageIoBackendTest, AReadBackPastItsTimeoutRetiresTheDevicesReadB
 
 // The bad request on the I/O test device (RunBadBand): a band past its subresource fails its group alone, its neighbours
 // land, DirectStorage logs nothing, and the next batch lands.
-TEST_F(DirectStorageIoBackendTest, ABandPastItsSubresourceFailsItsGroupAloneBeforeDirectStorageSeesItAndItsNeighboursLand)
+TEST_F(
+	DirectStorageIoBackendTest, ABandPastItsSubresourceFailsItsGroupAloneBeforeDirectStorageSeesItAndItsNeighboursLand)
 {
 	void* const device = IoTestDevice();
 	ASSERT_NE(device, nullptr);
@@ -4142,7 +4452,8 @@ TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesT
 	EXPECT_TRUE(ReadsBackAsWritten(texture, platform::SNativeFence {}, 0u, texture.Mips));
 
 	// No device: refused.
-	const HIoBatch refused = backend->Issue(std::span<const SIoRead>(writes).first(1u), std::span<const uint32>(groupEnds).first(1u),
+	const HIoBatch refused = backend->Issue(
+		std::span<const SIoRead>(writes).first(1u), std::span<const uint32>(groupEnds).first(1u),
 		platform::EIoPriority::Normal, sink);
 	ASSERT_TRUE(sink.WaitFor(3u));
 	EXPECT_TRUE(sink.Of(refused).at(0).Status.bRefused);
@@ -4181,7 +4492,9 @@ TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesT
 // buffer's group (the odd size's halves and quarters at odd offsets and of odd sizes) - nine groups in one batch: every
 // group reported in one call once the batch's fence reached its value, and every buffer reads back equal to its source,
 // byte for byte, with no byte written outside it; DirectStorage logs no error record.
-TEST_F(DirectStorageIoBackendTest, BuffersWrittenFromMemoryInOneTwoAndFourWritesAtIncreasingOffsetsReadBackEqualOnceTheirFenceIsReached)
+TEST_F(
+	DirectStorageIoBackendTest,
+	BuffersWrittenFromMemoryInOneTwoAndFourWritesAtIncreasingOffsetsReadBackEqualOnceTheirFenceIsReached)
 {
 	void* const device = IoTestDevice();
 	ASSERT_NE(device, nullptr);
@@ -4200,7 +4513,8 @@ TEST_F(DirectStorageIoBackendTest, BuffersWrittenFromMemoryInOneTwoAndFourWrites
 	{
 		for (const uint32 pieces : Pieces)
 		{
-			CTestBuffer& buffer = *buffers.emplace_back(std::make_unique<CTestBuffer>(device, 100u + static_cast<uint32>(buffers.size()), size));
+			CTestBuffer& buffer = *buffers.emplace_back(
+				std::make_unique<CTestBuffer>(device, 100u + static_cast<uint32>(buffers.size()), size));
 			ASSERT_NE(buffer.GetNative(), nullptr) << buffer.Error.CStr();
 			AddBufferWrites(buffer, 0u, size, pieces, writes, 300u + buffers.size());
 			groupEnds.push_back(static_cast<uint32>(writes.size()));
@@ -4209,7 +4523,8 @@ TEST_F(DirectStorageIoBackendTest, BuffersWrittenFromMemoryInOneTwoAndFourWrites
 	}
 	ASSERT_EQ(writes.size(), 3u * (1u + 2u + 4u));
 	EXPECT_EQ(writes[1u + 2u + 1u].BufferOffset, 262144u) << "the 1 MiB buffer's second quarter";
-	EXPECT_EQ(writes[1u + 2u + 4u + 1u + 1u].BufferOffset, 7287603u) << "the 13.9 MiB buffer's second half starts at an odd offset";
+	EXPECT_EQ(writes[1u + 2u + 4u + 1u + 1u].BufferOffset, 7287603u)
+		<< "the 13.9 MiB buffer's second half starts at an odd offset";
 
 	CGpuSink sink(*backend);
 	CBackendFirst backendFirst(backend);
@@ -4220,7 +4535,8 @@ TEST_F(DirectStorageIoBackendTest, BuffersWrittenFromMemoryInOneTwoAndFourWrites
 	for (const CGpuSink::SReport& report : reports)
 	{
 		EXPECT_FALSE(report.Status.bFailed) << "group " << report.Status.Group;
-		EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "group " << report.Status.Group << " reported before its fence";
+		EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value)
+			<< "group " << report.Status.Group << " reported before its fence";
 		EXPECT_EQ(report.Call, 1u) << "a GPU batch reports whole, in one call";
 	}
 	platform::SNativeFence fence;
@@ -4244,7 +4560,9 @@ TEST_F(DirectStorageIoBackendTest, BuffersWrittenFromMemoryInOneTwoAndFourWrites
 // in three pieces, and a group holding both a texture band and a buffer write reports every group in one call once its
 // fence was reached, and every destination reads back as written; a second such batch at High priority on its own queue
 // lands too.
-TEST_F(DirectStorageIoBackendTest, ABatchMixingTextureMipsAndBufferWritesReportsWholeOnceItsFenceIsReachedAndEveryDestinationReadsBackEqual)
+TEST_F(
+	DirectStorageIoBackendTest,
+	ABatchMixingTextureMipsAndBufferWritesReportsWholeOnceItsFenceIsReachedAndEveryDestinationReadsBackEqual)
 {
 	void* const device = IoTestDevice();
 	ASSERT_NE(device, nullptr);
@@ -4287,7 +4605,8 @@ TEST_F(DirectStorageIoBackendTest, ABatchMixingTextureMipsAndBufferWritesReports
 		for (const CGpuSink::SReport& report : reports)
 		{
 			EXPECT_FALSE(report.Status.bFailed) << "batch " << handle.Value << " group " << report.Status.Group;
-			EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "batch " << handle.Value << " group " << report.Status.Group;
+			EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value)
+				<< "batch " << handle.Value << " group " << report.Status.Group;
 			EXPECT_EQ(report.Call, reports[0].Call) << "a GPU batch reports whole, in one call";
 		}
 	}
@@ -4321,7 +4640,8 @@ TEST_F(DirectStorageIoBackendTest, ABatchMixingTextureMipsAndBufferWritesReports
  * names each refusal, and DirectStorage logs no error record. A buffer of another device needs a second device, the hardware adapter's:
  * DirectStorageGpuTest.ABufferOfAnotherDeviceIsRefusedAtIssueAndTheWritesAroundItLandOnTheSameFactory.
  */
-TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndAValidWriteAfterEachLandsOnTheSameFactory)
+TEST_F(
+	DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndAValidWriteAfterEachLandsOnTheSameFactory)
 {
 	void* const device = IoTestDevice();
 	ASSERT_NE(device, nullptr);
@@ -4334,7 +4654,9 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 	CTestBuffer large(device, 131u, uint64 { maxBytes } + 64u);
 	CTestBuffer witness(device, 132u, 16u * 4096u);
 	CTestTexture texture(device, 133u, 32u, 32u, 1u);
-	ASSERT_TRUE(target.GetNative() != nullptr && large.GetNative() != nullptr && witness.GetNative() != nullptr && texture.GetNative() != nullptr);
+	ASSERT_TRUE(
+		target.GetNative() != nullptr && large.GetNative() != nullptr && witness.GetNative() != nullptr
+		&& texture.GetNative() != nullptr);
 	std::deque<std::vector<uint8>> sources;
 	// What the refused writes' destinations hold before the backend sees any write. D3D12 zeroes a committed buffer; one that
 	// does not start so is said here, and is not a refused write that landed.
@@ -4342,12 +4664,14 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 	{
 		std::vector<uint8> bytes;
 		FString error;
-		EXPECT_TRUE(Buffer.ReadBack(platform::SNativeFence {}, bytes, &error)) << "buffer " << Buffer.Id << ": " << error.CStr();
+		EXPECT_TRUE(Buffer.ReadBack(platform::SNativeFence {}, bytes, &error))
+			<< "buffer " << Buffer.Id << ": " << error.CStr();
 		EXPECT_EQ(bytes.size(), Buffer.Size);
 		bytes.resize(static_cast<size_t>(Buffer.Size));
 		if (std::any_of(bytes.begin(), bytes.end(), [] (uint8 Byte) { return Byte != 0u; }))
 		{
-			std::printf("[          ] buffer %u is not zero before any write: %s\n", Buffer.Id,
+			std::printf(
+				"[          ] buffer %u is not zero before any write: %s\n", Buffer.Id,
 				DescribeDifference(bytes, std::vector<uint8>(bytes.size(), uint8 { 0u })).CStr());
 		}
 		return bytes;
@@ -4370,11 +4694,23 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 		{ "a file source", fileSource, "a file source" },
 		{ "0 bytes", MakeBufferWrite(target.GetNative(), 0u, target.Bytes.data(), 0u), "a buffer write of 0 bytes" },
 		{ "no device", MakeBufferWrite(target.GetNative(), 0u, target.Bytes.data(), 256u), "no device attached", true },
-		{ "an offset past the end", MakeBufferWrite(target.GetNative(), 8193u, target.Bytes.data(), 16u), "bytes [8193, 8209) of a buffer of 8192 bytes" },
-		{ "an end past the buffer's", MakeBufferWrite(target.GetNative(), 8184u, target.Bytes.data(), 16u), "bytes [8184, 8200) of a buffer of 8192 bytes" },
-		{ "more than one request", MakeBufferWrite(large.GetNative(), 0u, large.Bytes.data(), maxBytes + 1u), "more than one request takes" },
+		{
+			"an offset past the end", MakeBufferWrite(target.GetNative(), 8193u, target.Bytes.data(), 16u),
+			"bytes [8193, 8209) of a buffer of 8192 bytes"
+		},
+		{
+			"an end past the buffer's", MakeBufferWrite(target.GetNative(), 8184u, target.Bytes.data(), 16u),
+			"bytes [8184, 8200) of a buffer of 8192 bytes"
+		},
+		{
+			"more than one request", MakeBufferWrite(large.GetNative(), 0u, large.Bytes.data(), maxBytes + 1u),
+			"more than one request takes"
+		},
 		// 16 bytes: inside the texture's Width (32), so only the resource's kind refuses it.
-		{ "a texture given as a buffer", MakeBufferWrite(texture.GetNative(), 0u, target.Bytes.data(), 16u), "a texture given as a buffer" },
+		{
+			"a texture given as a buffer", MakeBufferWrite(texture.GetNative(), 0u, target.Bytes.data(), 16u),
+			"a texture given as a buffer"
+		},
 		{ "a texture write into a buffer", textureWrite, "a texture write into a buffer" },
 	};
 
@@ -4390,11 +4726,14 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 			backend->AttachGpuDevice(nullptr);
 		}
 		const uint32 end[] = { 1u };
-		const HIoBatch refused = backend->Issue(std::span<const SIoRead>(&refusal.Write, 1u), end, platform::EIoPriority::Normal, sink);
+		const HIoBatch refused =
+			backend->Issue(std::span<const SIoRead>(&refusal.Write, 1u), end, platform::EIoPriority::Normal, sink);
 		ASSERT_TRUE(sink.WaitFor(++reported));
 		const std::vector<CGpuSink::SReport> refusedReports = sink.Of(refused);
 		ASSERT_EQ(refusedReports.size(), 1u);
-		EXPECT_TRUE(refusedReports[0].Status.bFailed && refusedReports[0].Status.bRefused && !refusedReports[0].Status.bCancelled);
+		EXPECT_TRUE(
+			refusedReports[0].Status.bFailed && refusedReports[0].Status.bRefused
+			&& !refusedReports[0].Status.bCancelled);
 		EXPECT_EQ(refusedReports[0].Status.FirstFailure, 0u);
 		platform::SNativeFence fence;
 		EXPECT_FALSE(backend->GetGpuFence(refused, fence)) << "a refused batch never went on a GPU queue";
@@ -4414,12 +4753,14 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 		ASSERT_TRUE(backend->GetGpuFence(landed, fence));
 		EXPECT_TRUE(BufferReadsBackAsWritten(witness, fence, 0u, witnessEnd));
 	}
-	EXPECT_TRUE(BufferReadsBackAs(target, platform::SNativeFence {}, targetBefore)) << "a refused write's buffer changed";
+	EXPECT_TRUE(BufferReadsBackAs(target, platform::SNativeFence {}, targetBefore))
+		<< "a refused write's buffer changed";
 	EXPECT_TRUE(BufferReadsBackAs(large, platform::SNativeFence {}, largeBefore)) << "a refused write's buffer changed";
 	std::vector<uint8> texels;
 	FString error;
 	ASSERT_TRUE(texture.ReadBack(0u, platform::SNativeFence {}, texels, &error)) << error.CStr();
-	EXPECT_EQ(static_cast<size_t>(std::count(texels.begin(), texels.end(), uint8 { 0u })), texels.size()) << "a refused write landed";
+	EXPECT_EQ(static_cast<size_t>(std::count(texels.begin(), texels.end(), uint8 { 0u })), texels.size())
+		<< "a refused write landed";
 	EXPECT_EQ(sink.GetViolations(), 0u);
 	backend->AttachGpuDevice(nullptr);
 	backend.reset();
@@ -4517,8 +4858,8 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 			// Source bytes in a heap block of their own (the fake checks a source's liveness by its block).
 			const auto heapCopy = [&] (const uint8* Bytes, size_t Size)
 			{
-				assets::SAssetHeapBlock& block = blocks.emplace_back(heap.Allocate(std::max<size_t>(Size, 16u), 16u,
-					assets::SAssetHeapTag { assets::EAssetHeapClass::Test, 0u, 0u }));
+				assets::SAssetHeapBlock& block = blocks.emplace_back(heap.Allocate(
+					std::max<size_t>(Size, 16u), 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test, 0u, 0u }));
 				std::memcpy(block.GetData(), Bytes, Size);
 				return static_cast<const uint8*>(block.GetData());
 			};
@@ -4530,53 +4871,73 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 				{
 					const uint32 width = kind == EKind::TooLarge ? 4096u : 48u + 16u * g;
 					const uint32 height = kind == EKind::TooLarge ? 2048u : 40u;
-					CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, textureId + g, width, height, 1u));
+					CTestTexture& texture = *textures.emplace_back(
+						std::make_unique<CTestTexture>(device, textureId + g, width, height, 1u));
 					buffers.emplace_back();
 					std::vector<uint8> source;
 					SIoRead write = MakeRangeWrite(texture, 0u, 1u, source, cancelTag);
 					write.SourceMemory = heapCopy(source.data(), source.size());
 					if (bFake)
 					{
-						write.NativeResource = fakeTextures.emplace_back(std::make_unique<test::CFakeGpuTexture>(width, height, 1u))->GetNative();
+						write.NativeResource =
+							fakeTextures.emplace_back(std::make_unique<test::CFakeGpuTexture>(width, height, 1u))
+								->GetNative();
 					}
 					switch (kind)
 					{
-					case EKind::TextureAsBuffer: write.SubresourceCount = 0u; write.BufferOffset = 256u; break;
-					case EKind::FileSource: write.File = HIoFile { 77u }; break;
-					case EKind::WrongSize: write.Size -= 4u; write.RawSize = write.Size; break;
-					default: break;
+						case EKind::TextureAsBuffer:
+							write.SubresourceCount = 0u;
+							write.BufferOffset = 256u;
+							break;
+						case EKind::FileSource: write.File = HIoFile { 77u }; break;
+						case EKind::WrongSize:
+							write.Size -= 4u;
+							write.RawSize = write.Size;
+							break;
+						default: break;
 					}
 					writes.push_back(write);
 					groupEnds.push_back(static_cast<uint32>(writes.size()));
 					continue;
 				}
 				const uint64 size = kind == EKind::BufferTooLarge ? uint64 { backend->GetMaxReadBytes() } + 64u
-					: kind == EKind::BufferSplit ? 70001u + 1000u * g : 4099u + 512u * g;
+					: kind == EKind::BufferSplit ? 70001u + 1000u * g
+					: 4099u + 512u * g;
 				CTestBuffer& buffer = *buffers.emplace_back(std::make_unique<CTestBuffer>(device, textureId + g, size));
 				textures.emplace_back();
-				void* const native = bFake ? fakeBuffers.emplace_back(std::make_unique<test::CFakeGpuBuffer>(size))->GetNative() : buffer.GetNative();
+				void* const native = bFake
+					? fakeBuffers.emplace_back(std::make_unique<test::CFakeGpuBuffer>(size))->GetNative()
+					: buffer.GetNative();
 				const uint8* const source = heapCopy(buffer.Bytes.data(), buffer.Bytes.size());
 				switch (kind)
 				{
-				case EKind::BufferSplit:
-					writes.push_back(MakeBufferWrite(native, 0u, source, 30000u, cancelTag));
-					writes.push_back(MakeBufferWrite(native, 30000u, source + 30000u, static_cast<uint32>(size - 30000u), cancelTag));
-					break;
-				case EKind::BufferEmpty: writes.push_back(MakeBufferWrite(native, 0u, source, 0u, cancelTag)); break;
-				case EKind::BufferPastEnd: writes.push_back(MakeBufferWrite(native, size - 100u, source, 200u, cancelTag)); break;
-				case EKind::BufferTooLarge:
-					writes.push_back(MakeBufferWrite(native, 0u, source, static_cast<uint32>(backend->GetMaxReadBytes()) + 1u, cancelTag));
-					break;
-				case EKind::BufferAsTexture:
-				{
-					// A 16x16 mip's footprint, written as a texture's subresource into the buffer.
-					SIoRead write = MakeBufferWrite(native, 0u, source, 16u * 16u * 4u, cancelTag);
-					write.FirstSubresource = 0u;
-					write.SubresourceCount = 1u;
-					writes.push_back(write);
-					break;
-				}
-				default: writes.push_back(MakeBufferWrite(native, 0u, source, static_cast<uint32>(size), cancelTag)); break;
+					case EKind::BufferSplit:
+						writes.push_back(MakeBufferWrite(native, 0u, source, 30000u, cancelTag));
+						writes.push_back(MakeBufferWrite(
+							native, 30000u, source + 30000u, static_cast<uint32>(size - 30000u), cancelTag));
+						break;
+					case EKind::BufferEmpty:
+						writes.push_back(MakeBufferWrite(native, 0u, source, 0u, cancelTag));
+						break;
+					case EKind::BufferPastEnd:
+						writes.push_back(MakeBufferWrite(native, size - 100u, source, 200u, cancelTag));
+						break;
+					case EKind::BufferTooLarge:
+						writes.push_back(MakeBufferWrite(
+							native, 0u, source, static_cast<uint32>(backend->GetMaxReadBytes()) + 1u, cancelTag));
+						break;
+					case EKind::BufferAsTexture:
+					{
+						// A 16x16 mip's footprint, written as a texture's subresource into the buffer.
+						SIoRead write = MakeBufferWrite(native, 0u, source, 16u * 16u * 4u, cancelTag);
+						write.FirstSubresource = 0u;
+						write.SubresourceCount = 1u;
+						writes.push_back(write);
+						break;
+					}
+					default:
+						writes.push_back(MakeBufferWrite(native, 0u, source, static_cast<uint32>(size), cancelTag));
+						break;
 				}
 				groupEnds.push_back(static_cast<uint32>(writes.size()));
 			}
@@ -4603,8 +4964,10 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 			ASSERT_TRUE(sink.WaitFor(groupEnds.size()));
 			for (const CGpuSink::SReport& report : sink.Of(batch))
 			{
-				statuses[side].push_back(SStatus { report.Status.Group, report.Status.bFailed, report.Status.bRefused, report.Status.bCancelled,
-					report.Status.bFailed ? report.Status.FirstFailure : 0u });
+				statuses[side].push_back(SStatus {
+					report.Status.Group, report.Status.bFailed, report.Status.bRefused, report.Status.bCancelled,
+					report.Status.bFailed ? report.Status.FirstFailure : 0u
+				});
 			}
 			platform::SNativeFence fence;
 			const bool bFence = target.GetGpuFence(batch, fence);
@@ -4743,7 +5106,10 @@ TEST(DirectStorageGpuTest, ABufferOfAnotherDeviceIsRefusedAtIssueAndTheWritesAro
 	uint32 named = 0u;
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
-		named += entry.Line.Contains(" refused: ") && entry.Line.Contains("a buffer of another device than the attached one") ? 1u : 0u;
+		named +=
+			entry.Line.Contains(" refused: ") && entry.Line.Contains("a buffer of another device than the attached one")
+				? 1u
+				: 0u;
 	}
 	EXPECT_EQ(named, 1u) << "the refusal is logged once, naming the other device";
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u) << "DirectStorage never saw the foreign buffer";

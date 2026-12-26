@@ -17,10 +17,12 @@ namespace frt
 class GameInstance;
 }
 
+
 namespace frt::jobs
 {
 class CWorkerPool;
 }
+
 
 namespace frt::config
 {
@@ -301,6 +303,7 @@ public:
 	uint32 GetRegisteredTypeCount () const { return RegisteredTypes; }
 	uint32 GetRefusedTypeCount () const { return RefusedTypes; }
 
+
 	// What the module handed the registrar's asset members at the last Load (ABI 9, M6 decision 2), counted apart from
 	// the types: a refused registration never fails a load. Offered counts the calls that reached Core (a member Core left
 	// null - Importers, Builders and Validators in Release - reaches nothing), Refused those Core turned down (AssetTypes
@@ -310,6 +313,8 @@ public:
 		uint32 Offered = 0u;
 		uint32 Refused = 0u;
 	};
+
+
 	struct SAssetRegistrations
 	{
 		SRegistrationCount AssetTypes;
@@ -317,6 +322,8 @@ public:
 		SRegistrationCount Builders;
 		SRegistrationCount Validators;
 	};
+
+
 	const SAssetRegistrations& GetAssetRegistrations () const { return AssetRegistrations; }
 
 	// Prints nothing, not even failures (a tool host, whose standard output is its own; it reports
@@ -350,8 +357,8 @@ private:
 
 	jobs::CWorkerPool* Pool = nullptr;
 	void* Handle = nullptr;
-	GameInstance* (*CreateFunction) () = nullptr;
-	void (*RegisterFunction) (SGameTypeRegistrar*) noexcept = nullptr;
+	GameInstance* (*CreateFunction)() = nullptr;
+	void (*RegisterFunction)(SGameTypeRegistrar*) noexcept = nullptr;
 	FString Name;
 	FString LoadError;
 	platform::SModuleImage Image;

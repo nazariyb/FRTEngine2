@@ -54,7 +54,8 @@ namespace
 {
 std::filesystem::path SourceRoot ()
 {
-	return std::filesystem::temp_directory_path() / FString::Format("FRT Запис GPU 写入 😀 {}", platform::GetCurrentProcessId()).ToPath();
+	return std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Запис GPU 写入 😀 {}", platform::GetCurrentProcessId()).ToPath();
 }
 
 jobs::SWorkerPoolDesc MakePoolDesc ()
@@ -70,11 +71,12 @@ uint64 TagOf (uint32 Slot, uint32 LoadEpoch = 1u)
 	return (static_cast<uint64>(LoadEpoch) << 32u) | Slot;
 }
 
+
 // Records each status the dispatcher forwards, on whichever thread; the test reads them under the lock.
 class CRecordingSink final : public platform::IIoCompletionSink
 {
 public:
-	void OnGroupsComplete (platform::HIoBatch Batch, std::span<const platform::SIoGroupStatus> Groups) override
+	virtual void OnGroupsComplete (platform::HIoBatch Batch, std::span<const platform::SIoGroupStatus> Groups) override
 	{
 		const std::lock_guard lock(Mutex);
 		for (const platform::SIoGroupStatus& status : Groups)
@@ -107,6 +109,7 @@ public:
 	std::vector<std::pair<uint64, platform::SIoGroupStatus>> Reports;
 };
 
+
 class IoDispatcherGpuWriteTest : public ::testing::Test
 {
 protected:
@@ -120,7 +123,8 @@ protected:
 	platform::SIoRead MakeWrite (CFakeGpuTexture& Texture, uint32 First, uint32 Count, uint8 Fill, uint64 CancelTag)
 	{
 		const uint64 total = ComputeTextureFootprints(Texture.Width, Texture.Height, First, Count, {});
-		SAssetHeapBlock& block = Blocks.emplace_back(Heap.Allocate(total, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u }));
+		SAssetHeapBlock& block =
+			Blocks.emplace_back(Heap.Allocate(total, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u }));
 		std::memset(block.GetData(), Fill, static_cast<size_t>(total));
 		platform::SIoRead write;
 		write.SourceMemory = block.GetData();
@@ -138,10 +142,16 @@ protected:
 	 * GpuGeometry pool's split of a stream - appended to Out, their source one heap block of byte (Fill + offset / 4096)
 	 * (kept alive in Blocks). Expected(Buffer.Bytes.size(), Fill) is what lands.
 	 */
-	void AddBufferWrites (CFakeGpuBuffer& Buffer, uint8 Fill, uint32 PieceBytes, uint64 CancelTag, std::vector<platform::SIoRead>& Out)
+	void AddBufferWrites (
+		CFakeGpuBuffer& Buffer,
+		uint8 Fill,
+		uint32 PieceBytes,
+		uint64 CancelTag,
+		std::vector<platform::SIoRead>& Out)
 	{
 		const uint64 size = Buffer.Bytes.size();
-		SAssetHeapBlock& block = Blocks.emplace_back(Heap.Allocate(size, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u }));
+		SAssetHeapBlock& block =
+			Blocks.emplace_back(Heap.Allocate(size, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u }));
 		const std::vector<uint8> bytes = Expected(size, Fill);
 		std::memcpy(block.GetData(), bytes.data(), bytes.size());
 		for (uint64 offset = 0u; offset < size; offset += PieceBytes)
@@ -207,8 +217,10 @@ TEST_F(IoDispatcherGpuWriteTest, GpuWritesGoAsOneBatchAndEachGroupsStatusReaches
 		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
 		CFakeGpuTexture first(64u, 32u, 7u);
 		CFakeGpuTexture second(17u, 9u, 5u);
-		const platform::SIoRead writes[] = { MakeWrite(first, 0u, 1u, 0x11u, TagOf(1u)), MakeWrite(first, 1u, 6u, 0x12u, TagOf(1u)),
-			MakeWrite(second, 0u, 5u, 0x21u, TagOf(2u)) };
+		const platform::SIoRead writes[] = {
+			MakeWrite(first, 0u, 1u, 0x11u, TagOf(1u)), MakeWrite(first, 1u, 6u, 0x12u, TagOf(1u)),
+			MakeWrite(second, 0u, 5u, 0x21u, TagOf(2u))
+		};
 		const uint32 groupEnds[] = { 2u, 3u };
 		const platform::HIoBatch batch = dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::High, sink);
 		ASSERT_TRUE(batch.IsValid());
@@ -233,7 +245,8 @@ TEST_F(IoDispatcherGpuWriteTest, GpuWritesGoAsOneBatchAndEachGroupsStatusReaches
 		ASSERT_TRUE(dispatcher.GetGpuFence(batch, fence));
 		EXPECT_EQ(test::GetFakeFenceCompletedValue(fence), fence.Value) << "reached once reported";
 		EXPECT_FALSE(dispatcher.GetGpuFence(platform::HIoBatch {}, fence));
-		EXPECT_FALSE(dispatcher.GetGpuFence(platform::HIoBatch { batch.Value + 100u }, fence)) << "no batch of this dispatcher's";
+		EXPECT_FALSE(dispatcher.GetGpuFence(platform::HIoBatch { batch.Value + 100u }, fence))
+			<< "no batch of this dispatcher's";
 	}
 	EXPECT_EQ(fake.ViolationCount(), 0u);
 }
@@ -241,7 +254,11 @@ TEST_F(IoDispatcherGpuWriteTest, GpuWritesGoAsOneBatchAndEachGroupsStatusReaches
 // Cancel tags reach GPU writes as they reach reads: CancelSlot fails that slot's group alone, CancelAll every group.
 TEST_F(IoDispatcherGpuWriteTest, CancelSlotFailsThatSlotsGpuGroupAloneAndCancelAllEveryOne)
 {
-	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 4u, .Mode = CFakeIoBackend::EMode::ManualStep, .bCancelledReadsMayLand = false });
+	CFakeIoBackend fake(CFakeIoBackend::SDesc {
+		.Seed = 4u,
+		.Mode = CFakeIoBackend::EMode::ManualStep,
+		.bCancelledReadsMayLand = false
+	});
 	int device = 0;
 	fake.AttachGpuDevice(&device);
 	CRecordingSink bySlot;
@@ -251,8 +268,10 @@ TEST_F(IoDispatcherGpuWriteTest, CancelSlotFailsThatSlotsGpuGroupAloneAndCancelA
 		CFakeGpuTexture a(16u, 16u, 1u);
 		CFakeGpuTexture b(16u, 16u, 1u);
 		CFakeGpuTexture c(16u, 16u, 1u);
-		const platform::SIoRead writes[] = { MakeWrite(a, 0u, 1u, 0xAAu, TagOf(1u)), MakeWrite(b, 0u, 1u, 0xBBu, TagOf(2u)),
-			MakeWrite(c, 0u, 1u, 0xCCu, TagOf(3u)) };
+		const platform::SIoRead writes[] = {
+			MakeWrite(a, 0u, 1u, 0xAAu, TagOf(1u)), MakeWrite(b, 0u, 1u, 0xBBu, TagOf(2u)),
+			MakeWrite(c, 0u, 1u, 0xCCu, TagOf(3u))
+		};
 		const uint32 groupEnds[] = { 1u, 2u, 3u };
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, bySlot);
 		dispatcher.CancelSlot(HAsset { 2u, 1u }, 1u);
@@ -281,8 +300,13 @@ TEST_F(IoDispatcherGpuWriteTest, CancelSlotFailsThatSlotsGpuGroupAloneAndCancelA
 // sink (the fake reports 100-200 ms later, on its own thread), and the dispatcher's destructor waits the same way.
 TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryGpuGroup)
 {
-	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 6u, .Mode = CFakeIoBackend::EMode::Scheduled, .MaxDelayMs = 100.0, .LateFraction = 1.0,
-		.LateDelayMs = 100.0 });
+	CFakeIoBackend fake(CFakeIoBackend::SDesc {
+		.Seed = 6u,
+		.Mode = CFakeIoBackend::EMode::Scheduled,
+		.MaxDelayMs = 100.0,
+		.LateFraction = 1.0,
+		.LateDelayMs = 100.0
+	});
 	int device = 0;
 	fake.AttachGpuDevice(&device);
 	CFakeGpuTexture texture(32u, 32u, 6u);
@@ -290,7 +314,9 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryGpuG
 	CRecordingSink destroyed;
 	{
 		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
-		const platform::SIoRead writes[] = { MakeWrite(texture, 0u, 1u, 1u, TagOf(1u)), MakeWrite(texture, 1u, 5u, 2u, TagOf(2u)) };
+		const platform::SIoRead writes[] = {
+			MakeWrite(texture, 0u, 1u, 1u, TagOf(1u)), MakeWrite(texture, 1u, 5u, 2u, TagOf(2u))
+		};
 		const uint32 groupEnds[] = { 1u, 2u };
 		// Before the issue, whose moment the fake's delay counts from, so a test thread held up after it cannot shorten
 		// the drain this measures below the delay.
@@ -299,7 +325,8 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryGpuG
 		EXPECT_FALSE(dispatcher.IsIdle());
 		dispatcher.DrainForBarrier();
 		EXPECT_EQ(drained.GetCount(), 2u) << "DrainForBarrier returned before the GPU batch reported";
-		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50)) << "the fake's delay is 100 ms or more";
+		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50))
+			<< "the fake's delay is 100 ms or more";
 		EXPECT_TRUE(dispatcher.IsIdle());
 
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, destroyed);
@@ -313,7 +340,8 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryGpuG
 // and its size; the batch's other group writes.
 TEST_F(IoDispatcherGpuWriteTest, AWriteLargerThanTheBackendTakesIsRefusedNeverSplitAndItsLineNamesTheStagingSetting)
 {
-	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 7u, .Mode = CFakeIoBackend::EMode::ManualStep, .MaxReadBytes = 8u << 20u });
+	CFakeIoBackend fake(
+		CFakeIoBackend::SDesc { .Seed = 7u, .Mode = CFakeIoBackend::EMode::ManualStep, .MaxReadBytes = 8u << 20u });
 	int device = 0;
 	fake.AttachGpuDevice(&device);
 	CRecordingSink sink;
@@ -322,7 +350,9 @@ TEST_F(IoDispatcherGpuWriteTest, AWriteLargerThanTheBackendTakesIsRefusedNeverSp
 		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
 		CFakeGpuTexture huge(2048u, 2048u, 1u);
 		CFakeGpuTexture tiny(8u, 8u, 1u);
-		const platform::SIoRead writes[] = { MakeWrite(huge, 0u, 1u, 0x3Cu, TagOf(1u)), MakeWrite(tiny, 0u, 1u, 0x5Au, TagOf(2u)) };
+		const platform::SIoRead writes[] = {
+			MakeWrite(huge, 0u, 1u, 0x3Cu, TagOf(1u)), MakeWrite(tiny, 0u, 1u, 0x5Au, TagOf(2u))
+		};
 		ASSERT_EQ(writes[0].Size, 16u << 20u);
 		const uint32 groupEnds[] = { 1u, 2u };
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, sink);
@@ -407,7 +437,11 @@ TEST_F(IoDispatcherGpuWriteTest, BufferGroupsGoInOneBatchWithTextureGroupsAsGive
 // buffer never written (the fake lands no cancelled write here), and CancelAll every group, a split stream's included.
 TEST_F(IoDispatcherGpuWriteTest, CancelSlotFailsThatSlotsBufferGroupAloneAndCancelAllEveryOne)
 {
-	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 9u, .Mode = CFakeIoBackend::EMode::ManualStep, .bCancelledReadsMayLand = false });
+	CFakeIoBackend fake(CFakeIoBackend::SDesc {
+		.Seed = 9u,
+		.Mode = CFakeIoBackend::EMode::ManualStep,
+		.bCancelledReadsMayLand = false
+	});
 	int device = 0;
 	fake.AttachGpuDevice(&device);
 	CRecordingSink bySlot;
@@ -456,8 +490,13 @@ TEST_F(IoDispatcherGpuWriteTest, CancelSlotFailsThatSlotsBufferGroupAloneAndCanc
 // caller's sink (the fake reports 100-200 ms later, on its own thread), and the dispatcher's destructor waits the same way.
 TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryBufferGroup)
 {
-	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 10u, .Mode = CFakeIoBackend::EMode::Scheduled, .MaxDelayMs = 100.0, .LateFraction = 1.0,
-		.LateDelayMs = 100.0 });
+	CFakeIoBackend fake(CFakeIoBackend::SDesc {
+		.Seed = 10u,
+		.Mode = CFakeIoBackend::EMode::Scheduled,
+		.MaxDelayMs = 100.0,
+		.LateFraction = 1.0,
+		.LateDelayMs = 100.0
+	});
 	int device = 0;
 	fake.AttachGpuDevice(&device);
 	CFakeGpuBuffer first(70000u);
@@ -477,7 +516,8 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryBuff
 		EXPECT_FALSE(dispatcher.IsIdle());
 		dispatcher.DrainForBarrier();
 		EXPECT_EQ(drained.GetCount(), 2u) << "DrainForBarrier returned before the buffer groups reported";
-		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50)) << "the fake's delay is 100 ms or more";
+		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50))
+			<< "the fake's delay is 100 ms or more";
 		EXPECT_TRUE(dispatcher.IsIdle());
 
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, destroyed);
@@ -492,7 +532,8 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryBuff
 // the batch's other group, lands whole.
 TEST_F(IoDispatcherGpuWriteTest, ABufferWriteLargerThanTheBackendTakesIsRefusedNeverSplitWhileTheCallersSplitLands)
 {
-	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 11u, .Mode = CFakeIoBackend::EMode::ManualStep, .MaxReadBytes = 8u << 20u });
+	CFakeIoBackend fake(
+		CFakeIoBackend::SDesc { .Seed = 11u, .Mode = CFakeIoBackend::EMode::ManualStep, .MaxReadBytes = 8u << 20u });
 	int device = 0;
 	fake.AttachGpuDevice(&device);
 	CRecordingSink sink;
@@ -524,7 +565,9 @@ TEST_F(IoDispatcherGpuWriteTest, ABufferWriteLargerThanTheBackendTakesIsRefusedN
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
 		named += entry.Line.Contains("GPU buffer write 0 of group 0") && entry.Line.Contains("[Assets] IoStagingMB")
-			&& entry.Line.Contains("16777216 bytes") ? 1u : 0u;
+				&& entry.Line.Contains("16777216 bytes")
+			? 1u
+			: 0u;
 	}
 	EXPECT_EQ(named, 1u);
 	EXPECT_EQ(fake.ViolationCount(), 0u);

@@ -15,6 +15,7 @@
 /// === === === Flags === === ===
 ///
 
+
 namespace frt::flags
 {
 template <typename T>
@@ -25,10 +26,7 @@ struct FlagEnumTag
 template <typename T>
 struct TIsFlagEnum
 {
-	static constexpr bool value = requires (FlagEnumTag<T> Tag)
-	{
-		frt_flag_enum_marker(Tag);
-	};
+	static constexpr bool value = requires (FlagEnumTag<T> Tag) { frt_flag_enum_marker(Tag); };
 };
 
 
@@ -59,20 +57,20 @@ struct SNewFlagState
 
 
 template <frt::flags::FlagEnum E>
-SNewFlagState<E> operator + (E Flag)
+SNewFlagState<E> operator+ (E Flag)
 {
 	return { Flag, true };
 }
 
 template <frt::flags::FlagEnum E>
-SNewFlagState<E> operator - (E Flag)
+SNewFlagState<E> operator- (E Flag)
 {
 	return { Flag, false };
 }
 
 template <frt::flags::FlagEnum E, typename T>
 	requires std::is_same_v<std::remove_cvref_t<T>, bool>
-SNewFlagState<E> operator + (E Flag, T bNewState)
+SNewFlagState<E> operator+ (E Flag, T bNewState)
 {
 	return { Flag, bNewState };
 }
@@ -84,19 +82,22 @@ struct SFlags
 	UnderlyingType Flags = 0;
 
 	SFlags () = default;
-	SFlags (E InFlags) : Flags(static_cast<UnderlyingType>(InFlags)) {}
 
-	SFlags& operator += (E InFlag);
-	SFlags& operator -= (E InFlag);
-	SFlags& operator += (SFlags InFlags);
-	SFlags& operator -= (SFlags InFlags);
+	SFlags (E InFlags)
+		: Flags(static_cast<UnderlyingType>(InFlags))
+	{}
 
-	SFlags& operator << (SNewFlagState<E> NewFlagState);
-	SFlags& operator ^= (E Flag);
+	SFlags& operator+= (E InFlag);
+	SFlags& operator-= (E InFlag);
+	SFlags& operator+= (SFlags InFlags);
+	SFlags& operator-= (SFlags InFlags);
 
-	bool operator && (E Flag) const;
-	bool operator && (SFlags OtherFlags) const;
-	bool operator || (SFlags OtherFlags) const;
+	SFlags& operator<< (SNewFlagState<E> NewFlagState);
+	SFlags& operator^= (E Flag);
+
+	bool operator&& (E Flag) const;
+	bool operator&& (SFlags OtherFlags) const;
+	bool operator|| (SFlags OtherFlags) const;
 
 
 	SFlags& AddFlag (E InFlag);
@@ -240,6 +241,7 @@ bool SFlags<E, UnderlyingType>::HasAny (SFlags OtherFlags) const
 /// === === === Reflection === === ===
 ///
 
+
 namespace frt::enum_
 {
 template <typename E>
@@ -327,18 +329,15 @@ constexpr bool IsValid (E Value)
 }
 
 template <ReflectedEnum E, size_t... I>
-constexpr auto GetValueNamesImpl (
-	std::index_sequence<I...>)
-	-> std::array<FStringLiteral, sizeof...(I)>
+constexpr auto GetValueNamesImpl (std::index_sequence<I...>) -> std::array<FStringLiteral, sizeof...(I)>
 {
 	return { TEnumTraits<E>::Entries[I].second... };
 }
 
 template <ReflectedEnum E>
-constexpr auto GetValueNames ()
-	-> std::array<FStringLiteral, TEnumTraits<E>::Entries.size()>
+constexpr auto GetValueNames () -> std::array<FStringLiteral, TEnumTraits<E>::Entries.size()>
 {
-	return GetValueNamesImpl<E>(std::make_index_sequence<TEnumTraits<E>::Entries.size()>{});
+	return GetValueNamesImpl<E>(std::make_index_sequence<TEnumTraits<E>::Entries.size()> {});
 }
 
 template <concepts::Enum E>
@@ -384,6 +383,7 @@ struct TEnumFormerNames
 	static constexpr std::span<const FStringLiteral> Names {};
 };
 }
+
 
 /**
  * The names an entry of a reflected enum had (design §6.6, M6 decision 8): the enum macro family's one attribute for

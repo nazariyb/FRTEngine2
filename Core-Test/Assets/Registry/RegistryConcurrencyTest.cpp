@@ -36,6 +36,7 @@ SRegistryDelta MakeStep (uint32 Step)
 }
 }
 
+
 TEST(RegistryConcurrencyTest, ReadersOnEightThreadsSeeOnlyWholeDeltas)
 {
 	// 10k in optimized builds (§15 I16); Debug commits some ten times slower, so it checks 2k.
@@ -72,15 +73,20 @@ TEST(RegistryConcurrencyTest, ReadersOnEightThreadsSeeOnlyWholeDeltas)
 				STagValue width;
 				STagValue height;
 				bOk = bOk && view->GetTag(counter, "Width", width) && view->GetTag(counter, "Height", height);
-				bOk = bOk && width.AsInt64() == static_cast<int64>(step) && height.AsInt64() == static_cast<int64>(step);
-				const SRecordId item = view->FindByPath(FString::Format("/Project/Items/{}/i{}.png", step % 32u, step)).value_or(SRecordId {});
+				bOk =
+					bOk && width.AsInt64() == static_cast<int64>(step) && height.AsInt64() == static_cast<int64>(step);
+				const SRecordId item = view->FindByPath(FString::Format("/Project/Items/{}/i{}.png", step % 32u, step))
+					.value_or(SRecordId {});
 				STagValue itemWidth;
 				bOk = bOk && view->GetTag(item, "Width", itemWidth) && itemWidth.AsInt64() == static_cast<int64>(step);
-				const SRecordId next = view->FindByPath(FString::Format("/Project/Items/{}/i{}.png", (step + 1u) % 32u, step + 1u)).value_or(SRecordId {});
+				const SRecordId next =
+					view->FindByPath(FString::Format("/Project/Items/{}/i{}.png", (step + 1u) % 32u, step + 1u))
+						.value_or(SRecordId {});
 				bOk = bOk && !next.IsValid();
 				// The item's edge resolves to the counter, and the counter's referencers are every item so far.
 				uint32 referencers = 0u;
-				view->ForEachReferencer(counter, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView&) { ++referencers; });
+				view->ForEachReferencer(
+					counter, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView&) { ++referencers; });
 				bOk = bOk && referencers == step;
 				if (!bOk)
 				{
@@ -110,10 +116,12 @@ TEST(RegistryConcurrencyTest, ReadersOnEightThreadsSeeOnlyWholeDeltas)
 	}
 	RecordProperty("CheckedViews", static_cast<int>(checkedViews.load()));
 	RecordProperty("RevisionsSeen", static_cast<int>(revisionsSeen));
-	std::printf("[registry] 8 readers checked %llu views over %u commits (%llu distinct revisions seen)\n",
+	std::printf(
+		"[registry] 8 readers checked %llu views over %u commits (%llu distinct revisions seen)\n",
 		static_cast<unsigned long long>(checkedViews.load()), commits, static_cast<unsigned long long>(revisionsSeen));
 	EXPECT_EQ(store.Live().GetRecordCount(), commits + 1u);
 }
+
 
 namespace
 {
@@ -130,8 +138,13 @@ SRegistryDelta MakeCompactionStep (uint32 Step)
 	SRegistryDelta delta;
 	SRecordUpsert model = MakeRecord("/Project/Model.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Tags.push_back(MakeIntTag("MeshCount", Step));
-	model.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:M{}", Step), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None,
-		{ MakeIntTag("VertexCount", Step) } });
+	model.SubEntries.push_back(SSubEntryDecl {
+		FString::Format("mesh:M{}", Step),
+		0u,
+		reflect::core_types::Get().Mesh,
+		ERecordFlags::None,
+		{ MakeIntTag("VertexCount", Step) }
+	});
 	model.RuleLabels = { FString::Format("L{}", Step % 3u) };
 	delta.RecordUpserts.push_back(std::move(model));
 	for (const uint32 item : { Step - 1u, Step })
@@ -148,6 +161,7 @@ SRegistryDelta MakeCompactionStep (uint32 Step)
 	return delta;
 }
 }
+
 
 TEST(RegistryConcurrencyTest, ReadersSeeWholeViewsWhileCompactionsArePublished)
 {
@@ -177,16 +191,20 @@ TEST(RegistryConcurrencyTest, ReadersSeeWholeViewsWhileCompactionsArePublished)
 				}
 				const uint32 step = static_cast<uint32>(meshCount.AsInt64());
 				bool bOk = view->GetRecordCount() == step + 1u && view->GetSubEntryCount() == 1u;
-				const SRecordId mesh = view->FindByPath(FString::Format("/Project/Model.gltf#mesh:M{}", step)).value_or(SRecordId {});
+				const SRecordId mesh =
+					view->FindByPath(FString::Format("/Project/Model.gltf#mesh:M{}", step)).value_or(SRecordId {});
 				SAssetData data;
 				STagValue vertices;
 				bOk = bOk && view->GetRecord(mesh, data) && view->Find(data.Id64) == mesh;
-				bOk = bOk && view->GetTag(mesh, "VertexCount", vertices) && vertices.AsInt64() == static_cast<int64>(step);
+				bOk = bOk && view->GetTag(mesh, "VertexCount", vertices)
+					&& vertices.AsInt64() == static_cast<int64>(step);
 				uint32 referencers = 0u;
-				view->ForEachReferencer(mesh, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView&) { ++referencers; });
+				view->ForEachReferencer(
+					mesh, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView&) { ++referencers; });
 				bOk = bOk && referencers == (step >= 2u ? 2u : 1u);
 				uint32 modelReferencers = 0u;
-				view->ForEachReferencer(model, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView&) { ++modelReferencers; });
+				view->ForEachReferencer(
+					model, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView&) { ++modelReferencers; });
 				bOk = bOk && modelReferencers == step;
 				if (!bOk)
 				{
@@ -216,7 +234,8 @@ TEST(RegistryConcurrencyTest, ReadersSeeWholeViewsWhileCompactionsArePublished)
 
 	EXPECT_EQ(failures.load(), 0u);
 	EXPECT_GT(checkedViews.load(), 0u);
-	std::printf("[registry] 4 readers checked %llu views over %u commits and %u compactions\n",
+	std::printf(
+		"[registry] 4 readers checked %llu views over %u commits and %u compactions\n",
 		static_cast<unsigned long long>(checkedViews.load()), commits, tableCompactions);
 	EXPECT_EQ(store.Live().GetRecordCount(), commits + 1u);
 }

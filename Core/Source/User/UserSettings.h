@@ -47,7 +47,7 @@ struct SDisplaySettings
 	graphics::ERenderMode RenderMode = graphics::ERenderMode::Raytracing;
 
 private:
-	mutable graphics::SResolution Resolution{};
+	mutable graphics::SResolution Resolution {};
 
 public:
 	bool IsFullscreen () const { return FullscreenMode == EFullscreenMode::Fullscreen; }

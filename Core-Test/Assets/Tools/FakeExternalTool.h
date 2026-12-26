@@ -57,6 +57,7 @@ struct SFakeToolExport
 	std::vector<FString> Warnings;
 };
 
+
 // How the fake's next requests end (SetOutcome).
 enum class EFakeToolOutcome : uint8
 {
@@ -70,18 +71,19 @@ enum class EFakeToolOutcome : uint8
 // file id); bExists false and zeros for a path that does not exist. MountPath empty.
 [[nodiscard]] assets::SToolInput StatToolInput (const std::filesystem::path& Path);
 
+
 class CFakeExternalTool final : public assets::IExternalTool
 {
 public:
 	explicit CFakeExternalTool (FStringLiteral Name = "FakeTool", bool bDeterministic = true);
 
 	// ---- IExternalTool ----
-	[[nodiscard]] const assets::SExternalToolInfo& GetInfo () const override { return Info; }
-	bool Locate (assets::SToolIdentity& Out, FString& OutReason) override;
-	bool EnsureIdentity (assets::SToolIdentity& Out, FString& OutReason) override;
-	assets::EBuildResult Run (const assets::SToolRequest& Request, assets::SToolResult& Out) override;
-	void Abort () override;
-	void Shutdown () override;
+	[[nodiscard]] virtual const assets::SExternalToolInfo& GetInfo () const override { return Info; }
+	virtual bool Locate (assets::SToolIdentity& Out, FString& OutReason) override;
+	virtual bool EnsureIdentity (assets::SToolIdentity& Out, FString& OutReason) override;
+	virtual assets::EBuildResult Run (const assets::SToolRequest& Request, assets::SToolResult& Out) override;
+	virtual void Abort () override;
+	virtual void Shutdown () override;
 
 	// ---- Behaviours ----
 	void SetIdentity (assets::SToolIdentity Identity);
@@ -132,17 +134,17 @@ private:
 
 	assets::SExternalToolInfo Info;
 	mutable std::mutex Mutex;
-	std::condition_variable Wake;          // Abort ends a delay
+	std::condition_variable Wake;   // Abort ends a delay
 	assets::SToolIdentity Identity;
-	std::optional<FString> MissingReason;  // set: Locate answers unavailable
-	bool bStartFailed = false;             // a start failure happened: unavailable from then on, until SetFound
+	std::optional<FString> MissingReason;   // set: Locate answers unavailable
+	bool bStartFailed = false;              // a start failure happened: unavailable from then on, until SetFound
 	bool bColdCache = false;
 	std::map<FString, SFakeToolExport> Exports;   // by NormalizePath of the source, as text
 	uint32 DelayMs = 0u;
-	bool bHolding = false;                 // the latch is closed (HoldExports)
-	uint64 Arrivals = 0u;                  // requests that reached the latch while it was closed, in order
-	uint64 Admitted = 0u;                  // ... the first Admitted of them may pass (ReleaseExports)
-	uint32 Held = 0u;                      // waiting at the latch now
+	bool bHolding = false;   // the latch is closed (HoldExports)
+	uint64 Arrivals = 0u;    // requests that reached the latch while it was closed, in order
+	uint64 Admitted = 0u;    // ... the first Admitted of them may pass (ReleaseExports)
+	uint32 Held = 0u;        // waiting at the latch now
 	std::filesystem::path MutatePath;
 	uint32 MutateRuns = 0u;
 	bool bNondeterministic = false;
@@ -150,22 +152,24 @@ private:
 	EFakeToolOutcome Outcome = EFakeToolOutcome::Exported;
 	uint32 OutcomeRuns = 0u;
 	bool bProcessRunning = false;
-	uint32 ProcessExports = 0u;            // exports the running process served
-	uint64 AbortGeneration = 0u;           // Abort bumps it: a delay that sees it change ends Cancelled
+	uint32 ProcessExports = 0u;    // exports the running process served
+	uint64 AbortGeneration = 0u;   // Abort bumps it: a delay that sees it change ends Cancelled
 	uint32 Starts = 0u;
 	uint32 Runs = 0u;
 	uint32 Locates = 0u;
-	uint32 ExportsMade = 0u;               // GetExports
-	uint32 Shutdowns = 0u;                 // GetShutdowns
-	uint32 ExportCounter = 0u;             // every export, for the nondeterministic byte
+	uint32 ExportsMade = 0u;     // GetExports
+	uint32 Shutdowns = 0u;       // GetShutdowns
+	uint32 ExportCounter = 0u;   // every export, for the nondeterministic byte
 	std::vector<assets::SToolRequest> Requests;
 };
+
 
 // The name, extension and value names of CFakeToolImporter.
 inline constexpr FStringLiteral FakeToolImporterName = "Test.FakeToolImporter";
 inline constexpr FStringLiteral FakeToolTranslateBuilderName = "Translate:Test.FakeToolImporter";
 inline constexpr FStringLiteral FakeToolLabelsValueName = "Labels";
 inline constexpr FStringLiteral FakeToolIntermediateValueName = "Intermediate";
+
 
 /**
  * The test Translate importer of a tool ("Fixtures"): ".faketool" files, frt.Raw records with no sub-entries (its Analyze
@@ -186,10 +190,18 @@ public:
 	// entry for the file's stat and settings: its labels wait for the Translate's export. Off by default.
 	void SetLabelsPending (bool bPending) { bLabelsPending.store(bPending, std::memory_order_release); }
 
-	[[nodiscard]] const assets::SImporterDesc& GetInfo () const noexcept override { return Desc; }
-	bool Analyze (const assets::SAnalyzeInput& In, const assets::SResolvedSettings& Settings, assets::SAnalyzeResult& Out) const override;
-	void GetBuilds (const assets::SAnalyzeResult& Analysis, std::vector<assets::SBuildRequest>& Out) const override;
-	assets::EBuildResult Translate (assets::IBuildContext& Context, const assets::SResolvedSettings& Settings, assets::SBuildOutputs& Out) const override;
+	[[nodiscard]] virtual const assets::SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	virtual bool Analyze (
+		const assets::SAnalyzeInput& In,
+		const assets::SResolvedSettings& Settings,
+		assets::SAnalyzeResult& Out) const override;
+	virtual void GetBuilds (
+		const assets::SAnalyzeResult& Analysis,
+		std::vector<assets::SBuildRequest>& Out) const override;
+	virtual assets::EBuildResult Translate (
+		assets::IBuildContext& Context,
+		const assets::SResolvedSettings& Settings,
+		assets::SBuildOutputs& Out) const override;
 
 private:
 	assets::SImporterDesc Desc {};

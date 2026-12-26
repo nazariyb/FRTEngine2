@@ -86,7 +86,8 @@ public:
 
 	[[nodiscard]] bool Set (const std::filesystem::path& UserData, const std::filesystem::path& Ddc) const
 	{
-		return platform::SetEnvironmentPath("FRT_USER_DATA_DIR", UserData) && platform::SetEnvironmentPath("FRT_DDC_DIR", Ddc);
+		return platform::SetEnvironmentPath("FRT_USER_DATA_DIR", UserData)
+			&& platform::SetEnvironmentPath("FRT_DDC_DIR", Ddc);
 	}
 
 private:
@@ -107,8 +108,9 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 		const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
 		constexpr FStringLiteral prefix = "Core-Test";
 		return FString(stem.View().RightChop(stem.StartsWith(prefix) ? prefix.Len() : stem.Len()));
-	} ();
-	const std::filesystem::path exe = platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
+	}();
+	const std::filesystem::path exe =
+		platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
 	ASSERT_TRUE(std::filesystem::exists(exe)) << FString::FromPath(exe).CStr();
 	const std::filesystem::path dir = std::filesystem::temp_directory_path()
 		/ FString::Format("FRT Кукінг AssetTool 烹饪 {}", platform::GetCurrentProcessId()).ToPath();
@@ -118,16 +120,21 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
 	ASSERT_TRUE(std::filesystem::create_directories(project / "Content" / "Bin", ec));
 	const std::filesystem::path projectFile = project / "CookVerb.frtproject";
-	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=CookVerb\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+	ASSERT_TRUE(platform::WriteFileText(
+		projectFile,
+		FString::Format("[Project]\nName=CookVerb\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
 	test::meta::WriteCurrentMigrations(project);
-	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n"));
-	ASSERT_TRUE(platform::WriteFileText(project / "Content" / "Bin" / FStringView("Шрифт.bin").ToPath(), "glyphs glyphs glyphs"));
+	ASSERT_TRUE(platform::WriteFileText(
+		project / "Config" / "Assets.yml", "FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n"));
+	ASSERT_TRUE(platform::WriteFileText(
+		project / "Content" / "Bin" / FStringView("Шрифт.bin").ToPath(), "glyphs glyphs glyphs"));
 	// Its meta, as new-meta would write it: a file without one is META001, an error that fails the cook.
 	SAssetMeta meta;
 	meta.Guid = SGuid::Parse("c6b15e0a9d2f4c7ea1b3d5f7092c4e6a").value_or(SGuid {});
 	FString metaText;
 	ASSERT_TRUE(EmitMeta(meta, metaText));
-	ASSERT_TRUE(platform::WriteFileText(project / "Content" / "Bin" / FStringView("Шрифт.bin.meta").ToPath(), metaText));
+	ASSERT_TRUE(
+		platform::WriteFileText(project / "Content" / "Bin" / FStringView("Шрифт.bin.meta").ToPath(), metaText));
 	ASSERT_TRUE(environment.Set(dir / "UserData", dir / FStringView("Кеш DDC").ToPath()));
 	const ETarget target = GetCurrentTarget();
 	const FStringView targetName = GetTargetDesc(target).Name;
@@ -140,9 +147,12 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 
 	const test::SProcessResult cook = run({ "cook", "--json" });
 	EXPECT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"succeeded\":true", targetName))) << cook.Output.CStr();
+	EXPECT_TRUE(
+		cook.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"succeeded\":true", targetName)))
+		<< cook.Output.CStr();
 	const std::filesystem::path cooked = GetCookedDir(project, target);
-	const std::optional<FString> sources = platform::ReadFileText(cooked / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
+	const std::optional<FString> sources =
+		platform::ReadFileText(cooked / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
 	ASSERT_TRUE(sources.has_value());
 	EXPECT_TRUE(sources->Contains("/Project/Bin/Шрифт.bin\n")) << sources->CStr();
 
@@ -154,30 +164,38 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	{
 		deep.Append("д");
 	}
-	const std::filesystem::path leftover = verifyDir / "A" / "DDC" / deep.ToPath() / FStringView("Залишок.val").ToPath();
+	const std::filesystem::path leftover =
+		verifyDir / "A" / "DDC" / deep.ToPath() / FStringView("Залишок.val").ToPath();
 	ASSERT_GE(leftover.native().size(), 260u) << "the premise: past MAX_PATH";
 	ASSERT_TRUE(platform::WriteFileBytes(leftover, FStringView("stale").AsBytes()));
 	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });
 	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
-	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
+	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0"))
+		<< verify.Output.CStr();
 	EXPECT_FALSE(platform::Stat(verifyDir).has_value()) << "a verify that matched leaves nothing";
 
 	const test::SProcessResult why = run({ "why", "/Project/Bin/Шрифт.bin", "--json" });
 	EXPECT_EQ(why.ExitCode, 0) << why.Output.CStr() << why.Errors.CStr();
-	EXPECT_TRUE(why.Output.Contains("\"kind\":\"step\"") && why.Output.Contains("\"builder\":\"Raw\"")) << why.Output.CStr();
-	EXPECT_TRUE(why.Output.Contains("\"state\":\"cooked\",\"chain\":\"AllIncluded → /Project/Bin/Шрифт.bin (cook rule: default)\"")) << why.Output.CStr();
+	EXPECT_TRUE(why.Output.Contains("\"kind\":\"step\"") && why.Output.Contains("\"builder\":\"Raw\""))
+		<< why.Output.CStr();
+	EXPECT_TRUE(why.Output.Contains(
+		"\"state\":\"cooked\",\"chain\":\"AllIncluded → /Project/Bin/Шрифт.bin (cook rule: default)\""))
+		<< why.Output.CStr();
 
 	const test::SProcessResult size = run({ "size", "--json", "--top=2" });
 	EXPECT_EQ(size.ExitCode, 0) << size.Output.CStr() << size.Errors.CStr();
-	EXPECT_TRUE(size.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"assets\":5", targetName))) << "the project's file and the engine's four fonts"
-		<< size.Output.CStr();
-	EXPECT_TRUE(size.Output.Contains(FString::Format("{{\"kind\":\"registrySection\",\"target\":\"{}\",\"section\":\"RECORDS\",\"entries\":5,\"bytes\":", targetName)))
+	EXPECT_TRUE(size.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"assets\":5", targetName)))
+		<< "the project's file and the engine's four fonts" << size.Output.CStr();
+	EXPECT_TRUE(size.Output.Contains(FString::Format(
+		"{{\"kind\":\"registrySection\",\"target\":\"{}\",\"section\":\"RECORDS\",\"entries\":5,\"bytes\":",
+		targetName)))
 		<< size.Output.CStr();
 
 	const std::vector<FString> chunks = [&] ()
 	{
 		std::vector<FString> files;
-		for (std::filesystem::recursive_directory_iterator it(cooked / "Content" / "Chunks", ec), end; !ec && it != end; it.increment(ec))
+		for (std::filesystem::recursive_directory_iterator it(cooked / "Content" / "Chunks", ec), end; !ec && it != end;
+			it.increment(ec))
 		{
 			if (it->is_regular_file(ec))
 			{
@@ -185,16 +203,18 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 			}
 		}
 		return files;
-	} ();
+	}();
 	ASSERT_EQ(chunks.size(), 5u);
 	const test::SProcessResult dumpChunk = run({ "dump", "chunk", chunks[0], "--json" });
 	EXPECT_EQ(dumpChunk.ExitCode, 0) << dumpChunk.Output.CStr() << dumpChunk.Errors.CStr();
 	EXPECT_TRUE(dumpChunk.Output.Contains("\"kind\":\"chunk\",\"index\":1")) << dumpChunk.Output.CStr();
 	EXPECT_FALSE(dumpChunk.Output.Contains("\"hashMatches\":false")) << dumpChunk.Output.CStr();
 
-	const test::SProcessResult dumpRegistry = run({ "dump", "cooked-registry", FString::FromPath(cooked / "Content" / CookedRegistryFileName.ToPath()) });
+	const test::SProcessResult dumpRegistry =
+		run({ "dump", "cooked-registry", FString::FromPath(cooked / "Content" / CookedRegistryFileName.ToPath()) });
 	EXPECT_EQ(dumpRegistry.ExitCode, 0) << dumpRegistry.Output.CStr() << dumpRegistry.Errors.CStr();
-	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 3, target {}", targetName))) << dumpRegistry.Output.CStr();
+	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 3, target {}", targetName)))
+		<< dumpRegistry.Output.CStr();
 	EXPECT_TRUE(dumpRegistry.Output.Contains("this executable mounts it")) << dumpRegistry.Output.CStr();
 #endif
 }
@@ -214,7 +234,9 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	const CScopedCookVerbEnvironment environment(dir);
 	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
 	const std::filesystem::path projectFile = project / "CookMaterial.frtproject";
-	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=CookMaterial\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+	ASSERT_TRUE(platform::WriteFileText(
+		projectFile,
+		FString::Format("[Project]\nName=CookMaterial\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
 	test::meta::WriteCurrentMigrations(project);
 	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\n"));
 	constexpr const char* textureGuid = "7c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f";
@@ -226,17 +248,21 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 		const std::filesystem::path file = project / "Content" / MountPath.RightChop(9u).ToPath();
 		std::filesystem::path meta = file;
 		meta += ".meta";
-		return platform::WriteFileBytes(file, Bytes) && platform::WriteFileText(meta, FString::Format("FormatVersion: 1\nGuid: {}\n", Guid));
+		return platform::WriteFileBytes(file, Bytes)
+			&& platform::WriteFileText(meta, FString::Format("FormatVersion: 1\nGuid: {}\n", Guid));
 	};
 	// A 2x2 uncompressed 32-bit TGA, rows top to bottom (BGRA texels), which the Texture builder decodes and builds (M8):
 	// its two mips (2x2, 1x1) are its Tail, one bulk chunk.
-	const std::vector<uint8> tga = { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28,
-		0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70, 0x80, 0x90, 0xFF, 0xA0, 0xB0, 0xC0, 0xFF };
+	const std::vector<uint8> tga = {
+		0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28, 0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70,
+		0x80, 0x90, 0xFF, 0xA0, 0xB0, 0xC0, 0xFF
+	};
 	ASSERT_TRUE(write(texturePath, textureGuid, tga));
 	// A copy of it under another name and GUID, which nothing references: cooked as its own asset, its values the same bytes
 	// as the first one's (a texture's Header names no id), so size --ddc counts them once.
 	ASSERT_TRUE(write("/Project/Текстури/Копія.tga", "9e3f4a5b6c7d4e8f9a0b1c2d3e4f5a6b", tga));
-	const FString material = FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\nroughness: 0.5\n",
+	const FString material = FString::Format(
+		"$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\nroughness: 0.5\n",
 		textureGuid, texturePath);
 	ASSERT_TRUE(write(materialPath, materialGuid, material.View().AsBytes()));
 	ASSERT_TRUE(environment.Set(dir / "UserData", dir / FStringView("Кеш DDC").ToPath()));
@@ -255,11 +281,14 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	// dump asset: the mask by the decided leaves' key paths (albedo.texture, roughness: bits 1 and 3), then the document.
 	const test::SProcessResult dumped = run({ "dump", "asset", FString(materialPath) });
 	EXPECT_EQ(dumped.ExitCode, 0) << dumped.Output.CStr() << dumped.Errors.CStr();
-	EXPECT_TRUE(dumped.Output.Contains("\n    present mask 000000000000000a: albedo.texture, roughness\n")) << dumped.Output.CStr();
+	EXPECT_TRUE(dumped.Output.Contains("\n    present mask 000000000000000a: albedo.texture, roughness\n"))
+		<< dumped.Output.CStr();
 	EXPECT_TRUE(dumped.Output.Contains("\n    payload as a document:\n")) << dumped.Output.CStr();
-	EXPECT_TRUE(dumped.Output.Contains(FString::Format("$asset: {}", textureGuid).View())) << "the texture by its GUID: " << dumped.Output.CStr();
+	EXPECT_TRUE(dumped.Output.Contains(FString::Format("$asset: {}", textureGuid).View()))
+		<< "the texture by its GUID: " << dumped.Output.CStr();
 	EXPECT_TRUE(dumped.Output.Contains("\n      roughness: 0.5\n")) << dumped.Output.CStr();
-	EXPECT_FALSE(dumped.Output.Contains("    payload: ")) << "the payload is read and written: " << dumped.Output.CStr();
+	EXPECT_FALSE(dumped.Output.Contains("    payload: "))
+		<< "the payload is read and written: " << dumped.Output.CStr();
 
 	// The texture is built and cooked for a target with a renderer; for Win64-Headless (a *-Headless Core-Test's AssetTool)
 	// it has no build, and the cook excludes it (M8 decision 29).
@@ -272,14 +301,21 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	if (bRhi)
 	{
 		EXPECT_EQ(texture.ExitCode, 0) << texture.Output.CStr() << texture.Errors.CStr();
-		EXPECT_TRUE(texture.Output.Contains("\n    container 1, type version 1, byte order 0, type id ")) << texture.Output.CStr();
-		EXPECT_TRUE(texture.Output.Contains("(frt.Texture), schema 0000000000000000, layout 0000000000000000, 0 import(s), 1 bulk value(s), "))
+		EXPECT_TRUE(texture.Output.Contains("\n    container 1, type version 1, byte order 0, type id "))
 			<< texture.Output.CStr();
-		EXPECT_TRUE(texture.Output.Contains("\n    bulk 1: kind 1, destination 2, flags 0, 516 raw bytes\n")) << texture.Output.CStr();
-		EXPECT_TRUE(texture.Output.Contains("\n    texture: Rgba8Unorm 2x2, Srgb, 2 mip(s), mean colour ")) << texture.Output.CStr();
-		EXPECT_TRUE(texture.Output.Contains("tight 20 bytes, footprint 516 bytes, 1 chunk(s)\n")) << texture.Output.CStr();
-		EXPECT_TRUE(texture.Output.Contains("\n    mip 0: 2x2, row pitch 256, 2 rows, chunk 1 (Tail) at 0\n")) << texture.Output.CStr();
-		EXPECT_TRUE(texture.Output.Contains("\n    mip 1: 1x1, row pitch 256, 1 rows, chunk 1 (Tail) at 512\n")) << texture.Output.CStr();
+		EXPECT_TRUE(texture.Output.Contains(
+			"(frt.Texture), schema 0000000000000000, layout 0000000000000000, 0 import(s), 1 bulk value(s), "))
+			<< texture.Output.CStr();
+		EXPECT_TRUE(texture.Output.Contains("\n    bulk 1: kind 1, destination 2, flags 0, 516 raw bytes\n"))
+			<< texture.Output.CStr();
+		EXPECT_TRUE(texture.Output.Contains("\n    texture: Rgba8Unorm 2x2, Srgb, 2 mip(s), mean colour "))
+			<< texture.Output.CStr();
+		EXPECT_TRUE(texture.Output.Contains("tight 20 bytes, footprint 516 bytes, 1 chunk(s)\n"))
+			<< texture.Output.CStr();
+		EXPECT_TRUE(texture.Output.Contains("\n    mip 0: 2x2, row pitch 256, 2 rows, chunk 1 (Tail) at 0\n"))
+			<< texture.Output.CStr();
+		EXPECT_TRUE(texture.Output.Contains("\n    mip 1: 1x1, row pitch 256, 1 rows, chunk 1 (Tail) at 512\n"))
+			<< texture.Output.CStr();
 		EXPECT_FALSE(texture.Output.Contains("MISMATCH")) << texture.Output.CStr();
 	}
 	else
@@ -291,36 +327,51 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	// cook: the material and, with a renderer, the texture cooked.
 	const test::SProcessResult cook = run({ "cook", "--json" });
 	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("\"excluded\":0,") : FStringView("\"excluded\":2,"))) << cook.Output.CStr();
+	EXPECT_TRUE(cook.Output.Contains(bRhi ? FStringView("\"excluded\":0,") : FStringView("\"excluded\":2,")))
+		<< cook.Output.CStr();
 	const std::filesystem::path content = GetCookedDir(project, target) / "Content";
 
 	// dump cooked-registry: the texture is a cooked record with its chunks (none for Win64-Headless), as text and as --json.
 	const FString registryFile = FString::FromPath(content / CookedRegistryFileName.ToPath());
 	const test::SProcessResult dumpText = run({ "dump", "cooked-registry", registryFile });
 	EXPECT_EQ(dumpText.ExitCode, 0) << dumpText.Output.CStr() << dumpText.Errors.CStr();
-	EXPECT_TRUE(dumpText.Output.Contains("  frt.Material: 1 assets\n      columns $Name:Name")) << dumpText.Output.CStr();
-	EXPECT_EQ(dumpText.Output.Contains(FString::Format("{:016x} {{{}}} frt.Texture frt.Texture chunk 0 flags 0 name {}\n", textureId.Value,
-		SGuid::Parse(textureGuid).value_or(SGuid {}).ToString(), texturePath).View()), bRhi) << dumpText.Output.CStr();
-	EXPECT_TRUE(dumpText.Output.Contains(FString::Format("{:016x} {{{}}} frt.Material frt.Material chunk 0 flags 0 name {}\n", materialId.Value,
-		SGuid::Parse(materialGuid).value_or(SGuid {}).ToString(), materialPath).View())) << dumpText.Output.CStr();
+	EXPECT_TRUE(dumpText.Output.Contains("  frt.Material: 1 assets\n      columns $Name:Name"))
+		<< dumpText.Output.CStr();
+	EXPECT_EQ(
+		dumpText.Output.Contains(FString::Format(
+			"{:016x} {{{}}} frt.Texture frt.Texture chunk 0 flags 0 name {}\n", textureId.Value,
+			SGuid::Parse(textureGuid).value_or(SGuid {}).ToString(), texturePath).View()),
+		bRhi)
+		<< dumpText.Output.CStr();
+	EXPECT_TRUE(dumpText.Output.Contains(FString::Format(
+		"{:016x} {{{}}} frt.Material frt.Material chunk 0 flags 0 name {}\n", materialId.Value,
+		SGuid::Parse(materialGuid).value_or(SGuid {}).ToString(), materialPath).View()))
+		<< dumpText.Output.CStr();
 	const test::SProcessResult dumpJson = run({ "dump", "cooked-registry", registryFile, "--json" });
 	EXPECT_EQ(dumpJson.ExitCode, 0) << dumpJson.Output.CStr() << dumpJson.Errors.CStr();
-	EXPECT_EQ(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":2}}", texturePath).View()), bRhi) << dumpJson.Output.CStr();
-	EXPECT_TRUE(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":1}}", materialPath).View())) << dumpJson.Output.CStr();
+	EXPECT_EQ(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":2}}", texturePath).View()), bRhi)
+		<< dumpJson.Output.CStr();
+	EXPECT_TRUE(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":1}}", materialPath).View()))
+		<< dumpJson.Output.CStr();
 
 	// dump chunk of the material's chunk file: the same mask and document, read against the cooked registry beside it; of
 	// the texture's, the same header and mip table as dump asset printed, each chunk matching its hash.
-	const test::SProcessResult chunk = run({ "dump", "chunk", FString::FromPath(content / GetLooseChunkPath(materialId).ToPath()) });
+	const test::SProcessResult chunk =
+		run({ "dump", "chunk", FString::FromPath(content / GetLooseChunkPath(materialId).ToPath()) });
 	EXPECT_EQ(chunk.ExitCode, 0) << chunk.Output.CStr() << chunk.Errors.CStr();
-	EXPECT_TRUE(chunk.Output.Contains("\n    present mask 000000000000000a: albedo.texture, roughness\n")) << chunk.Output.CStr();
+	EXPECT_TRUE(chunk.Output.Contains("\n    present mask 000000000000000a: albedo.texture, roughness\n"))
+		<< chunk.Output.CStr();
 	EXPECT_TRUE(chunk.Output.Contains(FString::Format("$asset: {}", textureGuid).View())) << chunk.Output.CStr();
 	EXPECT_TRUE(chunk.Output.Contains("\n      roughness: 0.5\n")) << chunk.Output.CStr();
 	if (bRhi)
 	{
-		const test::SProcessResult textureChunk = run({ "dump", "chunk", FString::FromPath(content / GetLooseChunkPath(textureId).ToPath()) });
+		const test::SProcessResult textureChunk =
+			run({ "dump", "chunk", FString::FromPath(content / GetLooseChunkPath(textureId).ToPath()) });
 		EXPECT_EQ(textureChunk.ExitCode, 0) << textureChunk.Output.CStr() << textureChunk.Errors.CStr();
-		EXPECT_TRUE(textureChunk.Output.Contains("\n    texture: Rgba8Unorm 2x2, Srgb, 2 mip(s), mean colour ")) << textureChunk.Output.CStr();
-		EXPECT_TRUE(textureChunk.Output.Contains("\n    mip 1: 1x1, row pitch 256, 1 rows, chunk 1 (Tail) at 512\n")) << textureChunk.Output.CStr();
+		EXPECT_TRUE(textureChunk.Output.Contains("\n    texture: Rgba8Unorm 2x2, Srgb, 2 mip(s), mean colour "))
+			<< textureChunk.Output.CStr();
+		EXPECT_TRUE(textureChunk.Output.Contains("\n    mip 1: 1x1, row pitch 256, 1 rows, chunk 1 (Tail) at 512\n"))
+			<< textureChunk.Output.CStr();
 		EXPECT_TRUE(textureChunk.Output.Contains("  chunk 1: ")) << textureChunk.Output.CStr();
 		EXPECT_FALSE(textureChunk.Output.Contains("MISMATCH")) << textureChunk.Output.CStr();
 	}
@@ -329,11 +380,14 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	// 2's package-side check): the material's Header, with a renderer the texture's Header and Tail, and the engine's fonts.
 	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });
 	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
-	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
+	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0"))
+		<< verify.Output.CStr();
 	// Every cooked asset and every chunk of it, counted exactly (a check that skipped the textures, or read only Headers,
 	// would count fewer): with a renderer the material (1 chunk), the two textures (Header and Tail each: 4) and the four
 	// fonts (Header and Data each: 8), 7 assets and 13 chunks; for Win64-Headless the material and the fonts, 5 and 9.
-	const FStringView checked = bRhi ? FStringView("\"assetsChecked\":7,\"chunksChecked\":13,") : FStringView("\"assetsChecked\":5,\"chunksChecked\":9,");
+	const FStringView checked = bRhi
+		? FStringView("\"assetsChecked\":7,\"chunksChecked\":13,")
+		: FStringView("\"assetsChecked\":5,\"chunksChecked\":9,");
 	EXPECT_TRUE(verify.Output.Contains(checked)) << verify.Output.CStr();
 
 	// size --ddc (M8 decision 30): the values the project's BuildState points at, by asset type, each once by its raw hash -
@@ -342,10 +396,14 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	// so their steps are in its BuildState.
 	const test::SProcessResult ddc = run({ "size", "--ddc", "--json" });
 	EXPECT_EQ(ddc.ExitCode, 0) << ddc.Output.CStr() << ddc.Errors.CStr();
-	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Material\",\"values\":1,")) << ddc.Output.CStr();
-	EXPECT_EQ(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Texture\",\"values\":2,"), bRhi) << "each value once" << ddc.Output.CStr();
-	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Raw\",\"values\":8,")) << ddc.Output.CStr();
-	EXPECT_TRUE(ddc.Output.Contains(bRhi ? FStringView("\"steps\":7,\"values\":11,") : FStringView("\"steps\":5,\"values\":9,")))
+	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Material\",\"values\":1,"))
+		<< ddc.Output.CStr();
+	EXPECT_EQ(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Texture\",\"values\":2,"), bRhi)
+		<< "each value once" << ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Raw\",\"values\":8,"))
+		<< ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains(
+		bRhi ? FStringView("\"steps\":7,\"values\":11,") : FStringView("\"steps\":5,\"values\":9,")))
 		<< "the total: " << ddc.Output.CStr();
 	EXPECT_EQ(run({ "size", "--ddc", "--top=2" }).ExitCode, 2) << "--ddc takes no --top";
 #endif

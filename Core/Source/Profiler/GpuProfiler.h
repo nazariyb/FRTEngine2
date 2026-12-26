@@ -14,6 +14,7 @@ class CDevice;
 class CLiveNvrhiObjects;
 }
 
+
 namespace frt::profiler
 {
 // Names are literals (FStringLiteral): they are read frames after the scope was recorded.
@@ -80,6 +81,7 @@ public:
 private:
 	void ReadbackFrame (uint32 FrameSlot);
 
+
 	struct SFrameData
 	{
 		TArray<FStringLiteral> ScopeNames;
@@ -88,6 +90,7 @@ private:
 		uint32 ScopeCount = 0u;
 		bool bSubmitted = false;
 	};
+
 
 	// Slot-major: Queries[Slot x MaxScopesPerFrame + Scope].
 	TArray<nvrhi::TimerQueryHandle> Queries;

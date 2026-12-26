@@ -17,7 +17,8 @@ FString ToDisplayText (FStringView OnDiskSpelling)
 	for (uint32 i = 0u; i < length;)
 	{
 		const auto byte = [&OnDiskSpelling] (uint32 Index) { return static_cast<uint8>(OnDiskSpelling[Index]); };
-		if (byte(i) == 0xEDu && i + 2u < length && byte(i + 1u) >= 0xA0u && byte(i + 1u) <= 0xBFu && byte(i + 2u) >= 0x80u && byte(i + 2u) <= 0xBFu)
+		if (byte(i) == 0xEDu && i + 2u < length && byte(i + 1u) >= 0xA0u && byte(i + 1u) <= 0xBFu
+			&& byte(i + 2u) >= 0x80u && byte(i + 2u) <= 0xBFu)
 		{
 			text.AppendCodePoint(U'\xFFFD');
 			i += 3u;

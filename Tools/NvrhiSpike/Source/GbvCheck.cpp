@@ -22,12 +22,14 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
 {
 constexpr uint32_t kTextureSize = 64u;
 constexpr uint32_t kBufferCount = 256u;
+
 
 struct SGbvMessage
 {
@@ -36,12 +38,17 @@ struct SGbvMessage
 	std::string Text;
 };
 
+
 // Collects the debug layer's warnings and errors while the probes run. The debug layer may call it from a thread
 // of its own.
 class CGbvCapture
 {
 public:
-	static void __stdcall OnMessage (D3D12_MESSAGE_CATEGORY Category, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id, LPCSTR Description,
+	static void __stdcall OnMessage (
+		D3D12_MESSAGE_CATEGORY Category,
+		D3D12_MESSAGE_SEVERITY Severity,
+		D3D12_MESSAGE_ID Id,
+		LPCSTR Description,
 		void* Context);
 
 	size_t Count ();
@@ -52,9 +59,16 @@ private:
 	std::vector<SGbvMessage> Messages;
 };
 
-void __stdcall CGbvCapture::OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id, LPCSTR Description, void* Context)
+
+void __stdcall CGbvCapture::OnMessage (
+	D3D12_MESSAGE_CATEGORY,
+	D3D12_MESSAGE_SEVERITY Severity,
+	D3D12_MESSAGE_ID Id,
+	LPCSTR Description,
+	void* Context)
 {
-	if (Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION && Severity != D3D12_MESSAGE_SEVERITY_ERROR && Severity != D3D12_MESSAGE_SEVERITY_WARNING)
+	if (Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION && Severity != D3D12_MESSAGE_SEVERITY_ERROR
+		&& Severity != D3D12_MESSAGE_SEVERITY_WARNING)
 	{
 		return;
 	}
@@ -86,7 +100,11 @@ void ExecuteAndWait (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList)
 
 // Runs the probe's list, then an empty one, and gives the debug layer time to report: until the first message
 // arrives and a little after it when one is expected, a fixed while otherwise.
-std::vector<SGbvMessage> RunProbe (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList, CGbvCapture& Capture, bool bExpectMessages)
+std::vector<SGbvMessage> RunProbe (
+	nvrhi::IDevice* Device,
+	nvrhi::ICommandList* CommandList,
+	CGbvCapture& Capture,
+	bool bExpectMessages)
 {
 	ExecuteAndWait(Device, CommandList);
 	nvrhi::CommandListHandle empty = Device->createCommandList();
@@ -116,14 +134,20 @@ uint32_t CountNaming (const std::vector<SGbvMessage>& Messages, const char* Name
 	return count;
 }
 
+
 struct SProbePass
 {
 	nvrhi::BindingLayoutHandle Layout;
 	nvrhi::ComputePipelineHandle Pipeline;
 };
 
-SProbePass CreateProbePass (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, const wchar_t* EntryPoint,
-	const nvrhi::BindingLayoutItem& Item, std::string& OutErrors)
+
+SProbePass CreateProbePass (
+	nvrhi::IDevice* Device,
+	const std::filesystem::path& ShaderDir,
+	const wchar_t* EntryPoint,
+	const nvrhi::BindingLayoutItem& Item,
+	std::string& OutErrors)
 {
 	SProbePass pass;
 	std::vector<uint8_t> dxil;
@@ -133,8 +157,8 @@ SProbePass CreateProbePass (nvrhi::IDevice* Device, const std::filesystem::path&
 	}
 	char entry[32] = {};
 	WideCharToMultiByte(CP_UTF8, 0, EntryPoint, -1, entry, int(sizeof(entry)), nullptr, nullptr);
-	nvrhi::ShaderHandle shader = Device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName(entry),
-		dxil.data(), dxil.size());
+	nvrhi::ShaderHandle shader = Device->createShader(
+		nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName(entry), dxil.data(), dxil.size());
 	nvrhi::BindingLayoutDesc layoutDesc;
 	layoutDesc.setVisibility(nvrhi::ShaderType::Compute).addItem(Item);
 	pass.Layout = Device->createBindingLayout(layoutDesc);
@@ -147,6 +171,7 @@ SProbePass CreateProbePass (nvrhi::IDevice* Device, const std::filesystem::path&
 	return pass;
 }
 }
+
 
 void TestGbvCoverage (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, CReport& Report)
 {
@@ -165,11 +190,17 @@ void TestGbvCoverage (nvrhi::IDevice* Device, const std::filesystem::path& Shade
 	}
 
 	std::string errors;
-	const SProbePass texturePass = CreateProbePass(Device, ShaderDir, L"WriteTexture", nvrhi::BindingLayoutItem::Texture_UAV(0u), errors);
-	const SProbePass bufferPass = CreateProbePass(Device, ShaderDir, L"WriteBuffer", nvrhi::BindingLayoutItem::StructuredBuffer_UAV(1u), errors);
+	const SProbePass texturePass =
+		CreateProbePass(Device, ShaderDir, L"WriteTexture", nvrhi::BindingLayoutItem::Texture_UAV(0u), errors);
+	const SProbePass bufferPass =
+		CreateProbePass(Device, ShaderDir, L"WriteBuffer", nvrhi::BindingLayoutItem::StructuredBuffer_UAV(1u), errors);
 	nvrhi::TextureDesc textureDesc;
-	textureDesc.setWidth(kTextureSize).setHeight(kTextureSize).setFormat(nvrhi::Format::RGBA8_UNORM).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::Common).setDebugName("GbvProbeTexture");
+	textureDesc.setWidth(kTextureSize)
+		.setHeight(kTextureSize)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setDebugName("GbvProbeTexture");
 	nvrhi::TextureHandle texture = Device->createTexture(textureDesc);
 	nvrhi::BufferDesc bufferDesc;
 	bufferDesc.byteSize = kBufferCount * sizeof(uint32_t);
@@ -183,19 +214,22 @@ void TestGbvCoverage (nvrhi::IDevice* Device, const std::filesystem::path& Shade
 		Report.Check(false, "GBV coverage (R21): probe pipelines and resources created %s", errors.c_str());
 		return;
 	}
-	nvrhi::BindingSetHandle textureSet = Device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::Texture_UAV(0u, texture)),
-		texturePass.Layout);
-	nvrhi::BindingSetHandle bufferSet = Device->createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1u, buffer)),
-		bufferPass.Layout);
+	nvrhi::BindingSetHandle textureSet = Device->createBindingSet(
+		nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::Texture_UAV(0u, texture)), texturePass.Layout);
+	nvrhi::BindingSetHandle bufferSet = Device->createBindingSet(
+		nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(1u, buffer)), bufferPass.Layout);
 
 	CGbvCapture capture;
 	DWORD cookie = 0u;
-	if (FAILED(infoQueue->RegisterMessageCallback(&CGbvCapture::OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, &capture, &cookie)))
+	if (FAILED(infoQueue->RegisterMessageCallback(
+		&CGbvCapture::OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, &capture, &cookie)))
 	{
 		Report.Check(false, "GBV coverage (R21): a message callback of its own registered");
 		return;
 	}
-	D3D12_MESSAGE_SEVERITY denied[] = { D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING };
+	D3D12_MESSAGE_SEVERITY denied[] = {
+		D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING
+	};
 	D3D12_INFO_QUEUE_FILTER filter = {};
 	filter.DenyList.NumSeverities = UINT(sizeof(denied) / sizeof(denied[0]));
 	filter.DenyList.pSeverityList = denied;
@@ -234,13 +268,19 @@ void TestGbvCoverage (nvrhi::IDevice* Device, const std::filesystem::path& Shade
 	std::string firstTexture, firstBuffer;
 	const uint32_t textureNamed = CountNaming(textureMessages, "GbvProbeTexture", firstTexture);
 	CountNaming(bufferMessages, "GbvProbeBuffer", firstBuffer);
-	Report.Info("GBV coverage (R21): the texture probe's first message: %s", textureMessages.empty() ? "none" : firstTexture.c_str());
-	Report.Check(!textureMessages.empty() && textureNamed == textureMessages.size(),
+	Report.Info(
+		"GBV coverage (R21): the texture probe's first message: %s",
+		textureMessages.empty() ? "none" : firstTexture.c_str());
+	Report.Check(
+		!textureMessages.empty() && textureNamed == textureMessages.size(),
 		"GBV coverage (R21): a texture written as a UAV right after a barrier to COPY_SOURCE in the same list is reported by GBV "
-		"(%zu messages, %u naming the texture)", textureMessages.size(), textureNamed);
-	Report.Check(bufferMessages.empty(),
+		"(%zu messages, %u naming the texture)",
+		textureMessages.size(), textureNamed);
+	Report.Check(
+		bufferMessages.empty(),
 		"GBV coverage (R21): a structured buffer written as a UAV right after a barrier to COPY_SOURCE in the same list is not reported: "
-		"GBV does not check buffer states (%zu messages%s%s)", bufferMessages.size(), bufferMessages.empty() ? "" : ", the first: ",
-		bufferMessages.empty() ? "" : firstBuffer.c_str());
+		"GBV does not check buffer states (%zu messages%s%s)",
+		bufferMessages.size(),
+		bufferMessages.empty() ? "" : ", the first: ", bufferMessages.empty() ? "" : firstBuffer.c_str());
 }
 }

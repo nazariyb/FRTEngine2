@@ -30,14 +30,15 @@ struct SResolved
 	FString Relative;
 };
 
+
 // MountPath in a mount of the writer's owner root.
 [[nodiscard]] std::optional<SResolved> ResolveIn (const CAssetWriter& Writer, FStringView MountPath)
 {
 	const CMountTable* mounts = Writer.GetMounts();
 	FStringView mountName;
 	FStringView relative;
-	if (mounts == nullptr || !IsWellFormedMountPath(MountPath) || !SplitMountPath(MountPath, mountName, relative) || relative.IsEmpty()
-		|| Writer.FindProvider(MountPath) == nullptr)
+	if (mounts == nullptr || !IsWellFormedMountPath(MountPath) || !SplitMountPath(MountPath, mountName, relative)
+		|| relative.IsEmpty() || Writer.FindProvider(MountPath) == nullptr)
 	{
 		return std::nullopt;
 	}
@@ -53,7 +54,12 @@ struct SResolved
 	return resolved;
 }
 
-[[nodiscard]] SDiagnostic MakeProblem (const CAssetWriter& Writer, ESeverity Severity, uint32 Code, FStringView Subject, FString Message)
+[[nodiscard]] SDiagnostic MakeProblem (
+	const CAssetWriter& Writer,
+	ESeverity Severity,
+	uint32 Code,
+	FStringView Subject,
+	FString Message)
 {
 	SDiagnostic problem;
 	problem.Severity = Severity;
@@ -81,6 +87,7 @@ struct SResolved
 	return path;
 }
 
+
 /**
  * The folders one plan looks into, each listed once and kept by folded name: a folder move of N assets lists each folder
  * once, not twice per asset. Nothing changes on disk while a plan is made, so a listing stays true for the whole plan.
@@ -93,6 +100,8 @@ public:
 		FString Name;
 		platform::SFileIdentity Identity;
 	};
+
+
 	using FEntries = std::unordered_multimap<FString, SEntry>;   // folded name -> the files so named (directories left out)
 
 	[[nodiscard]] const FEntries& Get (const std::filesystem::path& Folder)
@@ -106,7 +115,8 @@ public:
 			{
 				if (!Entry.Stat.bDirectory)
 				{
-					entries.emplace(FString(Entry.Name).FoldCase(), SEntry { FString(Entry.Name), Entry.Stat.Identity });
+					entries.emplace(
+						FString(Entry.Name).FoldCase(), SEntry { FString(Entry.Name), Entry.Stat.Identity });
 				}
 			});
 			found = Folders.emplace(key, std::move(entries)).first;
@@ -118,11 +128,15 @@ private:
 	std::unordered_map<FString, FEntries> Folders;
 };
 
+
 /**
  * The file named Leaf in Folder as the folder spells it: Leaf byte-exact first, else one equal under the portable fold
  * (the first in byte order when a case-sensitive folder holds several).
  */
-[[nodiscard]] std::optional<FString> FindSpelling (CFolderListings& Listings, const std::filesystem::path& Folder, FStringView Leaf)
+[[nodiscard]] std::optional<FString> FindSpelling (
+	CFolderListings& Listings,
+	const std::filesystem::path& Folder,
+	FStringView Leaf)
 {
 	const auto [begin, end] = Listings.Get(Folder).equal_range(FString(Leaf).FoldCase());
 	std::optional<FString> found;
@@ -132,7 +146,8 @@ private:
 		{
 			return entry->second.Name;
 		}
-		if (!found.has_value() || std::ranges::lexicographical_compare(entry->second.Name.View().AsBytes(), found->View().AsBytes()))
+		if (!found.has_value()
+			|| std::ranges::lexicographical_compare(entry->second.Name.View().AsBytes(), found->View().AsBytes()))
 		{
 			found = entry->second.Name;
 		}
@@ -145,9 +160,13 @@ private:
  * ("Rock.PNG.meta", META006), which a move or delete must carry along all the same. A case-sensitive folder can hold
  * both; the exact one is the pair then.
  */
-[[nodiscard]] std::optional<FString> FindMetaSpelling (CFolderListings& Listings, FStringView SourceMountPath, const std::filesystem::path& SourceAbsolute)
+[[nodiscard]] std::optional<FString> FindMetaSpelling (
+	CFolderListings& Listings,
+	FStringView SourceMountPath,
+	const std::filesystem::path& SourceAbsolute)
 {
-	const std::optional<FString> name = FindSpelling(Listings, SourceAbsolute.parent_path(), GetMetaPath(GetMountPathLeaf(SourceMountPath)));
+	const std::optional<FString> name =
+		FindSpelling(Listings, SourceAbsolute.parent_path(), GetMetaPath(GetMountPathLeaf(SourceMountPath)));
 	if (!name.has_value())
 	{
 		return std::nullopt;
@@ -160,7 +179,9 @@ private:
  * name in its folder equal to it under the portable fold that is another file (PATH001: Find by a typed name would reach
  * only one). Empty when it can.
  */
-[[nodiscard]] std::optional<std::pair<uint32, FString>> GetNewNameProblem (CFolderListings& Listings, const SResolved& To,
+[[nodiscard]] std::optional<std::pair<uint32, FString>> GetNewNameProblem (
+	CFolderListings& Listings,
+	const SResolved& To,
 	const platform::SFileIdentity& Self)
 {
 	const FStringView relative = To.Relative.View();
@@ -169,11 +190,13 @@ private:
 		const FStringView reason = GetNonPortableNameReason(segment);
 		if (!reason.IsEmpty())
 		{
-			return std::pair(Path002, FString::Format("'{}' is not a portable name: {}", ToDisplayText(segment), reason));
+			return std::pair(
+				Path002, FString::Format("'{}' is not a portable name: {}", ToDisplayText(segment), reason));
 		}
 	}
 	std::optional<FString> collision;
-	const auto [begin, end] = Listings.Get(To.Absolute.parent_path()).equal_range(FString(GetMountPathLeaf(relative)).FoldCase());
+	const auto [begin, end] =
+		Listings.Get(To.Absolute.parent_path()).equal_range(FString(GetMountPathLeaf(relative)).FoldCase());
 	for (auto entry = begin; entry != end && !collision.has_value(); ++entry)
 	{
 		if (!(entry->second.Identity == Self))
@@ -183,8 +206,11 @@ private:
 	}
 	if (collision.has_value())
 	{
-		return std::pair(Path001, FString::Format("'{}' is taken in that folder, by '{}', in another case", ToDisplayText(To.Relative),
-			ToDisplayText(*collision)));
+		return std::pair(
+			Path001,
+			FString::Format(
+				"'{}' is taken in that folder, by '{}', in another case", ToDisplayText(To.Relative),
+				ToDisplayText(*collision)));
 	}
 	return std::nullopt;
 }
@@ -237,27 +263,35 @@ bool SAssetCommandResult::IsOk () const noexcept
 }
 
 
-bool PlanCreateMeta (const CAssetWriter& Writer, const SCreateMetaRequest& Request, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+bool PlanCreateMeta (
+	const CAssetWriter& Writer,
+	const SCreateMetaRequest& Request,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = MakeOp("create-meta");
 	const std::optional<SResolved> source = ResolveIn(Writer, Request.Source);
 	if (!source.has_value())
 	{
-		OutProblems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, Request.Source,
+		OutProblems.push_back(MakeProblem(
+			Writer, ESeverity::Error, 0u, Request.Source,
 			FString::Format("'{}' names no file in a mount this process writes", ToDisplayText(Request.Source))));
 		return false;
 	}
 	if (GetMetaSource(Request.Source).has_value() || !StatFile(source->Absolute).has_value())
 	{
-		OutProblems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, Request.Source, FString::Format("'{}' is not a file that takes a meta",
-			ToDisplayText(FString::FromPath(source->Absolute)))));
+		OutProblems.push_back(MakeProblem(
+			Writer, ESeverity::Error, 0u, Request.Source,
+			FString::Format(
+				"'{}' is not a file that takes a meta", ToDisplayText(FString::FromPath(source->Absolute)))));
 		return false;
 	}
 	CFolderListings listings;
 	if (const std::optional<FString> existing = FindMetaSpelling(listings, Request.Source, source->Absolute))
 	{
-		OutProblems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, Request.Source, FString::Format("'{}' has a meta already: '{}'",
-			ToDisplayText(Request.Source), ToDisplayText(*existing))));
+		OutProblems.push_back(MakeProblem(
+			Writer, ESeverity::Error, 0u, Request.Source,
+			FString::Format("'{}' has a meta already: '{}'", ToDisplayText(Request.Source), ToDisplayText(*existing))));
 		return false;
 	}
 
@@ -272,8 +306,9 @@ bool PlanCreateMeta (const CAssetWriter& Writer, const SCreateMetaRequest& Reque
 	SDiagnostic error;
 	if (!EmitMeta(meta, text, &error))
 	{
-		OutProblems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, Request.Source, FString::Format("cannot write the meta of '{}': {}",
-			ToDisplayText(Request.Source), error.Message)));
+		OutProblems.push_back(MakeProblem(
+			Writer, ESeverity::Error, 0u, Request.Source,
+			FString::Format("cannot write the meta of '{}': {}", ToDisplayText(Request.Source), error.Message)));
 		return false;
 	}
 	SAssetOpStep step = MakeStep(EAssetOpStep::WriteFile, GetMetaPath(Request.Source));
@@ -288,7 +323,11 @@ bool PlanCreateMeta (const CAssetWriter& Writer, const SCreateMetaRequest& Reque
  * All moves first, in one run of steps, so the writer hands them to the provider in one call: every source with its meta
  * and companions. Then the metas whose FormerPaths changed, written at their new paths.
  */
-bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Moves, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+bool PlanMoveAssets (
+	const CAssetWriter& Writer,
+	std::span<const SAssetMove> Moves,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = MakeOp("move");
 	const size_t problemsBefore = OutProblems.size();
@@ -319,7 +358,11 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 		const std::optional<platform::SFileStat> fromStat = from.has_value() ? StatFile(from->Absolute) : std::nullopt;
 		if (!fromStat.has_value() || !to.has_value())
 		{
-			refuse(0u, Asset, FString::Format("cannot move '{}' to '{}' along with '{}'", ToDisplayText(From), ToDisplayText(To), ToDisplayText(Asset)));
+			refuse(
+				0u, Asset,
+				FString::Format(
+					"cannot move '{}' to '{}' along with '{}'", ToDisplayText(From), ToDisplayText(To),
+					ToDisplayText(Asset)));
 			return false;
 		}
 		const std::optional<platform::SFileStat> toStat = StatFile(to->Absolute);
@@ -346,12 +389,16 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 		const std::optional<platform::SFileStat> fromStat = from.has_value() ? StatFile(from->Absolute) : std::nullopt;
 		if (!fromStat.has_value() || GetMetaSource(move.From).has_value())
 		{
-			refuse(0u, move.From, FString::Format("'{}' is not an asset file in a mount this process writes", ToDisplayText(move.From)));
+			refuse(
+				0u, move.From,
+				FString::Format("'{}' is not an asset file in a mount this process writes", ToDisplayText(move.From)));
 			continue;
 		}
 		if (!to.has_value() || GetMetaSource(move.To).has_value())
 		{
-			refuse(0u, move.From, FString::Format("'{}' is not a path in a mount this process writes", ToDisplayText(move.To)));
+			refuse(
+				0u, move.From,
+				FString::Format("'{}' is not a path in a mount this process writes", ToDisplayText(move.To)));
 			continue;
 		}
 		if (move.From == move.To)
@@ -361,10 +408,13 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 		const std::optional<platform::SFileStat> toStat = StatFile(to->Absolute);
 		if (toStat.has_value() && !(toStat->Identity == fromStat->Identity))
 		{
-			refuse(0u, move.From, FString::Format("cannot move '{}': '{}' exists", ToDisplayText(move.From), ToDisplayText(move.To)));
+			refuse(
+				0u, move.From,
+				FString::Format("cannot move '{}': '{}' exists", ToDisplayText(move.From), ToDisplayText(move.To)));
 			continue;
 		}
-		if (const std::optional<std::pair<uint32, FString>> nameProblem = GetNewNameProblem(listings, *to, fromStat->Identity))
+		if (const std::optional<std::pair<uint32, FString>> nameProblem =
+			GetNewNameProblem(listings, *to, fromStat->Identity))
 		{
 			refuse(nameProblem->first, move.To, nameProblem->second);
 			continue;
@@ -384,7 +434,8 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 				continue;
 			}
 			const std::optional<SResolved> metaFrom = ResolveIn(Writer, *meta);
-			const std::optional<std::vector<uint8>> bytes = metaFrom.has_value() ? platform::ReadFileBytes(metaFrom->Absolute) : std::nullopt;
+			const std::optional<std::vector<uint8>> bytes =
+				metaFrom.has_value() ? platform::ReadFileBytes(metaFrom->Absolute) : std::nullopt;
 			SMetaParseResult parsed;
 			if (bytes.has_value())
 			{
@@ -393,18 +444,24 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 			if (!bytes.has_value() || parsed.State != EMetaParseState::Ok)
 			{
 				// Never rewritten: a broken meta keeps every byte, and moves as it is.
-				OutOp.PlannedGuids.insert(OutOp.PlannedGuids.end(), parsed.SalvagedGuids.begin(), parsed.SalvagedGuids.end());
-				OutProblems.push_back(MakeProblem(Writer, ESeverity::Warning, 0u, *meta,
-					FString::Format("'{}' cannot be read, so it moves unchanged and does not record '{}' as a former path", ToDisplayText(*meta),
-						ToDisplayText(move.From))));
+				OutOp.PlannedGuids.insert(
+					OutOp.PlannedGuids.end(), parsed.SalvagedGuids.begin(), parsed.SalvagedGuids.end());
+				OutProblems.push_back(MakeProblem(
+					Writer, ESeverity::Warning, 0u, *meta,
+					FString::Format(
+						"'{}' cannot be read, so it moves unchanged and does not record '{}' as a former path",
+						ToDisplayText(*meta), ToDisplayText(move.From))));
 			}
 			else if (parsed.bNewerFormat)
 			{
 				// Nor is a newer engine's meta: this build would write it in its own, older layout.
 				OutOp.PlannedGuids.push_back(parsed.Meta.Guid);
-				OutProblems.push_back(MakeProblem(Writer, ESeverity::Warning, 0u, *meta,
-					FString::Format("'{}' was written by a newer engine (format version {}), so it moves unchanged and does not record '{}' as a "
-						"former path", ToDisplayText(*meta), parsed.Meta.FormatVersion, ToDisplayText(move.From))));
+				OutProblems.push_back(MakeProblem(
+					Writer, ESeverity::Warning, 0u, *meta,
+					FString::Format(
+						"'{}' was written by a newer engine (format version {}), so it moves unchanged and does not record '{}' as a "
+						"former path",
+						ToDisplayText(*meta), parsed.Meta.FormatVersion, ToDisplayText(move.From))));
 			}
 			else
 			{
@@ -414,8 +471,10 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 				{
 					const FString toFolded = FString(move.To).FoldCase();
 					const FString fromFolded = FString(move.From).FoldCase();
-					std::erase_if(updated.FormerPaths, [&toFolded] (const FString& Path) { return Path.FoldCase() == toFolded; });
-					const bool bKnown = std::any_of(updated.FormerPaths.begin(), updated.FormerPaths.end(),
+					std::erase_if(
+						updated.FormerPaths, [&toFolded] (const FString& Path) { return Path.FoldCase() == toFolded; });
+					const bool bKnown = std::any_of(
+						updated.FormerPaths.begin(), updated.FormerPaths.end(),
 						[&fromFolded] (const FString& Path) { return Path.FoldCase() == fromFolded; });
 					if (!bKnown)
 					{
@@ -426,7 +485,9 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 				SDiagnostic error;
 				if (!EmitMeta(updated, text, &error))
 				{
-					refuse(0u, move.From, FString::Format("cannot write the meta of '{}': {}", ToDisplayText(move.To), error.Message));
+					refuse(
+						0u, move.From,
+						FString::Format("cannot write the meta of '{}': {}", ToDisplayText(move.To), error.Message));
 					continue;
 				}
 				const std::span<const uint8> newBytes = text.View().AsBytes();
@@ -441,11 +502,14 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 				}
 			}
 		}
-		else if (const std::optional<SResolved> metaTo = ResolveIn(Writer, GetMetaPath(move.To)); metaTo.has_value()
-			&& StatFile(metaTo->Absolute).has_value())
+		else if (const std::optional<SResolved> metaTo = ResolveIn(Writer, GetMetaPath(move.To));
+			metaTo.has_value() && StatFile(metaTo->Absolute).has_value())
 		{
-			refuse(0u, move.From, FString::Format("cannot move '{}': '{}' would pair with another file's meta", ToDisplayText(move.From),
-				ToDisplayText(move.To)));
+			refuse(
+				0u, move.From,
+				FString::Format(
+					"cannot move '{}': '{}' would pair with another file's meta", ToDisplayText(move.From),
+					ToDisplayText(move.To)));
 			continue;
 		}
 
@@ -455,8 +519,10 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
 		}
 	}
 
-	if (OutProblems.size() > problemsBefore && std::any_of(OutProblems.begin() + static_cast<ptrdiff_t>(problemsBefore), OutProblems.end(),
-		[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; }))
+	if (OutProblems.size() > problemsBefore
+		&& std::any_of(
+			OutProblems.begin() + static_cast<ptrdiff_t>(problemsBefore), OutProblems.end(),
+			[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; }))
 	{
 		OutOp.Steps.clear();
 		OutOp.PlannedGuids.clear();
@@ -473,7 +539,11 @@ bool PlanMoveAssets (const CAssetWriter& Writer, std::span<const SAssetMove> Mov
  * Each source before its meta: a crash between the two leaves an orphan meta, which is reported, and never a metaless
  * source, which the lifecycle would give a new identity. The provider gets them in one call all the same.
  */
-bool PlanDeleteAssets (const CAssetWriter& Writer, std::span<const SAssetDelete> Deletes, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+bool PlanDeleteAssets (
+	const CAssetWriter& Writer,
+	std::span<const SAssetDelete> Deletes,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems)
 {
 	OutOp = MakeOp("delete");
 	bool bOk = true;
@@ -492,7 +562,8 @@ bool PlanDeleteAssets (const CAssetWriter& Writer, std::span<const SAssetDelete>
 		const std::optional<SResolved> source = ResolveIn(Writer, request.Source);
 		if (!source.has_value() || !StatFile(source->Absolute).has_value())
 		{
-			OutProblems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, request.Source,
+			OutProblems.push_back(MakeProblem(
+				Writer, ESeverity::Error, 0u, request.Source,
 				FString::Format("'{}' is not a file in a mount this process writes", ToDisplayText(request.Source))));
 			bOk = false;
 			continue;
@@ -501,11 +572,14 @@ bool PlanDeleteAssets (const CAssetWriter& Writer, std::span<const SAssetDelete>
 		{
 			// Only an orphan meta is deleted by naming it: the meta of a file that exists, in any spelling, is that asset's
 			// identity, and trashing it alone would leave a metaless source for the lifecycle to restore or remint.
-			if (const std::optional<FString> sourceName = FindSpelling(listings, source->Absolute.parent_path(), GetMountPathLeaf(*metaOf)))
+			if (const std::optional<FString> sourceName =
+				FindSpelling(listings, source->Absolute.parent_path(), GetMountPathLeaf(*metaOf)))
 			{
 				const FString sourcePath = JoinChild(GetMountPathParent(request.Source), *sourceName);
-				OutProblems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, request.Source,
-					FString::Format("'{}' is the meta of '{}', which exists: delete the asset, and its meta goes with it",
+				OutProblems.push_back(MakeProblem(
+					Writer, ESeverity::Error, 0u, request.Source,
+					FString::Format(
+						"'{}' is the meta of '{}', which exists: delete the asset, and its meta goes with it",
 						ToDisplayText(request.Source), ToDisplayText(sourcePath))));
 				bOk = false;
 				continue;
@@ -550,25 +624,32 @@ SAssetCommandResult RunAssetOp (CAssetWriter& Writer, SAssetOp Op)
 	if (result.Report.bStale)
 	{
 		// Not a refusal: the disk moved on since the plan, and the caller plans again from what is there now.
-		const FStringView changed = !result.Report.Changed.empty() ? GetSubjectAsset(result.Report.Changed.front()) : subject;
-		result.Problems.push_back(MakeProblem(Writer, ESeverity::Warning, 0u, changed, FString::Format("'{}' was not run as planned: {}",
-			result.Op.Verb, result.Vcs.Message)));
+		const FStringView changed =
+			!result.Report.Changed.empty() ? GetSubjectAsset(result.Report.Changed.front()) : subject;
+		result.Problems.push_back(MakeProblem(
+			Writer, ESeverity::Warning, 0u, changed,
+			FString::Format("'{}' was not run as planned: {}", result.Op.Verb, result.Vcs.Message)));
 	}
 	else if (result.Report.bRefusedByVcs)
 	{
-		const FStringView outcome = result.Report.bChangedDisk ? "the files are written and the operation is left for start-up to finish"
+		const FStringView outcome = result.Report.bChangedDisk
+			? "the files are written and the operation is left for start-up to finish"
 			: "nothing was written";
-		result.Problems.push_back(MakeProblem(Writer, ESeverity::Error, Vcs002, subject,
-			FString::Format("the version control system refused '{}' ({}): {}; {}", result.Op.Verb, enum_::ToString(result.Vcs.Error), result.Vcs.Message,
-				outcome)));
+		result.Problems.push_back(MakeProblem(
+			Writer, ESeverity::Error, Vcs002, subject,
+			FString::Format(
+				"the version control system refused '{}' ({}): {}; {}", result.Op.Verb,
+				enum_::ToString(result.Vcs.Error), result.Vcs.Message, outcome)));
 	}
 	else
 	{
-		result.Problems.push_back(MakeProblem(Writer, ESeverity::Error, 0u, subject,
+		result.Problems.push_back(MakeProblem(
+			Writer, ESeverity::Error, 0u, subject,
 			FString::Format("'{}' failed: {}", result.Op.Verb, result.Vcs.Message)));
 	}
 	return result;
 }
+
 
 namespace
 {
@@ -603,19 +684,28 @@ template <typename FPlan>
 }
 }
 
+
 SAssetCommandResult CreateMeta (CAssetWriter& Writer, const SCreateMetaRequest& Request)
 {
-	return PlanAndRun(Writer, [&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems) { return PlanCreateMeta(Writer, Request, Op, Problems); });
+	return PlanAndRun(Writer, [&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems)
+	{
+		return PlanCreateMeta(Writer, Request, Op, Problems);
+	});
 }
 
 SAssetCommandResult MoveAssets (CAssetWriter& Writer, std::span<const SAssetMove> Moves)
 {
-	return PlanAndRun(Writer, [&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems) { return PlanMoveAssets(Writer, Moves, Op, Problems); });
+	return PlanAndRun(
+		Writer,
+		[&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems) { return PlanMoveAssets(Writer, Moves, Op, Problems); });
 }
 
 SAssetCommandResult DeleteAssets (CAssetWriter& Writer, std::span<const SAssetDelete> Deletes)
 {
-	return PlanAndRun(Writer, [&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems) { return PlanDeleteAssets(Writer, Deletes, Op, Problems); });
+	return PlanAndRun(Writer, [&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems)
+	{
+		return PlanDeleteAssets(Writer, Deletes, Op, Problems);
+	});
 }
 }
 
@@ -628,23 +718,21 @@ FString DescribeAssetCommand (const SAssetCommand& Command)
 	const FStringView path = edit.FieldPath.IsEmpty() ? FStringView("the whole value") : edit.FieldPath.View();
 	switch (edit.Op)
 	{
-	case reflect::EReflectedEditOp::Set:
-		return FString::Format("Set {}", path);
-	case reflect::EReflectedEditOp::Reset:
-		return FString::Format("Reset {}", path);
-	case reflect::EReflectedEditOp::AddKey:
-		return FString::Format("Add {}", path);
-	case reflect::EReflectedEditOp::RemoveKey:
-		return FString::Format("Remove {}", path);
-	case reflect::EReflectedEditOp::MoveItem:
-		return FString::Format("Move {} to {}", path, edit.ToIndex);
+		case reflect::EReflectedEditOp::Set: return FString::Format("Set {}", path);
+		case reflect::EReflectedEditOp::Reset: return FString::Format("Reset {}", path);
+		case reflect::EReflectedEditOp::AddKey: return FString::Format("Add {}", path);
+		case reflect::EReflectedEditOp::RemoveKey: return FString::Format("Remove {}", path);
+		case reflect::EReflectedEditOp::MoveItem: return FString::Format("Move {} to {}", path, edit.ToIndex);
 	}
 	return FString(path);
 }
 
+
 namespace
 {
-[[nodiscard]] reflect::CDataTree MakeEditScalar (FStringView Text, reflect::EScalarStyle Style = reflect::EScalarStyle::Plain)
+[[nodiscard]] reflect::CDataTree MakeEditScalar (
+	FStringView Text,
+	reflect::EScalarStyle Style = reflect::EScalarStyle::Plain)
 {
 	reflect::CDataTree out;
 	reflect::CDataTreeBuilder builder;
@@ -673,6 +761,7 @@ namespace
 }
 }
 
+
 reflect::CDataTree MakeDefaultEditValue (reflect::TypeId Type)
 {
 	using reflect::EKind;
@@ -683,52 +772,57 @@ reflect::CDataTree MakeDefaultEditValue (reflect::TypeId Type)
 	}
 	switch (info->Kind)
 	{
-	case EKind::Bool:
-		return MakeEditScalar("false");
-	case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-	case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64:
-	case EKind::Float: case EKind::Double:
-	{
-		FString text;
-		reflect::AppendScalarText(text, info->Kind, 0u);
-		return MakeEditScalar(text);
-	}
-	case EKind::String:
-		return MakeEditScalar("", reflect::EScalarStyle::DoubleQuoted);
-	case EKind::Enum:
-	{
-		if (info->EnumEntries.empty())
+		case EKind::Bool: return MakeEditScalar("false");
+		case EKind::Int8:
+		case EKind::Int16:
+		case EKind::Int32:
+		case EKind::Int64:
+		case EKind::UInt8:
+		case EKind::UInt16:
+		case EKind::UInt32:
+		case EKind::UInt64:
+		case EKind::Float:
+		case EKind::Double:
 		{
-			return MakeEditNull();
+			FString text;
+			reflect::AppendScalarText(text, info->Kind, 0u);
+			return MakeEditScalar(text);
 		}
-		const auto zero = std::find_if(info->EnumEntries.begin(), info->EnumEntries.end(), [] (const reflect::SEnumEntryInfo& Entry) { return Entry.Value == 0; });
-		return MakeEditScalar(zero != info->EnumEntries.end() ? zero->Name : info->EnumEntries.front().Name);
-	}
-	case EKind::Flags:
-	case EKind::Array:
-		return MakeEditEmpty(true);
-	case EKind::Struct:
-	case EKind::StringMap:
-		return MakeEditEmpty(false);
-	case EKind::Custom:
-	{
-		if (info->Desc == nullptr || info->Desc->Construct == nullptr || info->Size == 0u)
+		case EKind::String: return MakeEditScalar("", reflect::EScalarStyle::DoubleQuoted);
+		case EKind::Enum:
 		{
-			return MakeEditNull();
+			if (info->EnumEntries.empty())
+			{
+				return MakeEditNull();
+			}
+			const auto zero = std::find_if(
+				info->EnumEntries.begin(), info->EnumEntries.end(),
+				[] (const reflect::SEnumEntryInfo& Entry) { return Entry.Value == 0; });
+			return MakeEditScalar(zero != info->EnumEntries.end() ? zero->Name : info->EnumEntries.front().Name);
 		}
-		std::vector<std::max_align_t> storage((info->Size + sizeof(std::max_align_t) - 1u) / sizeof(std::max_align_t));
-		void* object = storage.data();
-		info->Desc->Construct(object);
-		reflect::CDataTree out;
-		(void)reflect::WriteTree(Type, object, nullptr, out);
-		if (info->Desc->Destruct != nullptr)
+		case EKind::Flags:
+		case EKind::Array: return MakeEditEmpty(true);
+		case EKind::Struct:
+		case EKind::StringMap: return MakeEditEmpty(false);
+		case EKind::Custom:
 		{
-			info->Desc->Destruct(object);
+			if (info->Desc == nullptr || info->Desc->Construct == nullptr || info->Size == 0u)
+			{
+				return MakeEditNull();
+			}
+			std::vector<std::max_align_t> storage(
+				(info->Size + sizeof(std::max_align_t) - 1u) / sizeof(std::max_align_t));
+			void* object = storage.data();
+			info->Desc->Construct(object);
+			reflect::CDataTree out;
+			(void)reflect::WriteTree(Type, object, nullptr, out);
+			if (info->Desc->Destruct != nullptr)
+			{
+				info->Desc->Destruct(object);
+			}
+			return out.IsEmpty() ? MakeEditNull() : out;
 		}
-		return out.IsEmpty() ? MakeEditNull() : out;
-	}
-	default:
-		return MakeEditNull();
+		default: return MakeEditNull();
 	}
 }
 }

@@ -52,12 +52,14 @@ void ExpectPosition (const HDataNode& Node, uint32 Line, uint32 Column)
 	EXPECT_EQ(Node.GetColumn(), Column) << FString(Node.GetText()).CStr();
 }
 
+
 struct SParseRate
 {
 	double BestMilliseconds = 0.0;
 	double MegabytesPerSecond = 0.0;
 	uint32 Nodes = 0u;
 };
+
 
 // The best of up to Attempts parses, stopping early once the rate reaches StopAtMegabytesPerSecond: other work on
 // the machine (parallel builds, the tests before this one) slows single attempts, not the parser.
@@ -67,7 +69,8 @@ SParseRate MeasureParse (const FString& Text, uint32 Rows, uint32 Attempts, doub
 	rate.BestMilliseconds = 1e30;
 	for (uint32 attempt = 0u; attempt < Attempts; ++attempt)
 	{
-		if (attempt != 0u && static_cast<double>(Text.Len()) / 1e6 / (rate.BestMilliseconds / 1000.0) >= StopAtMegabytesPerSecond)
+		if (attempt != 0u
+			&& static_cast<double>(Text.Len()) / 1e6 / (rate.BestMilliseconds / 1000.0) >= StopAtMegabytesPerSecond)
 		{
 			break;
 		}
@@ -119,23 +122,23 @@ TEST(DataTreeYamlTest, MapsKeepSourceOrderAndNestedStructure)
 TEST(DataTreeYamlTest, EveryNodeAndKeyHasItsOneBasedLineAndColumn)
 {
 	const CDataTree tree = Parse(
-		"a: 1\n"                    // 1
-		"b:\n"                      // 2
-		"  c: [x, 'y']\n"           // 3
-		"  d: |\n"                  // 4
-		"    text\n"                // 5
-		"  e: >\n"                  // 6
-		"    folded\n"              // 7
-		"list:\n"                   // 8
-		"- \"q\"\n"                 // 9
-		"-\n");                     // 10
+		"a: 1\n"            // 1
+		"b:\n"              // 2
+		"  c: [x, 'y']\n"   // 3
+		"  d: |\n"          // 4
+		"    text\n"        // 5
+		"  e: >\n"          // 6
+		"    folded\n"      // 7
+		"list:\n"           // 8
+		"- \"q\"\n"         // 9
+		"-\n");             // 10
 	const HDataNode root = tree.GetRoot();
 	ExpectPosition(root, 1u, 1u);
 	EXPECT_EQ(root.GetChild(0u).KeyLine, 1u);
 	EXPECT_EQ(root.GetChild(0u).KeyColumn, 1u);
 	ExpectPosition(tree.Find("a"), 1u, 4u);
 	EXPECT_EQ(root.GetChild(1u).KeyLine, 2u);
-	ExpectPosition(tree.Find("b"), 3u, 3u);                   // a block map starts at its first key
+	ExpectPosition(tree.Find("b"), 3u, 3u);   // a block map starts at its first key
 	EXPECT_EQ(tree.Find("b").GetChild(0u).KeyLine, 3u);
 	EXPECT_EQ(tree.Find("b").GetChild(0u).KeyColumn, 3u);
 	ExpectPosition(tree.Find("b.c"), 3u, 6u);
@@ -292,7 +295,8 @@ TEST(DataTreeYamlTest, NullIsOnlyEmptyTildeOrLowerCaseNull)
 
 TEST(DataTreeYamlTest, FailuresTellSubsetViolationsFromSyntaxErrors)
 {
-	const auto failureOf = [] (FStringView Text, SDiagnostic* OutError = nullptr) {
+	const auto failureOf = [] (FStringView Text, SDiagnostic* OutError = nullptr)
+	{
 		CDataTree tree;
 		EYamlFailure failure = EYamlFailure::None;
 		EXPECT_FALSE(ParseYaml(Text, tree, OutError, &failure)) << Text.GetData();
@@ -599,9 +603,10 @@ TEST(DataTreeYamlTest, HostileInputNeverCrashesOrThrows)
 {
 	// Random text from YAML's own punctuation, quotes, escapes, invalid UTF-8 and NUL bytes: every outcome is a
 	// tree or an error with a message.
-	static constexpr const char* pieces[] = { "a", "b: ", ":", "- ", "[", "]", "{", "}", ",", "'", "\"", "\\", "|", ">", "&x ", "*x", "!", "!!str ", "?", "#",
-		"\n", "\r\n", "  ", "\t", "---\n", "...\n", "%YAML 1.2\n", "~", "null", "\xFF", "\xC3", "\xE2\x82", "😀", "ключ",
-		"\\u12", "\"\\x", "@", "`", "%", "1e999", "-.inf",
+	static constexpr const char* pieces[] = {
+		"a", "b: ", ":", "- ", "[", "]", "{", "}", ",", "'", "\"", "\\", "|", ">", "&x ", "*x", "!", "!!str ", "?", "#",
+		"\n", "\r\n", "  ", "\t", "---\n", "...\n", "%YAML 1.2\n", "~", "null", "\xFF", "\xC3", "\xE2\x82", "😀",
+		"ключ", "\\u12", "\"\\x", "@", "`", "%", "1e999", "-.inf",
 	};
 	std::mt19937 random(5151u);
 	for (uint32 iteration = 0u; iteration < 3000u; ++iteration)
@@ -671,7 +676,7 @@ TEST(DataTreeYamlTest, TheEmittersReadBackOfItsOwnOutputIsNoCountedParse)
 	ASSERT_TRUE(ParseYaml("$type: Game.Data\nA: [ 1, 2 ]\nB: { c: x }\n", tree));
 	const uint64 before = GetYamlParseCount();
 	FString text;
-	ASSERT_TRUE(EmitCanonical(tree, SEmitPolicy{ .bVerifyRoundTrip = true }, text));
+	ASSERT_TRUE(EmitCanonical(tree, SEmitPolicy { .bVerifyRoundTrip = true }, text));
 	EXPECT_FALSE(text.IsEmpty());
 	EXPECT_EQ(GetYamlParseCount(), before);
 }
@@ -753,12 +758,14 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 			rate = retry.MegabytesPerSecond > rate.MegabytesPerSecond ? retry : rate;
 		}
 	}
-	std::printf("[ perf     ] 5k-row table: %.2f MB in %.1f ms = %.2f MB/s (%u nodes; budget 8 MB/s per thread)\n",
+	std::printf(
+		"[ perf     ] 5k-row table: %.2f MB in %.1f ms = %.2f MB/s (%u nodes; budget 8 MB/s per thread)\n",
 		static_cast<double>(table.Len()) / 1e6, rate.BestMilliseconds, rate.MegabytesPerSecond, rate.Nodes);
 	RecordProperty("Bytes", static_cast<int>(table.Len()));
 	RecordProperty("Milliseconds", FString::Format("{:.2f}", rate.BestMilliseconds).CStr());
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
-	bench::ReportFigure("yaml", "ParseRateMBps5k", rate.MegabytesPerSecond, "MB/s", bench::SBudget { 8.0, -1.0, 4.0, 4.0 }, true,
+	bench::ReportFigure(
+		"yaml", "ParseRateMBps5k", rate.MegabytesPerSecond, "MB/s", bench::SBudget { 8.0, -1.0, 4.0, 4.0 }, true,
 		bench::EBetter::Higher);
 	if constexpr (bOptimized)
 	{
@@ -778,7 +785,8 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	start = platform::ReadTimestamp();
 	EXPECT_TRUE(decoded.Deserialize(bytes));
 	const double deserializeMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
-	std::printf("[ perf     ] 5k-row tree binary form: %.2f MB, serialize %.2f ms, deserialize %.2f ms\n",
+	std::printf(
+		"[ perf     ] 5k-row tree binary form: %.2f MB, serialize %.2f ms, deserialize %.2f ms\n",
 		static_cast<double>(bytes.size()) / 1e6, serializeMs, deserializeMs);
 	RecordProperty("BinaryBytes", static_cast<int>(bytes.size()));
 	RecordProperty("SerializeMilliseconds", FString::Format("{:.2f}", serializeMs).CStr());
@@ -793,11 +801,13 @@ TEST(DataTreeYamlTest, DISABLED_FiftyThousandRowTableParseRate)
 	constexpr uint32 rows = 50'000u;
 	const FString table = MakeDataTable(rows);
 	const SParseRate rate = MeasureParse(table, rows, 2u);
-	std::printf("[ perf     ] 50k-row table: %.2f MB in %.1f ms = %.2f MB/s (%u nodes; budget 8 MB/s per thread)\n",
+	std::printf(
+		"[ perf     ] 50k-row table: %.2f MB in %.1f ms = %.2f MB/s (%u nodes; budget 8 MB/s per thread)\n",
 		static_cast<double>(table.Len()) / 1e6, rate.BestMilliseconds, rate.MegabytesPerSecond, rate.Nodes);
 	RecordProperty("Bytes", static_cast<int>(table.Len()));
 	RecordProperty("Milliseconds", FString::Format("{:.2f}", rate.BestMilliseconds).CStr());
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
-	frt::assets::bench::ReportFigure("yaml", "ParseRateMBps50k", rate.MegabytesPerSecond, "MB/s", frt::assets::bench::SBudget {}, false,
+	frt::assets::bench::ReportFigure(
+		"yaml", "ParseRateMBps50k", rate.MegabytesPerSecond, "MB/s", frt::assets::bench::SBudget {}, false,
 		frt::assets::bench::EBetter::Higher);
 }

@@ -10,8 +10,7 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::input::EInputBindingType, Key),
 	FRT_ENUM_ENTRY(frt::input::EInputBindingType, MouseButton),
 	FRT_ENUM_ENTRY(frt::input::EInputBindingType, GamepadButton),
-	FRT_ENUM_ENTRY(frt::input::EInputBindingType, GamepadAxis)
-);
+	FRT_ENUM_ENTRY(frt::input::EInputBindingType, GamepadAxis));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::input::EGamepadButton,
@@ -29,8 +28,7 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadUp),
 	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadDown),
 	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadLeft),
-	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadRight)
-);
+	FRT_ENUM_ENTRY(frt::input::EGamepadButton, DpadRight));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::input::EGamepadAxis,
@@ -39,8 +37,7 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightX),
 	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightY),
 	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, LeftTrigger),
-	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightTrigger)
-);
+	FRT_ENUM_ENTRY(frt::input::EGamepadAxis, RightTrigger));
 
 
 namespace frt::input
@@ -81,11 +78,13 @@ FStringLiteral ToStringOr (E Value, FStringLiteral Fallback)
 	return name.IsEmpty() ? Fallback : name;
 }
 
+
 struct SModifierName
 {
 	FStringLiteral Name;
 	EInputModifier Modifier;
 };
+
 
 // The first name of each modifier is the one FormatInputBinding writes, in its order.
 constexpr SModifierName ModifierNames[] = {
@@ -126,7 +125,9 @@ SFlags<EInputModifier> ParseModifiers (FStringView Value, SInputBindingIssues* I
 		}
 		if (!bKnown)
 		{
-			Ignore(Issues, FString::Format("'{}' is no modifier key (Shift, Ctrl, Alt, Super, CapsLock or NumLock)", token));
+			Ignore(
+				Issues,
+				FString::Format("'{}' is no modifier key (Shift, Ctrl, Alt, Super, CapsLock or NumLock)", token));
 		}
 	}
 	return result;
@@ -158,7 +159,9 @@ bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssue
 	SInputBinding binding;
 	if (!TryParseName(*token, binding.Type))
 	{
-		return Fail(Issues, FString::Format("'{}' is no input device (Key, MouseButton, GamepadButton or GamepadAxis)", *token));
+		return Fail(
+			Issues,
+			FString::Format("'{}' is no input device (Key, MouseButton, GamepadButton or GamepadAxis)", *token));
 	}
 	const FStringLiteral device = ToStringOr(binding.Type, "Key");
 	if (++token == tokens.end())
@@ -169,14 +172,10 @@ bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssue
 	bool bControl = false;
 	switch (binding.Type)
 	{
-		case EInputBindingType::Key: bControl = TryParseKey(*token, binding.Key);
-			break;
-		case EInputBindingType::MouseButton: bControl = TryParseName(*token, binding.MouseButton);
-			break;
-		case EInputBindingType::GamepadButton: bControl = TryParseName(*token, binding.GamepadButton);
-			break;
-		case EInputBindingType::GamepadAxis: bControl = TryParseName(*token, binding.GamepadAxis);
-			break;
+		case EInputBindingType::Key: bControl = TryParseKey(*token, binding.Key); break;
+		case EInputBindingType::MouseButton: bControl = TryParseName(*token, binding.MouseButton); break;
+		case EInputBindingType::GamepadButton: bControl = TryParseName(*token, binding.GamepadButton); break;
+		case EInputBindingType::GamepadAxis: bControl = TryParseName(*token, binding.GamepadAxis); break;
 		default: break;
 	}
 	if (!bControl)
@@ -193,7 +192,10 @@ bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssue
 			Ignore(Issues, FString::Format("'{}' is no option (option=value)", option));
 			continue;
 		}
-		const auto matches = [&keyValue] (FStringView Name) { return keyValue.Left.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
+		const auto matches = [&keyValue] (FStringView Name)
+		{
+			return keyValue.Left.Equals<ESearchCase::IgnoreCaseAscii>(Name);
+		};
 		const FStringView value = keyValue.Right.TrimQuotes("\"'");
 		const auto take = [&] (auto Parsed, auto& Member)
 		{
@@ -230,7 +232,9 @@ bool ParseInputBinding (FStringView Text, SInputBinding& Out, SInputBindingIssue
 		}
 		else
 		{
-			Ignore(Issues, FString::Format("'{}' is no option of a binding (scale, deadzone, gamepad or mods)", keyValue.Left));
+			Ignore(
+				Issues,
+				FString::Format("'{}' is no option of a binding (scale, deadzone, gamepad or mods)", keyValue.Left));
 		}
 	}
 
@@ -244,14 +248,10 @@ FString FormatInputBinding (const SInputBinding& Binding)
 	text << ToStringOr(Binding.Type, "key") << ' ';
 	switch (Binding.Type)
 	{
-		case EInputBindingType::Key: text << ToStringOr(Binding.Key, "unknown");
-			break;
-		case EInputBindingType::MouseButton: text << ToStringOr(Binding.MouseButton, "left");
-			break;
-		case EInputBindingType::GamepadButton: text << ToStringOr(Binding.GamepadButton, "a");
-			break;
-		case EInputBindingType::GamepadAxis: text << ToStringOr(Binding.GamepadAxis, "leftx");
-			break;
+		case EInputBindingType::Key: text << ToStringOr(Binding.Key, "unknown"); break;
+		case EInputBindingType::MouseButton: text << ToStringOr(Binding.MouseButton, "left"); break;
+		case EInputBindingType::GamepadButton: text << ToStringOr(Binding.GamepadButton, "a"); break;
+		case EInputBindingType::GamepadAxis: text << ToStringOr(Binding.GamepadAxis, "leftx"); break;
 		default: break;
 	}
 

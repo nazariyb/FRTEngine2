@@ -57,7 +57,8 @@ namespace
 {
 std::vector<uint8> Text (const char* Value)
 {
-	return std::vector<uint8>(reinterpret_cast<const uint8*>(Value), reinterpret_cast<const uint8*>(Value) + std::strlen(Value));
+	return std::vector<uint8>(
+		reinterpret_cast<const uint8*>(Value), reinterpret_cast<const uint8*>(Value) + std::strlen(Value));
 }
 
 test::SZipEntrySpec Entry (const char* Name, std::vector<uint8> Bytes, test::EZipEncoding Encoding)
@@ -106,7 +107,10 @@ std::span<const uint8> DataOf (std::span<const uint8> Archive, const SZipEntry& 
 {
 	uint64 offset = 0u;
 	FString error;
-	EXPECT_EQ(ReadZipLocalHeader(Archive.subspan(static_cast<size_t>(Entry.LocalHeaderOffset)), Entry, Archive.size(), offset, error), EZipRead::Ok)
+	EXPECT_EQ(
+		ReadZipLocalHeader(
+			Archive.subspan(static_cast<size_t>(Entry.LocalHeaderOffset)), Entry, Archive.size(), offset, error),
+		EZipRead::Ok)
 		<< error.CStr();
 	return Archive.subspan(static_cast<size_t>(offset), static_cast<size_t>(Entry.CompressedSize));
 }
@@ -143,7 +147,8 @@ TEST(ZipReadTest, TheDirectoryListsEveryEntryAndEachExtractsToTheBytesWritten)
 		EXPECT_EQ(entry.Crc32, hash::Crc32(spec.Entries[i].Bytes));
 		EXPECT_EQ(Extract(zip, entry), spec.Entries[i].Bytes);
 	}
-	EXPECT_LT(directory.Entries[3].CompressedSize, directory.Entries[3].UncompressedSize + 64u) << "a Huffman stream, not stored blocks";
+	EXPECT_LT(directory.Entries[3].CompressedSize, directory.Entries[3].UncompressedSize + 64u)
+		<< "a Huffman stream, not stored blocks";
 	EXPECT_EQ(directory.Find("blocks.png"), &directory.Entries[2]);
 	EXPECT_EQ(directory.Find("BLOCKS.PNG"), nullptr) << "names are bytes";
 	uint32 count = 9u;
@@ -158,19 +163,34 @@ TEST(ZipReadTest, OnlyTheCentralDirectorysSizesAndCrcCountTheLocalHeaderGivesThe
 	struct SCase
 	{
 		const char* Name;
-		void (*Shape) (test::SZipEntrySpec&);
+		void (*Shape)(test::SZipEntrySpec&);
 	};
 	const SCase cases[] = {
 		{ "a local ZIP64 extra (Krita 5.2.2)", [] (test::SZipEntrySpec& E) { E.bLocalZip64Extra = true; } },
 		{ "bit 3, a descriptor with its signature", [] (test::SZipEntrySpec& E) { E.bDataDescriptor = true; } },
-		{ "bit 3, a descriptor without its signature", [] (test::SZipEntrySpec& E) { E.bDataDescriptor = true; E.bDescriptorSignature = false; } },
-		{ "bit 3, a ZIP64 descriptor", [] (test::SZipEntrySpec& E) { E.bDataDescriptor = true; E.bZip64Descriptor = true; } },
+		{
+			"bit 3, a descriptor without its signature",
+			[] (test::SZipEntrySpec& E)
+			{
+				E.bDataDescriptor = true;
+				E.bDescriptorSignature = false;
+			}
+		},
+		{
+			"bit 3, a ZIP64 descriptor",
+			[] (test::SZipEntrySpec& E)
+			{
+				E.bDataDescriptor = true;
+				E.bZip64Descriptor = true;
+			}
+		},
 		{ "sizes and offset in the central ZIP64 extra", [] (test::SZipEntrySpec& E) { E.bCentralZip64 = true; } },
 	};
 	for (const SCase& c : cases)
 	{
 		SCOPED_TRACE(c.Name);
-		for (const test::EZipEncoding encoding : { test::EZipEncoding::Stored, test::EZipEncoding::StoredBlocks, test::EZipEncoding::FixedHuffman })
+		for (const test::EZipEncoding encoding :
+			{ test::EZipEncoding::Stored, test::EZipEncoding::StoredBlocks, test::EZipEncoding::FixedHuffman })
 		{
 			test::SZipSpec spec;
 			spec.Entries = test::MakeKraEntries(std::span<const uint8>(png), encoding);
@@ -239,7 +259,7 @@ TEST(ZipReadTest, AZip64EndRecordBeforeTheTailAsksForItselfThenForItsDirectory)
 	test::SZipSpec spec;
 	spec.Entries = test::MakeKraEntries(std::span<const uint8>(png));
 	spec.bZip64End = true;
-	spec.Zip64ExtensibleBytes = 1u;            // a 57-byte record: it starts one byte before the first tail
+	spec.Zip64ExtensibleBytes = 1u;   // a 57-byte record: it starts one byte before the first tail
 	spec.Comment.assign(65535u, uint8('c'));
 	const std::vector<uint8> zip = test::MakeZip(spec);
 	ASSERT_EQ(GetZipTailBytes(zip.size()), ZipTailMaxBytes);
@@ -272,7 +292,8 @@ TEST(ZipReadTest, AFakeEndSignatureInsideAMaximalCommentIsPassedOver)
 	SZipDirectory first;
 	FString error;
 	EXPECT_FALSE(ReadZipDirectory(std::span<const uint8>(zip).last(ZipTailMaxBytes), zip.size(), first, error));
-	EXPECT_GT(first.TailBytesNeeded, ZipTailMaxBytes) << "the real end record was found: its directory lies before the comment";
+	EXPECT_GT(first.TailBytesNeeded, ZipTailMaxBytes)
+		<< "the real end record was found: its directory lies before the comment";
 	const SZipDirectory directory = Directory(zip);
 	ASSERT_EQ(directory.Entries.size(), spec.Entries.size());
 	uint32 count = 0u;
@@ -287,17 +308,21 @@ TEST(ZipReadTest, ADirectoryBeforeTheTailAsksForTheLongerTailItNeeds)
 	for (uint32 i = 0u; i < 1500u; ++i)
 	{
 		// Many layers' entries: a central directory of about 100 KiB.
-		spec.Entries.push_back(Entry(FString::Format("Unnamed/layers/layer{}.defaultpixel-with-a-long-name", i).CStr(), { uint8(i) },
+		spec.Entries.push_back(Entry(
+			FString::Format("Unnamed/layers/layer{}.defaultpixel-with-a-long-name", i).CStr(), { uint8(i) },
 			test::EZipEncoding::Stored));
 	}
 	const std::vector<uint8> zip = test::MakeZip(spec);
 	const std::span<const uint8> all(zip);
 	SZipDirectory directory;
 	FString error;
-	EXPECT_FALSE(ReadZipDirectory(all.last(static_cast<size_t>(GetZipTailBytes(zip.size()))), zip.size(), directory, error));
+	EXPECT_FALSE(
+		ReadZipDirectory(all.last(static_cast<size_t>(GetZipTailBytes(zip.size()))), zip.size(), directory, error));
 	ASSERT_GT(directory.TailBytesNeeded, GetZipTailBytes(zip.size())) << error.CStr();
 	ASSERT_LE(directory.TailBytesNeeded, zip.size());
-	EXPECT_TRUE(ReadZipDirectory(all.last(static_cast<size_t>(directory.TailBytesNeeded)), zip.size(), directory, error)) << error.CStr();
+	EXPECT_TRUE(
+		ReadZipDirectory(all.last(static_cast<size_t>(directory.TailBytesNeeded)), zip.size(), directory, error))
+		<< error.CStr();
 	EXPECT_EQ(directory.Entries.size(), spec.Entries.size());
 	EXPECT_EQ(directory.TailBytesNeeded, 0u);
 }
@@ -374,7 +399,8 @@ TEST(ZipReadTest, ADirectoryHoldingRecordsItsEndRecordDoesNotCountIsDamaged)
 	SZipDirectory directory;
 	FString error;
 	EXPECT_FALSE(ReadZipDirectory(undercounted, undercounted.size(), directory, error));
-	EXPECT_TRUE(error.Contains(FString::Format("past the {} records its end record counts", spec.Entries.size() - 1u))) << error.CStr();
+	EXPECT_TRUE(error.Contains(FString::Format("past the {} records its end record counts", spec.Entries.size() - 1u)))
+		<< error.CStr();
 	EXPECT_TRUE(directory.Entries.empty());
 
 	// A digital signature record (8 bytes, 2 of data) inserted before the end record, whose directory size counts it.
@@ -402,7 +428,9 @@ TEST(ZipReadTest, ADirectoryHoldingRecordsItsEndRecordDoesNotCountIsDamaged)
 TEST(ZipReadTest, AnEndRecordThatPointsFarBackIsRefusedNotAskedFor)
 {
 	test::SZipSpec spec;
-	spec.Entries.push_back(Entry("big.bin", std::vector<uint8>(static_cast<size_t>(ZipDirectoryMaxBytes + 2u * ZipTailMaxBytes), uint8(0)), test::EZipEncoding::Stored));
+	spec.Entries.push_back(Entry(
+		"big.bin", std::vector<uint8>(static_cast<size_t>(ZipDirectoryMaxBytes + 2u * ZipTailMaxBytes), uint8(0)),
+		test::EZipEncoding::Stored));
 	std::vector<uint8> zip = test::MakeZip(spec);
 	// The end record's directory offset moved to the file's start, where the local header is.
 	const size_t end = zip.size() - 22u;
@@ -438,7 +466,9 @@ TEST(ZipReadTest, AnEntryClaiming2GiBIsRefusedBeforeAnyAllocationAndEncryptionAn
 	EXPECT_TRUE(error.Contains("at most 1024 MiB")) << error.CStr();
 	EXPECT_EQ(ExtractZipEntry(zip, directory.Entries[1], out, error), EZipRead::Unsupported);
 	EXPECT_TRUE(error.Contains("encrypted")) << error.CStr();
-	EXPECT_EQ(DecodeZipEntryPrefix(DataOf(zip, directory.Entries[1]), directory.Entries[1], out, error), EZipRead::Unsupported);
+	EXPECT_EQ(
+		DecodeZipEntryPrefix(DataOf(zip, directory.Entries[1]), directory.Entries[1], out, error),
+		EZipRead::Unsupported);
 	EXPECT_EQ(ExtractZipEntry(zip, directory.Entries[2], out, error), EZipRead::Unsupported);
 	EXPECT_TRUE(error.Contains("method 12 (bzip2)")) << error.CStr();
 	EXPECT_EQ(out.capacity(), 0u);
@@ -539,7 +569,8 @@ TEST(ZipReadTest, ThePrefixRefusesWhatTheExtractionRefusesFromTheDirectoryAlone)
 	// A stored entry whose directory says 100000 bytes from its 1000 bytes of data.
 	{
 		test::SZipSpec spec;
-		spec.Entries.push_back(Entry("mergedimage.png", std::vector<uint8>(png.begin(), png.begin() + 1000), test::EZipEncoding::Stored));
+		spec.Entries.push_back(
+			Entry("mergedimage.png", std::vector<uint8>(png.begin(), png.begin() + 1000), test::EZipEncoding::Stored));
 		spec.Entries[0].CentralUncompressedSize = 100000u;
 		const std::vector<uint8> zip = test::MakeZip(spec);
 		const SZipDirectory directory = Directory(zip);
@@ -548,10 +579,13 @@ TEST(ZipReadTest, ThePrefixRefusesWhatTheExtractionRefusesFromTheDirectoryAlone)
 		EXPECT_EQ(ExtractZipEntry(zip, directory.Entries[0], out, error), EZipRead::Damaged);
 		EXPECT_EQ(out.capacity(), 0u);
 		std::vector<uint8> prefix;
-		EXPECT_EQ(DecodeZipEntryPrefix(DataOf(zip, directory.Entries[0]), directory.Entries[0], prefix, error), EZipRead::Damaged)
+		EXPECT_EQ(
+			DecodeZipEntryPrefix(DataOf(zip, directory.Entries[0]), directory.Entries[0], prefix, error),
+			EZipRead::Damaged)
 			<< "the extraction's refusal: " << error.CStr();
 		EXPECT_TRUE(prefix.empty());
-		EXPECT_TRUE(error.Contains("stored entry 'mergedimage.png' is 1000 bytes compressed and 100000 uncompressed")) << error.CStr();
+		EXPECT_TRUE(error.Contains("stored entry 'mergedimage.png' is 1000 bytes compressed and 100000 uncompressed"))
+			<< error.CStr();
 	}
 
 	// Past the cap, from the directory alone: Data is a whole deflate stream of the PNG, which the prefix of an entry within the
@@ -590,7 +624,8 @@ TEST(ZipReadTest, ThePrefixRefusesWhatTheExtractionRefusesFromTheDirectoryAlone)
 		EXPECT_EQ(ExtractZipEntry({}, entry, out, error), EZipRead::TooLarge) << error.CStr();
 		EXPECT_EQ(out.capacity(), 0u);
 		std::vector<uint8> prefix;
-		EXPECT_EQ(DecodeZipEntryPrefix(stream, entry, prefix, error), EZipRead::TooLarge) << "the extraction's refusal: " << error.CStr();
+		EXPECT_EQ(DecodeZipEntryPrefix(stream, entry, prefix, error), EZipRead::TooLarge)
+			<< "the extraction's refusal: " << error.CStr();
 		EXPECT_EQ(prefix.capacity(), 0u) << "refused before Out grew";
 		EXPECT_TRUE(error.Contains("FRT extracts at most 1024 MiB")) << error.CStr();
 	}
@@ -615,7 +650,8 @@ TEST(ZipReadTest, TheDirectoryCheckIsTheExtractionsAndAdmitsACompressedSizePastO
 	EXPECT_EQ(CheckZipEntryExtractable(atCap, error), EZipRead::Ok) << error.CStr();
 	{
 		std::vector<uint8> out;
-		EXPECT_EQ(ExtractZipEntry({}, atCap, out, error), EZipRead::Damaged) << "its data is missing, and nothing else: " << error.CStr();
+		EXPECT_EQ(ExtractZipEntry({}, atCap, out, error), EZipRead::Damaged)
+			<< "its data is missing, and nothing else: " << error.CStr();
 		EXPECT_FALSE(error.Contains("FRT extracts at most")) << error.CStr();
 	}
 
@@ -678,8 +714,9 @@ TEST(ZipReadTest, TheBoundedPrefixIsTheExtractionsFirstBytesWhateverTheBlocks)
 	{
 		for (const auto& shape : shapes)
 		{
-			SCOPED_TRACE(::testing::Message() << png->size() << " bytes, encoding " << static_cast<int>(shape.Encoding) << " after "
-				<< shape.EmptyBlocks << " empty blocks");
+			SCOPED_TRACE(
+				::testing::Message() << png->size() << " bytes, encoding " << static_cast<int>(shape.Encoding)
+					<< " after " << shape.EmptyBlocks << " empty blocks");
 			test::SZipSpec spec;
 			spec.Entries = test::MakeKraEntries(std::span<const uint8>(*png), shape.Encoding);
 			spec.Entries[4].LeadingEmptyBlocks = shape.EmptyBlocks;
@@ -702,7 +739,8 @@ TEST(ZipReadTest, TheBoundedPrefixIsTheExtractionsFirstBytesWhateverTheBlocks)
 				FString error;
 				ASSERT_EQ(DecodeZipEntryPrefix(input, *merged, prefix, error), EZipRead::Ok) << error.CStr();
 				EXPECT_EQ(prefix.size(), (std::min)(whole.size(), size_t { ZipPrefixOutputBytes }));
-				EXPECT_TRUE(std::equal(prefix.begin(), prefix.end(), whole.begin())) << "the prefix is the extraction's first bytes";
+				EXPECT_TRUE(std::equal(prefix.begin(), prefix.end(), whole.begin()))
+					<< "the prefix is the extraction's first bytes";
 				const std::optional<importers::SImageInfo> fromPrefix = importers::GetImageInfo(prefix);
 				const std::optional<importers::SImageInfo> fromWhole = importers::GetImageInfo(whole);
 				ASSERT_TRUE(fromPrefix.has_value() && fromWhole.has_value());
@@ -735,7 +773,12 @@ TEST(ZipReadTest, AStreamThatFailsWithinCutDataIsUndecidedAndTheExtractionDecide
 		bool bBoundDecides;   // whether the data the importer reads (ZipPrefixInputBytes) holds the first 64 KiB
 	} cases[] = {
 		{ "a stored block across the cut", entryOf(test::EZipEncoding::HuffmanThenStored, 0u), 100000u, true },
-		{ "60000 empty blocks first", entryOf(test::EZipEncoding::StoredBlocks, 60000u), size_t { ZipPrefixInputBytes }, false },
+		{
+			"60000 empty blocks first",
+			entryOf(test::EZipEncoding::StoredBlocks, 60000u),
+			size_t { ZipPrefixInputBytes },
+			false
+		},
 	};
 	for (const auto& c : cases)
 	{
@@ -751,7 +794,8 @@ TEST(ZipReadTest, AStreamThatFailsWithinCutDataIsUndecidedAndTheExtractionDecide
 		EXPECT_TRUE(prefix.empty());
 		EXPECT_TRUE(error.Contains("its whole data decides")) << error.CStr();
 		EXPECT_EQ(Extract(c.Zip, entry), png);
-		const EZipRead bounded = DecodeZipEntryPrefix(data.first((std::min)(data.size(), size_t { ZipPrefixInputBytes })), entry, prefix, error);
+		const EZipRead bounded = DecodeZipEntryPrefix(
+			data.first((std::min)(data.size(), size_t { ZipPrefixInputBytes })), entry, prefix, error);
 		if (c.bBoundDecides)
 		{
 			ASSERT_EQ(bounded, EZipRead::Ok) << error.CStr();
@@ -823,7 +867,8 @@ TEST(ZipReadTest, AStreamThatEndsWithinCutDataIsUndecidedNotDamaged)
 	ASSERT_GT(data.size(), size_t { ZipPrefixInputBytes });
 	std::vector<uint8> prefix;
 	FString error;
-	EXPECT_EQ(DecodeZipEntryPrefix(data.first(ZipPrefixInputBytes), entry, prefix, error), EZipRead::Undecided) << error.CStr();
+	EXPECT_EQ(DecodeZipEntryPrefix(data.first(ZipPrefixInputBytes), entry, prefix, error), EZipRead::Undecided)
+		<< error.CStr();
 	EXPECT_TRUE(prefix.empty());
 	EXPECT_TRUE(error.Contains(FString::Format("ends after {} bytes", split))) << error.CStr();
 	EXPECT_TRUE(error.Contains("its whole data decides")) << error.CStr();
@@ -847,14 +892,19 @@ TEST(ZipReadTest, AStreamCorruptedBeforeTheBoundedInflateFillsFailsThePrefixOrTh
 		const std::span<const uint8> brokenData = DataOf(broken, *merged);
 		std::vector<uint8> prefix;
 		FString error;
-		const EZipRead read = DecodeZipEntryPrefix(brokenData.first((std::min)(brokenData.size(), size_t { ZipPrefixInputBytes })), *merged, prefix, error);
+		const EZipRead read = DecodeZipEntryPrefix(
+			brokenData.first((std::min)(brokenData.size(), size_t { ZipPrefixInputBytes })), *merged, prefix, error);
 		// Analyze fails when the prefix does not inflate or holds no PNG header; else it reads one, and the Translate fails.
-		const std::optional<importers::SImageInfo> header = read == EZipRead::Ok ? importers::GetImageInfo(prefix) : std::nullopt;
+		const std::optional<importers::SImageInfo> header =
+			read == EZipRead::Ok ? importers::GetImageInfo(prefix) : std::nullopt;
 		analyzeCaught += header.has_value() ? 0u : 1u;
-		EXPECT_FALSE(read == EZipRead::Ok && prefix.size() == ZipPrefixOutputBytes && std::equal(prefix.begin(), prefix.end(), png.begin()))
+		EXPECT_FALSE(
+			read == EZipRead::Ok && prefix.size() == ZipPrefixOutputBytes
+			&& std::equal(prefix.begin(), prefix.end(), png.begin()))
 			<< "the corruption lies before the prefix's end";
 		std::vector<uint8> out;
-		EXPECT_EQ(ExtractZipEntry(broken, *merged, out, error), EZipRead::Damaged) << "the extraction's inflate or CRC-32 catches it";
+		EXPECT_EQ(ExtractZipEntry(broken, *merged, out, error), EZipRead::Damaged)
+			<< "the extraction's inflate or CRC-32 catches it";
 		EXPECT_TRUE(out.empty());
 	}
 	EXPECT_GT(analyzeCaught, 0u) << "a corruption of the PNG's signature or IHDR fails Analyze already";
@@ -904,7 +954,8 @@ TEST(ZipReadTest, EveryPrefixAndEverySingleByteFlipOfASmallKraGivesADefinedResul
 	{
 		SZipDirectory directory;
 		FString error;
-		if (!ReadZipDirectory(File.last(static_cast<size_t>(GetZipTailBytes(File.size()))), File.size(), directory, error))
+		if (!ReadZipDirectory(
+			File.last(static_cast<size_t>(GetZipTailBytes(File.size()))), File.size(), directory, error))
 		{
 			return 0u;
 		}
@@ -913,9 +964,13 @@ TEST(ZipReadTest, EveryPrefixAndEverySingleByteFlipOfASmallKraGivesADefinedResul
 		{
 			std::vector<uint8> out;
 			uint64 dataOffset = 0u;
-			if (ReadZipLocalHeader(File.subspan(static_cast<size_t>(entry.LocalHeaderOffset)), entry, File.size(), dataOffset, error) == EZipRead::Ok)
+			if (ReadZipLocalHeader(
+					File.subspan(static_cast<size_t>(entry.LocalHeaderOffset)), entry, File.size(), dataOffset, error)
+				== EZipRead::Ok)
 			{
-				(void)DecodeZipEntryPrefix(File.subspan(static_cast<size_t>(dataOffset), static_cast<size_t>(entry.CompressedSize)), entry, out, error);
+				(void)DecodeZipEntryPrefix(
+					File.subspan(static_cast<size_t>(dataOffset), static_cast<size_t>(entry.CompressedSize)), entry,
+					out, error);
 			}
 			if (ExtractZipEntry(File, entry, out, error) == EZipRead::Ok)
 			{

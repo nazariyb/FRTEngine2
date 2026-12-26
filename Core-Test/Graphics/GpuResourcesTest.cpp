@@ -43,8 +43,12 @@ uint32 Bits (nvrhi::ResourceStates States)
 nvrhi::TextureDesc MakeTextureDesc (nvrhi::ResourceStates InitialState)
 {
 	nvrhi::TextureDesc desc;
-	desc.setWidth(64u).setHeight(64u).setFormat(nvrhi::Format::RGBA16_FLOAT).setInitialState(InitialState)
-		.setKeepInitialState(false).setDebugName("GpuResourcesTest");
+	desc.setWidth(64u)
+		.setHeight(64u)
+		.setFormat(nvrhi::Format::RGBA16_FLOAT)
+		.setInitialState(InitialState)
+		.setKeepInitialState(false)
+		.setDebugName("GpuResourcesTest");
 	return desc;
 }
 
@@ -77,8 +81,10 @@ TEST(GpuResources, GetCreationStateGivesATextureItsInitialStateAndPresentAndUnkn
 		{ nvrhi::ResourceStates::DepthWrite, nvrhi::ResourceStates::DepthWrite, 0x200u, "DepthWrite" },
 		{ nvrhi::ResourceStates::ShaderResource, nvrhi::ResourceStates::ShaderResource, 0x60u, "ShaderResource" },
 		{ nvrhi::ResourceStates::Common, nvrhi::ResourceStates::Common, 0x1u, "Common" },
-		{ nvrhi::ResourceStates::PixelShaderResource, nvrhi::ResourceStates::PixelShaderResource, 0x20u,
-			"PixelShaderResource" },
+		{
+			nvrhi::ResourceStates::PixelShaderResource, nvrhi::ResourceStates::PixelShaderResource, 0x20u,
+			"PixelShaderResource"
+		},
 		{ nvrhi::ResourceStates::CopyDest, nvrhi::ResourceStates::CopyDest, 0x1000u, "CopyDest" },
 	};
 	for (const SState& state : states)
@@ -112,11 +118,13 @@ TEST(GpuResources, GetCreationStateGivesABufferTheStateOfItsHeap)
 	EXPECT_EQ(Bits(CDevice::GetCreationState(upload)), 0x207Cu) << "the upload heap";
 
 	using profiler::CRayCounters;
-	EXPECT_EQ(Bits(CDevice::GetCreationState(CRayCounters::MakeCounterBufferDesc())),
-		Bits(nvrhi::ResourceStates::Common)) << "RayCounters";
+	EXPECT_EQ(
+		Bits(CDevice::GetCreationState(CRayCounters::MakeCounterBufferDesc())), Bits(nvrhi::ResourceStates::Common))
+		<< "RayCounters";
 	EXPECT_EQ(Bits(CDevice::GetCreationState(CRayCounters::MakeZeroBufferDesc())), 0x207Cu) << "RayCountersZero";
-	EXPECT_EQ(Bits(CDevice::GetCreationState(CRayCounters::MakeReadbackBufferDesc())),
-		Bits(nvrhi::ResourceStates::CopyDest)) << "RayCountersReadback";
+	EXPECT_EQ(
+		Bits(CDevice::GetCreationState(CRayCounters::MakeReadbackBufferDesc())), Bits(nvrhi::ResourceStates::CopyDest))
+		<< "RayCountersReadback";
 }
 
 // Every row of the table the engine kept over DXGI's formats, each typeless row folded into its nvrhi format, the

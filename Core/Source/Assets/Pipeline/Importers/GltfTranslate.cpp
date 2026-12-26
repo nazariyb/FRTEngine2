@@ -56,7 +56,12 @@ FStringView FindTranslateSetting (const SResolvedSettings& Settings, FStringView
 }
 
 // A Translate problem about the model (Subject: the build service's, the asset), at FieldPath when one is at fault.
-void ReportTranslate (IBuildContext& Context, ESeverity Severity, uint32 Code, FString Message, FStringView FieldPath = {})
+void ReportTranslate (
+	IBuildContext& Context,
+	ESeverity Severity,
+	uint32 Code,
+	FString Message,
+	FStringView FieldPath = {})
 {
 	SDiagnostic diagnostic;
 	diagnostic.Severity = Severity;
@@ -84,8 +89,9 @@ bool ReadTranslateSettings (IBuildContext& Context, const SResolvedSettings& Set
 	}
 	else if (!hierarchy.IsEmpty() && hierarchy != "Flatten")
 	{
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("Hierarchy '{}' is neither Flatten nor Preserve", hierarchy),
-			HierarchyFieldPath);
+		ReportTranslate(
+			Context, ESeverity::Error, Build001,
+			FString::Format("Hierarchy '{}' is neither Flatten nor Preserve", hierarchy), HierarchyFieldPath);
 		return false;
 	}
 	const FStringView tangents = FindTranslateSetting(Settings, "Tangents");
@@ -95,8 +101,9 @@ bool ReadTranslateSettings (IBuildContext& Context, const SResolvedSettings& Set
 	}
 	else if (!tangents.IsEmpty() && tangents != "Generate")
 	{
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("Tangents '{}' is neither Generate nor Import", tangents),
-			"Settings.Tangents");
+		ReportTranslate(
+			Context, ESeverity::Error, Build001,
+			FString::Format("Tangents '{}' is neither Generate nor Import", tangents), "Settings.Tangents");
 		return false;
 	}
 	const FStringView scale = FindTranslateSetting(Settings, "ScaleFactor");
@@ -105,8 +112,9 @@ bool ReadTranslateSettings (IBuildContext& Context, const SResolvedSettings& Set
 		const std::optional<double> value = scale.ToDouble();
 		if (!value || !std::isfinite(*value) || *value <= 0.0)
 		{
-			ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("ScaleFactor '{}' is no positive finite number", scale),
-				"Settings.ScaleFactor");
+			ReportTranslate(
+				Context, ESeverity::Error, Build001,
+				FString::Format("ScaleFactor '{}' is no positive finite number", scale), "Settings.ScaleFactor");
 			return false;
 		}
 		Out.ScaleFactor = *value;
@@ -120,20 +128,29 @@ bool ReadTranslateSettings (IBuildContext& Context, const SResolvedSettings& Set
  * named as its glTF image is (Assimp names it by the image's `name`; checked when the name decodes cleanly and fits
  * Assimp's strings). True when all hold; else false with Error.
  */
-bool CheckGltfEmbeddedImages (const aiScene& Scene, const cgltf_data& Data, std::span<const uint32> Embedded, FString& Error)
+bool CheckGltfEmbeddedImages (
+	const aiScene& Scene,
+	const cgltf_data& Data,
+	std::span<const uint32> Embedded,
+	FString& Error)
 {
-	if (static_cast<uint64>(Scene.mNumTextures) != Embedded.size() || (Scene.mNumTextures > 0u && Scene.mTextures == nullptr))
+	if (static_cast<uint64>(Scene.mNumTextures) != Embedded.size()
+		|| (Scene.mNumTextures > 0u && Scene.mTextures == nullptr))
 	{
-		Error = FString::Format("Assimp holds {} embedded images where the glTF's retrieval order gives {}: the slots' images cannot be "
-			"matched to the glTF's", Scene.mNumTextures, Embedded.size());
+		Error = FString::Format(
+			"Assimp holds {} embedded images where the glTF's retrieval order gives {}: the slots' images cannot be "
+			"matched to the glTF's",
+			Scene.mNumTextures, Embedded.size());
 		return false;
 	}
 	for (uint32 n = 0u; n < Embedded.size(); ++n)
 	{
 		const aiTexture* const texture = Scene.mTextures[n];
-		if (texture == nullptr || texture->mHeight != 0u || texture->mWidth == 0u || texture->pcData == nullptr || Embedded[n] >= Data.images_count)
+		if (texture == nullptr || texture->mHeight != 0u || texture->mWidth == 0u || texture->pcData == nullptr
+			|| Embedded[n] >= Data.images_count)
 		{
-			Error = FString::Format("Assimp's embedded image *{} (glTF image {}) holds no stored image bytes", n, Embedded[n]);
+			Error = FString::Format(
+				"Assimp's embedded image *{} (glTF image {}) holds no stored image bytes", n, Embedded[n]);
 			return false;
 		}
 		bool bReplaced = false;
@@ -141,8 +158,10 @@ bool CheckGltfEmbeddedImages (const aiScene& Scene, const cgltf_data& Data, std:
 		const FStringView assimpName(texture->mFilename.data, texture->mFilename.length);
 		if (!bReplaced && name.Len() < AI_MAXLEN && assimpName != name.View())
 		{
-			Error = FString::Format("Assimp's embedded image *{} is named '{}' where glTF image {} (its retrieval order's) is '{}': the slots' "
-				"images cannot be matched to the glTF's", n, FString(assimpName), Embedded[n], name);
+			Error = FString::Format(
+				"Assimp's embedded image *{} is named '{}' where glTF image {} (its retrieval order's) is '{}': the slots' "
+				"images cannot be matched to the glTF's",
+				n, FString(assimpName), Embedded[n], name);
 			return false;
 		}
 	}
@@ -181,6 +200,7 @@ FStringView SpaceName (ETranslatedImageSpace Space) noexcept
 	return "FromSettings";
 }
 
+
 // One used image's value (decision 46): its bytes once known (Assimp's texture, or a slot resolver's answer, Owned).
 struct SImageValue
 {
@@ -191,25 +211,22 @@ struct SImageValue
 };
 }
 
+
 struct CGltfScene::SImpl
 {
 	Assimp::Importer Importer;
 	const aiScene* Scene = nullptr;
 };
 
+
 // How ImportGltfScene fills a scene (CGltfScene's friend): the importer that read it, and the scene.
 struct SGltfSceneAccess
 {
-	static std::unique_ptr<CGltfScene::SImpl> Make ()
-	{
-		return std::make_unique<CGltfScene::SImpl>();
-	}
+	static std::unique_ptr<CGltfScene::SImpl> Make () { return std::make_unique<CGltfScene::SImpl>(); }
 
-	static void Set (CGltfScene& Out, std::unique_ptr<CGltfScene::SImpl> Impl) noexcept
-	{
-		Out.Impl = std::move(Impl);
-	}
+	static void Set (CGltfScene& Out, std::unique_ptr<CGltfScene::SImpl> Impl) noexcept { Out.Impl = std::move(Impl); }
 };
+
 
 CGltfScene::CGltfScene () noexcept = default;
 CGltfScene::~CGltfScene () = default;
@@ -221,7 +238,12 @@ const aiScene* CGltfScene::Get () const noexcept
 	return Impl != nullptr ? Impl->Scene : nullptr;
 }
 
-bool ImportGltfScene (Assimp::IOSystem& Io, FStringView RootName, const SModelSettingsEcho& Settings, CGltfScene& Out, FString& Error,
+bool ImportGltfScene (
+	Assimp::IOSystem& Io,
+	FStringView RootName,
+	const SModelSettingsEcho& Settings,
+	CGltfScene& Out,
+	FString& Error,
 	FString* OutFieldPath)
 {
 	Out = CGltfScene();
@@ -267,7 +289,7 @@ bool ImportGltfScene (Assimp::IOSystem& Io, FStringView RootName, const SModelSe
 	NoteModelImport();   // every Assimp import is counted (decision 18: the host lines' `imports`)
 	// Assimp::Importer::ReadFile, through a member pointer: Tools/Lint/CheckPlatform.py's win32-call gate takes any call of that
 	// name in asset code for Win32's.
-	const aiScene* (Assimp::Importer::* const readScene) (const char*, unsigned int) = &Assimp::Importer::ReadFile;
+	const aiScene* (Assimp::Importer::* const readScene)(const char*, unsigned int) = &Assimp::Importer::ReadFile;
 	const aiScene* const scene = (importer.*readScene)(rootName.CStr(), flags);
 	if (scene == nullptr || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) != 0u || scene->mRootNode == nullptr)
 	{
@@ -280,12 +302,18 @@ bool ImportGltfScene (Assimp::IOSystem& Io, FStringView RootName, const SModelSe
 	return true;
 }
 
-bool CheckGltfMaterialOrder (const aiScene& Scene, const cgltf_data& Data, std::span<const uint32> Order, FString& Error)
+bool CheckGltfMaterialOrder (
+	const aiScene& Scene,
+	const cgltf_data& Data,
+	std::span<const uint32> Order,
+	FString& Error)
 {
 	if (static_cast<uint64>(Scene.mNumMaterials) != Order.size() + 1u)
 	{
-		Error = FString::Format("Assimp imported {} materials where the glTF's retrieval order gives {} and the appended default ({}): the "
-			"labels cannot be matched to Assimp's materials", Scene.mNumMaterials, Order.size(), Order.size() + 1u);
+		Error = FString::Format(
+			"Assimp imported {} materials where the glTF's retrieval order gives {} and the appended default ({}): the "
+			"labels cannot be matched to Assimp's materials",
+			Scene.mNumMaterials, Order.size(), Order.size() + 1u);
 		return false;
 	}
 	if (Scene.mNumMaterials > 0u && Scene.mMaterials == nullptr)
@@ -298,13 +326,16 @@ bool CheckGltfMaterialOrder (const aiScene& Scene, const cgltf_data& Data, std::
 		const uint32 gltfIndex = Order[n];
 		if (gltfIndex >= Data.materials_count || Scene.mMaterials[n] == nullptr)
 		{
-			Error = FString::Format("Assimp's material {} is glTF material {}, which the document does not hold", n, gltfIndex);
+			Error = FString::Format(
+				"Assimp's material {} is glTF material {}, which the document does not hold", n, gltfIndex);
 			return false;
 		}
 		if (GltfMaterialLabelOfAssimpIndex(Data, Order, n).IsEmpty())
 		{
-			Error = FString::Format("Assimp's material {} (glTF material {}) has no label: its label collides with an earlier one of the file, "
-				"so it has no sub-asset (the file's import error names the collision)", n, gltfIndex);
+			Error = FString::Format(
+				"Assimp's material {} (glTF material {}) has no label: its label collides with an earlier one of the file, "
+				"so it has no sub-asset (the file's import error names the collision)",
+				n, gltfIndex);
 			return false;
 		}
 		const char* const rawName = Data.materials[gltfIndex].name;
@@ -318,9 +349,11 @@ bool CheckGltfMaterialOrder (const aiScene& Scene, const cgltf_data& Data, std::
 		const bool bNamed = Scene.mMaterials[n]->Get(AI_MATKEY_NAME, assimpName) == AI_SUCCESS;
 		if (!bNamed || FStringView(assimpName.data, assimpName.length) != gltfName.View())
 		{
-			Error = FString::Format("Assimp's material {} is named '{}' where glTF material {} (its retrieval order's) is '{}': the labels "
-				"cannot be matched to Assimp's materials", n, bNamed ? FString(FStringView(assimpName.data, assimpName.length)) : FString("(none)"),
-				gltfIndex, gltfName);
+			Error = FString::Format(
+				"Assimp's material {} is named '{}' where glTF material {} (its retrieval order's) is '{}': the labels "
+				"cannot be matched to Assimp's materials",
+				n, bNamed ? FString(FStringView(assimpName.data, assimpName.length)) : FString("(none)"), gltfIndex,
+				gltfName);
 			return false;
 		}
 	}
@@ -338,13 +371,15 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 	const std::optional<std::span<const uint8>> root = In.Files.ReadRoot();
 	if (!root)
 	{
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("the glTF '{}' cannot be read", In.RootName));
+		ReportTranslate(
+			Context, ESeverity::Error, Build001, FString::Format("the glTF '{}' cannot be read", In.RootName));
 		return EBuildResult::Failed;
 	}
 	const std::span<const uint8> source = *root;
 	std::span<const uint8> json = source;
 	FString error;
-	if (source.size() >= GlbHeaderBytes + GlbChunkHeaderBytes && source[0] == 'g' && source[1] == 'l' && source[2] == 'T' && source[3] == 'F')
+	if (source.size() >= GlbHeaderBytes + GlbChunkHeaderBytes && source[0] == 'g' && source[1] == 'l'
+		&& source[2] == 'T' && source[3] == 'F')
 	{
 		const std::optional<SGlbJsonChunk> chunk = ParseGlbHeader(source, source.size(), &error);
 		if (!chunk || chunk->Offset + chunk->Length > source.size())
@@ -357,7 +392,8 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 	const TGltfDataPtr document = ParseGltfJson(json, &error);
 	if (!document)
 	{
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("cgltf cannot parse the document: {}", error));
+		ReportTranslate(
+			Context, ESeverity::Error, Build001, FString::Format("cgltf cannot parse the document: {}", error));
 		return EBuildResult::Failed;
 	}
 	const cgltf_data& data = *document;
@@ -397,7 +433,9 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 	SModelStreams streams;
 	if (!ConvertModel(scene, options, streams, error))
 	{
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("the model kernel cannot convert the scene: {}", error));
+		ReportTranslate(
+			Context, ESeverity::Error, Build001,
+			FString::Format("the model kernel cannot convert the scene: {}", error));
 		return EBuildResult::Failed;
 	}
 	std::vector<SModelMaterial> materials(scene.mNumMaterials);
@@ -438,11 +476,13 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		}
 		for (uint32 n = 0u; n < embedded.size(); ++n)
 		{
-			if (const uint32 value = valueOf[embedded[n]]; value != 0u && IsGltfImageDecodable(data.images[embedded[n]]))
+			if (const uint32 value = valueOf[embedded[n]];
+				value != 0u && IsGltfImageDecodable(data.images[embedded[n]]))
 			{
 				const aiTexture& texture = *scene.mTextures[n];
 				values[value - 1u].bEmbedded = true;
-				values[value - 1u].Bytes = std::span<const uint8>(reinterpret_cast<const uint8*>(texture.pcData), texture.mWidth);
+				values[value - 1u].Bytes =
+					std::span<const uint8>(reinterpret_cast<const uint8*>(texture.pcData), texture.mWidth);
 			}
 		}
 	}
@@ -455,8 +495,12 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		if (std::find(warned.begin(), warned.end(), Uri) == warned.end())
 		{
 			warned.emplace_back(Uri);
-			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("{} uses the image '{}' as a texture ({}), but no texture slot of a "
-				"built material names it in the glTF: the slot has no texture", Material.Label, Uri, In.ModelMountPath));
+			ReportTranslate(
+				Context, ESeverity::Warning, 0u,
+				FString::Format(
+					"{} uses the image '{}' as a texture ({}), but no texture slot of a "
+					"built material names it in the glTF: the slot has no texture",
+					Material.Label, Uri, In.ModelMountPath));
 		}
 	};
 	const auto warnUndecodable = [&] (const SModelMaterial& Material, FStringView Uri, const cgltf_image& Image)
@@ -465,9 +509,15 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		{
 			warned.emplace_back(Uri);
 			bool bReplaced = false;
-			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("{} uses the embedded image '{}' as a texture ({}), but it is no PNG or "
-				"JPEG ('{}'), which a texture builds from: the slot has no texture", Material.Label, Uri, In.ModelMountPath,
-				Image.uri != nullptr ? FString(DecodeGltfJsonString(Image.uri, bReplaced).View().Left(40u)) : DecodeGltfJsonString(Image.mime_type, bReplaced)));
+			ReportTranslate(
+				Context, ESeverity::Warning, 0u,
+				FString::Format(
+					"{} uses the embedded image '{}' as a texture ({}), but it is no PNG or "
+					"JPEG ('{}'), which a texture builds from: the slot has no texture",
+					Material.Label, Uri, In.ModelMountPath,
+					Image.uri != nullptr
+						? FString(DecodeGltfJsonString(Image.uri, bReplaced).View().Left(40u))
+						: DecodeGltfJsonString(Image.mime_type, bReplaced)));
 		}
 	};
 	const auto nameEmbedded = [&] (SModelMaterial& Material, uint32 Slot, const SImageValue& Value)
@@ -481,7 +531,8 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 	{
 		const cgltf_image& gltfImage = data.images[Image];
 		bool bReplaced = false;
-		return gltfImage.uri != nullptr && gltfImage.buffer_view == nullptr && DecodeGltfJsonString(gltfImage.uri, bReplaced).View() == Uri;
+		return gltfImage.uri != nullptr && gltfImage.buffer_view == nullptr
+			&& DecodeGltfJsonString(gltfImage.uri, bReplaced).View() == Uri;
 	};
 	// The value of the used image a slot whose external image the resolver holds reads (index + 1; 0: none): the image the
 	// replay gives that slot of that material (GltfMaterialSlotImages, which GltfUsedImages and so Analyze's flags follow), when
@@ -493,7 +544,8 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		{
 			const cgltf_image* images[ModelMaterialSlotCount] = {};
 			GltfMaterialSlotImages(data, data.materials[Material.GltfIndex], images);
-			const size_t index = images[Slot] != nullptr ? static_cast<size_t>(images[Slot] - data.images) : data.images_count;
+			const size_t index =
+				images[Slot] != nullptr ? static_cast<size_t>(images[Slot] - data.images) : data.images_count;
 			if (index < data.images_count && valueOf[index] != 0u && isExternalUri(static_cast<uint32>(index), Uri))
 			{
 				return valueOf[index];
@@ -539,7 +591,9 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 				continue;
 			}
 			SGltfSlotImage image = In.Slots.ResolveImage(uri.View(), material.SlotDecodedUris[slot].View());
-			auto entry = std::find_if(asked.begin(), asked.end(), [&uri] (const std::pair<FString, uint32>& Asked) { return Asked.first == uri; });
+			auto entry = std::find_if(
+				asked.begin(), asked.end(),
+				[&uri] (const std::pair<FString, uint32>& Asked) { return Asked.first == uri; });
 			if (entry == asked.end())
 			{
 				entry = asked.insert(asked.end(), { uri, 0u });
@@ -574,7 +628,8 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 	for (SImageValue& value : values)
 	{
 		const cgltf_image& gltfImage = data.images[value.Use->Image];
-		if (value.bEmbedded || gltfImage.uri == nullptr || gltfImage.buffer_view != nullptr || IsGltfImageEmbedded(gltfImage))
+		if (value.bEmbedded || gltfImage.uri == nullptr || gltfImage.buffer_view != nullptr
+			|| IsGltfImageEmbedded(gltfImage))
 		{
 			continue;
 		}
@@ -584,7 +639,9 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		{
 			continue;   // no file, and no bytes Assimp reads (Analyze declares nothing for it either)
 		}
-		const auto entry = std::find_if(asked.begin(), asked.end(), [&uri] (const std::pair<FString, uint32>& Asked) { return Asked.first == uri; });
+		const auto entry = std::find_if(
+			asked.begin(), asked.end(),
+			[&uri] (const std::pair<FString, uint32>& Asked) { return Asked.first == uri; });
 		if (entry != asked.end())
 		{
 			if (entry->second != 0u)
@@ -611,15 +668,22 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 	{
 		if (value.bEmbedded && value.Use->bOtherSpace)
 		{
-			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("the embedded image {} of {} is used in another colour space after its "
-				"first use's {}: its texture builds in {}", value.Use->Label, In.ModelMountPath, SpaceName(value.Use->Space), SpaceName(value.Use->Space)));
+			ReportTranslate(
+				Context, ESeverity::Warning, 0u,
+				FString::Format(
+					"the embedded image {} of {} is used in another colour space after its "
+					"first use's {}: its texture builds in {}",
+					value.Use->Label, In.ModelMountPath, SpaceName(value.Use->Space), SpaceName(value.Use->Space)));
 		}
 	}
 
-	if (!WriteModelIntermediate(settings, streams.Vertices, streams.Indices, streams.Sections, materials, Out.Add(ModelIntermediateValue), &error))
+	if (!WriteModelIntermediate(
+		settings, streams.Vertices, streams.Indices, streams.Sections, materials, Out.Add(ModelIntermediateValue),
+		&error))
 	{
 		Out.Values.clear();
-		ReportTranslate(Context, ESeverity::Error, Build001, FString::Format("the intermediate cannot be written: {}", error));
+		ReportTranslate(
+			Context, ESeverity::Error, Build001, FString::Format("the intermediate cannot be written: {}", error));
 		return EBuildResult::Failed;
 	}
 	// The embedded images' values (decision 46), in glTF image index order: `Image:<label>`, the label after `image:`.
@@ -629,7 +693,9 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		if (value.bEmbedded)
 		{
 			const FStringView label = value.Use->Label.View();
-			WriteTranslatedImage(value.Use->Space, value.Bytes, Out.Add(MakeImageValueName(label.RightChop(ImageLabelPrefix.Len())).View()));
+			WriteTranslatedImage(
+				value.Use->Space, value.Bytes,
+				Out.Add(MakeImageValueName(label.RightChop(ImageLabelPrefix.Len())).View()));
 		}
 	}
 	return EBuildResult::Ok;

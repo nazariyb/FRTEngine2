@@ -34,9 +34,22 @@ extern "C" ::frt::GameInstance* FrtCreateGame ();
 extern "C" unsigned int FrtGameModuleAbi ();
 extern "C" const char* FrtGameModuleName ();
 extern "C" void FrtRegisterGameTypes (::frt::SGameTypeRegistrar* Registrar) noexcept;
-extern "C" ::frt::GameInstance* FrtCreateGameNotLinked () { return nullptr; }
-extern "C" unsigned int FrtGameModuleAbiNotLinked () { return 0u; }
-extern "C" const char* FrtGameModuleNameNotLinked () { return ""; }
+
+extern "C" ::frt::GameInstance* FrtCreateGameNotLinked ()
+{
+	return nullptr;
+}
+
+extern "C" unsigned int FrtGameModuleAbiNotLinked ()
+{
+	return 0u;
+}
+
+extern "C" const char* FrtGameModuleNameNotLinked ()
+{
+	return "";
+}
+
 // No game, no types: the host registers Core's alone.
 extern "C" void FrtRegisterGameTypesNotLinked (::frt::SGameTypeRegistrar* /*Registrar*/) noexcept {}
 #pragma comment(linker, "/ALTERNATENAME:FrtCreateGame=FrtCreateGameNotLinked")
@@ -76,11 +89,13 @@ void AbortToolsAndDrain (jobs::CWorkerPool& Pool)
 }
 }
 
+
 struct CGameModule::SReleasedType
 {
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	reflect::SSchemaRecord Schema;
 };
+
 
 namespace
 {
@@ -106,6 +121,7 @@ struct SCountingRegistrar
 	}
 };
 
+
 // One asset member of the registrar (Engine/GameTypes.h) the module's FrtRegisterGameTypes gets: Core's adapter's, counted
 // on the way into Count (CGameModule::GetAssetRegistrations). A refusal is counted, never fatal.
 template <typename TRegistrar, typename TObject>
@@ -128,6 +144,7 @@ struct TCountingMember
 
 	[[nodiscard]] TRegistrar Make () { return TRegistrar { this, &Register }; }
 };
+
 
 // The reflected types whose descriptors lie in Image (bound, registered by that module), with their schema records.
 // The registry's view of a module (design §6.1): it alone knows which TypeIds a module's FrtRegisterGameTypes and the
@@ -209,7 +226,8 @@ std::filesystem::path MakeShadowCopy (const std::filesystem::path& Source)
 	RemoveStaleCopies(root);
 
 	std::error_code ec;
-	const std::filesystem::path dir = root / FString::Format("{}-{}", platform::GetCurrentProcessId(), ++generation).ToPath();
+	const std::filesystem::path dir =
+		root / FString::Format("{}-{}", platform::GetCurrentProcessId(), ++generation).ToPath();
 	std::filesystem::create_directories(dir, ec);
 	const std::filesystem::path copy = dir / Source.filename();
 	if (ec || !std::filesystem::copy_file(Source, copy, std::filesystem::copy_options::overwrite_existing, ec))
@@ -228,10 +246,10 @@ std::filesystem::path MakeShadowCopy (const std::filesystem::path& Source)
 #endif
 }
 
+
 CGameModule::CGameModule (jobs::CWorkerPool* InPool)
 	: Pool(InPool)
-{
-}
+{}
 
 CGameModule::~CGameModule ()
 {
@@ -266,10 +284,13 @@ FString CGameModule::DescribeAbiMismatch (FStringView Module, uint32 BuiltAbi)
 	const uint32 builtVersion = BuiltAbi >> 16u;
 	if (builtVersion != 0u && builtVersion < FRT_GAME_API_VERSION)
 	{
-		return FString::Format("{} was built for game API version {}, this engine is {}: apply README.md's 'ABI version {}' edits, "
-			"then rebuild it", Module, builtVersion, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION);
+		return FString::Format(
+			"{} was built for game API version {}, this engine is {}: apply README.md's 'ABI version {}' edits, "
+			"then rebuild it",
+			Module, builtVersion, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION);
 	}
-	return FString::Format("{} was built for another engine ABI (0x{:08x}, expected 0x{:08x}): rebuild it", Module, BuiltAbi,
+	return FString::Format(
+		"{} was built for another engine ABI (0x{:08x}, expected 0x{:08x}): rebuild it", Module, BuiltAbi,
 		FRT_GAME_MODULE_ABI);
 }
 
@@ -309,7 +330,9 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	}
 	else if (!requested.IsEmpty() && requested != Name && !bQuiet)
 	{
-		std::fprintf(stderr, "[game] module '%s' requested, but this executable is built with '%s'\n", requested.CStr(), Name.CStr());
+		std::fprintf(
+			stderr, "[game] module '%s' requested, but this executable is built with '%s'\n", requested.CStr(),
+			Name.CStr());
 	}
 	RegisterTypes();
 	if (!bQuiet)
@@ -321,7 +344,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 #else
 	// The project's binaries; the host's own directory when it runs without a project.
 	const std::filesystem::path directory = Directory != nullptr ? *Directory
-		: paths::HasProject() ? paths::GetProjectBinariesDir() : GetExecutableDir();
+		: paths::HasProject() ? paths::GetProjectBinariesDir()
+		: GetExecutableDir();
 	const std::filesystem::path source = directory / MakeModuleFileName(requested);
 	std::filesystem::path path = source;
 	// Kept whether or not the load succeeds: a host retries a failed one with the next build.
@@ -335,7 +359,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	{
 		// Not built (yet): nothing to copy or load, and no copy directory left behind for it.
 		bMissing = true;
-		return Fail(FString::Format("cannot load game module '{}': {} is not built", requested, FString::FromPath(source)));
+		return Fail(
+			FString::Format("cannot load game module '{}': {} is not built", requested, FString::FromPath(source)));
 	}
 #if FRT_WITH_GAME_HOT_RELOAD
 	if (std::filesystem::path copy = MakeShadowCopy(source); !copy.empty())
@@ -344,7 +369,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	}
 	else if (!bQuiet)
 	{
-		std::fprintf(stderr, "[game] cannot copy '%s' for hot reload; loading it in place\n", FString::FromPath(source).CStr());
+		std::fprintf(
+			stderr, "[game] cannot copy '%s' for hot reload; loading it in place\n", FString::FromPath(source).CStr());
 	}
 #endif
 	// The module lives in the project, the engine (Core, third-party DLLs) beside the host: its
@@ -356,7 +382,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	{
 		if (!bQuiet)
 		{
-			std::fprintf(stderr, "[game] cannot load the copy '%s' (error %u); loading the module in place\n",
+			std::fprintf(
+				stderr, "[game] cannot load the copy '%s' (error %u); loading the module in place\n",
 				FString::FromPath(path).CStr(), error.Code);
 		}
 		std::error_code ec;
@@ -370,9 +397,11 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 		// M9a decision 1: a module built for an older game API version may never reach the version check below - its imports
 		// of what a later version removed or re-typed do not resolve, and the loader refuses the file before FrtGameModuleAbi
 		// can answer - so the refusal names the note too.
-		return Fail(FString::Format("cannot load game module '{}' ({}), error {}{}{}; a module built for an older game API version fails "
-			"here when it calls what this engine removed: apply README.md's 'ABI version {}' edits, then rebuild it", requested,
-			FString::FromPath(path), error.Code, error.Message.IsEmpty() ? "" : ": ", error.Message, FRT_GAME_API_VERSION));
+		return Fail(FString::Format(
+			"cannot load game module '{}' ({}), error {}{}{}; a module built for an older game API version fails "
+			"here when it calls what this engine removed: apply README.md's 'ABI version {}' edits, then rebuild it",
+			requested, FString::FromPath(path), error.Code, error.Message.IsEmpty() ? "" : ": ", error.Message,
+			FRT_GAME_API_VERSION));
 	}
 
 	// A module refused below goes with its hot-reload copy, as Unload takes a loaded one's: nothing of a build that did not
@@ -389,13 +418,14 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 #endif
 		return Fail(std::move(Message));
 	};
-	using AbiFunction = unsigned int (*) ();
-	using RegisterTypesFunction = void (*) (SGameTypeRegistrar*) noexcept;
+	using AbiFunction = unsigned int (*)();
+	using RegisterTypesFunction = void (*)(SGameTypeRegistrar*) noexcept;
 	const auto abi = platform::FindModuleFunction<AbiFunction>(module, "FrtGameModuleAbi");
-	const auto create = platform::FindModuleFunction<GameInstance* (*) ()>(module, "FrtCreateGame");
+	const auto create = platform::FindModuleFunction<GameInstance* (*)()>(module, "FrtCreateGame");
 	if (abi == nullptr || create == nullptr)
 	{
-		return refuse(FString::Format("'{}' is not a game module (no FRT_IMPLEMENT_GAME_MODULE)", FString::FromPath(source)));
+		return refuse(
+			FString::Format("'{}' is not a game module (no FRT_IMPLEMENT_GAME_MODULE)", FString::FromPath(source)));
 	}
 	if (const unsigned int built = abi(); built != FRT_GAME_MODULE_ABI)
 	{
@@ -405,7 +435,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	const auto registerTypes = platform::FindModuleFunction<RegisterTypesFunction>(module, "FrtRegisterGameTypes");
 	if (registerTypes == nullptr)
 	{
-		return refuse(FString::Format("'{}' exports no FrtRegisterGameTypes (no FRT_IMPLEMENT_GAME_MODULE): rebuild it",
+		return refuse(FString::Format(
+			"'{}' exports no FrtRegisterGameTypes (no FRT_IMPLEMENT_GAME_MODULE): rebuild it",
 			FString::FromPath(source)));
 	}
 
@@ -448,18 +479,22 @@ void CGameModule::RegisterTypes ()
 	// The one assembly of the registrar (ABI 9, M6 decision 2): every member counted, AssetTypes refusing in every
 	// configuration, and the dev members - importers, builders and validators, which only dev builds run - left null in
 	// Release, where the module's Add returns false without reaching Core.
-	TCountingMember<assets::SAssetTypeRegistrar, assets::IAssetType> assetTypes { assets::MakeAssetTypeRegistrar(context),
-		&AssetRegistrations.AssetTypes };
+	TCountingMember<assets::SAssetTypeRegistrar, assets::IAssetType> assetTypes {
+		assets::MakeAssetTypeRegistrar(context), &AssetRegistrations.AssetTypes
+	};
 	SGameTypeRegistrar registrar;
 	registrar.Types = reflect::STypeRegistrar { &counting, &SCountingRegistrar::Register };
 	registrar.AssetTypes = assetTypes.Make();
 #if FRT_WITH_DEV_TOOLS
-	TCountingMember<assets::SImporterRegistrar, assets::IAssetImporter> importers { assets::MakeImporterRegistrar(context),
-		&AssetRegistrations.Importers };
-	TCountingMember<assets::SBuilderRegistrar, assets::IAssetBuilder> builders { assets::MakeBuilderRegistrar(context),
-		&AssetRegistrations.Builders };
-	TCountingMember<assets::SValidatorRegistrar, assets::IDataValidator> validators { assets::MakeValidatorRegistrar(context),
-		&AssetRegistrations.Validators };
+	TCountingMember<assets::SImporterRegistrar, assets::IAssetImporter> importers {
+		assets::MakeImporterRegistrar(context), &AssetRegistrations.Importers
+	};
+	TCountingMember<assets::SBuilderRegistrar, assets::IAssetBuilder> builders {
+		assets::MakeBuilderRegistrar(context), &AssetRegistrations.Builders
+	};
+	TCountingMember<assets::SValidatorRegistrar, assets::IDataValidator> validators {
+		assets::MakeValidatorRegistrar(context), &AssetRegistrations.Validators
+	};
 	registrar.Importers = importers.Make();
 	registrar.Builders = builders.Make();
 	registrar.Validators = validators.Make();
@@ -485,7 +520,8 @@ void CGameModule::NotifyLoaded ()
 	{
 		ForEachTypeOfImage(Image, [&] (reflect::TypeId Type, const reflect::STypeInfo& Info)
 		{
-			const auto released = std::find_if(ReleasedTypes.begin(), ReleasedTypes.end(),
+			const auto released = std::find_if(
+				ReleasedTypes.begin(), ReleasedTypes.end(),
 				[Type] (const SReleasedType& Released) { return Released.Type == Type; });
 			if (released == ReleasedTypes.end() || !(released->Schema == Info.Schema))
 			{

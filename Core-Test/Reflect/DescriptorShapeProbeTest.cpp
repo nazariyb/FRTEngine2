@@ -39,8 +39,14 @@ using namespace frt::reflect;
 
 namespace probe
 {
-enum class EProbeDamage : uint8 { Kinetic, Fire, Shock };
+enum class EProbeDamage : uint8
+{
+	Kinetic,
+	Fire,
+	Shock
+};
 }
+
 
 FRT_DECLARE_ENUM_REFLECTION(
 	probe::EProbeDamage,
@@ -51,10 +57,21 @@ FRT_DECLARE_ENUM_REFLECTION(
 
 namespace probe
 {
-struct SProbeTexture {};
-struct SProbeAmmoRow { int32 Damage = 10; };
+struct SProbeTexture
+{};
 
-struct SProbeColor { float R = 1.f, G = 1.f, B = 1.f, A = 1.f; };
+
+struct SProbeAmmoRow
+{
+	int32 Damage = 10;
+};
+
+
+struct SProbeColor
+{
+	float R = 1.f, G = 1.f, B = 1.f, A = 1.f;
+};
+
 
 struct SProbeFireMode
 {
@@ -62,6 +79,7 @@ struct SProbeFireMode
 	float RoundsPerMinute = 600.f;
 	int32 BurstCount = 0;
 };
+
 
 struct SProbeWeapon
 {
@@ -82,17 +100,39 @@ struct SProbeWeapon
 	FString DesignerNotes;
 };
 
+
 float ComputeDps (const SProbeWeapon& Weapon)
 {
 	return Weapon.Damage * Weapon.RoundsPerMinute / 60.f;
 }
 
+
 // Non-virtual single inheritance.
-struct SProbeBase { int32 A = 0; float B = 0.f; };
-struct SProbeDerived : SProbeBase { int32 C = 0; };
+struct SProbeBase
+{
+	int32 A = 0;
+	float B = 0.f;
+};
+
+
+struct SProbeDerived : SProbeBase
+{
+	int32 C = 0;
+};
+
+
 // 7 bytes of tail padding.
-struct SProbePaddedBase { int64 X = 0; int8 Y = 0; };
-struct SProbePaddedDerived : SProbePaddedBase { int8 Z = 0; };
+struct SProbePaddedBase
+{
+	int64 X = 0;
+	int8 Y = 0;
+};
+
+
+struct SProbePaddedDerived : SProbePaddedBase
+{
+	int8 Z = 0;
+};
 }
 
 
@@ -102,6 +142,7 @@ struct frt::reflect::TTypeTraits<probe::SProbeTexture>
 {
 	static constexpr FStringLiteral Name = "Probe.Texture";
 };
+
 
 template <>
 struct frt::reflect::TTypeTraits<probe::SProbeAmmoRow>
@@ -118,31 +159,52 @@ namespace probe
 // expressions (14.38: C2101 '&' on constant and C2975 as a reference template argument; 14.44: C2131): a builtin
 // descriptor is an object, never an alias of one.
 template <typename T, EKind Kind>
-inline constexpr STypeDesc ScalarDesc { .Name = "probe.scalar", .Kind = Kind, .Size = sizeof(T), .Alignment = alignof(T) };
+inline constexpr STypeDesc ScalarDesc {
+	.Name = "probe.scalar",
+	.Kind = Kind,
+	.Size = sizeof(T),
+	.Alignment = alignof(T)
+};
 
 inline constexpr STypeDesc Int32Desc { .Name = "probe.int32", .Kind = EKind::Int32, .Size = 4u, .Alignment = 4u };
 inline constexpr STypeDesc FloatDesc { .Name = "probe.float", .Kind = EKind::Float, .Size = 4u, .Alignment = 4u };
-inline constexpr STypeDesc StringDesc { .Name = "probe.string", .Kind = EKind::String, .Size = sizeof(FString),
-	.Alignment = alignof(FString) };
+inline constexpr STypeDesc StringDesc {
+	.Name = "probe.string",
+	.Kind = EKind::String,
+	.Size = sizeof(FString),
+	.Alignment = alignof(FString)
+};
 
 // An enum bridged from TEnumTraits<E>::Entries without recursion: the names are copies of the traits' literals, never
 // literals passed through a forwarding call.
 template <typename E, size_t... I>
 constexpr std::array<SEnumEntry, sizeof...(I)> MakeEnumEntries (std::index_sequence<I...>)
 {
-	return { SEnumEntry { enum_::TEnumTraits<E>::Entries[I].second, static_cast<int64>(enum_::TEnumTraits<E>::Entries[I].first) }... };
+	return {
+		SEnumEntry {
+			enum_::TEnumTraits<E>::Entries[I].second, static_cast<int64>(enum_::TEnumTraits<E>::Entries[I].first)
+		}...
+	};
 }
 
 template <typename E>
-inline constexpr auto EnumEntries = MakeEnumEntries<E>(std::make_index_sequence<enum_::TEnumTraits<E>::Entries.size()>{});
+inline constexpr auto EnumEntries =
+	MakeEnumEntries<E>(std::make_index_sequence<enum_::TEnumTraits<E>::Entries.size()> {});
 
 template <typename E>
-inline constexpr SEnumDesc EnumTable { EnumEntries<E>, static_cast<uint8>(sizeof(E)), std::is_signed_v<std::underlying_type_t<E>>,
-	false };
+inline constexpr SEnumDesc EnumTable {
+	EnumEntries<E>, static_cast<uint8>(sizeof(E)), std::is_signed_v<std::underlying_type_t<E>>, false
+};
 
 template <typename E>
-inline constexpr STypeDesc EnumDesc { .Name = "probe.enum", .Kind = EKind::Enum, .Size = sizeof(E), .Alignment = alignof(E),
-	.Enum = &EnumTable<E> };
+inline constexpr STypeDesc EnumDesc {
+	.Name = "probe.enum",
+	.Kind = EKind::Enum,
+	.Size = sizeof(E),
+	.Alignment = alignof(E),
+	.Enum = &EnumTable<E>
+};
+
 
 // Container ops, instantiated in the image that uses the container.
 template <typename TElement>
@@ -151,15 +213,21 @@ struct TArrayOps
 	using TContainer = TArray<TElement>;
 
 	static uint32 GetCount (const void* Container) { return static_cast<const TContainer*>(Container)->Count(); }
+
 	static const void* GetElement (const void* Container, uint32 Index)
 	{
 		return &(*static_cast<const TContainer*>(Container))[static_cast<int64>(Index)];
 	}
+
 	static void* GetMutableElement (void* Container, uint32 Index)
 	{
 		return &(*static_cast<TContainer*>(Container))[static_cast<int64>(Index)];
 	}
-	static void ForEach (const void* Container, void* User, void (*Visit) (void* User, FStringView Key, const void* Element))
+
+	static void ForEach (
+		const void* Container,
+		void* User,
+		void (*Visit)(void* User, FStringView Key, const void* Element))
 	{
 		const TContainer& array = *static_cast<const TContainer*>(Container);
 		for (uint32 i = 0u; i < array.Count(); ++i)
@@ -167,36 +235,65 @@ struct TArrayOps
 			Visit(User, FStringView(), &array[static_cast<int64>(i)]);
 		}
 	}
+
 	static void Clear (void* Container) { static_cast<TContainer*>(Container)->Clear(); }
 	static void* Add (void* Container, FStringView /*Key*/) { return &static_cast<TContainer*>(Container)->Add(); }
 
-	static constexpr SContainerOps Ops { &GetCount, &GetElement, &GetMutableElement, &ForEach, nullptr, &Clear, nullptr, &Add };
+	static constexpr SContainerOps Ops {
+		&GetCount, &GetElement, &GetMutableElement, &ForEach, nullptr, &Clear, nullptr, &Add
+	};
 };
+
 
 template <typename TElement>
 struct TOptionalOps
 {
 	using TContainer = std::optional<TElement>;
 
-	static uint32 GetCount (const void* Container) { return static_cast<const TContainer*>(Container)->has_value() ? 1u : 0u; }
-	static const void* GetElement (const void* Container, uint32 /*Index*/) { return &**static_cast<const TContainer*>(Container); }
-	static void* GetMutableElement (void* Container, uint32 /*Index*/) { return &**static_cast<TContainer*>(Container); }
+	static uint32 GetCount (const void* Container)
+	{
+		return static_cast<const TContainer*>(Container)->has_value() ? 1u : 0u;
+	}
+
+	static const void* GetElement (const void* Container, uint32 /*Index*/)
+	{
+		return &**static_cast<const TContainer*>(Container);
+	}
+
+	static void* GetMutableElement (void* Container, uint32 /*Index*/)
+	{
+		return &**static_cast<TContainer*>(Container);
+	}
+
 	static void Clear (void* Container) { static_cast<TContainer*>(Container)->reset(); }
 	static void* Add (void* Container, FStringView /*Key*/) { return &static_cast<TContainer*>(Container)->emplace(); }
 
-	static constexpr SContainerOps Ops { .GetCount = &GetCount, .GetElement = &GetElement, .GetMutableElement = &GetMutableElement,
-		.Clear = &Clear, .Add = &Add };
+	static constexpr SContainerOps Ops {
+		.GetCount = &GetCount,
+		.GetElement = &GetElement,
+		.GetMutableElement = &GetMutableElement,
+		.Clear = &Clear,
+		.Add = &Add
+	};
 };
+
 
 template <typename TElement>
 struct TStringMapOps
 {
 	using TContainer = TStringMap<TElement>;
 
-	static uint32 GetCount (const void* Container) { return static_cast<uint32>(static_cast<const TContainer*>(Container)->size()); }
+	static uint32 GetCount (const void* Container)
+	{
+		return static_cast<uint32>(static_cast<const TContainer*>(Container)->size());
+	}
+
 	// In the byte order of the keys, never the hash map's own (TypeDesc.h): the entries are sorted in a std::vector,
 	// which is not TLSF's, so a worker may run it.
-	static void ForEach (const void* Container, void* User, void (*Visit) (void* User, FStringView Key, const void* Element))
+	static void ForEach (
+		const void* Container,
+		void* User,
+		void (*Visit)(void* User, FStringView Key, const void* Element))
 	{
 		const TContainer& map = *static_cast<const TContainer*>(Container);
 		std::vector<const typename TContainer::value_type*> entries;
@@ -205,32 +302,58 @@ struct TStringMapOps
 		{
 			entries.push_back(&entry);
 		}
-		std::sort(entries.begin(), entries.end(), [] (const auto* A, const auto* B) { return A->first.View() < B->first.View(); });
+		std::sort(
+			entries.begin(), entries.end(),
+			[] (const auto* A, const auto* B) { return A->first.View() < B->first.View(); });
 		for (const auto* entry : entries)
 		{
 			Visit(User, entry->first.View(), &entry->second);
 		}
 	}
+
 	static const void* Find (const void* Container, FStringView Key)
 	{
 		const TContainer& map = *static_cast<const TContainer*>(Container);
 		const auto found = map.find(FString(Key));
 		return found == map.end() ? nullptr : &found->second;
 	}
-	static void Clear (void* Container) { static_cast<TContainer*>(Container)->clear(); }
-	static void* Add (void* Container, FStringView Key) { return &(*static_cast<TContainer*>(Container))[FString(Key)]; }
 
-	static constexpr SContainerOps Ops { .GetCount = &GetCount, .ForEach = &ForEach, .Find = &Find, .Clear = &Clear, .Add = &Add };
+	static void Clear (void* Container) { static_cast<TContainer*>(Container)->clear(); }
+
+	static void* Add (void* Container, FStringView Key)
+	{
+		return &(*static_cast<TContainer*>(Container))[FString(Key)];
+	}
+
+	static constexpr SContainerOps Ops {
+		.GetCount = &GetCount,
+		.ForEach = &ForEach,
+		.Find = &Find,
+		.Clear = &Clear,
+		.Add = &Add
+	};
 };
 
+
 template <typename TContainer, typename TElement, EKind Kind, const SContainerOps& Ops, const STypeDesc& Element>
-inline constexpr STypeDesc ContainerOfDesc { .Name = "probe.container", .Kind = Kind, .Size = sizeof(TContainer),
-	.Alignment = alignof(TContainer), .Element = &Element, .Container = &Ops };
+inline constexpr STypeDesc ContainerOfDesc {
+	.Name = "probe.container",
+	.Kind = Kind,
+	.Size = sizeof(TContainer),
+	.Alignment = alignof(TContainer),
+	.Element = &Element,
+	.Container = &Ops
+};
 
 // References name their target by the stable string TTypeTraits gives, never by a descriptor address.
 template <typename TRef, typename TTarget, EKind Kind>
-inline constexpr STypeDesc ReferenceDesc { .Name = "probe.reference", .Kind = Kind, .Size = sizeof(TRef), .Alignment = alignof(TRef),
-	.TargetTypeName = TRef::GetTargetTypeName() };
+inline constexpr STypeDesc ReferenceDesc {
+	.Name = "probe.reference",
+	.Kind = Kind,
+	.Size = sizeof(TRef),
+	.Alignment = alignof(TRef),
+	.TargetTypeName = TRef::GetTargetTypeName()
+};
 
 // A custom value type: tree read through HDataNode, write through CDataTreeBuilder, cooked through bytes.
 bool ReadColor (HDataNode Node, void* Value, FString* OutMessage)
@@ -267,9 +390,16 @@ void WriteColorCooked (const void* Value, std::vector<uint8>& Out)
 	Out.insert(Out.end(), bytes, bytes + sizeof(SProbeColor));
 }
 
-inline constexpr SCustomOps ColorOps { &ReadColor, &WriteColor, &ReadColorCooked, &WriteColorCooked, nullptr, nullptr, nullptr };
-inline constexpr STypeDesc ColorDesc { .Name = "Probe.Color", .Kind = EKind::Custom, .Size = sizeof(SProbeColor),
-	.Alignment = alignof(SProbeColor), .Custom = &ColorOps };
+inline constexpr SCustomOps ColorOps {
+	&ReadColor, &WriteColor, &ReadColorCooked, &WriteColorCooked, nullptr, nullptr, nullptr
+};
+inline constexpr STypeDesc ColorDesc {
+	.Name = "Probe.Color",
+	.Kind = EKind::Custom,
+	.Size = sizeof(SProbeColor),
+	.Alignment = alignof(SProbeColor),
+	.Custom = &ColorOps
+};
 
 // meta::ComputedTag<&Fn>: the result type deduced from the function, the call made through a trampoline in the image.
 template <typename TResult>
@@ -292,7 +422,8 @@ constexpr const STypeDesc* GetResultDesc ()
 template <auto Fn>
 struct TComputedTag;
 
-template <typename TObject, typename TResult, TResult (*Fn) (const TObject&)>
+
+template <typename TObject, typename TResult, TResult (*Fn)(const TObject&)>
 struct TComputedTag<Fn>
 {
 	static bool Compute (const void* Object, SComputedValue& Out)
@@ -309,10 +440,17 @@ struct TComputedTag<Fn>
 // ---- SProbeFireMode, as FRT_REFLECT_STRUCT(SProbeFireMode, meta::Flow) will emit it ----
 
 inline constexpr SFieldDesc FireModeFields[] = {
-	SFieldDesc { FStringLiteral("Name"), &StringDesc, offsetof(SProbeFireMode, Name), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("RoundsPerMinute"), &FloatDesc, offsetof(SProbeFireMode, RoundsPerMinute), EFieldFlags::None, {}, {},
-		nullptr },
-	SFieldDesc { FStringLiteral("BurstCount"), &Int32Desc, offsetof(SProbeFireMode, BurstCount), EFieldFlags::None, {}, {}, nullptr },
+	SFieldDesc {
+		FStringLiteral("Name"), &StringDesc, offsetof(SProbeFireMode, Name), EFieldFlags::None, {}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("RoundsPerMinute"), &FloatDesc, offsetof(SProbeFireMode, RoundsPerMinute), EFieldFlags::None, {},
+		{}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("BurstCount"), &Int32Desc, offsetof(SProbeFireMode, BurstCount), EFieldFlags::None, {}, {},
+		nullptr
+	},
 };
 
 inline constexpr STypeDesc FireModeDesc {
@@ -346,47 +484,94 @@ bool UpgradeWeaponV2 (SUpgradeContext& /*Ctx*/, SDataNodeRef Weapon)
 inline constexpr SUpgradeStep WeaponUpgrades[] = { { 2u, &UpgradeWeaponV2 } };
 
 inline constexpr SComputedTagDesc WeaponComputedTags[] = {
-	{ FStringLiteral("DPS"), TComputedTag<&ComputeDps>::Result, &TComputedTag<&ComputeDps>::Compute, EFieldFlags::CookTag,
-		FStringLiteral("1/s") },
+	{
+		FStringLiteral("DPS"), TComputedTag<&ComputeDps>::Result, &TComputedTag<&ComputeDps>::Compute,
+		EFieldFlags::CookTag, FStringLiteral("1/s")
+	},
 };
 
 constexpr EFieldFlags Searchable = EFieldFlags::Searchable;
 
 inline constexpr SFieldDesc WeaponFields[] = {
-	SFieldDesc { FStringLiteral("DisplayName"), &StringDesc, offsetof(SProbeWeapon, DisplayName), EFieldFlags::TagAsName, {}, {},
-		PROBE_META(DisplayNameMeta) },
-	SFieldDesc { FStringLiteral("Damage"), &FloatDesc, offsetof(SProbeWeapon, Damage), EFieldFlags::CookTag | Searchable, {},
-		DamageFormerNames, PROBE_META(DamageMeta) },
-	SFieldDesc { FStringLiteral("RoundsPerMinute"), &FloatDesc, offsetof(SProbeWeapon, RoundsPerMinute), EFieldFlags::None, {}, {},
-		nullptr },
-	SFieldDesc { FStringLiteral("DamageType"), &EnumDesc<EProbeDamage>, offsetof(SProbeWeapon, DamageType), EFieldFlags::None, {}, {},
-		nullptr },
-	SFieldDesc { FStringLiteral("Primary"), &FireModeDesc, offsetof(SProbeWeapon, Primary), EFieldFlags::Instanceable, {}, {},
-		nullptr },
-	SFieldDesc { FStringLiteral("FireModes"), &ContainerOfDesc<TArray<SProbeFireMode>, SProbeFireMode, EKind::Array,
-		TArrayOps<SProbeFireMode>::Ops, FireModeDesc>, offsetof(SProbeWeapon, FireModes), EFieldFlags::None, {}, {},
-		PROBE_META(FireModesMeta), FStringLiteral("Name") },
-	SFieldDesc { FStringLiteral("Magazines"), &ContainerOfDesc<TArray<int32>, int32, EKind::Array, TArrayOps<int32>::Ops, Int32Desc>,
-		offsetof(SProbeWeapon, Magazines), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("Override"), &ContainerOfDesc<std::optional<int32>, int32, EKind::Optional, TOptionalOps<int32>::Ops,
-		Int32Desc>, offsetof(SProbeWeapon, Override), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("Multipliers"), &ContainerOfDesc<TStringMap<float>, float, EKind::StringMap, TStringMapOps<float>::Ops,
-		FloatDesc>, offsetof(SProbeWeapon, Multipliers), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("HardIcon"), &ReferenceDesc<assets::TAssetRef<SProbeTexture>, SProbeTexture, EKind::AssetRef>,
-		offsetof(SProbeWeapon, HardIcon), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("Icon"), &ReferenceDesc<assets::TSoftAssetRef<SProbeTexture>, SProbeTexture, EKind::SoftAssetRef>,
-		offsetof(SProbeWeapon, Icon), EFieldFlags::Required, FStringLiteral("UI"), {}, PROBE_META(IconMeta) },
-	SFieldDesc { FStringLiteral("HardAmmo"), &ReferenceDesc<assets::TRowRef<SProbeAmmoRow>, SProbeAmmoRow, EKind::RowRef>,
-		offsetof(SProbeWeapon, HardAmmo), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("Ammo"), &ReferenceDesc<assets::TSoftRowRef<SProbeAmmoRow>, SProbeAmmoRow, EKind::SoftRowRef>,
-		offsetof(SProbeWeapon, Ammo), EFieldFlags::None, FStringLiteral("Game"), {}, nullptr },
+	SFieldDesc {
+		FStringLiteral("DisplayName"), &StringDesc, offsetof(SProbeWeapon, DisplayName), EFieldFlags::TagAsName, {}, {},
+		PROBE_META(DisplayNameMeta)
+	},
+	SFieldDesc {
+		FStringLiteral("Damage"), &FloatDesc, offsetof(SProbeWeapon, Damage), EFieldFlags::CookTag | Searchable, {},
+		DamageFormerNames, PROBE_META(DamageMeta)
+	},
+	SFieldDesc {
+		FStringLiteral("RoundsPerMinute"), &FloatDesc, offsetof(SProbeWeapon, RoundsPerMinute), EFieldFlags::None, {},
+		{}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("DamageType"), &EnumDesc<EProbeDamage>, offsetof(SProbeWeapon, DamageType), EFieldFlags::None,
+		{}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("Primary"), &FireModeDesc, offsetof(SProbeWeapon, Primary), EFieldFlags::Instanceable, {}, {},
+		nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("FireModes"),
+		&ContainerOfDesc<
+			TArray<SProbeFireMode>,
+			SProbeFireMode,
+			EKind::Array,
+			TArrayOps<SProbeFireMode>::Ops,
+			FireModeDesc>,
+		offsetof(SProbeWeapon, FireModes), EFieldFlags::None, {}, {}, PROBE_META(FireModesMeta), FStringLiteral("Name")
+	},
+	SFieldDesc {
+		FStringLiteral("Magazines"),
+		&ContainerOfDesc<TArray<int32>, int32, EKind::Array, TArrayOps<int32>::Ops, Int32Desc>,
+		offsetof(SProbeWeapon, Magazines), EFieldFlags::None, {}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("Override"),
+		&ContainerOfDesc<std::optional<int32>, int32, EKind::Optional, TOptionalOps<int32>::Ops, Int32Desc>,
+		offsetof(SProbeWeapon, Override), EFieldFlags::None, {}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("Multipliers"),
+		&ContainerOfDesc<TStringMap<float>, float, EKind::StringMap, TStringMapOps<float>::Ops, FloatDesc>,
+		offsetof(SProbeWeapon, Multipliers), EFieldFlags::None, {}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("HardIcon"), &ReferenceDesc<assets::TAssetRef<SProbeTexture>, SProbeTexture, EKind::AssetRef>,
+		offsetof(SProbeWeapon, HardIcon), EFieldFlags::None, {}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("Icon"),
+		&ReferenceDesc<assets::TSoftAssetRef<SProbeTexture>, SProbeTexture, EKind::SoftAssetRef>,
+		offsetof(SProbeWeapon, Icon), EFieldFlags::Required, FStringLiteral("UI"), {}, PROBE_META(IconMeta)
+	},
+	SFieldDesc {
+		FStringLiteral("HardAmmo"), &ReferenceDesc<assets::TRowRef<SProbeAmmoRow>, SProbeAmmoRow, EKind::RowRef>,
+		offsetof(SProbeWeapon, HardAmmo), EFieldFlags::None, {}, {}, nullptr
+	},
+	SFieldDesc {
+		FStringLiteral("Ammo"), &ReferenceDesc<assets::TSoftRowRef<SProbeAmmoRow>, SProbeAmmoRow, EKind::SoftRowRef>,
+		offsetof(SProbeWeapon, Ammo), EFieldFlags::None, FStringLiteral("Game"), {}, nullptr
+	},
 	SFieldDesc { FStringLiteral("Tint"), &ColorDesc, offsetof(SProbeWeapon, Tint), EFieldFlags::None, {}, {}, nullptr },
-	SFieldDesc { FStringLiteral("DesignerNotes"), &StringDesc, offsetof(SProbeWeapon, DesignerNotes),
-		EFieldFlags::EditorOnly | EFieldFlags::NotSearchable, {}, {}, PROBE_META(NotesMeta) },
+	SFieldDesc {
+		FStringLiteral("DesignerNotes"), &StringDesc, offsetof(SProbeWeapon, DesignerNotes),
+		EFieldFlags::EditorOnly | EFieldFlags::NotSearchable, {}, {}, PROBE_META(NotesMeta)
+	},
 };
 
-void ConstructWeapon (void* Object) { new (Object) SProbeWeapon(); }
-void DestructWeapon (void* Object) { static_cast<SProbeWeapon*>(Object)->~SProbeWeapon(); }
+void ConstructWeapon (void* Object)
+{
+	new (Object) SProbeWeapon();
+}
+
+void DestructWeapon (void* Object)
+{
+	static_cast<SProbeWeapon*>(Object)->~SProbeWeapon();
+}
+
 void CopyWeapon (void* Destination, const void* Source)
 {
 	*static_cast<SProbeWeapon*>(Destination) = *static_cast<const SProbeWeapon*>(Source);
@@ -402,10 +587,22 @@ bool ValidateWeapon (const void* Object, SValidateContext& Ctx)
 	return true;
 }
 
-inline constexpr STypeDesc WeaponDesc { .Name = "Probe.Weapon", .Kind = EKind::Struct, .Role = ETypeRole::DataAsset, .PrimaryAlias = "Weapon",
-	.Size = sizeof(SProbeWeapon), .Alignment = alignof(SProbeWeapon), .Version = 3u, .Fields = WeaponFields,
-	.Upgrades = WeaponUpgrades, .FormerTypeNames = WeaponFormerTypeNames, .Construct = &ConstructWeapon,
-	.Destruct = &DestructWeapon, .Copy = &CopyWeapon, .ComputedTags = WeaponComputedTags, .ValidateObject = &ValidateWeapon,
+inline constexpr STypeDesc WeaponDesc {
+	.Name = "Probe.Weapon",
+	.Kind = EKind::Struct,
+	.Role = ETypeRole::DataAsset,
+	.PrimaryAlias = "Weapon",
+	.Size = sizeof(SProbeWeapon),
+	.Alignment = alignof(SProbeWeapon),
+	.Version = 3u,
+	.Fields = WeaponFields,
+	.Upgrades = WeaponUpgrades,
+	.FormerTypeNames = WeaponFormerTypeNames,
+	.Construct = &ConstructWeapon,
+	.Destruct = &DestructWeapon,
+	.Copy = &CopyWeapon,
+	.ComputedTags = WeaponComputedTags,
+	.ValidateObject = &ValidateWeapon,
 };
 }
 
@@ -438,7 +635,8 @@ static_assert(offsetof(probe::SProbePaddedDerived, Z) == 16u);
 static_assert(sizeof(probe::SProbePaddedDerived) == 24u);
 
 // The reference value types' final layout (§8.3), and their target names through TTypeTraits.
-static_assert(sizeof(assets::TAssetRef<probe::SProbeTexture>) == 8u && sizeof(assets::TRowRef<probe::SProbeAmmoRow>) == 16u);
+static_assert(
+	sizeof(assets::TAssetRef<probe::SProbeTexture>) == 8u && sizeof(assets::TRowRef<probe::SProbeAmmoRow>) == 16u);
 static_assert(offsetof(assets::TRowRef<probe::SProbeAmmoRow>, RowId) == 8u);
 
 
@@ -450,8 +648,10 @@ TEST(DescriptorShapeProbeTest, TheHandWrittenTableDescribesTheStruct)
 	EXPECT_EQ(FStringView(weapon.PrimaryAlias), "Weapon");
 	EXPECT_EQ(weapon.Version, 3u);
 
-	const char* expectedNames[] = { "DisplayName", "Damage", "RoundsPerMinute", "DamageType", "Primary", "FireModes", "Magazines",
-		"Override", "Multipliers", "HardIcon", "Icon", "HardAmmo", "Ammo", "Tint", "DesignerNotes" };
+	const char* expectedNames[] = {
+		"DisplayName", "Damage", "RoundsPerMinute", "DamageType", "Primary", "FireModes", "Magazines", "Override",
+		"Multipliers", "HardIcon", "Icon", "HardAmmo", "Ammo", "Tint", "DesignerNotes"
+	};
 	ASSERT_EQ(weapon.Fields.size(), std::size(expectedNames));
 	uint32 previousOffset = 0u;
 	for (size_t i = 0u; i < weapon.Fields.size(); ++i)
@@ -594,9 +794,9 @@ TEST(DescriptorShapeProbeTest, ACustomValueThatCannotReadItsNodeSaysWhyInAMessag
 TEST(DescriptorShapeProbeTest, TheBuiltinKindConversionsAreThoseOfTheSpec)
 {
 	EXPECT_TRUE(IsBuiltinConversion(EKind::Int32, EKind::Int64));
-	EXPECT_TRUE(IsBuiltinConversion(EKind::Int64, EKind::Int16));    // narrowing: range-checked on read
+	EXPECT_TRUE(IsBuiltinConversion(EKind::Int64, EKind::Int16));   // narrowing: range-checked on read
 	EXPECT_TRUE(IsBuiltinConversion(EKind::UInt8, EKind::Int32));
-	EXPECT_FALSE(IsBuiltinConversion(EKind::Int32, EKind::UInt32));  // same width, other sign
+	EXPECT_FALSE(IsBuiltinConversion(EKind::Int32, EKind::UInt32));   // same width, other sign
 	EXPECT_TRUE(IsBuiltinConversion(EKind::Int32, EKind::Float));
 	EXPECT_TRUE(IsBuiltinConversion(EKind::UInt64, EKind::Double));
 	EXPECT_FALSE(IsBuiltinConversion(EKind::Float, EKind::Int32));
@@ -611,7 +811,7 @@ TEST(DescriptorShapeProbeTest, TheBuiltinKindConversionsAreThoseOfTheSpec)
 	EXPECT_FALSE(IsBuiltinConversion(EKind::Struct, EKind::Array));
 	EXPECT_FALSE(IsBuiltinConversion(EKind::Flags, EKind::String));
 	EXPECT_FALSE(IsBuiltinConversion(EKind::AssetRef, EKind::SoftAssetRef));
-	EXPECT_TRUE(IsBuiltinConversion(EKind::Custom, EKind::Custom));  // no change
+	EXPECT_TRUE(IsBuiltinConversion(EKind::Custom, EKind::Custom));   // no change
 	// The kinds the gameplay addendum reserves convert to nothing else, and nothing converts to them.
 	EXPECT_TRUE(IsBuiltinConversion(EKind::EntityRef, EKind::EntityRef));
 	EXPECT_FALSE(IsBuiltinConversion(EKind::GameplayTag, EKind::String));

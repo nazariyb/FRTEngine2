@@ -51,6 +51,7 @@ namespace frt::test
 {
 inline constexpr FStringLiteral FakeBlenderMode = "fake-blender";
 
+
 // One export of the fake, as span-<id>.txt says.
 struct SFakeBlenderSpan
 {
@@ -59,6 +60,7 @@ struct SFakeBlenderSpan
 	int64 Start = 0;
 	int64 End = 0;
 };
+
 
 class CFakeBlender
 {
@@ -92,10 +94,15 @@ public:
 	// The arguments and environment start Start (1-based) recorded.
 	[[nodiscard]] std::optional<FString> ReadLaunch (uint32 Start) const;
 	// Waits until request Id has arrived at a fake (exporting-<id>); its pid, or nullopt after Timeout.
-	[[nodiscard]] std::optional<uint32> WaitExporting (uint64 Id, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
+	[[nodiscard]] std::optional<uint32> WaitExporting (
+		uint64 Id,
+		std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	// The first request that arrived after the ones already seen (the lowest id with exporting-<id>), waiting up to Timeout.
-	[[nodiscard]] std::optional<uint64> WaitAnyExporting (std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
-	[[nodiscard]] bool WaitConnected (uint32 ProcessId, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
+	[[nodiscard]] std::optional<uint64> WaitAnyExporting (
+		std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
+	[[nodiscard]] bool WaitConnected (
+		uint32 ProcessId,
+		std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	// Waits until process ProcessId read the end of its pipe (eof-<pid>).
 	[[nodiscard]] bool WaitEof (uint32 ProcessId, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	[[nodiscard]] std::vector<SFakeBlenderSpan> GetSpans () const;
@@ -106,6 +113,7 @@ public:
 private:
 	std::filesystem::path Control;
 };
+
 
 /**
  * Lets Fake's held exports go when it leaves scope: those of Exports (Release), or every one for good when Exports is empty

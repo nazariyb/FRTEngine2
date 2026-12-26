@@ -42,12 +42,13 @@ struct SAskedStat
 	}
 };
 
+
 enum class EPendingState : uint8
 {
-	NotAsked,     // Tick asks it
-	Asked,        // its export is requested (Tick asks again until the hook tells, so one that ended untold is made again)
-	Exported,     // its export committed Ready and its re-analysis was asked for: the next commit of the record tells
-	Done,         // nothing more under this stat: its export failed, or its re-analysis still found no labels
+	NotAsked,   // Tick asks it
+	Asked,      // its export is requested (Tick asks again until the hook tells, so one that ended untold is made again)
+	Exported,   // its export committed Ready and its re-analysis was asked for: the next commit of the record tells
+	Done,       // nothing more under this stat: its export failed, or its re-analysis still found no labels
 };
 }
 
@@ -65,16 +66,19 @@ struct CPendingLabels::SImpl
 		bool bStale = false;
 	};
 
+
 	CAssetRegistry& Registry;
 	CBuildService& Service;
 	SDelegateHandle Subscription;
-	std::map<uint64, SEntry> Entries;        // by the record's id64; ordered, so Tick asks in a stable order
-	std::set<FString> ToolsMet;              // every tool a commit brought, once each
+	std::map<uint64, SEntry> Entries;                     // by the record's id64; ordered, so Tick asks in a stable order
+	std::set<FString> ToolsMet;                           // every tool a commit brought, once each
 	std::map<FString, std::set<FString>> ToolImporters;   // each tool's importers, as the commits brought their records
 	// Each importer name a commit brought, with the tool its importer runs (empty: none, or no such importer): looked up once
 	// per name, so a commit of thousands of records of importers without a tool costs a compare each.
 	std::vector<std::pair<FString, FString>> ImporterTools;
-	std::vector<FString> ToolsToTell;        // ... not drained yet
+	std::vector<FString> ToolsToTell;   // ... not drained yet
+
+
 	// Decision 38's baseline: each met tool's availability, and the reason it is unavailable (the cross-piece review's
 	// unavailable-2: IMP010's text, which its records hold), as this resolver last saw them (a commit's Update, ObserveTools),
 	// and the tools whose availability or reason it saw change since DrainToolsChanged, each once.
@@ -83,6 +87,8 @@ struct CPendingLabels::SImpl
 		bool bAvailable = false;
 		FString Reason;
 	};
+
+
 	std::map<FString, SToolSeen> ToolSeen;
 	std::vector<FString> ToolsChanged;
 	// The records asked for a re-analysis because their status was the other availability's, with the stat they were asked
@@ -101,13 +107,13 @@ struct CPendingLabels::SImpl
 	// no record, so the registry's companion ring names it (NoteCompanionChanges).
 	std::map<uint64, std::set<FString>> CompanionReaders;
 	SPendingLabelsCounters Counters;
-	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
-	uint64 SeenRevision = 0u;                // the registry revision the last change set brought this resolver to
+	uint64 Progress = 0u;       // bumps whenever an entry moves on (ResolveNow's wait)
+	uint64 SeenRevision = 0u;   // the registry revision the last change set brought this resolver to
 
 	SImpl (CAssetRegistry& InRegistry, CBuildService& InService)
-		: Registry(InRegistry), Service(InService)
-	{
-	}
+		: Registry(InRegistry)
+		, Service(InService)
+	{}
 
 	[[nodiscard]] static SAskedStat StatOf (const SStoredFile& Stored) noexcept
 	{
@@ -139,7 +145,8 @@ struct CPendingLabels::SImpl
 			}
 		}
 		const SImporterDesc* const importer = FindImporter(Importer);
-		ImporterTools.emplace_back(FString(Importer), importer != nullptr ? FString(GetExternalTool(*importer)) : FString());
+		ImporterTools.emplace_back(
+			FString(Importer), importer != nullptr ? FString(GetExternalTool(*importer)) : FString());
 		return ImporterTools.back().second.View();
 	}
 
@@ -216,7 +223,8 @@ struct CPendingLabels::SImpl
 	void AskReader (FStringView ReaderPath, uint64 ReaderId)
 	{
 		Counters.InputsChanged += Registry.RequestAnalyze(ReaderPath) ? 1u : 0u;
-		if (const auto entry = Entries.find(ReaderId); entry != Entries.end() && entry->second.State == EPendingState::Done)
+		if (const auto entry = Entries.find(ReaderId);
+			entry != Entries.end() && entry->second.State == EPendingState::Done)
 		{
 			entry->second.State = EPendingState::NotAsked;
 			entry->second.bStale = false;
@@ -242,7 +250,9 @@ struct CPendingLabels::SImpl
 		for (const FString& path : paths)
 		{
 			const std::optional<SStoredFile> stored = FindStoredFile(view, path.View());
-			AskReader(path.View(), stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
+			AskReader(
+				path.View(),
+				stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
 		}
 	}
 
@@ -283,7 +293,9 @@ struct CPendingLabels::SImpl
 		for (const FString& reader : readers)
 		{
 			const std::optional<SStoredFile> stored = FindStoredFile(view, reader.View());
-			AskReader(reader.View(), stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
+			AskReader(
+				reader.View(),
+				stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
 		}
 	}
 
@@ -308,8 +320,10 @@ struct CPendingLabels::SImpl
 	// companions, in CompanionReaders.
 	void NoteReads (const CRegistryView& View, SRecordId Record, FStringView MountPath)
 	{
-		View.ForEachCompanion(Record, [&] (FStringView Path) { CompanionReaders[HashPortable(Path)].emplace(MountPath); });
-		View.ForEachDependency(Record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		View.ForEachCompanion(
+			Record, [&] (FStringView Path) { CompanionReaders[HashPortable(Path)].emplace(MountPath); });
+		View.ForEachDependency(
+			Record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
 		{
 			if (Edge.FromSub == 0u && Edge.To.IsValid())
 			{
@@ -343,11 +357,16 @@ struct CPendingLabels::SImpl
 			return;
 		}
 		std::vector<std::pair<FString, uint64>> readers;   // mount path, asset id64
-		View.ForEachReferencer(*record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		View.ForEachReferencer(
+			*record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
 		{
 			SAssetData from;
-			const auto isReader = [&from] (const std::pair<FString, uint64>& Reader) { return Reader.first == from.MountPath; };
-			if (Edge.FromSub == 0u && !ToolOf(View.GetImporterName(Edge.From)).IsEmpty() && View.GetRecord(Edge.From, from)
+			const auto isReader = [&from] (const std::pair<FString, uint64>& Reader)
+			{
+				return Reader.first == from.MountPath;
+			};
+			if (Edge.FromSub == 0u && !ToolOf(View.GetImporterName(Edge.From)).IsEmpty()
+				&& View.GetRecord(Edge.From, from)
 				&& std::find_if(readers.begin(), readers.end(), isReader) == readers.end())
 			{
 				readers.emplace_back(std::move(from.MountPath), from.Id64.Value);
@@ -450,8 +469,11 @@ struct CPendingLabels::SImpl
 			entry.State = EPendingState::Done;
 			++Progress;
 			++Counters.LabelsNotFound;
-			log::Warning(log::Assets, "{}: its export succeeded but its labels were not found by its re-analysis; it is exported again when "
-				"the file or its settings change", MountPath);
+			log::Warning(
+				log::Assets,
+				"{}: its export succeeded but its labels were not found by its re-analysis; it is exported again when "
+				"the file or its settings change",
+				MountPath);
 		}
 	}
 
@@ -465,13 +487,18 @@ struct CPendingLabels::SImpl
 		view.ForEachRecord([&] (SRecordId Record)
 		{
 			const FStringView importerName = view.GetImporterName(Record);
-			auto known = std::find_if(toolImporters.begin(), toolImporters.end(),
-				[&importerName] (const std::pair<const char*, bool>& Known) { return Known.first == importerName.GetData(); });
+			auto known = std::find_if(
+				toolImporters.begin(), toolImporters.end(), [&importerName] (const std::pair<const char*, bool>& Known)
+			{
+				return Known.first == importerName.GetData();
+			});
 			if (known == toolImporters.end())
 			{
 				const SImporterDesc* const importer = FindImporter(importerName);
-				known = toolImporters.insert(toolImporters.end(),
-					std::pair<const char*, bool>(importerName.GetData(), importer != nullptr && !GetExternalTool(*importer).IsEmpty()));
+				known = toolImporters.insert(
+					toolImporters.end(),
+					std::pair<const char*, bool>(
+						importerName.GetData(), importer != nullptr && !GetExternalTool(*importer).IsEmpty()));
 			}
 			SAssetData data;
 			if (known->second && view.GetRecord(Record, data))
@@ -485,8 +512,11 @@ struct CPendingLabels::SImpl
 			const std::optional<SRecordId> record = view.Find(SAssetId64 { it->first });
 			it = record.has_value() ? std::next(it) : Entries.erase(it);
 		}
-		std::erase_if(Reconciling, [&view] (const auto& Reconciled) { return !view.Find(SAssetId64 { Reconciled.first }).has_value(); });
-		std::erase_if(InputStats, [&view] (const auto& Input) { return !view.Find(SAssetId64 { Input.first }).has_value(); });
+		std::erase_if(
+			Reconciling,
+			[&view] (const auto& Reconciled) { return !view.Find(SAssetId64 { Reconciled.first }).has_value(); });
+		std::erase_if(
+			InputStats, [&view] (const auto& Input) { return !view.Find(SAssetId64 { Input.first }).has_value(); });
 		for (const FString& path : paths)
 		{
 			Update(path.View());
@@ -501,7 +531,8 @@ struct CPendingLabels::SImpl
 			// Either the ring cannot list the window, or no record changed in it (file rows, problems): the ring, asked for this
 			// resolver's own window, tells the two apart, so only the first walks every record.
 			std::vector<SRecordChange> window;
-			if (!Registry.ForEachChangeSince(seen, [&window] (const SRecordChange& Change) { window.push_back(Change); }))
+			if (!Registry.ForEachChangeSince(
+				seen, [&window] (const SRecordChange& Change) { window.push_back(Change); }))
 			{
 				UpdateAll();
 				// The XF3 review's label lens 3: nor can it say which inputs changed or went (NoteInputChange,
@@ -576,7 +607,8 @@ struct CPendingLabels::SImpl
 		const CRegistryView& view = Registry.Live();
 		const std::optional<SRecordId> record = view.Find(Record);
 		SAssetData data;
-		const bool bAsked = record.has_value() && view.GetRecord(*record, data) && Registry.RequestAnalyze(data.MountPath.View());
+		const bool bAsked =
+			record.has_value() && view.GetRecord(*record, data) && Registry.RequestAnalyze(data.MountPath.View());
 		Counters.Reanalyzed += bAsked ? 1u : 0u;
 		if (it != Entries.end())
 		{
@@ -625,7 +657,8 @@ struct CPendingLabels::SImpl
 			{
 				// Settled with no hook told of it here (the hook told whoever asked then): its labels are in the index, so
 				// analyze again.
-				entry.State = Registry.RequestAnalyze(entry.MountPath.View()) ? EPendingState::Exported : EPendingState::Done;
+				entry.State =
+					Registry.RequestAnalyze(entry.MountPath.View()) ? EPendingState::Exported : EPendingState::Done;
 				Counters.Reanalyzed += entry.State == EPendingState::Exported ? 1u : 0u;
 				entry.bStale = false;
 				++Progress;
@@ -633,10 +666,7 @@ struct CPendingLabels::SImpl
 		}
 	}
 
-	[[nodiscard]] bool IsWaiting (EPendingState State) const noexcept
-	{
-		return State != EPendingState::Done;
-	}
+	[[nodiscard]] bool IsWaiting (EPendingState State) const noexcept { return State != EPendingState::Done; }
 
 	[[nodiscard]] uint32 CountWaiting () const noexcept
 	{
@@ -666,8 +696,12 @@ CPendingLabels::CPendingLabels (CAssetRegistry& Registry, CBuildService& Service
 	: Impl(std::make_unique<SImpl>(Registry, Service))
 {
 	SImpl* const impl = Impl.get();
-	Impl->Subscription = Registry.OnAssetsChanged().Add([impl] (const SAssetChangeSet& Changes) { impl->OnCommit(Changes); });
-	Service.SetTranslateReadyHook([impl] (SAssetId64 Record, EEnsureResult Result) { impl->OnTranslateReady(Record, Result); });
+	Impl->Subscription =
+		Registry.OnAssetsChanged().Add([impl] (const SAssetChangeSet& Changes) { impl->OnCommit(Changes); });
+	Service.SetTranslateReadyHook([impl] (SAssetId64 Record, EEnsureResult Result)
+	{
+		impl->OnTranslateReady(Record, Result);
+	});
 	// What the registry holds already (a snapshot adopted, an initial scan committed before this resolver was made).
 	Impl->SeenRevision = Registry.GetRevision();
 	Impl->UpdateAll();
@@ -801,7 +835,7 @@ void CPendingLabels::ObserveTools ()
 	}
 }
 
-void CPendingLabels::DrainToolsChanged (TFunctionRef<void (FStringView Tool, bool bAvailable)> Visit)
+void CPendingLabels::DrainToolsChanged (TFunctionRef<void(FStringView Tool, bool bAvailable)> Visit)
 {
 	std::vector<FString> tools = std::move(Impl->ToolsChanged);
 	Impl->ToolsChanged.clear();
@@ -815,7 +849,9 @@ void CPendingLabels::DrainToolsChanged (TFunctionRef<void (FStringView Tool, boo
 std::vector<FString> CPendingLabels::GetImportersOf (FStringView Tool) const
 {
 	const auto it = Impl->ToolImporters.find(FString(Tool));
-	return it != Impl->ToolImporters.end() ? std::vector<FString>(it->second.begin(), it->second.end()) : std::vector<FString>();
+	return it != Impl->ToolImporters.end()
+		? std::vector<FString>(it->second.begin(), it->second.end())
+		: std::vector<FString>();
 }
 
 uint32 CPendingLabels::GetWaitingCount () const
@@ -828,7 +864,7 @@ SPendingLabelsCounters CPendingLabels::GetCounters () const
 	return Impl->Counters;
 }
 
-void CPendingLabels::DrainToolsMet (TFunctionRef<void (FStringView Tool)> Visit)
+void CPendingLabels::DrainToolsMet (TFunctionRef<void(FStringView Tool)> Visit)
 {
 	std::vector<FString> tools = std::move(Impl->ToolsToTell);
 	Impl->ToolsToTell.clear();

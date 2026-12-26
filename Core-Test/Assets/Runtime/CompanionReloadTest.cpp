@@ -80,6 +80,7 @@ SGltfDesc MakeModel (FStringView Buffer)
 	return desc;
 }
 
+
 // Test blobs at the indices a glTF's records load as (Texture, Model, Mesh, Material); 0 and 1 load nothing.
 struct SBlobTypes
 {
@@ -105,10 +106,12 @@ struct SBlobTypes
 
 	[[nodiscard]] bool IsRegistered () const noexcept
 	{
-		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Model).Runtime == &Model && Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh
+		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Model).Runtime == &Model
+			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh
 			&& Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
 	}
 };
+
 
 FString TextOf (HAsset Slot)
 {
@@ -118,14 +121,16 @@ FString TextOf (HAsset Slot)
 
 uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
 {
-	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
+	return static_cast<uint32>(std::count_if(
+		Capture.GetEntries().begin(), Capture.GetEntries().end(),
 		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
 }
+
 
 class CompanionReload : public CModelProjectTest
 {
 protected:
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		// The stage's order (M6 decision 50): handles, manager, service, registry quiesced, catalog, I/O, slots; then the
 		// project's.
@@ -219,17 +224,21 @@ protected:
 		ClosureOf(Other, OtherSlots);
 		if (ModelSlots.size() != 5u || OtherSlots.size() != 5u)
 		{
-			return ::testing::AssertionFailure() << "each closure is the model, its mesh, Body, Trim and the default: " << ModelSlots.size();
+			return ::testing::AssertionFailure()
+				<< "each closure is the model, its mesh, Body, Trim and the default: " << ModelSlots.size();
 		}
 		MeshSlot = Table.Find(IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel)));
-		return PumpUntilIdle() ? ::testing::AssertionSuccess() : ::testing::AssertionFailure() << "the loads did not settle";
+		return PumpUntilIdle()
+			? ::testing::AssertionSuccess()
+			: ::testing::AssertionFailure() << "the loads did not settle";
 	}
 
 	// Id's slot, then the slots of the hard dependencies the catalog lists for it (its closure), each Ready.
 	void ClosureOf (SAssetId64 Id, std::vector<HAsset>& Out) const
 	{
 		Out.push_back(Table.Find(Id));
-		Catalog->ForEachHardDependency(Id, [&] (SAssetId64 Target, bool /*bRow*/) { Out.push_back(Table.Find(Target)); });
+		Catalog->ForEachHardDependency(
+			Id, [&] (SAssetId64 Target, bool /*bRow*/) { Out.push_back(Table.Find(Target)); });
 		for (const HAsset slot : Out)
 		{
 			EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
@@ -250,7 +259,7 @@ protected:
 		}
 	}
 
-	bool FramesUntil (const std::function<bool ()>& Done)
+	bool FramesUntil (const std::function<bool()>& Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
 		while (!Done())
@@ -385,18 +394,22 @@ TEST_F(CompanionReload, ARewrittenBufferTranslatesOnceAndReloadsTheHeldModelsMes
 	Reloads.clear();
 	test::CLogCapture capture;
 
-	std::vector<uint8> buffer = platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
+	std::vector<uint8> buffer =
+		platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
 	ASSERT_GE(buffer.size(), 4u);
 	float x = 0.0f;
 	std::memcpy(&x, buffer.data(), 4u);   // the first quad's first POSITION x (WriteGltfJson's first buffer view)
 	x += 0.5f;
 	std::memcpy(buffer.data(), &x, 4u);
 	RewriteBuffer(buffer, 5);
-	EXPECT_EQ(Registry->GetCounters().Analyzed, analyzed) << "the .gltf was not analyzed again: only the buffer's row changed";
-	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(MeshSlot) > meshVersion; })) << "the mesh reloaded";
+	EXPECT_EQ(Registry->GetCounters().Analyzed, analyzed)
+		<< "the .gltf was not analyzed again: only the buffer's row changed";
+	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(MeshSlot) > meshVersion; }))
+		<< "the mesh reloaded";
 	ASSERT_TRUE(PumpUntilIdle());
 
-	EXPECT_EQ(Service->GetCounters().Translated, translated + 1u) << "Translate once more, for every step of the record";
+	EXPECT_EQ(Service->GetCounters().Translated, translated + 1u)
+		<< "Translate once more, for every step of the record";
 	EXPECT_EQ(std::count(ModelSlots.begin(), ModelSlots.end(), MeshSlot), 1) << "the mesh is in the model's closure";
 	EXPECT_EQ(Table.Find(IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel))), MeshSlot) << "the same slot";
 	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u) << "one swap";
@@ -435,7 +448,8 @@ TEST_F(CompanionReload, AMalformedBufferKeepsEachPayloadOfTheClosureAndLogsLoad0
 	const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
 	const uint32 meshVersion = assets::detail::GetContentVersion(MeshSlot);
 	const FString meshBefore = TextOf(MeshSlot);
-	const std::vector<uint8> original = platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
+	const std::vector<uint8> original =
+		platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
 	ASSERT_FALSE(original.empty());
 	const uint32 meshFinalizes = Types.Mesh.Finalizes;
 	std::vector<FString> names;
@@ -451,13 +465,15 @@ TEST_F(CompanionReload, AMalformedBufferKeepsEachPayloadOfTheClosureAndLogsLoad0
 		test::CLogCapture capture;
 		const FStringView broken = "not a buffer";
 		RewriteBuffer(broken.AsBytes(), 5);
-		ASSERT_TRUE(FramesUntil([&] { return CountLines(capture, "LOAD001") >= ModelSlots.size(); })) << "every slot's failed reload logged";
+		ASSERT_TRUE(FramesUntil([&] { return CountLines(capture, "LOAD001") >= ModelSlots.size(); }))
+			<< "every slot's failed reload logged";
 		ASSERT_TRUE(PumpUntilIdle());
 		for (const FString& name : names)
 		{
 			EXPECT_EQ(CountLines(capture, name.View()), 1u) << name.CStr();
 		}
-		EXPECT_EQ(CountLines(capture, "LOAD001"), ModelSlots.size()) << "once per slot of the closure, and nothing else";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), ModelSlots.size())
+			<< "once per slot of the closure, and nothing else";
 		EXPECT_EQ(VersionsOf(ModelSlots), versions) << "every payload stays";
 		EXPECT_EQ(TextOf(MeshSlot), meshBefore);
 		EXPECT_EQ(Types.Mesh.Finalizes, meshFinalizes) << "nothing new to finalize";
@@ -482,7 +498,8 @@ TEST_F(CompanionReload, AMalformedBufferKeepsEachPayloadOfTheClosureAndLogsLoad0
 			<< "restored, every slot's reload ensured its values again (found current: the first build's)";
 		ASSERT_TRUE(PumpUntilIdle());
 		EXPECT_EQ(Dispatcher->GetStats().GroupsIssued, groups) << "nothing read";
-		EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion) << "the mesh already holds these bytes (G4)";
+		EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion)
+			<< "the mesh already holds these bytes (G4)";
 		EXPECT_EQ(Types.Mesh.Decodes, meshDecodes) << "nothing read or decoded";
 		EXPECT_EQ(TextOf(MeshSlot), meshBefore) << "the first bytes, kept";
 		EXPECT_EQ(VersionsOf(ModelSlots), versions);
@@ -520,7 +537,8 @@ TEST_F(CompanionReload, AMaterialFactorEditReloadsThatMaterialAloneAndTheMeshOnl
 	const HAsset model = Table.Find(Model);
 	for (const HAsset slot : { body, trim, fallback, model, MeshSlot })
 	{
-		ASSERT_EQ(std::count(ModelSlots.begin(), ModelSlots.end(), slot), 1) << "the premise: each is in the model's closure";
+		ASSERT_EQ(std::count(ModelSlots.begin(), ModelSlots.end(), slot), 1)
+			<< "the premise: each is in the model's closure";
 	}
 	const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
 	const HAsset still[] = { model, trim, fallback };
@@ -558,14 +576,16 @@ TEST_F(CompanionReload, AMaterialFactorEditReloadsThatMaterialAloneAndTheMeshOnl
 	EXPECT_EQ(PayloadsOf(still), stillPayloads);
 
 	// 2. The buffer rewritten: the mesh's bytes change, nothing else's.
-	std::vector<uint8> buffer = platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
+	std::vector<uint8> buffer =
+		platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
 	ASSERT_GE(buffer.size(), 4u);
 	float x = 0.0f;
 	std::memcpy(&x, buffer.data(), 4u);
 	x += 0.5f;
 	std::memcpy(buffer.data(), &x, 4u);
 	RewriteBuffer(buffer, 5);
-	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(MeshSlot) > meshVersion; })) << "the mesh reloaded";
+	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(MeshSlot) > meshVersion; }))
+		<< "the mesh reloaded";
 	ASSERT_TRUE(PumpUntilIdle());
 	EXPECT_EQ(Service->GetCounters().Translated, translated + 2u);
 	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
@@ -581,7 +601,8 @@ TEST_F(CompanionReload, AMaterialFactorEditReloadsThatMaterialAloneAndTheMeshOnl
 	// 3. Body's factor edited again: Body reloads; the mesh's bytes are the ones its reload swapped in.
 	desc.Materials[0].Metallic = 0.75f;
 	RewriteJson(desc, 10);
-	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(body) > bodyVersion + 1u; })) << "Body reloaded again";
+	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(body) > bodyVersion + 1u; }))
+		<< "Body reloaded again";
 	ASSERT_TRUE(PumpUntilIdle());
 	EXPECT_EQ(Service->GetCounters().Translated, translated + 3u);
 	EXPECT_EQ(assets::detail::GetContentVersion(body), bodyVersion + 2u);

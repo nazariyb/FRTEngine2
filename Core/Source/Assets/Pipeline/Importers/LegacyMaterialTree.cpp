@@ -51,7 +51,7 @@ using reflect::ECollectionStyle;
 using reflect::EScalarStyle;
 using reflect::HDataNode;
 
-using FResolver = TFunctionRef<std::optional<SGuid> (FStringView MountPath)>;
+using FResolver = TFunctionRef<std::optional<SGuid>(FStringView MountPath)>;
 
 constexpr FStringLiteral MaterialTypeName = "frt.Material";
 constexpr FStringLiteral MaterialVersionText = "4";
@@ -62,12 +62,14 @@ constexpr int32 LastLegacyVersion = 4;
 constexpr FStringLiteral DroppedKeys[] = { "shaders", "depth", "cull" };
 constexpr FStringLiteral ColourKeys[] = { "r", "g", "b", "a" };
 
+
 // The groups whose `color` is a colour, with the field's C++ default (SMaterialData: albedo White, emissive Black).
 struct SColourGroup
 {
 	FStringLiteral Group;
 	float Default[4];
 };
+
 
 constexpr SColourGroup ColourGroups[] = {
 	{ "albedo", { 1.0f, 1.0f, 1.0f, 1.0f } },
@@ -129,6 +131,7 @@ constexpr FStringLiteral RootTextureKey = "metallicRoughnessTexture";
 	return false;
 }
 
+
 class CConverter
 {
 public:
@@ -147,11 +150,15 @@ public:
 		}
 		const HDataNode version = root.FindChild("version");
 		const std::optional<int32> number = version.IsScalar() && !version.IsNull()
-			? text::StripTrailingComment(version.GetText()).ToInt32() : std::nullopt;
+			? text::StripTrailingComment(version.GetText()).ToInt32()
+			: std::nullopt;
 		if (!number.has_value() || *number < 1 || *number > LastLegacyVersion)
 		{
-			Fail(version.IsValid() ? FString::Format("the material's version '{}' has no reader (versions 1 to 4 have one)", version.GetText())
-				: FString("the material has no `version:` key, so no reader takes it (versions 1 to 4 have one)"),
+			Fail(
+				version.IsValid()
+					? FString::Format(
+						"the material's version '{}' has no reader (versions 1 to 4 have one)", version.GetText())
+					: FString("the material has no `version:` key, so no reader takes it (versions 1 to 4 have one)"),
 				version.IsValid() ? version : root, "version");
 			return Finish();
 		}
@@ -188,7 +195,8 @@ private:
 			}
 			if (child.Key == "name")
 			{
-				Read.Name = child.Value.IsScalar() && !child.Value.IsNull() ? FString(child.Value.GetText()) : FString();
+				Read.Name =
+					child.Value.IsScalar() && !child.Value.IsNull() ? FString(child.Value.GetText()) : FString();
 				continue;
 			}
 			if (child.Key == "blend")
@@ -230,14 +238,19 @@ private:
 		{
 			if (!value.IsScalar() || value.IsNull() || text != MaterialTypeName)
 			{
-				Fail(FString::Format("the body's $type is '{}': a legacy material header holds a {} body", text, FStringView(MaterialTypeName)),
+				Fail(
+					FString::Format(
+						"the body's $type is '{}': a legacy material header holds a {} body", text,
+						FStringView(MaterialTypeName)),
 					value, Entry.Key);
 			}
 			return;
 		}
 		if (!value.IsScalar() || value.IsNull() || text.ToInt32() != std::optional<int32>(LastLegacyVersion))
 		{
-			Fail(FString::Format("the body's $version is '{}': the legacy header says {}", text, FStringView(MaterialVersionText)),
+			Fail(
+				FString::Format(
+					"the body's $version is '{}': the legacy header says {}", text, FStringView(MaterialVersionText)),
 				value, Entry.Key);
 		}
 	}
@@ -254,7 +267,8 @@ private:
 		bool bEmits = map.GetCount() == 0u;
 		for (uint32 i = 0u; i < map.GetCount() && !bEmits; ++i)
 		{
-			bEmits = !IsLegacyNull(map.GetValue(i)) && !(bTextures && map.GetKey(i) == "texture" && IsLeftOut(map.GetValue(i)));
+			bEmits = !IsLegacyNull(map.GetValue(i))
+				&& !(bTextures && map.GetKey(i) == "texture" && IsLeftOut(map.GetValue(i)));
 		}
 		if (!bEmits)
 		{
@@ -332,7 +346,9 @@ private:
 			}
 			if (index == 4u)
 			{
-				Fail(FString::Format("{} is no colour: '{}' is none of r, g, b and a", field, component.Key), component.Value, field.View());
+				Fail(
+					FString::Format("{} is no colour: '{}' is none of r, g, b and a", field, component.Key),
+					component.Value, field.View());
 				return;
 			}
 			if (IsLegacyNull(component.Value))
@@ -341,7 +357,9 @@ private:
 			}
 			if (!component.Value.IsScalar() || component.Value.IsNull() || !component.Value.AsDouble().has_value())
 			{
-				Fail(FString::Format("{} is no colour: its {} is no number", field, component.Key), component.Value, field.View());
+				Fail(
+					FString::Format("{} is no colour: its {} is no number", field, component.Key), component.Value,
+					field.View());
 				return;
 			}
 			components[index] = component.Value;
@@ -353,7 +371,9 @@ private:
 		{
 			if (components[index].IsValid())
 			{
-				B.Scalar(components[index].GetText(), EScalarStyle::Plain, components[index].GetLine(), components[index].GetColumn());
+				B.Scalar(
+					components[index].GetText(), EScalarStyle::Plain, components[index].GetLine(),
+					components[index].GetColumn());
 			}
 			else
 			{
@@ -381,8 +401,9 @@ private:
 		{
 			return false;
 		}
-		return Value.IsNull() || (Value.IsScalar() && Value.GetScalarStyle() == EScalarStyle::Plain
-			&& (Value.GetText() == "Null" || Value.GetText() == "NULL"));
+		return Value.IsNull()
+			|| (Value.IsScalar() && Value.GetScalarStyle() == EScalarStyle::Plain
+				&& (Value.GetText() == "Null" || Value.GetText() == "NULL"));
 	}
 
 	// ---- Textures ----
@@ -419,7 +440,13 @@ private:
 	}
 
 	// A texture path Text at Value's position, written under Key.
-	void TexturePath (FStringView Key, uint32 KeyLine, uint32 KeyColumn, HDataNode Value, FStringView Text, FStringView FieldPath)
+	void TexturePath (
+		FStringView Key,
+		uint32 KeyLine,
+		uint32 KeyColumn,
+		HDataNode Value,
+		FStringView Text,
+		FStringView FieldPath)
 	{
 		SLegacyTextureRef reference;
 		reference.FieldPath = FString(FieldPath);
@@ -458,7 +485,8 @@ private:
 		const HDataNode name = Root.FindChild("name");
 		Read.Name = name.IsScalar() ? FString(name.GetText()) : FString();
 		Read.bBlendEnabled = Root.FindChild("alpha_blend").IsScalar()
-			&& text::StripTrailingComment(Root.FindChild("alpha_blend").GetText()).TryParseBool() == std::optional<bool>(true);
+			&& text::StripTrailingComment(Root.FindChild("alpha_blend").GetText()).TryParseBool()
+				== std::optional<bool>(true);
 
 		const HDataNode albedoColour = Root.FindChild("color");
 		const HDataNode texture = Root.FindChild("base_color_texture");
@@ -497,10 +525,7 @@ private:
 		return Node.IsScalar() ? text::StripTrailingComment(Node.GetText()).ToFloat() : std::nullopt;
 	}
 
-	[[nodiscard]] static bool HasFloat (HDataNode Node) noexcept
-	{
-		return ParseKeyValueFloat(Node).has_value();
-	}
+	[[nodiscard]] static bool HasFloat (HDataNode Node) noexcept { return ParseKeyValueFloat(Node).has_value(); }
 
 	// A v1 number as the runtime parses it (ParseLegacyFloat: comment stripped, strict); one that is no number is left out.
 	void KeyValueFloat (HDataNode Node, FStringView Key)
@@ -526,7 +551,9 @@ private:
 		SColor colour(Group.Default[0], Group.Default[1], Group.Default[2], Group.Default[3]);
 		if (!Node.IsScalar() || !colour.FillFromString(text::StripTrailingComment(Node.GetText())))
 		{
-			Fail(FString::Format("{} is no colour: '#RRGGBB', '#RRGGBBAA', '#RGB' or 'RGBA(r, g, b, a)'", field), Node, field.View());
+			Fail(
+				FString::Format("{} is no colour: '#RRGGBB', '#RRGGBBAA', '#RGB' or 'RGBA(r, g, b, a)'", field), Node,
+				field.View());
 			return;
 		}
 		B.Key(Key, Node.GetLine(), 0u);
@@ -599,6 +626,7 @@ private:
 	bool bFailed = false;
 };
 
+
 // The v1 keys whose values the runtime takes as written (names and paths: a " #" in them is theirs); every other value
 // is read with its trailing comment stripped (text::StripTrailingComment).
 constexpr FStringLiteral KeyValueTextKeys[] = { "name", "vertex_shader", "pixel_shader", "base_color_texture" };
@@ -625,7 +653,8 @@ bool HasKeyValueComments (FStringView Text) noexcept
 
 [[nodiscard]] bool IsBlankOrEnd (FStringView Text, uint32 Index) noexcept
 {
-	return Index >= Text.Len() || Text[Index] == ' ' || Text[Index] == '\t' || Text[Index] == '\r' || Text[Index] == '\n';
+	return Index >= Text.Len() || Text[Index] == ' ' || Text[Index] == '\t' || Text[Index] == '\r'
+		|| Text[Index] == '\n';
 }
 
 /**
@@ -646,21 +675,26 @@ bool HasKeyValueComments (FStringView Text) noexcept
  */
 bool HasYamlComments (FStringView Text) noexcept
 {
-	enum class EState : uint8 { Plain, Single, Double };
+	enum class EState : uint8
+	{
+		Plain,
+		Single,
+		Double
+	};
 	EState state = EState::Plain;
-	uint32 flowDepth = 0u;          // the flow collections open here
-	bool bValueStart = true;        // the next non-blank character starts a scalar
-	bool bIndicator = true;         // this line holds only its indentation and `- ` / `? ` indicators so far
-	bool bEntry = false;            // this line has such an indicator
-	bool bKeyed = false;            // this line has a mapping's `: ` outside flow collections
-	bool bTextLines = false;        // the lines more indented than textIndent are text
+	uint32 flowDepth = 0u;     // the flow collections open here
+	bool bValueStart = true;   // the next non-blank character starts a scalar
+	bool bIndicator = true;    // this line holds only its indentation and `- ` / `? ` indicators so far
+	bool bEntry = false;       // this line has such an indicator
+	bool bKeyed = false;       // this line has a mapping's `: ` outside flow collections
+	bool bTextLines = false;   // the lines more indented than textIndent are text
 	uint32 textIndent = 0u;
 	uint32 lineStart = 0u;
-	uint32 lineIndent = 0u;         // this line's leading spaces
-	uint32 nodeColumn = 0u;         // where this line's node starts, past its indicators (a keyed line: its key)
-	uint32 indicatorColumn = 0u;    // this line's last `- ` / `? ` indicator
+	uint32 lineIndent = 0u;        // this line's leading spaces
+	uint32 nodeColumn = 0u;        // where this line's node starts, past its indicators (a keyed line: its key)
+	uint32 indicatorColumn = 0u;   // this line's last `- ` / `? ` indicator
 	constexpr uint32 NoParent = ~0u;
-	uint32 pendingParent = NoParent; // the key's or indicator's column a line of nodes ended at a value start with
+	uint32 pendingParent = NoParent;   // the key's or indicator's column a line of nodes ended at a value start with
 	char previous = '\n';
 	for (uint32 i = 0u; i < Text.Len(); ++i)
 	{
@@ -703,111 +737,112 @@ bool HasYamlComments (FStringView Text) noexcept
 		const char ch = Text[i];
 		switch (state)
 		{
-		case EState::Single:
-			if (ch == '\'')
-			{
-				if (i + 1u < Text.Len() && Text[i + 1u] == '\'')
+			case EState::Single:
+				if (ch == '\'')
 				{
-					++i;   // '' is a quote inside the scalar
+					if (i + 1u < Text.Len() && Text[i + 1u] == '\'')
+					{
+						++i;   // '' is a quote inside the scalar
+					}
+					else
+					{
+						state = EState::Plain;
+					}
 				}
-				else
+				break;
+			case EState::Double:
+				if (ch == '\\')
+				{
+					++i;   // an escape: the next character is the scalar's
+				}
+				else if (ch == '"')
 				{
 					state = EState::Plain;
 				}
-			}
-			break;
-		case EState::Double:
-			if (ch == '\\')
+				break;
+			case EState::Plain:
 			{
-				++i;   // an escape: the next character is the scalar's
-			}
-			else if (ch == '"')
-			{
-				state = EState::Plain;
-			}
-			break;
-		case EState::Plain:
-		{
-			const bool bWasIndicator = bIndicator;
-			if (ch == '\n')
-			{
-				// A line that ended with a value (not with `:` or an indicator, whose node follows) makes the lines more
-				// indented than that value's parent text. A line that ends at a value start with a key or an indicator is
-				// the parent of a value alone on the next line of nodes (a blank line keeps it); a value alone with no such
-				// parent less indented takes one less than its own indentation, and at column 0 (a directive, `---`) none.
-				// Inside a flow collection a line break is a blank.
-				if (flowDepth == 0u && !bValueStart)
+				const bool bWasIndicator = bIndicator;
+				if (ch == '\n')
 				{
-					if (bKeyed || bEntry || lineIndent > 0u)
+					// A line that ended with a value (not with `:` or an indicator, whose node follows) makes the lines more
+					// indented than that value's parent text. A line that ends at a value start with a key or an indicator is
+					// the parent of a value alone on the next line of nodes (a blank line keeps it); a value alone with no such
+					// parent less indented takes one less than its own indentation, and at column 0 (a directive, `---`) none.
+					// Inside a flow collection a line break is a blank.
+					if (flowDepth == 0u && !bValueStart)
 					{
-						bTextLines = true;
-						textIndent = bKeyed ? nodeColumn
-							: bEntry ? indicatorColumn
-							: pendingParent != NoParent && pendingParent < lineIndent ? pendingParent
-							: lineIndent - 1u;
+						if (bKeyed || bEntry || lineIndent > 0u)
+						{
+							bTextLines = true;
+							textIndent = bKeyed ? nodeColumn
+								: bEntry ? indicatorColumn
+								: pendingParent != NoParent && pendingParent < lineIndent ? pendingParent
+								: lineIndent - 1u;
+						}
+						pendingParent = NoParent;
 					}
-					pendingParent = NoParent;
+					else if (flowDepth == 0u && (bKeyed || bEntry))
+					{
+						pendingParent = bKeyed ? nodeColumn : indicatorColumn;
+					}
 				}
-				else if (flowDepth == 0u && (bKeyed || bEntry))
+				else if (ch == '#' && (previous == ' ' || previous == '\t' || previous == '\n' || previous == '\r'))
 				{
-					pendingParent = bKeyed ? nodeColumn : indicatorColumn;
+					return true;
 				}
-			}
-			else if (ch == '#' && (previous == ' ' || previous == '\t' || previous == '\n' || previous == '\r'))
-			{
-				return true;
-			}
-			else if (ch == ' ' || ch == '\t' || ch == '\r')
-			{
-				// blanks keep bValueStart as it is
-			}
-			else if (bValueStart && (ch == '\'' || ch == '"'))
-			{
-				state = ch == '\'' ? EState::Single : EState::Double;
-				bValueStart = false;
-				bIndicator = false;
-			}
-			else if ((ch == '[' || ch == '{') && (bValueStart || flowDepth > 0u))
-			{
-				++flowDepth;
-				bValueStart = true;
-				bIndicator = false;
-			}
-			else if ((ch == ']' || ch == '}') && flowDepth > 0u)
-			{
-				--flowDepth;
-				bValueStart = false;
-			}
-			else if (ch == ',' && flowDepth > 0u)
-			{
-				bValueStart = true;
-			}
-			else if ((ch == '-' || ch == '?') && IsBlankOrEnd(Text, i + 1u) && (flowDepth == 0u ? bIndicator : ch == '?' && bValueStart))
-			{
-				bValueStart = true;   // bIndicator stays: `- - a`, `- ? a`
-				if (flowDepth == 0u)
+				else if (ch == ' ' || ch == '\t' || ch == '\r')
 				{
-					bEntry = true;
-					indicatorColumn = i - lineStart;
+					// blanks keep bValueStart as it is
 				}
+				else if (bValueStart && (ch == '\'' || ch == '"'))
+				{
+					state = ch == '\'' ? EState::Single : EState::Double;
+					bValueStart = false;
+					bIndicator = false;
+				}
+				else if ((ch == '[' || ch == '{') && (bValueStart || flowDepth > 0u))
+				{
+					++flowDepth;
+					bValueStart = true;
+					bIndicator = false;
+				}
+				else if ((ch == ']' || ch == '}') && flowDepth > 0u)
+				{
+					--flowDepth;
+					bValueStart = false;
+				}
+				else if (ch == ',' && flowDepth > 0u)
+				{
+					bValueStart = true;
+				}
+				else if ((ch == '-' || ch == '?') && IsBlankOrEnd(Text, i + 1u)
+					&& (flowDepth == 0u ? bIndicator : ch == '?' && bValueStart))
+				{
+					bValueStart = true;   // bIndicator stays: `- - a`, `- ? a`
+					if (flowDepth == 0u)
+					{
+						bEntry = true;
+						indicatorColumn = i - lineStart;
+					}
+				}
+				else if (ch == ':' && IsBlankOrEnd(Text, i + 1u))
+				{
+					bValueStart = true;
+					bIndicator = false;
+					bKeyed = bKeyed || flowDepth == 0u;
+				}
+				else
+				{
+					bValueStart = false;
+					bIndicator = false;
+				}
+				if (bWasIndicator && !bIndicator)
+				{
+					nodeColumn = i - lineStart;
+				}
+				break;
 			}
-			else if (ch == ':' && IsBlankOrEnd(Text, i + 1u))
-			{
-				bValueStart = true;
-				bIndicator = false;
-				bKeyed = bKeyed || flowDepth == 0u;
-			}
-			else
-			{
-				bValueStart = false;
-				bIndicator = false;
-			}
-			if (bWasIndicator && !bIndicator)
-			{
-				nodeColumn = i - lineStart;
-			}
-			break;
-		}
 		}
 		previous = state == EState::Plain ? ch : 'x';
 	}
@@ -821,8 +856,10 @@ SLegacyMaterialRead ConvertLegacyMaterialTree (const reflect::CDataTree& Legacy,
 	return CConverter(MaterialMountPath, nullptr).Run(Legacy);
 }
 
-SLegacyMaterialRead ConvertLegacyMaterialTree (const reflect::CDataTree& Legacy, FStringView MaterialMountPath,
-	TFunctionRef<std::optional<SGuid> (FStringView MountPath)> Resolver)
+SLegacyMaterialRead ConvertLegacyMaterialTree (
+	const reflect::CDataTree& Legacy,
+	FStringView MaterialMountPath,
+	TFunctionRef<std::optional<SGuid>(FStringView MountPath)> Resolver)
 {
 	return CConverter(MaterialMountPath, &Resolver).Run(Legacy);
 }

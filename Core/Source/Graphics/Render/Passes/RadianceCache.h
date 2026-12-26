@@ -4,6 +4,7 @@
 #include "Graphics/Render/RenderSettings.h"
 #include "Shared/PathTracerData.h"
 
+
 namespace frt::graphics
 {
 
@@ -38,7 +39,11 @@ public:
 
 	// Update + resolve. Constants are the path tracer's constants for this frame (Cache filled
 	// by Prepare); the update kernel shares the path tracer's estimator code and settings.
-	void Update (CRenderContext& Context, const gpu::SPathTracerConstants& Constants, uint32 RenderWidth, uint32 RenderHeight);
+	void Update (
+		CRenderContext& Context,
+		const gpu::SPathTracerConstants& Constants,
+		uint32 RenderWidth,
+		uint32 RenderHeight);
 
 	void RequestClear () { bNeedsClear = true; }
 	// The cache is not maintained in reference mode: start over when real time resumes.
@@ -62,7 +67,7 @@ private:
 	rhi::SGpuBuffer Resolved;
 	uint32 AllocatedCapacityLog2 = 0u;
 	float ClearedCellScale = 0.0f;
-	uint64 LastPreparedFrame = 0u;       // Context.FrameNumber of the last Prepare (gap = clear)
+	uint64 LastPreparedFrame = 0u;   // Context.FrameNumber of the last Prepare (gap = clear)
 	bool bSupported = false;
 	bool bNeedsClear = true;
 	bool bWasActive = false;

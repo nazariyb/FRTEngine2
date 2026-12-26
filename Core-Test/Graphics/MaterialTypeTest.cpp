@@ -91,6 +91,7 @@ constexpr FStringLiteral GuidB = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7e02";
 constexpr FStringLiteral GuidNowhere = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7eff";
 constexpr double MaterialWaitSeconds = 10.0;
 
+
 // The GPU table row's values a material gives (CGpuScene::WriteMaterialData, texture indices aside), and the GPU scene's
 // slot 0 (CGpuScene::Update: the neutral grey dielectric), as the check of the Failed placeholder compares them.
 struct SMaterialRow
@@ -108,6 +109,7 @@ struct SMaterialRow
 
 	bool operator== (const SMaterialRow&) const = default;
 };
+
 
 SMaterialRow RowOf (const SMaterial& Material)
 {
@@ -147,8 +149,9 @@ SMaterialRow SlotZeroRow ()
 
 bool HasNoTexture (const SMaterial& Material)
 {
-	return Material.BaseColorTexture.IsNull() && Material.NormalTexture.IsNull() && Material.MetallicRoughnessTexture.IsNull()
-		&& Material.EmissiveTexture.IsNull() && Material.OcclusionTexture.IsNull();
+	return Material.BaseColorTexture.IsNull() && Material.NormalTexture.IsNull()
+		&& Material.MetallicRoughnessTexture.IsNull() && Material.EmissiveTexture.IsNull()
+		&& Material.OcclusionTexture.IsNull();
 }
 
 /**
@@ -157,7 +160,10 @@ bool HasNoTexture (const SMaterial& Material)
  * id64 -> GUID; the test textures' are test::TestGuid's), which Finalize resolves to the canonical id through the catalog
  * (decision 22). As text, the test world's chunk form.
  */
-FString MakeMaterialChunk (const SMaterialData& Data, uint64 Mask, const std::unordered_map<uint64, assets::SGuid>& Guids)
+FString MakeMaterialChunk (
+	const SMaterialData& Data,
+	uint64 Mask,
+	const std::unordered_map<uint64, assets::SGuid>& Guids)
 {
 	struct SImports
 	{
@@ -215,6 +221,7 @@ SMaterialData FactorsOf (float Roughness, float Metallic)
 constexpr uint64 FactorsMask = (uint64 { 1u } << static_cast<uint32>(EMaterialLeaf::Roughness))
 	| (uint64 { 1u } << static_cast<uint32>(EMaterialLeaf::Metallic));
 
+
 /**
  * Cooked materials over the streamable manager's test world (Assets/Runtime/FakeCatalog.h) with frt.Material registered:
  * SetMaterial publishes a material's Header chunk and loads it (the first time) or reloads it (a changed record, as a build
@@ -225,16 +232,15 @@ class CMaterialWorld
 {
 public:
 	// Material: the frt.Material type it registers (the engine's by default).
-	explicit CMaterialWorld (FStringView Name = "Materials", const assets::IAssetType& Material = assets::GetMaterialAssetType())
+	explicit CMaterialWorld (
+		FStringView Name = "Materials",
+		const assets::IAssetType& Material = assets::GetMaterialAssetType())
 		: World(MakeDesc(Name))
 	{
 		MaterialIndex = World.Types.Registry.Register(Material.GetInfo());
 	}
 
-	~CMaterialWorld ()
-	{
-		Materials.clear();
-	}
+	~CMaterialWorld () { Materials.clear(); }
 
 	CMaterialWorld (const CMaterialWorld&) = delete;
 	CMaterialWorld& operator= (const CMaterialWorld&) = delete;
@@ -251,7 +257,8 @@ public:
 	assets::SAssetId64 AddTextureRecord (uint32 N)
 	{
 		const assets::SAssetId64 id = TextureRef(N);
-		World.Catalog.Add(id, TextureIndex != assets::EAssetTypeIndex::Invalid ? TextureIndex : assets::EAssetTypeIndex::Raw);
+		World.Catalog.Add(
+			id, TextureIndex != assets::EAssetTypeIndex::Invalid ? TextureIndex : assets::EAssetTypeIndex::Raw);
 		return id;
 	}
 
@@ -266,10 +273,13 @@ public:
 		const auto it = Materials.find(id.Value);
 		if (it == Materials.end())
 		{
-			World.AddAsset(id, MaterialIndex, { chunk }, assets::EChunkCodec::None, reflect::core_types::Get().Material);
+			World.AddAsset(
+				id, MaterialIndex, { chunk }, assets::EChunkCodec::None, reflect::core_types::Get().Material);
 			assets::CStreamableHandle& handle = Materials[id.Value];
 			handle = World.Get().Request(std::span<const assets::SAssetId64>(&id, 1u), assets::ELoadPriority::Normal);
-			return PumpUntil([&] { return handle.IsComplete(); }) && World.StateOf(handle.GetSlot(0u)) == assets::EAssetState::Ready ? handle.GetSlot(0u)
+			return PumpUntil([&] { return handle.IsComplete(); })
+					&& World.StateOf(handle.GetSlot(0u)) == assets::EAssetState::Ready
+				? handle.GetSlot(0u)
 				: assets::HAsset {};
 		}
 		const assets::HAsset slot = it->second.GetSlot(0u);
@@ -296,7 +306,7 @@ public:
 	[[nodiscard]] uint32 VersionOf (assets::HAsset Slot) const { return World.Table.GetContentVersion(Slot); }
 
 	// Pumps (and OnFrame, a host's per-frame work) until Done holds; false after MaterialWaitSeconds.
-	bool PumpUntil (TFunctionRef<bool ()> Done)
+	bool PumpUntil (TFunctionRef<bool()> Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(MaterialWaitSeconds);
 		while (!Done())
@@ -325,6 +335,7 @@ public:
 	std::unordered_map<uint64, assets::CStreamableHandle> Materials;
 };
 
+
 /**
  * The engine's frt.Material type, measuring what each of its Finalize calls allocates on the TLSF pool - the window the
  * streamable manager measures around the call for the CPU charge's TLSF part (§8.7) - and forwarding everything else.
@@ -333,7 +344,8 @@ class CTlsfMeasuringMaterialType final : public assets::IAssetType
 {
 public:
 	CTlsfMeasuringMaterialType ()
-		: Inner(assets::GetMaterialAssetType()), Info(Inner.GetInfo())
+		: Inner(assets::GetMaterialAssetType())
+		, Info(Inner.GetInfo())
 	{
 		Info.Runtime = this;
 	}
@@ -341,9 +353,17 @@ public:
 	int64 TlsfDelta = 0;   // the last Finalize call's
 	uint32 Finalizes = 0u;
 
-	[[nodiscard]] const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
-	assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override { return Inner.Decode(In, Out); }
-	assets::EFinalizeResult Finalize (assets::SFinalizeContext& Context, assets::SDecodeOutput&& In, void*& InOutPayload) const override
+	[[nodiscard]] virtual const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
+
+	virtual assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override
+	{
+		return Inner.Decode(In, Out);
+	}
+
+	virtual assets::EFinalizeResult Finalize (
+		assets::SFinalizeContext& Context,
+		assets::SDecodeOutput&& In,
+		void*& InOutPayload) const override
 	{
 		const memory::CMemoryPool& pool = *memory::CMemoryPool::GetPrimaryInstance();
 		const uint64 before = pool.GetAllocatedBytes();
@@ -353,13 +373,26 @@ public:
 		++self.Finalizes;
 		return result;
 	}
-	void Unload (void* Payload, assets::SUnloadContext& Context) const override { Inner.Unload(Payload, Context); }
-	[[nodiscard]] const void* GetPlaceholder (assets::EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const override
+
+	virtual void Unload (void* Payload, assets::SUnloadContext& Context) const override
+	{
+		Inner.Unload(Payload, Context);
+	}
+
+	[[nodiscard]] virtual const void* GetPlaceholder (
+		assets::EPlaceholder Kind,
+		reflect::TypeId Type,
+		reflect::TypeId RowType) const override
 	{
 		return Inner.GetPlaceholder(Kind, Type, RowType);
 	}
-	[[nodiscard]] assets::IResidencyPool* GetPool () const override { return Inner.GetPool(); }
-	[[nodiscard]] uint64 GetReloadCost (const void* Payload) const override { return Inner.GetReloadCost(Payload); }
+
+	[[nodiscard]] virtual assets::IResidencyPool* GetPool () const override { return Inner.GetPool(); }
+
+	[[nodiscard]] virtual uint64 GetReloadCost (const void* Payload) const override
+	{
+		return Inner.GetReloadCost(Payload);
+	}
 
 private:
 	const assets::IAssetType& Inner;
@@ -377,7 +410,8 @@ TEST(MaterialTypeTest, OneSlotPerIdAndItsPayloadIsTheMaterialOverSMaterialDefaul
 	const assets::HAsset slot = world.SetMaterial(1u, FactorsOf(0.25f, 0.75f), FactorsMask);
 	ASSERT_TRUE(slot.IsValid());
 	const assets::SAssetId64 id = test::TestId(1u);
-	assets::CStreamableHandle again = world.World.Get().Request(std::span<const assets::SAssetId64>(&id, 1u), assets::ELoadPriority::Normal);
+	assets::CStreamableHandle again =
+		world.World.Get().Request(std::span<const assets::SAssetId64>(&id, 1u), assets::ELoadPriority::Normal);
 	ASSERT_TRUE(world.PumpUntil([&] { return again.IsComplete(); }));
 	EXPECT_EQ(again.GetSlot(0u), slot) << "one slot per id";
 	const SMaterial& material = world.PayloadOf(slot);
@@ -402,8 +436,8 @@ TEST(MaterialTypeTest, AReloadSwapsInAPayloadRecomputedFromScratch)
 	SMaterialData data;
 	data.Roughness = 0.25f;
 	data.Specular.Ior = 1.33f;
-	const assets::HAsset slot = world.SetMaterial(1u, data,
-		GetMaterialLeafBit(EMaterialLeaf::Roughness) | GetMaterialLeafBit(EMaterialLeaf::SpecularIor));
+	const assets::HAsset slot = world.SetMaterial(
+		1u, data, GetMaterialLeafBit(EMaterialLeaf::Roughness) | GetMaterialLeafBit(EMaterialLeaf::SpecularIor));
 	ASSERT_TRUE(slot.IsValid());
 	const assets::TAssetPtr<SMaterial> handle = assets::TAssetPtr<SMaterial>::FromSlot(slot);
 	EXPECT_EQ(handle->Roughness, 0.25f);
@@ -431,11 +465,13 @@ TEST(MaterialTypeTest, AMaterialsCpuChargeIsItsTlsfDeltaAlone)
 	ASSERT_TRUE(slot.IsValid());
 	ASSERT_EQ(measuring.Finalizes, 1u);
 	EXPECT_GE(measuring.TlsfDelta, static_cast<int64>(sizeof(SMaterial))) << "the payload is a TLSF allocation";
-	EXPECT_EQ(world.World.Table.GetResidentBytes(slot, assets::CpuDataPoolColumn), static_cast<uint64>(measuring.TlsfDelta));
+	EXPECT_EQ(
+		world.World.Table.GetResidentBytes(slot, assets::CpuDataPoolColumn), static_cast<uint64>(measuring.TlsfDelta));
 
 	ASSERT_EQ(world.SetMaterial(1u, FactorsOf(0.5f, 0.25f), FactorsMask), slot);
 	ASSERT_EQ(measuring.Finalizes, 2u);
-	EXPECT_EQ(world.World.Table.GetResidentBytes(slot, assets::CpuDataPoolColumn), static_cast<uint64>(measuring.TlsfDelta))
+	EXPECT_EQ(
+		world.World.Table.GetResidentBytes(slot, assets::CpuDataPoolColumn), static_cast<uint64>(measuring.TlsfDelta))
 		<< "the swapped-in payload's charge";
 }
 
@@ -457,8 +493,9 @@ TEST(MaterialTypeTest, ATransientMaterialKeepsADefaultTextureNamedByARetiredId)
 	fallback.NormalTexture.Id = canonical;
 	const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(fallback, &world.World.Catalog);
 	ASSERT_TRUE(chunk.IsValid());
-	assets::CStreamableHandle transient = world.World.Engine().RegisterTransient(assets::SDerivedIdentity { "Test.MaterialDefault", 1u },
-		world.MaterialIndex, reflect::core_types::Get().Material, std::span<const assets::SAssetHeapBlock>(&chunk, 1u), {},
+	assets::CStreamableHandle transient = world.World.Engine().RegisterTransient(
+		assets::SDerivedIdentity { "Test.MaterialDefault", 1u }, world.MaterialIndex,
+		reflect::core_types::Get().Material, std::span<const assets::SAssetHeapBlock>(&chunk, 1u), {},
 		assets::ETransientPublish::Now);
 	ASSERT_TRUE(transient.IsComplete());
 	const assets::HAsset slot = transient.GetSlot(0u);
@@ -488,8 +525,9 @@ TEST(MaterialTypeTest, DecidedTexturesAreThePayloadsCanonicalIdsAndTheBaseColorF
 	data.Albedo.Texture.Id = albedo;
 	data.Emissive.Texture.Id = renamed;
 	data.Normal.Texture.Id = unknown;
-	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture) | GetMaterialLeafBit(EMaterialLeaf::EmissiveTexture)
-		| GetMaterialLeafBit(EMaterialLeaf::NormalTexture) | GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture);
+	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)
+		| GetMaterialLeafBit(EMaterialLeaf::EmissiveTexture) | GetMaterialLeafBit(EMaterialLeaf::NormalTexture)
+		| GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture);
 	const assets::HAsset slot = world.SetMaterial(1u, data, mask);
 	ASSERT_TRUE(slot.IsValid());
 	const SMaterial& material = world.PayloadOf(slot);
@@ -518,10 +556,10 @@ TEST(MaterialTypeTest, ThePlaceholderOfAMaterialSlotHasTheGpuScenesSlotZeroRow)
 {
 	FRT_TEST_MEMORY_POOL();
 	const assets::IAssetType& type = assets::GetMaterialAssetType();
-	const auto* loading = static_cast<const SMaterial*>(type.GetPlaceholder(assets::EPlaceholder::Loading, reflect::core_types::Get().Material,
-		reflect::InvalidTypeId));
-	const auto* failed = static_cast<const SMaterial*>(type.GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material,
-		reflect::InvalidTypeId));
+	const auto* loading = static_cast<const SMaterial*>(type.GetPlaceholder(
+		assets::EPlaceholder::Loading, reflect::core_types::Get().Material, reflect::InvalidTypeId));
+	const auto* failed = static_cast<const SMaterial*>(
+		type.GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material, reflect::InvalidTypeId));
 	ASSERT_NE(loading, nullptr);
 	EXPECT_EQ(loading, failed) << "one engine-owned placeholder serves Loading and Failed";
 	EXPECT_EQ(RowOf(*failed), SlotZeroRow());
@@ -537,7 +575,8 @@ namespace
 {
 uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
 {
-	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
+	return static_cast<uint32>(std::count_if(
+		Capture.GetEntries().begin(), Capture.GetEntries().end(),
 		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
 }
 
@@ -550,6 +589,7 @@ FString DescribeLines (const test::CLogCapture& Capture)
 	}
 	return text;
 }
+
 
 /**
  * The GPU scene as the renderer attaches it (M8 decisions 5, 10), over a material world (cooked materials in the streamable
@@ -586,7 +626,11 @@ public:
 	CClaimWorld& operator= (const CClaimWorld&) = delete;
 
 	[[nodiscard]] test::CStreamableTestWorld& World () { return Materials.World; }
-	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(World().Get()); }
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine ()
+	{
+		return test::CStreamableTestAccess::Engine(World().Get());
+	}
 
 	// As CRenderer::AttachAssets attaches a manager: the pool registered, the device and the dispatcher given, the pool
 	// installed, the manager set on the scene.
@@ -611,7 +655,8 @@ public:
 		Scene.ReleaseAssetClaims();
 		Scene.SetAssets(nullptr);
 		(void)Scene.GetTextures().DrainForDetach(MaterialWaitSeconds);
-		(void)World().Get().PumpUntil([&] { return World().Get().IsIdle(); }, MaterialWaitSeconds, assets::EPumpScope::Frame);
+		(void)World().Get().PumpUntil(
+			[&] { return World().Get().IsIdle(); }, MaterialWaitSeconds, assets::EPumpScope::Frame);
 		Engine().UnregisterPool(Scene.GetTextures());
 		Installed.reset();
 		Scene.GetTextures().ReleaseAll();
@@ -622,7 +667,8 @@ public:
 	assets::SAssetId64 AddTexture (uint32 N, assets::ETextureColorSpace Space = assets::ETextureColorSpace::Srgb)
 	{
 		const assets::SAssetId64 id = Materials.TextureRef(N);
-		World().AddAsset(id, Materials.TextureIndex, test::MakeSyntheticTexture(64u, 64u, 0u, Space, N).GetChunkTexts());
+		World().AddAsset(
+			id, Materials.TextureIndex, test::MakeSyntheticTexture(64u, 64u, 0u, Space, N).GetChunkTexts());
 		return id;
 	}
 
@@ -637,9 +683,15 @@ public:
 	}
 
 	assets::HAsset SetAlbedo (uint32 N, assets::SAssetId64 Albedo) { return Materials.SetAlbedo(N, Albedo); }
-	assets::HAsset SetMaterial (uint32 N, const SMaterialData& Data, uint64 Mask) { return Materials.SetMaterial(N, Data, Mask); }
 
-	graphics::CGpuScene::SMaterialEntriesCheck Frame (std::initializer_list<assets::HAsset> Drawn, bool* Changed = nullptr)
+	assets::HAsset SetMaterial (uint32 N, const SMaterialData& Data, uint64 Mask)
+	{
+		return Materials.SetMaterial(N, Data, Mask);
+	}
+
+	graphics::CGpuScene::SMaterialEntriesCheck Frame (
+		std::initializer_list<assets::HAsset> Drawn,
+		bool* Changed = nullptr)
 	{
 		World().Pump();
 		Engine().TickGpu(Render);
@@ -648,7 +700,7 @@ public:
 	}
 
 	// Frames drawing Drawn until Done holds; false after MaterialWaitSeconds.
-	bool FramesUntil (std::initializer_list<assets::HAsset> Drawn, TFunctionRef<bool ()> Done)
+	bool FramesUntil (std::initializer_list<assets::HAsset> Drawn, TFunctionRef<bool()> Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(MaterialWaitSeconds);
 		while (!Done())
@@ -665,9 +717,17 @@ public:
 
 	[[nodiscard]] uint32 PublicCount (assets::HAsset Slot) { return World().CountOf(Slot, assets::ESlotCount::Public); }
 	[[nodiscard]] assets::EAssetState StateOf (assets::HAsset Slot) { return World().StateOf(Slot); }
+
 	// The manager's open requests, the materials' own (one per material the world holds) left out.
-	[[nodiscard]] uint32 OpenRequests () { return World().Get().GetStats().Requests - static_cast<uint32>(Materials.Materials.size()); }
-	[[nodiscard]] bool Published (assets::HAsset Slot) const { return Scene.GetTextures().GetSlotState(Slot).bPublished; }
+	[[nodiscard]] uint32 OpenRequests ()
+	{
+		return World().Get().GetStats().Requests - static_cast<uint32>(Materials.Materials.size());
+	}
+
+	[[nodiscard]] bool Published (assets::HAsset Slot) const
+	{
+		return Scene.GetTextures().GetSlotState(Slot).bPublished;
+	}
 
 	CMaterialWorld Materials;
 	test::CFakeTextureDevice Device;
@@ -679,6 +739,7 @@ public:
 	int DeviceToken = 0;
 	bool bAttached = false;
 };
+
 
 SMaterialData FactorsOnly ()
 {
@@ -742,7 +803,8 @@ TEST(MaterialTypeTest, TheGpuScenesEntriesCheckLeavesAnUndrawnReloadedMaterialOu
 	ASSERT_EQ(world.SetMaterial(2u, FactorsOf(0.25f, 0.1f), FactorsMask), dropped);
 	ASSERT_EQ(world.Materials.VersionOf(dropped), version + 1u);
 	check = world.Frame({ drawn });
-	EXPECT_EQ(check.Mismatched, 0u) << "an undrawn material's stale entry is no failure: " << check.FirstMismatch.CStr();
+	EXPECT_EQ(check.Mismatched, 0u) << "an undrawn material's stale entry is no failure: "
+		<< check.FirstMismatch.CStr();
 	EXPECT_EQ(check.Checked, 1u) << "only the drawn material compared";
 	EXPECT_EQ(check.Undrawn, 1u) << "the undrawn one counted apart";
 
@@ -775,13 +837,16 @@ TEST(MaterialTypeTest, EveryTextureSlotClaimsTheIdItsPayloadHoldsInItsSlotsSpace
 	data.Normal.Texture.Id = world.AddTexture(202u, assets::ETextureColorSpace::Normal);
 	data.MetallicRoughnessTexture.Id = world.AddTexture(203u, assets::ETextureColorSpace::Linear);
 	data.Emissive.Texture.Id = world.AddTexture(204u, assets::ETextureColorSpace::Srgb);
-	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture) | GetMaterialLeafBit(EMaterialLeaf::NormalTexture)
-		| GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture) | GetMaterialLeafBit(EMaterialLeaf::EmissiveTexture);
+	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture)
+		| GetMaterialLeafBit(EMaterialLeaf::NormalTexture) | GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture)
+		| GetMaterialLeafBit(EMaterialLeaf::EmissiveTexture);
 	const assets::HAsset brick = world.SetMaterial(1u, data, mask);
 	ASSERT_TRUE(brick.IsValid());
 	test::CLogCapture capture;
 	(void)world.Frame({ brick });
-	const assets::SAssetId64 expected[] = { data.Albedo.Texture.Id, data.Normal.Texture.Id, data.MetallicRoughnessTexture.Id, data.Emissive.Texture.Id };
+	const assets::SAssetId64 expected[] = {
+		data.Albedo.Texture.Id, data.Normal.Texture.Id, data.MetallicRoughnessTexture.Id, data.Emissive.Texture.Id
+	};
 	for (uint32 slot = 0u; slot < 4u; ++slot)
 	{
 		const assets::HAsset claimed = CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, slot);
@@ -789,7 +854,8 @@ TEST(MaterialTypeTest, EveryTextureSlotClaimsTheIdItsPayloadHoldsInItsSlotsSpace
 		EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetId64(claimed), expected[slot]) << "slot " << slot;
 	}
 	EXPECT_EQ(world.OpenRequests(), 4u) << "one request per claimed slot";
-	ASSERT_TRUE(world.FramesUntil({ brick }, [&]
+	ASSERT_TRUE(world.FramesUntil(
+		{ brick }, [&]
 	{
 		for (uint32 slot = 0u; slot < 4u; ++slot)
 		{
@@ -802,10 +868,15 @@ TEST(MaterialTypeTest, EveryTextureSlotClaimsTheIdItsPayloadHoldsInItsSlotsSpace
 	}));
 	(void)world.Frame({ brick });
 	const gpu::SMaterialData& row = CGpuSceneTestAccess::TableRow(world.Scene, brick);
-	EXPECT_EQ(row.BaseColorTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 0u)));
-	EXPECT_EQ(row.NormalTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 1u)));
-	EXPECT_EQ(row.MetallicRoughnessTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 2u)));
-	EXPECT_EQ(row.EmissiveTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 3u)));
+	EXPECT_EQ(
+		row.BaseColorTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 0u)));
+	EXPECT_EQ(
+		row.NormalTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 1u)));
+	EXPECT_EQ(
+		row.MetallicRoughnessTexture,
+		world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 2u)));
+	EXPECT_EQ(
+		row.EmissiveTexture, world.Scene.GetTextures().GetSrv(CGpuSceneTestAccess::ClaimSlot(world.Scene, brick, 3u)));
 	EXPECT_EQ(CountLines(capture, "MIG002"), 0u) << DescribeLines(capture).CStr();
 	const graphics::CGpuScene::STextureClaimsCheck check = world.Scene.CheckTextureClaims();
 	EXPECT_EQ(check.Checked, 1u);
@@ -866,7 +937,8 @@ TEST(MaterialTypeTest, AnEntryReClaimedAcrossReloadsHoldsOneRequestPerSlotAndIts
 	}
 	const uint32 srv = world.Scene.GetTextures().GetSrv(slotA);
 	ASSERT_NE(srv, graphics::rhi::InvalidDescriptorIndex);
-	EXPECT_EQ(test::CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture, srv) << "the row follows the residency";
+	EXPECT_EQ(test::CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture, srv)
+		<< "the row follows the residency";
 	graphics::CGpuScene::STextureClaimsCheck check = world.Scene.CheckTextureClaims();
 	EXPECT_EQ(check.Checked, 2u);
 	EXPECT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
@@ -889,7 +961,8 @@ TEST(MaterialTypeTest, ASlotWithNoClaimAnswersNoSrvAndWhite)
 	{
 		EXPECT_FALSE(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, bare, slot).IsValid()) << "slot " << slot;
 		const DirectX::XMFLOAT4 average = test::CGpuSceneTestAccess::Average(world.Scene, bare, slot);
-		EXPECT_TRUE(average.x == 1.0f && average.y == 1.0f && average.z == 1.0f && average.w == 1.0f) << "slot " << slot;
+		EXPECT_TRUE(average.x == 1.0f && average.y == 1.0f && average.z == 1.0f && average.w == 1.0f)
+			<< "slot " << slot;
 	}
 	const gpu::SMaterialData& row = test::CGpuSceneTestAccess::TableRow(world.Scene, bare);
 	EXPECT_EQ(row.BaseColorTexture, graphics::rhi::InvalidDescriptorIndex);
@@ -925,13 +998,15 @@ TEST(MaterialTypeTest, AnEntryUndrawnFor600UpdatesReleasesItsClaimsAndDrawnAgain
 	(void)world.Frame({});
 	EXPECT_EQ(world.StateOf(slot), assets::EAssetState::Cached);
 	EXPECT_TRUE(world.Published(slot)) << "Cached, still resident";
-	EXPECT_EQ(world.Scene.GetTextures().GetResidencyEpoch(), epoch) << "a claim released to Cached moves no epoch (decision 13)";
+	EXPECT_EQ(world.Scene.GetTextures().GetResidencyEpoch(), epoch)
+		<< "a claim released to Cached moves no epoch (decision 13)";
 	bool bChanged = true;
 	(void)world.Frame({ moss }, &bChanged);
 	EXPECT_FALSE(bChanged) << "the same id again, silently";
 	EXPECT_EQ(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, moss, 0u), slot);
 	EXPECT_EQ(world.OpenRequests(), 1u);
-	EXPECT_EQ(std::memcmp(&before, &test::CGpuSceneTestAccess::TableRow(world.Scene, moss), sizeof(before)), 0) << "its row unchanged";
+	EXPECT_EQ(std::memcmp(&before, &test::CGpuSceneTestAccess::TableRow(world.Scene, moss), sizeof(before)), 0)
+		<< "its row unchanged";
 }
 
 // M8 decision 28 at run time: a claim whose texture is published built in another space than its slot's (a Linear texture
@@ -956,7 +1031,8 @@ TEST(MaterialTypeTest, ATexturePublishedInAnotherSpaceThanItsSlotsLogsMig002Once
 		(void)world.Frame({ wrong, right });
 	}
 	EXPECT_EQ(CountLines(capture, "MIG002"), 1u) << DescribeLines(capture).CStr();
-	EXPECT_EQ(CountLines(capture, "for albedo.texture, a Srgb slot, and it is built as Linear"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "for albedo.texture, a Srgb slot, and it is built as Linear"), 1u)
+		<< DescribeLines(capture).CStr();
 
 	// Another material claims the same texture for the same slot space: the pair was named already.
 	const assets::HAsset again = world.SetAlbedo(3u, linear);
@@ -983,7 +1059,8 @@ TEST(MaterialTypeTest, AClaimedTextureWhoseLoadFailsShowsTheCheckerInItsRowAndOn
 	(void)world.Frame({ moss });
 	const assets::HAsset slot = CGpuSceneTestAccess::ClaimSlot(world.Scene, moss, 0u);
 	ASSERT_TRUE(slot.IsValid());
-	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture, graphics::rhi::InvalidDescriptorIndex) << "loading: factors";
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture, graphics::rhi::InvalidDescriptorIndex)
+		<< "loading: factors";
 	ASSERT_TRUE(world.FramesUntil({ moss }, [&] { return world.StateOf(slot) == assets::EAssetState::Failed; }));
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
 	const uint32 index = CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture;
@@ -992,7 +1069,8 @@ TEST(MaterialTypeTest, AClaimedTextureWhoseLoadFailsShowsTheCheckerInItsRowAndOn
 	EXPECT_EQ(checker->Name, FString("FRT failed texture"));
 	EXPECT_EQ(index, world.Scene.GetTextures().GetSrv(slot));
 	EXPECT_EQ(CountLines(capture, "whose load failed, is claimed by material"), 1u) << DescribeLines(capture).CStr();
-	EXPECT_EQ(CountLines(capture, "for albedo.texture (a Srgb slot): it renders the checker"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "for albedo.texture (a Srgb slot): it renders the checker"), 1u)
+		<< DescribeLines(capture).CStr();
 	for (uint32 frame = 0u; frame < 5u; ++frame)
 	{
 		(void)world.Frame({ moss });
@@ -1055,7 +1133,8 @@ TEST(MaterialTypeTest, AClaimTheBudgetHoldsTakesItsRequestsSlotWhenAdmittedAndIt
 
 	// The budget allows it again: the request is admitted, A loads again, and the claim and row follow its publication.
 	world.Scene.GetTextures().SetBudgetBytesForTest(0u);
-	ASSERT_TRUE(world.FramesUntil({ moss, stone }, [&]
+	ASSERT_TRUE(world.FramesUntil(
+		{ moss, stone }, [&]
 	{
 		const assets::HAsset slot = CGpuSceneTestAccess::ClaimSlot(world.Scene, moss, 0u);
 		return slot.IsValid() && world.Published(slot);
@@ -1063,7 +1142,8 @@ TEST(MaterialTypeTest, AClaimTheBudgetHoldsTakesItsRequestsSlotWhenAdmittedAndIt
 	(void)world.Frame({ moss, stone });
 	const assets::HAsset now = CGpuSceneTestAccess::ClaimSlot(world.Scene, moss, 0u);
 	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetId64(now), a);
-	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture, world.Scene.GetTextures().GetSrv(now)) << "the row follows";
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, moss).BaseColorTexture, world.Scene.GetTextures().GetSrv(now))
+		<< "the row follows";
 	check = world.Scene.CheckTextureClaims();
 	EXPECT_EQ(check.Checked, 2u);
 	EXPECT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
@@ -1115,7 +1195,8 @@ TEST(MaterialTypeTest, AManagerAttachedAgainAfterADetachNamesTheTexturesItsLastP
 	FRT_TEST_MEMORY_POOL();
 	test::CLogCapture capture;
 	CClaimWorld world;
-	EXPECT_EQ(CountLines(capture, "no GpuTextures pool backs"), 0u) << "the first attach: " << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "no GpuTextures pool backs"), 0u)
+		<< "the first attach: " << DescribeLines(capture).CStr();
 	const assets::SAssetId64 a = world.AddTexture(101u);
 	const assets::HAsset moss = world.SetAlbedo(1u, a);
 	ASSERT_TRUE(moss.IsValid());
@@ -1124,7 +1205,8 @@ TEST(MaterialTypeTest, AManagerAttachedAgainAfterADetachNamesTheTexturesItsLastP
 	ASSERT_TRUE(world.FramesUntil({ moss }, [&] { return world.Published(slot); }));
 
 	world.Detach();
-	ASSERT_EQ(world.StateOf(slot), assets::EAssetState::Cached) << "the detach released the claim; the slot stays Cached";
+	ASSERT_EQ(world.StateOf(slot), assets::EAssetState::Cached)
+		<< "the detach released the claim; the slot stays Cached";
 	world.Attach();
 	EXPECT_EQ(CountLines(capture, "1 texture(s) no GpuTextures pool backs"), 1u) << DescribeLines(capture).CStr();
 }
@@ -1162,13 +1244,15 @@ TEST(MaterialTypeTest, AMaterialAskedForByPathAndByIdIsOneSlotWhicheverComesFirs
 	ASSERT_TRUE(brick.IsReady());
 	EXPECT_EQ(brick->Roughness, 0.25f);
 	EXPECT_EQ(brick->Metallic, SMaterial {}.Metallic) << "the document leaves it out";
-	assets::TAssetPtr<SMaterial> brickHandle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
+	assets::TAssetPtr<SMaterial> brickHandle =
+		test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
 	ASSERT_TRUE(brickHandle.IsReady());
 	EXPECT_EQ(brickHandle.GetSlot(), brick.GetSlot()) << "one slot";
 	EXPECT_EQ(brickHandle.Get(), brick.Get()) << "one payload";
 
 	// By its id first, then by its path: the same slot, nothing loaded again.
-	assets::TAssetPtr<SMaterial> mossHandle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidB) }, 10.0);
+	assets::TAssetPtr<SMaterial> mossHandle =
+		test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidB) }, 10.0);
 	ASSERT_TRUE(mossHandle.IsReady());
 	const uint32 version = mossHandle.GetContentVersion();
 	assets::TAssetPtr<SMaterial> moss = world.Request<SMaterial>("Матеріали/Мох.frt");
@@ -1202,11 +1286,12 @@ TEST(MaterialTypeTest, EveryHandleToAMaterialWhoseBuildFailsHoldsTheFailedPlaceh
 		asked = world.Request<SMaterial>("Зламаний.frt");
 		(void)phase.End(30.0);
 	}
-	assets::TAssetPtr<SMaterial> handle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
+	assets::TAssetPtr<SMaterial> handle =
+		test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
 	ASSERT_TRUE(handle.IsValid());
 	EXPECT_TRUE(handle.HasFailed());
-	const void* const placeholder = assets::GetMaterialAssetType().GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material,
-		reflect::InvalidTypeId);
+	const void* const placeholder = assets::GetMaterialAssetType().GetPlaceholder(
+		assets::EPlaceholder::Failed, reflect::core_types::Get().Material, reflect::InvalidTypeId);
 	EXPECT_EQ(static_cast<const void*>(handle.Get()), placeholder) << "the handle holds the Failed placeholder";
 	EXPECT_EQ(RowOf(*handle), SlotZeroRow());
 	ASSERT_TRUE(asked.IsValid());
@@ -1237,10 +1322,15 @@ std::vector<uint8> MakeTga ()
 	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 0u, 4u, 0u, 32u, 0x28u };
 	for (uint32 i = 0u; i < 16u; ++i)
 	{
-		tga.insert(tga.end(), { static_cast<uint8>(40u + i * 7u), static_cast<uint8>(120u + i * 11u), static_cast<uint8>(215u - i), 255u });
+		tga.insert(
+			tga.end(),
+			{
+				static_cast<uint8>(40u + i * 7u), static_cast<uint8>(120u + i * 11u), static_cast<uint8>(215u - i), 255u
+			});
 	}
 	return tga;
 }
+
 
 /**
  * The material stage over the real registry, read through a fake I/O backend wrapping the blocking one (the pool's GPU
@@ -1268,7 +1358,8 @@ struct SStageClaimWorld
 			Scene.ReleaseAssetClaims();
 			Scene.SetAssets(nullptr);
 			(void)Scene.GetTextures().DrainForDetach(MaterialWaitSeconds);
-			(void)World.Manager().PumpUntil([&] { return World.Manager().IsIdle(); }, MaterialWaitSeconds, assets::EPumpScope::Frame);
+			(void)World.Manager().PumpUntil(
+				[&] { return World.Manager().IsIdle(); }, MaterialWaitSeconds, assets::EPumpScope::Frame);
 			Engine().UnregisterPool(Scene.GetTextures());
 			Installed.reset();
 			Scene.GetTextures().ReleaseAll();
@@ -1277,7 +1368,10 @@ struct SStageClaimWorld
 		World.Stop();
 	}
 
-	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(World.Manager()); }
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine ()
+	{
+		return test::CStreamableTestAccess::Engine(World.Manager());
+	}
 
 	::testing::AssertionResult Start ()
 	{
@@ -1305,7 +1399,7 @@ struct SStageClaimWorld
 		(void)test::CGpuSceneTestAccess::Update(Scene, Drawn);
 	}
 
-	bool FramesUntil (std::initializer_list<assets::HAsset> Drawn, TFunctionRef<bool ()> Done)
+	bool FramesUntil (std::initializer_list<assets::HAsset> Drawn, TFunctionRef<bool()> Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(20.0);
 		while (!Done())
@@ -1334,6 +1428,7 @@ struct SStageClaimWorld
 };
 }
 
+
 // M9a decision 32 through the real registry (replacing M8's retry of a caller default string, which went with the strings):
 // a material document's albedo texture is its payload's id, which the GPU scene claims - the image built, loaded and
 // published - and the row's index is the pool's SRV for it.
@@ -1344,7 +1439,8 @@ TEST(MaterialTypeTest, AMaterialDocumentsTextureIsClaimedByItsIdThroughTheRealRe
 	SStageClaimWorld world("Матеріал 材质 текстура");
 	const std::filesystem::path image = world.World.Content("Текстури/Мох.tga");
 	ASSERT_TRUE(WriteAsset(image, MakeTga(), GuidMoss));
-	const FString body = FString::Format("albedo: {{ texture: {{ $asset: {} }} }}\nroughness: 0.5\n", FStringView(GuidMoss));
+	const FString body =
+		FString::Format("albedo: {{ texture: {{ $asset: {} }} }}\nroughness: 0.5\n", FStringView(GuidMoss));
 	ASSERT_TRUE(WriteAsset(world.World.Content("Матеріали/Мох.frt"), MaterialDocument(body.View()).View(), GuidA));
 	ASSERT_TRUE(world.Start());
 	{
@@ -1360,10 +1456,12 @@ TEST(MaterialTypeTest, AMaterialDocumentsTextureIsClaimedByItsIdThroughTheRealRe
 	const assets::HAsset slot = CGpuSceneTestAccess::ClaimSlot(world.Scene, material, 0u);
 	ASSERT_TRUE(slot.IsValid());
 	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetId64(slot), IdOf(GuidMoss));
-	ASSERT_TRUE(world.FramesUntil({ material }, [&] { return world.Scene.GetTextures().GetSlotState(slot).bPublished; }))
+	ASSERT_TRUE(
+		world.FramesUntil({ material }, [&] { return world.Scene.GetTextures().GetSlotState(slot).bPublished; }))
 		<< "built, loaded and published";
 	world.Frame({ material });
-	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, material).BaseColorTexture, world.Scene.GetTextures().GetSrv(slot));
+	EXPECT_EQ(
+		CGpuSceneTestAccess::TableRow(world.Scene, material).BaseColorTexture, world.Scene.GetTextures().GetSrv(slot));
 }
 #endif
 #endif

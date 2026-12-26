@@ -32,6 +32,7 @@
 
 using Microsoft::WRL::ComPtr;
 
+
 namespace spike
 {
 namespace
@@ -42,14 +43,16 @@ constexpr uint32_t kRecordWords = 8u;      // SHitRecord in Shaders/Compaction.h
 constexpr uint32_t kComparedWords = 7u;    // all but the candidate count
 constexpr uint32_t kFlippedSection = 1u;   // the negative control makes this non-opaque section opaque
 
+
 struct SSection
 {
 	uint32_t VertexOffset = 0u;   // in vertices
 	uint32_t VertexCount = 0u;
-	uint32_t IndexOffset = 0u;    // in indices
+	uint32_t IndexOffset = 0u;   // in indices
 	uint32_t IndexCount = 0u;
 	bool bOpaque = false;
 };
+
 
 struct SMesh
 {
@@ -59,6 +62,7 @@ struct SMesh
 
 	uint32_t VertexCount () const { return uint32_t(Vertices.size() / kVertexStride); }
 };
+
 
 uint32_t NextRandom (uint32_t& State)
 {
@@ -75,8 +79,10 @@ float RandomFloat (uint32_t& State, float Low, float High)
 
 void AddVertex (SMesh& Mesh, float X, float Y, float Z, uint32_t& Random)
 {
-	const float vertex[7] = { X, Y, Z, RandomFloat(Random, -1.0f, 1.0f), RandomFloat(Random, -1.0f, 1.0f),
-		RandomFloat(Random, 0.0f, 1.0f), RandomFloat(Random, 0.0f, 1.0f) };
+	const float vertex[7] = {
+		X, Y, Z, RandomFloat(Random, -1.0f, 1.0f), RandomFloat(Random, -1.0f, 1.0f), RandomFloat(Random, 0.0f, 1.0f),
+		RandomFloat(Random, 0.0f, 1.0f)
+	};
 	static_assert(sizeof(vertex) == kVertexStride);
 	const uint8_t* bytes = reinterpret_cast<const uint8_t*>(vertex);
 	Mesh.Vertices.insert(Mesh.Vertices.end(), bytes, bytes + sizeof(vertex));
@@ -151,7 +157,9 @@ SMesh BuildMesh ()
 			const float z = RandomFloat(random, Near, Far);
 			for (uint32_t v = 0u; v < 3u; ++v)
 			{
-				AddVertex(mesh, x + RandomFloat(random, -Size, Size), y + RandomFloat(random, -Size, Size), z + RandomFloat(random, -Size, Size), random);
+				AddVertex(
+					mesh, x + RandomFloat(random, -Size, Size), y + RandomFloat(random, -Size, Size),
+					z + RandomFloat(random, -Size, Size), random);
 				mesh.Indices.push_back(3u * k + v);
 			}
 		}
@@ -183,8 +191,13 @@ uint64_t AlignUp (uint64_t Value, uint64_t Alignment)
 	return (Value + Alignment - 1u) / Alignment * Alignment;
 }
 
-ComPtr<ID3D12Resource> CreateNativeBuffer (ID3D12Device* Device, uint64_t Size, D3D12_HEAP_TYPE Heap, D3D12_RESOURCE_FLAGS Flags,
-	D3D12_RESOURCE_STATES State, const wchar_t* Name)
+ComPtr<ID3D12Resource> CreateNativeBuffer (
+	ID3D12Device* Device,
+	uint64_t Size,
+	D3D12_HEAP_TYPE Heap,
+	D3D12_RESOURCE_FLAGS Flags,
+	D3D12_RESOURCE_STATES State,
+	const wchar_t* Name)
 {
 	D3D12_HEAP_PROPERTIES heap = {};
 	heap.Type = Heap;
@@ -198,13 +211,15 @@ ComPtr<ID3D12Resource> CreateNativeBuffer (ID3D12Device* Device, uint64_t Size, 
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	desc.Flags = Flags;
 	ComPtr<ID3D12Resource> resource;
-	if (FAILED(Device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, State, nullptr, IID_PPV_ARGS(&resource))))
+	if (FAILED(Device->CreateCommittedResource(
+		&heap, D3D12_HEAP_FLAG_NONE, &desc, State, nullptr, IID_PPV_ARGS(&resource))))
 	{
 		return nullptr;
 	}
 	resource->SetName(Name);
 	return resource;
 }
+
 
 struct SNativeBlas
 {
@@ -213,9 +228,13 @@ struct SNativeBlas
 	uint64_t CompactedSize = 0u;
 };
 
+
 // The geometry of GpuScene.cpp BuildBlas, section by section; FlipSection's opaque flag is inverted.
-std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> NativeGeometries (const SMesh& Mesh, D3D12_GPU_VIRTUAL_ADDRESS Vertices,
-	D3D12_GPU_VIRTUAL_ADDRESS Indices, uint32_t FlipSection)
+std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> NativeGeometries (
+	const SMesh& Mesh,
+	D3D12_GPU_VIRTUAL_ADDRESS Vertices,
+	D3D12_GPU_VIRTUAL_ADDRESS Indices,
+	uint32_t FlipSection)
 {
 	std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries;
 	for (uint32_t s = 0u; s < uint32_t(Mesh.Sections.size()); ++s)
@@ -223,7 +242,9 @@ std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> NativeGeometries (const SMesh& Mesh,
 		const SSection& section = Mesh.Sections[s];
 		D3D12_RAYTRACING_GEOMETRY_DESC g = {};
 		g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-		g.Flags = section.bOpaque != (s == FlipSection) ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+		g.Flags = section.bOpaque != (s == FlipSection)
+			? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
+			: D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
 		g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 		g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
 		g.Triangles.IndexCount = section.IndexCount;
@@ -238,7 +259,8 @@ std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> NativeGeometries (const SMesh& Mesh,
 
 ComPtr<ID3D12GraphicsCommandList4> NativeList (nvrhi::ICommandList* CommandList)
 {
-	ID3D12GraphicsCommandList* list = static_cast<ID3D12GraphicsCommandList*>(CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList));
+	ID3D12GraphicsCommandList* list = static_cast<ID3D12GraphicsCommandList*>(
+		CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList));
 	ComPtr<ID3D12GraphicsCommandList4> list4;
 	if (list)
 	{
@@ -247,7 +269,10 @@ ComPtr<ID3D12GraphicsCommandList4> NativeList (nvrhi::ICommandList* CommandList)
 	return list4;
 }
 
-D3D12_RESOURCE_BARRIER TransitionBarrier (ID3D12Resource* Resource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After)
+D3D12_RESOURCE_BARRIER TransitionBarrier (
+	ID3D12Resource* Resource,
+	D3D12_RESOURCE_STATES Before,
+	D3D12_RESOURCE_STATES After)
 {
 	D3D12_RESOURCE_BARRIER barrier = {};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -274,27 +299,38 @@ void ExecuteAndWait (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList)
 }
 
 // GpuScene.cpp:507-569, recorded natively into an nvrhi command list.
-bool BuildNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& Geometries,
-	const wchar_t* Name, SNativeBlas& Out)
+bool BuildNative (
+	nvrhi::IDevice* Device,
+	ID3D12Device5* Native,
+	const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& Geometries,
+	const wchar_t* Name,
+	SNativeBlas& Out)
 {
 	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
 	inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
+	inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+		| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
 	inputs.NumDescs = UINT(Geometries.size());
 	inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 	inputs.pGeometryDescs = Geometries.data();
 	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
 	Native->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
 
-	ComPtr<ID3D12Resource> scratch = CreateNativeBuffer(Native, AlignUp(std::max<uint64_t>(prebuild.ScratchDataSizeInBytes, 1ull << 20u), 65536u),
-		D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, L"NativeBlasScratch");
+	ComPtr<ID3D12Resource> scratch = CreateNativeBuffer(
+		Native, AlignUp(std::max<uint64_t>(prebuild.ScratchDataSizeInBytes, 1ull << 20u), 65536u),
+		D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
+		L"NativeBlasScratch");
 	Out.ResultSize = AlignUp(prebuild.ResultDataMaxSizeInBytes, 256u);
-	Out.Result = CreateNativeBuffer(Native, Out.ResultSize, D3D12_HEAP_TYPE_DEFAULT,
-		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, Name);
-	ComPtr<ID3D12Resource> query = CreateNativeBuffer(Native, 16u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-		D3D12_RESOURCE_STATE_COMMON, L"NativeBlasCompactedSize");
-	ComPtr<ID3D12Resource> readback = CreateNativeBuffer(Native, 16u, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
-		D3D12_RESOURCE_STATE_COPY_DEST, L"NativeBlasCompactedSizeReadback");
+	Out.Result = CreateNativeBuffer(
+		Native, Out.ResultSize, D3D12_HEAP_TYPE_DEFAULT,
+		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+		D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, Name);
+	ComPtr<ID3D12Resource> query = CreateNativeBuffer(
+		Native, 16u, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
+		L"NativeBlasCompactedSize");
+	ComPtr<ID3D12Resource> readback = CreateNativeBuffer(
+		Native, 16u, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
+		L"NativeBlasCompactedSizeReadback");
 	if (!scratch || !Out.Result || !query || !readback)
 	{
 		return false;
@@ -305,9 +341,11 @@ bool BuildNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const std::vect
 	ComPtr<ID3D12GraphicsCommandList4> list = NativeList(commandList);
 	if (list)
 	{
-		const D3D12_RESOURCE_BARRIER scratchToUav = TransitionBarrier(scratch.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		const D3D12_RESOURCE_BARRIER scratchToUav =
+			TransitionBarrier(scratch.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		list->ResourceBarrier(1u, &scratchToUav);
-		const D3D12_RESOURCE_BARRIER queryToUav = TransitionBarrier(query.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		const D3D12_RESOURCE_BARRIER queryToUav =
+			TransitionBarrier(query.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		list->ResourceBarrier(1u, &queryToUav);
 
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {};
@@ -319,8 +357,10 @@ bool BuildNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const std::vect
 		postbuild.DestBuffer = query->GetGPUVirtualAddress();
 		list->BuildRaytracingAccelerationStructure(&build, 1u, &postbuild);
 
-		const D3D12_RESOURCE_BARRIER after[3] = { UavBarrier(scratch.Get()), UavBarrier(Out.Result.Get()),
-			TransitionBarrier(query.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE) };
+		const D3D12_RESOURCE_BARRIER after[3] = {
+			UavBarrier(scratch.Get()), UavBarrier(Out.Result.Get()),
+			TransitionBarrier(query.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)
+		};
 		list->ResourceBarrier(3u, after);
 		list->CopyBufferRegion(readback.Get(), 0u, query.Get(), 0u, 8u);
 	}
@@ -340,11 +380,18 @@ bool BuildNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const std::vect
 }
 
 // GpuScene.cpp UpdateCompaction: COMPACT into a buffer of the compacted size, then a UAV barrier.
-bool CompactNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const SNativeBlas& Source, const wchar_t* Name, SNativeBlas& Out)
+bool CompactNative (
+	nvrhi::IDevice* Device,
+	ID3D12Device5* Native,
+	const SNativeBlas& Source,
+	const wchar_t* Name,
+	SNativeBlas& Out)
 {
 	Out.ResultSize = AlignUp(Source.CompactedSize, 256u);
-	Out.Result = CreateNativeBuffer(Native, Out.ResultSize, D3D12_HEAP_TYPE_DEFAULT,
-		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, Name);
+	Out.Result = CreateNativeBuffer(
+		Native, Out.ResultSize, D3D12_HEAP_TYPE_DEFAULT,
+		D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+		D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, Name);
 	if (!Out.Result || Source.CompactedSize == 0u)
 	{
 		return false;
@@ -354,7 +401,8 @@ bool CompactNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const SNative
 	ComPtr<ID3D12GraphicsCommandList4> list = NativeList(commandList);
 	if (list)
 	{
-		list->CopyRaytracingAccelerationStructure(Out.Result->GetGPUVirtualAddress(), Source.Result->GetGPUVirtualAddress(),
+		list->CopyRaytracingAccelerationStructure(
+			Out.Result->GetGPUVirtualAddress(), Source.Result->GetGPUVirtualAddress(),
 			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
 		const D3D12_RESOURCE_BARRIER uav = UavBarrier(Out.Result.Get());
 		list->ResourceBarrier(1u, &uav);
@@ -366,18 +414,27 @@ bool CompactNative (nvrhi::IDevice* Device, ID3D12Device5* Native, const SNative
 
 // ---- nvrhi: W5's build and compaction ---------------------------------------------------------
 
-std::vector<nvrhi::rt::GeometryDesc> NvrhiGeometries (const SMesh& Mesh, nvrhi::IBuffer* Vertices, nvrhi::IBuffer* Indices)
+std::vector<nvrhi::rt::GeometryDesc> NvrhiGeometries (
+	const SMesh& Mesh,
+	nvrhi::IBuffer* Vertices,
+	nvrhi::IBuffer* Indices)
 {
 	std::vector<nvrhi::rt::GeometryDesc> geometries;
 	for (const SSection& section : Mesh.Sections)
 	{
 		nvrhi::rt::GeometryTriangles triangles;
-		triangles.setIndexBuffer(Indices).setIndexFormat(nvrhi::Format::R32_UINT).setIndexOffset(uint64_t(section.IndexOffset) * sizeof(uint32_t))
+		triangles.setIndexBuffer(Indices)
+			.setIndexFormat(nvrhi::Format::R32_UINT)
+			.setIndexOffset(uint64_t(section.IndexOffset) * sizeof(uint32_t))
 			.setIndexCount(section.IndexCount)
-			.setVertexBuffer(Vertices).setVertexFormat(nvrhi::Format::RGB32_FLOAT).setVertexOffset(uint64_t(section.VertexOffset) * kVertexStride)
-			.setVertexStride(kVertexStride).setVertexCount(section.VertexCount);
+			.setVertexBuffer(Vertices)
+			.setVertexFormat(nvrhi::Format::RGB32_FLOAT)
+			.setVertexOffset(uint64_t(section.VertexOffset) * kVertexStride)
+			.setVertexStride(kVertexStride)
+			.setVertexCount(section.VertexCount);
 		nvrhi::rt::GeometryDesc geometry;
-		geometry.setTriangles(triangles).setFlags(section.bOpaque ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None);
+		geometry.setTriangles(triangles).setFlags(
+			section.bOpaque ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None);
 		geometries.push_back(geometry);
 	}
 	return geometries;
@@ -400,12 +457,18 @@ uint64_t ReadSize (nvrhi::IDevice* Device, nvrhi::IBuffer* Readback)
 // home and the size buffer to CopySource in one flush, then the copy to readback. With bAutomaticBarriers, the
 // same build and copy without the bracket: nvrhi places the size buffer in UnorderedAccess for the build (the
 // patch's requirement) and in CopySource for the copy, and close() returns both home.
-nvrhi::rt::AccelStructHandle BuildNvrhi (nvrhi::IDevice* Device, const std::vector<nvrhi::rt::GeometryDesc>& Geometries, bool bAutomaticBarriers,
-	const char* Name, uint64_t& OutCompactedSize)
+nvrhi::rt::AccelStructHandle BuildNvrhi (
+	nvrhi::IDevice* Device,
+	const std::vector<nvrhi::rt::GeometryDesc>& Geometries,
+	bool bAutomaticBarriers,
+	const char* Name,
+	uint64_t& OutCompactedSize)
 {
 	nvrhi::rt::AccelStructDesc desc;
 	desc.bottomLevelGeometries = Geometries;
-	desc.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction).setDebugName(Name);
+	desc.setBuildFlags(
+		nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction)
+		.setDebugName(Name);
 	nvrhi::rt::AccelStructHandle blas = Device->createAccelStruct(desc);
 
 	nvrhi::BufferDesc sizeDesc;
@@ -438,7 +501,8 @@ nvrhi::rt::AccelStructHandle BuildNvrhi (nvrhi::IDevice* Device, const std::vect
 	output.setBuffer(sizeBuffer).setOffset(0u);
 	if (bAutomaticBarriers)
 	{
-		commandList->buildBottomLevelAccelStruct(blas, Geometries.data(), Geometries.size(), blas->getDesc().buildFlags, &output);
+		commandList->buildBottomLevelAccelStruct(
+			blas, Geometries.data(), Geometries.size(), blas->getDesc().buildFlags, &output);
 	}
 	else
 	{
@@ -447,7 +511,8 @@ nvrhi::rt::AccelStructHandle BuildNvrhi (nvrhi::IDevice* Device, const std::vect
 		commandList->beginTrackingBufferState(sizeBuffer, EStates::Common);
 		commandList->setBufferState(sizeBuffer, EStates::UnorderedAccess);
 		commandList->commitBarriers();
-		commandList->buildBottomLevelAccelStruct(blas, Geometries.data(), Geometries.size(), blas->getDesc().buildFlags, &output);
+		commandList->buildBottomLevelAccelStruct(
+			blas, Geometries.data(), Geometries.size(), blas->getDesc().buildFlags, &output);
 		commandList->setAccelStructState(blas, EStates::AccelStructBuildBlas);
 		commandList->setBufferState(sizeBuffer, EStates::CopySource);
 		commandList->commitBarriers();
@@ -461,7 +526,11 @@ nvrhi::rt::AccelStructHandle BuildNvrhi (nvrhi::IDevice* Device, const std::vect
 
 // W5's UpdateCompaction: a structure sized by compactedSize, compactAccelStruct in a Write -> home bracket with
 // both flushes; with bAutomaticBarriers, compactAccelStruct alone.
-nvrhi::rt::AccelStructHandle CompactNvrhi (nvrhi::IDevice* Device, nvrhi::rt::IAccelStruct* Source, uint64_t CompactedSize, bool bAutomaticBarriers,
+nvrhi::rt::AccelStructHandle CompactNvrhi (
+	nvrhi::IDevice* Device,
+	nvrhi::rt::IAccelStruct* Source,
+	uint64_t CompactedSize,
+	bool bAutomaticBarriers,
 	const char* Name)
 {
 	nvrhi::rt::AccelStructDesc desc;
@@ -493,27 +562,38 @@ nvrhi::rt::AccelStructHandle CompactNvrhi (nvrhi::IDevice* Device, nvrhi::rt::IA
 
 // ---- The rays -----------------------------------------------------------------------------------
 
+
 struct SRayPass
 {
 	nvrhi::BindingLayoutHandle Layout;
 	nvrhi::ComputePipelineHandle Pipeline;
 };
 
+
 struct SPush
 {
 	uint32_t Size;
 	uint32_t Pad[3];
 };
+
+
 static_assert(sizeof(SPush) == 16u);
 
 // A TLAS with one instance of the BLAS, filled as W5 fills it (identity transform, InstanceID 0, mask 0x01,
 // contribution 0, TriangleCullDisable), then the rays against it. An nvrhi BLAS goes in by pointer, through
 // the validated buildTopLevelAccelStruct; a native one by address, from InstanceBuffer at InstanceOffset.
-std::vector<uint32_t> TraceGrid (nvrhi::IDevice* Device, const SRayPass& Pass, nvrhi::rt::IAccelStruct* Blas, nvrhi::IBuffer* InstanceBuffer,
-	uint64_t InstanceOffset, const char* Name)
+std::vector<uint32_t> TraceGrid (
+	nvrhi::IDevice* Device,
+	const SRayPass& Pass,
+	nvrhi::rt::IAccelStruct* Blas,
+	nvrhi::IBuffer* InstanceBuffer,
+	uint64_t InstanceOffset,
+	const char* Name)
 {
 	nvrhi::rt::AccelStructDesc tlasDesc;
-	tlasDesc.setTopLevelMaxInstances(1u).setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace).setDebugName(Name);
+	tlasDesc.setTopLevelMaxInstances(1u)
+		.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace)
+		.setDebugName(Name);
 	nvrhi::rt::AccelStructHandle tlas = Device->createAccelStruct(tlasDesc);
 
 	nvrhi::BufferDesc outputDesc;
@@ -544,7 +624,8 @@ std::vector<uint32_t> TraceGrid (nvrhi::IDevice* Device, const SRayPass& Pass, n
 	}
 	else
 	{
-		commandList->buildTopLevelAccelStructFromBuffer(tlas, InstanceBuffer, InstanceOffset, 1u, tlas->getDesc().buildFlags);
+		commandList->buildTopLevelAccelStructFromBuffer(
+			tlas, InstanceBuffer, InstanceOffset, 1u, tlas->getDesc().buildFlags);
 	}
 	nvrhi::ComputeState state;
 	state.setPipeline(Pass.Pipeline).addBindingSet(set);
@@ -564,15 +645,17 @@ std::vector<uint32_t> TraceGrid (nvrhi::IDevice* Device, const SRayPass& Pass, n
 	return words;
 }
 
+
 struct SComparison
 {
 	uint32_t Rays = 0u;
-	uint32_t Hits = 0u;               // in the reference
-	uint64_t Candidates = 0u;         // non-opaque candidates offered over the whole reference grid
-	uint32_t HitDiffer = 0u;          // rays whose hit records differ
+	uint32_t Hits = 0u;         // in the reference
+	uint64_t Candidates = 0u;   // non-opaque candidates offered over the whole reference grid
+	uint32_t HitDiffer = 0u;    // rays whose hit records differ
 	uint32_t FirstDiffer = ~0u;
 	uint32_t CandidatesDiffer = 0u;   // rays whose traversal offered a different number of candidates
 };
+
 
 SComparison Compare (const std::vector<uint32_t>& Reference, const std::vector<uint32_t>& Other)
 {
@@ -602,7 +685,12 @@ SComparison Compare (const std::vector<uint32_t>& Reference, const std::vector<u
 
 // Both halves must hold: the hit records, and the candidate counts that fingerprint the traversal (W5 keeps
 // its exact path-traced kinds on the strength of the second).
-void ReportComparison (const char* What, const SComparison& Result, const std::vector<uint32_t>& Reference, const std::vector<uint32_t>& Other, CReport& Report)
+void ReportComparison (
+	const char* What,
+	const SComparison& Result,
+	const std::vector<uint32_t>& Reference,
+	const std::vector<uint32_t>& Other,
+	CReport& Report)
 {
 	if (Result.HitDiffer != 0u && Result.FirstDiffer != ~0u)
 	{
@@ -611,22 +699,27 @@ void ReportComparison (const char* What, const SComparison& Result, const std::v
 		float ta, tb;
 		std::memcpy(&ta, a + 1, sizeof(float));
 		std::memcpy(&tb, b + 1, sizeof(float));
-		Report.Info("BLAS compaction (check 2): %s: first difference at ray %u: hit %u t %.9g primitive %u geometry %u front %u, against hit %u t %.9g primitive %u geometry %u front %u",
+		Report.Info(
+			"BLAS compaction (check 2): %s: first difference at ray %u: hit %u t %.9g primitive %u geometry %u front %u, against hit %u t %.9g primitive %u geometry %u front %u",
 			What, Result.FirstDiffer, a[0], ta, a[2], a[3], a[6], b[0], tb, b[2], b[3], b[6]);
 	}
-	Report.Check(Result.HitDiffer == 0u && Result.CandidatesDiffer == 0u, "BLAS compaction (check 2): %s: hit records (t, primitive, geometry, "
+	Report.Check(
+		Result.HitDiffer == 0u && Result.CandidatesDiffer == 0u,
+		"BLAS compaction (check 2): %s: hit records (t, primitive, geometry, "
 		"barycentrics, front face) bitwise identical for all %u rays (%u hits): %u differ; traversal identical, the same number of "
-		"non-opaque candidates per ray: %u rays differ", What, Result.Rays, Result.Hits, Result.HitDiffer, Result.CandidatesDiffer);
+		"non-opaque candidates per ray: %u rays differ",
+		What, Result.Rays, Result.Hits, Result.HitDiffer, Result.CandidatesDiffer);
 }
 
 // ---- Controls: the misuses the patch refuses ----------------------------------------------------
+
 
 // What one nvrhi device reports. The controls run on devices of their own that report here, so the spike's
 // callback, which fails the run on any error, never sees the errors they expect.
 class CMessageCapture final : public nvrhi::IMessageCallback
 {
 public:
-	void message (nvrhi::MessageSeverity Severity, const char* Text) override
+	virtual void message (nvrhi::MessageSeverity Severity, const char* Text) override
 	{
 		if (Severity != nvrhi::MessageSeverity::Info)
 		{
@@ -634,24 +727,32 @@ public:
 		}
 	}
 
+
 	struct SMessage
 	{
 		nvrhi::MessageSeverity Severity;
 		std::string Text;
 	};
+
+
 	std::vector<SMessage> Messages;
 };
+
 
 // Passes when exactly one message arrived since the last call, an error containing Expected.
 void ExpectOneError (CMessageCapture& Capture, const char* Expected, const char* What, CReport& Report)
 {
 	const bool bOne = Capture.Messages.size() == 1u;
-	const bool bError = bOne && (Capture.Messages[0].Severity == nvrhi::MessageSeverity::Error || Capture.Messages[0].Severity == nvrhi::MessageSeverity::Fatal);
+	const bool bError = bOne
+		&& (Capture.Messages[0].Severity == nvrhi::MessageSeverity::Error
+			|| Capture.Messages[0].Severity == nvrhi::MessageSeverity::Fatal);
 	const bool bText = bOne && Capture.Messages[0].Text.find(Expected) != std::string::npos;
-	Report.Check(bError && bText, "BLAS compaction controls: %s is refused with one error (%zu messages): %s", What, Capture.Messages.size(),
-		Capture.Messages.empty() ? "nothing reported" : Capture.Messages[0].Text.c_str());
+	Report.Check(
+		bError && bText, "BLAS compaction controls: %s is refused with one error (%zu messages): %s", What,
+		Capture.Messages.size(), Capture.Messages.empty() ? "nothing reported" : Capture.Messages[0].Text.c_str());
 	Capture.Messages.clear();
 }
+
 
 // One triangle in buffers of the given device, uploaded.
 struct STriangle
@@ -660,6 +761,7 @@ struct STriangle
 	nvrhi::BufferHandle Indices;
 	nvrhi::rt::GeometryDesc Geometry;
 };
+
 
 bool CreateTriangle (nvrhi::IDevice* Device, STriangle& Out)
 {
@@ -682,8 +784,13 @@ bool CreateTriangle (nvrhi::IDevice* Device, STriangle& Out)
 		return false;
 	}
 	nvrhi::rt::GeometryTriangles triangles;
-	triangles.setVertexBuffer(Out.Vertices).setVertexFormat(nvrhi::Format::RGB32_FLOAT).setVertexStride(12u).setVertexCount(3u)
-		.setIndexBuffer(Out.Indices).setIndexFormat(nvrhi::Format::R32_UINT).setIndexCount(3u);
+	triangles.setVertexBuffer(Out.Vertices)
+		.setVertexFormat(nvrhi::Format::RGB32_FLOAT)
+		.setVertexStride(12u)
+		.setVertexCount(3u)
+		.setIndexBuffer(Out.Indices)
+		.setIndexFormat(nvrhi::Format::R32_UINT)
+		.setIndexCount(3u);
 	Out.Geometry.setTriangles(triangles).setFlags(nvrhi::rt::GeometryFlags::Opaque);
 
 	nvrhi::CommandListHandle upload = Device->createCommandList();
@@ -695,7 +802,11 @@ bool CreateTriangle (nvrhi::IDevice* Device, STriangle& Out)
 	return true;
 }
 
-nvrhi::rt::AccelStructHandle CreateBlas (nvrhi::IDevice* Device, const STriangle& Triangle, nvrhi::rt::AccelStructBuildFlags Flags, const char* Name)
+nvrhi::rt::AccelStructHandle CreateBlas (
+	nvrhi::IDevice* Device,
+	const STriangle& Triangle,
+	nvrhi::rt::AccelStructBuildFlags Flags,
+	const char* Name)
 {
 	nvrhi::rt::AccelStructDesc desc;
 	desc.addBottomLevelGeometry(Triangle.Geometry).setBuildFlags(Flags).setDebugName(Name);
@@ -705,11 +816,14 @@ nvrhi::rt::AccelStructHandle CreateBlas (nvrhi::IDevice* Device, const STriangle
 nvrhi::rt::AccelStructHandle CreateDestination (nvrhi::IDevice* Device, const char* Name)
 {
 	nvrhi::rt::AccelStructDesc desc;
-	desc.setCompactedSize(65536u).setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction)
+	desc.setCompactedSize(65536u)
+		.setBuildFlags(
+			nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction)
 		.setDebugName(Name);
 	return Device->createAccelStruct(desc);
 }
 }
+
 
 void TestCompaction (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, CReport& Report)
 {
@@ -749,44 +863,66 @@ void TestCompaction (nvrhi::IDevice* Device, const std::filesystem::path& Shader
 		ExecuteAndWait(Device, upload);
 	}
 	const SSection* s = mesh.Sections.data();
-	Report.Info("BLAS compaction (check 2): 4 sections, opaque %d %d %d %d, triangles %u %u %u %u, vertex offsets %u %u %u %u, index offsets %u %u %u %u, stride %u",
-		s[0].bOpaque, s[1].bOpaque, s[2].bOpaque, s[3].bOpaque, s[0].IndexCount / 3u, s[1].IndexCount / 3u, s[2].IndexCount / 3u, s[3].IndexCount / 3u,
-		s[0].VertexOffset, s[1].VertexOffset, s[2].VertexOffset, s[3].VertexOffset, s[0].IndexOffset, s[1].IndexOffset, s[2].IndexOffset, s[3].IndexOffset, kVertexStride);
+	Report.Info(
+		"BLAS compaction (check 2): 4 sections, opaque %d %d %d %d, triangles %u %u %u %u, vertex offsets %u %u %u %u, index offsets %u %u %u %u, stride %u",
+		s[0].bOpaque, s[1].bOpaque, s[2].bOpaque, s[3].bOpaque, s[0].IndexCount / 3u, s[1].IndexCount / 3u,
+		s[2].IndexCount / 3u, s[3].IndexCount / 3u, s[0].VertexOffset, s[1].VertexOffset, s[2].VertexOffset,
+		s[3].VertexOffset, s[0].IndexOffset, s[1].IndexOffset, s[2].IndexOffset, s[3].IndexOffset, kVertexStride);
 
 	// The four BLASes, and the negative control.
-	const D3D12_GPU_VIRTUAL_ADDRESS vertexAddress = static_cast<ID3D12Resource*>(vertices->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))->GetGPUVirtualAddress();
-	const D3D12_GPU_VIRTUAL_ADDRESS indexAddress = static_cast<ID3D12Resource*>(indices->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))->GetGPUVirtualAddress();
+	const D3D12_GPU_VIRTUAL_ADDRESS vertexAddress =
+		static_cast<ID3D12Resource*>(vertices->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))
+			->GetGPUVirtualAddress();
+	const D3D12_GPU_VIRTUAL_ADDRESS indexAddress =
+		static_cast<ID3D12Resource*>(indices->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))
+			->GetGPUVirtualAddress();
 	SNativeBlas nativeBlas, nativeCompacted, flipped;
-	const bool bNative = BuildNative(Device, native.Get(), NativeGeometries(mesh, vertexAddress, indexAddress, ~0u), L"NativeBlas", nativeBlas)
+	const bool bNative = BuildNative(
+		Device, native.Get(), NativeGeometries(mesh, vertexAddress, indexAddress, ~0u), L"NativeBlas", nativeBlas)
 		&& CompactNative(Device, native.Get(), nativeBlas, L"NativeBlasCompacted", nativeCompacted)
-		&& BuildNative(Device, native.Get(), NativeGeometries(mesh, vertexAddress, indexAddress, kFlippedSection), L"NativeBlasFlipped", flipped);
+		&& BuildNative(Device, native.Get(), NativeGeometries(mesh, vertexAddress, indexAddress, kFlippedSection),
+			L"NativeBlasFlipped", flipped);
 	// The nvrhi pair twice: W5's bracket with automatic barriers off, then automatic barriers alone.
 	const std::vector<nvrhi::rt::GeometryDesc> geometries = NvrhiGeometries(mesh, vertices, indices);
 	uint64_t nvrhiCompactedSize = 0u, automaticCompactedSize = 0u;
 	nvrhi::rt::AccelStructHandle nvrhiBlas = BuildNvrhi(Device, geometries, false, "NvrhiBlas", nvrhiCompactedSize);
-	nvrhi::rt::AccelStructHandle nvrhiCompacted = nvrhiBlas ? CompactNvrhi(Device, nvrhiBlas, nvrhiCompactedSize, false, "NvrhiBlasCompacted") : nullptr;
-	nvrhi::rt::AccelStructHandle automaticBlas = BuildNvrhi(Device, geometries, true, "NvrhiBlasAutomatic", automaticCompactedSize);
+	nvrhi::rt::AccelStructHandle nvrhiCompacted =
+		nvrhiBlas ? CompactNvrhi(Device, nvrhiBlas, nvrhiCompactedSize, false, "NvrhiBlasCompacted") : nullptr;
+	nvrhi::rt::AccelStructHandle automaticBlas =
+		BuildNvrhi(Device, geometries, true, "NvrhiBlasAutomatic", automaticCompactedSize);
 	nvrhi::rt::AccelStructHandle automaticCompacted = automaticBlas
-		? CompactNvrhi(Device, automaticBlas, automaticCompactedSize, true, "NvrhiBlasAutomaticCompacted") : nullptr;
+		? CompactNvrhi(Device, automaticBlas, automaticCompactedSize, true, "NvrhiBlasAutomaticCompacted")
+		: nullptr;
 	if (!bNative || !nvrhiBlas || !nvrhiCompacted || !automaticBlas || !automaticCompacted)
 	{
-		Report.Check(false, "BLAS compaction (check 2): the BLASes were built and compacted (native %d, nvrhi %d, nvrhi compacted %d, "
-			"automatic barriers %d, automatic barriers compacted %d)", bNative, nvrhiBlas != nullptr, nvrhiCompacted != nullptr,
-			automaticBlas != nullptr, automaticCompacted != nullptr);
+		Report.Check(
+			false,
+			"BLAS compaction (check 2): the BLASes were built and compacted (native %d, nvrhi %d, nvrhi compacted %d, "
+			"automatic barriers %d, automatic barriers compacted %d)",
+			bNative, nvrhiBlas != nullptr, nvrhiCompacted != nullptr, automaticBlas != nullptr,
+			automaticCompacted != nullptr);
 		return;
 	}
-	const uint64_t nvrhiResultSize = static_cast<ID3D12Resource*>(nvrhiBlas->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))->GetDesc().Width;
-	Report.Info("BLAS compaction (check 2): result buffers %llu bytes native (aligned to 256), %llu nvrhi; compacted sizes %llu native, %llu nvrhi, "
-		"%llu nvrhi with automatic barriers; the flipped control compacts to %llu", (unsigned long long)nativeBlas.ResultSize,
-		(unsigned long long)nvrhiResultSize, (unsigned long long)nativeBlas.CompactedSize, (unsigned long long)nvrhiCompactedSize,
+	const uint64_t nvrhiResultSize =
+		static_cast<ID3D12Resource*>(nvrhiBlas->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))->GetDesc().Width;
+	Report.Info(
+		"BLAS compaction (check 2): result buffers %llu bytes native (aligned to 256), %llu nvrhi; compacted sizes %llu native, %llu nvrhi, "
+		"%llu nvrhi with automatic barriers; the flipped control compacts to %llu",
+		(unsigned long long)nativeBlas.ResultSize, (unsigned long long)nvrhiResultSize,
+		(unsigned long long)nativeBlas.CompactedSize, (unsigned long long)nvrhiCompactedSize,
 		(unsigned long long)automaticCompactedSize, (unsigned long long)flipped.CompactedSize);
-	Report.Check(nativeBlas.CompactedSize != 0u && nativeBlas.CompactedSize == nvrhiCompactedSize && nativeBlas.CompactedSize < nativeBlas.ResultSize,
+	Report.Check(
+		nativeBlas.CompactedSize != 0u && nativeBlas.CompactedSize == nvrhiCompactedSize
+			&& nativeBlas.CompactedSize < nativeBlas.ResultSize,
 		"BLAS compaction (check 2): the compacted size the nvrhi build call wrote equals the native build's (%llu bytes, of %llu)",
 		(unsigned long long)nvrhiCompactedSize, (unsigned long long)nativeBlas.ResultSize);
-	Report.Check(automaticCompactedSize == nativeBlas.CompactedSize,
+	Report.Check(
+		automaticCompactedSize == nativeBlas.CompactedSize,
 		"BLAS compaction (check 2): with automatic barriers, the compacted size the build call wrote equals the native build's (%llu bytes)",
 		(unsigned long long)automaticCompactedSize);
-	Report.Check(nvrhiCompacted->isCompacted() && !nvrhiBlas->isCompacted() && automaticCompacted->isCompacted() && !automaticBlas->isCompacted(),
+	Report.Check(
+		nvrhiCompacted->isCompacted() && !nvrhiBlas->isCompacted() && automaticCompacted->isCompacted()
+			&& !automaticBlas->isCompacted(),
 		"BLAS compaction (check 2): compactAccelStruct marks only its destination compacted");
 
 	// The rays.
@@ -798,7 +934,8 @@ void TestCompaction (nvrhi::IDevice* Device, const std::filesystem::path& Shader
 		return;
 	}
 	SRayPass pass;
-	nvrhi::ShaderHandle shader = Device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName("main"), dxil.data(), dxil.size());
+	nvrhi::ShaderHandle shader = Device->createShader(
+		nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName("main"), dxil.data(), dxil.size());
 	nvrhi::BindingLayoutDesc layoutDesc;
 	layoutDesc.setVisibility(nvrhi::ShaderType::Compute)
 		.addItem(nvrhi::BindingLayoutItem::PushConstants(0u, sizeof(SPush)))
@@ -837,31 +974,50 @@ void TestCompaction (nvrhi::IDevice* Device, const std::filesystem::path& Shader
 		ExecuteAndWait(Device, upload);
 	}
 
-	const std::vector<uint32_t> nativeHits = TraceGrid(Device, pass, nullptr, instanceBuffer, 0u * sizeof(nvrhi::rt::InstanceDesc), "TlasNative");
-	const std::vector<uint32_t> nativeCompactedHits = TraceGrid(Device, pass, nullptr, instanceBuffer, 1u * sizeof(nvrhi::rt::InstanceDesc), "TlasNativeCompacted");
-	const std::vector<uint32_t> flippedHits = TraceGrid(Device, pass, nullptr, instanceBuffer, 2u * sizeof(nvrhi::rt::InstanceDesc), "TlasNativeFlipped");
+	const std::vector<uint32_t> nativeHits =
+		TraceGrid(Device, pass, nullptr, instanceBuffer, 0u * sizeof(nvrhi::rt::InstanceDesc), "TlasNative");
+	const std::vector<uint32_t> nativeCompactedHits =
+		TraceGrid(Device, pass, nullptr, instanceBuffer, 1u * sizeof(nvrhi::rt::InstanceDesc), "TlasNativeCompacted");
+	const std::vector<uint32_t> flippedHits =
+		TraceGrid(Device, pass, nullptr, instanceBuffer, 2u * sizeof(nvrhi::rt::InstanceDesc), "TlasNativeFlipped");
 	const std::vector<uint32_t> nvrhiHits = TraceGrid(Device, pass, nvrhiBlas, nullptr, 0u, "TlasNvrhi");
-	const std::vector<uint32_t> nvrhiCompactedHits = TraceGrid(Device, pass, nvrhiCompacted, nullptr, 0u, "TlasNvrhiCompacted");
-	const std::vector<uint32_t> automaticHits = TraceGrid(Device, pass, automaticBlas, nullptr, 0u, "TlasNvrhiAutomatic");
-	const std::vector<uint32_t> automaticCompactedHits = TraceGrid(Device, pass, automaticCompacted, nullptr, 0u, "TlasNvrhiAutomaticCompacted");
+	const std::vector<uint32_t> nvrhiCompactedHits =
+		TraceGrid(Device, pass, nvrhiCompacted, nullptr, 0u, "TlasNvrhiCompacted");
+	const std::vector<uint32_t> automaticHits =
+		TraceGrid(Device, pass, automaticBlas, nullptr, 0u, "TlasNvrhiAutomatic");
+	const std::vector<uint32_t> automaticCompactedHits =
+		TraceGrid(Device, pass, automaticCompacted, nullptr, 0u, "TlasNvrhiAutomaticCompacted");
 
 	// The reference must have hits, misses and non-opaque candidates, or the comparisons below prove nothing.
 	const SComparison reference = Compare(nativeHits, nativeHits);
-	Report.Check(reference.HitDiffer == 0u && reference.Hits > 0u && reference.Hits < reference.Rays && reference.Candidates > 0u,
+	Report.Check(
+		reference.HitDiffer == 0u && reference.Hits > 0u && reference.Hits < reference.Rays
+			&& reference.Candidates > 0u,
 		"BLAS compaction (check 2): the native reference has hits and misses (%u hits of %u rays) and offers non-opaque candidates (%llu)",
 		reference.Hits, reference.Rays, (unsigned long long)reference.Candidates);
-	ReportComparison("nvrhi BLAS against the native one", Compare(nativeHits, nvrhiHits), nativeHits, nvrhiHits, Report);
-	ReportComparison("native compacted against native", Compare(nativeHits, nativeCompactedHits), nativeHits, nativeCompactedHits, Report);
-	ReportComparison("nvrhi compacted against native", Compare(nativeHits, nvrhiCompactedHits), nativeHits, nvrhiCompactedHits, Report);
-	ReportComparison("nvrhi BLAS with automatic barriers against native", Compare(nativeHits, automaticHits), nativeHits, automaticHits, Report);
-	ReportComparison("nvrhi compacted with automatic barriers against native", Compare(nativeHits, automaticCompactedHits), nativeHits,
-		automaticCompactedHits, Report);
+	ReportComparison(
+		"nvrhi BLAS against the native one", Compare(nativeHits, nvrhiHits), nativeHits, nvrhiHits, Report);
+	ReportComparison(
+		"native compacted against native", Compare(nativeHits, nativeCompactedHits), nativeHits, nativeCompactedHits,
+		Report);
+	ReportComparison(
+		"nvrhi compacted against native", Compare(nativeHits, nvrhiCompactedHits), nativeHits, nvrhiCompactedHits,
+		Report);
+	ReportComparison(
+		"nvrhi BLAS with automatic barriers against native", Compare(nativeHits, automaticHits), nativeHits,
+		automaticHits, Report);
+	ReportComparison(
+		"nvrhi compacted with automatic barriers against native", Compare(nativeHits, automaticCompactedHits),
+		nativeHits, automaticCompactedHits, Report);
 
 	// Negative control: the same comparison against the BLAS whose section 1 was made opaque. Both halves of the
 	// comparison must see it.
 	const SComparison control = Compare(nativeHits, flippedHits);
-	Report.Check(control.HitDiffer > 0u && control.CandidatesDiffer > 0u, "BLAS compaction (check 2) negative control: section %u made opaque "
-		"changes %u of %u hit records and the candidate counts of %u rays", kFlippedSection, control.HitDiffer, control.Rays, control.CandidatesDiffer);
+	Report.Check(
+		control.HitDiffer > 0u && control.CandidatesDiffer > 0u,
+		"BLAS compaction (check 2) negative control: section %u made opaque "
+		"changes %u of %u hit records and the candidate counts of %u rays",
+		kFlippedSection, control.HitDiffer, control.Rays, control.CandidatesDiffer);
 }
 
 void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
@@ -872,7 +1028,8 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	// Two more nvrhi devices over the same D3D12 device and queue, both reporting to a capture of their own:
 	// one with the validation layer, one without it, for the D3D12 backend's own checks.
 	ID3D12Device* native = static_cast<ID3D12Device*>(Device->getNativeObject(nvrhi::ObjectTypes::D3D12_Device));
-	ID3D12CommandQueue* queue = static_cast<ID3D12CommandQueue*>(Device->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics));
+	ID3D12CommandQueue* queue = static_cast<ID3D12CommandQueue*>(
+		Device->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics));
 	CMessageCapture validatedCapture, plainCapture;
 	auto createDevice = [&] (CMessageCapture& Capture)
 	{
@@ -902,7 +1059,8 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	// The output past the buffer gets a BLAS of its own: should validation let it through, the BLAS counts as
 	// built, and the controls after it would fail for that reason instead of their own.
 	nvrhi::rt::AccelStructHandle overflowBlas = CreateBlas(validated, triangle, flags, "ControlOverflowBlas");
-	nvrhi::rt::AccelStructHandle blasWithoutCompaction = CreateBlas(validated, triangle, EFlags::PreferFastTrace, "ControlBlasWithoutCompaction");
+	nvrhi::rt::AccelStructHandle blasWithoutCompaction =
+		CreateBlas(validated, triangle, EFlags::PreferFastTrace, "ControlBlasWithoutCompaction");
 	nvrhi::rt::AccelStructHandle destination = CreateDestination(validated, "ControlDestination");
 	nvrhi::rt::AccelStructDesc tlasDesc;
 	tlasDesc.setTopLevelMaxInstances(1u).setBuildFlags(EFlags::PreferFastTrace).setDebugName("ControlTlas");
@@ -915,9 +1073,12 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	sizeDesc.canHaveUAVs = false;
 	sizeDesc.debugName = "ControlCompactedSizeWithoutUavs";
 	nvrhi::BufferHandle sizeBufferWithoutUavs = validated->createBuffer(sizeDesc);
-	if (!blas || !overflowBlas || !blasWithoutCompaction || !destination || !tlas || !sizeBuffer || !sizeBufferWithoutUavs || !validatedCapture.Messages.empty())
+	if (!blas || !overflowBlas || !blasWithoutCompaction || !destination || !tlas || !sizeBuffer
+		|| !sizeBufferWithoutUavs || !validatedCapture.Messages.empty())
 	{
-		Report.Check(false, "BLAS compaction controls: the structures and buffers created without a message (%zu)", validatedCapture.Messages.size());
+		Report.Check(
+			false, "BLAS compaction controls: the structures and buffers created without a message (%zu)",
+			validatedCapture.Messages.size());
 		return;
 	}
 	auto output = [] (nvrhi::IBuffer* Buffer, uint64_t Offset)
@@ -939,9 +1100,12 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	ExpectOneError(validatedCapture, "at offset 4 ", "a compacted-size output at a misaligned offset", Report);
 	target = output(sizeBuffer, 0u);
 	commandList->buildBottomLevelAccelStruct(blasWithoutCompaction, geometry, 1u, EFlags::PreferFastTrace, &target);
-	ExpectOneError(validatedCapture, "AllowCompaction", "a compacted-size output for a BLAS created without AllowCompaction", Report);
+	ExpectOneError(
+		validatedCapture, "AllowCompaction", "a compacted-size output for a BLAS created without AllowCompaction",
+		Report);
 	commandList->buildBottomLevelAccelStruct(blas, geometry, 1u, EFlags::PreferFastTrace, &target);
-	ExpectOneError(validatedCapture, "AllowCompaction", "a compacted-size output for a build without AllowCompaction", Report);
+	ExpectOneError(
+		validatedCapture, "AllowCompaction", "a compacted-size output for a build without AllowCompaction", Report);
 	commandList->buildBottomLevelAccelStruct(destination, geometry, 1u, flags);
 	ExpectOneError(validatedCapture, "compaction destination", "a build into a compaction destination", Report);
 	commandList->compactAccelStruct(destination, blas);
@@ -951,7 +1115,8 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	nvrhi::rt::InstanceDesc instance;
 	instance.setInstanceMask(0x01u).setBLAS(destination);
 	commandList->buildTopLevelAccelStruct(tlas, &instance, 1u, tlas->getDesc().buildFlags);
-	ExpectOneError(validatedCapture, "never built", "a TLAS over a compaction destination nothing was compacted into", Report);
+	ExpectOneError(
+		validatedCapture, "never built", "a TLAS over a compaction destination nothing was compacted into", Report);
 	commandList->close();
 	commandList = nullptr;
 
@@ -967,7 +1132,9 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	commandList->buildBottomLevelAccelStruct(blas, geometry, 1u, EFlags::PreferFastTrace);
 	commandList->close();
 	ExecuteAndWait(validated, commandList);
-	Report.Check(validatedCapture.Messages.empty(), "BLAS compaction controls: a BLAS created with AllowCompaction builds without it (%zu messages)",
+	Report.Check(
+		validatedCapture.Messages.empty(),
+		"BLAS compaction controls: a BLAS created with AllowCompaction builds without it (%zu messages)",
 		validatedCapture.Messages.size());
 	validatedCapture.Messages.clear();
 	commandList = validated->createCommandList();
@@ -982,13 +1149,17 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	nvrhi::rt::AccelStructHandle plainDestination = CreateDestination(plain, "ControlPlainDestination");
 	if (!plainDestination || !plainCapture.Messages.empty())
 	{
-		Report.Check(false, "BLAS compaction controls: a compaction destination created without validation (%zu messages)", plainCapture.Messages.size());
+		Report.Check(
+			false, "BLAS compaction controls: a compaction destination created without validation (%zu messages)",
+			plainCapture.Messages.size());
 		return;
 	}
 	commandList = plain->createCommandList();
 	commandList->open();
 	commandList->buildBottomLevelAccelStruct(plainDestination, &plainTriangle.Geometry, 1u, flags);
-	ExpectOneError(plainCapture, "compaction destination", "without the validation layer, a build into a compaction destination", Report);
+	ExpectOneError(
+		plainCapture, "compaction destination", "without the validation layer, a build into a compaction destination",
+		Report);
 	commandList->close();
 	commandList = nullptr;
 
@@ -998,7 +1169,9 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report)
 	commandList->open();
 	target = output(sizeBuffer, ~uint64_t(7u));
 	commandList->buildBottomLevelAccelStruct(overflowBlas, geometry, 1u, flags, &target);
-	ExpectOneError(validatedCapture, "at offset 18446744073709551608 ", "a compacted-size output at an aligned offset near 2^64, past the buffer", Report);
+	ExpectOneError(
+		validatedCapture, "at offset 18446744073709551608 ",
+		"a compacted-size output at an aligned offset near 2^64, past the buffer", Report);
 	commandList->close();
 	commandList = nullptr;
 

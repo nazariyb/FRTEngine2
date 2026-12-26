@@ -28,6 +28,7 @@ namespace
 {
 constexpr double TestTimeoutSeconds = 60.0;
 
+
 // Opened once by the test; work waits on it. Declared before the pool, so it outlives the work:
 // locals die in reverse order, and the pool's destructor drains the work before the gate goes.
 struct SGate
@@ -35,10 +36,7 @@ struct SGate
 	std::atomic<bool> bOpen = false;
 	std::atomic<bool> bReached = false;
 
-	void Open ()
-	{
-		bOpen.store(true);
-	}
+	void Open () { bOpen.store(true); }
 
 	// Returns once the gate opens or the task is cancelled: a test that fails before it opens the
 	// gate then ends in the pool's drain instead of hanging there.
@@ -52,6 +50,7 @@ struct SGate
 		}
 	}
 };
+
 
 // Holds the only worker of a one-thread pool until the gate opens, so the tasks submitted meanwhile
 // queue up behind it. Returns once it runs.
@@ -108,6 +107,7 @@ void Busy (uint32 Seed)
 	}
 }
 
+
 // Where the completions built by WitnessedCompletion died: on the owner thread, run or not.
 struct SDeathSites
 {
@@ -116,15 +116,23 @@ struct SDeathSites
 	std::atomic<uint32> Elsewhere = 0u;
 };
 
+
 // A capture that tells its SDeathSites which thread destroyed it. A move disarms the source, so only
 // the copy the pool ends up holding reports.
 struct SDeathWitness
 {
 	SDeathSites* Sites = nullptr;
 
-	explicit SDeathWitness (SDeathSites& InSites) : Sites(&InSites) {}
-	SDeathWitness (SDeathWitness&& Other) noexcept : Sites(std::exchange(Other.Sites, nullptr)) {}
+	explicit SDeathWitness (SDeathSites& InSites)
+		: Sites(&InSites)
+	{}
+
+	SDeathWitness (SDeathWitness&& Other) noexcept
+		: Sites(std::exchange(Other.Sites, nullptr))
+	{}
+
 	SDeathWitness& operator= (SDeathWitness&&) = delete;
+
 	~SDeathWitness ()
 	{
 		if (Sites != nullptr)
@@ -134,8 +142,9 @@ struct SDeathWitness
 	}
 };
 
+
 // A completion that sets *bRan when it runs and reports where it dies to Sites.
-TUniqueFunction<void ()> WitnessedCompletion (SDeathSites& Sites, bool* bRan = nullptr)
+TUniqueFunction<void()> WitnessedCompletion (SDeathSites& Sites, bool* bRan = nullptr)
 {
 	return [witness = SDeathWitness(Sites), bRan] ()
 	{
@@ -194,8 +203,7 @@ TEST(WorkerPool, AnExplicitThreadCountBoundsHowManyTasksRunAtOnce)
 			const uint32 now = running.fetch_add(1u) + 1u;
 			uint32 seen = maxRunning.load();
 			while (now > seen && !maxRunning.compare_exchange_weak(seen, now))
-			{
-			}
+			{}
 			std::this_thread::sleep_for(std::chrono::milliseconds(2));
 			running.fetch_sub(1u);
 			finished.fetch_add(1u);
@@ -302,13 +310,12 @@ TEST(WorkerPool, CompletionsRunOnTheOwnerThreadAfterTheirWork)
 	std::atomic<uint64> workThread = 0u;
 	uint64 completionThread = 0u;
 	bool bWorkWasDone = false;
-	const uint64 sequence = pool.Submit(EWorkPriority::Normal, NoCancelGroup,
-		[&] () { workThread.store(platform::GetCurrentThreadId()); },
-		[&] ()
-		{
-			completionThread = platform::GetCurrentThreadId();
-			bWorkWasDone = workThread.load() != 0u;
-		});
+	const uint64 sequence = pool.Submit(
+		EWorkPriority::Normal, NoCancelGroup, [&] () { workThread.store(platform::GetCurrentThreadId()); }, [&] ()
+	{
+		completionThread = platform::GetCurrentThreadId();
+		bWorkWasDone = workThread.load() != 0u;
+	});
 	EXPECT_EQ(sequence, 1u);
 	ASSERT_TRUE(pool.PumpUntil([&] () { return completionThread != 0u; }, TestTimeoutSeconds));
 
@@ -340,8 +347,11 @@ TEST(WorkerPool, EachPumpRunsTheArrivedCompletionsInSequenceOrder)
 		const auto priority = static_cast<EWorkPriority>(i % WorkPriorityCount);
 		// A fresh pool numbers its tasks from 1, in submission order.
 		const uint64 sequence = i + 1u;
-		EXPECT_EQ(pool.Submit(priority, NoCancelGroup, [i] () { Busy(i); },
-			[&runs, &pump, sequence] () { runs.push_back({ pump, sequence }); }), sequence);
+		EXPECT_EQ(
+			pool.Submit(
+				priority, NoCancelGroup, [i] () { Busy(i); },
+				[&runs, &pump, sequence] () { runs.push_back({ pump, sequence }); }),
+			sequence);
 	}
 
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(TestTimeoutSeconds);
@@ -401,9 +411,16 @@ TEST(WorkerPool, SequenceOrderHoldsLaterCompletionsBackUntilTheEarlierTaskFinish
 	pool.SetCommitOrder(ECommitOrder::Sequence);
 
 	std::vector<uint32> ran;
-	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [&] () { holding.fetch_add(1u); first.Wait(); },
-		[&ran] () { ran.push_back(0u); });
-	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [&] () { holding.fetch_add(1u); second.Wait(); });
+	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [&] ()
+	{
+		holding.fetch_add(1u);
+		first.Wait();
+	}, [&ran] () { ran.push_back(0u); });
+	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [&] ()
+	{
+		holding.fetch_add(1u);
+		second.Wait();
+	});
 	while (holding.load() != 2u)
 	{
 		std::this_thread::yield();
@@ -470,7 +487,7 @@ TEST(WorkerPool, APumpRunsOnlyTheCompletionsOfTasksSubmittedBeforeItBegan)
 		constexpr uint32 StepCount = 8u;
 		uint32 ran = 0u;
 		uint32 followUpsWaiting = 0u;
-		std::function<void (uint32)> issue;
+		std::function<void(uint32)> issue;
 		issue = [&] (uint32 Step)
 		{
 			pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [&, Step] ()
@@ -526,8 +543,8 @@ TEST(WorkerPool, CancelDropsTheGroupsTasksThatHaveNotStarted)
 	{
 		pool.Submit(EWorkPriority::Normal, groupA, [&] () { workA.fetch_add(1u); }, [&] () { ++completionsA; });
 		pool.Submit(EWorkPriority::Low, groupB, [&] () { workOther.fetch_add(1u); }, [&] () { ++completionsOther; });
-		pool.Submit(EWorkPriority::High, NoCancelGroup, [&] () { workOther.fetch_add(1u); },
-			[&] () { ++completionsOther; });
+		pool.Submit(
+			EWorkPriority::High, NoCancelGroup, [&] () { workOther.fetch_add(1u); }, [&] () { ++completionsOther; });
 	}
 
 	EXPECT_EQ(pool.Cancel(groupA), 10u);
@@ -603,7 +620,11 @@ TEST(WorkerPool, ACompletionCanCancelTheRestOfItsGroupInTheSamePump)
 	CWorkerPool pool({ .ThreadCount = 2u });
 	const uint64 group = pool.CreateCancelGroup();
 	std::vector<FString> ran;
-	pool.Submit(EWorkPriority::Normal, group, [] () {}, [&] () { ran.emplace_back("G1"); pool.Cancel(group); });
+	pool.Submit(EWorkPriority::Normal, group, [] () {}, [&] ()
+	{
+		ran.emplace_back("G1");
+		pool.Cancel(group);
+	});
 	pool.Submit(EWorkPriority::Normal, group, [] () {}, [&] () { ran.emplace_back("G2"); });
 	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [&] () { ran.emplace_back("X"); });
 	pool.Submit(EWorkPriority::Normal, group, [] () {}, [&] () { ran.emplace_back("G3"); });
@@ -742,7 +763,11 @@ TEST(WorkerPool, ACompletionThatBumpsTheEpochDiscardsTheOlderOnesAfterIt)
 {
 	CWorkerPool pool({ .ThreadCount = 2u });
 	std::vector<uint32> ran;
-	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [&] () { ran.push_back(0u); pool.BumpEpoch(); });
+	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [&] ()
+	{
+		ran.push_back(0u);
+		pool.BumpEpoch();
+	});
 	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [&] () { ran.push_back(1u); });
 	pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [&] () { ran.push_back(2u); });
 	ASSERT_TRUE(WaitForWorkToFinish(pool));
@@ -792,10 +817,10 @@ TEST(WorkerPool, CancelAllAndDrainLeavesNothingBehindUnderStress)
 			// Now and then: a pump, a cancel, a new epoch, while the rest is in flight.
 			switch (random() % 500u)
 			{
-			case 0u: pool.PumpCompletions(); break;
-			case 1u: pool.Cancel(groups[random() % groups.size()]); break;
-			case 2u: pool.BumpEpoch(); break;
-			default: break;
+				case 0u: pool.PumpCompletions(); break;
+				case 1u: pool.Cancel(groups[random() % groups.size()]); break;
+				case 2u: pool.BumpEpoch(); break;
+				default: break;
 			}
 		}
 		if (round % 2u == 1u)
@@ -841,8 +866,8 @@ TEST(WorkerPool, CancelAllAndDrainCancelsTheRunningWorkAndDropsWhatItSubmits)
 		bStarted.notify_all();
 		RunUntilCancelled();
 		// The drain is under way: what the running work submits now is dropped.
-		submittedDuringDrain.store(pool.Submit(EWorkPriority::High, NoCancelGroup, [] () {},
-			WitnessedCompletion(sites, &bDroppedRan)));
+		submittedDuringDrain.store(
+			pool.Submit(EWorkPriority::High, NoCancelGroup, [] () {}, WitnessedCompletion(sites, &bDroppedRan)));
 	}, WitnessedCompletion(sites, &bCompletionRan));
 	bStarted.wait(false);
 
@@ -881,8 +906,8 @@ TEST(WorkerPool, DestroyingThePoolDropsQueuedWorkAndWaitsForTheRunningWork)
 		bStarted.wait(false);
 		for (uint32 i = 0u; i < 10u; ++i)
 		{
-			pool.Submit(EWorkPriority::Normal, NoCancelGroup, [&] () { queuedRan.fetch_add(1u); },
-				[&] () { ++completions; });
+			pool.Submit(
+				EWorkPriority::Normal, NoCancelGroup, [&] () { queuedRan.fetch_add(1u); }, [&] () { ++completions; });
 		}
 	}
 	EXPECT_TRUE(bRunningFinished.load());
@@ -894,6 +919,7 @@ TEST(WorkerPool, DestroyingThePoolDropsQueuedWorkAndWaitsForTheRunningWork)
 // ---------------------------------------------------------------------------------
 // Waiting: PumpUntil
 // ---------------------------------------------------------------------------------
+
 
 namespace
 {
@@ -959,6 +985,7 @@ private:
 };
 }
 
+
 TEST(WorkerPool, AnOwnerThreadWaitingOnAFakeSchedulerNeverDeadlocks)
 {
 	for (const uint32 threadCount : { 1u, 4u })
@@ -1015,24 +1042,20 @@ TEST(WorkerPool, PumpUntilWakesAsSoonAsThePoolGoesIdle)
 		std::atomic<bool> bStarted = false;
 		switch (i % 3u)
 		{
-		case 0u:
-			pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {});
-			break;
-		case 1u:
-			pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [] () {});
-			break;
-		default:
-			pool.Submit(EWorkPriority::Normal, group, [&bStarted] ()
-			{
-				bStarted.store(true);
-				RunUntilCancelled();
-			}, [] () {});
-			while (!bStarted.load())
-			{
-				std::this_thread::yield();
-			}
-			pool.Cancel(group);
-			break;
+			case 0u: pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}); break;
+			case 1u: pool.Submit(EWorkPriority::Normal, NoCancelGroup, [] () {}, [] () {}); break;
+			default:
+				pool.Submit(EWorkPriority::Normal, group, [&bStarted] ()
+				{
+					bStarted.store(true);
+					RunUntilCancelled();
+				}, [] () {});
+				while (!bStarted.load())
+				{
+					std::this_thread::yield();
+				}
+				pool.Cancel(group);
+				break;
 		}
 		const auto start = std::chrono::steady_clock::now();
 		ASSERT_TRUE(pool.PumpUntil([&] () { return pool.IsIdle(); }, 10.0));
@@ -1099,7 +1122,8 @@ TEST(WorkerPool, NotifyExternalWakesAWaitingOwner)
 	const int64 wokenAt = Clock::now().time_since_epoch().count();
 	notifier.join();
 	EXPECT_TRUE(bWoken);
-	const double latencyMs = std::chrono::duration<double, std::milli>(Clock::duration(wokenAt - notifiedAt.load())).count();
+	const double latencyMs =
+		std::chrono::duration<double, std::milli>(Clock::duration(wokenAt - notifiedAt.load())).count();
 	std::printf("[ info ] NotifyExternal woke the owner after %.3f ms\n", latencyMs);
 	EXPECT_LT(latencyMs, 100.0) << "a wake-up should take milliseconds; concurrent builds can delay it, never 100 ms";
 

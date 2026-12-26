@@ -79,9 +79,12 @@ struct SMeshSection
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 };
 
+
 static_assert(sizeof(SMeshSection) == 64u && alignof(SMeshSection) == 4u);
-static_assert(offsetof(SMeshSection, MaterialIndex) == 16u && offsetof(SMeshSection, Area) == 24u && offsetof(SMeshSection, Centroid) == 28u
-	&& offsetof(SMeshSection, BoundsMin) == 40u && offsetof(SMeshSection, BoundsMax) == 52u);
+static_assert(
+	offsetof(SMeshSection, MaterialIndex) == 16u && offsetof(SMeshSection, Area) == 24u
+	&& offsetof(SMeshSection, Centroid) == 28u && offsetof(SMeshSection, BoundsMin) == 40u
+	&& offsetof(SMeshSection, BoundsMax) == 52u);
 }
 
 
@@ -106,8 +109,10 @@ enum class ERtVertexLayout : uint16
 	Rt28 = 1,   // position (3 floats), the octahedral snorm2x16 normal and tangent (the handedness in bit 0), uv (2 floats)
 };
 
-static_assert(static_cast<uint16>(EVertexLayout::Vertex72) == 1u && static_cast<uint16>(ERtVertexLayout::None) == 0u
-	&& static_cast<uint16>(ERtVertexLayout::Rt28) == 1u, "cooked mesh headers store these values");
+static_assert(
+	static_cast<uint16>(EVertexLayout::Vertex72) == 1u && static_cast<uint16>(ERtVertexLayout::None) == 0u
+		&& static_cast<uint16>(ERtVertexLayout::Rt28) == 1u,
+	"cooked mesh headers store these values");
 
 // The bytes of one record of each layout (Vertex72, Rt28).
 inline constexpr uint32 SVertexBytes = 72u;
@@ -117,14 +122,15 @@ inline constexpr uint32 SRtVertexBytes = 28u;
 inline constexpr uint32 MeshFlagHasRtStream = 1u << 0u;     // the cooked mesh has an RT stream, which goes to the GPU
 inline constexpr uint32 MeshFlagCpuRtResident = 1u << 1u;   // reserved: 0 until M12 (never set in a cooked header)
 
-inline constexpr uint32 CookedMeshPayloadBytes = 44u;   // SCookedMesh before its section table
-inline constexpr uint32 CookedMeshSectionBytes = 64u;   // one section record of the table
-inline constexpr uint32 CookedModelPayloadBytes = 12u;  // SCookedModel's payload without its MaterialImports
+inline constexpr uint32 CookedMeshPayloadBytes = 44u;    // SCookedMesh before its section table
+inline constexpr uint32 CookedMeshSectionBytes = 64u;    // one section record of the table
+inline constexpr uint32 CookedModelPayloadBytes = 12u;   // SCookedModel's payload without its MaterialImports
 
 // The builder's value names of a cooked mesh's bulk chunks, in chunk order (1, 2, 3).
 inline constexpr FStringLiteral MeshVerticesValue = "Vertices";
 inline constexpr FStringLiteral MeshIndicesValue = "Indices";
 inline constexpr FStringLiteral MeshRtVerticesValue = "RtVertices";
+
 
 // A cooked mesh: what WriteCookedMesh writes (see the layout above). Bounds are the model's (over every vertex).
 struct SCookedMesh
@@ -138,6 +144,7 @@ struct SCookedMesh
 	float BoundsMax[3] = {};
 	std::vector<graphics::SMeshSection> Sections;
 };
+
 
 /**
  * A cooked mesh as ReadCookedMesh read it: its fields, and a view of its section table in the Header chunk's bytes (valid
@@ -164,6 +171,7 @@ struct SCookedMeshView
 	FRT_CORE_API void CopySections (std::span<graphics::SMeshSection> Out) const noexcept;
 };
 
+
 // XXH3_64 of "frt.Mesh" and of "frt.Model": SCookedHeader::TypeId.
 [[nodiscard]] FRT_CORE_API uint64 GetMeshTypeId () noexcept;
 [[nodiscard]] FRT_CORE_API uint64 GetModelTypeId () noexcept;
@@ -172,7 +180,10 @@ struct SCookedMeshView
  * Appends Mesh's whole Header chunk through WriteCookedContainer: the container (its bulk table from the counts) and the
  * payload. False with OutError, appending nothing, for a mesh no reader would accept (a layout, flag or section rule above).
  */
-[[nodiscard]] FRT_CORE_API bool WriteCookedMesh (const SCookedMesh& Mesh, std::vector<uint8>& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool WriteCookedMesh (
+	const SCookedMesh& Mesh,
+	std::vector<uint8>& Out,
+	FString* OutError = nullptr);
 
 /**
  * Reads a cooked mesh from its Header chunk as ReadCookedContainer viewed it: the container's fields (TypeId, TypeVersion,
@@ -180,24 +191,32 @@ struct SCookedMeshView
  * streams the payload says, each of its size, kind and destination) and every section (its ranges inside the streams, its
  * index count a multiple of 3, Reserved 0). False with Error naming the first field that is not; Out is then empty.
  */
-[[nodiscard]] FRT_CORE_API bool ReadCookedMeshPayload (const SCookedContainerView& Container, SCookedMeshView& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool ReadCookedMeshPayload (
+	const SCookedContainerView& Container,
+	SCookedMeshView& Out,
+	FString& Error);
 // ReadCookedContainer over Payload (a mesh's whole Header chunk), then ReadCookedMeshPayload.
 [[nodiscard]] FRT_CORE_API bool ReadCookedMesh (std::span<const uint8> Payload, SCookedMeshView& Out, FString& Error);
+
 
 // A cooked model: its import table and the payload that indexes it (see the layout above).
 struct SCookedModel
 {
-	std::vector<SCookedImport> Imports;     // as authored; a zero GUID names this asset
-	uint32 MeshImport = 0u;                 // the mesh's import (0 as the Model builder writes it)
-	std::vector<uint32> MaterialImports;    // per Assimp material, in index order: its import
-	uint32 NodeCount = 0u;                  // 0: no node table until `Hierarchy: Preserve`
+	std::vector<SCookedImport> Imports;    // as authored; a zero GUID names this asset
+	uint32 MeshImport = 0u;                // the mesh's import (0 as the Model builder writes it)
+	std::vector<uint32> MaterialImports;   // per Assimp material, in index order: its import
+	uint32 NodeCount = 0u;                 // 0: no node table until `Hierarchy: Preserve`
 };
+
 
 /**
  * Appends Model's whole Header chunk through WriteCookedContainer. False with OutError, appending nothing, for a model no
  * reader would accept: an import index outside Imports, or a node count other than 0.
  */
-[[nodiscard]] FRT_CORE_API bool WriteCookedModel (const SCookedModel& Model, std::vector<uint8>& Out, FString* OutError = nullptr);
+[[nodiscard]] FRT_CORE_API bool WriteCookedModel (
+	const SCookedModel& Model,
+	std::vector<uint8>& Out,
+	FString* OutError = nullptr);
 
 /**
  * Reads a cooked model from its whole Header chunk: the container (TypeId, TypeVersion, no bulk entry, no hash), the

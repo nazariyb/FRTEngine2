@@ -20,7 +20,7 @@ namespace
  */
 struct SRunState
 {
-	const TFunctionRef<void ()>* Tasks = nullptr;
+	const TFunctionRef<void()>* Tasks = nullptr;
 	uint32 Count = 0u;
 	std::atomic<uint32> Next = 0u;
 	std::atomic<uint32> Done = 0u;
@@ -30,7 +30,8 @@ struct SRunState
 	// Runs tasks until none is left unclaimed.
 	void Drain ()
 	{
-		for (uint32 task = Next.fetch_add(1u, std::memory_order_acq_rel); task < Count; task = Next.fetch_add(1u, std::memory_order_acq_rel))
+		for (uint32 task = Next.fetch_add(1u, std::memory_order_acq_rel); task < Count;
+			task = Next.fetch_add(1u, std::memory_order_acq_rel))
 		{
 			Tasks[task]();
 			if (Done.fetch_add(1u, std::memory_order_acq_rel) + 1u == Count)
@@ -43,11 +44,12 @@ struct SRunState
 };
 }
 
-void RunTasks (jobs::CWorkerPool* Pool, std::span<const TFunctionRef<void ()>> Tasks)
+
+void RunTasks (jobs::CWorkerPool* Pool, std::span<const TFunctionRef<void()>> Tasks)
 {
 	if (Pool == nullptr || Tasks.size() < 2u)
 	{
-		for (const TFunctionRef<void ()>& task : Tasks)
+		for (const TFunctionRef<void()>& task : Tasks)
 		{
 			task();
 		}
@@ -82,17 +84,21 @@ std::vector<SChunkRange> SplitIntoChunks (jobs::CWorkerPool* Pool, uint32 Count,
 	for (uint32 c = 0u; c < count; ++c)
 	{
 		const uint32 begin = static_cast<uint32>(static_cast<uint64>(units) * c / count) * align;
-		const uint32 end = c + 1u == count ? Count : static_cast<uint32>(static_cast<uint64>(units) * (c + 1u) / count) * align;
+		const uint32 end =
+			c + 1u == count ? Count : static_cast<uint32>(static_cast<uint64>(units) * (c + 1u) / count) * align;
 		chunks.push_back(SChunkRange { (std::min)(begin, Count), (std::min)(end, Count) });
 	}
 	return chunks;
 }
 
-void RunChunks (jobs::CWorkerPool* Pool, std::span<const SChunkRange> Chunks, TFunctionRef<void (uint32, uint32, uint32)> Body)
+void RunChunks (
+	jobs::CWorkerPool* Pool,
+	std::span<const SChunkRange> Chunks,
+	TFunctionRef<void(uint32, uint32, uint32)> Body)
 {
 	struct SChunkTask
 	{
-		const TFunctionRef<void (uint32, uint32, uint32)>* Body = nullptr;
+		const TFunctionRef<void(uint32, uint32, uint32)>* Body = nullptr;
 		uint32 Chunk = 0u;
 		SChunkRange Range;
 		void operator() () const { (*Body)(Chunk, Range.Begin, Range.End); }
@@ -103,7 +109,7 @@ void RunChunks (jobs::CWorkerPool* Pool, std::span<const SChunkRange> Chunks, TF
 	{
 		bodies.push_back(SChunkTask { &Body, c, Chunks[c] });
 	}
-	std::vector<TFunctionRef<void ()>> tasks;
+	std::vector<TFunctionRef<void()>> tasks;
 	tasks.reserve(bodies.size());
 	for (const SChunkTask& task : bodies)
 	{

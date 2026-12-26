@@ -11,19 +11,23 @@ struct SColor
 {
 	float R, G, B, A;
 
-	SColor () : SColor(1.0f) {}
+	SColor ()
+		: SColor(1.0f)
+	{}
 
 	SColor (float InR, float InG, float InB, float InA = 1.0f)
 		: R(InR)
 		, G(InG)
 		, B(InB)
-		, A(InA) {}
+		, A(InA)
+	{}
 
 	SColor (float InColor, float Alpha = 1.0f)
 		: R(InColor)
 		, G(InColor)
 		, B(InColor)
-		, A(Alpha) {}
+		, A(Alpha)
+	{}
 
 	// "#RGB", "#RRGGBB" or "#RRGGBBAA" (the '#' optional, either case); White for anything else.
 	FRT_CORE_API static SColor FromHex (FStringView Hex);

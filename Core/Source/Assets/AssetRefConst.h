@@ -42,6 +42,7 @@ struct SAssetRefConst
 	[[nodiscard]] constexpr bool IsNull () const noexcept { return !Guid.IsValid() && Path.IsEmpty(); }
 };
 
+
 static_assert(sizeof(SAssetRefConst) == 32u);
 
 /**
@@ -52,6 +53,7 @@ static_assert(sizeof(SAssetRefConst) == 32u);
 {
 	return Ref.HasGuid() ? MakeAssetId64(SAssetId { Ref.Guid, 0u }) : SAssetId64 {};
 }
+
 
 namespace detail
 {
@@ -90,7 +92,8 @@ template <size_t N>
 		SGuid guid;
 		for (uint32 i = 0u; i < SGuid::Size; ++i)
 		{
-			guid.Bytes[i] = static_cast<uint8>((ParseAssetGuidNibble(Text[2u * i]) << 4u) | ParseAssetGuidNibble(Text[2u * i + 1u]));
+			guid.Bytes[i] = static_cast<uint8>(
+				(ParseAssetGuidNibble(Text[2u * i]) << 4u) | ParseAssetGuidNibble(Text[2u * i + 1u]));
 		}
 		return guid;
 	}
@@ -122,6 +125,7 @@ template <size_t P>
 }
 }
 }
+
 
 /**
  * Both forms (see the comment above): FRT_ASSET("<guid>", "<path>") or FRT_ASSET("<path>").

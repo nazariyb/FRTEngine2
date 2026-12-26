@@ -138,10 +138,13 @@ constexpr std::array<float, 256> FloatsOf (const uint32 (&Bits)[256]) noexcept
 
 constexpr std::array<float, 256> SrgbToLinear = FloatsOf(SrgbToLinearBits);
 constexpr std::array<float, 256> LinearToSrgbThresholds = FloatsOf(LinearToSrgbThresholdBits);
-static_assert(SrgbToLinear[0] == 0.0f && SrgbToLinear[255] == 1.0f && std::is_sorted(SrgbToLinear.begin(), SrgbToLinear.end()));
-static_assert(LinearToSrgbThresholds[0] == 0.0f && LinearToSrgbThresholds[255] < 1.0f
-	&& std::adjacent_find(LinearToSrgbThresholds.begin(), LinearToSrgbThresholds.end(), std::greater_equal<float>())
-		== LinearToSrgbThresholds.end(), "the thresholds rise strictly: every byte has floats of its own");
+static_assert(
+	SrgbToLinear[0] == 0.0f && SrgbToLinear[255] == 1.0f && std::is_sorted(SrgbToLinear.begin(), SrgbToLinear.end()));
+static_assert(
+	LinearToSrgbThresholds[0] == 0.0f && LinearToSrgbThresholds[255] < 1.0f
+		&& std::adjacent_find(LinearToSrgbThresholds.begin(), LinearToSrgbThresholds.end(), std::greater_equal<float>())
+			== LinearToSrgbThresholds.end(),
+	"the thresholds rise strictly: every byte has floats of its own");
 
 // The images DecodeTextureImage was called for (GetImagesDecodedCount; decision 31's "images decoded"): one relaxed
 // increment per call, never read by a decode. Exempt from the pipeline lint's mutable-global gate by this name.
@@ -170,7 +173,14 @@ uint8 ToUnorm8 (float V) noexcept
 // The runtime's 2x2 box downsample before M8 (odd sizes clamp the last row and column): colour is filtered in linear
 // space, normal maps are averaged as vectors and renormalised (a zero average becomes (0, 0, 1)), alpha is filtered
 // linearly. The same float operations in the same order, so the same bytes.
-void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 DstW, uint32 DstH, ETextureColorSpace Space) noexcept
+void Downsample (
+	const uint8* Src,
+	uint32 SrcW,
+	uint32 SrcH,
+	uint8* Dst,
+	uint32 DstW,
+	uint32 DstH,
+	ETextureColorSpace Space) noexcept
 {
 	for (uint32 y = 0; y < DstH; ++y)
 	{
@@ -218,11 +228,15 @@ void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 
 				const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
 				if (len > 1e-6f)
 				{
-					nx /= len; ny /= len; nz /= len;
+					nx /= len;
+					ny /= len;
+					nz /= len;
 				}
 				else
 				{
-					nx = 0.0f; ny = 0.0f; nz = 1.0f;
+					nx = 0.0f;
+					ny = 0.0f;
+					nz = 1.0f;
 				}
 				o[0] = ToUnorm8(nx * 0.5f + 0.5f);
 				o[1] = ToUnorm8(ny * 0.5f + 0.5f);
@@ -247,7 +261,12 @@ bool CheckPngChunks (std::span<const uint8> Bytes, EPngWalk Walk, FString& Error
 	return CheckPngChunks(Bytes, Bytes.size(), Walk, Error, bMoreMayPass);
 }
 
-bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Walk, FString& Error, bool& OutMoreMayPass)
+bool CheckPngChunks (
+	std::span<const uint8> Bytes,
+	uint64 FileBytes,
+	EPngWalk Walk,
+	FString& Error,
+	bool& OutMoreMayPass)
 {
 	OutMoreMayPass = false;
 	const uint64 whole = std::max<uint64>(FileBytes, Bytes.size());
@@ -263,7 +282,8 @@ bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Wa
 	};
 	constexpr auto type = [] (const char (&Name)[5])
 	{
-		return static_cast<uint32>(static_cast<uint8>(Name[0])) << 24u | static_cast<uint32>(static_cast<uint8>(Name[1])) << 16u
+		return static_cast<uint32>(static_cast<uint8>(Name[0])) << 24u
+			| static_cast<uint32>(static_cast<uint8>(Name[1])) << 16u
 			| static_cast<uint32>(static_cast<uint8>(Name[2])) << 8u | static_cast<uint32>(static_cast<uint8>(Name[3]));
 	};
 	// A chunk's name for a message: its four bytes, one that is no printable character as \xNN.
@@ -272,7 +292,9 @@ bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Wa
 		FString name;
 		for (size_t i = Offset; i < Offset + 4u; ++i)
 		{
-			name += Bytes[i] > 0x20u && Bytes[i] < 0x7Fu ? FString::Format("{}", static_cast<char>(Bytes[i])) : FString::Format("\\x{:02x}", Bytes[i]);
+			name += Bytes[i] > 0x20u && Bytes[i] < 0x7Fu
+				? FString::Format("{}", static_cast<char>(Bytes[i]))
+				: FString::Format("\\x{:02x}", Bytes[i]);
 		}
 		return name;
 	};
@@ -292,20 +314,25 @@ bool CheckPngChunks (std::span<const uint8> Bytes, uint64 FileBytes, EPngWalk Wa
 		const uint64 left = whole - at - HeaderBytes;
 		if (length > left)
 		{
-			Error = FString::Format("PNG chunk `{}` at byte {} says {} bytes, {} are left", describe(at + 4u), at, length, left);
+			Error = FString::Format(
+				"PNG chunk `{}` at byte {} says {} bytes, {} are left", describe(at + 4u), at, length, left);
 			return false;
 		}
 		// The critical chunks stb_image reads (stbi__parse_png_file), CgBI (Apple's variant) among them.
-		if ((name & AncillaryBit) == 0u && name != type("IHDR") && name != type("PLTE") && name != type("IDAT") && name != type("CgBI"))
+		if ((name & AncillaryBit) == 0u && name != type("IHDR") && name != type("PLTE") && name != type("IDAT")
+			&& name != type("CgBI"))
 		{
-			Error = FString::Format("PNG chunk `{}` at byte {} is critical and unknown, so the image cannot be decoded", describe(at + 4u), at);
+			Error = FString::Format(
+				"PNG chunk `{}` at byte {} is critical and unknown, so the image cannot be decoded", describe(at + 4u),
+				at);
 			return false;
 		}
 		at += HeaderBytes + length + CrcBytes;
 	}
 	const FStringView last = Walk == EPngWalk::Header ? FStringView("first IDAT") : FStringView("IEND");
 	OutMoreMayPass = whole > Bytes.size() && at < whole && whole - at >= HeaderBytes;
-	Error = OutMoreMayPass ? FString::Format("the PNG's {} chunk is not in its first {} of {} bytes", last, Bytes.size(), whole)
+	Error = OutMoreMayPass
+		? FString::Format("the PNG's {} chunk is not in its first {} of {} bytes", last, Bytes.size(), whole)
 		: FString::Format("the PNG ends after {} bytes, before its {} chunk", whole, last);
 	return false;
 }
@@ -320,7 +347,8 @@ bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, F
 	// Every call counts, a failed one too: the count is the evidence that a run decoded nothing.
 	ImagesDecoded.fetch_add(1u, std::memory_order_relaxed);
 	// A Photoshop file: its composite through the engine's reader (decision 9), whatever its size.
-	if (FileBytes.size() >= 4u && FileBytes[0] == '8' && FileBytes[1] == 'B' && FileBytes[2] == 'P' && FileBytes[3] == 'S')
+	if (FileBytes.size() >= 4u && FileBytes[0] == '8' && FileBytes[1] == 'B' && FileBytes[2] == 'P'
+		&& FileBytes[3] == 'S')
 	{
 		FString why;
 		if (!DecodePsdComposite(FileBytes, Out, why, bOutUnsupported))
@@ -342,11 +370,14 @@ bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, F
 	int width = 0;
 	int height = 0;
 	int channels = 0;
-	stbi_uc* pixels = stbi_load_from_memory(FileBytes.data(), static_cast<int>(FileBytes.size()), &width, &height, &channels, 4);
+	stbi_uc* pixels =
+		stbi_load_from_memory(FileBytes.data(), static_cast<int>(FileBytes.size()), &width, &height, &channels, 4);
 	if (pixels == nullptr || width <= 0 || height <= 0)
 	{
 		const char* reason = stbi_failure_reason();
-		Error = FString::Format("stb_image cannot decode the image: {}", reason != nullptr ? FStringView(reason) : FStringView("no reason given"));
+		Error = FString::Format(
+			"stb_image cannot decode the image: {}",
+			reason != nullptr ? FStringView(reason) : FStringView("no reason given"));
 		stbi_image_free(pixels);
 		return false;
 	}
@@ -357,11 +388,16 @@ bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, F
 	return true;
 }
 
-bool BuildTextureMips (const STextureImage& Image, ETextureColorSpace Space, const STextureMipOptions& Options, STextureMips& Out)
+bool BuildTextureMips (
+	const STextureImage& Image,
+	ETextureColorSpace Space,
+	const STextureMipOptions& Options,
+	STextureMips& Out)
 {
 	Out = STextureMips {};
 	if (Image.Width == 0u || Image.Height == 0u
-		|| Image.Texels.size() != static_cast<size_t>(Image.Width) * static_cast<size_t>(Image.Height) * TextureBytesPerTexel)
+		|| Image.Texels.size()
+			!= static_cast<size_t>(Image.Width) * static_cast<size_t>(Image.Height) * TextureBytesPerTexel)
 	{
 		return false;
 	}
@@ -404,7 +440,8 @@ bool BuildTextureMips (const STextureImage& Image, ETextureColorSpace Space, con
 	uint32 first = 0u;
 	uint32 firstWidth = Image.Width;
 	uint32 firstHeight = Image.Height;
-	while (Options.MaxSize > 0u && first + 1u < mipCount && (firstWidth > Options.MaxSize || firstHeight > Options.MaxSize))
+	while (Options.MaxSize > 0u && first + 1u < mipCount
+		&& (firstWidth > Options.MaxSize || firstHeight > Options.MaxSize))
 	{
 		++first;
 		firstWidth = (std::max)(1u, firstWidth / 2u);

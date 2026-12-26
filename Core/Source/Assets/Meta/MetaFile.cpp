@@ -32,13 +32,15 @@ constexpr reflect::SEmitRule TopLevelRule = { .Path = "", .KeyOrder = MetaTopLev
 
 // ---------------- The line scan: what a broken file still says, without a parser ----------------
 
+
 struct SLineScan
 {
-	std::vector<SGuid> Guids;      // what the top-level `Guid:` lines say, distinct and in file order
-	uint32 GuidLineCount = 0u;     // those lines, readable or not
-	uint32 SecondGuidLine = 0u;    // from 1
-	uint32 ConflictLine = 0u;      // from 1, the first merge conflict marker; 0 for none
+	std::vector<SGuid> Guids;     // what the top-level `Guid:` lines say, distinct and in file order
+	uint32 GuidLineCount = 0u;    // those lines, readable or not
+	uint32 SecondGuidLine = 0u;   // from 1
+	uint32 ConflictLine = 0u;     // from 1, the first merge conflict marker; 0 for none
 };
+
 
 // Git's markers: at the start of a line, seven of a character, then a space or the end of the line.
 [[nodiscard]] bool IsConflictMarker (FStringView Line) noexcept
@@ -149,6 +151,7 @@ struct SLineScan
 
 // ---------------- The tree -> SAssetMeta ----------------
 
+
 // Reads the parsed document, stopping at the first value that is not what §3.2 says.
 class CMetaReader
 {
@@ -187,7 +190,9 @@ public:
 		if (!bHasFormatVersion || !bHasGuid)
 		{
 			Key = FStringView();
-			return Fail(Root, FString::Format("the required key {} is missing", bHasFormatVersion ? "Guid" : "FormatVersion").View());
+			return Fail(
+				Root,
+				FString::Format("the required key {} is missing", bHasFormatVersion ? "Guid" : "FormatVersion").View());
 		}
 		return true;
 	}
@@ -308,7 +313,8 @@ private:
 		diagnostic.Line = Child.KeyLine;
 		diagnostic.Column = Child.KeyColumn;
 		diagnostic.FieldPath = FString(Child.Key);
-		diagnostic.Message = FString::Format("the key {} is unknown to this build: it is kept and written back", Child.Key);
+		diagnostic.Message =
+			FString::Format("the key {} is unknown to this build: it is kept and written back", Child.Key);
 		Diagnostics.push_back(std::move(diagnostic));
 	}
 
@@ -336,8 +342,9 @@ private:
 			diagnostic.Line = Value.GetLine();
 			diagnostic.Column = Value.GetColumn();
 			diagnostic.FieldPath = FString(Key);
-			diagnostic.Message = FString::Format("format version {} is newer than this build's {}: an update may be due",
-				Meta.FormatVersion, SupportedMetaFormatVersion);
+			diagnostic.Message = FString::Format(
+				"format version {} is newer than this build's {}: an update may be due", Meta.FormatVersion,
+				SupportedMetaFormatVersion);
 			Diagnostics.push_back(std::move(diagnostic));
 		}
 		return true;
@@ -354,7 +361,8 @@ private:
 		{
 			text = Value.GetText();
 		}
-		else if (Value.IsMap() && Value.GetCollectionStyle() == ECollectionStyle::Flow && Value.GetCount() == 1u && Value.GetValue(0u).IsNull())
+		else if (Value.IsMap() && Value.GetCollectionStyle() == ECollectionStyle::Flow && Value.GetCount() == 1u
+			&& Value.GetValue(0u).IsNull())
 		{
 			text = Value.GetKey(0u);
 		}
@@ -460,7 +468,11 @@ private:
 		ECookRule rule = ECookRule::Auto;
 		if (!enum_::TryParse(text.View(), &rule))
 		{
-			return Fail(Value, FString::Format("'{}' is not a cook rule (Auto, Always, Never, EditorOnly, DevelopmentOnly)", text.View().Truncate(40u)).View());
+			return Fail(
+				Value,
+				FString::Format(
+					"'{}' is not a cook rule (Auto, Always, Never, EditorOnly, DevelopmentOnly)",
+					text.View().Truncate(40u)).View());
 		}
 		Meta.Cook = rule;
 		return true;
@@ -470,15 +482,13 @@ private:
 
 // ---------------- SAssetMeta -> the tree ----------------
 
+
 // One key at a time, in §3.2's order. Text goes in as quoted, which the emitter drops when nothing needs it; that way a
 // GUID or a label that spells a number stays text. Numbers go in plain.
 class CMetaTreeBuilder
 {
 public:
-	CMetaTreeBuilder ()
-	{
-		Builder.BeginMap(0u, 0u);
-	}
+	CMetaTreeBuilder () { Builder.BeginMap(0u, 0u); }
 
 	void Number (FStringLiteral Key, uint64 Value)
 	{
@@ -527,6 +537,7 @@ private:
 	CDataTreeBuilder Builder;
 };
 
+
 [[nodiscard]] bool RefuseMeta (SDiagnostic* OutError, FStringView Message)
 {
 	if (OutError != nullptr)
@@ -549,8 +560,12 @@ private:
 	{
 		// This build knows only its own layout: written in it, a newer meta would lose or change what its format added,
 		// and the two engines would rewrite each other's metas back and forth.
-		return RefuseMeta(OutError, FString::Format("it was written by a newer engine (format version {}; this build writes {}), so it is left as "
-			"it is", Meta.FormatVersion, SupportedMetaFormatVersion).View());
+		return RefuseMeta(
+			OutError,
+			FString::Format(
+				"it was written by a newer engine (format version {}; this build writes {}), so it is left as "
+				"it is",
+				Meta.FormatVersion, SupportedMetaFormatVersion).View());
 	}
 	if (!Meta.Guid.IsValid())
 	{
@@ -717,7 +732,8 @@ void ParseMeta (FStringView Bytes, SMetaParseResult& Out)
 		SDiagnostic diagnostic;
 		diagnostic.Severity = ESeverity::Warning;
 		diagnostic.Code = Meta005;
-		diagnostic.Message = FString("the meta is not canonical: the next write rewrites it (`FRT.bat assets resave --metas` does it in its own commit)");
+		diagnostic.Message = FString(
+			"the meta is not canonical: the next write rewrites it (`FRT.bat assets resave --metas` does it in its own commit)");
 		Out.Diagnostics.push_back(std::move(diagnostic));
 	}
 }

@@ -31,6 +31,7 @@ namespace frt::assets
 {
 class CMountTable;
 
+
 class FRT_CORE_API CVcsProviderSet
 {
 public:
@@ -45,8 +46,12 @@ public:
 	 * The same, one task per mount on Pool. OnDetected runs on the owner thread once per mount, as its provider arrives (never
 	 * null: None is a provider too). The set must outlive the completions, which a pool's drain discards unrun.
 	 */
-	void DetectAsync (jobs::CWorkerPool& Pool, const CMountTable& Mounts, std::span<const MountId> Ids, FStringView Setting,
-		TUniqueFunction<void (MountId, IVcsProvider*)> OnDetected);
+	void DetectAsync (
+		jobs::CWorkerPool& Pool,
+		const CMountTable& Mounts,
+		std::span<const MountId> Ids,
+		FStringView Setting,
+		TUniqueFunction<void(MountId, IVcsProvider*)> OnDetected);
 
 	// The mount's provider; null while it is being detected, or for a mount not asked for.
 	[[nodiscard]] IVcsProvider* Find (MountId Mount) const noexcept;

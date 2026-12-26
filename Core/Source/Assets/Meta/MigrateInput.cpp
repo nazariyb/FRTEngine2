@@ -110,9 +110,11 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 	const SImporterDesc* const importer = explanation.Settings.Importer;
 	if (importer != FindImporter("Document"))
 	{
-		return FString::Format("'{}' would be no document: {}", ToDisplayText(DocumentPath), importer != nullptr
-			? FString::Format("the rules give it the importer {}", importer->Name)
-			: explanation.Notes.empty() ? FString("no importer takes it") : explanation.Notes.front());
+		return FString::Format(
+			"'{}' would be no document: {}", ToDisplayText(DocumentPath),
+			importer != nullptr ? FString::Format("the rules give it the importer {}", importer->Name)
+				: explanation.Notes.empty() ? FString("no importer takes it")
+				: explanation.Notes.front());
 	}
 	return FString();
 }
@@ -164,7 +166,9 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 			const bool bListed = platform::EnumerateDirectory(parent, [&] (const platform::SDirectoryEntry& Entry)
 			{
 				const bool bSame = Entry.Name == name;
-				if (bSame || (spelling.IsEmpty() && (Entry.Name.Equals<ESearchCase::IgnoreCase>(name) || MakePathKey(Entry.Name) == key)))
+				if (bSame
+					|| (spelling.IsEmpty()
+						&& (Entry.Name.Equals<ESearchCase::IgnoreCase>(name) || MakePathKey(Entry.Name) == key)))
 				{
 					spelling = FString(Entry.Name);
 					bFolder = Entry.Stat.bDirectory;
@@ -196,7 +200,10 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 	return FString();
 }
 
-[[nodiscard]] SAssetOpStep MakeWrite (FStringView MountPath, FStringView Text, const std::optional<hash::SContentHash>& Prior)
+[[nodiscard]] SAssetOpStep MakeWrite (
+	FStringView MountPath,
+	FStringView Text,
+	const std::optional<hash::SContentHash>& Prior)
 {
 	SAssetOpStep step;
 	step.Kind = EAssetOpStep::WriteFile;
@@ -208,50 +215,60 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 	return step;
 }
 
+
 // A legacy file, or an action the run makes (bCreated), and the document it becomes.
 struct SInputFile
 {
-	FString MountPath;                 // empty for a created action
+	FString MountPath;   // empty for a created action
 	std::filesystem::path File;
-	SGuid Guid;                        // its meta's; a created action's new one
+	SGuid Guid;   // its meta's; a created action's new one
 	SRecordId Record;
-	hash::SContentHash Hash;           // of the bytes read, the precondition of its write
-	FString Text;                      // those bytes, decoded
+	hash::SContentHash Hash;   // of the bytes read, the precondition of its write
+	FString Text;              // those bytes, decoded
 	FString NewPath;
 	FString NewText;
 	bool bRefused = false;
 };
+
 
 struct SActionFile : SInputFile
 {
 	EInputActionKind Kind = EInputActionKind::Button;
 	SLegacyInputAction Read;
 	bool bCreated = false;
-	FString MadeFor;                   // bCreated: the map that names it first
+	FString MadeFor;   // bCreated: the map that names it first
 };
+
 
 struct SMapEntry
 {
 	const SLegacyInputMap::SAction* Read = nullptr;
 	SGuid Action;
-	FString ActionPath;                // where it is after the run: the reference's hint
+	FString ActionPath;   // where it is after the run: the reference's hint
 	EInputActionKind ActionKind = EInputActionKind::Button;
 };
+
 
 struct SMapFile : SInputFile
 {
 	SLegacyInputMap Read;
-	std::vector<SMapEntry> Entries;    // by name
+	std::vector<SMapEntry> Entries;   // by name
 };
+
 
 [[nodiscard]] bool IsSameBinding (const input::SInputBinding& A, const input::SInputBinding& B) noexcept
 {
-	return A.Type == B.Type && A.Key == B.Key && A.MouseButton == B.MouseButton && A.GamepadButton == B.GamepadButton && A.GamepadAxis == B.GamepadAxis
-		&& A.GamepadIndex == B.GamepadIndex && A.Modifiers.Flags == B.Modifiers.Flags && std::bit_cast<uint32>(A.Scale) == std::bit_cast<uint32>(B.Scale)
+	return A.Type == B.Type && A.Key == B.Key && A.MouseButton == B.MouseButton && A.GamepadButton == B.GamepadButton
+		&& A.GamepadAxis == B.GamepadAxis && A.GamepadIndex == B.GamepadIndex && A.Modifiers.Flags == B.Modifiers.Flags
+		&& std::bit_cast<uint32>(A.Scale) == std::bit_cast<uint32>(B.Scale)
 		&& std::bit_cast<uint32>(A.Deadzone) == std::bit_cast<uint32>(B.Deadzone);
 }
 
-void AddScalar (reflect::CDataTreeBuilder& Builder, FStringView Key, FStringView Value, EScalarStyle Style = EScalarStyle::Plain)
+void AddScalar (
+	reflect::CDataTreeBuilder& Builder,
+	FStringView Key,
+	FStringView Value,
+	EScalarStyle Style = EScalarStyle::Plain)
 {
 	Builder.Key(Key, 0u, 0u);
 	Builder.Scalar(Value, Style, 0u, 0u);
@@ -335,12 +352,14 @@ bool EmitMap (std::span<const SMapEntry> Entries, FString& Out, FString& Error)
 	return EmitBuilt<SInputActionMapData>(builder, Out, Error);
 }
 
+
 // The cooked import table of a document whose references may name nothing but Known; anything else is a null GUID in it.
 struct SKnownImports final : reflect::SCookSink
 {
-	uint32 ImportIndex (SAssetId64 Target, EDepFlags /*Flags*/) override
+	virtual uint32 ImportIndex (SAssetId64 Target, EDepFlags /*Flags*/) override
 	{
-		const auto known = std::find_if(Imports.begin(), Imports.end(), [Target] (const SAssetId& Id) { return MakeAssetId64(Id) == Target; });
+		const auto known = std::find_if(
+			Imports.begin(), Imports.end(), [Target] (const SAssetId& Id) { return MakeAssetId64(Id) == Target; });
 		if (known != Imports.end())
 		{
 			return static_cast<uint32>(known - Imports.begin());
@@ -351,6 +370,7 @@ struct SKnownImports final : reflect::SCookSink
 
 	std::vector<SAssetId> Imports;
 };
+
 
 /**
  * Text, a document, as the runtime reads it: cooked as the builder cooks it and the stream read back as a full tree, which
@@ -371,9 +391,12 @@ bool ReadBack (FStringView Text, FStringView MountPath, SKnownImports& Imports, 
 	options.Subject = MountPath;
 	reflect::SWalkReport report;
 	std::vector<uint8> cooked;
-	if (!reflect::WriteCookedFromTree(GetTypeOf<T>(), layers, Imports, cooked, reflect::cooked::EVariant::Cook, options, &report) || report.HasErrors())
+	if (!reflect::WriteCookedFromTree(
+			GetTypeOf<T>(), layers, Imports, cooked, reflect::cooked::EVariant::Cook, options, &report)
+		|| report.HasErrors())
 	{
-		Error = report.Diagnostics.empty() ? FString::Format("it does not read as {}", reflect::TTypeTraits<T>::Name)
+		Error = report.Diagnostics.empty()
+			? FString::Format("it does not read as {}", reflect::TTypeTraits<T>::Name)
 			: FString::Format("{}: {}", report.Diagnostics.front().FieldPath, report.Diagnostics.front().Message);
 		return false;
 	}
@@ -419,21 +442,25 @@ bool ReadBack (FStringView Text, FStringView MountPath, SKnownImports& Imports, 
 		}
 		const reflect::HDataNode kindOverride = after.FindChild("KindOverride");
 		EInputActionKind kind = before.ActionKind;
-		if ((!kindOverride.IsNull() && kindOverride.IsValid() && !input::ParseInputActionKind(kindOverride.GetText(), kind)) || kind != before.Read->Kind)
+		if ((!kindOverride.IsNull() && kindOverride.IsValid()
+				&& !input::ParseInputActionKind(kindOverride.GetText(), kind))
+			|| kind != before.Read->Kind)
 		{
 			return FString::Format("another kind for '{}'", name);
 		}
 		const reflect::HDataNode bindings = after.FindChild("Bindings");
 		if (bindings.GetCount() != before.Read->Bindings.size())
 		{
-			return FString::Format("{} binding(s) for '{}' instead of {}", bindings.GetCount(), name, before.Read->Bindings.size());
+			return FString::Format(
+				"{} binding(s) for '{}' instead of {}", bindings.GetCount(), name, before.Read->Bindings.size());
 		}
 		for (uint32 k = 0u; k < bindings.GetCount(); ++k)
 		{
 			input::SInputBinding a;
 			input::SInputBinding b;
 			const FStringView text = bindings.GetValue(k).GetText();
-			if (!input::ParseInputBinding(text, a) || !input::ParseInputBinding(before.Read->Bindings[k], b) || !IsSameBinding(a, b))
+			if (!input::ParseInputBinding(text, a) || !input::ParseInputBinding(before.Read->Bindings[k], b)
+				|| !IsSameBinding(a, b))
 			{
 				return FString::Format("the binding '{}' of '{}' for '{}'", text, name, before.Read->Bindings[k]);
 			}
@@ -530,11 +557,13 @@ private:
 
 	// ---- What the run reports ----
 
+
 	struct SReport
 	{
 		FString Line;
 		std::optional<json::CJsonObject> Json;
 	};
+
 
 	void Report (FString Line) { Reports.push_back({ std::move(Line), std::nullopt }); }
 	void Report (json::CJsonObject Object) { Reports.push_back({ FString(), std::move(Object) }); }
@@ -591,7 +620,8 @@ private:
 		{
 			SFileData row;
 			SAssetData data;
-			if (view.GetFile(Row, row) && row.MetaState == EMetaState::Paired && row.Record.IsValid() && view.GetRecord(row.Record, data))
+			if (view.GetFile(Row, row) && row.MetaState == EMetaState::Paired && row.Record.IsValid()
+				&& view.GetRecord(row.Record, data))
 			{
 				Guids[data.Id.Guid].emplace_back(row.MountPath);
 			}
@@ -612,8 +642,10 @@ private:
 			{
 				if (other != MountPath)
 				{
-					return FString::Format("{} has its GUID too (META003), so a reference may find either: give the one that is the copy a GUID of its own "
-						"in its .meta (FRT.bat assets newguid makes one)", ToDisplayText(other));
+					return FString::Format(
+						"{} has its GUID too (META003), so a reference may find either: give the one that is the copy a GUID of its own "
+						"in its .meta (FRT.bat assets newguid makes one)",
+						ToDisplayText(other));
 				}
 			}
 		}
@@ -622,7 +654,7 @@ private:
 
 	// Every legacy asset of the run's own mounts whose path IsKind takes, in path order.
 	template <typename TFile>
-	void FindFiles (bool (*IsKind) (FStringView) noexcept, std::vector<TFile>& Found) const
+	void FindFiles (bool (*IsKind)(FStringView) noexcept, std::vector<TFile>& Found) const
 	{
 		const CRegistryView& view = View();
 		view.ForEachFile([&] (uint32 Row)
@@ -646,7 +678,9 @@ private:
 				}
 			}
 		});
-		std::sort(Found.begin(), Found.end(), [] (const TFile& A, const TFile& B) { return LessPortableThenBytes(A.MountPath, B.MountPath); });
+		std::sort(
+			Found.begin(), Found.end(),
+			[] (const TFile& A, const TFile& B) { return LessPortableThenBytes(A.MountPath, B.MountPath); });
 	}
 
 	// Reads File's text, once: its bytes are the precondition of its write. False, refused, when it cannot be migrated at all.
@@ -664,7 +698,11 @@ private:
 		}
 		if (Exists(File.NewPath) || Exists(GetMetaPath(File.NewPath)))
 		{
-			Refuse(File, FString::Format("it would become {}, which exists already (or its meta does): settle the two by hand", ToDisplayText(File.NewPath)));
+			Refuse(
+				File,
+				FString::Format(
+					"it would become {}, which exists already (or its meta does): settle the two by hand",
+					ToDisplayText(File.NewPath)));
 			return false;
 		}
 		if (const FString outside = DescribeNoDocument(File.NewPath, Context.Registry->GetRules()); !outside.IsEmpty())
@@ -673,12 +711,14 @@ private:
 			return false;
 		}
 		FString bytes;
-		const platform::EStableRead read = platform::ReadFileChunksStable(File.File, [&bytes] (std::span<const uint8> Chunk)
+		const platform::EStableRead read = platform::ReadFileChunksStable(
+			File.File, [&bytes] (std::span<const uint8> Chunk)
 		{
 			bytes += FStringView(reinterpret_cast<const char*>(Chunk.data()), static_cast<uint32>(Chunk.size()));
 		});
 		File.Hash = hash::HashContent(bytes.View().AsBytes());
-		std::optional<FString> text = read == platform::EStableRead::Stable ? platform::DecodeTextFile(std::move(bytes)) : std::nullopt;
+		std::optional<FString> text =
+			read == platform::EStableRead::Stable ? platform::DecodeTextFile(std::move(bytes)) : std::nullopt;
 		if (!text.has_value() || !text->IsValidUtf8())
 		{
 			Refuse(File, FString("it cannot be read as text (gone, changing while read, or not UTF-8)"));
@@ -715,7 +755,11 @@ private:
 			{
 				for (const auto [one, other] : { std::pair(&File, known->second), std::pair(known->second, &File) })
 				{
-					Refuse(*one, FString::Format("it would become {}, and so would {}: rename one of the two", ToDisplayText(one->NewPath), ToDisplayText(other->MountPath)));
+					Refuse(
+						*one,
+						FString::Format(
+							"it would become {}, and so would {}: rename one of the two", ToDisplayText(one->NewPath),
+							ToDisplayText(other->MountPath)));
 				}
 			}
 		};
@@ -732,21 +776,36 @@ private:
 		{
 			if (action.Name.IsEmpty())
 			{
-				Refuse(Map, emptyLine == 0u ? FString::Format("line {} names no action, and an entry of the document is found by its name", action.Line)
-					: FString::Format("lines {} and {} name no action, and an entry of the document is found by its name", emptyLine, action.Line), action.Line);
+				Refuse(
+					Map,
+					emptyLine == 0u
+						? FString::Format(
+							"line {} names no action, and an entry of the document is found by its name", action.Line)
+						: FString::Format(
+							"lines {} and {} name no action, and an entry of the document is found by its name",
+							emptyLine, action.Line),
+					action.Line);
 				emptyLine = action.Line;
 				continue;
 			}
 			if (action.Name.View().StartsWith('$'))
 			{
-				Refuse(Map, FString::Format("line {}: the action name '{}' starts with '$', which a document keeps for keys of its own", action.Line, action.Name),
+				Refuse(
+					Map,
+					FString::Format(
+						"line {}: the action name '{}' starts with '$', which a document keeps for keys of its own",
+						action.Line, action.Name),
 					action.Line);
 				continue;
 			}
 			if (const auto [known, bNew] = lines.emplace(action.Name.View(), action.Line); !bNew)
 			{
-				Refuse(Map, FString::Format("lines {} and {} both name the action '{}', and a document holds an entry once", known->second, action.Line,
-					action.Name), action.Line);
+				Refuse(
+					Map,
+					FString::Format(
+						"lines {} and {} both name the action '{}', and a document holds an entry once", known->second,
+						action.Line, action.Name),
+					action.Line);
 			}
 		}
 	}
@@ -764,7 +823,12 @@ private:
 		{
 			SMapEntry entry;
 			entry.Read = &action;
-			const auto refuse = [&] (FString Message) { Refuse(Map, FString::Format("line {}: the action '{}' {}", action.Line, action.Name, Message), action.Line); };
+			const auto refuse = [&] (FString Message)
+			{
+				Refuse(
+					Map, FString::Format("line {}: the action '{}' {}", action.Line, action.Name, Message),
+					action.Line);
+			};
 			importers::EReferenceProblem problem {};
 			const std::optional<FString> path = importers::MakeActionMountPath(Map.MountPath, action.Name, problem);
 			if (!path.has_value())
@@ -790,7 +854,8 @@ private:
 				record = View().FindByPath(document);
 			}
 			const auto claimed = Claimed.find(document.FoldCase());
-			if (!record.has_value() && claimed != Claimed.end() && importers::IsLegacyInputActionPath(claimed->second->MountPath))
+			if (!record.has_value() && claimed != Claimed.end()
+				&& importers::IsLegacyInputActionPath(claimed->second->MountPath))
 			{
 				// A name with a dot is no `.frtinputaction` path of its own (MakeActionMountPath), but a file of that name becomes
 				// the document it means.
@@ -809,15 +874,19 @@ private:
 				refuse(FString::Format("has no file, and none can be made for it: {}", why));
 				continue;
 			}
-			else if (const FString outside = DescribeNoDocument(document, Context.Registry->GetRules()); !outside.IsEmpty())
+			else if (const FString outside = DescribeNoDocument(document, Context.Registry->GetRules());
+				!outside.IsEmpty())
 			{
 				refuse(FString::Format("has no file, and none can be made for it: {}", outside));
 				continue;
 			}
 			else if (claimed != Claimed.end() || Exists(document) || Exists(GetMetaPath(document)))
 			{
-				refuse(FString::Format("has no file, and {}, where it would get one, is taken{}", ToDisplayText(document),
-					claimed != Claimed.end() ? FString::Format(" by {}", ToDisplayText(claimed->second->MountPath)) : FString()));
+				refuse(FString::Format(
+					"has no file, and {}, where it would get one, is taken{}", ToDisplayText(document),
+					claimed != Claimed.end()
+						? FString::Format(" by {}", ToDisplayText(claimed->second->MountPath))
+						: FString()));
 				continue;
 			}
 			else
@@ -842,7 +911,9 @@ private:
 			entry.ActionPath = action->NewPath;
 			entry.ActionKind = action->Kind;
 		}
-		std::sort(Map.Entries.begin(), Map.Entries.end(), [] (const SMapEntry& A, const SMapEntry& B) { return A.Read->Name.View() < B.Read->Name.View(); });
+		std::sort(
+			Map.Entries.begin(), Map.Entries.end(),
+			[] (const SMapEntry& A, const SMapEntry& B) { return A.Read->Name.View() < B.Read->Name.View(); });
 		return true;
 	}
 
@@ -855,12 +926,15 @@ private:
 			Why = FString::Format("is {}, which is no input action", ToDisplayText(data.MountPath));
 			return false;
 		}
-		const auto moved = std::find_if(Actions.begin(), Actions.end(), [&] (const SActionFile& Action) { return Action.MountPath == data.MountPath; });
+		const auto moved = std::find_if(
+			Actions.begin(), Actions.end(),
+			[&] (const SActionFile& Action) { return Action.MountPath == data.MountPath; });
 		if (moved != Actions.end())
 		{
 			if (moved->bRefused)
 			{
-				Why = FString::Format("is {}, which this run leaves as it is: settle that file first", ToDisplayText(data.MountPath));
+				Why = FString::Format(
+					"is {}, which this run leaves as it is: settle that file first", ToDisplayText(data.MountPath));
 				return false;
 			}
 			Entry.Action = moved->Guid;
@@ -871,7 +945,8 @@ private:
 		const std::optional<SStoredFile> stored = FindStoredFile(View(), data.MountPath);
 		if (!stored.has_value() || stored->MetaState != EMetaState::Paired)
 		{
-			Why = FString::Format("is {}, which has no meta: run FRT.bat assets migrate metas first", ToDisplayText(data.MountPath));
+			Why = FString::Format(
+				"is {}, which has no meta: run FRT.bat assets migrate metas first", ToDisplayText(data.MountPath));
 			return false;
 		}
 		if (const FString shared = DescribeSharedGuid(data.Id.Guid, data.MountPath); !shared.IsEmpty())
@@ -882,7 +957,9 @@ private:
 		Entry.Action = data.Id.Guid;
 		Entry.ActionPath = data.MountPath;
 		STagValue kind;
-		Entry.ActionKind = View().GetTag(data.Record, "Kind", kind) && kind.Type == ETagType::Enum ? static_cast<EInputActionKind>(kind.Bits) : EInputActionKind::Button;
+		Entry.ActionKind = View().GetTag(data.Record, "Kind", kind) && kind.Type == ETagType::Enum
+			? static_cast<EInputActionKind>(kind.Bits)
+			: EInputActionKind::Button;
 		return true;
 	}
 
@@ -899,15 +976,19 @@ private:
 			const SActionFile& action = known->second;
 			if (action.Kind != Kind)
 			{
-				Report(FString::Format("  kind      {}: made {} as {} has it; {} has {}", ToDisplayText(action.NewPath), enum_::ToString(action.Kind),
-					ToDisplayText(action.MadeFor), ToDisplayText(Map.MountPath), enum_::ToString(Kind)));
+				Report(FString::Format(
+					"  kind      {}: made {} as {} has it; {} has {}", ToDisplayText(action.NewPath),
+					enum_::ToString(action.Kind), ToDisplayText(action.MadeFor), ToDisplayText(Map.MountPath),
+					enum_::ToString(Kind)));
 			}
 			return &action;
 		}
 		const SMount* mount = Context.Mounts->Find(GetMountNameOf(Document));
 		if (mount == nullptr || (mount->Kind != EMountKind::Engine && Context.ProjectSalt.IsEmpty()))
 		{
-			Out.Error = FString::Format("no GUID can be made for {}: the run does not say what the project's are salted with", ToDisplayText(Document));
+			Out.Error = FString::Format(
+				"no GUID can be made for {}: the run does not say what the project's are salted with",
+				ToDisplayText(Document));
 			return nullptr;
 		}
 		SActionFile action;
@@ -921,12 +1002,14 @@ private:
 			Out.Error = FString::Format("{} cannot be written: {}", ToDisplayText(Document), error);
 			return nullptr;
 		}
-		action.Guid = MakeCreateMetaGuid(GetMountAssetSalt(*mount, Context.ProjectSalt), action.NewPath, hash::HashContent(action.NewText.View().AsBytes()),
-			[&] (const SGuid& Guid)
-			{
-				return View().Find(SAssetId { Guid, 0u }).has_value()
-					|| std::any_of(Created.begin(), Created.end(), [&] (const auto& Other) { return Other.second.Guid == Guid; });
-			});
+		action.Guid = MakeCreateMetaGuid(
+			GetMountAssetSalt(*mount, Context.ProjectSalt), action.NewPath,
+			hash::HashContent(action.NewText.View().AsBytes()), [&] (const SGuid& Guid)
+		{
+			return View().Find(SAssetId { Guid, 0u }).has_value()
+				|| std::any_of(
+					Created.begin(), Created.end(), [&] (const auto& Other) { return Other.second.Guid == Guid; });
+		});
 		return &Created.emplace(folded, std::move(action)).first->second;
 	}
 
@@ -955,9 +1038,13 @@ private:
 			{
 				return true;
 			}
-			Out.Error = bEmitted ? FString::Format("{}: its document reads back with {}; nothing in {} was written", ToDisplayText(File.NewPath), Difference,
-				Context.RootMountPath)
-				: FString::Format("{} cannot be written: {}; nothing in {} was written", ToDisplayText(File.NewPath), Problem, Context.RootMountPath);
+			Out.Error = bEmitted
+				? FString::Format(
+					"{}: its document reads back with {}; nothing in {} was written",
+					ToDisplayText(File.NewPath), Difference, Context.RootMountPath)
+				: FString::Format(
+					"{} cannot be written: {}; nothing in {} was written",
+					ToDisplayText(File.NewPath), Problem, Context.RootMountPath);
 			return false;
 		};
 		for (SActionFile& action : Actions)
@@ -986,7 +1073,8 @@ private:
 			}
 			if (!FitsOpJournalFrame(MakeWrite(map.NewPath, map.NewText, map.Hash)))
 			{
-				Out.Error = FString::Format("{} would be past what the operation journal holds in one step; nothing in {} was written",
+				Out.Error = FString::Format(
+					"{} would be past what the operation journal holds in one step; nothing in {} was written",
 					ToDisplayText(map.NewPath), Context.RootMountPath);
 				return false;
 			}
@@ -1012,16 +1100,27 @@ private:
 		}
 		for (const FString& line : lines)
 		{
-			Omitted.push_back({ FString::Format("  omits     {}:{}", ToDisplayText(File.MountPath), line), std::nullopt });
+			Omitted.push_back(
+				{ FString::Format("  omits     {}:{}", ToDisplayText(File.MountPath), line), std::nullopt });
 		}
-		Omitted.push_back({ FString(), json::CJsonObject().AddString("kind", "omits").AddString("step", Step).AddString("path", File.MountPath)
-			.AddStringArray("lines", lines).AddBool("dryRun", Context.bDryRun) });
+		Omitted.push_back({
+			FString(),
+			json::CJsonObject()
+				.AddString("kind", "omits")
+				.AddString("step", Step)
+				.AddString("path", File.MountPath)
+				.AddStringArray("lines", lines)
+				.AddBool("dryRun", Context.bDryRun)
+		});
 	}
 
 	[[nodiscard]] json::CJsonObject MakeJson (const SInputFile& File, FStringView Kind) const
 	{
 		json::CJsonObject object;
-		object.AddString("kind", Kind).AddString("step", Step).AddString("path", File.MountPath).AddString("to", File.NewPath)
+		object.AddString("kind", Kind)
+			.AddString("step", Step)
+			.AddString("path", File.MountPath)
+			.AddString("to", File.NewPath)
 			.AddString("guid", File.Guid.ToString());
 		return object;
 	}
@@ -1035,20 +1134,38 @@ private:
 			{
 				continue;
 			}
-			Report(FString::Format("{} {} -> {} ({})", renamed, ToDisplayText(action.MountPath), ToDisplayText(action.NewPath), enum_::ToString(action.Kind)));
+			Report(FString::Format(
+				"{} {} -> {} ({})", renamed, ToDisplayText(action.MountPath), ToDisplayText(action.NewPath),
+				enum_::ToString(action.Kind)));
 			const FStringView stem = GetDocumentStem(action.NewPath);
 			const bool bNameIsStem = !action.Read.Name.has_value() || GetMountPathLeaf(*action.Read.Name) == stem;
-			ReportOmitted(action, bNameIsStem ? FString() : FString::Format("{}: it says '{}', but an action is named by its file: '{}'", action.Read.NameLine,
-				*action.Read.Name, stem), action.Read.Notes);
-			Report(MakeJson(action, "action").AddString("inputKind", enum_::ToString(action.Kind)).AddString("name", action.Read.Name.value_or(FString(stem)))
-				.AddBool("nameIsStem", bNameIsStem).AddBool("created", false).AddBool("dryRun", Context.bDryRun));
+			ReportOmitted(
+				action,
+				bNameIsStem
+					? FString()
+					: FString::Format(
+						"{}: it says '{}', but an action is named by its file: '{}'", action.Read.NameLine,
+						*action.Read.Name, stem),
+				action.Read.Notes);
+			Report(MakeJson(action, "action")
+				.AddString("inputKind", enum_::ToString(action.Kind))
+				.AddString("name", action.Read.Name.value_or(FString(stem)))
+				.AddBool("nameIsStem", bNameIsStem)
+				.AddBool("created", false)
+				.AddBool("dryRun", Context.bDryRun));
 		}
 		for (const auto& [folded, action] : Created)
 		{
-			Report(FString::Format("  {} {} ({}): {} names it, and it had no file", Context.bDryRun ? FStringView("would create") : FStringView("created  "),
-				ToDisplayText(action.NewPath), enum_::ToString(action.Kind), ToDisplayText(action.MadeFor)));
-			Report(MakeJson(action, "action").AddString("inputKind", enum_::ToString(action.Kind)).AddString("name", GetDocumentStem(action.NewPath))
-				.AddBool("nameIsStem", true).AddBool("created", true).AddBool("dryRun", Context.bDryRun));
+			Report(FString::Format(
+				"  {} {} ({}): {} names it, and it had no file",
+				Context.bDryRun ? FStringView("would create") : FStringView("created  "), ToDisplayText(action.NewPath),
+				enum_::ToString(action.Kind), ToDisplayText(action.MadeFor)));
+			Report(MakeJson(action, "action")
+				.AddString("inputKind", enum_::ToString(action.Kind))
+				.AddString("name", GetDocumentStem(action.NewPath))
+				.AddBool("nameIsStem", true)
+				.AddBool("created", true)
+				.AddBool("dryRun", Context.bDryRun));
 		}
 		for (const SMapFile& map : Maps)
 		{
@@ -1056,26 +1173,42 @@ private:
 			{
 				continue;
 			}
-			Report(FString::Format("{} {} -> {} ({} action(s))", renamed, ToDisplayText(map.MountPath), ToDisplayText(map.NewPath), map.Entries.size()));
-			const bool bReordered = !std::is_sorted(map.Read.Actions.begin(), map.Read.Actions.end(),
-				[] (const SLegacyInputMap::SAction& A, const SLegacyInputMap::SAction& B) { return A.Name.View() < B.Name.View(); });
+			Report(FString::Format(
+				"{} {} -> {} ({} action(s))", renamed, ToDisplayText(map.MountPath), ToDisplayText(map.NewPath),
+				map.Entries.size()));
+			const bool bReordered = !std::is_sorted(
+				map.Read.Actions.begin(), map.Read.Actions.end(),
+				[] (const SLegacyInputMap::SAction& A, const SLegacyInputMap::SAction& B)
+			{
+				return A.Name.View() < B.Name.View();
+			});
 			if (bReordered)
 			{
-				Omitted.push_back({ FString::Format("  order     {}: its actions stood in another order; the document, and what reads it, has them by name",
-					ToDisplayText(map.MountPath)), std::nullopt });
+				Omitted.push_back({
+					FString::Format(
+						"  order     {}: its actions stood in another order; the document, and what reads it, has them by name",
+						ToDisplayText(map.MountPath)),
+					std::nullopt
+				});
 			}
 			std::vector<FString> overrides;
 			for (const SMapEntry& entry : map.Entries)
 			{
 				if (entry.Read->Kind != entry.ActionKind)
 				{
-					Report(FString::Format("  override  {}: '{}' is {} here and its action {} is {}: KindOverride: {}", ToDisplayText(map.MountPath), entry.Read->Name,
-						enum_::ToString(entry.Read->Kind), ToDisplayText(entry.ActionPath), enum_::ToString(entry.ActionKind), enum_::ToString(entry.Read->Kind)));
+					Report(FString::Format(
+						"  override  {}: '{}' is {} here and its action {} is {}: KindOverride: {}",
+						ToDisplayText(map.MountPath), entry.Read->Name, enum_::ToString(entry.Read->Kind),
+						ToDisplayText(entry.ActionPath), enum_::ToString(entry.ActionKind),
+						enum_::ToString(entry.Read->Kind)));
 					overrides.push_back(entry.Read->Name);
 				}
 			}
 			ReportOmitted(map, FString(), map.Read.Notes);
-			Report(MakeJson(map, "map").AddUInt("actions", map.Entries.size()).AddStringArray("overrides", overrides).AddBool("reordered", bReordered)
+			Report(MakeJson(map, "map")
+				.AddUInt("actions", map.Entries.size())
+				.AddStringArray("overrides", overrides)
+				.AddBool("reordered", bReordered)
 				.AddBool("dryRun", Context.bDryRun));
 		}
 	}
@@ -1103,12 +1236,18 @@ private:
 		{
 			return true;   // an action is made only for a map that moves
 		}
-		std::vector<SAssetOpStep> hints = PlanHintRefreshes(*Context.Mounts, View(), Context.OwnMounts, records, newPaths, "moved input files", Out.Problems);
+		std::vector<SAssetOpStep> hints = PlanHintRefreshes(
+			*Context.Mounts, View(), Context.OwnMounts, records, newPaths, "moved input files", Out.Problems);
 		for (const SAssetOpStep& hint : hints)
 		{
-			Report(FString::Format("  {} {} (references to moved input files name their new paths)", Context.bDryRun ? FStringView("would refresh")
-				: FStringView("refreshed"), ToDisplayText(hint.Path)));
-			Report(json::CJsonObject().AddString("kind", "hints").AddString("step", Step).AddString("path", hint.Path).AddBool("dryRun", Context.bDryRun));
+			Report(FString::Format(
+				"  {} {} (references to moved input files name their new paths)",
+				Context.bDryRun ? FStringView("would refresh") : FStringView("refreshed"), ToDisplayText(hint.Path)));
+			Report(json::CJsonObject()
+				.AddString("kind", "hints")
+				.AddString("step", Step)
+				.AddString("path", hint.Path)
+				.AddBool("dryRun", Context.bDryRun));
 		}
 		const uint32 changed = static_cast<uint32>(planned.size() + Created.size() + hints.size());
 		if (Context.bDryRun)
@@ -1135,7 +1274,9 @@ private:
 		for (const SInputFile* file : planned)
 		{
 			moves.push_back({ .From = file->MountPath, .To = file->NewPath });
-			touched.insert(touched.end(), { file->MountPath, file->NewPath, GetMetaPath(file->MountPath), GetMetaPath(file->NewPath) });
+			touched.insert(
+				touched.end(),
+				{ file->MountPath, file->NewPath, GetMetaPath(file->MountPath), GetMetaPath(file->NewPath) });
 		}
 		SAssetOp op;
 		if (!PlanMoveAssets(*Context.Writer, moves, op, Out.Problems))
@@ -1155,12 +1296,15 @@ private:
 			FString text;
 			SDiagnostic error;
 			// The writer makes no folder, and a map may name an action in one that is not there.
-			const std::filesystem::path folder = Context.Mounts->FromMountPath(action.NewPath).value_or(std::filesystem::path()).parent_path();
+			const std::filesystem::path folder =
+				Context.Mounts->FromMountPath(action.NewPath).value_or(std::filesystem::path()).parent_path();
 			std::error_code ec;
 			std::filesystem::create_directories(folder, ec);
 			if (!EmitMeta(meta, text, &error) || ec)
 			{
-				Out.Error = FString::Format("{} cannot be made: {}", ToDisplayText(action.NewPath), ec ? FString(ec.message().c_str()) : error.Message);
+				Out.Error = FString::Format(
+					"{} cannot be made: {}", ToDisplayText(action.NewPath),
+					ec ? FString(ec.message().c_str()) : error.Message);
 				return false;
 			}
 			op.Steps.push_back(MakeWrite(GetMetaPath(action.NewPath), text, std::nullopt));
@@ -1193,11 +1337,11 @@ private:
 	std::vector<SActionFile> Actions;
 	std::vector<SMapFile> Maps;
 	std::map<SGuid, std::vector<FString>> Guids;   // of every mount's assets with a meta, whatever their kind: the files that have each
-	std::map<FString, SInputFile*> Claimed;   // the legacy files, by the folded path of the document each becomes
-	std::map<FString, SActionFile> Created;   // by folded document path
-	std::map<FString, FString> Folders;       // those of the actions made, as they are spelled, by folded path
-	std::vector<SReport> Reports;             // printed once they are true
-	std::vector<SReport> Omitted;             // printed before the op: what the documents do not keep of the old files
+	std::map<FString, SInputFile*> Claimed;        // the legacy files, by the folded path of the document each becomes
+	std::map<FString, SActionFile> Created;        // by folded document path
+	std::map<FString, FString> Folders;            // those of the actions made, as they are spelled, by folded path
+	std::vector<SReport> Reports;                  // printed once they are true
+	std::vector<SReport> Omitted;                  // printed before the op: what the documents do not keep of the old files
 };
 }
 

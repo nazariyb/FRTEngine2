@@ -42,10 +42,11 @@ constexpr FStringLiteral ModelRelative = "Моделі/Модель.gltf";
 constexpr FStringLiteral ModelPath = "/Project/Моделі/Модель.gltf";
 constexpr FStringLiteral ModelGuid = "3f6b2a1c9d8e47f0a1b2c3d4e5f60718";
 constexpr FStringLiteral BufferUri = "буфер%20моделі.bin";              // as the glTF writes it
-constexpr FStringLiteral DecodedRelative = "Моделі/буфер моделі.bin";    // its escapes decoded: where the exporter put it
+constexpr FStringLiteral DecodedRelative = "Моделі/буфер моделі.bin";   // its escapes decoded: where the exporter put it
 constexpr FStringLiteral DecodedPath = "/Project/Моделі/буфер моделі.bin";
-constexpr FStringLiteral WrittenRelative = "Моделі/буфер%20моделі.bin";  // the name as written: Translate's first try
+constexpr FStringLiteral WrittenRelative = "Моделі/буфер%20моделі.bin";   // the name as written: Translate's first try
 constexpr FStringLiteral WrittenPath = "/Project/Моделі/буфер%20моделі.bin";
+
 
 class GltfCompanionSpellingTest : public CModelProjectTest
 {
@@ -70,7 +71,8 @@ protected:
 		desc.Options.BuildWaitSeconds = 60.0;
 		SCookResult result = RunCook(desc);
 		OutManifest.clear();
-		const std::optional<FString> text = platform::ReadFileText(desc.OutputDir / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
+		const std::optional<FString> text = platform::ReadFileText(
+			desc.OutputDir / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
 		EXPECT_TRUE(text.has_value() || !result.bSucceeded) << "a cook that succeeded wrote no CookedSources.txt";
 		for (FStringView rest = text ? text->View() : FStringView(); !rest.IsEmpty();)
 		{
@@ -94,8 +96,11 @@ protected:
 			{
 				continue;
 			}
-			const FString path = FString::Format("/Project/{}", FString(platform::GetRelativePath(it->path(), content).value_or(FString())).Replace("\\", "/"));
-			if (!path.View().EndsWith(".meta") && std::find(CookedSources.begin(), CookedSources.end(), path) == CookedSources.end())
+			const FString path = FString::Format(
+				"/Project/{}",
+				FString(platform::GetRelativePath(it->path(), content).value_or(FString())).Replace("\\", "/"));
+			if (!path.View().EndsWith(".meta")
+				&& std::find(CookedSources.begin(), CookedSources.end(), path) == CookedSources.end())
 			{
 				raw.push_back(path);
 			}
@@ -126,7 +131,8 @@ TEST_F(GltfCompanionSpellingTest, ABufferThatAppearsAtTheOtherSpellingIsTheModel
 	WriteMeta(ModelRelative, ModelGuid);
 	WriteBytes(DecodedRelative, exportedBuffer);
 	StartRegistry();
-	ASSERT_EQ(ClassOf(DecodedPath), EFileClass::Companion) << "the premise: the decoded spelling holds the file Analyze picked";
+	ASSERT_EQ(ClassOf(DecodedPath), EFileClass::Companion)
+		<< "the premise: the decoded spelling holds the file Analyze picked";
 
 	CBuildService& service = MakeService();
 	const SAssetId64 mesh = IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel).View());
@@ -138,11 +144,13 @@ TEST_F(GltfCompanionSpellingTest, ABufferThatAppearsAtTheOtherSpellingIsTheModel
 	// The file at the name as written: the registry sees it (no Analyze of the model), and Translate reads it.
 	WriteBytes(WrittenRelative, writtenBuffer);
 	Rescan({ WrittenPath });
-	EXPECT_EQ(ClassOf(WrittenPath), EFileClass::Companion) << "a companion of the model, so the companion watch sees its edits";
+	EXPECT_EQ(ClassOf(WrittenPath), EFileClass::Companion)
+		<< "a companion of the model, so the companion watch sees its edits";
 	ASSERT_EQ(Build(service, mesh, &failure), EEnsureResult::Ready) << failure.CStr();
 	const std::vector<std::vector<uint8>> fromWritten = ValuesOf(service, mesh);
 	ASSERT_EQ(fromWritten.size(), 4u);
-	EXPECT_NE(fromWritten[1], fromDecoded[1]) << "the premise: Translate now reads the name as written, the other buffer";
+	EXPECT_NE(fromWritten[1], fromDecoded[1])
+		<< "the premise: Translate now reads the name as written, the other buffer";
 	EXPECT_EQ(service.GetCounters().Translated, 2u);
 	EndServices();
 
@@ -150,8 +158,11 @@ TEST_F(GltfCompanionSpellingTest, ABufferThatAppearsAtTheOtherSpellingIsTheModel
 	const SCookResult result = CookProject(manifest);
 	ASSERT_TRUE(result.bSucceeded) << (result.Problems.empty() ? FString() : result.Problems[0].Message).CStr();
 	std::vector<FString> expected { FString(ModelPath), FString(DecodedPath), FString(WrittenPath) };
-	std::sort(expected.begin(), expected.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
-	EXPECT_EQ(result.CookedSources, expected) << "the model and its buffer in both spellings, the one Translate read among them";
+	std::sort(
+		expected.begin(), expected.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	EXPECT_EQ(result.CookedSources, expected)
+		<< "the model and its buffer in both spellings, the one Translate read among them";
 	EXPECT_EQ(manifest, expected) << "CookedSources.txt, which the packager reads, lists the same";
 	EXPECT_EQ(RawCopied(manifest), std::vector<FString> {}) << "a package's raw copy of Content/ takes no model source";
 }
@@ -163,7 +174,8 @@ TEST_F(GltfCompanionSpellingTest, ABufferThatAppearsAtTheOtherSpellingIsTheModel
 // package's raw copy of Content/ ships the legacy material as a file the cook leaves out (nothing builds it) and
 // nothing of the model. At 4b348ba1 Analyze declared both spellings: the legacy material's row was a Companion, the
 // cook listed it, and the packager dropped it.
-TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisOtherSpellingIsNoCompanionAndThePackageShipsItsOwnWay)
+TEST_F(
+	GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisOtherSpellingIsNoCompanionAndThePackageShipsItsOwnWay)
 {
 	constexpr FStringLiteral BufferPath = "/Project/Моделі/Фарба%2Efrtmat.yml";
 	constexpr FStringLiteral MaterialPath = "/Project/Моделі/Фарба.frtmat.yml";
@@ -182,10 +194,13 @@ TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisOtherSpellin
 	const SCookResult result = CookProject(manifest);
 	ASSERT_TRUE(result.bSucceeded) << (result.Problems.empty() ? FString() : result.Problems[0].Message).CStr();
 	std::vector<FString> expected { FString(ModelPath), FString(BufferPath) };
-	std::sort(expected.begin(), expected.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		expected.begin(), expected.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	EXPECT_EQ(result.CookedSources, expected) << "the model and the buffer Translate read, not the legacy material";
 	EXPECT_EQ(manifest, expected) << "CookedSources.txt, which the packager reads, lists the same";
-	EXPECT_EQ(RawCopied(manifest), std::vector<FString> { FString(MaterialPath) }) << "a package ships the legacy material raw and no model source";
+	EXPECT_EQ(RawCopied(manifest), std::vector<FString> { FString(MaterialPath) })
+		<< "a package ships the legacy material raw and no model source";
 }
 
 // The review of that fix (xf1-refix-1): the same files, arriving in the other order. The .gltf and the legacy material
@@ -197,7 +212,9 @@ TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisOtherSpellin
 // its record, CookedSources.txt lists the model and the buffer, and the legacy material ships by its own record's rule.
 // At 9d39aa49 Analyze declared the picked spelling with no claim check: the legacy material's row was a Companion until
 // the .gltf changed, the cook listed it, and the packager dropped it.
-TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisPickedSpellingIsNoCompanionWhicheverOrderTheFilesArriveIn)
+TEST_F(
+	GltfCompanionSpellingTest,
+	AFileAnImporterClaimsAtABufferUrisPickedSpellingIsNoCompanionWhicheverOrderTheFilesArriveIn)
 {
 	constexpr FStringLiteral BufferRelative = "Моделі/Фарба%2Efrtmat.yml";
 	constexpr FStringLiteral BufferPath = "/Project/Моделі/Фарба%2Efrtmat.yml";
@@ -211,7 +228,8 @@ TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisPickedSpelli
 	WriteMeta(ModelRelative, ModelGuid);
 	WriteContent("Моделі/Фарба.frtmat.yml", "albedo: [1, 0, 0]\n");
 	StartRegistry();
-	EXPECT_EQ(ClassOf(MaterialPath), EFileClass::Asset) << "the spelling Analyze picked is a legacy material of its own, no companion";
+	EXPECT_EQ(ClassOf(MaterialPath), EFileClass::Asset)
+		<< "the spelling Analyze picked is a legacy material of its own, no companion";
 	EXPECT_TRUE(IdOf(MaterialPath).IsValid()) << "it keeps its record";
 
 	// The buffer at the name as written: the registry sees it, and the model is not analyzed again.
@@ -224,8 +242,11 @@ TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisPickedSpelli
 	const SCookResult result = CookProject(manifest);
 	ASSERT_TRUE(result.bSucceeded) << (result.Problems.empty() ? FString() : result.Problems[0].Message).CStr();
 	std::vector<FString> expected { FString(ModelPath), FString(BufferPath) };
-	std::sort(expected.begin(), expected.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	std::sort(
+		expected.begin(), expected.end(),
+		[] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	EXPECT_EQ(result.CookedSources, expected) << "the model and the buffer Translate read, not the legacy material";
 	EXPECT_EQ(manifest, expected) << "CookedSources.txt, which the packager reads, lists the same";
-	EXPECT_EQ(RawCopied(manifest), std::vector<FString> { FString(MaterialPath) }) << "a package ships the legacy material raw and no model source";
+	EXPECT_EQ(RawCopied(manifest), std::vector<FString> { FString(MaterialPath) })
+		<< "a package ships the legacy material raw and no model source";
 }

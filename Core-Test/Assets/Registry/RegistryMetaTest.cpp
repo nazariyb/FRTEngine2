@@ -59,7 +59,10 @@ SGuid MakeGuid (FStringView Text)
 std::vector<uint8> MakePng (uint32 Size)
 {
 	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	const auto u32 = [&] (uint32 Value)
+	{
+		png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) });
+	};
 	u32(13u);
 	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
 	u32(Size);
@@ -81,6 +84,7 @@ FString MetaText (FStringView Guid, FStringView Rest = {})
 	return FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest);
 }
 
+
 class CMetaTree : public CRulesTree
 {
 public:
@@ -94,12 +98,15 @@ public:
 		frt::test::rules::MakeDirectories(path.parent_path());
 		ASSERT_TRUE(platform::WriteFileBytes(path, MakePng(4u)));
 	}
+
 	void WriteMeta (FStringView Relative, FStringView Text) const { WriteProjectContent(GetMetaPath(Relative), Text); }
+
 	void Remove (FStringView Relative) const
 	{
 		std::error_code ec;
 		std::filesystem::remove(Tree.ProjectContent() / Relative.ToPath(), ec);
 	}
+
 	void Rename (FStringView From, FStringView To) const
 	{
 		std::error_code ec;
@@ -107,8 +114,13 @@ public:
 		std::filesystem::rename(Tree.ProjectContent() / From.ToPath(), Tree.ProjectContent() / To.ToPath(), ec);
 		ASSERT_FALSE(ec) << ec.message();
 	}
-	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const { return std::make_shared<const CMountTable>(Resolve()); }
+
+	[[nodiscard]] std::shared_ptr<const CMountTable> Mounts () const
+	{
+		return std::make_shared<const CMountTable>(Resolve());
+	}
 };
+
 
 jobs::SWorkerPoolDesc MakePoolDesc ()
 {
@@ -118,7 +130,10 @@ jobs::SWorkerPoolDesc MakePoolDesc ()
 	return desc;
 }
 
-std::unique_ptr<CAssetRegistry> Open (jobs::CWorkerPool& Pool, std::shared_ptr<const CMountTable> Mounts, bool bWriter = false)
+std::unique_ptr<CAssetRegistry> Open (
+	jobs::CWorkerPool& Pool,
+	std::shared_ptr<const CMountTable> Mounts,
+	bool bWriter = false)
 {
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::move(Mounts);
@@ -213,10 +228,15 @@ TEST(RegistryMeta, AFileWithAMetaTakesItsGuidAndAMetaRowThatNoCountOrDumpLineSho
 
 	const FString dump = DumpOf(view);
 	const size_t pngSize = MakePng(4u).size();
-	EXPECT_TRUE(dump.View().Contains(FString::Format("  file /Project/Textures/Камінь.png Asset size={} meta=Paired\n    record guid={} type=frt.Texture",
-		pngSize, GuidA).View())) << dump.CStr();
+	EXPECT_TRUE(dump.View().Contains(
+		FString::Format(
+			"  file /Project/Textures/Камінь.png Asset size={} meta=Paired\n    record guid={} type=frt.Texture",
+			pngSize, GuidA).View()))
+		<< dump.CStr();
 	EXPECT_TRUE(dump.View().Contains(FStringView("    labels authored:Rock\n"))) << dump.CStr();
-	EXPECT_TRUE(dump.View().Contains(FString::Format("  file /Project/Textures/Трава.png Asset size={}\n    record type=frt.Texture", pngSize).View()))
+	EXPECT_TRUE(dump.View().Contains(
+		FString::Format("  file /Project/Textures/Трава.png Asset size={}\n    record type=frt.Texture", pngSize)
+			.View()))
 		<< dump.CStr();
 	EXPECT_FALSE(dump.View().Contains(FStringView(".meta"))) << "no meta has a line: " << dump.CStr();
 	uint32 guids = 0u;
@@ -229,8 +249,10 @@ TEST(RegistryMeta, AFileWithAMetaTakesItsGuidAndAMetaRowThatNoCountOrDumpLineSho
 		EXPECT_FALSE(path.EndsWith(FStringView(".meta"))) << FString(Line).CStr();
 		if (path == FStringView("/Project/Textures/Камінь.png"))
 		{
-			EXPECT_EQ(tree.Find(kind == FStringView("file") ? "meta" : "guid").AsText().value_or(FStringView()),
-				kind == FStringView("file") ? FStringView("Paired") : GuidA.View()) << FString(Line).CStr();
+			EXPECT_EQ(
+				tree.Find(kind == FStringView("file") ? "meta" : "guid").AsText().value_or(FStringView()),
+				kind == FStringView("file") ? FStringView("Paired") : GuidA.View())
+				<< FString(Line).CStr();
 			guids += kind == FStringView("record") ? 1u : 0u;
 		}
 		if (path == FStringView("/Project/Textures/Трава.png"))
@@ -279,8 +301,10 @@ TEST(RegistryMeta, AWarmStartOpensNoMetaAndAMetaEditIsReEvaluatedWithoutAnalyze)
 	// Another GUID in the meta: the record takes it, in memory; the old id answers nothing, and to a listener the old
 	// id went and the new one came (never a Modified of an id it never saw added).
 	std::vector<SAssetChangeSet> changes;
-	const SDelegateHandle handle = registry->OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
-	tree.WriteMeta("Textures/Камінь.png", MetaText(GuidC, "# the GUID was edited by hand\nLabels:\n  - Rock\nCook: Never\n"));
+	const SDelegateHandle handle =
+		registry->OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
+	tree.WriteMeta(
+		"Textures/Камінь.png", MetaText(GuidC, "# the GUID was edited by hand\nLabels:\n  - Rock\nCook: Never\n"));
 	ASSERT_TRUE(registry->ScanPathsSynchronous(folder, 30.0));
 	registry->OnAssetsChanged().Remove(handle);
 	EXPECT_EQ(PathOf(registry->Live(), GuidC), "/Project/Textures/Камінь.png");
@@ -327,8 +351,11 @@ TEST(RegistryMeta, AWarmStartOpensNoMetaAndAMetaEditIsReEvaluatedWithoutAnalyze)
 	EXPECT_EQ(grass->MetaState, EMetaState::Broken);
 	EXPECT_EQ(grass->Guid, MakeProvisionalGuid("/Project/Textures/Трава.png"));
 	const FString broken = DumpOf(registry->Live());
-	EXPECT_TRUE(broken.View().Contains(FString::Format("  file /Project/Textures/Трава.png Asset size={} meta=Broken\n    record type=frt.Texture",
-		MakePng(4u).size()).View())) << broken.CStr();
+	EXPECT_TRUE(broken.View().Contains(
+		FString::Format(
+			"  file /Project/Textures/Трава.png Asset size={} meta=Broken\n    record type=frt.Texture",
+			MakePng(4u).size()).View()))
+		<< broken.CStr();
 	EXPECT_TRUE(broken.View().Contains(FString::Format("record guid={}", GuidB).View())) << broken.CStr();
 	uint32 guids = 0u;
 	registry->Live().DumpJson([&] (FStringView Line)
@@ -366,8 +393,12 @@ TEST(RegistryMeta, AConflictBetweenTwoGuidLinesKeepsTheRecordsOwnGuidWhicheverSi
 	tree.WritePng("Textures/Лого.png");
 	tree.WriteMeta("Textures/Лого.png", MetaText(GuidB));
 	tree.WriteProjectContent("Models/Box.gltf", R"({"asset":{"version":"2.0"},"materials":[{"name":"Skin"}]})");
-	tree.WriteMeta("Models/Box.gltf", MetaText(GuidC, "SubAssets:\n  Remap:\n    \"material:Skin\": { $asset: "
-		+ FString(GuidB) + ", path: /Project/Textures/Лого.png }\n"));
+	tree.WriteMeta(
+		"Models/Box.gltf",
+		MetaText(
+			GuidC,
+			"SubAssets:\n  Remap:\n    \"material:Skin\": { $asset: " + FString(GuidB)
+				+ ", path: /Project/Textures/Лого.png }\n"));
 	jobs::CWorkerPool pool(MakePoolDesc());
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
 	const SGuid b = MakeGuid(GuidB);
@@ -391,7 +422,8 @@ TEST(RegistryMeta, AConflictBetweenTwoGuidLinesKeepsTheRecordsOwnGuidWhicheverSi
 
 	const auto conflict = [] (FStringView First, FStringView Second)
 	{
-		return FString::Format("FormatVersion: 1\n<<<<<<< HEAD\nGuid: {}\n=======\nGuid: {}\n>>>>>>> local\n", First, Second);
+		return FString::Format(
+			"FormatVersion: 1\n<<<<<<< HEAD\nGuid: {}\n=======\nGuid: {}\n>>>>>>> local\n", First, Second);
 	};
 	const std::vector<FString> folder = { "/Project/Textures" };
 	const uint64 before = registry->GetRevision();
@@ -401,7 +433,11 @@ TEST(RegistryMeta, AConflictBetweenTwoGuidLinesKeepsTheRecordsOwnGuidWhicheverSi
 		FStringView Second;
 		bool bSourceToo;
 	};
-	const SStep steps[] = { SStep { GuidA, GuidB, false }, SStep { GuidB, GuidA, false }, SStep { GuidA, GuidB, true } };
+	const SStep steps[] = {
+		SStep { GuidA, GuidB, false },
+		SStep { GuidB, GuidA, false },
+		SStep { GuidA, GuidB, true }
+	};
 	for (const SStep& step : steps)
 	{
 		if (step.bSourceToo)
@@ -423,7 +459,8 @@ TEST(RegistryMeta, AConflictBetweenTwoGuidLinesKeepsTheRecordsOwnGuidWhicheverSi
 	EXPECT_GE(registry->GetCounters().Analyzed, 1u) << "the last step analyzed the image";
 	EXPECT_TRUE(registry->ForEachChangeSince(before, [&] (const SRecordChange& Change)
 	{
-		EXPECT_FALSE(Change.Kind == ERecordChange::Added || Change.Kind == ERecordChange::Removed) << Change.MountPath.CStr();
+		EXPECT_FALSE(Change.Kind == ERecordChange::Added || Change.Kind == ERecordChange::Removed)
+			<< Change.MountPath.CStr();
 	}));
 
 	// Neither side names the record's GUID (D, edited in by hand before): the first salvaged one replaces it.
@@ -476,12 +513,14 @@ TEST(RegistryMeta, TwoRecordsWithOneGuidAnswerForTheSmallestPathAndAMoveWithItsM
 	tree.WriteMeta("Textures/a.png", MetaText(GuidA));
 	jobs::CWorkerPool pool(MakePoolDesc());
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Mounts());
-	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Textures/a.png") << "the smallest folded path, not the first row";
+	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Textures/a.png")
+		<< "the smallest folded path, not the first row";
 	EXPECT_EQ(GuidAt(registry->Live(), "/Project/Textures/B.png"), MakeGuid(GuidA)) << "both records are kept";
 	EXPECT_TRUE(ProblemsOf(registry->Live(), Meta003).empty()) << "no lifecycle, no META problems";
 
 	std::vector<SAssetChangeSet> changes;
-	const SDelegateHandle handle = registry->OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
+	const SDelegateHandle handle =
+		registry->OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { changes.push_back(Changes); });
 	const uint64 before = registry->GetRevision();
 	tree.Remove("Textures/a.png");
 	tree.Remove("Textures/a.png.meta");
@@ -566,8 +605,10 @@ TEST(RegistryMeta, AMoveIsAnIdThatLeftAPathAndHoldsAnotherAtTheEndOfTheWindow)
 	{
 		// A rename with its meta, in one commit and then edited: one Moved and the edit.
 		SAssetChangeSet set;
-		const std::vector<SRecordChange> window = { change(1u, Removed, id, "/Project/B.png"), change(1u, Added, id, "/Project/C.png"),
-			change(2u, Modified, id, "/Project/C.png"), change(2u, Added, other, "/Project/D.png") };
+		const std::vector<SRecordChange> window = {
+			change(1u, Removed, id, "/Project/B.png"), change(1u, Added, id, "/Project/C.png"),
+			change(2u, Modified, id, "/Project/C.png"), change(2u, Added, other, "/Project/D.png")
+		};
 		AddRecordChanges(window, set);
 		EXPECT_EQ(paths(set.Moved), FPaths { "/Project/C.png" });
 		EXPECT_EQ(paths(set.Modified), FPaths { "/Project/C.png" });
@@ -577,7 +618,9 @@ TEST(RegistryMeta, AMoveIsAnIdThatLeftAPathAndHoldsAnotherAtTheEndOfTheWindow)
 	{
 		// A copy with its meta (both records hold the id) deleted again: no move to a path that is gone.
 		SAssetChangeSet set;
-		const std::vector<SRecordChange> window = { change(1u, Added, id, "/Project/Copy.png"), change(2u, Removed, id, "/Project/Copy.png") };
+		const std::vector<SRecordChange> window = {
+			change(1u, Added, id, "/Project/Copy.png"), change(2u, Removed, id, "/Project/Copy.png")
+		};
 		AddRecordChanges(window, set);
 		EXPECT_TRUE(set.Moved.empty());
 		EXPECT_EQ(paths(set.Added), FPaths { "/Project/Copy.png" });
@@ -586,8 +629,10 @@ TEST(RegistryMeta, AMoveIsAnIdThatLeftAPathAndHoldsAnotherAtTheEndOfTheWindow)
 	{
 		// A -> B -> A: the id is where it was.
 		SAssetChangeSet set;
-		const std::vector<SRecordChange> window = { change(1u, Removed, id, "/Project/A.png"), change(1u, Added, id, "/Project/B.png"),
-			change(2u, Removed, id, "/Project/B.png"), change(2u, Added, id, "/Project/A.png") };
+		const std::vector<SRecordChange> window = {
+			change(1u, Removed, id, "/Project/A.png"), change(1u, Added, id, "/Project/B.png"),
+			change(2u, Removed, id, "/Project/B.png"), change(2u, Added, id, "/Project/A.png")
+		};
 		AddRecordChanges(window, set);
 		EXPECT_TRUE(set.Moved.empty());
 		EXPECT_EQ(paths(set.Added), (FPaths { "/Project/B.png", "/Project/A.png" }));
@@ -596,7 +641,9 @@ TEST(RegistryMeta, AMoveIsAnIdThatLeftAPathAndHoldsAnotherAtTheEndOfTheWindow)
 	{
 		// A file deleted and created again at its path (a metaless one keeps its path-derived id): no move.
 		SAssetChangeSet set;
-		const std::vector<SRecordChange> window = { change(1u, Removed, id, "/Project/A.png"), change(2u, Added, id, "/Project/A.png") };
+		const std::vector<SRecordChange> window = {
+			change(1u, Removed, id, "/Project/A.png"), change(2u, Added, id, "/Project/A.png")
+		};
 		AddRecordChanges(window, set);
 		EXPECT_TRUE(set.Moved.empty());
 		EXPECT_EQ(paths(set.Removed), FPaths { "/Project/A.png" });
@@ -605,7 +652,9 @@ TEST(RegistryMeta, AMoveIsAnIdThatLeftAPathAndHoldsAnotherAtTheEndOfTheWindow)
 	{
 		// A copy with its meta, then the original deleted: the asset ends at the copy's path, one Moved.
 		SAssetChangeSet set;
-		const std::vector<SRecordChange> window = { change(1u, Added, id, "/Project/Copy.png"), change(2u, Removed, id, "/Project/A.png") };
+		const std::vector<SRecordChange> window = {
+			change(1u, Added, id, "/Project/Copy.png"), change(2u, Removed, id, "/Project/A.png")
+		};
 		AddRecordChanges(window, set);
 		EXPECT_EQ(paths(set.Moved), FPaths { "/Project/Copy.png" });
 		EXPECT_TRUE(set.Added.empty());
@@ -614,8 +663,10 @@ TEST(RegistryMeta, AMoveIsAnIdThatLeftAPathAndHoldsAnotherAtTheEndOfTheWindow)
 	{
 		// Two metas swapped (each record re-GUIDed in place): each id moved to the other path.
 		SAssetChangeSet set;
-		const std::vector<SRecordChange> window = { change(1u, Removed, id, "/Project/A.png"), change(1u, Added, other, "/Project/A.png"),
-			change(1u, Removed, other, "/Project/B.png"), change(1u, Added, id, "/Project/B.png") };
+		const std::vector<SRecordChange> window = {
+			change(1u, Removed, id, "/Project/A.png"), change(1u, Added, other, "/Project/A.png"),
+			change(1u, Removed, other, "/Project/B.png"), change(1u, Added, id, "/Project/B.png")
+		};
 		AddRecordChanges(window, set);
 		ASSERT_EQ(set.Moved.size(), 2u);
 		EXPECT_EQ(set.Moved[0].Id, other);
@@ -634,7 +685,9 @@ TEST(RegistryMeta, SubAssetsRenamesKeepAnIdAndRemapsAddAnEdgeToTheExternalAsset)
 	tree.WriteMeta("Materials/Шкіра.png", MetaText(GuidA));
 	// Body draws Skin, so Assimp imports it and the model uses the Remap's target in its place (a Remap of a material the
 	// model does not import pins nothing: its edge is Declared alone, M9a's G1 amendment as refixed).
-	tree.WriteProjectContent("Models/Box.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+	tree.WriteProjectContent(
+		"Models/Box.gltf",
+		R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
 		R"("meshes":[{"name":"Body","primitives":[{"attributes":{},"material":0}]}],"materials":[{"name":"Skin"}]})");
 	const FString subAssets =
 		"SubAssets:\n"
@@ -720,7 +773,9 @@ TEST(RegistryMeta, TheStoreAnswersForTheSmallestPathOfAGuidAndForgetsAReplacedOn
 		Delta.FileUpserts.push_back(MakeFile(Path));
 		SRecordUpsert record = MakeRecord(Path);
 		record.Guid = Guid;
-		record.SubEntries.push_back(SSubEntryDecl { "image:Шар", MakeSubId("image:Шар"), reflect::core_types::Get().Texture, ERecordFlags::None, {} });
+		record.SubEntries.push_back(SSubEntryDecl {
+			"image:Шар", MakeSubId("image:Шар"), reflect::core_types::Get().Texture, ERecordFlags::None, {}
+		});
 		record.AuthoredLabels = { "Rock" };
 		record.RuleLabels = { "Environment" };
 		Delta.RecordUpserts.push_back(std::move(record));
@@ -742,7 +797,8 @@ TEST(RegistryMeta, TheStoreAnswersForTheSmallestPathOfAGuidAndForgetsAReplacedOn
 	texture(copy, "/Project/T/b.png", guid);
 	copy.FileUpserts.push_back(MakeFile("/Project/T/Камінь.png.meta", 60u, EFileClass::Meta));
 	copy.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	SRecordUpsert material =
+		MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	SEdgeDecl edge;
 	edge.Target = SAssetId { guid, 0u };
 	edge.Flags = EDepFlags::Schemaless;
@@ -761,7 +817,9 @@ TEST(RegistryMeta, TheStoreAnswersForTheSmallestPathOfAGuidAndForgetsAReplacedOn
 	EXPECT_EQ(edges[0].To, FindRecord(view, "/Project/T/b.png"));
 	EXPECT_TRUE(GetDiagnostics(view, FindRecord(view, "/Project/M/m.frtmat.yml"), Path001).empty());
 	std::vector<std::pair<FString, bool>> labels;
-	view.ForEachLabel(FindRecord(view, "/Project/T/b.png"), [&] (FStringView Label, bool bRule) { labels.emplace_back(FString(Label), bRule); });
+	view.ForEachLabel(
+		FindRecord(view, "/Project/T/b.png"),
+		[&] (FStringView Label, bool bRule) { labels.emplace_back(FString(Label), bRule); });
 	EXPECT_EQ(labels, (std::vector<std::pair<FString, bool>> { { "Rock", false }, { "Environment", true } }));
 	const std::optional<SStoredFile> meta = FindStoredFile(view, "/Project/T/Камінь.png.meta");
 	ASSERT_TRUE(meta.has_value());
@@ -773,20 +831,27 @@ TEST(RegistryMeta, TheStoreAnswersForTheSmallestPathOfAGuidAndForgetsAReplacedOn
 	gone.FileRemoves = { "/Project/T/b.png", "/Project/T/Камінь.png.meta" };
 	store.Commit(std::move(gone));
 	EXPECT_EQ(PathOf(store.Live(), GuidA), "/Project/T/Zebra.png");
-	EXPECT_EQ(GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].To, FindRecord(store.Live(), "/Project/T/Zebra.png"));
+	EXPECT_EQ(
+		GetDependencies(store.Live(), FindRecord(store.Live(), "/Project/M/m.frtmat.yml"))[0].To,
+		FindRecord(store.Live(), "/Project/T/Zebra.png"));
 	EXPECT_EQ(store.Live().GetMetaFileCount(), 0u);
 }
 
 
 // ---------------- E4b: what a meta gives beside its GUID, and what a removal leaves ----------------
 
+
 namespace
 {
 FString RedirectingMeta ()
 {
-	return MetaText(GuidA, FString::Format("Labels:\n  - Rock\nAliases:\n  - {}\nFormerPaths:\n  - /Project/Textures/Старий.png\n", GuidB));
+	return MetaText(
+		GuidA,
+		FString::Format(
+			"Labels:\n  - Rock\nAliases:\n  - {}\nFormerPaths:\n  - /Project/Textures/Старий.png\n", GuidB));
 }
 }
+
 
 TEST(RegistryMeta, AMetasAliasesAndFormerPathsResolveAndItsBytesAreKeptInMetas)
 {
@@ -811,16 +876,21 @@ TEST(RegistryMeta, AMetasAliasesAndFormerPathsResolveAndItsBytesAreKeptInMetas)
 	ASSERT_TRUE(copy.has_value());
 	std::vector<uint8> bytes;
 	ASSERT_TRUE(view.ReadMetaCopyBytes(*copy, bytes));
-	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), RedirectingMeta().View());
+	EXPECT_EQ(
+		FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())),
+		RedirectingMeta().View());
 	EXPECT_EQ(copy->Hash, HashMetaBytes(RedirectingMeta()));
 	EXPECT_EQ(copy->SourcePath, "/Project/Textures/Камінь.png");
 	EXPECT_EQ(view.GetMetaCopyCount(), 1u) << "a file without a meta has no copy";
 
 	const FString dump = DumpOf(view);
-	EXPECT_TRUE(dump.View().Contains(FString::Format("    alias {{{}}}\n    formerpath /Project/Textures/Старий.png\n", GuidB).View())) << dump.CStr();
+	EXPECT_TRUE(dump.View().Contains(
+		FString::Format("    alias {{{}}}\n    formerpath /Project/Textures/Старий.png\n", GuidB).View()))
+		<< dump.CStr();
 	std::vector<SRecordId> pending;
 	EXPECT_EQ(view.RunText("is:pending-meta", pending).value_or(0u), 1u);
-	EXPECT_EQ(pending, std::vector<SRecordId> { view.FindByPath("/Project/Textures/Трава.png").value_or(SRecordId {}) }) << "only Трава.png has no meta";
+	EXPECT_EQ(pending, std::vector<SRecordId> { view.FindByPath("/Project/Textures/Трава.png").value_or(SRecordId {}) })
+		<< "only Трава.png has no meta";
 	registry->ShutDown();
 }
 
@@ -895,7 +965,8 @@ TEST(RegistryMeta, ARemovedCopyOfAGuidAnotherFileHoldsLeavesNoTombstoneAndKeepsT
 	ASSERT_TRUE(registry->ScanPathsSynchronous(std::vector<FString> { "/Project/Textures" }, 30.0));
 	EXPECT_FALSE(registry->Live().FindByPath("/Project/Textures/Excluded/Копія.png").has_value());
 	EXPECT_EQ(PathOf(registry->Live(), GuidA), "/Project/Textures/Камінь.png");
-	EXPECT_TRUE(registry->Live().FindMetaCopy(MakeGuid(GuidA)).has_value()) << "/Project/Textures/Камінь.png still holds the GUID";
+	EXPECT_TRUE(registry->Live().FindMetaCopy(MakeGuid(GuidA)).has_value())
+		<< "/Project/Textures/Камінь.png still holds the GUID";
 	EXPECT_EQ(registry->Live().GetTombstoneCount(), 0u);
 	registry->ShutDown();
 }
@@ -905,8 +976,10 @@ TEST(RegistryMeta, ARemovedCopyOfAGuidAnotherFileHoldsLeavesNoTombstoneAndKeepsT
 TEST(RegistryMeta, BothCopiesOfAGuidRemovedInOnePassLeaveOneTombstoneAndNoCopy)
 {
 	CMetaTree tree("Двійники");
-	for (const FStringView name : { FStringView("Textures/Камінь.png"), FStringView("Textures/Копія.png"), FStringView("Textures/Пара/Камінь.png"),
-		FStringView("Textures/Пара/Копія.png") })
+	for (const FStringView name : {
+		FStringView("Textures/Камінь.png"), FStringView("Textures/Копія.png"), FStringView("Textures/Пара/Камінь.png"),
+		FStringView("Textures/Пара/Копія.png")
+	})
 	{
 		tree.WritePng(name);
 	}
@@ -962,7 +1035,8 @@ TEST(RegistryMeta, AReEvaluationTakesAnUnchangedMetaFromItsCopyAndAWarmStartKeep
 	EXPECT_TRUE(registry->Live().Find(SAssetId { MakeGuid(GuidB), 0u }, &bRedirected).has_value() && bRedirected);
 
 	// A rule edit re-evaluates the folder in memory: the meta's values come from its copy, never the disk.
-	tree.WriteProjectContent("Textures/Assets.yml", "FormatVersion: 1\nRules:\n  - { Match: \"**/*.png\", Labels: [ Stone ] }\n");
+	tree.WriteProjectContent(
+		"Textures/Assets.yml", "FormatVersion: 1\nRules:\n  - { Match: \"**/*.png\", Labels: [ Stone ] }\n");
 	const std::vector<FString> folder = { "/Project/Textures" };
 	ASSERT_TRUE(registry->ScanPathsSynchronous(folder, 30.0));
 	EXPECT_GE(registry->GetCounters().ReEvaluated, 1u);
@@ -978,24 +1052,28 @@ TEST(RegistryMeta, AReEvaluationTakesAnUnchangedMetaFromItsCopyAndAWarmStartKeep
 	EXPECT_EQ(registry->GetCounters().MetasRead, 1u);
 	EXPECT_FALSE(registry->Live().Find(SAssetId { MakeGuid(GuidB), 0u }).has_value());
 	EXPECT_FALSE(registry->Live().FindByPath("/Project/Textures/Старий.png").has_value());
-	EXPECT_EQ(registry->Live().FindMetaCopy(MakeGuid(GuidA))->Hash, HashMetaBytes(MetaText(GuidA, "Labels:\n  - Rock\n")));
+	EXPECT_EQ(
+		registry->Live().FindMetaCopy(MakeGuid(GuidA))->Hash, HashMetaBytes(MetaText(GuidA, "Labels:\n  - Rock\n")));
 	registry->ShutDown();
 }
 
 
 // ---------------- F3: what a Broken or lost meta leaves a record ----------------
 
+
 namespace
 {
 // A conflict inside a meta's Labels (one Guid: line, salvaged), its Rest kept below.
 FString ConflictedMeta (FStringView Guid, FStringView Rest)
 {
-	return MetaText(Guid, FString::Format("<<<<<<< HEAD\nLabels:\n  - Ours\n=======\nLabels:\n  - Theirs\n>>>>>>> theirs\n{}",
-		Rest));
+	return MetaText(
+		Guid,
+		FString::Format("<<<<<<< HEAD\nLabels:\n  - Ours\n=======\nLabels:\n  - Theirs\n>>>>>>> theirs\n{}", Rest));
 }
 
 constexpr FStringView BoxJson = R"({"asset":{"version":"2.0"},"meshes":[{"name":"Body","primitives":[]}]})";
 }
+
 
 /**
  * A meta broken by a merge (§4.6: never overwritten, import blocked until fixed) keeps what its last good meta gave
@@ -1021,7 +1099,9 @@ TEST(RegistryMeta, ABrokenMetaKeepsTheValuesOfItsLastGoodCopy)
 	const auto expectKept = [&] (FStringView Context)
 	{
 		const CRegistryView& view = registry->Live();
-		const FStringView paths[] = { "/Project/Textures/Камінь.png", "/Project/Notes/дані.bin", "/Project/Models/Box.gltf" };
+		const FStringView paths[] = {
+			"/Project/Textures/Камінь.png", "/Project/Notes/дані.bin", "/Project/Models/Box.gltf"
+		};
 		for (const FStringView path : paths)
 		{
 			const FString where = FString::Format("{}, {}", path, Context);
@@ -1032,14 +1112,17 @@ TEST(RegistryMeta, ABrokenMetaKeepsTheValuesOfItsLastGoodCopy)
 		}
 		const FString dump = DumpOf(view);
 		EXPECT_TRUE(dump.View().Contains(FStringView("cook=Never"))) << Context.GetData() << "\n" << dump.CStr();
-		EXPECT_TRUE(dump.View().Contains(FStringView("labels authored:Rock\n"))) << Context.GetData() << "\n" << dump.CStr();
+		EXPECT_TRUE(dump.View().Contains(FStringView("labels authored:Rock\n"))) << Context.GetData() << "\n"
+			<< dump.CStr();
 		EXPECT_FALSE(dump.View().Contains(FStringView("Ours"))) << Context.GetData() << "\n" << dump.CStr();
-		EXPECT_EQ(FindStoredFile(view, "/Project/Notes/дані.bin")->Type, reflect::core_types::Get().Raw) << Context.GetData();
+		EXPECT_EQ(FindStoredFile(view, "/Project/Notes/дані.bin")->Type, reflect::core_types::Get().Raw)
+			<< Context.GetData();
 		const std::optional<SAssetData> torso = FindById(view, SAssetId { box, MakeSubId("mesh:Torso") });
 		ASSERT_TRUE(torso.has_value()) << Context.GetData() << "\n" << dump.CStr();
 		EXPECT_EQ(torso->Name, "mesh:Body");
 		bool bRedirected = false;
-		EXPECT_EQ(view.Find(SAssetId { box, MakeSubId("mesh:Body") }, &bRedirected), std::optional<SRecordId>(torso->Record))
+		EXPECT_EQ(
+			view.Find(SAssetId { box, MakeSubId("mesh:Body") }, &bRedirected), std::optional<SRecordId>(torso->Record))
 			<< Context.GetData();
 		EXPECT_TRUE(bRedirected) << Context.GetData();
 	};
@@ -1055,7 +1138,8 @@ TEST(RegistryMeta, ABrokenMetaKeepsTheValuesOfItsLastGoodCopy)
 	EXPECT_EQ(DumpOf(registry->Live()), before.Replace("meta=Paired", "meta=Broken")) << "only the meta state differs";
 
 	// The model changes while its meta is broken: analyzed again with its last good meta's SubAssets.
-	tree.WriteProjectContent("Models/Box.gltf",
+	tree.WriteProjectContent(
+		"Models/Box.gltf",
 		R"({"asset":{"version":"2.0"},"meshes":[{"name":"Body","primitives":[]},{"name":"Lid","primitives":[]}]})");
 	ASSERT_TRUE(registry->ScanPathsSynchronous(root, 30.0));
 	EXPECT_EQ(registry->GetCounters().Analyzed, analyzed + 1u);
@@ -1127,8 +1211,8 @@ TEST(RegistryMeta, ALostMetasValuesComeFromItsCopyWhenItsFileIsWorkedOn)
 	ASSERT_TRUE(registry->ScanPathsSynchronous(folder, 30.0));
 	ASSERT_EQ(GuidAt(registry->Live(), path), MakeGuid(GuidA));
 
-	tree.WriteProjectContent("Notes/Assets.yml",
-		"FormatVersion: 1\nRules:\n  - { Match: \"**/*.bin\", Labels: [ Stone ] }\n");
+	tree.WriteProjectContent(
+		"Notes/Assets.yml", "FormatVersion: 1\nRules:\n  - { Match: \"**/*.bin\", Labels: [ Stone ] }\n");
 	ASSERT_TRUE(registry->ScanPathsSynchronous(folder, 30.0));
 	EXPECT_EQ(GuidAt(registry->Live(), path), MakeGuid(GuidA)) << "the pin still claims it";
 	const FString relabelled = DumpOf(registry->Live());

@@ -37,7 +37,14 @@
  */
 namespace frt::test::documents
 {
-enum class ERarity : uint8 { Common, Rare, Epic, Legendary };
+enum class ERarity : uint8
+{
+	Common,
+	Rare,
+	Epic,
+	Legendary
+};
+
 
 struct SStats
 {
@@ -45,13 +52,16 @@ struct SStats
 	float Armor = 0.5f;
 };
 
+
 struct SFireMode
 {
 	FString Name;
 	int32 RoundsPerMinute = 600;
 };
 
+
 struct SWeaponData;
+
 
 struct SAmmoRow
 {
@@ -61,6 +71,7 @@ struct SAmmoRow
 	ERarity Rarity = ERarity::Common;
 	assets::TSoftAssetRef<SWeaponData> Tracer;
 };
+
 
 struct SWeaponData
 {
@@ -78,6 +89,7 @@ struct SWeaponData
 	assets::TSoftRowRef<SAmmoRow> Ammo;
 };
 
+
 struct SLoadout
 {
 	TArray<SFireMode> FireModes;
@@ -85,34 +97,47 @@ struct SLoadout
 	int32 Weight = 4;
 };
 
+
 struct SGearRow
 {
 	TArray<int32> Parts;
 	int32 Level = 1;
 };
 
+
 struct SEntityBase
 {
 	int32 Health = 10;
 };
+
 
 struct SItemBase : SEntityBase
 {
 	int32 Weight = 1;
 };
 
+
 struct SBlade : SItemBase
 {
 	int32 Sharpness = 3;
 };
+
 
 struct SScabbard : SItemBase
 {
 	TArray<int32> Notches;
 };
 
-enum class EKitTraits : uint8 { None = 0, Shiny = 1u << 0u, Heavy = 1u << 1u, Cursed = 1u << 2u };
+
+enum class EKitTraits : uint8
+{
+	None = 0,
+	Shiny = 1u << 0u,
+	Heavy = 1u << 1u,
+	Cursed = 1u << 2u
+};
 FRT_DECLARE_FLAG_ENUM(EKitTraits)
+
 
 struct SKitPart
 {
@@ -120,11 +145,13 @@ struct SKitPart
 	FString Label;
 };
 
+
 struct SKitSpare
 {
 	int32 Grade = 1;
 	TArray<int32> Marks = { 4 };
 };
+
 
 struct SKit
 {
@@ -138,23 +165,26 @@ struct SKit
 	std::optional<SKitSpare> Spare = SKitSpare { 5, TArray<int32> { 8, 9 } };
 };
 
+
 struct SComponentThing
 {
 	int32 Plain = 1;
 	int32 Found = 2;
 };
 
+
 // What the computed tags and validators saw (the tests read them).
 struct SProbe
 {
-	std::atomic<uint32> GearComputes = 0u;          // DocTest.GearRow's PartCount calls
-	std::atomic<uint32> LoadoutComputes = 0u;       // DocTest.Loadout's SlotCount calls
-	std::atomic<uint32> WeaponComputes = 0u;        // DocTest.Weapon's DPS calls
-	std::atomic<uint32> SpinMicroseconds = 0u;      // how long PartCount busy-waits
-	std::atomic<uint64> LastDeferredThread = 0u;    // std::hash of the thread PartCount or SlotCount last ran on
-	std::atomic<uint32> PumpIndex = 0u;             // set by a test before each Pump
+	std::atomic<uint32> GearComputes = 0u;             // DocTest.GearRow's PartCount calls
+	std::atomic<uint32> LoadoutComputes = 0u;          // DocTest.Loadout's SlotCount calls
+	std::atomic<uint32> WeaponComputes = 0u;           // DocTest.Weapon's DPS calls
+	std::atomic<uint32> SpinMicroseconds = 0u;         // how long PartCount busy-waits
+	std::atomic<uint64> LastDeferredThread = 0u;       // std::hash of the thread PartCount or SlotCount last ran on
+	std::atomic<uint32> PumpIndex = 0u;                // set by a test before each Pump
 	std::atomic<uint32> GearComputesInPump[64] = {};   // PartCount calls per PumpIndex (< 64)
 };
+
 
 [[nodiscard]] SProbe& GetProbe () noexcept;
 
@@ -164,6 +194,7 @@ struct SProbe
 }
 }
 
+
 FRT_DECLARE_TYPE(frt::test::documents::ERarity, "DocTest.Rarity");
 FRT_DECLARE_TYPE(frt::test::documents::SStats, "DocTest.Stats");
 FRT_DECLARE_TYPE(frt::test::documents::SFireMode, "DocTest.FireMode");
@@ -172,7 +203,8 @@ FRT_DECLARE_TYPE(frt::test::documents::SWeaponData, "DocTest.Weapon");
 FRT_DECLARE_TYPE(frt::test::documents::SLoadout, "DocTest.Loadout");
 FRT_DECLARE_TYPE(frt::test::documents::SGearRow, "DocTest.GearRow");
 FRT_DECLARE_TYPE(frt::test::documents::SComponentThing, "DocTest.Component");
-FRT_DECLARE_ENUM_REFLECTION(frt::test::documents::EKitTraits,
+FRT_DECLARE_ENUM_REFLECTION(
+	frt::test::documents::EKitTraits,
 	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Shiny),
 	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Heavy),
 	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Cursed));

@@ -54,14 +54,16 @@ using namespace frt::assets::registry_test;
 
 TEST(DataValidatorModuleTest, CoreTestGamesValidatorReportsData010OnceForTwoNamedDocumentsSharingADisplayNameNamingBoth)
 {
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
-		"Development only, so the tests that load them run there";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+			"Development only, so the tests that load them run there";
 }
 
 TEST(DataValidatorModuleTest, AReloadWithTheValidatorsModuleReplacedRunsTheNewCodeAndReleasedTheOldOneAtTheBarrier)
 {
-	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
-		"Development only, so the tests that load them run there";
+	GTEST_SKIP()
+		<< "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+			"Development only, so the tests that load them run there";
 }
 
 TEST(DataValidatorModuleTest, ValidateCiExitsOneForTwoNamedDocumentsSharingADisplayNameAndNamesBoth)
@@ -82,13 +84,14 @@ constexpr FStringLiteral GammaPath = "/Project/Named/Gamma.frt";
 {
 	std::error_code ec;
 	const std::filesystem::path file = GetModuleFile(GetTestBinariesDir(), ModuleName);
-	return std::filesystem::is_regular_file(file, ec) ? ::testing::AssertionSuccess()
-		: (::testing::AssertionFailure() << FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)");
+	return std::filesystem::is_regular_file(file, ec)
+		? ::testing::AssertionSuccess()
+		: (::testing::AssertionFailure() << FString::FromPath(file).CStr()
+			<< " is not built: build Core-TestGame (it builds with Core-Test)");
 }
 
 // Alpha and Gamma share Sword; Beta is Axe; two documents leave DisplayName empty, which is no name.
-constexpr FStringLiteral NamedDocuments[][2] =
-{
+constexpr FStringLiteral NamedDocuments[][2] = {
 	{ "Named/Alpha.frt", "$type: Test.Named\nDisplayName: Sword\n" },
 	{ "Named/Beta.frt", "$type: Test.Named\nDisplayName: Axe\n" },
 	{ "Named/Empty1.frt", "$type: Test.Named\n" },
@@ -108,6 +111,7 @@ void WriteNamed (const test::rules::CRulesTree& Tree)
 		Tree.WriteProjectContent(file, text);
 	}
 }
+
 
 // Core-TestGame loaded through CGameModule as the engine loads a game, with the core release listener and a pool.
 struct SGame
@@ -135,6 +139,7 @@ struct SGame
 	CGameModule Module;
 };
 
+
 // A registry over the mounts of Roots on Game's pool, scanned and idle (bSettled).
 struct SScannedRegistry
 {
@@ -149,20 +154,23 @@ struct SScannedRegistry
 		bSettled = Registry->WaitForInitialScan(60.0) && Settle();
 	}
 
-	~SScannedRegistry ()
-	{
-		Registry->ShutDown();
-	}
+	~SScannedRegistry () { Registry->ShutDown(); }
 
 	bool Settle ()
 	{
-		return test::WaitUntil([&] { Game.Pool.PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+		return test::WaitUntil([&]
+		{
+			Game.Pool.PumpCompletions();
+			Registry->Pump();
+			return Registry->IsIdle();
+		}, std::chrono::seconds(60));
 	}
 
 	SGame& Game;
 	std::unique_ptr<CAssetRegistry> Registry;
 	bool bSettled = false;
 };
+
 
 SMountRoots RootsOf (const std::filesystem::path& Root)
 {
@@ -184,14 +192,16 @@ std::vector<SDiagnostic> RunAll (const CRegistryView& View)
 // The one result Test.UniqueDisplayName gives over NamedDocuments, as RunDataValidators hands it over.
 ::testing::AssertionResult IsSharedSwordResult (const SDiagnostic& Result)
 {
-	const FString message = FString::Format("{}: DisplayName 'Sword' is shared by 2 {} records: {}, {}", UniqueDisplayNameValidatorName,
-		NamedTypeName, AlphaPath, GammaPath);
-	if (Result.Code != Data010 || Result.Severity != ESeverity::Error || Result.Subject != AlphaPath || Result.FieldPath != "DisplayName"
-		|| Result.Message != message)
+	const FString message = FString::Format(
+		"{}: DisplayName 'Sword' is shared by 2 {} records: {}, {}", UniqueDisplayNameValidatorName, NamedTypeName,
+		AlphaPath, GammaPath);
+	if (Result.Code != Data010 || Result.Severity != ESeverity::Error || Result.Subject != AlphaPath
+		|| Result.FieldPath != "DisplayName" || Result.Message != message)
 	{
-		return ::testing::AssertionFailure() << "[" << FormatDiagnosticCode(Result.Code).CStr() << "] " << Result.Subject.CStr() << " "
-			<< Result.FieldPath.CStr() << ": " << Result.Message.CStr() << "\nexpected [DATA010] error " << FString(AlphaPath).CStr()
-			<< " DisplayName: " << message.CStr();
+		return ::testing::AssertionFailure()
+			<< "[" << FormatDiagnosticCode(Result.Code).CStr() << "] " << Result.Subject.CStr() << " "
+			<< Result.FieldPath.CStr() << ": " << Result.Message.CStr() << "\nexpected [DATA010] error "
+			<< FString(AlphaPath).CStr() << " DisplayName: " << message.CStr();
 	}
 	return ::testing::AssertionSuccess();
 }
@@ -231,9 +241,11 @@ int RunReloadChild (std::span<const FString> Arguments)
 	{
 	public:
 		CProbe () { bAdded = platform::AddModuleReleaseListener(*this); }
-		~CProbe () override { platform::RemoveModuleReleaseListener(*this); }
+		virtual ~CProbe () override { platform::RemoveModuleReleaseListener(*this); }
 
-		void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
+		virtual void OnModuleRelease (
+			platform::EModuleReleasePhase Phase,
+			const platform::SModuleImage& /*Image*/) override
 		{
 			if (Phase == platform::EModuleReleasePhase::ReleaseModule)
 			{
@@ -263,8 +275,12 @@ int RunReloadChild (std::span<const FString> Arguments)
 	std::printf("atRelease=%d\n", probe.CountAtRelease);
 	std::printf("offered=%u refused=%u\n", validators.Offered, validators.Refused);
 	std::printf("count=%u\n", static_cast<unsigned>(GetDataValidatorCount()));
-	std::printf("replaced=%d\n", FString::FromPath(game.Module.GetLoadedPath()) != firstPath
-		&& FString::FromPath(game.Module.GetLoadedPath()).Contains(FString::FromPath(Arguments[1].ToPath())) ? 1 : 0);
+	std::printf(
+		"replaced=%d\n",
+		FString::FromPath(game.Module.GetLoadedPath()) != firstPath
+				&& FString::FromPath(game.Module.GetLoadedPath()).Contains(FString::FromPath(Arguments[1].ToPath()))
+			? 1
+			: 0);
 	std::printf("sameImage=%d\n", firstImage.Begin == game.Module.GetImage().Begin ? 1 : 0);
 	std::fflush(stdout);
 	const std::vector<SDiagnostic> second = RunAll(registry.Registry->Live());
@@ -321,7 +337,8 @@ TEST(DataValidatorModuleTest, CoreTestGamesValidatorReportsData010OnceForTwoName
 		std::vector<SDiagnostic> problems;
 		RunValidation(view, options, problems);
 		ASSERT_EQ(test::rules::CountCode(problems, Data010), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
-		const auto listed = std::find_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Data010; });
+		const auto listed = std::find_if(
+			problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Data010; });
 		EXPECT_EQ(listed->Subject, AlphaPath);
 		EXPECT_EQ(listed->File, "Content/Named/Alpha.frt");
 		EXPECT_EQ(listed->Message, results[0].Message);
@@ -342,20 +359,28 @@ TEST(DataValidatorModuleTest, AReloadWithTheValidatorsModuleReplacedRunsTheNewCo
 	const std::filesystem::path replacement = tree.Tree.Root / FStringView("Нова збірка").ToPath();
 	std::error_code ec;
 	std::filesystem::create_directories(replacement, ec);
-	std::filesystem::copy_file(GetModuleFile(GetTestBinariesDir(), ModuleName), GetModuleFile(replacement, ModuleName),
+	std::filesystem::copy_file(
+		GetModuleFile(GetTestBinariesDir(), ModuleName), GetModuleFile(replacement, ModuleName),
 		std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 
-	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "data-validator-reload", FString::FromPath(tree.Tree.Root),
-		FString::FromPath(replacement) };
-	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
+	const std::vector<FString> arguments {
+		FString(test::ChildModeSwitch) + "data-validator-reload", FString::FromPath(tree.Tree.Root),
+		FString::FromPath(replacement)
+	};
+	const test::SProcessResult child =
+		test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
 	ASSERT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
 	const FString output = child.Output.Replace("\r\n", "\n");
 	EXPECT_TRUE(output.Contains("first=1\nfirstShared=1\n")) << output.CStr();
-	EXPECT_TRUE(output.Contains("atRelease=0\n")) << "the old validator went in ReleaseModule, while its image was mapped: " << output.CStr();
-	EXPECT_TRUE(output.Contains("offered=1 refused=0\ncount=1\n")) << "the new module's validator took the name again: " << output.CStr();
-	EXPECT_TRUE(output.Contains("replaced=1\n")) << "the second load is the copy from the other directory: " << output.CStr();
-	EXPECT_TRUE(output.Contains("second=1\nsecondShared=1\n")) << "the new code ran and reported the same result: " << output.CStr();
+	EXPECT_TRUE(output.Contains("atRelease=0\n"))
+		<< "the old validator went in ReleaseModule, while its image was mapped: " << output.CStr();
+	EXPECT_TRUE(output.Contains("offered=1 refused=0\ncount=1\n"))
+		<< "the new module's validator took the name again: " << output.CStr();
+	EXPECT_TRUE(output.Contains("replaced=1\n"))
+		<< "the second load is the copy from the other directory: " << output.CStr();
+	EXPECT_TRUE(output.Contains("second=1\nsecondShared=1\n"))
+		<< "the new code ran and reported the same result: " << output.CStr();
 	EXPECT_TRUE(output.Contains("afterUnload=0\n")) << output.CStr();
 }
 
@@ -379,22 +404,28 @@ TEST(DataValidatorModuleTest, ValidateCiExitsOneForTwoNamedDocumentsSharingADisp
 	constexpr FStringLiteral module = "TestGame";
 	const std::filesystem::path binaries = project / "Binaries" / GetTestBinariesDir().filename();
 	ASSERT_TRUE(std::filesystem::create_directories(binaries, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
-	std::filesystem::copy_file(GetModuleFile(GetTestBinariesDir(), ModuleName), GetModuleFile(binaries, module),
+	std::filesystem::copy_file(
+		GetModuleFile(GetTestBinariesDir(), ModuleName), GetModuleFile(binaries, module),
 		std::filesystem::copy_options::overwrite_existing, ec);
 	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
 	const std::filesystem::path projectFile = project / "Game.frtproject";
-	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=Game\nModule={}\nEngine={}\n", module,
-		FString::FromPath(paths::GetEngineDir()))));
+	ASSERT_TRUE(platform::WriteFileText(
+		projectFile,
+		FString::Format(
+			"[Project]\nName=Game\nModule={}\nEngine={}\n", module, FString::FromPath(paths::GetEngineDir()))));
 	test::meta::WriteCurrentMigrations(project);
-	constexpr FStringLiteral guids[] = { "a1b2c3d4e5f647188a9b0c1d2e3f4a51", "a1b2c3d4e5f647188a9b0c1d2e3f4a52", "a1b2c3d4e5f647188a9b0c1d2e3f4a53",
-		"a1b2c3d4e5f647188a9b0c1d2e3f4a54", "a1b2c3d4e5f647188a9b0c1d2e3f4a55" };
+	constexpr FStringLiteral guids[] = {
+		"a1b2c3d4e5f647188a9b0c1d2e3f4a51", "a1b2c3d4e5f647188a9b0c1d2e3f4a52", "a1b2c3d4e5f647188a9b0c1d2e3f4a53",
+		"a1b2c3d4e5f647188a9b0c1d2e3f4a54", "a1b2c3d4e5f647188a9b0c1d2e3f4a55"
+	};
 	static_assert(std::size(guids) == std::size(NamedDocuments));
 	for (size_t i = 0u; i < std::size(NamedDocuments); ++i)
 	{
 		const std::filesystem::path file = project / "Content" / NamedDocuments[i][0].View().ToPath();
 		std::filesystem::create_directories(file.parent_path(), ec);
 		ASSERT_TRUE(platform::WriteFileText(file, NamedDocuments[i][1]));
-		ASSERT_TRUE(platform::WriteFileText(file.parent_path() / (FString::FromPath(file.filename()) + ".meta").ToPath(),
+		ASSERT_TRUE(platform::WriteFileText(
+			file.parent_path() / (FString::FromPath(file.filename()) + ".meta").ToPath(),
 			FString::Format("FormatVersion: 1\nGuid: {}\n", guids[i])));
 	}
 	const auto run = [&] (std::initializer_list<FStringView> Verb)
@@ -412,7 +443,8 @@ TEST(DataValidatorModuleTest, ValidateCiExitsOneForTwoNamedDocumentsSharingADisp
 
 	const test::SProcessResult validated = run({ "validate", "--ci", "--json" });
 	EXPECT_EQ(validated.ExitCode, 1) << validated.Output.CStr() << validated.Errors.CStr();
-	EXPECT_FALSE(validated.Errors.Contains("game module")) << "the module loads, so nothing is missing: " << validated.Errors.CStr();
+	EXPECT_FALSE(validated.Errors.Contains("game module"))
+		<< "the module loads, so nothing is missing: " << validated.Errors.CStr();
 	uint32 problems = 0u;
 	bool bSummary = false;
 	for (const FStringView line : validated.Output.View().Lines())
@@ -434,7 +466,8 @@ TEST(DataValidatorModuleTest, ValidateCiExitsOneForTwoNamedDocumentsSharingADisp
 			EXPECT_EQ(JsonText(json, "field"), "DisplayName");
 			const FString message = JsonText(json, "message");
 			EXPECT_TRUE(message.StartsWith(FString::Format("{}: ", UniqueDisplayNameValidatorName))) << message.CStr();
-			EXPECT_TRUE(message.Contains(AlphaPath) && message.Contains(GammaPath)) << "naming both: " << message.CStr();
+			EXPECT_TRUE(message.Contains(AlphaPath) && message.Contains(GammaPath))
+				<< "naming both: " << message.CStr();
 		}
 		else if (JsonText(json, "kind") == "summary")
 		{

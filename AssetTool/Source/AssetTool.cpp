@@ -72,7 +72,8 @@ namespace
 // an argument naming a *.frtproject file.
 bool NamesProject (std::span<const FString> CommandLine)
 {
-	if (const std::optional<FString> value = platform::FindCommandLineValue(CommandLine, "Project"); value && !value->IsEmpty())
+	if (const std::optional<FString> value = platform::FindCommandLineValue(CommandLine, "Project");
+		value && !value->IsEmpty())
 	{
 		return true;
 	}
@@ -100,7 +101,9 @@ int32 FindProject (CCommandletContext& Context, const SCommandlet& Commandlet)
 	{
 		if (bNamed || platform::FindCommandLineValue(Context.CommandLine, "Project").has_value())
 		{
-			return Context.Fail(ExitUsage, "--engine acts on /Engine without a project: name a project (--project=<file>, "
+			return Context.Fail(
+				ExitUsage,
+				"--engine acts on /Engine without a project: name a project (--project=<file>, "
 				"-Project=<file> or a .frtproject argument) or give --engine, not both");
 		}
 		return ExitSuccess;
@@ -116,8 +119,12 @@ int32 FindProject (CCommandletContext& Context, const SCommandlet& Commandlet)
 		}
 		if (Commandlet.bWritesProject)
 		{
-			return Context.Fail(ExitUsage, FString::Format("{}: no project to act on. Run it in a project's directory, with "
-				"--project=<file>, or with --engine for the engine's own content", Commandlet.Name));
+			return Context.Fail(
+				ExitUsage,
+				FString::Format(
+					"{}: no project to act on. Run it in a project's directory, with "
+					"--project=<file>, or with --engine for the engine's own content",
+					Commandlet.Name));
 		}
 		return ExitSuccess;
 	}
@@ -128,8 +135,9 @@ int32 FindProject (CCommandletContext& Context, const SCommandlet& Commandlet)
 		{
 			return Context.Fail(ExitUsage, Why);
 		}
-		Context.PrintError(FString::Format("warning: the working directory's project cannot be used, so {} runs without one: {}",
-			Commandlet.Name, Why));
+		Context.PrintError(FString::Format(
+			"warning: the working directory's project cannot be used, so {} runs without one: {}", Commandlet.Name,
+			Why));
 		return ExitSuccess;
 	};
 
@@ -147,8 +155,10 @@ int32 FindProject (CCommandletContext& Context, const SCommandlet& Commandlet)
 	if (!std::filesystem::equivalent(engineDir, Context.EngineRoot, ec))
 	{
 		// Its metas, keys and DDC values are that engine's to write.
-		return unusable(FString::Format("{} uses the engine in {}: run that engine's AssetTool (the project's FRT.bat assets "
-			"does)", descriptor.Name, FString::FromPath(engineDir)));
+		return unusable(FString::Format(
+			"{} uses the engine in {}: run that engine's AssetTool (the project's FRT.bat assets "
+			"does)",
+			descriptor.Name, FString::FromPath(engineDir)));
 	}
 	paths::SetProject(descriptor);
 	Context.ProjectRoot = descriptor.GetDir();
@@ -166,14 +176,16 @@ int32 RunAssetTool ()
 	context.bEngineOwner = platform::HasCommandLineSwitch(options, "engine");
 
 	FString verb = FindVerb(context.CommandLine).value_or(FString());
-	const bool bHelpSwitch = platform::HasCommandLineSwitch(options, "help") || platform::HasCommandLineSwitch(options, "?");
+	const bool bHelpSwitch =
+		platform::HasCommandLineSwitch(options, "help") || platform::HasCommandLineSwitch(options, "?");
 	if (verb.IsEmpty() && bHelpSwitch)
 	{
 		verb = "help";
 	}
 	if (verb.IsEmpty())
 	{
-		return context.Fail(ExitUsage, "No verb: FRT.bat assets <verb> [arguments]. FRT.bat assets help lists the verbs.");
+		return context.Fail(
+			ExitUsage, "No verb: FRT.bat assets <verb> [arguments]. FRT.bat assets help lists the verbs.");
 	}
 	const SCommandlet* commandlet = FindCommandlet(verb);
 	if (commandlet == nullptr)
@@ -182,8 +194,12 @@ int32 RunAssetTool ()
 	}
 	if (const std::optional<FString> unknown = FindUnknownOption(context.CommandLine, commandlet); unknown.has_value())
 	{
-		return context.Fail(ExitUsage, FString::Format("{}: no option '{}' (FRT.bat assets help {} says what it takes; the options "
-			"of every verb are in FRT.bat assets help; after -- every argument is the verb's)", commandlet->Name, *unknown, commandlet->Name));
+		return context.Fail(
+			ExitUsage,
+			FString::Format(
+				"{}: no option '{}' (FRT.bat assets help {} says what it takes; the options "
+				"of every verb are in FRT.bat assets help; after -- every argument is the verb's)",
+				commandlet->Name, *unknown, commandlet->Name));
 	}
 	context.Arguments = GetPositionalArguments(context.CommandLine, commandlet);
 	// <verb> --help is help <verb>: the verb itself does not run.
@@ -220,8 +236,8 @@ int32 RunAssetTool ()
 		// types are read schema-free. One that is not built yet is no news to a tool run (a fresh clone, the pre-commit
 		// hook), nor a project that names no module (its module was never loaded, so it has no name): the verbs that
 		// check documents say what they could not check (type_verbs::DescribeMissingGameModule).
-		context.PrintError(FString::Format("warning: the game module did not load ({}): this run has no game types",
-			engine.GetGameModuleError()));
+		context.PrintError(FString::Format(
+			"warning: the game module did not load ({}): this run has no game types", engine.GetGameModuleError()));
 	}
 	context.SetConfig(engine.GetConfig());
 	if (desc.bConfiguredGameModule)
@@ -246,14 +262,21 @@ int32 RunAssetTool ()
 	// without --fix) runs, and the verbs that report problems list MIG001 with them (CCommandletContext::MigrationGap).
 	if (!context.GetMountRoot().empty() && assets::IsMigrationGateOn(engine.GetConfig()))
 	{
-		context.MigrationGap = assets::FindMigrationGap(context.GetMountRoot(), context.GetMountName(), context.bEngineOwner);
+		context.MigrationGap =
+			assets::FindMigrationGap(context.GetMountRoot(), context.GetMountName(), context.bEngineOwner);
 		const bool bWrites = commandlet->bWritesProject && !context.bReadOnly
 			&& (commandlet->WriteOption.IsEmpty() || context.HasOption(commandlet->WriteOption));
 		if (context.MigrationGap.has_value() && bWrites && !commandlet->bRunsBehind)
 		{
 			const SDiagnostic& gap = *context.MigrationGap;
-			return context.Fail(ExitProblems, FString::Format("{}: MIG001 {}; {} writes nothing until then", commandlet->Name, gap.Message,
-				commandlet->Name), CJsonObject().AddString("code", "MIG001").AddString("subject", gap.Subject).AddString("file", gap.File));
+			return context.Fail(
+				ExitProblems,
+				FString::Format(
+					"{}: MIG001 {}; {} writes nothing until then", commandlet->Name, gap.Message, commandlet->Name),
+				CJsonObject()
+					.AddString("code", "MIG001")
+					.AddString("subject", gap.Subject)
+					.AddString("file", gap.File));
 		}
 	}
 
@@ -287,7 +310,8 @@ int32 RunAssetTool ()
 						own.push_back(mount.Id);
 					}
 				}
-				rollProviders.DetectNow(*rollMounts, own, assets::SAssetEditorSettings::FromConfig(engine.GetConfig()).VcsProvider);
+				rollProviders.DetectNow(
+					*rollMounts, own, assets::SAssetEditorSettings::FromConfig(engine.GetConfig()).VcsProvider);
 				rollProviderList = rollProviders.GetProviders();
 				return rollProviderList;
 			};
@@ -307,18 +331,24 @@ int32 RunAssetTool ()
 			context.bReadOnly = true;
 			context.bGuest = true;
 			context.Owner = owner;
-			context.PrintError(FString::Format("warning: {} owns {}: {} runs as a read-only guest (Safety.GuestProcesses) and writes "
-				"nothing", owner, context.GetMountName(), commandlet->Name));
+			context.PrintError(FString::Format(
+				"warning: {} owns {}: {} runs as a read-only guest (Safety.GuestProcesses) and writes "
+				"nothing",
+				owner, context.GetMountName(), commandlet->Name));
 		}
 		else if (ownership.Role == assets::EOwnerRole::Guest || ownership.Role == assets::EOwnerRole::Refused)
 		{
-			return context.Fail(ExitOwned, FString::Format("{} owns {}: close it, or run with --ci", owner, context.GetMountName()),
+			return context.Fail(
+				ExitOwned, FString::Format("{} owns {}: close it, or run with --ci", owner, context.GetMountName()),
 				CJsonObject().AddString("owner", owner).AddString("mount", context.GetMountName()));
 		}
 		else if (ownership.Role == assets::EOwnerRole::Failed)
 		{
-			return context.Fail(ExitInternalError, FString::Format("{}: cannot take the writer lock of {}: {}", commandlet->Name,
-				context.GetMountName(), ownership.Root.Error));
+			return context.Fail(
+				ExitInternalError,
+				FString::Format(
+					"{}: cannot take the writer lock of {}: {}", commandlet->Name, context.GetMountName(),
+					ownership.Root.Error));
 		}
 		for (const FString& line : unfinished)
 		{

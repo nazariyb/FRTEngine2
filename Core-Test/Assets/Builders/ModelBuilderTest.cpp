@@ -80,7 +80,9 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	FString text;
 	for (const SDiagnostic& problem : Problems)
 	{
-		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+		text.AppendFormat(
+			"\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath,
+			problem.Message);
 	}
 	return text;
 }
@@ -93,6 +95,7 @@ SCookedModel ReadModel (const std::vector<std::vector<uint8>>& Values)
 	EXPECT_TRUE(!Values.empty() && ReadCookedModel(Values[0], model, error)) << error.CStr();
 	return model;
 }
+
 
 class ModelBuilderTest : public CModelProjectTest
 {
@@ -143,8 +146,11 @@ TEST_F(ModelBuilderTest, TheImportsAreTheMeshThenEachMaterialInAssimpsOrderWithZ
 	EXPECT_EQ(container.BulkCount, 0u);
 
 	const SCookedModel cooked = ReadModel(values);
-	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Self("material:A"), Self(DefaultMaterialLabel) };
-	EXPECT_EQ(cooked.Imports, expected) << "the mesh, then Assimp's order (B is drawn first), the appended default last";
+	const std::vector<SCookedImport> expected {
+		Self(FlatMeshLabel), Self("material:B"), Self("material:A"), Self(DefaultMaterialLabel)
+	};
+	EXPECT_EQ(cooked.Imports, expected)
+		<< "the mesh, then Assimp's order (B is drawn first), the appended default last";
 	EXPECT_EQ(cooked.MeshImport, 0u);
 	EXPECT_EQ(cooked.MaterialImports, (std::vector<uint32> { 1u, 2u, 3u }));
 	EXPECT_EQ(cooked.NodeCount, 0u);
@@ -153,9 +159,13 @@ TEST_F(ModelBuilderTest, TheImportsAreTheMeshThenEachMaterialInAssimpsOrderWithZ
 	{
 		EXPECT_FALSE(import.Guid.IsValid()) << "a zero GUID: this asset";
 	}
-	for (const FStringView label : { FStringView(FlatMeshLabel), FStringView("material:A"), FStringView("material:B"), FStringView(DefaultMaterialLabel) })
+	for (const FStringView label : {
+		FStringView(FlatMeshLabel), FStringView("material:A"), FStringView("material:B"),
+		FStringView(DefaultMaterialLabel)
+	})
 	{
-		EXPECT_TRUE(Registry->Live().FindByPath(FString::Format("{}#{}", ModelPath, label).View()).has_value()) << FString(label).CStr();
+		EXPECT_TRUE(Registry->Live().FindByPath(FString::Format("{}#{}", ModelPath, label).View()).has_value())
+			<< FString(label).CStr();
 	}
 }
 
@@ -165,13 +175,19 @@ TEST_F(ModelBuilderTest, ARemapTargetReplacesExactlyItsLabelAndARemapEditRebuild
 	WriteMaterialDocument("Цілі/Ціль.frt", TargetGuid, "roughness: 0.25\n");
 	WriteMaterialDocument("Цілі/Інша.frt", OtherTargetGuid, "roughness: 0.75\n");
 	StartRegistry();
-	const std::vector<SAssetId64> others = { IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel).View()),
-		IdOf(FString::Format("{}#material:A", ModelPath).View()), IdOf(FString::Format("{}#material:B", ModelPath).View()),
-		IdOf(FString::Format("{}#{}", ModelPath, DefaultMaterialLabel).View()), IdOf("/Project/Цілі/Ціль.frt"), IdOf("/Project/Цілі/Інша.frt") };
+	const std::vector<SAssetId64> others = {
+		IdOf(FString::Format("{}#{}", ModelPath, FlatMeshLabel).View()),
+		IdOf(FString::Format("{}#material:A", ModelPath).View()),
+		IdOf(FString::Format("{}#material:B", ModelPath).View()),
+		IdOf(FString::Format("{}#{}", ModelPath, DefaultMaterialLabel).View()), IdOf("/Project/Цілі/Ціль.frt"),
+		IdOf("/Project/Цілі/Інша.frt")
+	};
 	{
 		CBuildService& service = MakeService();
 		const SCookedModel cooked = BuildModel(service);
-		const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel) };
+		const std::vector<SCookedImport> expected {
+			Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel)
+		};
 		EXPECT_EQ(cooked.Imports, expected) << "the Remap target in A's place, nothing else changed";
 		FString failure;
 		for (const SAssetId64 id : others)
@@ -186,7 +202,9 @@ TEST_F(ModelBuilderTest, ARemapTargetReplacesExactlyItsLabelAndARemapEditRebuild
 	Rescan({ "/Project/Модель" });
 	CBuildService& service = MakeService();
 	const SCookedModel cooked = BuildModel(service);
-	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(OtherTargetGuid), Self(DefaultMaterialLabel) };
+	const std::vector<SCookedImport> expected {
+		Self(FlatMeshLabel), Self("material:B"), Asset(OtherTargetGuid), Self(DefaultMaterialLabel)
+	};
 	EXPECT_EQ(cooked.Imports, expected);
 	FString failure;
 	for (const SAssetId64 id : others)
@@ -204,13 +222,17 @@ TEST_F(ModelBuilderTest, ARemapKeyForAVanishedLabelChangesNothingAndTheAnalyzeWa
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const SCookedModel cooked = BuildModel(service);
-	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Self("material:A"), Self(DefaultMaterialLabel) };
+	const std::vector<SCookedImport> expected {
+		Self(FlatMeshLabel), Self("material:B"), Self("material:A"), Self(DefaultMaterialLabel)
+	};
 	EXPECT_EQ(cooked.Imports, expected);
 	bool bWarned = false;
 	Registry->Live().ForEachProblem([&] (FStringView /*Subject*/, EProblemSource, const SDiagnostic& Diagnostic)
 	{
-		bWarned = bWarned || (Diagnostic.Severity == ESeverity::Warning
-			&& Diagnostic.Message.View().Contains("SubAssets.Remap: the file has no sub-asset 'material:Vanished'"));
+		bWarned = bWarned
+			|| (Diagnostic.Severity == ESeverity::Warning
+				&& Diagnostic.Message.View().Contains(
+					"SubAssets.Remap: the file has no sub-asset 'material:Vanished'"));
 	});
 	EXPECT_TRUE(bWarned) << "the importer's warning (AssetImporter.cpp) names the vanished label";
 }
@@ -220,12 +242,15 @@ TEST_F(ModelBuilderTest, AHandWrittenRemapToADocumentBasedOnTheImportedMaterialB
 	// Duck_mat1's shape (decision 16): the document's base is the model's imported material, and the model remaps that
 	// material to the document. The model imports the document; the document's base is the imported material, not itself.
 	WriteModel(RemapMeta("material:A", TargetGuid).View());
-	WriteMaterialDocument("Модель/Model_A.frt", TargetGuid,
+	WriteMaterialDocument(
+		"Модель/Model_A.frt", TargetGuid,
 		FString::Format("base: {{ $asset: {}, sub: \"material:A\" }}\nroughness: 0.25\n", ModelGuid).View());
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const SCookedModel cooked = BuildModel(service);
-	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel) };
+	const std::vector<SCookedImport> expected {
+		Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel)
+	};
 	EXPECT_EQ(cooked.Imports, expected);
 	FString failure;
 	EXPECT_EQ(Build(service, IdOf("/Project/Модель/Model_A.frt"), &failure), EEnsureResult::Ready) << failure.CStr();
@@ -256,8 +281,10 @@ TEST_F(ModelBuilderTest, ARemapTargetNamedByAGuidATextureAbsorbedIsBuild001ByThe
 	StartRegistry();
 	const SAssetId retired { *SGuid::Parse(RetiredGuid), 0u };
 	bool bRedirected = false;
-	ASSERT_TRUE(Registry->Live().Find(retired, &bRedirected).has_value() && bRedirected) << "the premise: the GUID answers through the alias index";
-	ASSERT_FALSE(Registry->Live().Find(MakeAssetId64(retired)).has_value()) << "the premise: no record has it canonically";
+	ASSERT_TRUE(Registry->Live().Find(retired, &bRedirected).has_value() && bRedirected)
+		<< "the premise: the GUID answers through the alias index";
+	ASSERT_FALSE(Registry->Live().Find(MakeAssetId64(retired)).has_value())
+		<< "the premise: no record has it canonically";
 	CBuildService& service = MakeService();
 	FString failure;
 	EXPECT_EQ(Build(service, IdOf(ModelPath), &failure), EEnsureResult::Failed);
@@ -269,7 +296,9 @@ TEST_F(ModelBuilderTest, ARemapTargetNamedByAGuidATextureAbsorbedIsBuild001ByThe
 TEST_F(ModelBuilderTest, ARemapToASubAssetWithNoBuildIsBuild001AtItsFieldPathByTheRegistrysType)
 {
 	// mesh:#0 is a glTF-native mesh entry (frt.Mesh), which nothing builds: its type is the registry's to say, not a build's.
-	WriteModel(FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"mesh:#0\" }}\n", ModelGuid).View());
+	WriteModel(
+		FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"mesh:#0\" }}\n", ModelGuid)
+			.View());
 	StartRegistry();
 	CBuildService& service = MakeService();
 	FString failure;
@@ -291,7 +320,8 @@ TEST_F(ModelBuilderTest, ARemapToItsOwnMaterialAssimpDoesNotImportBuildsTheModel
 	WriteMeta("Модель/Model.gltf", ModelGuid);
 	StartRegistry();
 	SAssetData c;
-	const std::optional<SRecordId> record = Registry->Live().FindByPath(FString::Format("{}#material:C", ModelPath).View());
+	const std::optional<SRecordId> record =
+		Registry->Live().FindByPath(FString::Format("{}#material:C", ModelPath).View());
 	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, c) && HasAnyFlags(c.Flags, ERecordFlags::NoBuild))
 		<< "the premise: C is flagged NoBuild";
 	const auto cook = [&] (FStringView Name)
@@ -309,25 +339,33 @@ TEST_F(ModelBuilderTest, ARemapToItsOwnMaterialAssimpDoesNotImportBuildsTheModel
 		EndServices();
 	}
 
-	WriteMeta("Модель/Model.gltf", ModelGuid,
-		FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"material:C\" }}\n", ModelGuid).View());
+	WriteMeta(
+		"Модель/Model.gltf", ModelGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"material:C\" }}\n", ModelGuid)
+			.View());
 	Rescan({ "/Project/Модель" });
 	{
 		CBuildService& service = MakeService();
 		const SCookedModel cooked = BuildModel(service);
-		const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"),
-			SCookedImport { *SGuid::Parse(ModelGuid), MakeSubId("material:C") }, Self(DefaultMaterialLabel) };
+		const std::vector<SCookedImport> expected {
+			Self(FlatMeshLabel),
+			Self("material:B"),
+			SCookedImport { *SGuid::Parse(ModelGuid), MakeSubId("material:C") },
+			Self(DefaultMaterialLabel)
+		};
 		EXPECT_EQ(cooked.Imports, expected) << "the model builds: C is an frt.Material";
 		EndServices();
 	}
 	const SCookResult remapped = cook("Кук з Remap");
 	EXPECT_FALSE(remapped.bSucceeded);
-	const auto cook001 = std::find_if(remapped.Problems.begin(), remapped.Problems.end(),
+	const auto cook001 = std::find_if(
+		remapped.Problems.begin(), remapped.Problems.end(),
 		[] (const SDiagnostic& Problem) { return Problem.Code == Cook001; });
 	ASSERT_NE(cook001, remapped.Problems.end()) << DescribeProblems(remapped.Problems).CStr();
 	EXPECT_EQ(cook001->Subject, FString::Format("{}#material:A", ModelPath));
 	EXPECT_EQ(cook001->FieldPath, "SubAssets.Remap.material:A");
-	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#material:C: material:C is used by no mesh Assimp imports", ModelPath).View()))
+	EXPECT_TRUE(cook001->Message.Contains(
+		FString::Format("{}#material:C: material:C is used by no mesh Assimp imports", ModelPath).View()))
 		<< cook001->Message.CStr();
 }
 
@@ -335,12 +373,15 @@ TEST_F(ModelBuilderTest, ARemapTargetWhoseOwnBuildFailsIsKeptAsWrittenAndTheMode
 {
 	// The document's base names a label the glTF does not have: the document's own BUILD001 (decision 16), never the model's.
 	WriteModel(RemapMeta("material:A", TargetGuid).View());
-	WriteMaterialDocument("Цілі/Зламана.frt", TargetGuid,
+	WriteMaterialDocument(
+		"Цілі/Зламана.frt", TargetGuid,
 		FString::Format("base: {{ $asset: {}, sub: \"material:Vanished\" }}\nroughness: 0.25\n", ModelGuid).View());
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const SCookedModel cooked = BuildModel(service);
-	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel) };
+	const std::vector<SCookedImport> expected {
+		Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel)
+	};
 	EXPECT_EQ(cooked.Imports, expected) << "the target as written: its failure is its load's to report";
 	FString failure;
 	EXPECT_EQ(Build(service, IdOf("/Project/Цілі/Зламана.frt"), &failure), EEnsureResult::Failed);
@@ -352,11 +393,14 @@ TEST_F(ModelBuilderTest, ARemapTargetWhoseBaseIsTheModelItselfClosesNoCycle)
 	// A mistaken `base:` naming the model (not one of its materials): the document fails on its own (a base that is no
 	// material), and the model, which never builds its Remap target, builds.
 	WriteModel(RemapMeta("material:A", TargetGuid).View());
-	WriteMaterialDocument("Цілі/Петля.frt", TargetGuid, FString::Format("base: {{ $asset: {} }}\nroughness: 0.25\n", ModelGuid).View());
+	WriteMaterialDocument(
+		"Цілі/Петля.frt", TargetGuid, FString::Format("base: {{ $asset: {} }}\nroughness: 0.25\n", ModelGuid).View());
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const SCookedModel cooked = BuildModel(service);
-	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel) };
+	const std::vector<SCookedImport> expected {
+		Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel)
+	};
 	EXPECT_EQ(cooked.Imports, expected);
 	FString failure;
 	EXPECT_EQ(Build(service, IdOf("/Project/Цілі/Петля.frt"), &failure), EEnsureResult::Failed);

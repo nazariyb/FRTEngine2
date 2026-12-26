@@ -18,22 +18,22 @@
 using namespace frt;
 using namespace frt::graphics;
 
+
 namespace
 {
 // The scene BuildWorld builds: named by the GUID in its meta, so a rename or a move keeps it; the path is a hint the editor
 // checks once (FRT_ASSET, Assets/AssetRefConst.h).
-constexpr assets::SAssetRefConst SceneAsset = FRT_ASSET("7c425d2180ca46f7a016c462d46a7e47", "/Project/Data/BlankScene.frt");
+constexpr assets::SAssetRefConst SceneAsset =
+	FRT_ASSET("7c425d2180ca46f7a016c462d46a7e47", "/Project/Data/BlankScene.frt");
 
 SMesh GenerateMesh (const SBlankShapeRow& Shape)
 {
 	switch (Shape.Mesh)
 	{
-	case EBlankShapeMesh::Grid:
-		return mesh::GenerateGrid(Shape.Width, Shape.Depth, Shape.CellsWide, Shape.CellsDeep);
-	case EBlankShapeMesh::Cube:
-		return mesh::GenerateCube(Shape.Extent, Shape.Subdivisions);
-	case EBlankShapeMesh::Sphere:
-		return mesh::GenerateSphere(Shape.Radius, Shape.Slices, Shape.Stacks);
+		case EBlankShapeMesh::Grid:
+			return mesh::GenerateGrid(Shape.Width, Shape.Depth, Shape.CellsWide, Shape.CellsDeep);
+		case EBlankShapeMesh::Cube: return mesh::GenerateCube(Shape.Extent, Shape.Subdivisions);
+		case EBlankShapeMesh::Sphere: return mesh::GenerateSphere(Shape.Radius, Shape.Slices, Shape.Stacks);
 	}
 	return SMesh();
 }
@@ -45,6 +45,7 @@ FStringView GetShapeName (const assets::TDataTable<SBlankShapeRow>& Table, const
 	return Table.GetKey(static_cast<uint32>(&Shape - rows.data()));
 }
 }
+
 
 void BlankGame::BuildWorld (const SGameContext& Context)
 {
@@ -88,8 +89,9 @@ void BlankGame::BuildWorld (const SGameContext& Context)
 		{
 			// Validation refuses such a row (DATA002) where it has editor data; a cooked game or a hand-edited file can
 			// still hold one, and the generator would divide by zero or assert.
-			log::Error(log::Game, "BlankShapes row {}: its divisions are outside {}..{}, so it is not spawned", name, MinShapeDivisions,
-				MaxShapeDivisions);
+			log::Error(
+				log::Game, "BlankShapes row {}: its divisions are outside {}..{}, so it is not spawned", name,
+				MinShapeDivisions, MaxShapeDivisions);
 			continue;
 		}
 		auto entity = world.SpawnEntity(name);

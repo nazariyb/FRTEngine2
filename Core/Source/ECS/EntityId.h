@@ -23,41 +23,43 @@ namespace frt
  */
 struct EntityId
 {
-	static constexpr uint32 IndexBits      = 20u;
+	static constexpr uint32 IndexBits = 20u;
 	static constexpr uint32 GenerationBits = 12u;
 
 	static_assert(IndexBits + GenerationBits == 32u, "EntityId bit budget must be exact");
 
-	static constexpr uint32 IndexMask      = (1u << IndexBits) - 1u;
+	static constexpr uint32 IndexMask = (1u << IndexBits) - 1u;
 	static constexpr uint32 GenerationMask = (1u << GenerationBits) - 1u;
 
 	/** Top index is reserved for the invalid handle, hence the -1. */
-	static constexpr uint32 MaxIndex      = IndexMask - 1u;
+	static constexpr uint32 MaxIndex = IndexMask - 1u;
 	static constexpr uint32 MaxGeneration = GenerationMask;
 
 
 	uint32 Value = ~0u;
 
 
-	constexpr EntityId() = default;
+	constexpr EntityId () = default;
 
-	constexpr explicit EntityId(uint32 InRawValue)
-		: Value(InRawValue) {}
+	constexpr explicit EntityId (uint32 InRawValue)
+		: Value(InRawValue)
+	{}
 
-	constexpr EntityId(uint32 InIndex, uint32 InGeneration)
-		: Value((InIndex & IndexMask) | ((InGeneration & GenerationMask) << IndexBits)) {}
+	constexpr EntityId (uint32 InIndex, uint32 InGeneration)
+		: Value((InIndex & IndexMask) | ((InGeneration & GenerationMask) << IndexBits))
+	{}
 
 
-	constexpr uint32 GetIndex() const      { return Value & IndexMask; }
-	constexpr uint32 GetGeneration() const { return (Value >> IndexBits) & GenerationMask; }
+	constexpr uint32 GetIndex () const { return Value & IndexMask; }
+	constexpr uint32 GetGeneration () const { return (Value >> IndexBits) & GenerationMask; }
 
-	constexpr bool IsValid() const { return GetIndex() <= MaxIndex; }
+	constexpr bool IsValid () const { return GetIndex() <= MaxIndex; }
 
-	constexpr bool operator==(const EntityId& Rhs) const { return Value == Rhs.Value; }
-	constexpr bool operator!=(const EntityId& Rhs) const { return Value != Rhs.Value; }
+	constexpr bool operator== (const EntityId& Rhs) const { return Value == Rhs.Value; }
+	constexpr bool operator!= (const EntityId& Rhs) const { return Value != Rhs.Value; }
 
 	/** Ordering is by raw value - only meaningful for sorting and as a map key. */
-	constexpr bool operator<(const EntityId& Rhs) const { return Value < Rhs.Value; }
+	constexpr bool operator< (const EntityId& Rhs) const { return Value < Rhs.Value; }
 };
 
 

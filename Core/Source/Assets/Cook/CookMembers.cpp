@@ -46,6 +46,7 @@ namespace
 	return text;
 }
 
+
 class CCookRules
 {
 public:
@@ -134,8 +135,11 @@ private:
 	[[nodiscard]] static FString GetUnheldResultRoot (const CMountTable& Mounts)
 	{
 		const std::span<const SMount> mounts = Mounts.GetMounts();
-		const auto project = std::find_if(mounts.begin(), mounts.end(), [] (const SMount& Mount) { return Mount.Kind == EMountKind::Project; });
-		return project != mounts.end() ? project->GetRootMountPath() : mounts.empty() ? FString("/Project") : mounts.front().GetRootMountPath();
+		const auto project = std::find_if(
+			mounts.begin(), mounts.end(), [] (const SMount& Mount) { return Mount.Kind == EMountKind::Project; });
+		return project != mounts.end() ? project->GetRootMountPath()
+			: mounts.empty() ? FString("/Project")
+			: mounts.front().GetRootMountPath();
 	}
 
 	bool ReadMeta (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out) const
@@ -167,6 +171,7 @@ private:
 	std::unordered_map<FString, SCookRule> Cache;
 };
 
+
 // The builds a file record's importer names (GetImporterBuilds over the record as its plan describes it: its type, flags
 // and sub-entries; GetRecordBuildPlan, M9c decision 37), with that importer's name; nullopt for an importer this build does
 // not have (an unknown name, or a row without an implementation), which decides nothing here: the build service fails a
@@ -176,6 +181,7 @@ struct SRecordBuilds
 	FStringView Importer;
 	std::vector<SBuildRequest> Builds;
 };
+
 
 std::optional<SRecordBuilds> GetRecordBuilds (const CRegistryView& View, SRecordId Record, const SAssetData& Data)
 {
@@ -196,23 +202,31 @@ std::optional<SRecordBuilds> GetRecordBuilds (const CRegistryView& View, SRecord
  * text without its code; nullopt for any other record - one with a plan, or one whose importer has no implementation in this
  * build (its build fails as BUILD001 with that reason, as before M9c).
  */
-[[nodiscard]] std::optional<FString> DescribeImporterUnavailable (const CRegistryView& View, SRecordId Record, const SAssetData& Data)
+[[nodiscard]] std::optional<FString> DescribeImporterUnavailable (
+	const CRegistryView& View,
+	SRecordId Record,
+	const SAssetData& Data)
 {
 	SRecordBuildPlan plan;
-	if (GetRecordBuildPlan(View, Record, Data, plan) || !plan.bNoBuild || plan.Importer == nullptr || GetExternalTool(*plan.Importer).IsEmpty())
+	if (GetRecordBuildPlan(View, Record, Data, plan) || !plan.bNoBuild || plan.Importer == nullptr
+		|| GetExternalTool(*plan.Importer).IsEmpty())
 	{
 		return std::nullopt;
 	}
 	const FString prefix = FString::Format("{}: ", FormatDiagnosticCode(Imp010));
-	return plan.Failure.StartsWith(prefix.View()) ? FString(plan.Failure.View().RightChop(prefix.Len())) : std::move(plan.Failure);
+	return plan.Failure.StartsWith(prefix.View())
+		? FString(plan.Failure.View().RightChop(prefix.Len()))
+		: std::move(plan.Failure);
 }
 
 // The build of SubId (0: the main asset) among Builds: the first request for it, as the build service's plan takes it.
 [[nodiscard]] const SBuildRequest* FindBuild (std::span<const SBuildRequest> Builds, uint64 SubId) noexcept
 {
-	const auto request = std::find_if(Builds.begin(), Builds.end(), [SubId] (const SBuildRequest& Build) { return Build.SubId == SubId; });
+	const auto request = std::find_if(
+		Builds.begin(), Builds.end(), [SubId] (const SBuildRequest& Build) { return Build.SubId == SubId; });
 	return request != Builds.end() ? &*request : nullptr;
 }
+
 
 // Why the cook leaves out an asset of a kind it converts for want of a build, or nullopt:
 // - its importer names no build for it, so it is never built and there is nothing to cook (bTarget false). That is a
@@ -229,11 +243,17 @@ struct SBuildExclusion
 	bool bTarget = false;
 };
 
-std::optional<SBuildExclusion> FindBuildExclusion (const SRecordBuilds& Builds, const SBuildRequest* Request, ETarget Target)
+
+std::optional<SBuildExclusion> FindBuildExclusion (
+	const SRecordBuilds& Builds,
+	const SBuildRequest* Request,
+	ETarget Target)
 {
 	if (Request == nullptr)
 	{
-		return SBuildExclusion { FString::Format("its importer {} names no build for it, so it is never built", Builds.Importer), false };
+		return SBuildExclusion {
+			FString::Format("its importer {} names no build for it, so it is never built", Builds.Importer), false
+		};
 	}
 	if (FStringView(GetTargetDesc(Target).Rhi) != "None")
 	{
@@ -242,8 +262,12 @@ std::optional<SBuildExclusion> FindBuildExclusion (const SRecordBuilds& Builds, 
 	const std::optional<SRegisteredBuilder> builder = CBuilderRegistry::Get().Find(Request->Builder);
 	if (builder && builder->Builder != nullptr && builder->Builder->GetInfo().bNeedsRhi)
 	{
-		return SBuildExclusion { FString::Format("the {} builder needs an RHI, and target {} has none", builder->Builder->GetInfo().Name,
-			GetTargetDesc(Target).Name), true };
+		return SBuildExclusion {
+			FString::Format(
+				"the {} builder needs an RHI, and target {} has none", builder->Builder->GetInfo().Name,
+				GetTargetDesc(Target).Name),
+			true
+		};
 	}
 	return std::nullopt;
 }
@@ -281,19 +305,22 @@ struct CStoredCookRules::SImpl
 		return tables.Files.MetaHash[tables.Assets.File[File.Value]];
 	}
 
+
 	struct SResolved
 	{
-		uint64 Revision = 0u;                          // the one that last changed the record
+		uint64 Revision = 0u;   // the one that last changed the record
 		uint64 MetaHash = 0u;
 		ECookRule Rule = ECookRule::Auto;
 	};
 
+
 	const CRulesEngine& RegistryRules;
 	ETarget Target;
-	CCookRules Rules;                                  // for the target
-	std::unordered_map<uint64, SResolved> Resolved;    // by the file's asset id
+	CCookRules Rules;                                 // for the target
+	std::unordered_map<uint64, SResolved> Resolved;   // by the file's asset id
 	uint32 ResolvedCount = 0u;
 };
+
 
 CStoredCookRules::CStoredCookRules (const CRulesEngine& RegistryRules, ETarget Target)
 	: Impl(std::make_unique<SImpl>(RegistryRules, Target))
@@ -326,23 +353,32 @@ struct CCookMembers::SImpl
 	const CRegistryView& View;
 	ETarget Target;
 	bool bDevelopmentContent = false;
-	std::unique_ptr<CCookRules> OwnRules;              // null with Stored
+	std::unique_ptr<CCookRules> OwnRules;   // null with Stored
 	CStoredCookRules::SImpl* Stored = nullptr;
-	bool bAllStored = false;                           // no rule file in the registry makes a rule depend on the target
+	bool bAllStored = false;   // no rule file in the registry makes a rule depend on the target
 
 	[[nodiscard]] CCookRules& GetRules () noexcept { return Stored != nullptr ? Stored->Rules : *OwnRules; }
+
 	[[nodiscard]] SCookRule GetRule (const SAssetData& File)
 	{
 		return Stored != nullptr ? Stored->Get(View, File, bAllStored) : OwnRules->Get(View, File);
 	}
 };
 
-CCookMembers::CCookMembers (const CMountTable& Mounts, const CRegistryView& View, ETarget Target, bool bDevelopmentContent)
+
+CCookMembers::CCookMembers (
+	const CMountTable& Mounts,
+	const CRegistryView& View,
+	ETarget Target,
+	bool bDevelopmentContent)
 	: Impl(new SImpl { View, Target, bDevelopmentContent, std::make_unique<CCookRules>(Mounts, Target) })
 {}
 
 CCookMembers::CCookMembers (const CRegistryView& View, CStoredCookRules& Rules, bool bDevelopmentContent)
-	: Impl(new SImpl { View, Rules.Impl->Target, bDevelopmentContent, nullptr, Rules.Impl.get(), Rules.Impl->RegistryRules.IsCookRuleSameForEveryTarget() })
+	: Impl(new SImpl {
+		View, Rules.Impl->Target, bDevelopmentContent, nullptr, Rules.Impl.get(),
+		Rules.Impl->RegistryRules.IsCookRuleSameForEveryTarget()
+	})
 {}
 
 CCookMembers::~CCookMembers () = default;
@@ -352,7 +388,7 @@ void CCookMembers::ApplyValidation (SDiagnostic& Result)
 	Impl->GetRules().ApplyValidation(Result);
 }
 
-void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Member)> Visit)
+void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void(SCookMember& Member)> Visit)
 {
 	const CRegistryView& view = Impl->View;
 	SAssetData file;
@@ -379,7 +415,7 @@ void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Me
 		return;
 	}
 	const std::optional<SRecordBuilds> builds = GetRecordBuilds(view, File, file);
-	std::optional<SCookRule> fileRule;     // read once, for the first member that gets that far
+	std::optional<SCookRule> fileRule;   // read once, for the first member that gets that far
 	for (SAssetData& data : members)
 	{
 		const bool bSub = data.Record.IsSubEntry();
@@ -414,8 +450,11 @@ void CCookMembers::VisitFile (SRecordId File, TFunctionRef<void (SCookMember& Me
 		if (rule.Rule == ECookRule::Never || rule.Rule == ECookRule::EditorOnly
 			|| (rule.Rule == ECookRule::DevelopmentOnly && !Impl->bDevelopmentContent))
 		{
-			exclude(FString::Format("Cook: {} ({}){}", enum_::ToString(rule.Rule), rule.Source,
-				rule.Rule == ECookRule::DevelopmentOnly ? "; --development-content cooks it" : ""), false);
+			exclude(
+				FString::Format(
+					"Cook: {} ({}){}", enum_::ToString(rule.Rule), rule.Source,
+					rule.Rule == ECookRule::DevelopmentOnly ? "; --development-content cooks it" : ""),
+				false);
 			continue;
 		}
 		if (builds)

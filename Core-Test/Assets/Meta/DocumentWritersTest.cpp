@@ -69,11 +69,13 @@ struct SCrate
 	assets::TSoftAssetRef<SCrate> Next;
 };
 
+
 struct SLootRow
 {
 	int32 Gold = 1;
 	FString Name;
 };
+
 
 // A data asset with a row reference (REF002's referrer) and one of the wrong type (REF003).
 struct SChest
@@ -81,6 +83,7 @@ struct SChest
 	assets::TSoftRowRef<SLootRow> Loot;
 	assets::TSoftAssetRef<SCrate> Crate;
 };
+
 
 bool UpgradeCrateV1 (reflect::SUpgradeContext& /*Context*/, reflect::SDataNodeRef Crate)
 {
@@ -94,11 +97,16 @@ bool UpgradeCrateV1 (reflect::SUpgradeContext& /*Context*/, reflect::SDataNodeRe
 }
 }
 
+
 FRT_DECLARE_TYPE(writertest::SCrate, "WriterTest.Crate");
 FRT_DECLARE_TYPE(writertest::SLootRow, "WriterTest.LootRow");
 FRT_DECLARE_TYPE(writertest::SChest, "WriterTest.Chest");
 
-FRT_REFLECT_STRUCT(writertest::SCrate, meta::DataAsset, meta::Version(2), meta::Upgrade(1, &writertest::UpgradeCrateV1),
+FRT_REFLECT_STRUCT(
+	writertest::SCrate,
+	meta::DataAsset,
+	meta::Version(2),
+	meta::Upgrade(1, &writertest::UpgradeCrateV1),
 	meta::FormerTypeNames("WriterTest.OldCrate"))
 	FRT_FIELD(Slots)
 	FRT_FIELD(Label, meta::FormerNames("OldLabel"))
@@ -132,6 +140,7 @@ FString P (FStringView Relative)
 	return FString::Format("/Project/{}", Relative);
 }
 
+
 class CWriterTree : public test::rules::CRulesTree
 {
 public:
@@ -140,29 +149,40 @@ public:
 	{
 		WriteEngineRules("FormatVersion: 1\n");
 		WriteProjectRules(Rules);
-		test::rules::WriteFile(Tree.ProjectDir() / "Schemas" / "Migrations.yml", test::meta::GetCurrentMigrationsText());
+		test::rules::WriteFile(
+			Tree.ProjectDir() / "Schemas" / "Migrations.yml", test::meta::GetCurrentMigrationsText());
 	}
 
-	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
+	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const
+	{
+		return Tree.ProjectContent() / Relative.ToPath();
+	}
+
 	// A document and its meta (the meta's GUID is the document's identity).
 	void WriteDocument (FStringView Relative, FStringView Text, FStringView Guid) const
 	{
 		WriteProjectContent(Relative, Text);
 		WriteProjectContent(GetMetaPath(Relative), MetaText(Guid));
 	}
+
 	[[nodiscard]] FString Read (FStringView Relative) const
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(Abs(Relative));
-		return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+		return bytes.has_value()
+			? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())))
+			: FString();
 	}
+
 	[[nodiscard]] SGuid MetaGuid (FStringView Relative) const
 	{
 		SMetaParseResult parsed;
 		ParseMeta(Read(GetMetaPath(Relative)), parsed);
 		return parsed.State == EMetaParseState::Ok ? parsed.Meta.Guid : SGuid {};
 	}
+
 	[[nodiscard]] FString Vcs (FStringView Relative) const { return FString::FromPath(Abs(Relative).make_preferred()); }
 };
+
 
 /**
  * The registry a writing verb opens in AssetTool: a lifecycle of its own with the recording provider on /Project, no live
@@ -189,10 +209,7 @@ public:
 		bOpened = Registry->WaitForInitialScan(60.0);
 	}
 
-	~CWriterRig ()
-	{
-		Registry->ShutDown();
-	}
+	~CWriterRig () { Registry->ShutDown(); }
 
 	[[nodiscard]] CAssetRepairs& Repairs () { return *Registry->GetRepairs(); }
 	[[nodiscard]] const CRegistryView& View () const { return Registry->Live(); }
@@ -233,12 +250,12 @@ public:
 	bool bOpened = false;
 };
 
+
 const SDiagnostic* Find (std::span<const SDiagnostic> Problems, uint32 Code, FStringView Subject)
 {
-	const auto found = std::find_if(Problems.begin(), Problems.end(), [&] (const SDiagnostic& Problem)
-	{
-		return Problem.Code == Code && Problem.Subject == Subject;
-	});
+	const auto found = std::find_if(
+		Problems.begin(), Problems.end(),
+		[&] (const SDiagnostic& Problem) { return Problem.Code == Code && Problem.Subject == Subject; });
 	return found != Problems.end() ? &*found : nullptr;
 }
 
@@ -278,7 +295,9 @@ const MountId ProjectMounts[] = { ProjectMountId };
 
 TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCanonicalBytesChange)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId crate = test::CScopedTestTypes::Find<writertest::SCrate>();
 	CWriterTree tree("Перезапис документів");
@@ -301,19 +320,23 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 	options.Selection = EResaveSelection::Type;
 	options.Type = crate;
 	SResaveDocumentsResult planned;
-	const std::vector<SAssetOp> ops = PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, options, planned);
+	const std::vector<SAssetOp> ops =
+		PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, options, planned);
 	ASSERT_EQ(ops.size(), 1u);
 	EXPECT_EQ(ops[0].Verb, "resave-documents");
 	EXPECT_EQ(planned.Rewritten, std::vector<FString> { P("Data/Old.frt") });
-	EXPECT_EQ(planned.Newer, std::vector<FString> { P("Data/Newer.frt") }) << "TYPE005: a newer build's document is never rewritten";
+	EXPECT_EQ(planned.Newer, std::vector<FString> { P("Data/Newer.frt") })
+		<< "TYPE005: a newer build's document is never rewritten";
 	EXPECT_EQ(planned.Canonical, 1u);
-	EXPECT_TRUE(planned.Skipped.empty()) << Describe(planned.Skipped).CStr() << "the table and the unknown type are no WriterTest.Crate";
+	EXPECT_TRUE(planned.Skipped.empty()) << Describe(planned.Skipped).CStr()
+		<< "the table and the unknown type are no WriterTest.Crate";
 
 	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
 	EXPECT_TRUE(result.Problems.empty()) << Describe(result.Problems).CStr();
 	EXPECT_EQ(result.Rewritten, std::vector<FString> { P("Data/Old.frt") });
 	const FString upgraded = tree.Read("Data/Old.frt");
-	EXPECT_EQ(upgraded, Canonical("$type: WriterTest.Crate\n$version: 2\nSlots: 7\nLabel: старий\n", crate)) << upgraded.CStr();
+	EXPECT_EQ(upgraded, Canonical("$type: WriterTest.Crate\n$version: 2\nSlots: 7\nLabel: старий\n", crate))
+		<< upgraded.CStr();
 	EXPECT_EQ(tree.Read("Data/Canonical.frt"), canonical);
 	EXPECT_EQ(tree.Read("Data/Newer.frt"), newer);
 	EXPECT_EQ(tree.Read("Data/Loot.frt"), loot);
@@ -348,21 +371,28 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 	rows.Type = test::CScopedTestTypes::Find<writertest::SLootRow>();
 	const SResaveDocumentsResult rowResult = ResaveDocuments(*rig.Registry, ProjectMounts, rows);
 	EXPECT_TRUE(rowResult.Problems.empty()) << Describe(rowResult.Problems).CStr();
-	EXPECT_EQ(rowResult.Rewritten, (std::vector<FString> { P("Data/Late.frt"), P("Data/Loot.frt") })) << "Loot.frt's rows are flow maps";
-	EXPECT_TRUE(tree.Read("Data/Late.frt").StartsWith("$type: frt.DataTable\n$rowType: WriterTest.LootRow\n")) << tree.Read("Data/Late.frt").CStr();
+	EXPECT_EQ(rowResult.Rewritten, (std::vector<FString> { P("Data/Late.frt"), P("Data/Loot.frt") }))
+		<< "Loot.frt's rows are flow maps";
+	EXPECT_TRUE(tree.Read("Data/Late.frt").StartsWith("$type: frt.DataTable\n$rowType: WriterTest.LootRow\n"))
+		<< tree.Read("Data/Late.frt").CStr();
 }
 
 TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknownRemovesOnlyUnknownKeys)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId crate = test::CScopedTestTypes::Find<writertest::SCrate>();
 	CWriterTree tree("Перенаправлені");
 	tree.WriteDocument("Data/Old.frt", "$type: WriterTest.OldCrate\n$version: 2\nSlots: 2\nGone: 1\n", GuidA);
 	const FString plain = "$type: WriterTest.Crate\n$version: 2\nSlots: 5\nGone: 2\n";
 	tree.WriteDocument("Data/Plain.frt", plain, GuidB);
-	tree.WriteDocument("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nDefaults: { Gold: 2, Stale: x }\nRows:\n"
-		"  Coins: { Gold: 3, Stale: y }\n  Gems: { Name: gem }\n", GuidLoot);
+	tree.WriteDocument(
+		"Data/Loot.frt",
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\nDefaults: { Gold: 2, Stale: x }\nRows:\n"
+		"  Coins: { Gold: 3, Stale: y }\n  Gems: { Name: gem }\n",
+		GuidLoot);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 
@@ -380,7 +410,8 @@ TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknow
 	EXPECT_FALSE(ParseDropUnknownFields("WriterTest.Crate.$note", drops, error));
 	EXPECT_TRUE(drops.empty());
 	drops.clear();
-	ASSERT_TRUE(ParseDropUnknownFields("Crate.Gone, WriterTest.LootRow.Stale", drops, error)) << error.CStr() << " (a unique short name resolves)";
+	ASSERT_TRUE(ParseDropUnknownFields("Crate.Gone, WriterTest.LootRow.Stale", drops, error))
+		<< error.CStr() << " (a unique short name resolves)";
 	ASSERT_EQ(drops.size(), 2u);
 	EXPECT_EQ(drops[0].Type, crate);
 
@@ -389,7 +420,8 @@ TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknow
 	options.DropUnknown = drops;
 	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
 	EXPECT_TRUE(result.Problems.empty()) << Describe(result.Problems).CStr();
-	EXPECT_EQ(result.Rewritten, std::vector<FString> { P("Data/Old.frt") }) << "only the record read through a former type name";
+	EXPECT_EQ(result.Rewritten, std::vector<FString> { P("Data/Old.frt") })
+		<< "only the record read through a former type name";
 	EXPECT_EQ(result.Dropped, 1u);
 	EXPECT_EQ(tree.Read("Data/Old.frt"), Canonical("$type: WriterTest.Crate\n$version: 2\nSlots: 2\n", crate));
 	EXPECT_EQ(tree.Read("Data/Plain.frt"), plain) << "not redirected: not selected";
@@ -421,7 +453,8 @@ TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 	const FString ghost = FString::Format("Boo: {{ $asset: {} }}\n$type: Nope.Ghost\n", GuidB);
 	tree.WriteDocument("Data/Ghost.frt", ghost, GuidChest);
 	// Rows out of order and a `$rowVersion: 1`: what EmitDocument without the row type's descriptors would change.
-	const FString table = "$type: frt.DataTable\n$rowType: Nope.Row\n$rowVersion: 1\nRows:\n  B: { X: 1 }\n  A: { X: 2 }\n";
+	const FString table =
+		"$type: frt.DataTable\n$rowType: Nope.Row\n$rowVersion: 1\nRows:\n  B: { X: 1 }\n  A: { X: 2 }\n";
 	tree.WriteDocument("Data/Table.frt", table, GuidLoot);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
@@ -443,7 +476,8 @@ TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 	SResaveDocumentsOptions tables;
 	tables.Type = reflect::core_types::Get().DataTable;
 	const SResaveDocumentsResult tableResult = ResaveDocuments(*rig.Registry, ProjectMounts, tables);
-	EXPECT_TRUE(tableResult.Rewritten.empty()) << "a table of an unregistered row type is never re-emitted without its descriptors";
+	EXPECT_TRUE(tableResult.Rewritten.empty())
+		<< "a table of an unregistered row type is never re-emitted without its descriptors";
 	const SDiagnostic* rowType = Find(tableResult.Skipped, Type001, P("Data/Table.frt"));
 	ASSERT_NE(rowType, nullptr) << Describe(tableResult.Skipped).CStr();
 	EXPECT_EQ(rowType->Severity, ESeverity::Info);
@@ -458,13 +492,16 @@ TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 // dedupe's `$asset` remap writes it without any type's descriptors (its other bytes as read), never as a row.
 TEST(DocumentWriters, TypeNamesResolveByDecision28AndADocumentTheImporterDoesNotRouteIsNeverWrittenAsTheTypeItNames)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId crate = test::CScopedTestTypes::Find<writertest::SCrate>();
 	const reflect::TypeId loot = test::CScopedTestTypes::Find<writertest::SLootRow>();
 	FString error;
 	EXPECT_EQ(ResolveDocumentTypeName("writertest.CRATE", error), crate) << error.CStr();
-	EXPECT_EQ(ResolveDocumentTypeName("WriterTest.oldcrate", error), crate) << "a former name, in another case: " << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("WriterTest.oldcrate", error), crate)
+		<< "a former name, in another case: " << error.CStr();
 	EXPECT_EQ(ResolveDocumentTypeName("lootrow", error), loot) << error.CStr();
 	EXPECT_EQ(ResolveDocumentTypeName("Nope.Crate", error), reflect::InvalidTypeId);
 	// The same rule without the candidates, for a caller per record (a rule's type, Rules' MatchesTypeRef): no allocation,
@@ -495,9 +532,11 @@ TEST(DocumentWriters, TypeNamesResolveByDecision28AndADocumentTheImporterDoesNot
 	const std::pair<SGuid, SGuid> map[] = { { *SGuid::Parse(GuidB), *SGuid::Parse(GuidChest) } };
 	std::optional<SAssetOpStep> step;
 	std::vector<SDiagnostic> problems;
-	ASSERT_TRUE(PlanDocumentGuidRemap(*rig.Desc.Mounts, P("Data/Row.frt"), map, step, problems)) << Describe(problems).CStr();
+	ASSERT_TRUE(PlanDocumentGuidRemap(*rig.Desc.Mounts, P("Data/Row.frt"), map, step, problems))
+		<< Describe(problems).CStr();
 	ASSERT_TRUE(step.has_value());
-	const FString written(FStringView(reinterpret_cast<const char*>(step->Bytes.data()), static_cast<uint32>(step->Bytes.size())));
+	const FString written(
+		FStringView(reinterpret_cast<const char*>(step->Bytes.data()), static_cast<uint32>(step->Bytes.size())));
 	EXPECT_EQ(written, row.Replace(GuidB, GuidChest)) << "only the GUID changes: " << written.CStr();
 }
 
@@ -538,7 +577,8 @@ TEST(DocumentWriters, ARewriteTooLargeForOneJournalStepIsRefusedAloneAndTheRestO
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Завеликий документ");
 	// An unknown key holds the bulk: kept verbatim, gathered as no tag.
-	const FString big = FString::Format("$type: WriterTest.Crate\nCount: 1\nNext: {{ $asset: {} }}\nBulk: {}\n", GuidB,
+	const FString big = FString::Format(
+		"$type: WriterTest.Crate\nCount: 1\nNext: {{ $asset: {} }}\nBulk: {}\n", GuidB,
 		FString::Repeat("xxxxxxxxxxxxxxxx", 1024u * 1024u + 4096u));
 	tree.WriteDocument("Data/Big.frt", big, GuidA);
 	const FString smallDocument = "$type: WriterTest.Crate\nCount: 2\n";
@@ -552,7 +592,8 @@ TEST(DocumentWriters, ARewriteTooLargeForOneJournalStepIsRefusedAloneAndTheRestO
 	EXPECT_EQ(result.Rewritten, std::vector<FString> { P("Data/Small.frt") }) << Describe(result.Problems).CStr();
 	ASSERT_EQ(result.Problems.size(), 1u) << Describe(result.Problems).CStr();
 	EXPECT_EQ(result.Problems[0].Subject, P("Data/Big.frt"));
-	EXPECT_TRUE(result.Problems[0].Message.Contains("past the 16 MiB the operation journal holds in one step")) << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("past the 16 MiB the operation journal holds in one step"))
+		<< result.Problems[0].Message.CStr();
 	EXPECT_TRUE(tree.Read("Data/Small.frt").Contains("Slots: 2"));
 	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Big.frt")), 0u);
 
@@ -586,7 +627,8 @@ TEST(DocumentWriters, ResaveRunsNoFurtherOpOnceOneIsLeftUnfinished)
 	SResaveDocumentsOptions options;
 	options.Type = test::CScopedTestTypes::Find<writertest::SCrate>();
 	SResaveDocumentsResult planned;
-	const std::vector<SAssetOp> ops = PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, options, planned);
+	const std::vector<SAssetOp> ops =
+		PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, options, planned);
 	ASSERT_EQ(ops.size(), 2u);
 	const FString last = FString::Format("Data/C{:04}.frt", MaxResaveSteps);
 	ASSERT_EQ(ops[1].Steps.size(), 1u);
@@ -614,8 +656,11 @@ TEST(DocumentWriters, ADedupeRewritesItsDocumentLosersWithTheBatchsMapAndLeavesT
 	ASSERT_TRUE(types.IsRegistered());
 	const reflect::TypeId crate = test::CScopedTestTypes::Find<writertest::SCrate>();
 	CWriterTree tree("Дублікати документів");
-	const FString a = Canonical(FString::Format("$type: WriterTest.Crate\n$version: 2\nSlots: 1\nNext: {{ $asset: {}, hint: /Project/Weapons/B.frt }}\n",
-		GuidB), crate);
+	const FString a = Canonical(
+		FString::Format(
+			"$type: WriterTest.Crate\n$version: 2\nSlots: 1\nNext: {{ $asset: {}, hint: /Project/Weapons/B.frt }}\n",
+			GuidB),
+		crate);
 	const FString b = Canonical("$type: WriterTest.Crate\n$version: 2\nSlots: 2\n", crate);
 	for (const FStringView folder : { FStringView("Weapons"), FStringView("Weapons2") })
 	{
@@ -638,7 +683,8 @@ TEST(DocumentWriters, ADedupeRewritesItsDocumentLosersWithTheBatchsMapAndLeavesT
 	ASSERT_NE(copyB.ToString(), GuidB);
 	EXPECT_EQ(tree.Read("Weapons/A.frt"), a) << "the winner keeps its bytes";
 	const FString rewritten = tree.Read("Weapons2/A.frt");
-	EXPECT_EQ(rewritten, a.Replace(GuidB, copyB.ToString())) << "only the GUID of the reference changes: " << rewritten.CStr();
+	EXPECT_EQ(rewritten, a.Replace(GuidB, copyB.ToString()))
+		<< "only the GUID of the reference changes: " << rewritten.CStr();
 	EXPECT_TRUE(rewritten.Contains("hint: /Project/Weapons/B.frt")) << "the hint stays as read (fix-hints is M11's)";
 	EXPECT_EQ(tree.Read("Weapons2/B.frt"), b) << "nothing in B names a GUID of the batch";
 	EXPECT_EQ(rig.CountWrites(tree.Vcs("Weapons2/A.frt")), 1u) << "checked out through the provider";
@@ -652,8 +698,12 @@ TEST(DocumentWriters, ADedupeRewritesItsDocumentLosersWithTheBatchsMapAndLeavesT
 TEST(DocumentWriters, TheDocumentRemapChangesOnlyAssetGuidsOfTheMapAtAnyDepth)
 {
 	reflect::CDataTree tree;
-	ASSERT_TRUE(reflect::ParseYaml(FString::Format("$type: X\nA: {{ $asset: {}, hint: h }}\nList:\n  - {{ $asset: {} }}\n  - "
-		"{{ Deep: {{ $asset: {} }} }}\nText: {}\n", GuidA, FString(GuidB).ToUpper(), GuidLoot, GuidA), tree));
+	ASSERT_TRUE(reflect::ParseYaml(
+		FString::Format(
+			"$type: X\nA: {{ $asset: {}, hint: h }}\nList:\n  - {{ $asset: {} }}\n  - "
+			"{{ Deep: {{ $asset: {} }} }}\nText: {}\n",
+			GuidA, FString(GuidB).ToUpper(), GuidLoot, GuidA),
+		tree));
 	reflect::CDataTreeEdit edit(tree);
 	const SGuid a = *SGuid::Parse(GuidA);
 	const SGuid b = *SGuid::Parse(GuidB);
@@ -673,18 +723,25 @@ TEST(DocumentWriters, TheDocumentRemapChangesOnlyAssetGuidsOfTheMapAtAnyDepth)
 
 TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoTheReferenceResolves)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Закріплення рядка");
-	tree.WriteDocument("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n",
+	tree.WriteDocument(
+		"Data/Loot.frt",
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n",
 		GuidLoot);
-	tree.WriteDocument("Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot), GuidChest);
+	tree.WriteDocument(
+		"Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot),
+		GuidChest);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 	EXPECT_TRUE(ProblemsAt(rig.View(), P("Chest.frt"), Ref002).empty());
 
 	// A rename by hand, with no pin: the chest's reference dangles, and REF002 names the row that appeared.
-	const FString renamed = "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n";
+	const FString renamed =
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n";
 	tree.WriteProjectContent("Data/Loot.frt", renamed);
 	const FString paths[] = { P("Data/Loot.frt") };
 	ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(paths, 60.0));
@@ -715,7 +772,8 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 	// Applied again (the panel kept the old list): the row has its pin, so nothing is written.
 	std::vector<SDiagnostic> refused;
 	SAssetOp op;
-	EXPECT_FALSE(PlanRowPin(*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Rifle556", MakeRowId("Rifle"), op, refused));
+	EXPECT_FALSE(PlanRowPin(
+		*rig.Repairs().GetWriterOf(ProjectMountId), P("Data/Loot.frt"), "Rifle556", MakeRowId("Rifle"), op, refused));
 	ASSERT_EQ(refused.size(), 1u);
 	EXPECT_TRUE(refused[0].Message.Contains("has a $id already")) << refused[0].Message.CStr();
 	refused.clear();
@@ -725,10 +783,13 @@ TEST(DocumentWriters, Ref002OffersTheRowPinAndApplyingItWritesTheIdIntoTheRowSoT
 // A newer build's table is never rewritten by the pin, nor its document by the dedupe: each skips it with TYPE005.
 TEST(DocumentWriters, ANewerBuildsDocumentIsSkippedWithType005ByThePinAndTheDedupe)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SCrate>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SCrate>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Новіша збірка");
-	const FString table = "$type: frt.DataTable\n$rowType: WriterTest.LootRow\n$rowVersion: 4\nRows:\n  Coins: { Gold: 3 }\n";
+	const FString table =
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\n$rowVersion: 4\nRows:\n  Coins: { Gold: 3 }\n";
 	tree.WriteDocument("Data/Loot.frt", table, GuidLoot);
 	const FString crate = FString::Format("$type: WriterTest.Crate\n$version: 3\nNext: {{ $asset: {} }}\n", GuidB);
 	tree.WriteDocument("Data/Crate.frt", crate, GuidA);
@@ -756,17 +817,25 @@ TEST(DocumentWriters, ANewerBuildsDocumentIsSkippedWithType005ByThePinAndTheDedu
 // is not run. CollectRowPinFixIts takes REF002's pins in scope only: a limited run that names nothing has none.
 TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCollectsNone)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Кілька закріплень");
-	tree.WriteDocument("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n",
+	tree.WriteDocument(
+		"Data/Loot.frt",
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n",
 		GuidLoot);
-	tree.WriteDocument("Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot), GuidChest);
+	tree.WriteDocument(
+		"Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot),
+		GuidChest);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 
 	// REF002 with its pin candidate (the row renamed by hand in this process).
-	tree.WriteProjectContent("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n");
+	tree.WriteProjectContent(
+		"Data/Loot.frt",
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n");
 	const FString paths[] = { P("Data/Loot.frt") };
 	ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(paths, 60.0));
 	const FString chest[] = { P("Chest.frt") };
@@ -786,11 +855,14 @@ TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCol
 		action.Pin = Id;
 		return action;
 	};
-	const SLifecycleAction pins[] = { pin("Rifle556", MakeRowId("Rifle")), pin("Coins", 0x00000000000000c0ull), pin("Ghost", 7u) };
+	const SLifecycleAction pins[] = {
+		pin("Rifle556", MakeRowId("Rifle")), pin("Coins", 0x00000000000000c0ull), pin("Ghost", 7u)
+	};
 	const SRepairReport report = rig.Repairs().ApplyFixes(pins);
 	EXPECT_EQ(report.Applied, 2u) << Describe(report.Problems).CStr();
 	EXPECT_EQ(GetRepairOutcome(report, pins[0]), ERepairOutcome::Applied);
-	EXPECT_EQ(GetRepairOutcome(report, pins[1]), ERepairOutcome::Applied) << "planned with the first, not stale behind it";
+	EXPECT_EQ(GetRepairOutcome(report, pins[1]), ERepairOutcome::Applied)
+		<< "planned with the first, not stale behind it";
 	EXPECT_EQ(GetRepairOutcome(report, pins[2]), ERepairOutcome::NotRun);
 	EXPECT_TRUE(std::any_of(report.Problems.begin(), report.Problems.end(), [] (const SDiagnostic& Problem)
 	{
@@ -833,7 +905,9 @@ TEST(DocumentWriters, ValidateWithoutTheGameModuleReportsOneInfoInsteadOfTheDocu
 	const SDiagnostic* info = Find(missing, Type001, "/Project");
 	ASSERT_NE(info, nullptr) << Describe(missing).CStr();
 	EXPECT_EQ(info->Severity, ESeverity::Info);
-	EXPECT_TRUE(info->Message.Contains("game module not loaded (the game module Game is not built): 2 documents not checked")) << info->Message.CStr();
+	EXPECT_TRUE(
+		info->Message.Contains("game module not loaded (the game module Game is not built): 2 documents not checked"))
+		<< info->Message.CStr();
 	EXPECT_TRUE(info->Message.Contains("TYPE002")) << info->Message.CStr();
 	EXPECT_EQ(CountValidation(missing).Errors, 2u);
 	EXPECT_EQ(CountValidation(missing).Infos, 1u);
@@ -844,7 +918,9 @@ TEST(DocumentWriters, ValidateReportsALedgerBehindItsRedirectsAndARenamedRowWith
 	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>() };
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Реєстр ідентифікаторів", "FormatVersion: 1\nSafety:\n  IdLedger: true\n");
-	tree.WriteProjectContent("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Gold: { Gold: 3, $id: $00000000000000aa }\n");
+	tree.WriteProjectContent(
+		"Data/Loot.frt",
+		"$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Gold: { Gold: 3, $id: $00000000000000aa }\n");
 	tree.WriteProjectContent("Data/Loot.frt.meta", MetaText(GuidLoot, "SubAssets:\n  Renamed:\n    Gold: GoldPile\n"));
 	CWriterRig rig(tree, true);
 	ASSERT_TRUE(rig.bOpened);
@@ -870,13 +946,17 @@ TEST(DocumentWriters, ValidateReportsALedgerBehindItsRedirectsAndARenamedRowWith
 
 TEST(DocumentWriters, ValidateListsTheRegistrysReferenceChecksAlsoAfterASnapshotLoad)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>(),
-		test::TypeDescOf<writertest::SCrate>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>(),
+		test::TypeDescOf<writertest::SCrate>()
+	};
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Перевірки посилань");
-	tree.WriteDocument("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n", GuidLoot);
+	tree.WriteDocument(
+		"Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n", GuidLoot);
 	// The chest's Crate names the table: no WriterTest.Crate (REF003).
-	tree.WriteDocument("Chest.frt", FString::Format("$type: WriterTest.Chest\nCrate: {{ $asset: {} }}\n", GuidLoot), GuidChest);
+	tree.WriteDocument(
+		"Chest.frt", FString::Format("$type: WriterTest.Chest\nCrate: {{ $asset: {} }}\n", GuidLoot), GuidChest);
 	for (const bool bLoaded : { false, true })
 	{
 		CWriterRig rig(tree, true, true);
@@ -894,7 +974,8 @@ TEST(DocumentWriters, ValidateListsTheRegistrysReferenceChecksAlsoAfterASnapshot
 		}
 		const std::vector<SDiagnostic> problems = rig.Validate();
 		const SDiagnostic* mistyped = Find(problems, Ref003, P("Chest.frt"));
-		ASSERT_NE(mistyped, nullptr) << (bLoaded ? "after the snapshot load" : "after the scan") << Describe(problems).CStr();
+		ASSERT_NE(mistyped, nullptr) << (bLoaded ? "after the snapshot load" : "after the scan")
+			<< Describe(problems).CStr();
 		EXPECT_EQ(mistyped->FieldPath, "Crate");
 	}
 }

@@ -34,25 +34,25 @@ class CWorld;
 class FRT_CORE_API Sys_Transform : public ISystem
 {
 public:
-	explicit Sys_Transform(CWorld& InWorld);
+	explicit Sys_Transform (CWorld& InWorld);
 
-	SFlags<EUpdatePhase>& GetPhases() override { return Phases; }
+	virtual SFlags<EUpdatePhase>& GetPhases () override { return Phases; }
 
-	void Finalize(const SUpdateContext& Context) override;
+	virtual void Finalize (const SUpdateContext& Context) override;
 
 	/** Runs a pass directly. Finalize() is this plus the phase plumbing. */
-	void Run();
+	void Run ();
 
 	/** Forces the next run to recompute everything, ignoring change tracking. */
-	void Invalidate() { bInvalidated = true; }
+	void Invalidate () { bInvalidated = true; }
 
 	/** How many world transforms the last run actually wrote. For tests and profiling. */
-	uint32 GetLastUpdatedCount() const { return LastUpdatedCount; }
+	uint32 GetLastUpdatedCount () const { return LastUpdatedCount; }
 
 private:
-	void ResetChangedFlags(uint32 InEntityCount);
-	void SetChanged(EntityId InEntity);
-	bool IsChanged(EntityId InEntity) const;
+	void ResetChangedFlags (uint32 InEntityCount);
+	void SetChanged (EntityId InEntity);
+	bool IsChanged (EntityId InEntity) const;
 
 	CWorld& World;
 
@@ -63,7 +63,7 @@ private:
 	// whole block's subtrees along with it. One bit per entity is ~128 KiB at the full
 	// 20-bit index space and makes the propagation exact.
 #pragma warning(push)
-#pragma warning(disable: 4251)
+#pragma warning(disable : 4251)
 	TArray<uint64> ChangedWords;
 #pragma warning(pop)
 
@@ -71,9 +71,9 @@ private:
 	// reading them all at the end avoids declaring an ordering against each one.
 	SFlags<EUpdatePhase> Phases = EUpdatePhase::Finalize;
 
-	uint64 LastLocalVersion    = 0ull;
+	uint64 LastLocalVersion = 0ull;
 	uint64 LastTopologyVersion = 0ull;
-	uint32 LastUpdatedCount    = 0u;
-	bool   bInvalidated        = true;
+	uint32 LastUpdatedCount = 0u;
+	bool bInvalidated = true;
 };
 }

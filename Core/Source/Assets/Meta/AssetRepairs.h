@@ -66,6 +66,7 @@ class CRegistryView;
 class CRulesEngine;
 struct SRegistryDelta;
 
+
 /**
  * SAssetRegistryDesc::Lifecycle: null means no lifecycle at all (metas are read when present, a metaless file keeps its
  * provisional id, no META problems, nothing written). bRepairs false reports only (--ci, guests, read-only hosts); true
@@ -84,7 +85,7 @@ struct SLifecycleDesc
 {
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;
 	SAssetEditorSettings Settings;
-	FString ProjectSalt;              // SProjectDescriptor::GetAssetSalt(), for GetMountAssetSalt; unused by an Engine-owner run
+	FString ProjectSalt;   // SProjectDescriptor::GetAssetSalt(), for GetMountAssetSalt; unused by an Engine-owner run
 	// A guest's (EOwnerRole::Guest, bRepairs false): the process that owns its mounts (SOwnership::Owner). A META001 there
 	// names it, since that process creates the meta (§5.9). Empty otherwise.
 	FString Owner;
@@ -92,6 +93,7 @@ struct SLifecycleDesc
 	bool bProvidersPending = false;
 	bool bLive = false;
 };
+
 
 /**
  * What RunNow may apply. RunLifecycle proposes everything it sees, so each verb names its own Kinds, and an action of another
@@ -101,14 +103,15 @@ struct SLifecycleDesc
  */
 struct SRepairOptions
 {
-	std::vector<FString> Paths;              // mount paths; empty: every mount the run owns
-	std::vector<ELifecycleAction> Kinds;     // empty: every kind RunLifecycle proposes
+	std::vector<FString> Paths;            // mount paths; empty: every mount the run owns
+	std::vector<ELifecycleAction> Kinds;   // empty: every kind RunLifecycle proposes
 	bool bCommand = true;
 	bool bDryRun = false;
 	// `validate --quick`: no content is hashed for this run, so no new file is paired or created by content; what is an
 	// error in every outcome is still reported (Lifecycle.h).
 	bool bNoHashing = false;
 };
+
 
 struct SRepairReport
 {
@@ -124,16 +127,19 @@ struct SRepairReport
 	uint64 Ticket = 0u;
 };
 
+
 // What became of one of a report's Planned actions, so that a verb prints a repair only as what it was.
 enum class ERepairOutcome : uint8
 {
-	NotRun,       // no op ran it: a dry run, a held run, a reader's, an op planned for a writer since rebuilt, a queued fix
-	Applied,      // its op ran
-	Refused,      // its op was refused (VCS002): nothing written, and it stays a proposal
+	NotRun,    // no op ran it: a dry run, a held run, a reader's, an op planned for a writer since rebuilt, a queued fix
+	Applied,   // its op ran
+	Refused,   // its op was refused (VCS002): nothing written, and it stays a proposal
 };
 
 // Action's outcome in Report, by kind, path and destination.
-[[nodiscard]] FRT_CORE_API ERepairOutcome GetRepairOutcome (const SRepairReport& Report, const SLifecycleAction& Action);
+[[nodiscard]] FRT_CORE_API ERepairOutcome GetRepairOutcome (
+	const SRepairReport& Report,
+	const SLifecycleAction& Action);
 
 // What became of a fix a live host queued (CAssetRepairs::GetFixResult).
 enum class EFixResult : uint8
@@ -147,15 +153,17 @@ enum class EFixResult : uint8
 
 inline constexpr uint32 FixResultsKept = 64u;
 
+
 // What the runtime holds now (Core-Test; the Stats panel may show it).
 struct SAssetRepairsStats
 {
-	uint64 Runs = 0u;              // lifecycle runs whose result was committed
-	uint32 TrackedEvents = 0u;     // paths whose event time is kept (the delays' clocks)
+	uint64 Runs = 0u;            // lifecycle runs whose result was committed
+	uint32 TrackedEvents = 0u;   // paths whose event time is kept (the delays' clocks)
 	// Moves whenever what GetFixIts or GetProvider answer may have changed, which the registry's revision does not show: a
 	// run's fix-its replaced, an op's outcome, a fix applied, a provider settled. The problems panel lists again then.
 	uint64 Changes = 0u;
 };
+
 
 /**
  * What CAssetRepairs needs of the registry that owns it (CAssetRegistry implements it in AssetRegistry.cpp). Owner thread,
@@ -177,10 +185,11 @@ public:
 	// Scans them and waits until they are committed (CAssetRegistry::ScanPathsSynchronous).
 	virtual bool ScanNow (std::span<const FString> MountPaths) = 0;
 	// The registry's own pump loop (completions, commits, retries) until Done; false on the timeout (negative: none).
-	virtual bool WaitUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds) = 0;
+	virtual bool WaitUntil (TFunctionRef<bool()> Done, double TimeoutSeconds) = 0;
 	// SAssetRegistryCounters::RepairsApplied / RepairsRefused.
 	virtual void CountRepairs (uint32 Applied, uint32 Refused) = 0;
 };
+
 
 struct SAssetRepairsDesc
 {
@@ -188,20 +197,21 @@ struct SAssetRepairsDesc
 	const CMountTable* Mounts = nullptr;
 	const CRulesEngine* Rules = nullptr;
 	jobs::CWorkerPool* Pool = nullptr;
-	CFileWatcherService* Watcher = nullptr;      // null or disabled: no ExpectWrite, no busy query
+	CFileWatcherService* Watcher = nullptr;   // null or disabled: no ExpectWrite, no busy query
 	IAssetRepairsHost* Host = nullptr;
 	// The mounts of OwnerRoot (Project owner: /Project and its plugins; Engine owner: /Engine), which this process writes when
 	// bWriter. Empty, or bWriter false: a reader, which reports and writes nothing (a guest's problems there name
 	// SLifecycleDesc::Owner).
 	std::vector<MountId> OwnedMounts;
 	std::filesystem::path OwnerRoot;
-	bool bWriter = false;                        // the host holds OwnerRoot's Owner.lock
+	bool bWriter = false;   // the host holds OwnerRoot's Owner.lock
 	// Engine-owner mode of a Project-owner writer (SAssetRegistryDesc::bEngineMetasWritable): the host holds the engine
 	// root's Owner.lock too, so EngineMounts (/Engine) are repaired through a second CAssetWriter on EngineRoot, with its
 	// own OpJournal.log. Nothing else of them is written. Empty, or bWriter false: none.
 	std::filesystem::path EngineRoot;
 	std::vector<MountId> EngineMounts;
 };
+
 
 /**
  * Owned by CAssetRegistry when SAssetRegistryDesc::Lifecycle is set. Every member runs on the owner thread, because
@@ -281,6 +291,7 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
+
 // The lifecycle's clock: wall-clock milliseconds since the Unix epoch (LifecycleTypes.h's units).
 [[nodiscard]] FRT_CORE_API uint64 GetLifecycleNowMs () noexcept;
 
@@ -305,14 +316,19 @@ private:
  *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it; a
  *                 cycle plans every pin of one table as one op (PlanRowPins)
  */
-[[nodiscard]] FRT_CORE_API bool PlanRepairOp (const CAssetWriter& Writer, const CRegistryView& View, std::span<const SLifecycleAction> Actions,
-	SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems);
+[[nodiscard]] FRT_CORE_API bool PlanRepairOp (
+	const CAssetWriter& Writer,
+	const CRegistryView& View,
+	std::span<const SLifecycleAction> Actions,
+	SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems);
 
 // Applies Map (old GUID -> new GUID) to the `$asset` of every reference under a meta's SubAssets. True when anything
 // changed. A loser's Aliases are dropped, not mapped (PlanRepairOp). A loser that is a `.frt` document gets the same map
 // through RemapDocumentGuids (DocumentWriters.h, M5), which rewrites every `$asset` at any depth, a material's `base:`
 // included (M7 decision 14).
 FRT_CORE_API bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SGuid, SGuid>> Map);
+
 
 /**
  * Edit [31]'s TakeOwnership, shared by CEngine and AssetTool: the owner root's Owner.lock, then the roll-forward of an
@@ -323,22 +339,27 @@ FRT_CORE_API bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SG
 struct SOwnership
 {
 	std::optional<platform::CExclusiveFileLock> Lock;
-	FString Owner;               // who holds it, when another process does (SLockOwner::Describe)
-	FString Error;               // any other failure: of the lock, or of the roll-forward
-	bool bRolledForward = false; // an unfinished operation was finished
-	bool bUnfinished = false;    // one is left in the journal (not owned, or the roll-forward failed)
+	FString Owner;                 // who holds it, when another process does (SLockOwner::Describe)
+	FString Error;                 // any other failure: of the lock, or of the roll-forward
+	bool bRolledForward = false;   // an unfinished operation was finished
+	bool bUnfinished = false;      // one is left in the journal (not owned, or the roll-forward failed)
 };
 
-[[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (const std::filesystem::path& Root, const CMountTable& Mounts,
+
+[[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (
+	const std::filesystem::path& Root,
+	const CMountTable& Mounts,
 	std::span<const std::pair<MountId, IVcsProvider*>> Providers);
 
 // The providers of a roll-forward, asked for only when one is due: detecting them spawns git once per mount, which a process
 // that does not hold the lock, or holds it over a finished journal, never needs (edit [55]). Called at most once per root,
 // on the claiming thread; what it returns must outlive the claim.
-using FRollForwardProviders = std::function<std::span<const std::pair<MountId, IVcsProvider*>> ()>;
+using FRollForwardProviders = std::function<std::span<const std::pair<MountId, IVcsProvider*>>()>;
 
 // TakeOwnership with the providers detected only once the lock is held and the journal holds an unfinished operation.
-[[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (const std::filesystem::path& Root, const CMountTable& Mounts,
+[[nodiscard]] FRT_CORE_API SOwnership TakeOwnership (
+	const std::filesystem::path& Root,
+	const CMountTable& Mounts,
 	const FRollForwardProviders& DetectProviders);
 
 /**
@@ -370,6 +391,7 @@ enum class EOwnerRole : uint8
 	Failed,     // the lock could not be taken for another reason (Root.Error): the host's own failure, not an owner
 };
 
+
 struct SAssetOwnershipRequest
 {
 	// The owner root: the project's directory, or the engine checkout for an Engine-owner run (--engine).
@@ -392,17 +414,19 @@ struct SAssetOwnershipRequest
 	FRollForwardProviders DetectProviders;
 };
 
+
 struct SAssetOwnership
 {
 	EOwnerRole Role = EOwnerRole::ReadOnly;
 	SOwnership Root;     // Lock: Writer only. Owner: Guest and Refused. bUnfinished: an operation waits in the root's journal
-	                     // (every role: a process that does not hold the lock reports it and rolls nothing forward)
+						 // (every role: a process that does not hold the lock reports it and rolls nothing forward)
 	SOwnership Engine;   // engine-owner mode: Lock when /Engine is this process's too, else Owner or Error says why not
 
 	[[nodiscard]] bool IsWriter () const noexcept { return Role == EOwnerRole::Writer; }
 	// SAssetRegistryDesc::bEngineMetasWritable.
 	[[nodiscard]] bool OwnsEngine () const noexcept { return Engine.Lock.has_value(); }
 };
+
 
 [[nodiscard]] FRT_CORE_API SAssetOwnership ClaimAssetOwnership (const SAssetOwnershipRequest& Request);
 
@@ -413,7 +437,9 @@ struct SAssetOwnership
 // Engine-owner mode (§4.7) of a host with a project: the project's directory lies inside the engine checkout
 // (Templates/*: the engine developer's own projects), or the host asked with -Assets:EngineWritable=1. An engine used as a
 // submodule or shared checkout by an external project stays read-only for it.
-[[nodiscard]] FRT_CORE_API bool IsEngineOwnerMode (const std::filesystem::path& EngineRoot, const std::filesystem::path& ProjectRoot,
+[[nodiscard]] FRT_CORE_API bool IsEngineOwnerMode (
+	const std::filesystem::path& EngineRoot,
+	const std::filesystem::path& ProjectRoot,
 	bool bEngineWritable);
 
 // Whether a Project-owner host in engine-owner mode claims the engine's Owner.lock beside its project's
@@ -427,8 +453,10 @@ struct SAssetOwnership
 // for its owner (named when known); one it owns whose roll-forward failed names the error; one it owns that nothing has
 // rolled forward yet (SAssetOwnershipRequest::Mounts null) waits for the lifecycle, unless bLifecycleRollsForward says the
 // host's registry starts a repairing lifecycle, which finishes it at its Start (CAssetRepairs::Start). Empty: nothing waits.
-[[nodiscard]] FRT_CORE_API std::vector<FString> DescribeUnfinishedOperations (const SAssetOwnershipRequest& Request,
-	const SAssetOwnership& Ownership, bool bLifecycleRollsForward);
+[[nodiscard]] FRT_CORE_API std::vector<FString> DescribeUnfinishedOperations (
+	const SAssetOwnershipRequest& Request,
+	const SAssetOwnership& Ownership,
+	bool bLifecycleRollsForward);
 
 // Safety.BuilderSourceGuard of the rule file a host's process is governed by (the opened project's Config/Assets.yml,
 // the engine's Core/Config/Assets.yml for --engine or with no project; ReadSafetyOfRuleFile, so missing or malformed is

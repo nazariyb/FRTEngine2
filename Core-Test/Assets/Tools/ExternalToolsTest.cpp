@@ -76,11 +76,12 @@ SToolRequest MakeRequest (const std::filesystem::path& Source)
 class ExternalToolsTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
 		CExternalTools::Get().ResetForTest();
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Dir = ScratchBase() / FString::Format("ET Інструменти {}", platform::GetCurrentProcessId()).ToPath() / FStringView(test->name()).ToPath();
+		Dir = ScratchBase() / FString::Format("ET Інструменти {}", platform::GetCurrentProcessId()).ToPath()
+			/ FStringView(test->name()).ToPath();
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		std::filesystem::create_directories(Dir, ec);
@@ -89,7 +90,7 @@ protected:
 		ASSERT_TRUE(platform::WriteFileText(Source, "BLENDER-v403"));
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		CExternalTools::Get().ResetForTest();
 		std::error_code ec;
@@ -130,7 +131,9 @@ TEST_F(ExternalToolsTest, LocatingIsLazy)
 	EXPECT_EQ(tools.GetCounters().Locates, 1u) << "located once";
 	EXPECT_EQ(tools.GetGeneration(), generation) << "a first locate bumps nothing";
 	EXPECT_EQ(tools.GetCounters().Starts, 0u) << "a locate never starts the tool";
-	EXPECT_EQ(DescribeToolUnavailable(tools.GetStatus("Blender")), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
+	EXPECT_EQ(
+		DescribeToolUnavailable(tools.GetStatus("Blender")),
+		"Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
 }
 
 // Decisions 15 and 38: Configure, then Reconfigure, change availability and the generation; an explicit setting is used as
@@ -143,13 +146,17 @@ TEST_F(ExternalToolsTest, ConfigureThenReconfigureChangeAvailabilityAndTheGenera
 	ASSERT_TRUE(platform::WriteFileText(steam / "steamapps" / "common" / "Blender" / "blender.exe", "MZ"));
 	SToolLocatorRoots roots;
 	roots.SteamRoot = steam;
-	roots.Versions = { { steam / "steamapps" / "common" / "Blender" / "blender.exe", platform::SFileVersion { 5u, 3u, 0u, 0u } } };
+	roots.Versions = {
+		{ steam / "steamapps" / "common" / "Blender" / "blender.exe", platform::SFileVersion { 5u, 3u, 0u, 0u } }
+	};
 	tools.SetLocatorRootsForTest(roots);
 	const std::filesystem::path missing = Dir / FStringView("Немає/blender.exe").ToPath();
 	tools.Configure(Settings(FString::FromPath(missing).View()));
 	const SToolStatus first = tools.GetStatus("Blender");
 	EXPECT_FALSE(first.bAvailable);
-	EXPECT_EQ(DescribeToolUnavailable(first), FString::Format("Blender not found at {} ([Tools] BlenderExe)", FString::FromPath(missing)))
+	EXPECT_EQ(
+		DescribeToolUnavailable(first),
+		FString::Format("Blender not found at {} ([Tools] BlenderExe)", FString::FromPath(missing)))
 		<< "the setting as given, and no fallback to auto-detect";
 	const uint64 before = tools.GetGeneration();
 
@@ -169,7 +176,10 @@ TEST_F(ExternalToolsTest, ConfigureThenReconfigureChangeAvailabilityAndTheGenera
 	tools.Reconfigure(Settings());
 	const SToolStatus third = tools.GetStatus("Blender");
 	EXPECT_TRUE(third.bAvailable) << "auto-detect: Steam's";
-	EXPECT_EQ(third.Exe, FString::FromPath(platform::NormalizePath(steam / "steamapps" / "common" / "Blender" / "blender.exe"), EPathStyle::Generic));
+	EXPECT_EQ(
+		third.Exe,
+		FString::FromPath(
+			platform::NormalizePath(steam / "steamapps" / "common" / "Blender" / "blender.exe"), EPathStyle::Generic));
 	EXPECT_GT(third.Generation, second.Generation);
 	EXPECT_EQ(tools.GetCounters().Starts, 0u);
 }
@@ -199,7 +209,8 @@ TEST_F(ExternalToolsTest, ShutdownEndsEveryProcess)
 	std::vector<uint32> pids;
 	for (uint32 start = 1u; start <= 2u; ++start)
 	{
-		const std::optional<FString> pid = platform::ReadFileText(fake.GetControl() / FString::Format("start-{}", start).ToPath());
+		const std::optional<FString> pid =
+			platform::ReadFileText(fake.GetControl() / FString::Format("start-{}", start).ToPath());
 		ASSERT_TRUE(pid.has_value());
 		pids.push_back(pid->View().TrimEnd("\n").TryParse<uint32>().value_or(0u));
 		EXPECT_TRUE(platform::IsProcessAlive(pids.back()));
@@ -305,8 +316,11 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 		CloseHandle(process);
 	}
 	// exists' error_code form: a folder whose delete is pending answers "access denied" (the wait goes on), never an exception.
-	EXPECT_TRUE(test::WaitUntil([&] () { std::error_code ec; return !std::filesystem::exists(CToolBridge::GetHostDirectory(Ddc), ec) && !ec; }, 10s))
-		<< "the leaked bridge's idle thread deleted the ended process's directory";
+	EXPECT_TRUE(test::WaitUntil([&] ()
+	{
+		std::error_code ec;
+		return !std::filesystem::exists(CToolBridge::GetHostDirectory(Ddc), ec) && !ec;
+	}, 10s)) << "the leaked bridge's idle thread deleted the ended process's directory";
 }
 
 // Decision 14: with no DdcRoot (no scratch directory) a Run fails, saying so, and starts nothing.
@@ -335,6 +349,7 @@ TEST_F(ExternalToolsTest, WithNoDdcRootARunFailsWithNoScratchDirectory)
 	}
 	EXPECT_TRUE(bLogged);
 }
+
 // The cross-piece fix bridge-3: [Tools] ToolIdleExitSec and ToolTimeoutSec as the hosts read them (ValidateToolTimeSettings,
 // which the asset stage's tool settings and AssetTool's ConfigureTools call): 0, and a value whose milliseconds do not fit
 // 32 bits (4294968, which the bridge's product wrapped to 704 ms), are refused with a warning naming the setting and the
@@ -362,8 +377,12 @@ TEST_F(ExternalToolsTest, ToolTimeSettingsOfZeroOrTooManyMillisecondsAreRefusedF
 	};
 	EXPECT_EQ(validate(0u, 4294968u), FSeconds(300u, 600u));
 	ASSERT_EQ(warnings.size(), 2u);
-	EXPECT_EQ(warnings[0], "[Tools] ToolIdleExitSec=0 is refused (it must be 1 to 4294967 seconds); the default 300 s is used");
-	EXPECT_EQ(warnings[1], "[Tools] ToolTimeoutSec=4294968 is refused (it must be 1 to 4294967 seconds); the default 600 s is used");
+	EXPECT_EQ(
+		warnings[0],
+		"[Tools] ToolIdleExitSec=0 is refused (it must be 1 to 4294967 seconds); the default 300 s is used");
+	EXPECT_EQ(
+		warnings[1],
+		"[Tools] ToolTimeoutSec=4294968 is refused (it must be 1 to 4294967 seconds); the default 600 s is used");
 	warnings.clear();
 	EXPECT_EQ(validate(4294968u, 0u), FSeconds(300u, 600u));
 	ASSERT_EQ(warnings.size(), 2u);

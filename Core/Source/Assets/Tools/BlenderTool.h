@@ -41,7 +41,9 @@ namespace frt::assets
 [[nodiscard]] FRT_CORE_API const SToolInstallLayout& GetBlenderInstallLayout ();
 // <exe dir>/<major.minor>/scripts/addons_core/io_scene_gltf2/__init__.py: the exporter whose size and time are the identity
 // cache's second stat (decision 16).
-[[nodiscard]] FRT_CORE_API std::filesystem::path GetBlenderExporterFile (const std::filesystem::path& Exe, const platform::SFileVersion& Version);
+[[nodiscard]] FRT_CORE_API std::filesystem::path GetBlenderExporterFile (
+	const std::filesystem::path& Exe,
+	const platform::SFileVersion& Version);
 // <engine>/Tools/Blender/frt_export.py.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetBlenderExportScript ();
 // Decision 23's constant (see BlenderTool.cpp for what it covers).
@@ -55,13 +57,14 @@ namespace frt::assets
  */
 [[nodiscard]] FRT_CORE_API FString DescribeBlenderLaunch (const SToolLaunch& Launch);
 
+
 // What CExternalTools gives Blender's locate: the host's settings (decision 14) and, in tests, the locator's seam.
 struct SBlenderLocateConfig
 {
-	FString ExplicitExe;                                   // [Tools] BlenderExe: used as given
-	std::optional<SToolSearchRoots> Roots;                 // nullopt: the platform's Program Files and Steam folders
-	std::filesystem::path ExeOverride;                     // tests: Blender is this executable, whatever else says
-	std::vector<FString> PrependArguments;                 // tests: before Blender's own arguments
+	FString ExplicitExe;                                                              // [Tools] BlenderExe: used as given
+	std::optional<SToolSearchRoots> Roots;                                            // nullopt: the platform's Program Files and Steam folders
+	std::filesystem::path ExeOverride;                                                // tests: Blender is this executable, whatever else says
+	std::vector<FString> PrependArguments;                                            // tests: before Blender's own arguments
 	std::vector<std::pair<std::filesystem::path, platform::SFileVersion>> Versions;   // tests: instead of a version resource
 	uint32 Processes = 1u;
 	uint32 IdleExitSec = 300u;
@@ -69,22 +72,23 @@ struct SBlenderLocateConfig
 	std::filesystem::path DdcRoot;
 };
 
+
 class FRT_CORE_API CBlenderTool final : public IExternalTool
 {
 public:
 	CBlenderTool ();
-	~CBlenderTool () override;
+	virtual ~CBlenderTool () override;
 
 	// The next locate reads Config; a Retry makes it try to start again after a start failure ("Reconfigure ... tries
 	// again", decision 18). Owner thread.
 	void SetLocateConfig (SBlenderLocateConfig Config, bool bRetryStart);
 
-	[[nodiscard]] const SExternalToolInfo& GetInfo () const override;
-	bool Locate (SToolIdentity& Out, FString& OutReason) override;
-	bool EnsureIdentity (SToolIdentity& Out, FString& OutReason) override;
-	EBuildResult Run (const SToolRequest& Request, SToolResult& Out) override;
-	void Abort () override;
-	void Shutdown () override;
+	[[nodiscard]] virtual const SExternalToolInfo& GetInfo () const override;
+	virtual bool Locate (SToolIdentity& Out, FString& OutReason) override;
+	virtual bool EnsureIdentity (SToolIdentity& Out, FString& OutReason) override;
+	virtual EBuildResult Run (const SToolRequest& Request, SToolResult& Out) override;
+	virtual void Abort () override;
+	virtual void Shutdown () override;
 
 	[[nodiscard]] CToolBridge& GetBridge () noexcept { return Bridge; }
 

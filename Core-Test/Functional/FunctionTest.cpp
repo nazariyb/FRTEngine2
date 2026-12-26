@@ -32,6 +32,7 @@ int Negate (int Value)
 	return -Value;
 }
 
+
 // Counts its constructions, moves and destructions; Payload makes it as large as a test needs.
 template <size_t PayloadBytes>
 struct TTracked
@@ -43,6 +44,7 @@ struct TTracked
 		int Destroyed = 0;
 		int Called = 0;
 	};
+
 
 	explicit TTracked (SCounts& InCounts) noexcept
 		: Counts(&InCounts)
@@ -61,10 +63,7 @@ struct TTracked
 	TTracked& operator= (const TTracked&) = delete;
 	TTracked& operator= (TTracked&&) = delete;
 
-	~TTracked ()
-	{
-		++Counts->Destroyed;
-	}
+	~TTracked () { ++Counts->Destroyed; }
 
 	int operator() (int Value)
 	{
@@ -76,8 +75,10 @@ struct TTracked
 	std::array<uint8, PayloadBytes> Payload = {};
 };
 
+
 using SmallCallable = TTracked<8u>;     // a pointer and 8 bytes: inline
 using LargeCallable = TTracked<128u>;   // heap
+
 
 // Small enough for the inline buffer, but its move may throw: it must go to the heap, or moving the
 // function could fail halfway.
@@ -87,6 +88,7 @@ struct SThrowingMove
 	SThrowingMove (SThrowingMove&&) noexcept(false) {}
 	int operator() (int Value) const { return Value; }
 };
+
 
 // As large as the inline buffer, but more aligned than it.
 struct SOverAligned
@@ -100,10 +102,12 @@ struct SOverAligned
 	alignas(32) uint8 Bytes[32] = {};
 };
 
-int CallRef (TFunctionRef<int (int)> Function, int Value)
+
+int CallRef (TFunctionRef<int(int)> Function, int Value)
 {
 	return Function(Value);
 }
+
 
 struct SAddOne
 {
@@ -112,26 +116,26 @@ struct SAddOne
 }
 
 
-static_assert(sizeof(TFunctionRef<int (int)>) == 2u * sizeof(void*));
-static_assert(std::is_trivially_copy_constructible_v<TFunctionRef<int (int)>>);
-static_assert(std::is_trivially_destructible_v<TFunctionRef<int (int)>>);
-static_assert(!std::is_default_constructible_v<TFunctionRef<int (int)>>);
+static_assert(sizeof(TFunctionRef<int(int)>) == 2u * sizeof(void*));
+static_assert(std::is_trivially_copy_constructible_v<TFunctionRef<int(int)>>);
+static_assert(std::is_trivially_destructible_v<TFunctionRef<int(int)>>);
+static_assert(!std::is_default_constructible_v<TFunctionRef<int(int)>>);
 // Never rebound: assigning a temporary callable would leave the ref pointing at a destroyed object.
-static_assert(!std::is_copy_assignable_v<TFunctionRef<int (int)>>);
-static_assert(!std::is_move_assignable_v<TFunctionRef<int (int)>>);
-static_assert(!std::is_assignable_v<TFunctionRef<int (int)>&, SAddOne>);
-static_assert(!std::is_assignable_v<TFunctionRef<int (int)>&, int (*) (int)>);
-static_assert(std::is_constructible_v<TFunctionRef<int (int)>, SAddOne&>);
-static_assert(!std::is_copy_constructible_v<TUniqueFunction<int (int)>>);
-static_assert(std::is_nothrow_move_constructible_v<TUniqueFunction<int (int)>>);
-static_assert(TUniqueFunction<int (int)>::IsStoredInline<SmallCallable>);
-static_assert(!TUniqueFunction<int (int)>::IsStoredInline<LargeCallable>);
-static_assert(!TUniqueFunction<int (int)>::IsStoredInline<SThrowingMove>);
-static_assert(!TUniqueFunction<int (int)>::IsStoredInline<SOverAligned>);
+static_assert(!std::is_copy_assignable_v<TFunctionRef<int(int)>>);
+static_assert(!std::is_move_assignable_v<TFunctionRef<int(int)>>);
+static_assert(!std::is_assignable_v<TFunctionRef<int(int)>&, SAddOne>);
+static_assert(!std::is_assignable_v<TFunctionRef<int(int)>&, int (*)(int)>);
+static_assert(std::is_constructible_v<TFunctionRef<int(int)>, SAddOne&>);
+static_assert(!std::is_copy_constructible_v<TUniqueFunction<int(int)>>);
+static_assert(std::is_nothrow_move_constructible_v<TUniqueFunction<int(int)>>);
+static_assert(TUniqueFunction<int(int)>::IsStoredInline<SmallCallable>);
+static_assert(!TUniqueFunction<int(int)>::IsStoredInline<LargeCallable>);
+static_assert(!TUniqueFunction<int(int)>::IsStoredInline<SThrowingMove>);
+static_assert(!TUniqueFunction<int(int)>::IsStoredInline<SOverAligned>);
 // Arguments and results convert as for a call; anything goes for void.
-static_assert(std::is_constructible_v<TUniqueFunction<void (int)>, int (*) (int)>);
-static_assert(!std::is_constructible_v<TUniqueFunction<int (int)>, void (*) (int)>);
-static_assert(!std::is_constructible_v<TFunctionRef<int (int)>, void (*) (int)>);
+static_assert(std::is_constructible_v<TUniqueFunction<void(int)>, int (*)(int)>);
+static_assert(!std::is_constructible_v<TUniqueFunction<int(int)>, void (*)(int)>);
+static_assert(!std::is_constructible_v<TFunctionRef<int(int)>, void (*)(int)>);
 
 
 // ---------------- TFunctionRef ----------------
@@ -158,8 +162,8 @@ TEST(FunctionRef, RefersToTheCallableInsteadOfCopyingIt)
 		++calls;
 		return Value + ++local;
 	};
-	const TFunctionRef<int (int)> ref = counter;
-	const TFunctionRef<int (int)> copy = ref;
+	const TFunctionRef<int(int)> ref = counter;
+	const TFunctionRef<int(int)> copy = ref;
 
 	EXPECT_EQ(ref(10), 11);
 	EXPECT_EQ(copy(10), 12);   // the same lambda: its state moved on
@@ -170,14 +174,14 @@ TEST(FunctionRef, RefersToTheCallableInsteadOfCopyingIt)
 TEST(FunctionRef, KeepsAFunctionPointerByValue)
 {
 	// A temporary pointer: stored, not referred to.
-	const TFunctionRef<int (int)> ref = &Twice;
+	const TFunctionRef<int(int)> ref = &Twice;
 	EXPECT_EQ(ref(21), 42);
 }
 
 TEST(FunctionRef, ForwardsReferencesAndMoveOnlyArguments)
 {
 	const auto take = [] (std::unique_ptr<int> Value, int& Out) { Out = *Value; };
-	const TFunctionRef<void (std::unique_ptr<int>, int&)> ref = take;
+	const TFunctionRef<void(std::unique_ptr<int>, int&)> ref = take;
 	int out = 0;
 	ref(std::make_unique<int>(7), out);
 	EXPECT_EQ(out, 7);
@@ -188,7 +192,7 @@ TEST(FunctionRef, ForwardsReferencesAndMoveOnlyArguments)
 
 TEST(UniqueFunction, StartsEmptyAndResetsToEmpty)
 {
-	TUniqueFunction<int (int)> function;
+	TUniqueFunction<int(int)> function;
 	EXPECT_FALSE(function);
 	EXPECT_TRUE(function == nullptr);
 	EXPECT_EQ(function.GetInvoker(), nullptr);
@@ -201,21 +205,21 @@ TEST(UniqueFunction, StartsEmptyAndResetsToEmpty)
 	EXPECT_FALSE(function);
 
 	// A null function pointer is no function.
-	int (*null) (int) = nullptr;
-	EXPECT_FALSE(TUniqueFunction<int (int)>(null));
+	int (*null)(int) = nullptr;
+	EXPECT_FALSE(TUniqueFunction<int(int)>(null));
 }
 
 TEST(UniqueFunction, StoresASmallCallableInlineAndConstructsItOnce)
 {
 	SmallCallable::SCounts counts;
 	{
-		TUniqueFunction<int (int)> function{ SmallCallable(counts) };
+		TUniqueFunction<int(int)> function { SmallCallable(counts) };
 		EXPECT_TRUE(function.IsInline());
 		EXPECT_EQ(function(1), 2);
 		EXPECT_EQ(counts.Called, 1);
 
 		// Moving the function relocates the callable: one move, one destruction of the source.
-		TUniqueFunction<int (int)> moved(std::move(function));
+		TUniqueFunction<int(int)> moved(std::move(function));
 		EXPECT_FALSE(function);
 		EXPECT_TRUE(moved.IsInline());
 		EXPECT_EQ(moved(2), 3);
@@ -230,13 +234,13 @@ TEST(UniqueFunction, StoresALargeCallableOnTheHeapAndNeverMovesIt)
 {
 	LargeCallable::SCounts counts;
 	{
-		TUniqueFunction<int (int)> function{ LargeCallable(counts) };
+		TUniqueFunction<int(int)> function { LargeCallable(counts) };
 		EXPECT_FALSE(function.IsInline());
 		EXPECT_EQ(function(1), 2);
 
 		// The block changes owner; the callable stays where it is.
-		TUniqueFunction<int (int)> moved(std::move(function));
-		TUniqueFunction<int (int)> assigned;
+		TUniqueFunction<int(int)> moved(std::move(function));
+		TUniqueFunction<int(int)> assigned;
 		assigned = std::move(moved);
 		EXPECT_FALSE(function);
 		EXPECT_FALSE(moved);
@@ -251,8 +255,8 @@ TEST(UniqueFunction, MoveAssignmentDestroysThePreviousCallable)
 {
 	SmallCallable::SCounts first;
 	LargeCallable::SCounts second;
-	TUniqueFunction<int (int)> function{ SmallCallable(first) };
-	function = TUniqueFunction<int (int)>(LargeCallable(second));
+	TUniqueFunction<int(int)> function { SmallCallable(first) };
+	function = TUniqueFunction<int(int)>(LargeCallable(second));
 	EXPECT_EQ(first.Constructed + first.Moved, first.Destroyed);
 	EXPECT_EQ(function(0), 1);
 	EXPECT_EQ(second.Called, 1);
@@ -262,11 +266,11 @@ TEST(UniqueFunction, MoveAssignmentDestroysThePreviousCallable)
 
 TEST(UniqueFunction, CallablesWhoseMoveMayThrowOrThatAreOverAlignedGoToTheHeap)
 {
-	const TUniqueFunction<int (int)> throwing(SThrowingMove{});
+	const TUniqueFunction<int(int)> throwing(SThrowingMove {});
 	EXPECT_FALSE(throwing.IsInline());
 	EXPECT_EQ(throwing(4), 4);
 
-	const TUniqueFunction<int (int)> aligned(SOverAligned{});
+	const TUniqueFunction<int(int)> aligned(SOverAligned {});
 	EXPECT_FALSE(aligned.IsInline());
 	EXPECT_EQ(aligned(4), 4);
 }
@@ -274,26 +278,30 @@ TEST(UniqueFunction, CallablesWhoseMoveMayThrowOrThatAreOverAlignedGoToTheHeap)
 TEST(UniqueFunction, HoldsMoveOnlyCallables)
 {
 	auto owned = std::make_unique<int>(41);
-	TUniqueFunction<int ()> function([Owned = std::move(owned)] () { return *Owned + 1; });
-	TUniqueFunction<int ()> moved = std::move(function);
+	TUniqueFunction<int()> function([Owned = std::move(owned)] () { return *Owned + 1; });
+	TUniqueFunction<int()> moved = std::move(function);
 	EXPECT_EQ(moved(), 42);
 }
 
 TEST(UniqueFunction, ConvertsResultsAndIgnoresThemForVoid)
 {
-	const TUniqueFunction<double (int)> widened(&Twice);
+	const TUniqueFunction<double(int)> widened(&Twice);
 	EXPECT_DOUBLE_EQ(widened(3), 6.0);
 
 	int calls = 0;
-	const TUniqueFunction<void (int)> discarded([&calls] (int Value) { ++calls; return Value; });
+	const TUniqueFunction<void(int)> discarded([&calls] (int Value)
+	{
+		++calls;
+		return Value;
+	});
 	discarded(1);
 	EXPECT_EQ(calls, 1);
 }
 
 TEST(UniqueFunction, ExposesTheInvokerAndAFunctionPointersTarget)
 {
-	const TUniqueFunction<int (int)> lambda([] (int Value) { return Value; });
-	const TUniqueFunction<int (int)> pointer(&Twice);
+	const TUniqueFunction<int(int)> lambda([] (int Value) { return Value; });
+	const TUniqueFunction<int(int)> pointer(&Twice);
 	ASSERT_NE(lambda.GetInvoker(), nullptr);
 	EXPECT_EQ(lambda.GetTarget(), nullptr);
 	EXPECT_EQ(pointer.GetTarget(), reinterpret_cast<const void*>(&Twice));
@@ -307,7 +315,7 @@ TEST(UniqueFunction, ExposesTheInvokerAndAFunctionPointersTarget)
 	const char* target = reinterpret_cast<const char*>(&Twice);
 	EXPECT_TRUE(pointer.RefersToImage({ target, target + 1 }));
 	const platform::SModuleImage everything = { nullptr, reinterpret_cast<const void*>(~uintptr_t(0)) };
-	EXPECT_FALSE(TUniqueFunction<int (int)>().RefersToImage(everything));
+	EXPECT_FALSE(TUniqueFunction<int(int)>().RefersToImage(everything));
 }
 
 TEST(UniqueFunction, NeverAllocatesFromTheMemoryPool)
@@ -317,7 +325,7 @@ TEST(UniqueFunction, NeverAllocatesFromTheMemoryPool)
 
 	LargeCallable::SCounts mainCounts;
 	{
-		TUniqueFunction<int (int)> function{ LargeCallable(mainCounts) };
+		TUniqueFunction<int(int)> function { LargeCallable(mainCounts) };
 		EXPECT_EQ(function(1), 2);
 	}
 
@@ -332,8 +340,8 @@ TEST(UniqueFunction, NeverAllocatesFromTheMemoryPool)
 			{
 				std::array<int, 32> payload = {};
 				payload[0] = n;
-				TUniqueFunction<int ()> function([payload] () { return payload[0]; });
-				TUniqueFunction<int ()> moved = std::move(function);
+				TUniqueFunction<int()> function([payload] () { return payload[0]; });
+				TUniqueFunction<int()> moved = std::move(function);
 				results[i] += moved() == n ? 1 : 0;
 			}
 		});
@@ -355,10 +363,18 @@ TEST(UniqueFunction, ACallableMayEmptyItsOwnFunctionFromItsDestructor)
 	// assigns) the function sees it empty, never half-destroyed.
 	struct SWatcher
 	{
-		TUniqueFunction<void ()>* Owner = nullptr;
+		TUniqueFunction<void()>* Owner = nullptr;
 		bool* bSawEmpty = nullptr;
-		SWatcher (TUniqueFunction<void ()>* InOwner, bool* InSawEmpty) noexcept : Owner(InOwner), bSawEmpty(InSawEmpty) {}
-		SWatcher (SWatcher&& Other) noexcept : Owner(Other.Owner), bSawEmpty(Other.bSawEmpty) { Other.Owner = nullptr; }
+		SWatcher (TUniqueFunction<void()>* InOwner, bool* InSawEmpty) noexcept
+			: Owner(InOwner)
+			, bSawEmpty(InSawEmpty)
+		{}
+		SWatcher (SWatcher&& Other) noexcept
+			: Owner(Other.Owner)
+			, bSawEmpty(Other.bSawEmpty)
+		{
+			Other.Owner = nullptr;
+		}
 		~SWatcher ()
 		{
 			if (Owner != nullptr)
@@ -370,8 +386,8 @@ TEST(UniqueFunction, ACallableMayEmptyItsOwnFunctionFromItsDestructor)
 	};
 
 	bool bSawEmpty = false;
-	TUniqueFunction<void ()> function;
-	function = TUniqueFunction<void ()>(SWatcher(&function, &bSawEmpty));
+	TUniqueFunction<void()> function;
+	function = TUniqueFunction<void()>(SWatcher(&function, &bSawEmpty));
 	function.Reset();
 	EXPECT_TRUE(bSawEmpty);
 }

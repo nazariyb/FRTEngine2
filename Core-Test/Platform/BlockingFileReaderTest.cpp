@@ -30,7 +30,10 @@ using namespace frt;
 namespace
 {
 template <typename T>
-concept CanOpen = requires (platform::CBlockingFileReader& Reader, const T& Path) { { Reader.Open(Path) }; };
+concept CanOpen = requires (platform::CBlockingFileReader& Reader, const T& Path)
+{
+	{ Reader.Open(Path) };
+};
 
 static_assert(CanOpen<std::filesystem::path>);
 static_assert(!CanOpen<const char*>);
@@ -60,18 +63,20 @@ std::span<const uint8> AsBytes (FStringView Text)
 	return Text.AsBytes();
 }
 
+
 class BlockingFileReaderTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Читач 读取 😀 {}", GetCurrentProcessId()).ToPath() / "Reader";
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Читач 读取 😀 {}", GetCurrentProcessId()).ToPath() / "Reader";
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -82,7 +87,8 @@ protected:
 	// MarkerOffsets, zeros everywhere else. Sets bNoSparseFiles instead where the volume has none.
 	void CreateSparseFile (const std::filesystem::path& File, uint64 Size, std::initializer_list<uint64> MarkerOffsets)
 	{
-		const HANDLE handle = CreateFileW(File.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE handle = CreateFileW(
+			File.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(handle, INVALID_HANDLE_VALUE);
 		DWORD returned = 0u;
 		if (!DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0u, nullptr, 0u, &returned, nullptr))
@@ -106,7 +112,8 @@ protected:
 			overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFull);
 			overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32u);
 			DWORD written = 0u;
-			bMarked = bMarked && WriteFile(handle, marker, sizeof(marker), &written, &overlapped) && written == sizeof(marker);
+			bMarked = bMarked && WriteFile(handle, marker, sizeof(marker), &written, &overlapped)
+				&& written == sizeof(marker);
 		}
 		CloseHandle(handle);
 		ASSERT_TRUE(bSized);
@@ -184,7 +191,8 @@ TEST_F(BlockingFileReaderTest, AFileWhoseDeleteIsPendingIsDenied)
 {
 	const std::filesystem::path file = Dir / FStringView("Видаляється 删除中.bin").ToPath();
 	ASSERT_TRUE(platform::WriteFileBytes(file, MakePattern(4096u)));
-	const HANDLE deleter = CreateFileW(file.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+	const HANDLE deleter = CreateFileW(
+		file.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 		FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 	ASSERT_NE(deleter, INVALID_HANDLE_VALUE);
 	FILE_DISPOSITION_INFO_EX posix = {};
@@ -211,7 +219,8 @@ TEST_F(BlockingFileReaderTest, ReportsAFileInUse)
 
 	platform::CBlockingFileReader reader;
 	{
-		const HANDLE exclusive = CreateFileW(file.c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const HANDLE exclusive =
+			CreateFileW(file.c_str(), GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(exclusive, INVALID_HANDLE_VALUE);
 		const bool bOpened = reader.Open(file);
 		CloseHandle(exclusive);
@@ -221,8 +230,9 @@ TEST_F(BlockingFileReaderTest, ReportsAFileInUse)
 
 	ASSERT_TRUE(reader.Open(file));
 	EXPECT_EQ(reader.GetLastFailure(), platform::EFileFailure::None);
-	const HANDLE writer = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE writer = CreateFileW(
+		file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	ASSERT_NE(writer, INVALID_HANDLE_VALUE);
 	OVERLAPPED range = {};
 	range.Offset = 4096u;
@@ -269,7 +279,8 @@ TEST_F(BlockingFileReaderTest, ReadsPastFourGigabytes)
 	constexpr uint64 FileSize = 5ull << 30u;
 	const std::filesystem::path file = Dir / FStringView("Великий розріджений.bin").ToPath();
 	// 16-byte markers straddling 2 GiB and 4 GiB, and ending at the end of the file.
-	ASSERT_NO_FATAL_FAILURE(CreateSparseFile(file, FileSize, { (1ull << 31u) - 8u, (1ull << 32u) - 8u, FileSize - 16u }));
+	ASSERT_NO_FATAL_FAILURE(
+		CreateSparseFile(file, FileSize, { (1ull << 31u) - 8u, (1ull << 32u) - 8u, FileSize - 16u }));
 	if (bNoSparseFiles)
 	{
 		GTEST_SKIP() << "the temp volume has no sparse files";
@@ -341,7 +352,8 @@ TEST_F(BlockingFileReaderTest, SplitsAReadLargerThanOneCall)
 	platform::CBlockingFileReader reader;
 	ASSERT_TRUE(reader.Open(file));
 	FString error;
-	const std::optional<uint64> read = reader.ReadAt(Start, std::span<uint8>(buffer, static_cast<size_t>(Length)), &error);
+	const std::optional<uint64> read =
+		reader.ReadAt(Start, std::span<uint8>(buffer, static_cast<size_t>(Length)), &error);
 	EXPECT_EQ(read, std::optional<uint64>(Length)) << error.CStr();
 
 	// The marker at the start (first call), the one across the split (both calls), zeros elsewhere.
@@ -357,7 +369,8 @@ TEST_F(BlockingFileReaderTest, SplitsAReadLargerThanOneCall)
 	static const uint8 zeros[64 * 1024] = {};
 	for (uint64 offset = 16u; offset < Split - 8u; offset += sizeof(zeros))
 	{
-		const size_t count = static_cast<size_t>(Split - 8u - offset < sizeof(zeros) ? Split - 8u - offset : sizeof(zeros));
+		const size_t count =
+			static_cast<size_t>(Split - 8u - offset < sizeof(zeros) ? Split - 8u - offset : sizeof(zeros));
 		ASSERT_EQ(0, std::memcmp(buffer + offset, zeros, count)) << "near buffer offset " << offset;
 	}
 	EXPECT_EQ(0, std::memcmp(buffer + Split + 8u, zeros, 8u));

@@ -57,11 +57,8 @@ void CDebugTools::Update (const SContext& Context, float RealDeltaSeconds)
 		}
 	}
 	Metrics.Sample(
-		renderer.GetRayCounters().GetLastTotals(),
-		viewResults,
-		static_cast<double>(RealDeltaSeconds) * 1000.0,
-		Context.View.GetDisplayWidth(),
-		Context.View.GetDisplayHeight());
+		renderer.GetRayCounters().GetLastTotals(), viewResults, static_cast<double>(RealDeltaSeconds) * 1000.0,
+		Context.View.GetDisplayWidth(), Context.View.GetDisplayHeight());
 
 	if (ProfilingSession.IsActive())
 	{
@@ -71,11 +68,11 @@ void CDebugTools::Update (const SContext& Context, float RealDeltaSeconds)
 		{
 			const profiler::SProfileConfig& c = ProfilingSession.Current();
 			graphics::SPathTracerSettings& pt = renderer.Profile.PathTracer;
-			pt.SamplesPerPixel      = c.SampleCount;
-			pt.MaxBounces           = c.MaxBounces;
+			pt.SamplesPerPixel = c.SampleCount;
+			pt.MaxBounces = c.MaxBounces;
 			pt.RussianRouletteDepth = c.RussianRouletteDepth;
-			pt.bPortalPreFilter     = c.bPortalPreFilter;
-			renderer.Profile.Frame.bCollectRayCounters = true; // counters mandatory during a session
+			pt.bPortalPreFilter = c.bPortalPreFilter;
+			renderer.Profile.Frame.bCollectRayCounters = true;   // counters mandatory during a session
 		}
 		if (ProfilingSession.ConsumeProfileChanged())
 		{
@@ -142,10 +139,9 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 
 	if (ProfilingSession.IsActive())
 	{
-		ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1),
-			"PROFILING %u/%u  [%s]",
-			ProfilingSession.ProfileIndex() + 1u, ProfilingSession.ProfileCount(),
-			ProfilingSession.PhaseName().CStr());
+		ImGui::TextColored(
+			ImVec4(1, 0.8f, 0.2f, 1), "PROFILING %u/%u  [%s]", ProfilingSession.ProfileIndex() + 1u,
+			ProfilingSession.ProfileCount(), ProfilingSession.PhaseName().CStr());
 		if (ProfilingSession.WarmupRemaining() > 0u)
 		{
 			ImGui::Text("  warmup  %u frames left", ProfilingSession.WarmupRemaining());
@@ -177,16 +173,16 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 		const bool bExists = std::filesystem::exists(dir, ec);
 		if (bExists)
 		{
-			ImGui::TextColored(ImVec4(1, 0.5f, 0.2f, 1),
-				"folder '%s' exists - Start will DELETE it", SessionName.CStr());
+			ImGui::TextColored(
+				ImVec4(1, 0.5f, 0.2f, 1), "folder '%s' exists - Start will DELETE it", SessionName.CStr());
 		}
 
 		if (bStart && !SessionName.IsEmpty())
 		{
 			BeginProfilingOverride(Context);
 			SessionSceneDesc = profiler::CaptureSceneDescriptor(
-				Context.World, Context.Camera, Context.World.Environment.Sky,
-				Context.View.GetDisplayWidth(), Context.View.GetDisplayHeight());
+				Context.World, Context.Camera, Context.World.Environment.Sky, Context.View.GetDisplayWidth(),
+				Context.View.GetDisplayHeight());
 
 			SessionDir = dir;
 			std::filesystem::remove_all(SessionDir, ec);
@@ -205,18 +201,21 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 	{
 		const rhi::CShaderCache& shaderCache = renderer.GetShaderCache();
 		const rhi::SShaderCacheCounters shaders = shaderCache.GetCounters();
-		ImGui::Text("Shaders: %s%s", rhi::CShaderCache::FormatCounters(shaders).CStr(),
+		ImGui::Text(
+			"Shaders: %s%s", rhi::CShaderCache::FormatCounters(shaders).CStr(),
 			shaderCache.IsCaching() ? "" : ", no cache");
 		if (shaders.Misses > 0u || shaders.Failed > 0u || shaders.NotStored > 0u || shaders.VerifyCompiles > 0u)
 		{
-			ImGui::Text("  %llu misses, %llu failed, %llu not cached, %llu verified",
+			ImGui::Text(
+				"  %llu misses, %llu failed, %llu not cached, %llu verified",
 				static_cast<unsigned long long>(shaders.Misses), static_cast<unsigned long long>(shaders.Failed),
 				static_cast<unsigned long long>(shaders.NotStored),
 				static_cast<unsigned long long>(shaders.VerifyCompiles));
 		}
 		if (shaders.VerifyMismatches > 0u)
 		{
-			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "  BUILD002: %llu cached programs differ from a fresh compile",
+			ImGui::TextColored(
+				ImVec4(1, 0.4f, 0.3f, 1), "  BUILD002: %llu cached programs differ from a fresh compile",
 				static_cast<unsigned long long>(shaders.VerifyMismatches));
 		}
 	}
@@ -230,11 +229,14 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 		for (const assets::SMount& mount : registry->GetMounts().GetMounts())
 		{
 			const assets::IVcsProvider* provider = repairs != nullptr ? repairs->GetProvider(mount.Id) : nullptr;
-			providers += FString::Format("{}{} {}", providers.IsEmpty() ? "" : ", ", mount.GetRootMountPath(),
+			providers += FString::Format(
+				"{}{} {}", providers.IsEmpty() ? "" : ", ", mount.GetRootMountPath(),
 				provider != nullptr ? provider->GetName() : FStringView(registry->IsWriter() ? "..." : "None"));
 		}
 		const assets::SAssetRegistryCounters& counters = registry->GetCounters();
-		ImGui::Text("Assets: %s; repairs %llu applied, %llu refused%s", providers.CStr(), static_cast<unsigned long long>(counters.RepairsApplied),
+		ImGui::Text(
+			"Assets: %s; repairs %llu applied, %llu refused%s", providers.CStr(),
+			static_cast<unsigned long long>(counters.RepairsApplied),
 			static_cast<unsigned long long>(counters.RepairsRefused), registry->IsWriter() ? "" : " (read-only)");
 	}
 
@@ -247,9 +249,12 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 		{
 			slots += count;
 		}
-		ImGui::Text("Streaming: %u slot(s), %u ready, %u failed; CpuData %.1f of %.0f MiB", slots,
-			stats.SlotsPerState[static_cast<uint32>(assets::EAssetState::Ready)], stats.SlotsPerState[static_cast<uint32>(assets::EAssetState::Failed)],
-			static_cast<double>(stats.CpuDataResidentBytes) / (1024.0 * 1024.0), static_cast<double>(stats.CpuDataBudgetBytes) / (1024.0 * 1024.0));
+		ImGui::Text(
+			"Streaming: %u slot(s), %u ready, %u failed; CpuData %.1f of %.0f MiB", slots,
+			stats.SlotsPerState[static_cast<uint32>(assets::EAssetState::Ready)],
+			stats.SlotsPerState[static_cast<uint32>(assets::EAssetState::Failed)],
+			static_cast<double>(stats.CpuDataResidentBytes) / (1024.0 * 1024.0),
+			static_cast<double>(stats.CpuDataBudgetBytes) / (1024.0 * 1024.0));
 	}
 	else
 	{
@@ -271,8 +276,9 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 		for (size_t i = 0; i < shown; ++i)
 		{
 			const profiler::SCpuScopeStats& s = cpuFrame.Scopes[i];
-			ImGui::Text("  %-22.*s %7.3f ms  x%-4u max %.3f",
-				static_cast<int>(s.Name.Len()), s.Name.GetData(), s.TotalMs, s.Count, s.MaxMs);
+			ImGui::Text(
+				"  %-22.*s %7.3f ms  x%-4u max %.3f", static_cast<int>(s.Name.Len()), s.Name.GetData(), s.TotalMs,
+				s.Count, s.MaxMs);
 		}
 		if (cpuFrame.Scopes.size() > shown)
 		{
@@ -280,7 +286,8 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 		}
 		if (cpuFrame.DroppedEvents > 0u)
 		{
-			ImGui::TextColored(ImVec4(1, 0.5f, 0.2f, 1), "  %llu scopes dropped: a thread's ring was full",
+			ImGui::TextColored(
+				ImVec4(1, 0.5f, 0.2f, 1), "  %llu scopes dropped: a thread's ring was full",
 				static_cast<unsigned long long>(cpuFrame.DroppedEvents));
 		}
 	}
@@ -312,46 +319,50 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 	const profiler::SFrameMetrics& cur = Metrics.Latest();
 	const profiler::SFrameMetrics& avg = Metrics.Average();
 	ImGui::Text("Ray counters    %-14s %-14s", "instant", "avg(N)");
-	auto row = [] (const char* label, uint64 a, uint64 b)
-	{
-		ImGui::Text("  %-13s %-14llu %-14llu", label, a, b);
-	};
-	row("Primary",   cur.Counters.Values[profiler::RC_Primary],            avg.Counters.Values[profiler::RC_Primary]);
-	row("Bounce",    cur.Counters.Values[profiler::RC_Bounce],             avg.Counters.Values[profiler::RC_Bounce]);
-	row("SunShadow", cur.Counters.Values[profiler::RC_SunShadow],          avg.Counters.Values[profiler::RC_SunShadow]);
-	row("SkyAtt",    cur.Counters.Values[profiler::RC_SkyShadowAttempted], avg.Counters.Values[profiler::RC_SkyShadowAttempted]);
-	row("PortalOK",  cur.Counters.Values[profiler::RC_SkyShadowPortalPass],avg.Counters.Values[profiler::RC_SkyShadowPortalPass]);
-	row("PortalRej", cur.Counters.Values[profiler::RC_SkyShadowPortalRej], avg.Counters.Values[profiler::RC_SkyShadowPortalRej]);
-	row("ReachedSky",cur.Counters.Values[profiler::RC_SkyShadowReachedSky],avg.Counters.Values[profiler::RC_SkyShadowReachedSky]);
-	row("Blocked",   cur.Counters.Values[profiler::RC_SkyShadowBlocked],   avg.Counters.Values[profiler::RC_SkyShadowBlocked]);
-	row("PortalTests",cur.Counters.Values[profiler::RC_PortalTests],       avg.Counters.Values[profiler::RC_PortalTests]);
-	row("OtherShadow",cur.Counters.Values[profiler::RC_OtherShadow],       avg.Counters.Values[profiler::RC_OtherShadow]);
-	row("Escaped",   cur.Counters.Values[profiler::RC_Escaped],            avg.Counters.Values[profiler::RC_Escaped]);
-	row("RR killed", cur.Counters.Values[profiler::RC_RussianRoulette],    avg.Counters.Values[profiler::RC_RussianRoulette]);
-	row("Invalid",   cur.Counters.Values[profiler::RC_InvalidSample],      avg.Counters.Values[profiler::RC_InvalidSample]);
+	auto row = [] (const char* label, uint64 a, uint64 b) { ImGui::Text("  %-13s %-14llu %-14llu", label, a, b); };
+	row("Primary", cur.Counters.Values[profiler::RC_Primary], avg.Counters.Values[profiler::RC_Primary]);
+	row("Bounce", cur.Counters.Values[profiler::RC_Bounce], avg.Counters.Values[profiler::RC_Bounce]);
+	row("SunShadow", cur.Counters.Values[profiler::RC_SunShadow], avg.Counters.Values[profiler::RC_SunShadow]);
+	row("SkyAtt", cur.Counters.Values[profiler::RC_SkyShadowAttempted],
+		avg.Counters.Values[profiler::RC_SkyShadowAttempted]);
+	row("PortalOK", cur.Counters.Values[profiler::RC_SkyShadowPortalPass],
+		avg.Counters.Values[profiler::RC_SkyShadowPortalPass]);
+	row("PortalRej", cur.Counters.Values[profiler::RC_SkyShadowPortalRej],
+		avg.Counters.Values[profiler::RC_SkyShadowPortalRej]);
+	row("ReachedSky", cur.Counters.Values[profiler::RC_SkyShadowReachedSky],
+		avg.Counters.Values[profiler::RC_SkyShadowReachedSky]);
+	row("Blocked", cur.Counters.Values[profiler::RC_SkyShadowBlocked],
+		avg.Counters.Values[profiler::RC_SkyShadowBlocked]);
+	row("PortalTests", cur.Counters.Values[profiler::RC_PortalTests], avg.Counters.Values[profiler::RC_PortalTests]);
+	row("OtherShadow", cur.Counters.Values[profiler::RC_OtherShadow], avg.Counters.Values[profiler::RC_OtherShadow]);
+	row("Escaped", cur.Counters.Values[profiler::RC_Escaped], avg.Counters.Values[profiler::RC_Escaped]);
+	row("RR killed", cur.Counters.Values[profiler::RC_RussianRoulette],
+		avg.Counters.Values[profiler::RC_RussianRoulette]);
+	row("Invalid", cur.Counters.Values[profiler::RC_InvalidSample], avg.Counters.Values[profiler::RC_InvalidSample]);
 
 	ImGui::Separator();
-	ImGui::Text("%% filtered      %6.1f%%        %6.1f%%", cur.PctFiltered * 100.0,   avg.PctFiltered * 100.0);
+	ImGui::Text("%% filtered      %6.1f%%        %6.1f%%", cur.PctFiltered * 100.0, avg.PctFiltered * 100.0);
 	ImGui::Text("sky efficiency  %6.1f%%        %6.1f%%", cur.SkyEfficiency * 100.0, avg.SkyEfficiency * 100.0);
-	ImGui::Text("mean E[K]       %6.2f         %6.2f",    cur.MeanPortalTests,       avg.MeanPortalTests);
-	ImGui::Text("rays / pixel    %6.2f         %6.2f",    cur.RaysPerPixel,          avg.RaysPerPixel);
-	ImGui::Text("RT_Dispatch ms  %6.3f         %6.3f",    cur.RtDispatchMs,          avg.RtDispatchMs);
+	ImGui::Text("mean E[K]       %6.2f         %6.2f", cur.MeanPortalTests, avg.MeanPortalTests);
+	ImGui::Text("rays / pixel    %6.2f         %6.2f", cur.RaysPerPixel, avg.RaysPerPixel);
+	ImGui::Text("RT_Dispatch ms  %6.3f         %6.3f", cur.RtDispatchMs, avg.RtDispatchMs);
 	ImGui::Text("avg window      %u / %u frames", Metrics.SampleCount(), Metrics.GetWindow());
 
 	ImGui::Separator();
 	{
 		const profiler::SSceneDescriptor desc = profiler::CaptureSceneDescriptor(
-			Context.World, Context.Camera, Context.World.Environment.Sky,
-			Context.View.GetDisplayWidth(), Context.View.GetDisplayHeight());
-		ImGui::Text("Portals: %u   total screen: %.2f%%",
-			desc.PortalCount, desc.PortalCoverageTotal * 100.0);
+			Context.World, Context.Camera, Context.World.Environment.Sky, Context.View.GetDisplayWidth(),
+			Context.View.GetDisplayHeight());
+		ImGui::Text("Portals: %u   total screen: %.2f%%", desc.PortalCount, desc.PortalCoverageTotal * 100.0);
 		for (uint32 i = 0; i < desc.Portals.Count(); ++i)
 		{
 			const profiler::SPortalInfo& p = desc.Portals[i];
-			ImGui::Text("  #%u %-7s area %.2f m^2  screen %.3f%%",
-				i, p.bEllipse ? "ellipse" : "rect", p.WorldArea, p.ScreenCoverage * 100.0);
-			ImGui::Text("     dbg w0=%.3f ndc0=(%.2f,%.2f) clipN=%d ndcN=%d",
-				p.DbgClipW0, p.DbgNdc0X, p.DbgNdc0Y, p.DbgClipCount, p.DbgNdcCount);
+			ImGui::Text(
+				"  #%u %-7s area %.2f m^2  screen %.3f%%", i, p.bEllipse ? "ellipse" : "rect", p.WorldArea,
+				p.ScreenCoverage * 100.0);
+			ImGui::Text(
+				"     dbg w0=%.3f ndc0=(%.2f,%.2f) clipN=%d ndcN=%d", p.DbgClipW0, p.DbgNdc0X, p.DbgNdc0Y,
+				p.DbgClipCount, p.DbgNdcCount);
 		}
 	}
 	ImGui::End();
@@ -481,7 +492,10 @@ void CDebugTools::DrawEditorPanel (const SContext& Context)
 			{
 				SelectedEntityIndex = i;
 			}
-			if (selected) ImGui::SetItemDefaultFocus();
+			if (selected)
+			{
+				ImGui::SetItemDefaultFocus();
+			}
 			ImGui::PopID();
 		}
 		ImGui::EndCombo();
@@ -502,9 +516,18 @@ void CDebugTools::DrawEditorPanel (const SContext& Context)
 			Vector3f rot = ent->Transform.GetRotation();
 			Vector3f scl = ent->Transform.GetScale();
 			bool changed = false;
-			if (ImGui::DragFloat3("Position", &pos.x, 0.05f)) changed = true;
-			if (ImGui::DragFloat3("Rotation", &rot.x, 0.01f)) changed = true;
-			if (ImGui::DragFloat3("Scale", &scl.x, 0.01f, 0.001f, 1000.0f)) changed = true;
+			if (ImGui::DragFloat3("Position", &pos.x, 0.05f))
+			{
+				changed = true;
+			}
+			if (ImGui::DragFloat3("Rotation", &rot.x, 0.01f))
+			{
+				changed = true;
+			}
+			if (ImGui::DragFloat3("Scale", &scl.x, 0.01f, 0.001f, 1000.0f))
+			{
+				changed = true;
+			}
 			if (changed)
 			{
 				ent->Transform.SetTranslation(pos);
@@ -531,7 +554,8 @@ void CDebugTools::DrawDisplaySettingsPanel (const SContext& Context)
 	}
 
 	displaySettings.MonitorIndex = DisplayOptions.ClampMonitorIndex(displaySettings.MonitorIndex);
-	std::span<const SResolution> resolutions = DisplayOptions.GetResolutions(static_cast<uint8>(displaySettings.MonitorIndex));
+	std::span<const SResolution> resolutions =
+		DisplayOptions.GetResolutions(static_cast<uint8>(displaySettings.MonitorIndex));
 	displaySettings.ResolutionIndex = math::ClampIndex(displaySettings.ResolutionIndex, resolutions.size());
 
 	{
@@ -573,22 +597,16 @@ void CDebugTools::DrawDisplaySettingsPanel (const SContext& Context)
 		const auto modeNames = enum_::GetValueNames<EFullscreenMode>();
 		auto labelFullscreen = "Fullscreen";
 		ImGui::SliderInt(
-			labelFullscreen,
-			(int*)&displaySettings.FullscreenMode,
-			1, (int32)EFullscreenMode::Borderless,
-			modeNames[(int32)displaySettings.FullscreenMode].CStr(),
-			ImGuiSliderFlags_AlwaysClamp);
+			labelFullscreen, (int*)&displaySettings.FullscreenMode, 1, (int32)EFullscreenMode::Borderless,
+			modeNames[(int32)displaySettings.FullscreenMode].CStr(), ImGuiSliderFlags_AlwaysClamp);
 	}
 
 	{
 		const auto renderModeNames = enum_::GetValueNames<ERenderMode>();
 		auto labelRenderMode = "RenderMode";
 		ImGui::SliderInt(
-			labelRenderMode,
-			(int*)&displaySettings.RenderMode,
-			0, (int32)ERenderMode::Count - 1,
-			renderModeNames[(int32)displaySettings.RenderMode].CStr(),
-			ImGuiSliderFlags_AlwaysClamp);
+			labelRenderMode, (int*)&displaySettings.RenderMode, 0, (int32)ERenderMode::Count - 1,
+			renderModeNames[(int32)displaySettings.RenderMode].CStr(), ImGuiSliderFlags_AlwaysClamp);
 	}
 
 	{
@@ -606,4 +624,4 @@ void CDebugTools::DrawDisplaySettingsPanel (const SContext& Context)
 }
 }
 
-#endif // !FRT_HEADLESS
+#endif   // !FRT_HEADLESS

@@ -111,7 +111,9 @@ EProjectSchemaWrite CProjectSchemaHook::Refresh ()
 	if (result == EProjectSchemaWrite::Written)
 	{
 		++Writes;
-		log::Info(log::Assets, "the project's JSON Schema was written for {}'s types: {}", module, FString::FromPath(GetProjectSchemaPath(Desc.ProjectRoot)));
+		log::Info(
+			log::Assets, "the project's JSON Schema was written for {}'s types: {}", module,
+			FString::FromPath(GetProjectSchemaPath(Desc.ProjectRoot)));
 	}
 	else if (result == EProjectSchemaWrite::Failed && error != LastError)
 	{

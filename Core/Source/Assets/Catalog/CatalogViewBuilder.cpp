@@ -46,26 +46,31 @@ constexpr uint32 NoOffset = ~0u;
 	return Type == ETagType::Name || Type == ETagType::String;
 }
 
+
 // A row to be: an asset (or a table's row) and where the registry has it.
 struct SRow
 {
 	uint64 Id = 0u;
 	uint64 File = 0u;
-	uint32 Asset = InvalidRow;             // the ASSETS row of its file's record
-	uint32 Sub = InvalidRow;               // its SUBENTRY row
+	uint32 Asset = InvalidRow;   // the ASSETS row of its file's record
+	uint32 Sub = InvalidRow;     // its SUBENTRY row
 };
+
 
 class CViewBuilder
 {
 public:
-	CViewBuilder (const CRegistryView& InView, CCookMembers& InMembers, const SCookedKeys& InKeys, SCatalogViewData& InOut)
+	CViewBuilder (
+		const CRegistryView& InView,
+		CCookMembers& InMembers,
+		const SCookedKeys& InKeys,
+		SCatalogViewData& InOut)
 		: View(InView)
 		, Tables(GetTables(InView))
 		, Members(InMembers)
 		, Keys(InKeys)
 		, Out(InOut)
-	{
-	}
+	{}
 
 	void BuildAll (std::vector<std::pair<uint64, uint64>> Aliases)
 	{
@@ -81,7 +86,8 @@ public:
 		View.ForEachRecord([this] (SRecordId File)
 		{
 			// Of two files with one GUID the one its id finds, as Update takes it: the ids of the other are not its own.
-			if (const std::optional<SRecordId> found = View.Find(SAssetId64 { Tables.Assets.AssetId64[File.Value] }); found && found->Value == File.Value)
+			if (const std::optional<SRecordId> found = View.Find(SAssetId64 { Tables.Assets.AssetId64[File.Value] });
+				found && found->Value == File.Value)
 			{
 				AddFile(File);
 			}
@@ -123,7 +129,9 @@ public:
 		{
 			changed.insert(id.Value);
 		}
-		std::erase_if(Out.Errors, [&changed] (const SCatalogViewData::SError& Error) { return changed.contains(Error.File.Value); });
+		std::erase_if(
+			Out.Errors,
+			[&changed] (const SCatalogViewData::SError& Error) { return changed.contains(Error.File.Value); });
 		for (const uint64 id : changed)
 		{
 			if (const std::optional<SRecordId> record = View.Find(SAssetId64 { id }); record && !record->IsSubEntry())
@@ -160,7 +168,7 @@ public:
 			}
 			TypeRows.erase(table.Type);
 		}
-		std::vector<reflect::TypeId> added;    // types with no table so far
+		std::vector<reflect::TypeId> added;   // types with no table so far
 		for (const auto& [type, rows] : TypeRows)
 		{
 			added.push_back(type);
@@ -170,15 +178,21 @@ public:
 			bTouched = true;
 			MakeTypeTable(type, types.emplace_back());
 		}
-		std::sort(types.begin(), types.end(), [] (const SCatalogTableData& A, const SCatalogTableData& B) { return IsNameLess(A.Type, B.Type); });
+		std::sort(
+			types.begin(), types.end(),
+			[] (const SCatalogTableData& A, const SCatalogTableData& B) { return IsNameLess(A.Type, B.Type); });
 		Out.Types = std::move(types);
 
-		bTouched = std::erase_if(Out.Rows, [&] (const SCatalogTableData& Table) { return isChanged(Table.Owner.Value); }) != 0u || bTouched;
+		bTouched =
+			std::erase_if(Out.Rows, [&] (const SCatalogTableData& Table) { return isChanged(Table.Owner.Value); }) != 0u
+			|| bTouched;
 		for (const SRow& table : TableAssets)
 		{
 			MakeRowTable(table, Out.Rows.emplace_back());
 		}
-		std::sort(Out.Rows.begin(), Out.Rows.end(), [] (const SCatalogTableData& A, const SCatalogTableData& B) { return A.Owner < B.Owner; });
+		std::sort(
+			Out.Rows.begin(), Out.Rows.end(),
+			[] (const SCatalogTableData& A, const SCatalogTableData& B) { return A.Owner < B.Owner; });
 		SortErrors();
 		if (bTouched || !TableAssets.empty())
 		{
@@ -235,11 +249,16 @@ private:
 	std::unordered_map<reflect::TypeId, std::vector<SRow>> TypeRows;   // the shipped assets of the files visited
 	std::vector<SRow> TableAssets;                                     // the tables among them
 
-	[[nodiscard]] static bool IsNameLess (reflect::TypeId A, reflect::TypeId B) noexcept { return GetTypeName(A) < GetTypeName(B); }
+	[[nodiscard]] static bool IsNameLess (reflect::TypeId A, reflect::TypeId B) noexcept
+	{
+		return GetTypeName(A) < GetTypeName(B);
+	}
 
 	[[nodiscard]] static uint64 GetId64 (const SRegistryTables& Tables, SRecordId Record) noexcept
 	{
-		return Record.IsSubEntry() ? Tables.SubEntries.AssetId64[Record.Value & ~SubEntryBit] : Tables.Assets.AssetId64[Record.Value];
+		return Record.IsSubEntry()
+			? Tables.SubEntries.AssetId64[Record.Value & ~SubEntryBit]
+			: Tables.Assets.AssetId64[Record.Value];
 	}
 
 	[[nodiscard]] SRow FindRow (uint64 Id, uint64 File) const
@@ -295,7 +314,8 @@ private:
 
 	void AddError (uint64 File, FStringView MountPath, FStringView Why)
 	{
-		SDiagnostic& error = Out.Errors.emplace_back(SCatalogViewData::SError { SAssetId64 { File }, SDiagnostic {} }).Diagnostic;
+		SDiagnostic& error =
+			Out.Errors.emplace_back(SCatalogViewData::SError { SAssetId64 { File }, SDiagnostic {} }).Diagnostic;
 		error.Severity = ESeverity::Error;
 		error.Subject = FString(MountPath);
 		error.Message = FString::Format("{} cannot go into the runtime queries' view: {}", MountPath, Why);
@@ -304,9 +324,13 @@ private:
 	// Not in the order the files were visited in, which a compaction and a restart change.
 	void SortErrors ()
 	{
-		std::sort(Out.Errors.begin(), Out.Errors.end(), [] (const SCatalogViewData::SError& A, const SCatalogViewData::SError& B)
+		std::sort(
+			Out.Errors.begin(), Out.Errors.end(),
+			[] (const SCatalogViewData::SError& A, const SCatalogViewData::SError& B)
 		{
-			return A.Diagnostic.Subject != B.Diagnostic.Subject ? A.Diagnostic.Subject < B.Diagnostic.Subject : A.Diagnostic.Message < B.Diagnostic.Message;
+			return A.Diagnostic.Subject != B.Diagnostic.Subject
+				? A.Diagnostic.Subject < B.Diagnostic.Subject
+				: A.Diagnostic.Message < B.Diagnostic.Message;
 		});
 	}
 
@@ -316,7 +340,8 @@ private:
 	{
 		uint32 length = 0u;
 		std::memcpy(&length, Out.Strings.data() + Offset, sizeof(length));
-		return length == Text.Len() && std::memcmp(Out.Strings.data() + Offset + sizeof(length), Text.GetData(), length) == 0;
+		return length == Text.Len()
+			&& std::memcmp(Out.Strings.data() + Offset + sizeof(length), Text.GetData(), length) == 0;
 	}
 
 	void GrowInterned ()
@@ -370,11 +395,18 @@ private:
 		return static_cast<uint64>(raw) | static_cast<uint64>(InternText(Folded)) << 32u;
 	}
 
-	[[nodiscard]] uint64 MakeNameCell (uint32 Name) { return MakeTextCell(Tables.Names.Get(Name), Tables.Names.GetFolded(Name)); }
+	[[nodiscard]] uint64 MakeNameCell (uint32 Name)
+	{
+		return MakeTextCell(Tables.Names.Get(Name), Tables.Names.GetFolded(Name));
+	}
 
 	// ---- Columns ----
 
-	[[nodiscard]] static SCatalogColumnData& AddColumn (SCatalogTableData& Table, FStringView Name, ETagType Type, bool bMultiValue)
+	[[nodiscard]] static SCatalogColumnData& AddColumn (
+		SCatalogTableData& Table,
+		FStringView Name,
+		ETagType Type,
+		bool bMultiValue)
 	{
 		SCatalogColumnData& column = Table.Columns.emplace_back();
 		column.Name = FString(Name);
@@ -405,11 +437,13 @@ private:
 		}
 		if (Type == ETagType::String)
 		{
-			return MakeTextCell(Tables.Strings.Get(static_cast<uint32>(Bits)), Tables.Strings.GetFolded(static_cast<uint32>(Bits)));
+			return MakeTextCell(
+				Tables.Strings.Get(static_cast<uint32>(Bits)), Tables.Strings.GetFolded(static_cast<uint32>(Bits)));
 		}
 		if (IsReferenceKey(Type))
 		{
-			const auto it = std::lower_bound(Out.Aliases.begin(), Out.Aliases.end(), std::pair<uint64, uint64>(Bits, 0u));
+			const auto it =
+				std::lower_bound(Out.Aliases.begin(), Out.Aliases.end(), std::pair<uint64, uint64>(Bits, 0u));
 			return it != Out.Aliases.end() && it->first == Bits ? it->second : Bits;
 		}
 		return Bits;
@@ -418,7 +452,9 @@ private:
 	void AddKeyColumn (SCatalogTableData& Table, const SCookedKey& Key, std::span<const SRow> Rows)
 	{
 		SCatalogColumnData& column = AddColumn(Table, Key.Name, Key.Type, Key.bMultiValue);
-		const CTypeTable* stored = Table.Type < Tables.Types.size() && Tables.Types[Table.Type].Type == Table.Type ? &Tables.Types[Table.Type] : nullptr;
+		const CTypeTable* stored = Table.Type < Tables.Types.size() && Tables.Types[Table.Type].Type == Table.Type
+			? &Tables.Types[Table.Type]
+			: nullptr;
 		uint32 key = InvalidRow;
 		for (uint32 k = 0u; stored != nullptr && k < stored->Keys.size(); ++k)
 		{
@@ -430,7 +466,9 @@ private:
 		}
 		for (size_t row = 0u; row < Rows.size(); ++row)
 		{
-			const uint32 typeRow = Rows[row].Sub != InvalidRow ? Tables.SubEntries.TypeRow[Rows[row].Sub] : Tables.Assets.TypeRow[Rows[row].Asset];
+			const uint32 typeRow = Rows[row].Sub != InvalidRow
+				? Tables.SubEntries.TypeRow[Rows[row].Sub]
+				: Tables.Assets.TypeRow[Rows[row].Asset];
 			if (key != InvalidRow && typeRow != InvalidRow && stored->Columns[key].PresentBits.Test(typeRow))
 			{
 				const STagColumn& values = stored->Columns[key];
@@ -476,7 +514,12 @@ private:
 		SCatalogColumnData& name = AddColumn(Table, GetSystemColumnName(ESystemColumn::Name), ETagType::Name, false);
 		for (size_t row = 0u; row < Rows.size(); ++row)
 		{
-			SetCell(name, row, MakeNameCell(Rows[row].Sub != InvalidRow ? Tables.SubEntries.Key[Rows[row].Sub] : Tables.Assets.Name[Rows[row].Asset]));
+			SetCell(
+				name, row,
+				MakeNameCell(
+					Rows[row].Sub != InvalidRow
+						? Tables.SubEntries.Key[Rows[row].Sub]
+						: Tables.Assets.Name[Rows[row].Asset]));
 		}
 		if (Table.Type >= Keys.Types.size())
 		{
@@ -485,7 +528,8 @@ private:
 		const SCookedKeys::SType& keys = Keys.Types[Table.Type];
 		if (keys.bPrimary)
 		{
-			SCatalogColumnData& primary = AddColumn(Table, GetSystemColumnName(ESystemColumn::PrimaryName), ETagType::Name, false);
+			SCatalogColumnData& primary =
+				AddColumn(Table, GetSystemColumnName(ESystemColumn::PrimaryName), ETagType::Name, false);
 			for (size_t row = 0u; row < Rows.size(); ++row)
 			{
 				const uint32 id = Rows[row].Sub == InvalidRow ? GetPrimaryNameId(Tables, Rows[row].Asset) : InvalidRow;
@@ -545,7 +589,9 @@ private:
 			}
 			if (HasAnyFlags(Tables.SubEntries.Flags[sub], ERecordFlags::TagsPending))
 			{
-				AddError(Asset.Id, FString::Format("{}#{}", Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[Asset.Asset]]), key),
+				AddError(
+					Asset.Id,
+					FString::Format("{}#{}", Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[Asset.Asset]]), key),
 					"its computed tags are still pending");
 			}
 			rows.push_back({ Tables.SubEntries.SubId[sub], Asset.Id, Asset.Asset, sub });
@@ -555,7 +601,9 @@ private:
 			}
 		}
 		std::sort(rows.begin(), rows.end(), [] (const SRow& A, const SRow& B) { return A.Id < B.Id; });
-		std::sort(Table.KeyIds.begin(), Table.KeyIds.end(), [] (const SCatalogKeyId& A, const SCatalogKeyId& B) { return A.KeyHash < B.KeyHash; });
+		std::sort(
+			Table.KeyIds.begin(), Table.KeyIds.end(),
+			[] (const SCatalogKeyId& A, const SCatalogKeyId& B) { return A.KeyHash < B.KeyHash; });
 		Table.Ids.reserve(rows.size());
 		for (const SRow& row : rows)
 		{
@@ -580,9 +628,13 @@ private:
 			columns.reserve(Table.Columns.size());
 			for (const SCatalogColumnData& column : Table.Columns)
 			{
-				columns.push_back({ column.Name.View(), column.Type, column.bMultiValue, column.Cells, column.Present, column.Ranges, column.Pool });
+				columns.push_back({
+					column.Name.View(), column.Type, column.bMultiValue, column.Cells, column.Present, column.Ranges,
+					column.Pool
+				});
 			}
-			To.push_back({ Table.Type, Table.Owner, Table.bRowColumns, Table.Ids, Table.SubAssets, columns, Table.KeyIds });
+			To.push_back(
+				{ Table.Type, Table.Owner, Table.bRowColumns, Table.Ids, Table.SubAssets, columns, Table.KeyIds });
 		};
 		for (const SCatalogTableData& table : Out.Types)
 		{
@@ -631,8 +683,10 @@ SCookedKeys MakeCookedKeys (std::span<const SCookedTagsList> Listed)
 		}
 		const auto isListed = [&lists] (FStringView Name)
 		{
-			return std::any_of(lists.begin(), lists.end(),
-				[Name] (const SCookedTagsList* List) { return std::find(List->Keys.begin(), List->Keys.end(), Name) != List->Keys.end(); });
+			return std::any_of(lists.begin(), lists.end(), [Name] (const SCookedTagsList* List)
+			{
+				return std::find(List->Keys.begin(), List->Keys.end(), Name) != List->Keys.end();
+			});
 		};
 		for (const reflect::STagKeyInfo& key : GetTagKeys(type))
 		{
@@ -651,7 +705,11 @@ void BuildCatalogView (const CRegistryView& View, CCookMembers& Members, const S
 	CViewBuilder(View, Members, Keys, Out).BuildAll(CViewBuilder::CollectAliases(View));
 }
 
-void UpdateCatalogView (const CRegistryView& View, CCookMembers& Members, const SCookedKeys& Keys, std::span<const SAssetId64> ChangedFiles,
+void UpdateCatalogView (
+	const CRegistryView& View,
+	CCookMembers& Members,
+	const SCookedKeys& Keys,
+	std::span<const SAssetId64> ChangedFiles,
 	SCatalogViewData& InOut)
 {
 	std::vector<std::pair<uint64, uint64>> aliases = CViewBuilder::CollectAliases(View);

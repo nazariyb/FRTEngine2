@@ -62,7 +62,9 @@ SRegistryDelta MakeTables (const CManagerTestTypes& Types)
 {
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTable(delta, EmptyPath, Types.AmmoRow);
-	AddTable(delta, AmmoPath, reflect::InvalidTypeId, { SSubEntryDecl { "9mm", MakeRowId("9mm"), Types.LootRow, ERecordFlags::None, {} } });
+	AddTable(
+		delta, AmmoPath, reflect::InvalidTypeId,
+		{ SSubEntryDecl { "9mm", MakeRowId("9mm"), Types.LootRow, ERecordFlags::None, {} } });
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Bolt.frt", 10u, 9u));
 	delta.RecordUpserts.push_back(MakeRecord("/Project/Bolt.frt", Types.Part, "Document"));
 	delta.RecordUpserts.back().RowType = Types.AmmoRow;   // not a table: ignored
@@ -309,8 +311,12 @@ TEST(RowTypeTest, AStartFromASnapshotAndAJournalOfAnOlderVersionSaysOnceWhatItGa
 	ASSERT_GE(journal.size(), 12u) << "the writer leaves a journal behind its snapshot";
 	binary::WriteLittleEndianAt(journal, 8u, JournalFormatVersion - 1u, 4u);
 	WriteBytes(journalPath, journal);
-	EXPECT_EQ(start(1u), (std::vector<FString> { "AssetRegistry.snapshot is loaded in part, dropped: DEPS; what is missing is gathered again",
-		"AssetRegistry.snapshot: its journal is not used, journal format 7 (this build reads 8); what is missing is gathered again" }));
+	EXPECT_EQ(
+		start(1u),
+		(std::vector<FString> {
+			"AssetRegistry.snapshot is loaded in part, dropped: DEPS; what is missing is gathered again",
+			"AssetRegistry.snapshot: its journal is not used, journal format 7 (this build reads 8); what is missing is gathered again"
+		}));
 	EXPECT_EQ(start(0u), std::vector<FString>()) << "said once";
 }
 
@@ -324,9 +330,13 @@ TEST(RowTypeTest, TheCatalogFindsARenamedRowByTheKeyItHadUnlessAnotherRowHasItNo
 	tree.WriteProjectRules("FormatVersion: 1\n");
 	const auto writeTable = [&] (FStringView Rows)
 	{
-		tree.WriteProjectContent("Data/Ammo.frt", FString::Format("$type: frt.DataTable\n$rowType: ManagerTest.AmmoRow\nRows:\n{}", Rows).View());
+		tree.WriteProjectContent(
+			"Data/Ammo.frt",
+			FString::Format("$type: frt.DataTable\n$rowType: ManagerTest.AmmoRow\nRows:\n{}", Rows).View());
 	};
-	writeTable(FString::Format("  Rifle556: {{ $id: ${:016x}, Damage: 9 }}\n  9mm: {{ Damage: 3 }}\n", MakeRowId("Rifle")).View());
+	writeTable(
+		FString::Format("  Rifle556: {{ $id: ${:016x}, Damage: 9 }}\n  9mm: {{ Damage: 3 }}\n", MakeRowId("Rifle"))
+			.View());
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());

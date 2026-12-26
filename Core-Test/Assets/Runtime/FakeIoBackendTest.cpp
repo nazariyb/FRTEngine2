@@ -53,7 +53,8 @@ public:
 		SIoGroupStatus Status;
 	};
 
-	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
 	{
 		const std::lock_guard lock(Mutex);
 		for (const SIoGroupStatus& status : Groups)
@@ -73,6 +74,7 @@ private:
 	std::vector<SReport> Reports;
 };
 
+
 std::vector<uint8> Pattern (uint32 Size, uint8 Seed)
 {
 	std::vector<uint8> bytes(Size);
@@ -83,6 +85,7 @@ std::vector<uint8> Pattern (uint32 Size, uint8 Seed)
 	return bytes;
 }
 
+
 // GroupCount groups of one 64-byte read each from "/f", into Buffers (one per group).
 struct SBatch
 {
@@ -90,6 +93,7 @@ struct SBatch
 	std::vector<SIoRead> Reads;
 	std::vector<uint32> GroupEnds;
 };
+
 
 SBatch MakeBatch (HIoFile File, uint32 GroupCount)
 {
@@ -184,7 +188,8 @@ TEST(FakeIoBackend, ManualStepCompletesNothingUntilAskedAndReportsAfterTheWrites
 	EXPECT_EQ(sink.Get().size(), 4u);
 	for (uint32 g = 0u; g < 4u; ++g)
 	{
-		EXPECT_TRUE(std::equal(batch.Buffers[g].begin(), batch.Buffers[g].end(), file.begin() + 64 * g)) << "group " << g;
+		EXPECT_TRUE(std::equal(batch.Buffers[g].begin(), batch.Buffers[g].end(), file.begin() + 64 * g))
+			<< "group " << g;
 	}
 	EXPECT_EQ(backend.ViolationCount(), 0u);
 	EXPECT_EQ(backend.GetStats().GroupsInFlight, 0u);
@@ -241,7 +246,8 @@ TEST(FakeIoBackend, ACancelFailsExactlyTheGroupsItReaches)
 		for (const CRecordingSink::SReport& report : reports)
 		{
 			EXPECT_EQ(report.Status.bFailed, report.Status.Group == 1u) << "group " << report.Status.Group;
-			EXPECT_EQ(report.Status.bCancelled, report.Status.Group == 1u) << "a cancel alone failed it: group " << report.Status.Group;
+			EXPECT_EQ(report.Status.bCancelled, report.Status.Group == 1u)
+				<< "a cancel alone failed it: group " << report.Status.Group;
 			EXPECT_FALSE(report.Status.bRefused);
 			if (report.Status.bFailed)
 			{
@@ -305,7 +311,7 @@ TEST(FakeIoBackend, InjectedFailuresMissingFilesShortReadsAndGpuDestinationsFail
 	});
 
 	SBatch batch = MakeBatch(file, 4u);
-	batch.Reads[1].Offset = 64u * 4u - 10u;        // past the end of the file
+	batch.Reads[1].Offset = 64u * 4u - 10u;   // past the end of the file
 	int gpuResource = 0;
 	batch.Reads[2].Memory = nullptr;
 	batch.Reads[2].NativeResource = &gpuResource;   // a file-source GPU write, no device attached: refused (M8 decision 17)
@@ -317,7 +323,8 @@ TEST(FakeIoBackend, InjectedFailuresMissingFilesShortReadsAndGpuDestinationsFail
 	for (const CRecordingSink::SReport& report : reports)
 	{
 		EXPECT_EQ(report.Status.bFailed, report.Status.Group != 3u) << "group " << report.Status.Group;
-		EXPECT_EQ(report.Status.bRefused, report.Status.Group == 2u) << "only the GPU write is refused: group " << report.Status.Group;
+		EXPECT_EQ(report.Status.bRefused, report.Status.Group == 2u)
+			<< "only the GPU write is refused: group " << report.Status.Group;
 	}
 	EXPECT_EQ(backend.GetStats().GroupsFailed, 3u);
 	EXPECT_EQ(backend.GetStats().OpenFailures, 1u);
@@ -342,7 +349,8 @@ TEST(FakeIoBackend, AWrappedBackendReadsWhileTheFakeHoldsTheReports)
 	ASSERT_TRUE(inner.WaitUntilAllReported(10.0));
 	for (uint32 g = 0u; g < 6u; ++g)
 	{
-		EXPECT_TRUE(std::equal(batch.Buffers[g].begin(), batch.Buffers[g].end(), file.begin() + 64 * g)) << "the inner read group " << g;
+		EXPECT_TRUE(std::equal(batch.Buffers[g].begin(), batch.Buffers[g].end(), file.begin() + 64 * g))
+			<< "the inner read group " << g;
 	}
 	EXPECT_TRUE(sink.Get().empty()) << "the outer sink hears nothing until the fake releases a group";
 	EXPECT_EQ(outer.GetPendingGroupCount(), 6u);
@@ -399,7 +407,8 @@ TEST(FakeIoBackend, TheHeapGivesEveryLiveBlockItsOwnSerial)
 	EXPECT_NE(serialA, 0u);
 	EXPECT_NE(serialB, 0u);
 	EXPECT_NE(serialA, serialB);
-	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(static_cast<uint8*>(a.GetData()) + 16, 48u), serialA) << "a range inside";
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(static_cast<uint8*>(a.GetData()) + 16, 48u), serialA)
+		<< "a range inside";
 	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(a.GetData(), 65u), 0u) << "past the block's end";
 	EXPECT_TRUE(assets::CAssetHeap::IsLiveRange(a.GetData(), 64u));
 	const void* address = a.GetData();
@@ -468,7 +477,10 @@ TEST(FakeIoBackend, ADestinationFreedBeforeACancelledOrFailingReadReportsIsAViol
 	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test };
 	backend.AddFile("/f", Pattern(64u * 3u, 5u));
 	const HIoFile file = backend.OpenFile("/f");
-	backend.SetFaultHook([] (const CFakeIoBackend::SReadInfo& Read) { return CFakeIoBackend::SReadFault { 0.0, Read.Group == 1u }; });
+	backend.SetFaultHook([] (const CFakeIoBackend::SReadInfo& Read)
+	{
+		return CFakeIoBackend::SReadFault { 0.0, Read.Group == 1u };
+	});
 	std::vector<assets::SAssetHeapBlock> blocks;
 	std::vector<SIoRead> reads(3u);
 	std::vector<uint32> groupEnds;
@@ -501,6 +513,7 @@ TEST(FakeIoBackend, ADestinationFreedBeforeACancelledOrFailingReadReportsIsAViol
 	}
 }
 
+
 namespace
 {
 // An inner backend that breaks the "each group exactly once" contract on purpose: inside Issue it reports Script, one
@@ -512,11 +525,15 @@ public:
 	platform::IIoCompletionSink* LastSink = nullptr;
 	uint64 LastBatch = 0u;
 
-	[[nodiscard]] FStringView GetName () const noexcept override { return "Scripted"; }
-	HIoFile OpenFile (FStringView /*Path*/, FString* /*OutError*/) override { return HIoFile { 1u }; }
-	void CloseFile (HIoFile /*File*/) override {}
-	void AttachGpuDevice (void* /*NativeDevice*/) override {}
-	HIoBatch Issue (std::span<const SIoRead> /*Reads*/, std::span<const uint32> /*GroupEnds*/, platform::EIoPriority /*Priority*/,
+	[[nodiscard]] virtual FStringView GetName () const noexcept override { return "Scripted"; }
+	virtual HIoFile OpenFile (FStringView /*Path*/, FString* /*OutError*/) override { return HIoFile { 1u }; }
+	virtual void CloseFile (HIoFile /*File*/) override {}
+	virtual void AttachGpuDevice (void* /*NativeDevice*/) override {}
+
+	virtual HIoBatch Issue (
+		std::span<const SIoRead> /*Reads*/,
+		std::span<const uint32> /*GroupEnds*/,
+		platform::EIoPriority /*Priority*/,
 		platform::IIoCompletionSink& Sink) override
 	{
 		LastSink = &Sink;
@@ -527,14 +544,16 @@ public:
 		}
 		return HIoBatch { LastBatch };
 	}
-	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
-	bool GetGpuFence (HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
-	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
+
+	virtual void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+	virtual bool GetGpuFence (HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] virtual platform::SIoBackendStats GetStats () const override { return {}; }
 
 private:
 	uint64 Batches = 0u;
 };
 }
+
 
 TEST(FakeIoBackend, AWrappedBackendThatReportsAGroupTwiceAnUnknownGroupOrAnUnknownBatchIsAViolation)
 {
@@ -565,6 +584,7 @@ TEST(FakeIoBackend, AWrappedBackendThatReportsAGroupTwiceAnUnknownGroupOrAnUnkno
 
 // ---------------- GPU writes (M8 decisions 3, 9, 17; piece S0b) ----------------
 
+
 namespace
 {
 // Records every report with whether the batch's fence had been reached when it arrived (the fake's GPU-batch contract).
@@ -575,6 +595,7 @@ public:
 		: Backend(InBackend)
 	{}
 
+
 	struct SReport
 	{
 		uint64 Batch = 0u;
@@ -583,7 +604,8 @@ public:
 		bool bFenceReached = false;
 	};
 
-	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
 	{
 		platform::SNativeFence fence;
 		const bool bHasFence = Backend.GetGpuFence(Batch, fence);
@@ -607,10 +629,12 @@ private:
 	std::vector<SReport> Reports;
 };
 
+
 std::vector<uint8> MakeTight (uint32 Width, uint32 Height, uint8 Seed)
 {
 	return Pattern(Width * Height * 4u, Seed);
 }
+
 
 // A texture's chunks as the Texture builder lays them out (assets::PlanTextureChunks, WriteTextureChunk), the tight mips
 // they hold, and one GPU write per chunk into Destination.
@@ -651,6 +675,7 @@ struct SGpuTextureWrites
 	}
 };
 }
+
 
 // A memory-source GPU write of a texture's chunks (own mips and the Tail) copies each into its subresources in footprint
 // layout - every mip reads back as its tight rows - and the GPU batch is reported only once its fence reached its value.
@@ -698,7 +723,8 @@ TEST(FakeIoBackend, ABandWriteFillsItsRowsAloneAndAWrongSizeFailsWithoutTheRefus
 	CFakeGpuTexture texture(16u, 8u, 1u);
 	const assets::STextureFootprint& footprint = texture.Footprints[0];
 	ASSERT_EQ(footprint.RowPitch, 256u);
-	const std::vector<uint8> band = Pattern(static_cast<uint32>(assets::GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, 3u)), 9u);
+	const std::vector<uint8> band =
+		Pattern(static_cast<uint32>(assets::GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, 3u)), 9u);
 	SIoRead write;
 	write.SourceMemory = band.data();
 	write.Size = static_cast<uint32>(band.size());
@@ -751,7 +777,8 @@ TEST(FakeIoBackend, GpuBatchesCompleteWholeInGroupOrderAfterTheirFenceInASeededO
 			for (uint32 g = 0u; g < 3u; ++g)
 			{
 				textures.push_back(std::make_unique<CFakeGpuTexture>(4u, 4u, 1u));
-				sources.push_back(Pattern(static_cast<uint32>(textures.back()->Subresources[0].size()), static_cast<uint8>(b * 3u + g)));
+				sources.push_back(Pattern(
+					static_cast<uint32>(textures.back()->Subresources[0].size()), static_cast<uint8>(b * 3u + g)));
 				SIoRead write;
 				write.SourceMemory = sources.back().data();
 				write.Size = static_cast<uint32>(sources.back().size());
@@ -838,7 +865,8 @@ TEST(FakeIoBackend, AGpuWriteTheBackendNeverAcceptsFailsItsGroupAloneRefused)
 		ASSERT_EQ(reports.size(), 5u);
 		for (const CRecordingSink::SReport& report : reports)
 		{
-			EXPECT_TRUE(report.Status.bFailed) << "no device attached: every one refused, group " << report.Status.Group;
+			EXPECT_TRUE(report.Status.bFailed)
+				<< "no device attached: every one refused, group " << report.Status.Group;
 			EXPECT_TRUE(report.Status.bRefused) << "group " << report.Status.Group;
 		}
 		EXPECT_EQ(tiny.WritesLanded, 0u);
@@ -877,9 +905,12 @@ TEST(FakeIoBackend, AGpuWritesSourceFreedBeforeItsReportIsAViolationAndACancelFa
 	CFakeGpuTexture freedTexture(4u, 4u, 1u);
 	CFakeGpuTexture cancelled(4u, 4u, 1u);
 	const uint32 bytes = static_cast<uint32>(kept.Subresources[0].size());
-	assets::SAssetHeapBlock keptSource = heap.Allocate(bytes, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
-	assets::SAssetHeapBlock freedSource = heap.Allocate(bytes, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
-	assets::SAssetHeapBlock cancelledSource = heap.Allocate(bytes, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock keptSource =
+		heap.Allocate(bytes, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock freedSource =
+		heap.Allocate(bytes, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock cancelledSource =
+		heap.Allocate(bytes, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
 	ASSERT_TRUE(keptSource.IsValid() && freedSource.IsValid() && cancelledSource.IsValid());
 	const std::vector<uint8> pattern = Pattern(bytes, 8u);
 	std::memcpy(keptSource.GetData(), pattern.data(), bytes);
@@ -952,7 +983,8 @@ TEST(FakeIoBackend, AWrappedMixedBatchsGpuWriteIsTheInnerBackendsAndLandsNothing
 	for (const CRecordingSink::SReport& report : reports)
 	{
 		EXPECT_EQ(report.Status.bFailed, report.Status.Group == 1u) << "group " << report.Status.Group;
-		EXPECT_EQ(report.Status.bRefused, report.Status.Group == 1u) << "the inner backend refused the GPU write: group " << report.Status.Group;
+		EXPECT_EQ(report.Status.bRefused, report.Status.Group == 1u)
+			<< "the inner backend refused the GPU write: group " << report.Status.Group;
 	}
 	EXPECT_TRUE(batch.Buffers[0] == file) << "the inner read group 0";
 	EXPECT_EQ(texture.WritesLanded, 0u) << "the fake lands no GPU write of a batch it handed on";
@@ -965,10 +997,16 @@ TEST(FakeIoBackend, AWrappedMixedBatchsGpuWriteIsTheInnerBackendsAndLandsNothing
 
 // ---------------- Buffer writes (M9a decision 27; piece S0b) ----------------
 
+
 namespace
 {
 // A memory-source buffer write of Source[Offset, Offset + Size) to Offset of Destination.
-SIoRead MakeBufferWrite (CFakeGpuBuffer& Destination, const std::vector<uint8>& Source, uint64 Offset, uint32 Size, uint64 CancelTag = 0u)
+SIoRead MakeBufferWrite (
+	CFakeGpuBuffer& Destination,
+	const std::vector<uint8>& Source,
+	uint64 Offset,
+	uint32 Size,
+	uint64 CancelTag = 0u)
 {
 	SIoRead write;
 	write.SourceMemory = Source.data() + Offset;
@@ -980,6 +1018,7 @@ SIoRead MakeBufferWrite (CFakeGpuBuffer& Destination, const std::vector<uint8>& 
 	return write;
 }
 }
+
 
 // A buffer write (SubresourceCount 0) copies its bytes to BufferOffset of its buffer: a stream split by its caller into
 // writes at increasing offsets, all in one group, covers the buffer exactly, and the GPU batch - with a second buffer
@@ -998,8 +1037,10 @@ TEST(FakeIoBackend, BufferWritesLandAtTheirOffsetsAndASplitStreamCoversItsBuffer
 	CFakeGpuBuffer whole(256u);
 	const std::vector<uint8> splitSource = Pattern(1000u, 3u);
 	const std::vector<uint8> wholeSource = Pattern(256u, 7u);
-	const std::vector<SIoRead> writes { MakeBufferWrite(split, splitSource, 0u, 400u), MakeBufferWrite(split, splitSource, 400u, 400u),
-		MakeBufferWrite(split, splitSource, 800u, 200u), MakeBufferWrite(whole, wholeSource, 0u, 256u) };
+	const std::vector<SIoRead> writes {
+		MakeBufferWrite(split, splitSource, 0u, 400u), MakeBufferWrite(split, splitSource, 400u, 400u),
+		MakeBufferWrite(split, splitSource, 800u, 200u), MakeBufferWrite(whole, wholeSource, 0u, 256u)
+	};
 	const std::vector<uint32> groupEnds { 3u, 4u };
 	CFenceCheckingSink sink(backend);
 	const HIoBatch batch = backend.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
@@ -1033,7 +1074,8 @@ TEST(FakeIoBackend, BufferWritesLandAtTheirOffsetsAndASplitStreamCoversItsBuffer
 	backend.Issue(retargeted, oneGroup, platform::EIoPriority::Normal, gapSink);
 	ASSERT_TRUE(backend.WaitUntilAllReported(10.0));
 	EXPECT_TRUE(std::equal(gapped.Bytes.begin(), gapped.Bytes.begin() + 400, splitSource.begin()));
-	EXPECT_TRUE(std::all_of(gapped.Bytes.begin() + 400, gapped.Bytes.begin() + 800, [] (uint8 Byte) { return Byte == 0u; }));
+	EXPECT_TRUE(
+		std::all_of(gapped.Bytes.begin() + 400, gapped.Bytes.begin() + 800, [] (uint8 Byte) { return Byte == 0u; }));
 	EXPECT_TRUE(std::equal(gapped.Bytes.begin() + 800, gapped.Bytes.end(), splitSource.begin() + 800));
 }
 
@@ -1066,7 +1108,9 @@ TEST(FakeIoBackend, ABufferWriteTheBackendNeverAcceptsFailsItsGroupAloneRefused)
 	SIoRead tooLarge = MakeBufferWrite(buffer, source, 0u, 600u);
 	SIoRead codec = MakeBufferWrite(buffer, source, 0u, 64u);
 	codec.Codec = platform::EIoCodec::GDeflate;
-	const std::vector<SIoRead> writes { valid, empty, pastTheEnd, intoATexture, asATexture, fileSource, tooLarge, codec, valid };
+	const std::vector<SIoRead> writes {
+		valid, empty, pastTheEnd, intoATexture, asATexture, fileSource, tooLarge, codec, valid
+	};
 	std::vector<uint32> groupEnds;
 	for (uint32 g = 1u; g <= writes.size(); ++g)
 	{
@@ -1081,7 +1125,8 @@ TEST(FakeIoBackend, ABufferWriteTheBackendNeverAcceptsFailsItsGroupAloneRefused)
 		ASSERT_EQ(reports.size(), writes.size());
 		for (const CRecordingSink::SReport& report : reports)
 		{
-			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "no device attached: every one refused, group " << report.Status.Group;
+			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused)
+				<< "no device attached: every one refused, group " << report.Status.Group;
 		}
 		EXPECT_EQ(good.WritesLanded, 0u);
 	}
@@ -1127,7 +1172,8 @@ TEST(FakeIoBackend, MixedTextureAndBufferBatchesCompleteWholeInASeededOrderAndKe
 		{
 			textures.push_back(std::make_unique<CFakeGpuTexture>(4u, 4u, 1u));
 			buffers.push_back(std::make_unique<CFakeGpuBuffer>(96u));
-			sources.push_back(Pattern(static_cast<uint32>(textures.back()->Subresources[0].size()), static_cast<uint8>(b * 2u)));
+			sources.push_back(
+				Pattern(static_cast<uint32>(textures.back()->Subresources[0].size()), static_cast<uint8>(b * 2u)));
 			SIoRead textureWrite;
 			textureWrite.SourceMemory = sources.back().data();
 			textureWrite.Size = static_cast<uint32>(sources.back().size());
@@ -1135,7 +1181,9 @@ TEST(FakeIoBackend, MixedTextureAndBufferBatchesCompleteWholeInASeededOrderAndKe
 			textureWrite.NativeResource = textures.back()->GetNative();
 			textureWrite.SubresourceCount = 1u;
 			sources.push_back(Pattern(96u, static_cast<uint8>(b * 2u + 1u)));
-			const std::vector<SIoRead> writes { textureWrite, MakeBufferWrite(*buffers.back(), sources.back(), 0u, 96u) };
+			const std::vector<SIoRead> writes {
+				textureWrite, MakeBufferWrite(*buffers.back(), sources.back(), 0u, 96u)
+			};
 			const std::vector<uint32> groupEnds { 1u, 2u };
 			backend.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 		}
@@ -1175,9 +1223,12 @@ TEST(FakeIoBackend, MixedTextureAndBufferBatchesCompleteWholeInASeededOrderAndKe
 	CFakeGpuBuffer kept(64u);
 	CFakeGpuBuffer freed(64u);
 	CFakeGpuBuffer cancelled(64u);
-	assets::SAssetHeapBlock keptSource = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
-	assets::SAssetHeapBlock freedSource = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
-	assets::SAssetHeapBlock cancelledSource = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock keptSource =
+		heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock freedSource =
+		heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock cancelledSource =
+		heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
 	ASSERT_TRUE(keptSource.IsValid() && freedSource.IsValid() && cancelledSource.IsValid());
 	const std::vector<uint8> pattern = Pattern(64u, 13u);
 	for (const assets::SAssetHeapBlock* block : { &keptSource, &freedSource, &cancelledSource })

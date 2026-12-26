@@ -19,13 +19,13 @@ namespace frt::graphics
  */
 struct STexture
 {
-	uint32 Width = 0u;                 // mip 0's
+	uint32 Width = 0u;   // mip 0's
 	uint32 Height = 0u;
 	uint32 MipCount = 0u;
 	assets::ETextureColorSpace ColorSpace = assets::ETextureColorSpace::Srgb;
 	assets::ETextureFormat Format = assets::ETextureFormat::Rgba8Unorm;
 	float MeanColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };   // the cooked header's mean colour (white for a placeholder)
-	uint64 TightBytes = 0u;            // the upload budget's charge (decision 7)
-	uint64 FootprintBytes = 0u;        // the GPU budget's charge (decision 8)
+	uint64 TightBytes = 0u;                            // the upload budget's charge (decision 7)
+	uint64 FootprintBytes = 0u;                        // the GPU budget's charge (decision 8)
 };
 }

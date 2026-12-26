@@ -11,7 +11,7 @@ namespace
 class CStaleGame final : public frt::GameInstance
 {
 public:
-	void BuildWorld (const frt::SGameContext& /*Context*/) override {}
+	virtual void BuildWorld (const frt::SGameContext& /*Context*/) override {}
 };
 }
 

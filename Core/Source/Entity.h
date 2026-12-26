@@ -25,12 +25,12 @@ public:
 
 	const math::STransform& GetTransform () const { return Transform; }
 	math::STransform Transform;
-	Vector3f RotationSpeed = Vector3f::ZeroVector; // TODO: also temp
+	Vector3f RotationSpeed = Vector3f::ZeroVector;   // TODO: also temp
 
 	// TODO: These are here temporary
 	const memory::TRefShared<graphics::Comp_RenderModel>& GetRenderModel () const { return RenderModel; }
 	memory::TRefShared<graphics::Comp_RenderModel> RenderModel;
-	bool bRayTraced = true; // TODO: should be per-material
+	bool bRayTraced = true;   // TODO: should be per-material
 
 	// Optional light component. Light collector pushes an SLight entry per frame when set.
 	memory::TRefShared<graphics::Comp_Light> Light;
@@ -40,4 +40,3 @@ public:
 	memory::TRefShared<graphics::Comp_Portal> Portal;
 };
 }
-

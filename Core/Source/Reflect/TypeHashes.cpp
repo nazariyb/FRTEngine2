@@ -42,6 +42,7 @@ namespace
 {
 constexpr uint32 MaxDepth = 64u;
 
+
 class CHashWriter
 {
 public:
@@ -85,6 +86,7 @@ public:
 private:
 	hash::CContentHasher Hasher;
 };
+
 
 struct SSchemaWalk
 {
@@ -130,65 +132,68 @@ struct SSchemaWalk
 		}
 		switch (info->Kind)
 		{
-		case EKind::Struct:
-		{
-			Writer.U8(info->Base != InvalidTypeId ? 1u : 0u);
-			if (info->Base != InvalidTypeId)
+			case EKind::Struct:
 			{
-				Type(info->Base);
+				Writer.U8(info->Base != InvalidTypeId ? 1u : 0u);
+				if (info->Base != InvalidTypeId)
+				{
+					Type(info->Base);
+				}
+				uint32 count = 0u;
+				for (const SFieldInfo& field : info->Fields)
+				{
+					count += Includes(field) ? 1u : 0u;
+				}
+				Writer.U32(count);
+				for (const SFieldInfo& field : info->Fields)
+				{
+					if (!Includes(field))
+					{
+						continue;
+					}
+					Writer.Str(field.Name);
+					Writer.U8(!bCook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly) ? 1u : 0u);
+					Writer.Str(field.KeyField);
+					if (bLayout)
+					{
+						Writer.U32(field.Offset);
+						Writer.U32(field.Size);
+					}
+					if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
+					{
+						Writer.U8('O');
+					}
+					else
+					{
+						Type(field.Type);
+					}
+				}
+				break;
 			}
-			uint32 count = 0u;
-			for (const SFieldInfo& field : info->Fields)
+			case EKind::Enum:
+			case EKind::Flags:
+				Writer.U8(info->EnumUnderlyingSize);
+				Writer.U8(info->bEnumSigned ? 1u : 0u);
+				Writer.U32(static_cast<uint32>(info->EnumEntries.size()));
+				for (const SEnumEntryInfo& entry : info->EnumEntries)
+				{
+					Writer.Str(entry.Name);
+					Writer.I64(entry.Value);
+				}
+				break;
+			case EKind::Array:
+			case EKind::StringMap:
+			case EKind::Optional: Type(info->Element); break;
+			case EKind::AssetRef:
+			case EKind::SoftAssetRef:
+			case EKind::RowRef:
+			case EKind::SoftRowRef:
 			{
-				count += Includes(field) ? 1u : 0u;
+				const STypeInfo* target = Registry.Get(info->Target);
+				Writer.Str(target != nullptr ? target->Name : FStringView());
+				break;
 			}
-			Writer.U32(count);
-			for (const SFieldInfo& field : info->Fields)
-			{
-				if (!Includes(field))
-				{
-					continue;
-				}
-				Writer.Str(field.Name);
-				Writer.U8(!bCook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly) ? 1u : 0u);
-				Writer.Str(field.KeyField);
-				if (bLayout)
-				{
-					Writer.U32(field.Offset);
-					Writer.U32(field.Size);
-				}
-				if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
-				{
-					Writer.U8('O');
-				}
-				else
-				{
-					Type(field.Type);
-				}
-			}
-			break;
-		}
-		case EKind::Enum: case EKind::Flags:
-			Writer.U8(info->EnumUnderlyingSize);
-			Writer.U8(info->bEnumSigned ? 1u : 0u);
-			Writer.U32(static_cast<uint32>(info->EnumEntries.size()));
-			for (const SEnumEntryInfo& entry : info->EnumEntries)
-			{
-				Writer.Str(entry.Name);
-				Writer.I64(entry.Value);
-			}
-			break;
-		case EKind::Array: case EKind::StringMap: case EKind::Optional:
-			Type(info->Element);
-			break;
-		case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
-		{
-			const STypeInfo* target = Registry.Get(info->Target);
-			Writer.Str(target != nullptr ? target->Name : FStringView());
-			break;
-		}
-		default:
-			break;
+			default: break;
 		}
 		--Depth;
 	}
@@ -203,6 +208,7 @@ struct SSchemaWalk
 	}
 };
 }
+
 
 hash::SContentHash ComputeSchemaHash (const CTypeRegistry& Registry, TypeId Type, bool bCook)
 {
@@ -220,6 +226,7 @@ hash::SContentHash ComputeLayoutHash (const CTypeRegistry& Registry, TypeId Type
 	return writer.Finalize();
 }
 
+
 namespace
 {
 // What gathering reads of a field's type beyond the closure's structs (see "shape" above): the element kinds a value
@@ -235,47 +242,45 @@ void WriteGatherShape (CHashWriter& Writer, const CTypeRegistry& Registry, TypeI
 	Writer.U8(static_cast<uint8>(type->Kind));
 	switch (type->Kind)
 	{
-	case EKind::Array:
-	case EKind::StringMap:
-	case EKind::Optional:
-		WriteGatherShape(Writer, Registry, type->Element, Depth + 1u);
-		break;
-	case EKind::Enum:
-	case EKind::Flags:
-		// The names gathering accepts for each entry (DATA004 otherwise): its name and its former names (v3, M6 decision 8).
-		Writer.U32(static_cast<uint32>(type->EnumEntries.size()));
-		for (const SEnumEntryInfo& entry : type->EnumEntries)
-		{
-			Writer.Str(entry.Name);
-			Writer.I64(entry.Value);
-			Writer.U32(static_cast<uint32>(entry.FormerNames.size()));
-			for (const FStringView former : entry.FormerNames)
+		case EKind::Array:
+		case EKind::StringMap:
+		case EKind::Optional: WriteGatherShape(Writer, Registry, type->Element, Depth + 1u); break;
+		case EKind::Enum:
+		case EKind::Flags:
+			// The names gathering accepts for each entry (DATA004 otherwise): its name and its former names (v3, M6 decision 8).
+			Writer.U32(static_cast<uint32>(type->EnumEntries.size()));
+			for (const SEnumEntryInfo& entry : type->EnumEntries)
 			{
-				Writer.Str(former);
+				Writer.Str(entry.Name);
+				Writer.I64(entry.Value);
+				Writer.U32(static_cast<uint32>(entry.FormerNames.size()));
+				for (const FStringView former : entry.FormerNames)
+				{
+					Writer.Str(former);
+				}
 			}
+			break;
+		case EKind::AssetRef:
+		case EKind::SoftAssetRef:
+		case EKind::RowRef:
+		case EKind::SoftRowRef:
+		{
+			// The target's identity, not just its name: its first former type name when it has one. Renaming the target
+			// through FormerTypeNames (Weapon -> Blaster, FormerTypeNames Weapon) keeps it, as the edges' expected type,
+			// stored by name, still resolves through the redirect; pointing the field at another type changes it.
+			const STypeInfo* target = Registry.Get(type->Target);
+			Writer.Str(
+				target == nullptr
+					? FStringView()
+					: (target->FormerTypeNames.empty() ? target->Name : target->FormerTypeNames.front()));
+			break;
 		}
-		break;
-	case EKind::AssetRef:
-	case EKind::SoftAssetRef:
-	case EKind::RowRef:
-	case EKind::SoftRowRef:
-	{
-		// The target's identity, not just its name: its first former type name when it has one. Renaming the target
-		// through FormerTypeNames (Weapon -> Blaster, FormerTypeNames Weapon) keeps it, as the edges' expected type,
-		// stored by name, still resolves through the redirect; pointing the field at another type changes it.
-		const STypeInfo* target = Registry.Get(type->Target);
-		Writer.Str(target == nullptr ? FStringView()
-			: (target->FormerTypeNames.empty() ? target->Name : target->FormerTypeNames.front()));
-		break;
-	}
-	case EKind::Custom:
-		Writer.Str(type->Name);
-		break;
-	default:
-		break;
+		case EKind::Custom: Writer.Str(type->Name); break;
+		default: break;
 	}
 }
 }
+
 
 hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type)
 {
@@ -287,9 +292,9 @@ hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type
 	}
 	// RuntimeIndex for a module reload, which finds a type changed by its record alone: gathering does not read it, but a cooked
 	// table lists the field's values, and no other hash of the record says which fields those are.
-	constexpr EFieldFlags GatherFlags = EFieldFlags::EditorOnly | EFieldFlags::Searchable
-		| EFieldFlags::NotSearchable | EFieldFlags::Required | EFieldFlags::Unique | EFieldFlags::Instanceable
-		| EFieldFlags::NoCook | EFieldFlags::TagAsName | EFieldFlags::RuntimeIndex;
+	constexpr EFieldFlags GatherFlags = EFieldFlags::EditorOnly | EFieldFlags::Searchable | EFieldFlags::NotSearchable
+		| EFieldFlags::Required | EFieldFlags::Unique | EFieldFlags::Instanceable | EFieldFlags::NoCook
+		| EFieldFlags::TagAsName | EFieldFlags::RuntimeIndex;
 	writer.U32(static_cast<uint32>(info->CodeTypeClosure.size()));
 	for (const TypeId member : info->CodeTypeClosure)
 	{

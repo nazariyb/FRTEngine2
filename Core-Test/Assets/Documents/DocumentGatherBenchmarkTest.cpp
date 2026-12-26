@@ -42,12 +42,20 @@ using namespace frt::assets::bench;
 
 namespace d7bench
 {
-enum class ERarity : uint8 { Common, Rare, Epic, Legendary };
+enum class ERarity : uint8
+{
+	Common,
+	Rare,
+	Epic,
+	Legendary
+};
+
 
 struct STracerFx
 {
 	float Width = 1.f;
 };
+
 
 // No row writes it, and it has no tags (NotSearchable): its default is never walked.
 struct SBallistics
@@ -59,6 +67,7 @@ struct SBallistics
 	uint8 Twist = 7u;
 	bool BoatTail = true;
 };
+
 
 // MakeDataTable's row: `$rowType: Game.AmmoRow`, `$rowVersion: 2`.
 struct SAmmoRow
@@ -73,7 +82,9 @@ struct SAmmoRow
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(d7bench::ERarity,
+
+FRT_DECLARE_ENUM_REFLECTION(
+	d7bench::ERarity,
 	FRT_ENUM_ENTRY(d7bench::ERarity, Common),
 	FRT_ENUM_ENTRY(d7bench::ERarity, Rare),
 	FRT_ENUM_ENTRY(d7bench::ERarity, Epic),
@@ -107,8 +118,8 @@ FRT_REFLECT_END()
 namespace
 {
 constexpr double BytesPerMb = 1000.0 * 1000.0;
-constexpr double D7MsPerMb = 125.0;            // §5.11: 8 MB/s per thread, parse + gather
-constexpr double AnalyzeJobMs = 150.0;         // §5.11: the 5k-row table edit's worker
+constexpr double D7MsPerMb = 125.0;      // §5.11: 8 MB/s per thread, parse + gather
+constexpr double AnalyzeJobMs = 150.0;   // §5.11: the 5k-row table edit's worker
 
 double MillisecondsSince (uint64 Start) noexcept
 {
@@ -121,12 +132,14 @@ double Median (std::vector<double> Values)
 	return Values.empty() ? 0.0 : Values[Values.size() / 2u];
 }
 
+
 class CBenchTypes
 {
 public:
 	test::CScopedTestTypes Types { test::TypeDescOf<d7bench::STracerFx>(), test::TypeDescOf<d7bench::SAmmoRow>() };
 	reflect::TypeId Row = test::CScopedTestTypes::Find<d7bench::SAmmoRow>();
 };
+
 
 SAnalyzeInput MakeInput ()
 {
@@ -136,6 +149,7 @@ SAnalyzeInput MakeInput ()
 	return input;
 }
 
+
 struct SRun
 {
 	double ParseMs = 0.0;
@@ -143,6 +157,7 @@ struct SRun
 	uint32 Rows = 0u;
 	uint32 Diagnostics = 0u;
 };
+
 
 // One parse + gather of Text, bytes in memory to a finished SAnalyzeResult.
 SRun ParseAndGather (FStringView Text, reflect::TypeId Row)
@@ -188,12 +203,17 @@ void RunGate (uint32 RowCount, const char* SizeName, uint32 Runs, double Release
 		total.push_back((run.ParseMs + run.GatherMs) / megabytes);
 	}
 	const double medianTotal = Median(total);
-	const FString note = FString::Format("({} rows, {:.2f} MB, median of {}: parse + tree build {:.2f} ms/MB, gather {:.2f} ms/MB; "
-		"{:.1f} MB/s per thread)", RowCount, megabytes, Runs, Median(parse), Median(gather), medianTotal > 0.0 ? 1000.0 / medianTotal : 0.0);
-	CheckBudget("[d7]", FString::Format("ParseTreeMsPerMb{}", SizeName).CStr(), Median(parse), SBudget { .Spec = 100.0 }, "ms/MB",
-		"(the parser's share: over 100 ms/MB, rapidyaml)", false);
-	CheckBudget("[d7]", FString::Format("GatherMsPerMb{}", SizeName).CStr(), Median(gather), SBudget {}, "ms/MB", "", false);
-	CheckBudget("[d7]", FString::Format("ParseGatherMsPerMb{}", SizeName).CStr(), medianTotal,
+	const FString note = FString::Format(
+		"({} rows, {:.2f} MB, median of {}: parse + tree build {:.2f} ms/MB, gather {:.2f} ms/MB; "
+		"{:.1f} MB/s per thread)",
+		RowCount, megabytes, Runs, Median(parse), Median(gather), medianTotal > 0.0 ? 1000.0 / medianTotal : 0.0);
+	CheckBudget(
+		"[d7]", FString::Format("ParseTreeMsPerMb{}", SizeName).CStr(), Median(parse), SBudget { .Spec = 100.0 },
+		"ms/MB", "(the parser's share: over 100 ms/MB, rapidyaml)", false);
+	CheckBudget(
+		"[d7]", FString::Format("GatherMsPerMb{}", SizeName).CStr(), Median(gather), SBudget {}, "ms/MB", "", false);
+	CheckBudget(
+		"[d7]", FString::Format("ParseGatherMsPerMb{}", SizeName).CStr(), medianTotal,
 		SBudget { .Spec = D7MsPerMb, .Release = ReleaseGuard, .Development = DevelopmentGuard }, "ms/MB", note.CStr());
 }
 }
@@ -232,7 +252,8 @@ TEST(DocumentGatherBenchmark, FiveThousandRowTableAnalyzeJobFitsTheWorkersBudget
 	{
 		tree.Write("Data/Ammo.frt", FString::Format("{}# edit {}\n", table, i).View());
 		(void)platform::ReadFileBytesUncached(tree.File("Data/Ammo.frt"));   // in the OS cache, as after a save
-		std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Data/Ammo.frt");
+		std::optional<SAnalyzeInput> input =
+			SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Data/Ammo.frt");
 		ASSERT_TRUE(input.has_value());
 		SDocumentTimings timings;
 		SAnalyzeContext context;
@@ -256,12 +277,15 @@ TEST(DocumentGatherBenchmark, FiveThousandRowTableAnalyzeJobFitsTheWorkersBudget
 		}
 		return Median(values);
 	};
-	const FString note = FString::Format("({} rows, median of {}: read + hash {:.2f}, header {:.3f}, parse {:.2f}, upgraders {:.3f}, "
-		"gather {:.2f}, tree-cache put {:.2f} ms)", rows, runs, medianOf(&SDocumentTimings::ReadHash), medianOf(&SDocumentTimings::Header),
+	const FString note = FString::Format(
+		"({} rows, median of {}: read + hash {:.2f}, header {:.3f}, parse {:.2f}, upgraders {:.3f}, "
+		"gather {:.2f}, tree-cache put {:.2f} ms)",
+		rows, runs, medianOf(&SDocumentTimings::ReadHash), medianOf(&SDocumentTimings::Header),
 		medianOf(&SDocumentTimings::Parse), medianOf(&SDocumentTimings::Upgrade), medianOf(&SDocumentTimings::Gather),
 		medianOf(&SDocumentTimings::CachePut));
-	CheckBudget("[d7]", "AnalyzeJobMs5k", Median(totals), SBudget { .Spec = AnalyzeJobMs, .Release = 300.0, .Development = 500.0 }, "ms",
-		note.CStr());
+	CheckBudget(
+		"[d7]", "AnalyzeJobMs5k", Median(totals),
+		SBudget { .Spec = AnalyzeJobMs, .Release = 300.0, .Development = 500.0 }, "ms", note.CStr());
 }
 
 TEST(DocumentGatherBenchmark, DISABLED_SixteenThreadsEachParseAndGatherAFiveThousandRowTable)
@@ -290,8 +314,11 @@ TEST(DocumentGatherBenchmark, DISABLED_SixteenThreadsEachParseAndGatherAFiveThou
 		EXPECT_EQ(run.Rows, 5000u);
 		slowest = std::max(slowest, run.ParseMs + run.GatherMs);
 	}
-	std::printf("[d7] 16 threads x 5k rows: wall %.1f ms, aggregate %.1f MB/s, slowest thread %.1f ms = %.1f MB/s (%.1f ms/MB)\n", wallMs,
-		Threads * megabytes / (wallMs / 1000.0), slowest, megabytes / (slowest / 1000.0), slowest / megabytes);
-	ReportFigure("[d7]", "SixteenThreadAggregateMBps", Threads * megabytes / (wallMs / 1000.0), "MB/s", SBudget {}, false, EBetter::Higher);
+	std::printf(
+		"[d7] 16 threads x 5k rows: wall %.1f ms, aggregate %.1f MB/s, slowest thread %.1f ms = %.1f MB/s (%.1f ms/MB)\n",
+		wallMs, Threads * megabytes / (wallMs / 1000.0), slowest, megabytes / (slowest / 1000.0), slowest / megabytes);
+	ReportFigure(
+		"[d7]", "SixteenThreadAggregateMBps", Threads * megabytes / (wallMs / 1000.0), "MB/s", SBudget {}, false,
+		EBetter::Higher);
 	ReportFigure("[d7]", "SixteenThreadSlowestMsPerMb", slowest / megabytes, "ms/MB", SBudget {}, false);
 }

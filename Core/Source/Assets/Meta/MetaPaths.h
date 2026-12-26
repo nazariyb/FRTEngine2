@@ -65,6 +65,7 @@ inline constexpr FStringLiteral DedupeGenerator = "dedupe";
 	return FString(Mount.Kind == EMountKind::Engine ? FStringView(EngineAssetSalt) : ProjectSaltOrName);
 }
 
+
 namespace detail
 {
 [[nodiscard]] inline std::vector<uint8> MakeGuidInput (std::span<const uint8> Head, std::span<const uint8> Tail)
@@ -77,25 +78,37 @@ namespace detail
 }
 }
 
+
 // IsTaken(const SGuid&) -> bool: true re-rolls (a live GUID has it). The lifecycle's facts carry the live set, and it adds
 // each GUID it proposes before asking for the next.
 template <typename TIsTaken>
 	requires std::is_invocable_r_v<bool, TIsTaken&, const SGuid&>
-[[nodiscard]] SGuid MakeCreateMetaGuid (FStringView Salt, FStringView MountPath, const hash::SContentHash& Content, TIsTaken&& IsTaken)
+[[nodiscard]] SGuid MakeCreateMetaGuid (
+	FStringView Salt,
+	FStringView MountPath,
+	const hash::SContentHash& Content,
+	TIsTaken&& IsTaken)
 {
 	const FString folded = FString(MountPath).FoldCase();
 	const std::vector<uint8> input = detail::MakeGuidInput(folded.View().AsBytes(), Content.Bytes);
 	return MakeAutoGuid(Salt, AutoMetaGenerator, input, IsTaken);
 }
 
-[[nodiscard]] inline SGuid MakeCreateMetaGuid (FStringView Salt, FStringView MountPath, const hash::SContentHash& Content)
+[[nodiscard]] inline SGuid MakeCreateMetaGuid (
+	FStringView Salt,
+	FStringView MountPath,
+	const hash::SContentHash& Content)
 {
 	return MakeCreateMetaGuid(Salt, MountPath, Content, [] (const SGuid&) { return false; });
 }
 
 template <typename TIsTaken>
 	requires std::is_invocable_r_v<bool, TIsTaken&, const SGuid&>
-[[nodiscard]] SGuid MakeDedupeGuid (FStringView Salt, const SGuid& OldGuid, FStringView LoserMountPath, TIsTaken&& IsTaken)
+[[nodiscard]] SGuid MakeDedupeGuid (
+	FStringView Salt,
+	const SGuid& OldGuid,
+	FStringView LoserMountPath,
+	TIsTaken&& IsTaken)
 {
 	const FString folded = FString(LoserMountPath).FoldCase();
 	const std::vector<uint8> input = detail::MakeGuidInput(OldGuid.Bytes, folded.View().AsBytes());

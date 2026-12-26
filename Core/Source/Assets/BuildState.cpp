@@ -66,8 +66,11 @@ std::vector<uint8> EncodeStepKey (const SBuildStepId& Step)
 // Byte order of the four fields, field by field: the order ForEachStep and Compact use.
 bool IsStepBefore (const SBuildStepId& A, const SBuildStepId& B) noexcept
 {
-	for (const auto& [x, y] : { std::pair<FStringView, FStringView>(A.Asset, B.Asset), std::pair<FStringView, FStringView>(A.Builder, B.Builder),
-		std::pair<FStringView, FStringView>(A.Label, B.Label), std::pair<FStringView, FStringView>(A.Target, B.Target) })
+	for (const auto& [x, y] : {
+		std::pair<FStringView, FStringView>(A.Asset, B.Asset),
+		std::pair<FStringView, FStringView>(A.Builder, B.Builder),
+		std::pair<FStringView, FStringView>(A.Label, B.Label), std::pair<FStringView, FStringView>(A.Target, B.Target)
+	})
 	{
 		if (const int32 order = binary::CompareBytes(x, y); order != 0)
 		{
@@ -78,7 +81,9 @@ bool IsStepBefore (const SBuildStepId& A, const SBuildStepId& B) noexcept
 }
 
 // Entry as a step payload, with Diagnostics in place of Entry.Diagnostics (FitDiagnostics' choice).
-std::vector<uint8> EncodeStepPayload (const SBuildStateEntry& Entry, const hash::SContentHash& StaticKey,
+std::vector<uint8> EncodeStepPayload (
+	const SBuildStateEntry& Entry,
+	const hash::SContentHash& StaticKey,
 	std::span<const FString> Diagnostics)
 {
 	std::vector<uint8> payload;
@@ -161,8 +166,8 @@ bool ReadValueNamesAndFileStamps (CByteReader& Reader, SBuildStateEntry& Entry)
 	{
 		uint64 lastWriteTime = 0u;
 		std::span<const uint8> identity;
-		if (!Reader.ReadText(stamp.Name) || !Reader.ReadVarint(stamp.Size) || !Reader.ReadLittleEndian(lastWriteTime, 8u)
-			|| !Reader.ReadSpan(sizeof(stamp.Identity.Bytes), identity))
+		if (!Reader.ReadText(stamp.Name) || !Reader.ReadVarint(stamp.Size)
+			|| !Reader.ReadLittleEndian(lastWriteTime, 8u) || !Reader.ReadSpan(sizeof(stamp.Identity.Bytes), identity))
 		{
 			return false;
 		}
@@ -203,7 +208,8 @@ std::vector<FString> FitDiagnostics (std::span<const FString> Lines, size_t Base
 		used += cost;
 	}
 	kept.assign(Lines.begin(), Lines.begin() + static_cast<ptrdiff_t>(count));
-	kept.push_back(FString::Format("... {} more diagnostic lines left out: a build state record holds at most {} MiB", Lines.size() - count,
+	kept.push_back(FString::Format(
+		"... {} more diagnostic lines left out: a build state record holds at most {} MiB", Lines.size() - count,
 		MaxPayloadBytes / (1024u * 1024u)));
 	return kept;
 }
@@ -231,8 +237,9 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 	uint8 status = 0u;
 	uint64 inputCount = 0u;
 	if (!reader.ReadText(entry.Step.Asset) || !reader.ReadText(entry.Step.Builder) || !reader.ReadText(entry.Step.Label)
-		|| !reader.ReadText(entry.Step.Target) || !reader.ReadHash(entry.StaticKey) || !reader.ReadHash(entry.Key) || !reader.ReadU8(status)
-		|| status > static_cast<uint8>(EBuildStatus::Crashed) || !reader.ReadVarint(inputCount) || inputCount > reader.GetRemaining() / 23u)
+		|| !reader.ReadText(entry.Step.Target) || !reader.ReadHash(entry.StaticKey) || !reader.ReadHash(entry.Key)
+		|| !reader.ReadU8(status) || status > static_cast<uint8>(EBuildStatus::Crashed)
+		|| !reader.ReadVarint(inputCount) || inputCount > reader.GetRemaining() / 23u)
 	{
 		return std::nullopt;
 	}
@@ -240,7 +247,8 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 	entry.Inputs.resize(static_cast<size_t>(inputCount));
 	for (SDdcInput& input : entry.Inputs)
 	{
-		if (!reader.ReadText(input.Kind) || !reader.ReadText(input.Name) || !reader.ReadHash(input.Hash) || !reader.ReadVarint(input.Size))
+		if (!reader.ReadText(input.Kind) || !reader.ReadText(input.Name) || !reader.ReadHash(input.Hash)
+			|| !reader.ReadVarint(input.Size))
 		{
 			return std::nullopt;
 		}
@@ -271,8 +279,8 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 		uint64 rawSize = 0u;
 		uint8 codec = 0u;
 		if (!reader.ReadText(location.File) || !reader.ReadVarint(location.Offset) || !reader.ReadVarint(storedSize)
-			|| !reader.ReadVarint(rawSize) || !reader.ReadU8(codec) || !reader.ReadHash(location.RawHash) || storedSize > ~0u
-			|| rawSize > ~0u || codec > static_cast<uint8>(EChunkCodec::Zstd))
+			|| !reader.ReadVarint(rawSize) || !reader.ReadU8(codec) || !reader.ReadHash(location.RawHash)
+			|| storedSize > ~0u || rawSize > ~0u || codec > static_cast<uint8>(EChunkCodec::Zstd))
 		{
 			return std::nullopt;
 		}
@@ -282,7 +290,8 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 	}
 	uint64 lastWriteTime = 0u;
 	std::span<const uint8> identity;
-	if (!reader.ReadHash(entry.Source.Hash) || !reader.ReadVarint(entry.Source.Size) || !reader.ReadLittleEndian(lastWriteTime, 8u)
+	if (!reader.ReadHash(entry.Source.Hash) || !reader.ReadVarint(entry.Source.Size)
+		|| !reader.ReadLittleEndian(lastWriteTime, 8u)
 		|| !reader.ReadSpan(sizeof(entry.Source.Identity.Bytes), identity))
 	{
 		return std::nullopt;
@@ -309,7 +318,9 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 }
 
 // A KeyBlob record's blob, if its StaticKey is the blob's.
-std::optional<std::vector<uint8>> DecodeKeyBlobPayload (std::span<const uint8> Payload, hash::SContentHash* OutStaticKey = nullptr)
+std::optional<std::vector<uint8>> DecodeKeyBlobPayload (
+	std::span<const uint8> Payload,
+	hash::SContentHash* OutStaticKey = nullptr)
 {
 	CByteReader reader(Payload);
 	hash::SContentHash staticKey;
@@ -408,9 +419,10 @@ FString FormatUtcNow ()
 {
 	const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
 	const auto day = std::chrono::floor<std::chrono::days>(now);
-	const std::chrono::year_month_day date{ day };
-	const std::chrono::hh_mm_ss<std::chrono::seconds> time{ now - day };
-	return FString::Format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", static_cast<int32>(date.year()), static_cast<uint32>(date.month()),
+	const std::chrono::year_month_day date { day };
+	const std::chrono::hh_mm_ss<std::chrono::seconds> time { now - day };
+	return FString::Format(
+		"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", static_cast<int32>(date.year()), static_cast<uint32>(date.month()),
 		static_cast<uint32>(date.day()), time.hours().count(), time.minutes().count(), time.seconds().count());
 }
 }
@@ -430,9 +442,9 @@ FStringLiteral GetBuildStatusName (EBuildStatus Status) noexcept
 {
 	switch (Status)
 	{
-	case EBuildStatus::Ok: return "Ok";
-	case EBuildStatus::Failed: return "Failed";
-	case EBuildStatus::Crashed: return "Crashed";
+		case EBuildStatus::Ok: return "Ok";
+		case EBuildStatus::Failed: return "Failed";
+		case EBuildStatus::Crashed: return "Crashed";
 	}
 	return "";
 }
@@ -493,7 +505,7 @@ std::optional<SBuildStepId> SBuildStepId::Parse (FStringView Text)
 	{
 		return std::nullopt;
 	}
-	return SBuildStepId{ std::move(*asset), std::move(*builder), std::move(*label), std::move(*target) };
+	return SBuildStepId { std::move(*asset), std::move(*builder), std::move(*label), std::move(*target) };
 }
 
 
@@ -502,7 +514,7 @@ std::optional<SBuildStepId> SBuildStepId::Parse (FStringView Text)
 CBuildStateLog::SStepHash CBuildStateLog::HashStep (std::span<const uint8> StepKey) noexcept
 {
 	// Two independent XXH3 seeds make 128 bits ("FRTSTEP1", "FRTSTEP2" read as le64).
-	return SStepHash{ hash::Xxh3_64(StepKey, 0x3150455453545246ull), hash::Xxh3_64(StepKey, 0x3250455453545246ull) };
+	return SStepHash { hash::Xxh3_64(StepKey, 0x3150455453545246ull), hash::Xxh3_64(StepKey, 0x3250455453545246ull) };
 }
 
 CBuildStateLog::~CBuildStateLog ()
@@ -525,21 +537,27 @@ bool CBuildStateLog::Open (const std::filesystem::path& File, FString* OutError)
 	// host's) is rewritten in this version with its records kept (BuildState.h).
 	std::vector<uint8> header(sizeof(LogHeader));
 	platform::CBlockingFileReader probe;
-	const bool bValid = probe.Open(File) && probe.GetSize() >= sizeof(LogHeader) && probe.ReadExactAt(0u, header) && IsHeaderValid(header);
+	const bool bValid = probe.Open(File) && probe.GetSize() >= sizeof(LogHeader) && probe.ReadExactAt(0u, header)
+		&& IsHeaderValid(header);
 	probe.Close();
 	if (!bValid)
 	{
 		std::optional<std::vector<uint8>> kept;
 		if (IsOtherVersion(header) && header[LogVersionIndex] == Version2)
 		{
-			if (const std::optional<std::vector<uint8>> old = platform::ReadFileBytes(File); old && ReadLogVersion(*old) == Version2)
+			if (const std::optional<std::vector<uint8>> old = platform::ReadFileBytes(File);
+				old && ReadLogVersion(*old) == Version2)
 			{
 				CBuildStateLog index;
 				index.IndexBytes(*old);
 				uint32 steps = 0u;
 				kept = index.CompactBytes(*old, Version2, &steps);
-				log::Info(log::Assets, "'{}' is a build state log of format version 2: rewriting its {} steps in version {}, their AnalyzeStamp "
-					"unknown", FString::FromPath(File), steps, FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
+				log::Info(
+					log::Assets,
+					"'{}' is a build state log of format version 2: rewriting its {} steps in version {}, their AnalyzeStamp "
+					"unknown",
+					FString::FromPath(File), steps,
+					FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
 			}
 		}
 		if (kept)
@@ -555,13 +573,16 @@ bool CBuildStateLog::Open (const std::filesystem::path& File, FString* OutError)
 			if (IsOtherVersion(header))
 			{
 				// Rebuildable state of another engine revision (version 1 before M6): nothing to warn about.
-				log::Info(log::Assets, "'{}' is a build state log of format version {}: starting it anew in version {}", FString::FromPath(File),
-					FStringView(reinterpret_cast<const char*>(&header[LogVersionIndex]), 1u),
+				log::Info(
+					log::Assets, "'{}' is a build state log of format version {}: starting it anew in version {}",
+					FString::FromPath(File), FStringView(reinterpret_cast<const char*>(&header[LogVersionIndex]), 1u),
 					FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
 			}
 			else if (std::optional<platform::SFileStat> stat = platform::Stat(File); stat && stat->Size > 0u)
 			{
-				log::Warning(log::Assets, "'{}' is not a build state log of this format: starting it anew", FString::FromPath(File));
+				log::Warning(
+					log::Assets, "'{}' is not a build state log of this format: starting it anew",
+					FString::FromPath(File));
 			}
 			if (!platform::WriteFileAtomic(File, LogHeader, true, OutError))
 			{
@@ -683,7 +704,7 @@ void CBuildStateLog::IndexBytes (std::span<const uint8> Bytes)
 			offset = next;
 			continue;
 		}
-		const SLocation location{ offset, static_cast<uint32>(frame->Size) };
+		const SLocation location { offset, static_cast<uint32>(frame->Size) };
 		if (frame->Kind == KindStep)
 		{
 			if (const std::optional<std::span<const uint8>> stepKey = ReadStepKey(frame->Payload))
@@ -741,7 +762,8 @@ bool CBuildStateLog::Append (const SBuildStateEntry& Entry, FString* OutError)
 	// Every record within MaxPayloadBytes, which is what readers accept (and what its u32 size holds).
 	if (hash::SContentHash::Size + Entry.KeyBlob.size() > MaxPayloadBytes)
 	{
-		return fail(FString::Format("The KeyBlob of build step {} is {} bytes; a build state record holds at most {}", Entry.Step.ToString(),
+		return fail(FString::Format(
+			"The KeyBlob of build step {} is {} bytes; a build state record holds at most {}", Entry.Step.ToString(),
 			Entry.KeyBlob.size(), MaxPayloadBytes));
 	}
 	const hash::SContentHash staticKey = Entry.KeyBlob.empty() ? Entry.StaticKey : MakeStaticKey(Entry.KeyBlob);
@@ -753,12 +775,14 @@ bool CBuildStateLog::Append (const SBuildStateEntry& Entry, FString* OutError)
 		stepPayload = EncodeStepPayload(Entry, staticKey, diagnostics);
 		if (stepPayload.size() > MaxPayloadBytes)
 		{
-			return fail(FString::Format("Build step {} has {} discovered inputs, more than a build state record of at most {} bytes holds",
+			return fail(FString::Format(
+				"Build step {} has {} discovered inputs, more than a build state record of at most {} bytes holds",
 				Entry.Step.ToString(), Entry.Inputs.size(), MaxPayloadBytes));
 		}
 		const size_t keptLines = diagnostics.empty() ? 0u : diagnostics.size() - 1u;   // less the closing line
-		log::Warning(log::Assets, "build step {}: {} of its {} diagnostic lines did not fit its build state record", Entry.Step.ToString(),
-			Entry.Diagnostics.size() - keptLines, Entry.Diagnostics.size());
+		log::Warning(
+			log::Assets, "build step {}: {} of its {} diagnostic lines did not fit its build state record",
+			Entry.Step.ToString(), Entry.Diagnostics.size() - keptLines, Entry.Diagnostics.size());
 	}
 
 	std::vector<uint8> bytes;
@@ -769,7 +793,7 @@ bool CBuildStateLog::Append (const SBuildStateEntry& Entry, FString* OutError)
 		AppendHash(payload, staticKey);
 		AppendRaw(payload, Entry.KeyBlob);
 		AppendFrame(bytes, KindKeyBlob, payload);
-		blobLocation = SLocation{ FileSize, static_cast<uint32>(bytes.size()) };
+		blobLocation = SLocation { FileSize, static_cast<uint32>(bytes.size()) };
 	}
 	const size_t stepStart = bytes.size();
 	AppendFrame(bytes, KindStep, stepPayload);
@@ -786,7 +810,9 @@ bool CBuildStateLog::Append (const SBuildStateEntry& Entry, FString* OutError)
 		KeyBlobs.insert_or_assign(staticKey, *blobLocation);
 		++Stats.Records;
 	}
-	Steps.insert_or_assign(HashStep(EncodeStepKey(Entry.Step)), SLocation{ FileSize + stepStart, static_cast<uint32>(bytes.size() - stepStart) });
+	Steps.insert_or_assign(
+		HashStep(EncodeStepKey(Entry.Step)),
+		SLocation { FileSize + stepStart, static_cast<uint32>(bytes.size() - stepStart) });
 	++Stats.Records;
 	FileSize += bytes.size();
 	return true;
@@ -850,14 +876,19 @@ std::optional<std::vector<uint8>> CBuildStateLog::FindKeyBlob (const hash::SCont
 	return payload ? DecodeKeyBlobPayload(*payload) : std::nullopt;
 }
 
-std::vector<SBuildStateEntry> CBuildStateLog::DecodeLatestSteps (std::span<const uint8> Bytes, uint8 Version, EBuildStateRead Read) const
+std::vector<SBuildStateEntry> CBuildStateLog::DecodeLatestSteps (
+	std::span<const uint8> Bytes,
+	uint8 Version,
+	EBuildStateRead Read) const
 {
 	std::vector<SBuildStateEntry> entries;
 	entries.reserve(Steps.size());
 	for (const auto& [stepHash, location] : Steps)
 	{
-		const std::optional<SFrame> frame = location.Offset + location.Size <= Bytes.size() ? ReadFrame(Bytes, location.Offset) : std::nullopt;
-		std::optional<SBuildStateEntry> entry = frame && frame->Kind == KindStep ? DecodeStepPayload(frame->Payload, Version) : std::nullopt;
+		const std::optional<SFrame> frame =
+			location.Offset + location.Size <= Bytes.size() ? ReadFrame(Bytes, location.Offset) : std::nullopt;
+		std::optional<SBuildStateEntry> entry =
+			frame && frame->Kind == KindStep ? DecodeStepPayload(frame->Payload, Version) : std::nullopt;
 		if (!entry)
 		{
 			continue;
@@ -865,7 +896,8 @@ std::vector<SBuildStateEntry> CBuildStateLog::DecodeLatestSteps (std::span<const
 		if (Read == EBuildStateRead::WithKeyBlob)
 		{
 			// The blob from the same bytes, as FindLocked reads it from the file; none when the log no longer holds it.
-			if (const auto blob = KeyBlobs.find(entry->StaticKey); blob != KeyBlobs.end() && blob->second.Offset + blob->second.Size <= Bytes.size())
+			if (const auto blob = KeyBlobs.find(entry->StaticKey);
+				blob != KeyBlobs.end() && blob->second.Offset + blob->second.Size <= Bytes.size())
 			{
 				const std::optional<SFrame> blobFrame = ReadFrame(Bytes, blob->second.Offset);
 				if (blobFrame && blobFrame->Kind == KindKeyBlob)
@@ -876,11 +908,13 @@ std::vector<SBuildStateEntry> CBuildStateLog::DecodeLatestSteps (std::span<const
 		}
 		entries.push_back(std::move(*entry));
 	}
-	std::sort(entries.begin(), entries.end(), [] (const SBuildStateEntry& A, const SBuildStateEntry& B) { return IsStepBefore(A.Step, B.Step); });
+	std::sort(
+		entries.begin(), entries.end(),
+		[] (const SBuildStateEntry& A, const SBuildStateEntry& B) { return IsStepBefore(A.Step, B.Step); });
 	return entries;
 }
 
-void CBuildStateLog::ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit, EBuildStateRead Read)
+void CBuildStateLog::ForEachStep (TFunctionRef<void(const SBuildStateEntry&)> Visit, EBuildStateRead Read)
 {
 	std::vector<SBuildStateEntry> steps;
 	{
@@ -910,7 +944,8 @@ std::vector<hash::SContentHash> CBuildStateLog::CollectKeys ()
 	return keys;
 }
 
-std::optional<std::vector<hash::SContentHash>> CBuildStateLog::ReadKeys (const std::filesystem::path& File,
+std::optional<std::vector<hash::SContentHash>> CBuildStateLog::ReadKeys (
+	const std::filesystem::path& File,
 	FString* OutError)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(File, OutError);
@@ -950,7 +985,10 @@ std::optional<std::vector<hash::SContentHash>> CBuildStateLog::ReadKeys (const s
 	return keys;
 }
 
-bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRef<void (const SBuildStateEntry&)> Visit, FString* OutError,
+bool CBuildStateLog::ReadEntries (
+	const std::filesystem::path& File,
+	TFunctionRef<void(const SBuildStateEntry&)> Visit,
+	FString* OutError,
 	EBuildStateRead Read)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(File, OutError);
@@ -985,7 +1023,8 @@ std::vector<uint8> CBuildStateLog::CompactBytes (std::span<const uint8> Old, uin
 	steps.reserve(Steps.size());
 	for (const auto& [stepHash, location] : Steps)
 	{
-		const std::optional<SFrame> frame = location.Offset + location.Size <= Old.size() ? ReadFrame(Old, location.Offset) : std::nullopt;
+		const std::optional<SFrame> frame =
+			location.Offset + location.Size <= Old.size() ? ReadFrame(Old, location.Offset) : std::nullopt;
 		if (frame && frame->Kind == KindStep)
 		{
 			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload, Version))
@@ -994,7 +1033,9 @@ std::vector<uint8> CBuildStateLog::CompactBytes (std::span<const uint8> Old, uin
 			}
 		}
 	}
-	std::sort(steps.begin(), steps.end(), [] (const auto& A, const auto& B) { return IsStepBefore(A.first.Step, B.first.Step); });
+	std::sort(
+		steps.begin(), steps.end(),
+		[] (const auto& A, const auto& B) { return IsStepBefore(A.first.Step, B.first.Step); });
 
 	std::vector<uint8> bytes(LogHeader, LogHeader + sizeof(LogHeader));
 	std::unordered_set<hash::SContentHash, hash::SContentHashHasher> written;
@@ -1012,7 +1053,8 @@ std::vector<uint8> CBuildStateLog::CompactBytes (std::span<const uint8> Old, uin
 				continue;   // 8 bytes more than a record holds: the step is judged again, as a step without a record
 			}
 		}
-		if (const auto blob = KeyBlobs.find(entry.StaticKey); blob != KeyBlobs.end() && written.insert(entry.StaticKey).second)
+		if (const auto blob = KeyBlobs.find(entry.StaticKey);
+			blob != KeyBlobs.end() && written.insert(entry.StaticKey).second)
 		{
 			const SLocation& blobLocation = blob->second;
 			if (blobLocation.Offset + blobLocation.Size <= Old.size() && ReadFrame(Old, blobLocation.Offset))
@@ -1108,6 +1150,7 @@ CBuildJournal::~CBuildJournal ()
 	Close();
 }
 
+
 namespace
 {
 // A journal's B lines without a later E, by step text (sorted): its text form and its B line. A last line without its
@@ -1135,7 +1178,8 @@ std::vector<std::pair<FString, FString>> ReadOpenSteps (const std::filesystem::p
 			{
 				continue;
 			}
-			const auto found = std::find_if(open.begin(), open.end(), [&step] (const auto& Entry) { return Entry.first == step; });
+			const auto found =
+				std::find_if(open.begin(), open.end(), [&step] (const auto& Entry) { return Entry.first == step; });
 			if (kind == "B")
 			{
 				if (found == open.end())
@@ -1175,13 +1219,16 @@ FStringView ParseBeginTime (FStringView Line)
 	(void)rest.ConsumeToken(' ');   // B
 	(void)rest.ConsumeToken(' ');   // the step
 	const FStringView time = rest.ConsumeToken(' ');
-	const bool bShaped = time.Len() == 20u && time[4] == '-' && time[7] == '-' && time[10] == 'T' && time[13] == ':' && time[16] == ':'
-		&& time[19] == 'Z';
+	const bool bShaped = time.Len() == 20u && time[4] == '-' && time[7] == '-' && time[10] == 'T' && time[13] == ':'
+		&& time[16] == ':' && time[19] == 'Z';
 	return bShaped ? time : FStringView();
 }
 }
 
-std::vector<SCrashedBuildStep> CBuildJournal::ReadCrashedSteps (const std::filesystem::path& File, FStringView BegunBefore)
+
+std::vector<SCrashedBuildStep> CBuildJournal::ReadCrashedSteps (
+	const std::filesystem::path& File,
+	FStringView BegunBefore)
 {
 	std::vector<SCrashedBuildStep> crashed;
 	for (const auto& [step, line] : ReadOpenSteps(File))
@@ -1305,7 +1352,8 @@ void CBuildJournal::ClearCrashedLocked (const FString& StepText)
 
 bool CBuildJournal::BeginStep (const SBuildStepId& Step, FString* OutError, const hash::SContentHash* StaticKey)
 {
-	const FString line = StaticKey != nullptr ? FString::Format("B {} {} {}\n", Step.ToString(), FormatUtcNow(), StaticKey->ToString())
+	const FString line = StaticKey != nullptr
+		? FString::Format("B {} {} {}\n", Step.ToString(), FormatUtcNow(), StaticKey->ToString())
 		: FString::Format("B {} {}\n", Step.ToString(), FormatUtcNow());
 	const std::lock_guard lock(Mutex);
 	return AppendLineLocked(line, OutError);

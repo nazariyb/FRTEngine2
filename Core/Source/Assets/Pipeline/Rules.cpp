@@ -35,6 +35,7 @@ namespace frt::assets
 // restricted to), importers and settings tables looked up, setting values validated and normalised to rule-file
 // text. Pointers into the static importer and settings tables only; nothing points into another file.
 
+
 namespace
 {
 /**
@@ -51,12 +52,13 @@ namespace
 struct SGlobEntry
 {
 	CPathGlob Glob;
-	FString Text;        // as written, mount prefix included
+	FString Text;   // as written, mount prefix included
 	FString OnlyMount;
 	FString OnlyMountFolded;
 	std::vector<std::vector<FString>> RequiredRuns;   // per alternative, folded
 	uint32 Line = 0u;
 };
+
 
 // The folded literal runs of a pattern without braces, sets or escapes.
 std::vector<FString> GetLiteralRuns (FStringView Pattern)
@@ -115,12 +117,14 @@ std::vector<std::vector<FString>> GetRequiredRuns (FStringView Pattern)
 			choices = split.Right;
 		}
 	}
-	if (std::any_of(alternatives.begin(), alternatives.end(), [] (const std::vector<FString>& Runs) { return Runs.empty(); }))
+	if (std::any_of(
+		alternatives.begin(), alternatives.end(), [] (const std::vector<FString>& Runs) { return Runs.empty(); }))
 	{
 		alternatives.clear();
 	}
 	return alternatives;
 }
+
 
 // One setting value: Field indexes its table's Fields; Text is the normalised rule-file text. bThroughRedirect: the file
 // named an enum entry by a former name (MatchEnumSetting), and Text is the entry's name.
@@ -132,10 +136,11 @@ struct SSettingDef
 	bool bThroughRedirect = false;
 };
 
+
 // A `Targets:` block of a rule: a platform ("Win64") or a full target ("Win64-Headless").
 struct STargetBlock
 {
-	FString Name;        // canonical
+	FString Name;   // canonical
 	bool bPlatform = false;
 	uint32 Line = 0u;
 	std::optional<ECookRule> Cook;
@@ -145,6 +150,7 @@ struct STargetBlock
 	std::vector<SSettingDef> Settings;
 };
 
+
 /**
  * A type named in Types lists and `Type:` selectors (M5): a reflected type, matched by name (MatchesTypeRef), never by
  * TypeId, so the rules mean the same in every process and a game type registered after the file was read matches
@@ -153,10 +159,11 @@ struct STargetBlock
 struct STypeRef
 {
 	std::optional<reflect::TypeId> Type;
-	FString Name;        // canonical for a resolved type, as written otherwise
-	FString Written;     // as written in the file: what every hash of the rules takes (GetHashedTypeName)
+	FString Name;      // canonical for a resolved type, as written otherwise
+	FString Written;   // as written in the file: what every hash of the rules takes (GetHashedTypeName)
 	uint32 Line = 0u;
 };
+
 
 /**
  * The text of a type name that the rules hash and the analyze filter hash take: the canonical name of an engine type
@@ -237,7 +244,8 @@ std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
 {
 	// Decision 28's rule, written once (TypeNames.h), over the record types; allocation-free, since MatchesTypeRef calls it
 	// per record for a name that did not resolve when its file was read.
-	const reflect::TypeId found = FindTypeByName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
+	const reflect::TypeId found =
+		FindTypeByName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
 	return found != reflect::InvalidTypeId ? std::optional<reflect::TypeId>(found) : std::nullopt;
 }
 
@@ -264,14 +272,15 @@ FString ListEngineTypeNames ()
 	return text;
 }
 
+
 struct SRuleDef
 {
 	uint32 Line = 0u;
 	int32 Index = 0;
-	std::vector<SGlobEntry> Match;          // empty: every file
+	std::vector<SGlobEntry> Match;   // empty: every file
 	std::optional<STypeRef> Type;
 	std::optional<FString> Label;
-	FString Preset;                         // canonical "<Importer>/<Name>"; empty: none
+	FString Preset;   // canonical "<Importer>/<Name>"; empty: none
 	uint32 PresetLine = 0u;
 	const SSettingsSchema* SettingsTable = nullptr;   // the table of For: (or Importer:), for Settings and Targets
 	std::vector<SSettingDef> Settings;
@@ -289,19 +298,22 @@ struct SRuleDef
 	[[nodiscard]] bool IsSelectorRule () const noexcept { return Type.has_value() || Label.has_value(); }
 };
 
+
 struct SPresetDef
 {
-	FString Name;        // canonical "<Importer>/<Name>"
+	FString Name;   // canonical "<Importer>/<Name>"
 	const SImporterDesc* Importer = nullptr;
 	std::vector<SSettingDef> Values;
 	uint32 Line = 0u;
 };
+
 
 struct SImporterRef
 {
 	const SImporterDesc* Importer = nullptr;
 	uint32 Line = 0u;
 };
+
 
 struct SValidationDef
 {
@@ -310,14 +322,16 @@ struct SValidationDef
 	uint32 Line = 0u;
 };
 
+
 // One `PrimaryAssetTypes` entry: the cook rule of a type's records, and where they are expected to be.
 struct SPrimaryTypeDef
 {
 	STypeRef Type;
-	std::vector<SGlobEntry> Directories;    // empty: everywhere
+	std::vector<SGlobEntry> Directories;   // empty: everywhere
 	std::optional<ECookRule> Cook;
 	uint32 Line = 0u;
 };
+
 
 // One type of `Cook.CookedTags`: its keys' canonical names, $Labels among them.
 struct SCookedTagsDef
@@ -353,12 +367,14 @@ namespace
 {
 // ---------------- Names the rule files use ----------------
 
+
 // The targets of §7.13 and their platforms; `Targets:` keys name either.
 struct STargetName
 {
 	FStringLiteral Name;
 	FStringLiteral Platform;
 };
+
 
 constexpr STargetName KnownTargets[] = {
 	{ "Win64-D3D12", "Win64" },
@@ -368,7 +384,8 @@ constexpr STargetName KnownTargets[] = {
 constexpr FStringLiteral KnownPlatforms[] = { "Win64" };
 
 constexpr FStringLiteral SafetyKeys[] = {
-	"AutoRepairMetas", "DerivedAutoGuids", "AutoResolveDuplicates", "OrphanPairing", "BuilderSourceGuard", "IdLedger", "GuestProcesses",
+	"AutoRepairMetas", "DerivedAutoGuids", "AutoResolveDuplicates", "OrphanPairing", "BuilderSourceGuard", "IdLedger",
+	"GuestProcesses",
 };
 
 const SImporterDesc* GetRawImporter () noexcept
@@ -459,7 +476,8 @@ FString Quoted (FStringView Text)
 std::optional<FStringView> MatchEnumSetting (const SSettingsField& Field, FStringView Text, bool& bFormer)
 {
 	bFormer = false;
-	const reflect::STypeInfo* const type = Field.EnumType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Field.EnumType) : nullptr;
+	const reflect::STypeInfo* const type =
+		Field.EnumType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Field.EnumType) : nullptr;
 	if (type == nullptr || type->Kind != reflect::EKind::Enum)
 	{
 		for (const FStringView value : Field.EnumValues)
@@ -525,7 +543,8 @@ void AppendSettingsFlow (FString& Out, const SSettingsSchema& Table, std::span<c
 	{
 		sorted.push_back(&value);
 	}
-	std::sort(sorted.begin(), sorted.end(), [] (const SSettingDef* A, const SSettingDef* B) { return A->Field < B->Field; });
+	std::sort(
+		sorted.begin(), sorted.end(), [] (const SSettingDef* A, const SSettingDef* B) { return A->Field < B->Field; });
 	Out += "{ ";
 	for (uint32 i = 0u; i < sorted.size(); ++i)
 	{
@@ -591,6 +610,7 @@ bool IsMountPrefixName (FStringView Name) noexcept
 
 // ---------------- The parser ----------------
 
+
 /**
  * One rule file's text -> CRuleFile::SData plus its listing entries. Every problem is reported (not only the
  * first), each with the position of the key or value at fault; any problem rejects the file.
@@ -634,27 +654,38 @@ public:
 		}
 
 		constexpr FStringLiteral Sections[] = {
-			"FormatVersion", "Scan", "Importers", "Types", "Presets", "Rules", "Validation", "Cook", "PrimaryAssetTypes", "Safety",
+			"FormatVersion", "Scan", "Importers", "Types", "Presets", "Rules", "Validation", "Cook",
+			"PrimaryAssetTypes", "Safety",
 		};
 		for (const reflect::SDataChild& child : root.GetChildren())
 		{
-			const bool bKnown = std::any_of(std::begin(Sections), std::end(Sections), [&child] (FStringLiteral Name) { return child.Key == Name; });
+			const bool bKnown = std::any_of(
+				std::begin(Sections), std::end(Sections), [&child] (FStringLiteral Name) { return child.Key == Name; });
 			if (!bKnown)
 			{
-				ErrorAtKey(child, FString::Format("unknown section '{}' (known: {})", child.Key,
-					JoinNames(Sections, [] (FStringLiteral Name) { return FStringView(Name); })));
+				ErrorAtKey(
+					child,
+					FString::Format(
+						"unknown section '{}' (known: {})", child.Key,
+						JoinNames(Sections, [] (FStringLiteral Name) { return FStringView(Name); })));
 			}
 			else if (!bMountLevel && (child.Key == "Cook" || child.Key == "PrimaryAssetTypes" || child.Key == "Safety"))
 			{
-				ErrorAtKey(child, FString::Format("a folder Assets.yml cannot set the mount-level section '{}': only a mount's "
-					"Config/Assets.yml may", child.Key));
+				ErrorAtKey(
+					child,
+					FString::Format(
+						"a folder Assets.yml cannot set the mount-level section '{}': only a mount's "
+						"Config/Assets.yml may",
+						child.Key));
 			}
 		}
 
 		const reflect::HDataNode version = root.FindChild("FormatVersion");
 		if (!version)
 		{
-			Error(root.GetLine(), root.GetColumn(), "FormatVersion is missing: an Assets.yml starts with 'FormatVersion: 1'");
+			Error(
+				root.GetLine(), root.GetColumn(),
+				"FormatVersion is missing: an Assets.yml starts with 'FormatVersion: 1'");
 		}
 		else
 		{
@@ -738,7 +769,11 @@ private:
 	}
 
 	void ErrorAt (HNode Node, FString Message) { Error(Node.GetLine(), Node.GetColumn(), std::move(Message)); }
-	void ErrorAtKey (const reflect::SDataChild& Child, FString Message) { Error(Child.KeyLine, Child.KeyColumn, std::move(Message)); }
+
+	void ErrorAtKey (const reflect::SDataChild& Child, FString Message)
+	{
+		Error(Child.KeyLine, Child.KeyColumn, std::move(Message));
+	}
 
 	void AddEntry (FStringView Kind, FString Text, uint32 Line, int32 RuleIndex = -1)
 	{
@@ -760,11 +795,15 @@ private:
 		}
 		for (const reflect::SDataChild& child : Node.GetChildren())
 		{
-			const bool bKnown = std::any_of(Known.begin(), Known.end(), [&child] (FStringLiteral Name) { return child.Key == Name; });
+			const bool bKnown =
+				std::any_of(Known.begin(), Known.end(), [&child] (FStringLiteral Name) { return child.Key == Name; });
 			if (!bKnown)
 			{
-				ErrorAtKey(child, FString::Format("unknown key '{}' in {} (known: {})", child.Key, What,
-					JoinNames(Known, [] (FStringLiteral Name) { return FStringView(Name); })));
+				ErrorAtKey(
+					child,
+					FString::Format(
+						"unknown key '{}' in {} (known: {})", child.Key, What,
+						JoinNames(Known, [] (FStringLiteral Name) { return FStringView(Name); })));
 			}
 		}
 		return true;
@@ -858,7 +897,8 @@ private:
 		{
 			return rule;
 		}
-		ErrorAt(Node, FString::Format("'{}' is not a cook rule (Auto, Always, Never, EditorOnly, DevelopmentOnly)", *text));
+		ErrorAt(
+			Node, FString::Format("'{}' is not a cook rule (Auto, Always, Never, EditorOnly, DevelopmentOnly)", *text));
 		return std::nullopt;
 	}
 
@@ -920,14 +960,21 @@ private:
 			{
 				if (!bMountLevel)
 				{
-					ErrorAt(Node, FString::Format("'{}': a folder Assets.yml cannot use the mount prefix '/{}/' - its globs are relative "
-						"to its folder", Text, split.Left));
+					ErrorAt(
+						Node,
+						FString::Format(
+							"'{}': a folder Assets.yml cannot use the mount prefix '/{}/' - its globs are relative "
+							"to its folder",
+							Text, split.Left));
 					return std::nullopt;
 				}
 				if (!bEngineFile && !split.Left.Equals<ESearchCase::IgnoreCase>(Origin.MountName))
 				{
-					ErrorAt(Node, FString::Format("'{}': the rules of /{} apply to its own files only, never to /{}", Text, Origin.MountName,
-						split.Left));
+					ErrorAt(
+						Node,
+						FString::Format(
+							"'{}': the rules of /{} apply to its own files only, never to /{}", Text, Origin.MountName,
+							split.Left));
 					return std::nullopt;
 				}
 				entry.OnlyMount = FString(split.Left);
@@ -966,7 +1013,10 @@ private:
 	}
 
 	// "<Importer>/<Name>" with an importer that has settings; the canonical name, or nullopt with a RULE001.
-	std::optional<std::pair<FString, const SImporterDesc*>> ReadPresetName (FStringView Text, uint32 Line, uint32 Column)
+	std::optional<std::pair<FString, const SImporterDesc*>> ReadPresetName (
+		FStringView Text,
+		uint32 Line,
+		uint32 Column)
 	{
 		const SStringSplit split = Text.SplitFirst('/');
 		if (!split.bFound || split.Left.IsEmpty() || split.Right.IsEmpty())
@@ -977,7 +1027,10 @@ private:
 		const SImporterDesc* importer = FindImporter(split.Left);
 		if (importer == nullptr)
 		{
-			Error(Line, Column, FString::Format("preset '{}': unknown importer '{}' (known: {})", Text, split.Left, ListImporterNames()));
+			Error(
+				Line, Column,
+				FString::Format(
+					"preset '{}': unknown importer '{}' (known: {})", Text, split.Left, ListImporterNames()));
 			return std::nullopt;
 		}
 		if (importer->GetSettings() == nullptr)
@@ -1002,14 +1055,21 @@ private:
 			const int32 field = FindSettingsField(Table, child.Key);
 			if (field < 0)
 			{
-				ErrorAtKey(child, FString::Format("unknown {} setting '{}' (fields: {})", Table.Name, child.Key,
-					JoinNames(Table.Fields, [] (const SSettingsField& Field) { return FStringView(Field.Name); })));
+				ErrorAtKey(
+					child,
+					FString::Format(
+						"unknown {} setting '{}' (fields: {})", Table.Name, child.Key,
+						JoinNames(Table.Fields, [] (const SSettingsField& Field) { return FStringView(Field.Name); })));
 				bOk = false;
 				continue;
 			}
-			if (std::any_of(Out.begin(), Out.end(), [field] (const SSettingDef& Def) { return Def.Field == static_cast<uint16>(field); }))
+			if (std::any_of(
+				Out.begin(), Out.end(),
+				[field] (const SSettingDef& Def) { return Def.Field == static_cast<uint16>(field); }))
 			{
-				ErrorAtKey(child, FString::Format("the setting '{}' is set twice", Table.Fields[static_cast<uint32>(field)].Name));
+				ErrorAtKey(
+					child,
+					FString::Format("the setting '{}' is set twice", Table.Fields[static_cast<uint32>(field)].Name));
 				bOk = false;
 				continue;
 			}
@@ -1048,73 +1108,76 @@ private:
 		SDiagnostic error;
 		switch (Field.Kind)
 		{
-		case ETagType::Enum:
-		{
-			const std::optional<FStringView> text = ReadText(Node, Field.Name);
-			if (!text.has_value())
+			case ETagType::Enum:
 			{
+				const std::optional<FStringView> text = ReadText(Node, Field.Name);
+				if (!text.has_value())
+				{
+					return std::nullopt;
+				}
+				if (const std::optional<FStringView> entry = MatchEnumSetting(Field, *text, bFormer))
+				{
+					return FString(*entry);
+				}
+				ErrorAt(
+					Node,
+					FString::Format(
+						"'{}' is not a {} value ({})", *text, Field.Name,
+						JoinNames(Field.EnumValues, [] (FStringView Value) { return Value; })));
 				return std::nullopt;
 			}
-			if (const std::optional<FStringView> entry = MatchEnumSetting(Field, *text, bFormer))
+			case ETagType::Int64:
 			{
-				return FString(*entry);
+				const std::optional<int64> number = Node.AsInt64(&error);
+				if (!number.has_value())
+				{
+					ErrorAt(Node, FString::Format("{} must be a whole number: {}", Field.Name, error.Message));
+					return std::nullopt;
+				}
+				return FString::FromNumber(*number);
 			}
-			ErrorAt(Node, FString::Format("'{}' is not a {} value ({})", *text, Field.Name,
-				JoinNames(Field.EnumValues, [] (FStringView Value) { return Value; })));
-			return std::nullopt;
-		}
-		case ETagType::Int64:
-		{
-			const std::optional<int64> number = Node.AsInt64(&error);
-			if (!number.has_value())
+			case ETagType::Double:
 			{
-				ErrorAt(Node, FString::Format("{} must be a whole number: {}", Field.Name, error.Message));
-				return std::nullopt;
+				const std::optional<double> number = Node.AsDouble(&error);
+				if (!number.has_value())
+				{
+					ErrorAt(Node, FString::Format("{} must be a number: {}", Field.Name, error.Message));
+					return std::nullopt;
+				}
+				if (!std::isfinite(*number))
+				{
+					// YAML's .nan and .inf parse as numbers, but no setting means anything by them, and a NaN would reach
+					// the import and its derived-data keys.
+					ErrorAt(Node, FString::Format("{} must be a finite number", Field.Name));
+					return std::nullopt;
+				}
+				return FString::FromNumber(*number);
 			}
-			return FString::FromNumber(*number);
-		}
-		case ETagType::Double:
-		{
-			const std::optional<double> number = Node.AsDouble(&error);
-			if (!number.has_value())
+			case ETagType::Bool:
 			{
-				ErrorAt(Node, FString::Format("{} must be a number: {}", Field.Name, error.Message));
-				return std::nullopt;
+				const std::optional<bool> value = Node.AsBool(&error);
+				if (!value.has_value())
+				{
+					ErrorAt(Node, FString::Format("{} must be true or false", Field.Name));
+					return std::nullopt;
+				}
+				return FString(*value ? "true" : "false");
 			}
-			if (!std::isfinite(*number))
+			case ETagType::String:
 			{
-				// YAML's .nan and .inf parse as numbers, but no setting means anything by them, and a NaN would reach
-				// the import and its derived-data keys.
-				ErrorAt(Node, FString::Format("{} must be a finite number", Field.Name));
-				return std::nullopt;
+				// A text, the empty one included: it can be a field's default (KeyColumn: "" is "the first column").
+				if (!Node.IsScalar())
+				{
+					ErrorAt(Node, FString::Format("{} must be a text", Field.Name));
+					return std::nullopt;
+				}
+				return FString(Node.GetText());
 			}
-			return FString::FromNumber(*number);
-		}
-		case ETagType::Bool:
-		{
-			const std::optional<bool> value = Node.AsBool(&error);
-			if (!value.has_value())
+			default:
 			{
-				ErrorAt(Node, FString::Format("{} must be true or false", Field.Name));
-				return std::nullopt;
+				const std::optional<FStringView> text = ReadText(Node, Field.Name);
+				return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
 			}
-			return FString(*value ? "true" : "false");
-		}
-		case ETagType::String:
-		{
-			// A text, the empty one included: it can be a field's default (KeyColumn: "" is "the first column").
-			if (!Node.IsScalar())
-			{
-				ErrorAt(Node, FString::Format("{} must be a text", Field.Name));
-				return std::nullopt;
-			}
-			return FString(Node.GetText());
-		}
-		default:
-		{
-			const std::optional<FStringView> text = ReadText(Node, Field.Name);
-			return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
-		}
 		}
 	}
 
@@ -1132,7 +1195,8 @@ private:
 			return;
 		}
 		const std::pair<FStringView, std::vector<SGlobEntry>*> lists[] = {
-			{ "Include", &Data->Include }, { "Exclude", &Data->Exclude }, { "Quiet", &Data->Quiet }, { "Raw", &Data->Raw },
+			{ "Include", &Data->Include }, { "Exclude", &Data->Exclude }, { "Quiet", &Data->Quiet },
+			{ "Raw", &Data->Raw },
 		};
 		for (const auto& [key, list] : lists)
 		{
@@ -1192,7 +1256,10 @@ private:
 		{
 			return;
 		}
-		const std::pair<FStringView, std::vector<STypeRef>*> lists[] = { { "Include", &Data->TypeIncludes }, { "Exclude", &Data->TypeExcludes } };
+		const std::pair<FStringView, std::vector<STypeRef>*> lists[] = {
+			{ "Include", &Data->TypeIncludes },
+			{ "Exclude", &Data->TypeExcludes }
+		};
 		for (const auto& [key, list] : lists)
 		{
 			const HNode value = Node.FindChild(key);
@@ -1229,13 +1296,17 @@ private:
 		}
 		for (const reflect::SDataChild& child : Node.GetChildren())
 		{
-			std::optional<std::pair<FString, const SImporterDesc*>> name = ReadPresetName(child.Key, child.KeyLine, child.KeyColumn);
+			std::optional<std::pair<FString, const SImporterDesc*>> name =
+				ReadPresetName(child.Key, child.KeyLine, child.KeyColumn);
 			if (!name.has_value())
 			{
 				continue;
 			}
-			const bool bDuplicate = std::any_of(Data->Presets.begin(), Data->Presets.end(),
-				[&name] (const SPresetDef& Preset) { return Preset.Name.Equals<ESearchCase::IgnoreCase>(name->first); });
+			const bool bDuplicate = std::any_of(
+				Data->Presets.begin(), Data->Presets.end(), [&name] (const SPresetDef& Preset)
+			{
+				return Preset.Name.Equals<ESearchCase::IgnoreCase>(name->first);
+			});
 			if (bDuplicate)
 			{
 				ErrorAtKey(child, FString::Format("the preset '{}' is defined twice in this file", child.Key));
@@ -1245,7 +1316,9 @@ private:
 			preset.Name = std::move(name->first);
 			preset.Importer = name->second;
 			preset.Line = child.KeyLine;
-			if (!ReadSettings(child.Value, *preset.Importer->GetSettings(), FString::Format("the preset '{}'", child.Key), preset.Values))
+			if (!ReadSettings(
+				child.Value, *preset.Importer->GetSettings(), FString::Format("the preset '{}'", child.Key),
+				preset.Values))
 			{
 				continue;
 			}
@@ -1301,7 +1374,9 @@ private:
 		}
 		if (!bFound)
 		{
-			ErrorAtKey(Child, FString::Format("unknown platform or target '{}' in Targets (known: {})", key, ListTargetNames()));
+			ErrorAtKey(
+				Child,
+				FString::Format("unknown platform or target '{}' in Targets (known: {})", key, ListTargetNames()));
 			return false;
 		}
 		Out.Line = Child.KeyLine;
@@ -1345,7 +1420,8 @@ private:
 	void ParseRule (HNode Node, int32 Index)
 	{
 		constexpr FStringLiteral Keys[] = {
-			"Match", "Type", "Label", "Preset", "For", "Settings", "Importer", "Labels", "Cook", "Chunk", "Targets", "Final",
+			"Match", "Type", "Label", "Preset", "For", "Settings", "Importer", "Labels", "Cook", "Chunk", "Targets",
+			"Final",
 		};
 		const FString what = FString::Format("rule {}", Index + 1);
 		if (!CheckMap(Node, what, Keys))
@@ -1380,7 +1456,8 @@ private:
 		{
 			if (const std::optional<FStringView> text = ReadText(preset, "Preset"))
 			{
-				if (std::optional<std::pair<FString, const SImporterDesc*>> name = ReadPresetName(*text, preset.GetLine(), preset.GetColumn()))
+				if (std::optional<std::pair<FString, const SImporterDesc*>> name =
+					ReadPresetName(*text, preset.GetLine(), preset.GetColumn()))
 				{
 					rule.Preset = std::move(name->first);
 					rule.PresetLine = preset.GetLine();
@@ -1403,23 +1480,33 @@ private:
 			rule.ImporterLine = importer.GetLine();
 			if (Node.FindChild("Type") || Node.FindChild("Label"))
 			{
-				ErrorAt(importer, "a rule with a Type or Label selector cannot set Importer: type and labels are known only after "
+				ErrorAt(
+					importer,
+					"a rule with a Type or Label selector cannot set Importer: type and labels are known only after "
 					"Analyze, which the importer decides");
 			}
 		}
-		rule.SettingsTable = forImporter != nullptr ? forImporter->GetSettings() : (rule.Importer != nullptr ? rule.Importer->GetSettings() : nullptr);
+		rule.SettingsTable = forImporter != nullptr
+			? forImporter->GetSettings()
+			: (rule.Importer != nullptr ? rule.Importer->GetSettings() : nullptr);
 		// For: beside Importer: names the importer's own table or a base of it (M9c decision 31: Model.Blender with For:
 		// Model.Gltf), whose settings then reach every file of a table derived from it.
-		if (forImporter != nullptr && rule.Importer != nullptr && !IsSettingsSchemaOf(rule.Importer->GetSettings(), forImporter->GetSettings()))
+		if (forImporter != nullptr && rule.Importer != nullptr
+			&& !IsSettingsSchemaOf(rule.Importer->GetSettings(), forImporter->GetSettings()))
 		{
-			ErrorAt(Node.FindChild("For"), FString::Format("For: {} does not share the settings of the rule's Importer: {}, and they are no base "
-				"of its settings", forImporter->Name, rule.Importer->Name));
+			ErrorAt(
+				Node.FindChild("For"),
+				FString::Format(
+					"For: {} does not share the settings of the rule's Importer: {}, and they are no base "
+					"of its settings",
+					forImporter->Name, rule.Importer->Name));
 		}
 		if (const HNode settings = Node.FindChild("Settings"))
 		{
 			if (rule.SettingsTable == nullptr)
 			{
-				ErrorAt(settings, "Settings need 'For: <Importer>' (or 'Importer:' with an importer that has settings)");
+				ErrorAt(
+					settings, "Settings need 'For: <Importer>' (or 'Importer:' with an importer that has settings)");
 			}
 			else
 			{
@@ -1480,8 +1567,12 @@ private:
 				{
 					if (Table != nullptr && Table->Fields[value.Field].bAnalyzeRelevant)
 					{
-						Error(value.Line, 0u, FString::Format("a rule with a Type or Label selector cannot set '{}': it changes what Analyze "
-							"reads, and type and labels are known only after Analyze", Table->Fields[value.Field].Name));
+						Error(
+							value.Line, 0u,
+							FString::Format(
+								"a rule with a Type or Label selector cannot set '{}': it changes what Analyze "
+								"reads, and type and labels are known only after Analyze",
+								Table->Fields[value.Field].Name));
 					}
 				}
 			};
@@ -1536,7 +1627,8 @@ private:
 		// For: is left out only where Importer: implies it: the same table. Its base (For: Model.Gltf beside Importer:
 		// Model.Blender) is kept, so not IsSettingsSchemaOf: the rule's settings then reach other files (a .gltf another
 		// rule claims), and the two texts must hash apart.
-		if (Rule.SettingsTable != nullptr && (Rule.Importer == nullptr || Rule.Importer->GetSettings() != Rule.SettingsTable))
+		if (Rule.SettingsTable != nullptr
+			&& (Rule.Importer == nullptr || Rule.Importer->GetSettings() != Rule.SettingsTable))
 		{
 			key("For");
 			text += Rule.SettingsTable->Name;
@@ -1652,7 +1744,11 @@ private:
 			const std::optional<uint32> code = EncodeDiagnosticCode(child.Key);
 			if (!code.has_value())
 			{
-				ErrorAtKey(child, FString::Format("'{}' is not a diagnostic code (one to five capital letters and three digits: REF010)", child.Key));
+				ErrorAtKey(
+					child,
+					FString::Format(
+						"'{}' is not a diagnostic code (one to five capital letters and three digits: REF010)",
+						child.Key));
 				continue;
 			}
 			const std::optional<FStringView> text = ReadText(child.Value, child.Key);
@@ -1663,7 +1759,8 @@ private:
 			std::optional<ESeverity> severity;
 			for (const ESeverity candidate : { ESeverity::Error, ESeverity::Warning, ESeverity::Info })
 			{
-				if (text->Equals<ESearchCase::IgnoreCase>(candidate == ESeverity::Error ? "Error" : candidate == ESeverity::Warning ? "Warning" : "Info"))
+				if (text->Equals<ESearchCase::IgnoreCase>(
+					candidate == ESeverity::Error ? "Error" : candidate == ESeverity::Warning ? "Warning" : "Info"))
 				{
 					severity = candidate;
 				}
@@ -1674,7 +1771,11 @@ private:
 				continue;
 			}
 			Data->Validation.push_back({ *code, *severity, child.KeyLine });
-			AddEntry("Validation", FString::Format("{}: {}", child.Key, *severity == ESeverity::Error ? "Error" : *severity == ESeverity::Warning ? "Warning" : "Info"),
+			AddEntry(
+				"Validation",
+				FString::Format(
+					"{}: {}", child.Key,
+					*severity == ESeverity::Error ? "Error" : *severity == ESeverity::Warning ? "Warning" : "Info"),
 				child.KeyLine);
 		}
 	}
@@ -1727,7 +1828,9 @@ private:
 		{
 			return;
 		}
-		constexpr FStringLiteral Keys[] = { "Mode", "Roots", "PathLookup", "CookedTags", "Targets", "ContentId", "ContentVersion" };
+		constexpr FStringLiteral Keys[] = {
+			"Mode", "Roots", "PathLookup", "CookedTags", "Targets", "ContentId", "ContentVersion"
+		};
 		if (!CheckMap(Node, "Cook", Keys))
 		{
 			return;
@@ -1736,9 +1839,13 @@ private:
 		{
 			if (const std::optional<FStringView> text = ReadText(mode, "Cook.Mode"))
 			{
-				if (text->Equals<ESearchCase::IgnoreCase>("AllIncluded") || text->Equals<ESearchCase::IgnoreCase>("Reachable"))
+				if (text->Equals<ESearchCase::IgnoreCase>("AllIncluded")
+					|| text->Equals<ESearchCase::IgnoreCase>("Reachable"))
 				{
-					AddEntry("Cook.Mode", FString(text->Equals<ESearchCase::IgnoreCase>("AllIncluded") ? "AllIncluded" : "Reachable"), mode.GetLine());
+					AddEntry(
+						"Cook.Mode",
+						FString(text->Equals<ESearchCase::IgnoreCase>("AllIncluded") ? "AllIncluded" : "Reachable"),
+						mode.GetLine());
 				}
 				else
 				{
@@ -1801,8 +1908,12 @@ private:
 				}
 				if (found == nullptr)
 				{
-					ErrorAt(items[i].second, FString::Format("unknown target '{}' in Cook.Targets (known: {})", items[i].first,
-						JoinNames(KnownTargets, [] (const STargetName& Target) { return FStringView(Target.Name); })));
+					ErrorAt(
+						items[i].second,
+						FString::Format(
+							"unknown target '{}' in Cook.Targets (known: {})", items[i].first,
+							JoinNames(
+								KnownTargets, [] (const STargetName& Target) { return FStringView(Target.Name); })));
 					bOk = false;
 					continue;
 				}
@@ -1822,8 +1933,11 @@ private:
 		{
 			if (const std::optional<FStringView> text = ReadText(contentId, "Cook.ContentId"))
 			{
-				const bool bHex = text->Len() == SGuid::TextLength && std::all_of(text->begin(), text->end(),
-					[] (char Ch) { return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
+				const bool bHex = text->Len() == SGuid::TextLength
+					&& std::all_of(text->begin(), text->end(), [] (char Ch)
+				{
+					return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F');
+				});
 				if (!bHex)
 				{
 					ErrorAt(contentId, FString::Format("Cook.ContentId '{}' must be a GUID of 32 hex digits", *text));
@@ -1897,15 +2011,22 @@ private:
 				}
 				else if (!bEngineType)
 				{
-					ErrorAt(items[i].second, FString::Format("Cook.CookedTags takes tags of the engine's types only: mark `{}.{}` with `meta::CookTag`",
-						type.Name, tag));
+					ErrorAt(
+						items[i].second,
+						FString::Format(
+							"Cook.CookedTags takes tags of the engine's types only: mark `{}.{}` with `meta::CookTag`",
+							type.Name, tag));
 					bOk = false;
 					continue;
 				}
 				else if (bEngineFile)
 				{
-					ErrorAt(items[i].second, FString::Format("Cook.CookedTags names {}, one of /Engine's own types: own types choose their cooked "
-						"tags in code", type.Name));
+					ErrorAt(
+						items[i].second,
+						FString::Format(
+							"Cook.CookedTags names {}, one of /Engine's own types: own types choose their cooked "
+							"tags in code",
+							type.Name));
 					bOk = false;
 					continue;
 				}
@@ -1915,15 +2036,21 @@ private:
 					if (!key.has_value())
 					{
 						const FString renamed = query_values::FindRenamedKeyOf(*type.Type, items[i].first);
-						ErrorAt(items[i].second, renamed.IsEmpty() ? FString::Format("{} has no tag '{}'", type.Name, items[i].first)
-							: FString::Format("{} has no tag '{}': `{}` is its name now", type.Name, items[i].first, renamed));
+						ErrorAt(
+							items[i].second,
+							renamed.IsEmpty()
+								? FString::Format("{} has no tag '{}'", type.Name, items[i].first)
+								: FString::Format(
+									"{} has no tag '{}': `{}` is its name now", type.Name, items[i].first, renamed));
 						bOk = false;
 						continue;
 					}
 					const reflect::STagKeyInfo& info = GetTagKeys(*type.Type)[*key];
 					if (HasAnyFlags(info.Flags, ETagFlags::EditorOnly))
 					{
-						ErrorAt(items[i].second, FString::Format("{}.{} is EditorOnly: a package does not have it", type.Name, info.Name));
+						ErrorAt(
+							items[i].second,
+							FString::Format("{}.{} is EditorOnly: a package does not have it", type.Name, info.Name));
 						bOk = false;
 						continue;
 					}
@@ -2016,7 +2143,9 @@ private:
 		}
 		for (const reflect::SDataChild& child : Node.GetChildren())
 		{
-			if (std::none_of(std::begin(SafetyKeys), std::end(SafetyKeys), [&child] (FStringLiteral Name) { return child.Key == Name; }))
+			if (std::none_of(
+				std::begin(SafetyKeys), std::end(SafetyKeys),
+				[&child] (FStringLiteral Name) { return child.Key == Name; }))
 			{
 				continue;   // reported by CheckMap
 			}
@@ -2024,8 +2153,10 @@ private:
 			{
 				AddEntry("Safety", FString::Format("{}: {}", child.Key, *value ? "true" : "false"), child.KeyLine);
 				SSafetySwitches& safety = Data->Safety;
-				bool* const switches[] = { &safety.bAutoRepairMetas, &safety.bDerivedAutoGuids, &safety.bAutoResolveDuplicates,
-					&safety.bOrphanPairing, &safety.bBuilderSourceGuard, &safety.bIdLedger, &safety.bGuestProcesses };
+				bool* const switches[] = {
+					&safety.bAutoRepairMetas, &safety.bDerivedAutoGuids, &safety.bAutoResolveDuplicates,
+					&safety.bOrphanPairing, &safety.bBuilderSourceGuard, &safety.bIdLedger, &safety.bGuestProcesses
+				};
 				static_assert(std::size(switches) == std::size(SafetyKeys));
 				for (uint32 i = 0u; i < std::size(SafetyKeys); ++i)
 				{
@@ -2045,25 +2176,31 @@ private:
 	uint32 ErrorCount = 0u;
 	bool bMountLevel = false;
 	bool bEngineFile = false;
-	FString FormerNameReads;           // "<block>:<field>" per value that named an enum entry by a former name (ReadSettings)
-	uint32 SettingsBlockCount = 0u;    // the non-empty settings blocks read so far
+	FString FormerNameReads;          // "<block>:<field>" per value that named an enum entry by a former name (ReadSettings)
+	uint32 SettingsBlockCount = 0u;   // the non-empty settings blocks read so far
 };
 }
 
 
 // ---------------- CRuleFile ----------------
 
-CRuleFile::CRuleFile (SRuleFileOrigin InOrigin, std::unique_ptr<const SData> InData, std::vector<SRuleListEntry> InEntries, uint64 InRulesHash) noexcept
+CRuleFile::CRuleFile (
+	SRuleFileOrigin InOrigin,
+	std::unique_ptr<const SData> InData,
+	std::vector<SRuleListEntry> InEntries,
+	uint64 InRulesHash) noexcept
 	: Origin(std::move(InOrigin))
 	, Data(std::move(InData))
 	, Entries(std::move(InEntries))
 	, RulesHash(InRulesHash)
-{
-}
+{}
 
 CRuleFile::~CRuleFile () = default;
 
-std::shared_ptr<const CRuleFile> CRuleFile::Parse (FStringView Text, const SRuleFileOrigin& Origin, std::vector<SDiagnostic>& OutDiagnostics)
+std::shared_ptr<const CRuleFile> CRuleFile::Parse (
+	FStringView Text,
+	const SRuleFileOrigin& Origin,
+	std::vector<SDiagnostic>& OutDiagnostics)
 {
 	CRuleFileParser parser(Origin, OutDiagnostics);
 	return parser.Run(Text);
@@ -2071,6 +2208,7 @@ std::shared_ptr<const CRuleFile> CRuleFile::Parse (FStringView Text, const SRule
 
 
 // ---------------- Scopes ----------------
+
 
 namespace
 {
@@ -2082,6 +2220,7 @@ struct SPresetBinding
 	const SPresetDef* ShadowedDef = nullptr;
 	const CRuleFile* ShadowedFile = nullptr;
 };
+
 
 using FPresetTable = TStringMapIgnoreCase<SPresetBinding>;
 }
@@ -2120,7 +2259,10 @@ FString FormatProvenance (const SRuleFileOrigin& Origin, uint32 Line)
 
 // Parent's scope with File as its new deepest link. Every preset a rule of File names must resolve along the
 // new chain (RULE001 into OutDiagnostics otherwise; the rule's preset then contributes nothing).
-std::shared_ptr<const SScope> MakeScope (const SScope& Parent, const std::shared_ptr<const CRuleFile>& File, std::vector<SDiagnostic>* OutDiagnostics)
+std::shared_ptr<const SScope> MakeScope (
+	const SScope& Parent,
+	const std::shared_ptr<const CRuleFile>& File,
+	std::vector<SDiagnostic>* OutDiagnostics)
 {
 	auto scope = std::make_shared<SScope>();
 	scope->MountIndex = Parent.MountIndex;
@@ -2138,7 +2280,9 @@ std::shared_ptr<const SScope> MakeScope (const SScope& Parent, const std::shared
 	}
 	else
 	{
-		auto presets = Parent.Presets != nullptr ? std::make_shared<FPresetTable>(*Parent.Presets) : std::make_shared<FPresetTable>();
+		auto presets = Parent.Presets != nullptr
+			? std::make_shared<FPresetTable>(*Parent.Presets)
+			: std::make_shared<FPresetTable>();
 		for (const SPresetDef& preset : data.Presets)
 		{
 			SPresetBinding& binding = (*presets)[preset.Name];
@@ -2184,8 +2328,12 @@ std::shared_ptr<const SScope> MakeScope (const SScope& Parent, const std::shared
 			}
 			if (binding == nullptr)
 			{
-				report(rule.PresetLine, FString::Format("rule {}: the preset '{}' is defined neither in this file nor in an outer rule file of "
-					"its chain", rule.Index + 1, rule.Preset));
+				report(
+					rule.PresetLine,
+					FString::Format(
+						"rule {}: the preset '{}' is defined neither in this file nor in an outer rule file of "
+						"its chain",
+						rule.Index + 1, rule.Preset));
 				continue;
 			}
 			// A Type or Label rule may not change Analyze through its preset either (its inline Settings were checked at
@@ -2198,9 +2346,13 @@ std::shared_ptr<const SScope> MakeScope (const SScope& Parent, const std::shared
 					const SSettingsField& field = preset.Importer->GetSettings()->Fields[value.Field];
 					if (field.bAnalyzeRelevant)
 					{
-						report(rule.PresetLine, FString::Format("rule {}: a rule with a Type or Label selector cannot set '{}' through the preset "
-							"'{}' ({}): it changes what Analyze reads, and type and labels are known only after Analyze", rule.Index + 1, field.Name,
-							rule.Preset, FormatProvenance(binding->File->GetOrigin(), preset.Line)));
+						report(
+							rule.PresetLine,
+							FString::Format(
+								"rule {}: a rule with a Type or Label selector cannot set '{}' through the preset "
+								"'{}' ({}): it changes what Analyze reads, and type and labels are known only after Analyze",
+								rule.Index + 1, field.Name, rule.Preset,
+								FormatProvenance(binding->File->GetOrigin(), preset.Line)));
 					}
 				}
 			}
@@ -2213,6 +2365,7 @@ bool Applies (const SGlobEntry& Entry, const SScope& Scope) noexcept
 {
 	return Entry.OnlyMount.IsEmpty() || Entry.OnlyMountFolded == Scope.MountNameFolded;
 }
+
 
 /**
  * One file as the links of a chain see it: its path relative to each link's base, worked out once, and the result of
@@ -2282,7 +2435,8 @@ public:
 			{
 				continue;
 			}
-			const bool bMatch = link.bMatchBelow ? entry.Glob.MatchesBelow(Scope.Chain[Link]->GetData().BaseRelative, Relative)
+			const bool bMatch = link.bMatchBelow
+				? entry.Glob.MatchesBelow(Scope.Chain[Link]->GetData().BaseRelative, Relative)
 				: entry.Glob.Matches(link.Path);
 			if (bMatch)
 			{
@@ -2293,7 +2447,11 @@ public:
 	}
 
 	// The rule's selectors: Match (cached per rule), Type and Label.
-	[[nodiscard]] bool MatchesRule (uint32 Link, uint32 RuleIndex, const SRuleDef& Rule, const SFileFacts& Facts) noexcept
+	[[nodiscard]] bool MatchesRule (
+		uint32 Link,
+		uint32 RuleIndex,
+		const SRuleDef& Rule,
+		const SFileFacts& Facts) noexcept
 	{
 		if (!Rule.Match.empty())
 		{
@@ -2313,8 +2471,11 @@ public:
 		}
 		if (Rule.Label.has_value())
 		{
-			const bool bHasLabel = Facts.Meta != nullptr && std::any_of(Facts.Meta->Labels.begin(), Facts.Meta->Labels.end(),
-				[&Rule] (const FString& Label) { return Label.Equals<ESearchCase::IgnoreCase>(*Rule.Label); });
+			const bool bHasLabel = Facts.Meta != nullptr
+				&& std::any_of(Facts.Meta->Labels.begin(), Facts.Meta->Labels.end(), [&Rule] (const FString& Label)
+			{
+				return Label.Equals<ESearchCase::IgnoreCase>(*Rule.Label);
+			});
 			if (!bHasLabel)
 			{
 				return false;
@@ -2327,12 +2488,14 @@ private:
 	static constexpr uint32 InlineLinks = 16u;
 	static constexpr uint32 InlineRules = 128u;
 
+
 	struct SLink
 	{
-		FStringView Path;          // the file below the link's base
-		uint32 FirstRule = 0u;     // the link's first rule in the match cache
+		FStringView Path;        // the file below the link's base
+		uint32 FirstRule = 0u;   // the link's first rule in the match cache
 		bool bMatchBelow = false;
 	};
+
 
 	// The quick reject of SGlobEntry: every required run occurs in the folded path (folded once, on first use).
 	[[nodiscard]] bool HasRequiredRuns (const SGlobEntry& Entry) noexcept
@@ -2346,14 +2509,21 @@ private:
 			FoldedRelative = FString(Relative).FoldCase();
 			bFolded = true;
 		}
-		return std::any_of(Entry.RequiredRuns.begin(), Entry.RequiredRuns.end(), [this] (const std::vector<FString>& Runs)
+		return std::any_of(
+			Entry.RequiredRuns.begin(), Entry.RequiredRuns.end(), [this] (const std::vector<FString>& Runs)
 		{
-			return std::all_of(Runs.begin(), Runs.end(), [this] (const FString& Run) { return FoldedRelative.Contains(Run); });
+			return std::all_of(
+				Runs.begin(), Runs.end(), [this] (const FString& Run) { return FoldedRelative.Contains(Run); });
 		});
 	}
 
 	[[nodiscard]] SLink* GetLinks () noexcept { return HeapLinks.empty() ? InlineLinkData.data() : HeapLinks.data(); }
-	[[nodiscard]] const SLink* GetLinks () const noexcept { return HeapLinks.empty() ? InlineLinkData.data() : HeapLinks.data(); }
+
+	[[nodiscard]] const SLink* GetLinks () const noexcept
+	{
+		return HeapLinks.empty() ? InlineLinkData.data() : HeapLinks.data();
+	}
+
 	[[nodiscard]] int8* GetRules () noexcept { return HeapRules.empty() ? InlineRuleData.data() : HeapRules.data(); }
 
 	const SScope& Scope;
@@ -2366,17 +2536,19 @@ private:
 	std::vector<int8> HeapRules;
 };
 
+
 // What membership and the importer pass found for one file.
 struct SClassification
 {
 	bool bExcluded = false;
-	FString ExcludedBy;                       // filled when explaining
-	const SImporterDesc* Importer = nullptr;  // the effective importer: null when Unclaimed
+	FString ExcludedBy;                        // filled when explaining
+	const SImporterDesc* Importer = nullptr;   // the effective importer: null when Unclaimed
 	SProvenance ImporterSource;
-	FString ImporterNote;                     // filled when explaining: a disabled or unavailable importer
+	FString ImporterNote;   // filled when explaining: a disabled or unavailable importer
 	EFileClass Class = EFileClass::Unclaimed;
 	bool bQuiet = false;
 };
+
 
 // Where a value set by a rule came from.
 SProvenance MakeSource (const CRuleFile& File, uint32 Line, int32 RuleIndex)
@@ -2390,47 +2562,53 @@ SProvenance MakeSource (const CRuleFile& File, uint32 Line, int32 RuleIndex)
  * or false. nullopt when it is no value of the field - a rule file's would be RULE001; a meta's is left out (the rules'
  * value stands) for `validate` to report. *bOutFormer: the value came through a former name.
  */
-std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSettingsField& Field, bool* bOutFormer = nullptr)
+std::optional<FString> NormalizeMetaSetting (
+	reflect::HDataNode Node,
+	const SSettingsField& Field,
+	bool* bOutFormer = nullptr)
 {
 	switch (Field.Kind)
 	{
-	case ETagType::Enum:
-	{
-		const std::optional<FStringView> text = Node.AsText();
-		bool bFormer = false;
-		const std::optional<FStringView> entry = text.has_value() ? MatchEnumSetting(Field, *text, bFormer) : std::nullopt;
-		if (bOutFormer != nullptr)
+		case ETagType::Enum:
 		{
-			*bOutFormer = entry.has_value() && bFormer;
+			const std::optional<FStringView> text = Node.AsText();
+			bool bFormer = false;
+			const std::optional<FStringView> entry =
+				text.has_value() ? MatchEnumSetting(Field, *text, bFormer) : std::nullopt;
+			if (bOutFormer != nullptr)
+			{
+				*bOutFormer = entry.has_value() && bFormer;
+			}
+			return entry.has_value() ? std::optional<FString>(FString(*entry)) : std::nullopt;
 		}
-		return entry.has_value() ? std::optional<FString>(FString(*entry)) : std::nullopt;
-	}
-	case ETagType::Int64:
-	{
-		const std::optional<int64> number = Node.AsInt64();
-		return number.has_value() ? std::optional<FString>(FString::FromNumber(*number)) : std::nullopt;
-	}
-	case ETagType::Double:
-	{
-		const std::optional<double> number = Node.AsDouble();
-		return number.has_value() && std::isfinite(*number) ? std::optional<FString>(FString::FromNumber(*number)) : std::nullopt;
-	}
-	case ETagType::Bool:
-	{
-		const std::optional<bool> value = Node.AsBool();
-		return value.has_value() ? std::optional<FString>(FString(*value ? "true" : "false")) : std::nullopt;
-	}
-	case ETagType::String:
-	{
-		// The empty text too, as the parser's ReadSettingValue takes it: a String field's default may be empty.
-		const std::optional<FStringView> text = Node.AsText();
-		return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
-	}
-	default:
-	{
-		const std::optional<FStringView> text = Node.AsText();
-		return text.has_value() && !text->IsEmpty() ? std::optional<FString>(FString(*text)) : std::nullopt;
-	}
+		case ETagType::Int64:
+		{
+			const std::optional<int64> number = Node.AsInt64();
+			return number.has_value() ? std::optional<FString>(FString::FromNumber(*number)) : std::nullopt;
+		}
+		case ETagType::Double:
+		{
+			const std::optional<double> number = Node.AsDouble();
+			return number.has_value() && std::isfinite(*number)
+				? std::optional<FString>(FString::FromNumber(*number))
+				: std::nullopt;
+		}
+		case ETagType::Bool:
+		{
+			const std::optional<bool> value = Node.AsBool();
+			return value.has_value() ? std::optional<FString>(FString(*value ? "true" : "false")) : std::nullopt;
+		}
+		case ETagType::String:
+		{
+			// The empty text too, as the parser's ReadSettingValue takes it: a String field's default may be empty.
+			const std::optional<FStringView> text = Node.AsText();
+			return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
+		}
+		default:
+		{
+			const std::optional<FStringView> text = Node.AsText();
+			return text.has_value() && !text->IsEmpty() ? std::optional<FString>(FString(*text)) : std::nullopt;
+		}
 	}
 }
 
@@ -2470,6 +2648,7 @@ std::optional<FString> NormalizeMetaSettingValue (reflect::HDataNode Node, const
 
 
 // ---------------- CRulesEngine ----------------
+
 
 namespace
 {
@@ -2525,7 +2704,8 @@ uint64 ComputeSemanticsHash (std::span<const SImporterDesc> Importers, FStringVi
 			// that adds one re-evaluates every file; an enum without them adds nothing, and the hash stays what it was.
 			const reflect::STypeInfo* const enumType =
 				field.EnumType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(field.EnumType) : nullptr;
-			for (const reflect::SEnumEntryInfo& entry : enumType != nullptr ? enumType->EnumEntries : std::span<const reflect::SEnumEntryInfo> {})
+			for (const reflect::SEnumEntryInfo& entry :
+				enumType != nullptr ? enumType->EnumEntries : std::span<const reflect::SEnumEntryInfo> {})
 			{
 				for (const FStringView former : entry.FormerNames)
 				{
@@ -2550,6 +2730,7 @@ uint64 ComputeSemanticsHash (std::span<const SImporterDesc> Importers, FStringVi
 }
 }
 
+
 CRulesEngine::CRulesEngine (const CMountTable& InMounts, SRulesOptions InOptions)
 	: Mounts(InMounts)
 	, Options(std::move(InOptions))
@@ -2573,7 +2754,8 @@ CRulesEngine::CRulesEngine (const CMountTable& InMounts, SRulesOptions InOptions
 	MountFiles.resize(mounts.size());
 	MountScopes.resize(mounts.size());
 	MountDiagnostics.resize(mounts.size());
-	SemanticsHash = ComputeSemanticsHash(Options.SemanticsImporters.empty() ? GetImporters() : Options.SemanticsImporters, Options.Target);
+	SemanticsHash = ComputeSemanticsHash(
+		Options.SemanticsImporters.empty() ? GetImporters() : Options.SemanticsImporters, Options.Target);
 	Options.SemanticsImporters = {};   // the constructor's alone (SRulesOptions)
 }
 
@@ -2585,7 +2767,10 @@ int32 CRulesEngine::FindMountIndex (FStringView MountName) const noexcept
 	return mount != nullptr ? static_cast<int32>(mount - Mounts.GetMounts().data()) : -1;
 }
 
-SRuleFileOrigin CRulesEngine::MakeFolderOrigin (uint32 MountIndex, FStringView FolderMountPath, FStringView FileName) const
+SRuleFileOrigin CRulesEngine::MakeFolderOrigin (
+	uint32 MountIndex,
+	FStringView FolderMountPath,
+	FStringView FileName) const
 {
 	const SMount& mount = Mounts.GetMounts()[MountIndex];
 	FStringView relative;
@@ -2598,7 +2783,11 @@ SRuleFileOrigin CRulesEngine::MakeFolderOrigin (uint32 MountIndex, FStringView F
 	return origin;
 }
 
-void CRulesEngine::UpdateFileState (SFileState& State, const SRuleFileOrigin& Origin, std::optional<FStringView> Text, FStringView ReadError) const
+void CRulesEngine::UpdateFileState (
+	SFileState& State,
+	const SRuleFileOrigin& Origin,
+	std::optional<FStringView> Text,
+	FStringView ReadError) const
 {
 	if (!Text.has_value())
 	{
@@ -2639,7 +2828,9 @@ void CRulesEngine::LoadMountRules (std::vector<SDiagnostic>* OutDiagnostics, std
 	LoadMountRulesLocked(OutDiagnostics, OutChangedMounts);
 }
 
-void CRulesEngine::LoadMountRulesLocked (std::vector<SDiagnostic>* OutDiagnostics, std::vector<FString>* OutChangedMounts)
+void CRulesEngine::LoadMountRulesLocked (
+	std::vector<SDiagnostic>* OutDiagnostics,
+	std::vector<FString>* OutChangedMounts)
 {
 	const std::span<const SMount> mounts = Mounts.GetMounts();
 
@@ -2661,7 +2852,9 @@ void CRulesEngine::LoadMountRulesLocked (std::vector<SDiagnostic>* OutDiagnostic
 		origin.FolderMountPath = mount.GetRootMountPath();
 		origin.Level = ERuleFileLevel::Mount;
 		std::optional<FString> relative = platform::GetRelativePath(mount.RulesFile, mount.OwnerRoot);
-		origin.File = relative.has_value() ? std::move(*relative) : FString::FromPath(mount.RulesFile.filename(), EPathStyle::Generic);
+		origin.File = relative.has_value()
+			? std::move(*relative)
+			: FString::FromPath(mount.RulesFile.filename(), EPathStyle::Generic);
 
 		FString statError;
 		const std::optional<platform::SFileStat> stat = platform::Stat(mount.RulesFile, &statError);
@@ -2674,7 +2867,9 @@ void CRulesEngine::LoadMountRulesLocked (std::vector<SDiagnostic>* OutDiagnostic
 		const std::optional<FString> text = platform::ReadFileText(mount.RulesFile);
 		if (!text.has_value())
 		{
-			UpdateFileState(states[i], origin, std::nullopt, FString::Format("{} could not be read", FString::FromPath(mount.RulesFile)));
+			UpdateFileState(
+				states[i], origin, std::nullopt,
+				FString::Format("{} could not be read", FString::FromPath(mount.RulesFile)));
 		}
 		else
 		{
@@ -2691,7 +2886,8 @@ void CRulesEngine::LoadMountRulesLocked (std::vector<SDiagnostic>* OutDiagnostic
 			engineIndex = static_cast<int32>(i);
 		}
 	}
-	const std::shared_ptr<const CRuleFile> engineFile = engineIndex >= 0 ? states[static_cast<uint32>(engineIndex)].LastGood : nullptr;
+	const std::shared_ptr<const CRuleFile> engineFile =
+		engineIndex >= 0 ? states[static_cast<uint32>(engineIndex)].LastGood : nullptr;
 	std::vector<std::shared_ptr<const SScope>> scopes(mounts.size());
 	std::vector<std::vector<SDiagnostic>> diagnostics(mounts.size());
 	for (uint32 i = 0u; i < mounts.size(); ++i)
@@ -2752,7 +2948,8 @@ void CRulesEngine::LoadMountRulesLocked (std::vector<SDiagnostic>* OutDiagnostic
 			}
 		}
 		const uint64 newHash = states[i].LastGood != nullptr ? states[i].LastGood->GetRulesHash() : 0u;
-		const bool bChanged = bFirstLoad || newHash != oldHashes[i] || (static_cast<int32>(i) != engineIndex && newEngineHash != oldEngineHash);
+		const bool bChanged = bFirstLoad || newHash != oldHashes[i]
+			|| (static_cast<int32>(i) != engineIndex && newEngineHash != oldEngineHash);
 		if (OutChangedMounts != nullptr && bChanged)
 		{
 			OutChangedMounts->push_back(mounts[i].Name);
@@ -2824,17 +3021,24 @@ uint64 CRulesEngine::GetRulesBasis (bool bWithEngineFallback) const
 	return basis != 0u ? basis : 1u;
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::OpenScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const
+std::shared_ptr<const SScanScope> CRulesEngine::OpenScope (
+	FStringView FolderMountPath,
+	std::vector<SDiagnostic>& OutDiagnostics) const
 {
 	return OpenScopeImpl(FolderMountPath, false, OutDiagnostics);
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::OpenFolderScope (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const
+std::shared_ptr<const SScanScope> CRulesEngine::OpenFolderScope (
+	FStringView FolderMountPath,
+	std::vector<SDiagnostic>& OutDiagnostics) const
 {
 	return OpenScopeImpl(FolderMountPath, true, OutDiagnostics);
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (FStringView FolderMountPath, bool bIncludeSelf, std::vector<SDiagnostic>& OutDiagnostics) const
+std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (
+	FStringView FolderMountPath,
+	bool bIncludeSelf,
+	std::vector<SDiagnostic>& OutDiagnostics) const
 {
 	EnsureLoaded();
 	FStringView mountName;
@@ -2845,7 +3049,8 @@ std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (FStringView Folde
 		SDiagnostic diagnostic;
 		diagnostic.Severity = ESeverity::Error;
 		diagnostic.Subject = FString(FolderMountPath);
-		diagnostic.Message = FString::Format("'{}' is in no mount: no rules apply, nothing is a member", ToDisplayText(FolderMountPath));
+		diagnostic.Message =
+			FString::Format("'{}' is in no mount: no rules apply, nothing is a member", ToDisplayText(FolderMountPath));
 		OutDiagnostics.push_back(std::move(diagnostic));
 		auto excluded = std::make_shared<SScope>();
 		excluded->MountName = FString(mountName);
@@ -2894,9 +3099,11 @@ std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (FStringView Folde
 			// record a spelling the scan does not, so the two paths would disagree on the folder's rules.
 			FString fileName;
 			FString listError;
-			const bool bListed = platform::EnumerateDirectory(*directory, [&fileName] (const platform::SDirectoryEntry& Entry)
+			const bool bListed = platform::EnumerateDirectory(
+				*directory, [&fileName] (const platform::SDirectoryEntry& Entry)
 			{
-				if (!Entry.Stat.bDirectory && !Entry.bNameSurrogate && IsRuleFileName(Entry.Name) && IsPreferredRuleFileName(Entry.Name, fileName))
+				if (!Entry.Stat.bDirectory && !Entry.bNameSurrogate && IsRuleFileName(Entry.Name)
+					&& IsPreferredRuleFileName(Entry.Name, fileName))
 				{
 					fileName = FString(Entry.Name);
 				}
@@ -2911,8 +3118,9 @@ std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (FStringView Folde
 					SDiagnostic diagnostic;
 					diagnostic.Severity = ESeverity::Warning;
 					diagnostic.Subject = folder;
-					diagnostic.Message = FString::Format("cannot list the folder to find its {}: {}; its last read rules stay in force",
-						RuleFileName, listError);
+					diagnostic.Message = FString::Format(
+						"cannot list the folder to find its {}: {}; its last read rules stay in force", RuleFileName,
+						listError);
 					diagnostics->push_back(std::move(diagnostic));
 				}
 				std::vector<SDiagnostic> ignored;
@@ -2922,12 +3130,15 @@ std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (FStringView Folde
 			{
 				const std::filesystem::path ruleFile = *directory / fileName.ToPath();
 				const std::optional<FString> text = platform::ReadFileText(ruleFile);
-				scope = BindFolder(scope, folder, text.has_value() ? std::optional<FStringView>(text->View()) : std::nullopt, !text.has_value(),
-					FString::Format("{} could not be read", FString::FromPath(ruleFile)), fileName, rulesHash, diagnostics);
+				scope = BindFolder(
+					scope, folder, text.has_value() ? std::optional<FStringView>(text->View()) : std::nullopt,
+					!text.has_value(), FString::Format("{} could not be read", FString::FromPath(ruleFile)), fileName,
+					rulesHash, diagnostics);
 			}
 			else
 			{
-				scope = BindFolder(scope, folder, std::nullopt, false, FStringView(), RuleFileName, rulesHash, diagnostics);   // listed: none
+				scope = BindFolder(
+					scope, folder, std::nullopt, false, FStringView(), RuleFileName, rulesHash, diagnostics);   // listed: none
 			}
 		}
 		if (bSelf)
@@ -2943,8 +3154,14 @@ std::shared_ptr<const SScanScope> CRulesEngine::OpenScopeImpl (FStringView Folde
 	return scope;
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::BindFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-	std::optional<FStringView> Text, bool bReadFailed, FStringView ReadError, FStringView FileName, uint64& OutRulesHash,
+std::shared_ptr<const SScanScope> CRulesEngine::BindFolder (
+	const std::shared_ptr<const SScanScope>& Parent,
+	FStringView FolderMountPath,
+	std::optional<FStringView> Text,
+	bool bReadFailed,
+	FStringView ReadError,
+	FStringView FileName,
+	uint64& OutRulesHash,
 	std::vector<SDiagnostic>* OutDiagnostics) const
 {
 	frt_assert(Parent != nullptr);
@@ -2992,31 +3209,47 @@ std::shared_ptr<const SScanScope> CRulesEngine::BindFolder (const std::shared_pt
 	return MakeScope(parent, state.LastGood, OutDiagnostics);
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::EnterFolder (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-	const std::filesystem::path* RuleFile, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const
+std::shared_ptr<const SScanScope> CRulesEngine::EnterFolder (
+	const std::shared_ptr<const SScanScope>& Parent,
+	FStringView FolderMountPath,
+	const std::filesystem::path* RuleFile,
+	uint64& OutRulesHash,
+	std::vector<SDiagnostic>& OutDiagnostics) const
 {
 	if (RuleFile == nullptr)
 	{
-		return BindFolder(Parent, FolderMountPath, std::nullopt, false, FStringView(), RuleFileName, OutRulesHash, &OutDiagnostics);
+		return BindFolder(
+			Parent, FolderMountPath, std::nullopt, false, FStringView(), RuleFileName, OutRulesHash, &OutDiagnostics);
 	}
 	const FString fileName = FString::FromPath(RuleFile->filename(), EPathStyle::Generic);
 	const std::optional<FString> text = platform::ReadFileText(*RuleFile);
 	if (!text.has_value())
 	{
-		return BindFolder(Parent, FolderMountPath, std::nullopt, true, FString::Format("{} could not be read", FString::FromPath(*RuleFile)),
-			fileName, OutRulesHash, &OutDiagnostics);
+		return BindFolder(
+			Parent, FolderMountPath, std::nullopt, true,
+			FString::Format("{} could not be read", FString::FromPath(*RuleFile)), fileName, OutRulesHash,
+			&OutDiagnostics);
 	}
-	return BindFolder(Parent, FolderMountPath, text->View(), false, FStringView(), fileName, OutRulesHash, &OutDiagnostics);
+	return BindFolder(
+		Parent, FolderMountPath, text->View(), false, FStringView(), fileName, OutRulesHash, &OutDiagnostics);
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::EnterFolderFromText (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-	std::optional<FStringView> Text, uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics, FStringView FileName) const
+std::shared_ptr<const SScanScope> CRulesEngine::EnterFolderFromText (
+	const std::shared_ptr<const SScanScope>& Parent,
+	FStringView FolderMountPath,
+	std::optional<FStringView> Text,
+	uint64& OutRulesHash,
+	std::vector<SDiagnostic>& OutDiagnostics,
+	FStringView FileName) const
 {
 	return BindFolder(Parent, FolderMountPath, Text, false, FStringView(), FileName, OutRulesHash, &OutDiagnostics);
 }
 
-std::shared_ptr<const SScanScope> CRulesEngine::EnterFolderCached (const std::shared_ptr<const SScanScope>& Parent, FStringView FolderMountPath,
-	uint64& OutRulesHash, std::vector<SDiagnostic>& OutDiagnostics) const
+std::shared_ptr<const SScanScope> CRulesEngine::EnterFolderCached (
+	const std::shared_ptr<const SScanScope>& Parent,
+	FStringView FolderMountPath,
+	uint64& OutRulesHash,
+	std::vector<SDiagnostic>& OutDiagnostics) const
 {
 	frt_assert(Parent != nullptr);
 	AppendMountRootDiagnostics(FolderMountPath, OutDiagnostics);
@@ -3041,7 +3274,9 @@ std::shared_ptr<const SScanScope> CRulesEngine::EnterFolderCached (const std::sh
 	return MakeScope(AsScope(*Parent), state.LastGood, &OutDiagnostics);
 }
 
-void CRulesEngine::AppendMountRootDiagnostics (FStringView FolderMountPath, std::vector<SDiagnostic>& OutDiagnostics) const
+void CRulesEngine::AppendMountRootDiagnostics (
+	FStringView FolderMountPath,
+	std::vector<SDiagnostic>& OutDiagnostics) const
 {
 	FStringView mountName;
 	FStringView relative;
@@ -3124,12 +3359,19 @@ bool IsSettingsSchemaOf (const SSettingsSchema* Record, const SSettingsSchema* R
 	return false;
 }
 
+
 namespace
 {
 // The parts of a rule the fields pass can still use: false when everything the rule could set is decided already
 // (its Match globs need not be evaluated then). bStopAll: only Analyze-relevant settings are still open.
-bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsSchema* Table, std::span<const bool> FieldSet, bool bCookSet,
-	bool bChunkSet, bool bStopAll) noexcept
+bool CanContribute (
+	const SRuleDef& Rule,
+	const SScope& Scope,
+	const SSettingsSchema* Table,
+	std::span<const bool> FieldSet,
+	bool bCookSet,
+	bool bChunkSet,
+	bool bStopAll) noexcept
 {
 	if (Rule.bFinal)
 	{
@@ -3190,7 +3432,12 @@ bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsSc
  * then Raw, the Match-only rules that set Importer or Final, the extension claim; Importers.Exclude and
  * availability; Scan.Quiet for a file that stays Unclaimed.
  */
-void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher& Matcher, bool bExplain, SClassification& Out)
+void ClassifyFile (
+	const SScope& Scope,
+	FStringView FileMountPath,
+	CFileMatcher& Matcher,
+	bool bExplain,
+	SClassification& Out)
 {
 	const FStringView relative = Matcher.GetRelative();
 	if (relative.IsEmpty())
@@ -3226,13 +3473,16 @@ void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher&
 	{
 		const CRuleFile& file = *Scope.Chain[link];
 		const CRuleFile::SData& data = file.GetData();
-		const bool bListsAny = std::any_of(data.Include.begin(), data.Include.end(), [&Scope] (const SGlobEntry& Entry) { return Applies(Entry, Scope); });
+		const bool bListsAny = std::any_of(
+			data.Include.begin(), data.Include.end(),
+			[&Scope] (const SGlobEntry& Entry) { return Applies(Entry, Scope); });
 		if (bListsAny && Matcher.FindMatch(data.Include, link) == nullptr)
 		{
 			Out.bExcluded = true;
 			if (bExplain)
 			{
-				Out.ExcludedBy = FString::Format("not in Scan.Include ({})", FormatProvenance(file.GetOrigin(), data.Include.front().Line));
+				Out.ExcludedBy = FString::Format(
+					"not in Scan.Include ({})", FormatProvenance(file.GetOrigin(), data.Include.front().Line));
 			}
 			return;
 		}
@@ -3245,7 +3495,8 @@ void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher&
 			Out.bExcluded = true;
 			if (bExplain)
 			{
-				Out.ExcludedBy = FString::Format("Scan.Exclude {} ({})", Quoted(entry->Text), FormatProvenance(file.GetOrigin(), entry->Line));
+				Out.ExcludedBy = FString::Format(
+					"Scan.Exclude {} ({})", Quoted(entry->Text), FormatProvenance(file.GetOrigin(), entry->Line));
 			}
 			return;
 		}
@@ -3273,7 +3524,8 @@ void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher&
 			for (uint32 index = 0u; index < rules.size(); ++index)
 			{
 				const SRuleDef& rule = rules[index];
-				if (rule.IsSelectorRule() || (rule.Importer == nullptr && !rule.bFinal) || !Matcher.MatchesRule(link, index, rule, noFacts))
+				if (rule.IsSelectorRule() || (rule.Importer == nullptr && !rule.bFinal)
+					|| !Matcher.MatchesRule(link, index, rule, noFacts))
 				{
 					continue;
 				}
@@ -3317,7 +3569,8 @@ void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher&
 				markQuiet();
 				if (bExplain)
 				{
-					Out.ImporterNote = FString::Format("the importer {} is disabled by Importers.Exclude ({})", importer->Name,
+					Out.ImporterNote = FString::Format(
+						"the importer {} is disabled by Importers.Exclude ({})", importer->Name,
 						FormatProvenance(file.GetOrigin(), excluded.Line));
 				}
 				return;
@@ -3345,7 +3598,12 @@ void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher&
  * replaced, Importers.Exclude and availability still apply, and Scan.Quiet marks the file quiet when it ends Unclaimed.
  * MetaFile: the meta as provenance names it.
  */
-void ApplyImporterPin (const SScope& Scope, CFileMatcher& Matcher, const SAssetMeta& Meta, FStringView MetaFile, bool bExplain,
+void ApplyImporterPin (
+	const SScope& Scope,
+	CFileMatcher& Matcher,
+	const SAssetMeta& Meta,
+	FStringView MetaFile,
+	bool bExplain,
 	SClassification& Out)
 {
 	if (Out.bExcluded || Meta.Importer.IsEmpty())
@@ -3357,7 +3615,8 @@ void ApplyImporterPin (const SScope& Scope, CFileMatcher& Matcher, const SAssetM
 	{
 		if (bExplain)
 		{
-			Out.ImporterNote = FString::Format("{} pins the importer {}, which this build does not know: the rules decide", MetaFile, Meta.Importer);
+			Out.ImporterNote = FString::Format(
+				"{} pins the importer {}, which this build does not know: the rules decide", MetaFile, Meta.Importer);
 		}
 		return;
 	}
@@ -3385,7 +3644,8 @@ void ApplyImporterPin (const SScope& Scope, CFileMatcher& Matcher, const SAssetM
 		{
 			if (excluded.Importer == importer)
 			{
-				unclaimed(FString::Format("{} pins the importer {}, which Importers.Exclude disables ({})", MetaFile, importer->Name,
+				unclaimed(FString::Format(
+					"{} pins the importer {}, which Importers.Exclude disables ({})", MetaFile, importer->Name,
 					FormatProvenance(file.GetOrigin(), excluded.Line)));
 				return;
 			}
@@ -3393,12 +3653,14 @@ void ApplyImporterPin (const SScope& Scope, CFileMatcher& Matcher, const SAssetM
 	}
 	if (!importer->bAvailable)
 	{
-		unclaimed(FString::Format("{} pins the importer {}, which is not available in this build", MetaFile, importer->Name));
+		unclaimed(
+			FString::Format("{} pins the importer {}, which is not available in this build", MetaFile, importer->Name));
 		return;
 	}
 	Out.Importer = importer;
 	Out.Class = importer == GetRawImporter() ? EFileClass::Raw : EFileClass::Asset;
 }
+
 
 // The Final rule that stopped evaluation and the presets the fields came from, for explain.
 struct SResolveTrace
@@ -3408,8 +3670,13 @@ struct SResolveTrace
 	std::vector<std::pair<const SPresetBinding*, const SRuleDef*>> PresetsUsed;
 };
 
+
 // The first PrimaryAssetTypes entry of File, link Link of the chain, that sets the cook rule of a file of that type here.
-const SPrimaryTypeDef* FindPrimaryTypeCook (const CRuleFile& File, uint32 Link, reflect::TypeId Type, CFileMatcher& Matcher) noexcept
+const SPrimaryTypeDef* FindPrimaryTypeCook (
+	const CRuleFile& File,
+	uint32 Link,
+	reflect::TypeId Type,
+	CFileMatcher& Matcher) noexcept
 {
 	if (Type == reflect::InvalidTypeId)
 	{
@@ -3431,8 +3698,17 @@ const SPrimaryTypeDef* FindPrimaryTypeCook (const CRuleFile& File, uint32 Link, 
  * chunk, labels and settings, each from the first matching rule that sets it, then the importer's defaults. A rule
  * that can no longer set anything is skipped without matching its globs.
  */
-void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts& Facts, FStringView MetaFile, bool bProvenance, FStringView Target,
-	FStringView Platform, const SClassification& Classification, SEffectiveFileSettings& Out, SResolveTrace* Trace)
+void ResolveRules (
+	const SScope& Scope,
+	CFileMatcher& Matcher,
+	const SFileFacts& Facts,
+	FStringView MetaFile,
+	bool bProvenance,
+	FStringView Target,
+	FStringView Platform,
+	const SClassification& Classification,
+	SEffectiveFileSettings& Out,
+	SResolveTrace* Trace)
 {
 	const SSettingsSchema* table = Out.Importer != nullptr ? Out.Importer->GetSettings() : nullptr;
 	const uint32 fieldCount = table != nullptr ? static_cast<uint32>(table->Fields.size()) : 0u;
@@ -3489,7 +3765,8 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 			{
 				continue;
 			}
-			if (!CanContribute(rule, Scope, table, fieldSet, bCookSet, bChunkSet, bStopAll) || !Matcher.MatchesRule(link, index, rule, Facts))
+			if (!CanContribute(rule, Scope, table, fieldSet, bCookSet, bChunkSet, bStopAll)
+				|| !Matcher.MatchesRule(link, index, rule, Facts))
 			{
 				continue;
 			}
@@ -3499,7 +3776,8 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 			{
 				if (!bCookSet)
 				{
-					const STargetBlock* block = targetBlock != nullptr && targetBlock->Cook.has_value() ? targetBlock
+					const STargetBlock* block = targetBlock != nullptr && targetBlock->Cook.has_value()
+						? targetBlock
 						: (platformBlock != nullptr && platformBlock->Cook.has_value() ? platformBlock : nullptr);
 					if (block != nullptr || rule.Cook.has_value())
 					{
@@ -3507,13 +3785,15 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 						bCookSet = true;
 						if (bProvenance)
 						{
-							cookSource = MakeSource(file, block != nullptr ? block->CookLine : rule.CookLine, rule.Index);
+							cookSource =
+								MakeSource(file, block != nullptr ? block->CookLine : rule.CookLine, rule.Index);
 						}
 					}
 				}
 				if (!bChunkSet)
 				{
-					const STargetBlock* block = targetBlock != nullptr && targetBlock->Chunk.has_value() ? targetBlock
+					const STargetBlock* block = targetBlock != nullptr && targetBlock->Chunk.has_value()
+						? targetBlock
 						: (platformBlock != nullptr && platformBlock->Chunk.has_value() ? platformBlock : nullptr);
 					if (block != nullptr || rule.Chunk.has_value())
 					{
@@ -3521,13 +3801,15 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 						bChunkSet = true;
 						if (bProvenance)
 						{
-							chunkSource = MakeSource(file, block != nullptr ? block->ChunkLine : rule.ChunkLine, rule.Index);
+							chunkSource =
+								MakeSource(file, block != nullptr ? block->ChunkLine : rule.ChunkLine, rule.Index);
 						}
 					}
 				}
 				for (const auto& [label, line] : rule.Labels)
 				{
-					const bool bKnown = std::any_of(Out.RuleLabels.begin(), Out.RuleLabels.end(),
+					const bool bKnown = std::any_of(
+						Out.RuleLabels.begin(), Out.RuleLabels.end(),
 						[&label] (const FString& Existing) { return Existing.Equals<ESearchCase::IgnoreCase>(label); });
 					if (!bKnown)
 					{
@@ -3546,7 +3828,8 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 				if (!rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 				{
 					const auto found = Scope.Presets->find(rule.Preset);
-					if (found != Scope.Presets->end() && IsSettingsSchemaOf(table, found->second.Def->Importer->GetSettings()))
+					if (found != Scope.Presets->end()
+						&& IsSettingsSchemaOf(table, found->second.Def->Importer->GetSettings()))
 					{
 						preset = &found->second;
 					}
@@ -3673,7 +3956,8 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 						continue;   // not a field of this importer's settings (`validate` reports it), or set by a more specific block
 					}
 					bool bFormer = false;
-					std::optional<FString> value = NormalizeMetaSetting(child.Value, table->Fields[static_cast<uint32>(field)], &bFormer);
+					std::optional<FString> value =
+						NormalizeMetaSetting(child.Value, table->Fields[static_cast<uint32>(field)], &bFormer);
 					if (!value.has_value())
 					{
 						continue;
@@ -3778,6 +4062,7 @@ FStringView GetFileRelative (const SScope& Scope, FStringView FileMountPath) noe
 }
 }
 
+
 std::optional<SFileVerdict> CRulesEngine::Classify (const SScanScope& Scope, FStringView FileMountPath) const
 {
 	const SScope& scope = AsScope(Scope);
@@ -3796,10 +4081,16 @@ FString CRulesEngine::GetMetaProvenance (const SScanScope& Scope, FStringView Fi
 	const SScope& scope = AsScope(Scope);
 	const FStringView relative = GetFileRelative(scope, FileMountPath);
 	const std::span<const SMount> mounts = Mounts.GetMounts();
-	return scope.MountIndex < mounts.size() ? GetMetaPath(mounts[scope.MountIndex].GetSourceFile(relative)) : GetMetaPath(FileMountPath);
+	return scope.MountIndex < mounts.size()
+		? GetMetaPath(mounts[scope.MountIndex].GetSourceFile(relative))
+		: GetMetaPath(FileMountPath);
 }
 
-SEffectiveFileSettings CRulesEngine::ResolveFile (const SScanScope& Scope, FStringView FileMountPath, const SFileFacts& Facts, bool bProvenance) const
+SEffectiveFileSettings CRulesEngine::ResolveFile (
+	const SScanScope& Scope,
+	FStringView FileMountPath,
+	const SFileFacts& Facts,
+	bool bProvenance) const
 {
 	const SScope& scope = AsScope(Scope);
 	CFileMatcher matcher(scope, GetFileRelative(scope, FileMountPath));
@@ -3819,7 +4110,9 @@ SEffectiveFileSettings CRulesEngine::ResolveFile (const SScanScope& Scope, FStri
 	settings.Importer = classification.Importer;
 	settings.Class = classification.Class;
 	settings.bQuiet = classification.bQuiet;
-	ResolveRules(scope, matcher, Facts, metaFile, bProvenance, Options.Target, TargetPlatform, classification, settings, nullptr);
+	ResolveRules(
+		scope, matcher, Facts, metaFile, bProvenance, Options.Target, TargetPlatform, classification, settings,
+		nullptr);
 	return settings;
 }
 
@@ -3839,14 +4132,17 @@ bool CRulesEngine::IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type
 	for (const std::shared_ptr<const CRuleFile>& file : scope.Chain)
 	{
 		const std::vector<STypeRef>& includes = file->GetData().TypeIncludes;
-		if (!includes.empty() && std::none_of(includes.begin(), includes.end(),
-			[Type] (const STypeRef& Included) { return MatchesTypeRef(Included, Type); }))
+		if (!includes.empty()
+			&& std::none_of(
+				includes.begin(), includes.end(),
+				[Type] (const STypeRef& Included) { return MatchesTypeRef(Included, Type); }))
 		{
 			return false;
 		}
 	}
 	return true;
 }
+
 
 namespace
 {
@@ -3855,7 +4151,9 @@ bool HasTargetCookRules (const CRuleFile::SData& Data) noexcept
 {
 	return std::any_of(Data.Rules.begin(), Data.Rules.end(), [] (const SRuleDef& Rule)
 	{
-		return std::any_of(Rule.Targets.begin(), Rule.Targets.end(), [] (const STargetBlock& Block) { return Block.Cook.has_value(); });
+		return std::any_of(
+			Rule.Targets.begin(), Rule.Targets.end(),
+			[] (const STargetBlock& Block) { return Block.Cook.has_value(); });
 	});
 }
 
@@ -3865,12 +4163,15 @@ bool HasTypeCookRules (const CRuleFile::SData& Data, std::optional<reflect::Type
 {
 	const auto isOf = [Type] (const STypeRef& Ref) { return !Type.has_value() || MatchesTypeRef(Ref, *Type); };
 	return std::any_of(Data.Rules.begin(), Data.Rules.end(), [&] (const SRuleDef& Rule)
-		{
-			return Rule.Type.has_value() && (Rule.Cook.has_value() || Rule.bFinal) && isOf(*Rule.Type);
-		})
-		|| std::any_of(Data.PrimaryTypes.begin(), Data.PrimaryTypes.end(), [&] (const SPrimaryTypeDef& Entry) { return Entry.Cook.has_value() && isOf(Entry.Type); });
+	{
+		return Rule.Type.has_value() && (Rule.Cook.has_value() || Rule.bFinal) && isOf(*Rule.Type);
+	})
+		|| std::any_of(
+			Data.PrimaryTypes.begin(), Data.PrimaryTypes.end(),
+			[&] (const SPrimaryTypeDef& Entry) { return Entry.Cook.has_value() && isOf(Entry.Type); });
 }
 }
+
 
 bool CRulesEngine::IsCookRuleSameForEveryTarget () const
 {
@@ -3878,10 +4179,13 @@ bool CRulesEngine::IsCookRuleSameForEveryTarget () const
 	std::scoped_lock lock(Mutex);
 	const auto decides = [] (const SFileState& State)
 	{
-		return State.LastGood != nullptr && (HasTargetCookRules(State.LastGood->GetData()) || HasTypeCookRules(State.LastGood->GetData(), std::nullopt));
+		return State.LastGood != nullptr
+			&& (HasTargetCookRules(State.LastGood->GetData())
+				|| HasTypeCookRules(State.LastGood->GetData(), std::nullopt));
 	};
 	return std::none_of(MountFiles.begin(), MountFiles.end(), decides)
-		&& std::none_of(FolderFiles.begin(), FolderFiles.end(), [&] (const auto& Entry) { return decides(Entry.second); });
+		&& std::none_of(
+			FolderFiles.begin(), FolderFiles.end(), [&] (const auto& Entry) { return decides(Entry.second); });
 }
 
 bool CRulesEngine::IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflect::TypeId Type) const
@@ -3893,7 +4197,9 @@ bool CRulesEngine::IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflec
 	});
 }
 
-std::optional<SPrimaryDirectories> CRulesEngine::FindMissedPrimaryDirectories (const SScanScope& Scope, FStringView FileMountPath,
+std::optional<SPrimaryDirectories> CRulesEngine::FindMissedPrimaryDirectories (
+	const SScanScope& Scope,
+	FStringView FileMountPath,
 	reflect::TypeId Type) const
 {
 	const SScope& scope = AsScope(Scope);
@@ -3940,7 +4246,8 @@ std::vector<SCookedTagsList> CRulesEngine::GetCookedTags () const
 		}
 		for (const SCookedTagsDef& entry : state.LastGood->GetData().CookedTags)
 		{
-			const std::optional<reflect::TypeId> type = entry.Type.Type.has_value() ? entry.Type.Type : FindRuleType(entry.Type.Name);
+			const std::optional<reflect::TypeId> type =
+				entry.Type.Type.has_value() ? entry.Type.Type : FindRuleType(entry.Type.Name);
 			lists.push_back({ type.value_or(reflect::InvalidTypeId), entry.Type.Name, entry.Keys });
 		}
 	}
@@ -3984,7 +4291,8 @@ void CRulesEngine::ApplyValidation (const SScanScope& Scope, SDiagnostic& Diagno
 uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 {
 	const SScope& scope = AsScope(Scope);
-	const bool bAnyFilter = std::any_of(scope.Chain.begin(), scope.Chain.end(), [] (const std::shared_ptr<const CRuleFile>& File)
+	const bool bAnyFilter = std::any_of(
+		scope.Chain.begin(), scope.Chain.end(), [] (const std::shared_ptr<const CRuleFile>& File)
 	{
 		const CRuleFile::SData& data = File->GetData();
 		return !data.TypeIncludes.empty() || !data.TypeExcludes.empty() || !data.Validation.empty();
@@ -3999,7 +4307,8 @@ uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 	for (const std::shared_ptr<const CRuleFile>& file : scope.Chain)
 	{
 		const CRuleFile::SData& data = file->GetData();
-		for (const auto& [list, label] : { std::pair(&data.TypeIncludes, "include"), std::pair(&data.TypeExcludes, "exclude") })
+		for (const auto& [list, label] :
+			{ std::pair(&data.TypeIncludes, "include"), std::pair(&data.TypeExcludes, "exclude") })
 		{
 			std::vector<FString> names;
 			for (const STypeRef& type : *list)
@@ -4020,7 +4329,9 @@ uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 	{
 		for (const SValidationDef& validation : file->GetData().Validation)
 		{
-			if (std::none_of(overrides.begin(), overrides.end(), [&] (const auto& Override) { return Override.first == validation.Code; }))
+			if (std::none_of(
+				overrides.begin(), overrides.end(),
+				[&] (const auto& Override) { return Override.first == validation.Code; }))
 			{
 				overrides.emplace_back(validation.Code, validation.Severity);
 			}
@@ -4034,7 +4345,10 @@ uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 	return text.IsEmpty() ? 0u : hash::Xxh3_64(text.View());
 }
 
-SRuleExplanation CRulesEngine::Explain (const SScanScope& Scope, FStringView FileMountPath, const SFileFacts& Facts) const
+SRuleExplanation CRulesEngine::Explain (
+	const SScanScope& Scope,
+	FStringView FileMountPath,
+	const SFileFacts& Facts) const
 {
 	const SScope& scope = AsScope(Scope);
 	SRuleExplanation explanation;
@@ -4067,21 +4381,27 @@ SRuleExplanation CRulesEngine::Explain (const SScanScope& Scope, FStringView Fil
 	explanation.Settings.Class = classification.Class;
 	explanation.Settings.bQuiet = classification.bQuiet;
 	SResolveTrace trace;
-	ResolveRules(scope, matcher, Facts, metaFile, true, Options.Target, TargetPlatform, classification, explanation.Settings, &trace);
+	ResolveRules(
+		scope, matcher, Facts, metaFile, true, Options.Target, TargetPlatform, classification, explanation.Settings,
+		&trace);
 
 	for (const auto& [binding, rule] : trace.PresetsUsed)
 	{
-		FString note = FString::Format("rule {} uses the preset {} defined at {}", rule->Index + 1, binding->Def->Name,
+		FString note = FString::Format(
+			"rule {} uses the preset {} defined at {}", rule->Index + 1, binding->Def->Name,
 			FormatProvenance(binding->File->GetOrigin(), binding->Def->Line));
 		if (binding->ShadowedDef != nullptr)
 		{
-			note += FString::Format(", which shadows the one at {}", FormatProvenance(binding->ShadowedFile->GetOrigin(), binding->ShadowedDef->Line));
+			note += FString::Format(
+				", which shadows the one at {}",
+				FormatProvenance(binding->ShadowedFile->GetOrigin(), binding->ShadowedDef->Line));
 		}
 		explanation.Notes.push_back(std::move(note));
 	}
 	if (trace.FinalRule != nullptr)
 	{
-		explanation.Notes.push_back(FString::Format("evaluation stopped at the Final rule {} ({})", trace.FinalRule->Index + 1,
+		explanation.Notes.push_back(FString::Format(
+			"evaluation stopped at the Final rule {} ({})", trace.FinalRule->Index + 1,
 			FormatProvenance(trace.FinalFile->GetOrigin(), trace.FinalRule->Line)));
 	}
 	if (Facts.Type != reflect::InvalidTypeId)
@@ -4089,8 +4409,8 @@ SRuleExplanation CRulesEngine::Explain (const SScanScope& Scope, FStringView Fil
 		explanation.bTypeIncluded = IsTypeIncluded(Scope, Facts.Type);
 		if (!explanation.bTypeIncluded)
 		{
-			explanation.Notes.push_back(FString::Format("the type {} is filtered out by Types: registered as Excluded",
-				GetTypeName(Facts.Type)));
+			explanation.Notes.push_back(FString::Format(
+				"the type {} is filtered out by Types: registered as Excluded", GetTypeName(Facts.Type)));
 		}
 	}
 	return explanation;
@@ -4190,8 +4510,10 @@ std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> F
 		const FStringView folder = GetMountPathParent(file.MountPath);
 		const FStringView name = GetMountPathLeaf(file.MountPath);
 		const SStringSplit split = name.SplitLast('.');
-		const FString extension = split.bFound && !split.Left.IsEmpty() ? FString(name.RightChop(split.Left.Len())).FoldCase() : FString();
-		const auto [it, bInserted] = index.try_emplace(std::pair<FString, FString>(FString(folder), extension), static_cast<uint32>(groups.size()));
+		const FString extension =
+			split.bFound && !split.Left.IsEmpty() ? FString(name.RightChop(split.Left.Len())).FoldCase() : FString();
+		const auto [it, bInserted] = index.try_emplace(
+			std::pair<FString, FString>(FString(folder), extension), static_cast<uint32>(groups.size()));
 		if (bInserted)
 		{
 			groups.push_back({ folder, extension, {} });
@@ -4217,26 +4539,29 @@ std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> F
 	diagnostics.reserve(groups.size());
 	for (SGroup& group : groups)
 	{
-		std::sort(group.Names.begin(), group.Names.end(), [&less] (FStringView A, FStringView B)
-		{
-			return less(A, B) != less(B, A) ? less(A, B) : A < B;
-		});
+		std::sort(
+			group.Names.begin(), group.Names.end(),
+			[&less] (FStringView A, FStringView B) { return less(A, B) != less(B, A) ? less(A, B) : A < B; });
 		const FStringView example = group.Names.front();
 		SDiagnostic diagnostic;
 		diagnostic.Severity = ESeverity::Warning;
 		diagnostic.Code = Rule002;
 		diagnostic.Subject = FString(group.Folder);
-		const FString count = group.Names.size() == 1u ? FString::Format("{}", ToDisplayText(example))
+		const FString count = group.Names.size() == 1u
+			? FString::Format("{}", ToDisplayText(example))
 			: FString::Format("{} files, e.g. {}", group.Names.size(), ToDisplayText(example));
 		if (group.FoldedExtension.IsEmpty())
 		{
-			diagnostic.Message = FString::Format("no importer for files without an extension under {} ({}); list them in Scan.Quiet if they "
-				"are not assets", ToDisplayText(group.Folder), count);
+			diagnostic.Message = FString::Format(
+				"no importer for files without an extension under {} ({}); list them in Scan.Quiet if they "
+				"are not assets",
+				ToDisplayText(group.Folder), count);
 		}
 		else
 		{
 			const uint32 dot = example.SplitLast('.').Left.Len();
-			diagnostic.Message = FString::Format("no importer for {} under {} ({}); list them in Scan.Quiet if they are not assets",
+			diagnostic.Message = FString::Format(
+				"no importer for {} under {} ({}); list them in Scan.Quiet if they are not assets",
 				ToDisplayText(example.RightChop(dot)), ToDisplayText(group.Folder), count);
 		}
 		diagnostics.push_back(std::move(diagnostic));
@@ -4246,6 +4571,7 @@ std::vector<SDiagnostic> ReportUnclaimedFiles (std::span<const SUnclaimedFile> F
 
 
 // ---------------- Rules.cache ----------------
+
 
 namespace
 {
@@ -4280,22 +4606,34 @@ std::optional<uint64> ParseHex64 (FStringView Text) noexcept
 }
 }
 
+
 FString FormatRulesCache (const SRulesListing& Listing)
 {
-	FString text = json::CJsonObject().AddString("format", RulesCacheFormat).AddInt("version", RulesCacheVersion).ToString();
+	FString text =
+		json::CJsonObject().AddString("format", RulesCacheFormat).AddInt("version", RulesCacheVersion).ToString();
 	text += '\n';
 	for (const SRuleFileListing& file : Listing.Files)
 	{
-		text += json::CJsonObject().AddString("kind", "file").AddString("mount", file.Origin.MountName)
-			.AddString("folder", file.Origin.FolderMountPath).AddString("file", file.Origin.File)
-			.AddString("level", enum_::ToString(file.Origin.Level)).AddString("hash", FString::Format("{:016x}", file.RulesHash))
-			.AddBool("malformed", file.bMalformed).ToString();
+		text += json::CJsonObject()
+			.AddString("kind", "file")
+			.AddString("mount", file.Origin.MountName)
+			.AddString("folder", file.Origin.FolderMountPath)
+			.AddString("file", file.Origin.File)
+			.AddString("level", enum_::ToString(file.Origin.Level))
+			.AddString("hash", FString::Format("{:016x}", file.RulesHash))
+			.AddBool("malformed", file.bMalformed)
+			.ToString();
 		text += '\n';
 		for (const SRuleListEntry& entry : file.Entries)
 		{
-			text += json::CJsonObject().AddString("kind", entry.Kind).AddString("mount", file.Origin.MountName)
-				.AddString("file", file.Origin.File).AddInt("line", entry.Line).AddInt("rule", entry.RuleIndex)
-				.AddString("text", entry.Text).ToString();
+			text += json::CJsonObject()
+				.AddString("kind", entry.Kind)
+				.AddString("mount", file.Origin.MountName)
+				.AddString("file", file.Origin.File)
+				.AddInt("line", entry.Line)
+				.AddInt("rule", entry.RuleIndex)
+				.AddString("text", entry.Text)
+				.ToString();
 			text += '\n';
 		}
 	}
@@ -4305,7 +4643,8 @@ FString FormatRulesCache (const SRulesListing& Listing)
 bool WriteRulesCache (const std::filesystem::path& Path, const SRulesListing& Listing, FString* OutError)
 {
 	const FString text = FormatRulesCache(Listing);
-	if (const std::optional<FString> existing = platform::ReadFileText(Path, ETextFileEncoding::Raw); existing.has_value() && *existing == text)
+	if (const std::optional<FString> existing = platform::ReadFileText(Path, ETextFileEncoding::Raw);
+		existing.has_value() && *existing == text)
 	{
 		return true;
 	}
@@ -4376,7 +4715,8 @@ std::optional<SRulesListing> ReadRulesCache (const std::filesystem::path& Path, 
 			const std::optional<FStringView> hashText = getText("hash");
 			const std::optional<bool> malformed = root.FindChild("malformed").AsBool();
 			const std::optional<uint64> hashValue = hashText.has_value() ? ParseHex64(*hashText) : std::nullopt;
-			if (!mount || !folder || !fileName || !level || !hashValue || !malformed || !enum_::TryParse(*level, &file.Origin.Level, false))
+			if (!mount || !folder || !fileName || !level || !hashValue || !malformed
+				|| !enum_::TryParse(*level, &file.Origin.Level, false))
 			{
 				return fail(FString::Format("line {}: a malformed file line", lineNumber));
 			}
@@ -4391,8 +4731,8 @@ std::optional<SRulesListing> ReadRulesCache (const std::filesystem::path& Path, 
 		const std::optional<FStringView> entryText = getText("text");
 		const std::optional<int64> entryLine = root.FindChild("line").AsInt64();
 		const std::optional<int64> ruleIndex = root.FindChild("rule").AsInt64();
-		if (listing.Files.empty() || !entryText || !entryLine || !ruleIndex || *entryLine < 0 || *entryLine > 0xFFFFFFFFll
-			|| *ruleIndex < -1 || *ruleIndex > 0x7FFFFFFFll)
+		if (listing.Files.empty() || !entryText || !entryLine || !ruleIndex || *entryLine < 0
+			|| *entryLine > 0xFFFFFFFFll || *ruleIndex < -1 || *ruleIndex > 0x7FFFFFFFll)
 		{
 			return fail(FString::Format("line {}: a malformed entry line", lineNumber));
 		}

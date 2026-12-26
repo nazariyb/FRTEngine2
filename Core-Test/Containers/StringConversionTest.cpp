@@ -59,6 +59,7 @@ bool PointsIntoItself (const FWideString& Text)
 	return data >= begin && data < begin + sizeof(FWideString);
 }
 
+
 /**
  * A directory under the system temp directory whose name is not ASCII (every test in it exercises the
  * path conversions), removed afterwards.
@@ -70,7 +71,9 @@ class CScratchDirectory
 {
 public:
 	explicit CScratchDirectory (std::wstring_view Name)
-		: Root(std::filesystem::temp_directory_path() / FString::Format("FRT String Тест 漢字 😀 {}", GetCurrentProcessId()).ToPath())
+		: Root(
+			std::filesystem::temp_directory_path()
+			/ FString::Format("FRT String Тест 漢字 😀 {}", GetCurrentProcessId()).ToPath())
 		, Path(Root / std::filesystem::path(Name))
 	{
 		std::error_code error;
@@ -88,10 +91,7 @@ public:
 	CScratchDirectory (const CScratchDirectory&) = delete;
 	CScratchDirectory& operator= (const CScratchDirectory&) = delete;
 
-	const std::filesystem::path& Get () const
-	{
-		return Path;
-	}
+	const std::filesystem::path& Get () const { return Path; }
 
 private:
 	std::filesystem::path Root;
@@ -170,8 +170,10 @@ TEST(StringConversion, Wtf8IsCanonical)
 	EXPECT_EQ(concatenated, splitPair);
 
 	const FString mixed = MakeMixed();
-	for (const FStringView canonical : { mixed.View(), FStringView("a\xED\xA0\x80" "b"), FStringView("x\xED\xB0\x80"),
-		FStringView("C:/Тест/файл.txt"), FStringView() })
+	for (const FStringView canonical : {
+		mixed.View(), FStringView("a\xED\xA0\x80" "b"), FStringView("x\xED\xB0\x80"), FStringView("C:/Тест/файл.txt"),
+		FStringView()
+	})
 	{
 		EXPECT_TRUE(canonical.IsValidWtf8());
 		EXPECT_EQ(FString::FromPath(canonical.ToPath()), canonical);
@@ -185,11 +187,10 @@ TEST(StringConversion, IllFormedSequencesGiveOneReplacementPerMaximalSubpart)
 	struct SCase
 	{
 		FStringView Bytes;
-		uint32 Replacements;          // strict UTF-8 (DecodeUtf8, FromUtf8Lossy)
-		std::wstring_view Utf16;      // ToWide decodes WTF-8: surrogate forms are kept
+		uint32 Replacements;       // strict UTF-8 (DecodeUtf8, FromUtf8Lossy)
+		std::wstring_view Utf16;   // ToWide decodes WTF-8: surrogate forms are kept
 	};
-	const SCase cases[] =
-	{
+	const SCase cases[] = {
 		{ "\x80", 1u, L"\xFFFD" },
 		{ "\xE2\x82", 1u, L"\xFFFD" },
 		{ "\xC0\xAF", 2u, L"\xFFFD\xFFFD" },
@@ -248,7 +249,7 @@ TEST(WideString, InlineCapacityIs127Units)
 {
 	const std::wstring units127(127, L'x');
 	uint64 before = GetAllocations();
-	const FWideString inlineWide{ std::wstring_view(units127) };
+	const FWideString inlineWide { std::wstring_view(units127) };
 	EXPECT_EQ(GetAllocations(), before);
 	EXPECT_EQ(inlineWide.Len(), 127u);
 	EXPECT_EQ(inlineWide.CStr()[127], L'\0');
@@ -256,7 +257,7 @@ TEST(WideString, InlineCapacityIs127Units)
 
 	const std::wstring units128(128, L'x');
 	before = GetAllocations();
-	const FWideString heapWide{ std::wstring_view(units128) };
+	const FWideString heapWide { std::wstring_view(units128) };
 	EXPECT_EQ(GetAllocations(), before + 1u);
 	EXPECT_EQ(heapWide.View(), units128);
 	EXPECT_FALSE(PointsIntoItself(heapWide));
@@ -264,7 +265,7 @@ TEST(WideString, InlineCapacityIs127Units)
 	// From UTF-8 the count is in UTF-16 units: 128 two-byte letters are 256 bytes but 128 units.
 	const std::string ascii127(127, 'y');
 	before = GetAllocations();
-	const FWideString fromAscii{ FStringView(ascii127) };
+	const FWideString fromAscii { FStringView(ascii127) };
 	EXPECT_EQ(GetAllocations(), before);
 	EXPECT_EQ(fromAscii.Len(), 127u);
 
@@ -298,7 +299,7 @@ TEST(WideString, CopyAndMoveRepointInlineData)
 
 	// A heap block is stolen, not copied.
 	const std::wstring longText(200, L'ж');
-	FWideString heapSource{ std::wstring_view(longText) };
+	FWideString heapSource { std::wstring_view(longText) };
 	const wchar_t* block = heapSource.CStr();
 	const uint64 before = GetAllocations();
 	const FWideString heapMoved(std::move(heapSource));
@@ -316,12 +317,12 @@ TEST(WideString, ConvertsBothWays)
 	EXPECT_EQ(wide.ToUtf8(), mixed);
 	EXPECT_EQ(FWideString(mixed.View()).View(), wide.View());
 
-	FWideString writable{ FStringView("abc") };
+	FWideString writable { FStringView("abc") };
 	writable.GetData()[0] = L'X';
 	EXPECT_EQ(writable.View(), L"Xbc");
 	EXPECT_EQ(writable.ToUtf8(), "Xbc");
 
-	const FWideString lone{ std::wstring_view(L"a\xDC00") };
+	const FWideString lone { std::wstring_view(L"a\xDC00") };
 	EXPECT_EQ(lone.ToUtf8(), "a\xED\xB0\x80");
 }
 
@@ -424,9 +425,11 @@ TEST(StringNumbers, FloatingPointIsShortestRoundTrip)
 	EXPECT_EQ(FString::FromNumber(-(std::numeric_limits<float>::infinity)()), "-inf");
 	EXPECT_EQ(FString::FromNumber((std::numeric_limits<double>::quiet_NaN)()), "nan");
 
-	for (const float value : { (std::numeric_limits<float>::min)(), (std::numeric_limits<float>::max)(),
+	for (const float value : {
+		(std::numeric_limits<float>::min)(), (std::numeric_limits<float>::max)(),
 		(std::numeric_limits<float>::lowest)(), (std::numeric_limits<float>::denorm_min)(),
-		(std::numeric_limits<float>::epsilon)(), 1.0f / 3.0f, -0.0f, 16777217.0f })
+		(std::numeric_limits<float>::epsilon)(), 1.0f / 3.0f, -0.0f, 16777217.0f
+	})
 	{
 		const FString text = FString::FromNumber(value);
 		const std::optional<float> parsed = text.ToFloat();
@@ -434,9 +437,11 @@ TEST(StringNumbers, FloatingPointIsShortestRoundTrip)
 		EXPECT_EQ(std::bit_cast<uint32>(*parsed), std::bit_cast<uint32>(value)) << text;
 	}
 
-	for (const double value : { (std::numeric_limits<double>::min)(), (std::numeric_limits<double>::max)(),
+	for (const double value : {
+		(std::numeric_limits<double>::min)(), (std::numeric_limits<double>::max)(),
 		(std::numeric_limits<double>::lowest)(), (std::numeric_limits<double>::denorm_min)(),
-		(std::numeric_limits<double>::epsilon)(), 1.0 / 3.0, -0.0, 0.1 + 0.2 })
+		(std::numeric_limits<double>::epsilon)(), 1.0 / 3.0, -0.0, 0.1 + 0.2
+	})
 	{
 		const FString text = FString::FromNumber(value);
 		const std::optional<double> parsed = text.ToDouble();

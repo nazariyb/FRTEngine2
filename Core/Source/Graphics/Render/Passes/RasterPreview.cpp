@@ -22,8 +22,14 @@ std::vector<nvrhi::VertexAttributeDesc> MakeVertexAttributes ()
 	constexpr uint32 stride = static_cast<uint32>(sizeof(SVertex));
 	const auto attribute = [] (const char* Name, nvrhi::Format Format, uint32 Offset)
 	{
-		return nvrhi::VertexAttributeDesc().setName(Name).setFormat(Format).setArraySize(1u).setBufferIndex(0u)
-			.setOffset(Offset).setElementStride(stride).setIsInstanced(false);
+		return nvrhi::VertexAttributeDesc()
+			.setName(Name)
+			.setFormat(Format)
+			.setArraySize(1u)
+			.setBufferIndex(0u)
+			.setOffset(Offset)
+			.setElementStride(stride)
+			.setIsInstanced(false);
 	};
 	return {
 		attribute("POSITION", nvrhi::Format::RGB32_FLOAT, 0u),
@@ -40,10 +46,14 @@ std::vector<nvrhi::VertexAttributeDesc> MakeVertexAttributes ()
 // false), as the native recording's DSV was.
 nvrhi::FramebufferAttachment MakeAttachment (nvrhi::ITexture* Texture)
 {
-	return nvrhi::FramebufferAttachment().setTexture(Texture).setSubresources(nvrhi::TextureSubresourceSet(0u, 1u, 0u, 1u))
-		.setFormat(nvrhi::Format::UNKNOWN).setReadOnly(false);
+	return nvrhi::FramebufferAttachment()
+		.setTexture(Texture)
+		.setSubresources(nvrhi::TextureSubresourceSet(0u, 1u, 0u, 1u))
+		.setFormat(nvrhi::Format::UNKNOWN)
+		.setReadOnly(false);
 }
 }
+
 
 std::array<rhi::SNamedGraphicsPipelineDesc, 5> CRasterPreview::MakePipelineDescs ()
 {
@@ -98,21 +108,31 @@ std::array<rhi::SNamedGraphicsPipelineDesc, 5> CRasterPreview::MakePipelineDescs
 	constexpr FStringLiteral opaqueName = "RasterPreview_Opaque";
 	constexpr FStringLiteral blendName = "RasterPreview_Blend";
 	constexpr FStringLiteral skyName = "RasterPreview_Sky";
-	return { rhi::SNamedGraphicsPipelineDesc{ depthName, std::move(depth) },
-		rhi::SNamedGraphicsPipelineDesc{ depthMaskedName, std::move(depthMasked) },
-		rhi::SNamedGraphicsPipelineDesc{ opaqueName, std::move(opaque) },
-		rhi::SNamedGraphicsPipelineDesc{ blendName, std::move(blend) },
-		rhi::SNamedGraphicsPipelineDesc{ skyName, std::move(sky) } };
+	return {
+		rhi::SNamedGraphicsPipelineDesc { depthName, std::move(depth) },
+		rhi::SNamedGraphicsPipelineDesc { depthMaskedName, std::move(depthMasked) },
+		rhi::SNamedGraphicsPipelineDesc { opaqueName, std::move(opaque) },
+		rhi::SNamedGraphicsPipelineDesc { blendName, std::move(blend) },
+		rhi::SNamedGraphicsPipelineDesc { skyName, std::move(sky) }
+	};
 }
 
-nvrhi::TextureDesc CRasterPreview::MakeColorTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format,
+nvrhi::TextureDesc CRasterPreview::MakeColorTargetDesc (
+	uint32 Width,
+	uint32 Height,
+	nvrhi::Format Format,
 	FStringLiteral Name)
 {
 	// A 2D texture of one mip in Format, so the framebuffer's RTV and the clears' are Format and the SRV too; created
 	// in RenderTarget, where each frame's first request starts; the optimized clear value is (0,0,0,0).
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsRenderTarget(true)
-		.setInitialState(nvrhi::ResourceStates::RenderTarget).setKeepInitialState(false).setClearValue(nvrhi::Color(0.0f))
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(Format)
+		.setIsRenderTarget(true)
+		.setInitialState(nvrhi::ResourceStates::RenderTarget)
+		.setKeepInitialState(false)
+		.setClearValue(nvrhi::Color(0.0f))
 		.setDebugName(Name.CStr());
 	desc.isShaderResource = true;
 	return desc;
@@ -125,8 +145,14 @@ nvrhi::TextureDesc CRasterPreview::MakeDepthTargetDesc (uint32 Width, uint32 Hei
 	// frame's first request starts; the optimized clear value is depth 0 (reversed Z: far), which nvrhi reads from the
 	// colour's r (d3d12-texture.cpp:290-310).
 	nvrhi::TextureDesc desc;
-	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::D32).setIsTypeless(true).setIsRenderTarget(true)
-		.setInitialState(nvrhi::ResourceStates::DepthWrite).setKeepInitialState(false).setClearValue(nvrhi::Color(0.0f))
+	desc.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(nvrhi::Format::D32)
+		.setIsTypeless(true)
+		.setIsRenderTarget(true)
+		.setInitialState(nvrhi::ResourceStates::DepthWrite)
+		.setKeepInitialState(false)
+		.setClearValue(nvrhi::Color(0.0f))
 		.setDebugName("Raster_Depth");
 	desc.isShaderResource = true;
 	return desc;
@@ -138,17 +164,25 @@ nvrhi::FramebufferDesc CRasterPreview::MakeDepthFramebufferDesc (nvrhi::ITexture
 	return nvrhi::FramebufferDesc().setDepthAttachment(MakeAttachment(Depth));
 }
 
-nvrhi::FramebufferDesc CRasterPreview::MakeShadeFramebufferDesc (nvrhi::ITexture* Color, nvrhi::ITexture* Motion,
-	nvrhi::ITexture* ViewZ, nvrhi::ITexture* Depth)
+nvrhi::FramebufferDesc CRasterPreview::MakeShadeFramebufferDesc (
+	nvrhi::ITexture* Color,
+	nvrhi::ITexture* Motion,
+	nvrhi::ITexture* ViewZ,
+	nvrhi::ITexture* Depth)
 {
 	// The targets in SV_Target order, each through an RTV of mip 0 (d3d12-graphics.cpp:236-251), and the depth through a
 	// writable DSV, a second one over it beside the prepass framebuffer's (N6: no image, barrier or message would show a
 	// read-only one, so Core-Test pins it).
-	return nvrhi::FramebufferDesc().addColorAttachment(MakeAttachment(Color)).addColorAttachment(MakeAttachment(Motion))
-		.addColorAttachment(MakeAttachment(ViewZ)).setDepthAttachment(MakeAttachment(Depth));
+	return nvrhi::FramebufferDesc()
+		.addColorAttachment(MakeAttachment(Color))
+		.addColorAttachment(MakeAttachment(Motion))
+		.addColorAttachment(MakeAttachment(ViewZ))
+		.setDepthAttachment(MakeAttachment(Depth));
 }
 
-void CRasterPreview::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLiveObjects,
+void CRasterPreview::Initialize (
+	rhi::CDevice& InDevice,
+	rhi::CLiveNvrhiObjects& InLiveObjects,
 	rhi::CPipelineLibrary& InPipelines)
 {
 	Device = &InDevice;
@@ -160,8 +194,10 @@ void CRasterPreview::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects&
 	const std::array<rhi::SNamedGraphicsPipelineDesc, 5> programs = MakePipelineDescs();
 	DepthPipeline = Pipelines->CreateGraphics(programs[0].Name, programs[0].Desc);
 	DepthMaskedPipeline = Pipelines->CreateGraphics(programs[1].Name, programs[1].Desc);
-	AoPipeline = Pipelines->CreateCompute("RasterPreview_Ao", MakeShaderDesc("Raster/AmbientOcclusion.hlsl", "ComputeAo", "cs_6_6"));
-	AoFilterPipeline = Pipelines->CreateCompute("RasterPreview_AoFilter", MakeShaderDesc("Raster/AmbientOcclusion.hlsl", "FilterAo", "cs_6_6"));
+	AoPipeline = Pipelines->CreateCompute(
+		"RasterPreview_Ao", MakeShaderDesc("Raster/AmbientOcclusion.hlsl", "ComputeAo", "cs_6_6"));
+	AoFilterPipeline = Pipelines->CreateCompute(
+		"RasterPreview_AoFilter", MakeShaderDesc("Raster/AmbientOcclusion.hlsl", "FilterAo", "cs_6_6"));
 	OpaquePipeline = Pipelines->CreateGraphics(programs[2].Name, programs[2].Desc);
 	BlendPipeline = Pipelines->CreateGraphics(programs[3].Name, programs[3].Desc);
 	SkyPipeline = Pipelines->CreateGraphics(programs[4].Name, programs[4].Desc);
@@ -217,8 +253,13 @@ void CRasterPreview::Resize (uint32 InWidth, uint32 InHeight)
 	// GTAO's raw and filtered occlusion, written through their UAV slots and read through their SRV slots. Created in
 	// ShaderResource, the state each frame's first request starts from (brief 4.7).
 	nvrhi::TextureDesc ao;
-	ao.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::R8_UNORM).setIsUAV(true)
-		.setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(false).setDebugName("Raster_AoRaw");
+	ao.setWidth(Width)
+		.setHeight(Height)
+		.setFormat(nvrhi::Format::R8_UNORM)
+		.setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::ShaderResource)
+		.setKeepInitialState(false)
+		.setDebugName("Raster_AoRaw");
 	ao.isShaderResource = true;
 	AoRaw = Device->CreateTexture(ao);
 	ao.setDebugName("Raster_Ao");
@@ -237,8 +278,8 @@ void CRasterPreview::Resize (uint32 InWidth, uint32 InHeight)
 		return framebuffer;
 	};
 	DepthFramebuffer = makeFramebuffer(MakeDepthFramebufferDesc(Depth.Texture), "RasterPreview_Depth");
-	ShadeFramebuffer = makeFramebuffer(MakeShadeFramebufferDesc(Color.Texture, Motion.Texture, ViewZ.Texture, Depth.Texture),
-		"RasterPreview_Shade");
+	ShadeFramebuffer = makeFramebuffer(
+		MakeShadeFramebufferDesc(Color.Texture, Motion.Texture, ViewZ.Texture, Depth.Texture), "RasterPreview_Shade");
 }
 
 void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, float MipBias)
@@ -261,7 +302,8 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 		constants.PortalCount = (std::min)(static_cast<uint32>(ambient.Portals.size()), gpu::RasterMaxPortals);
 		for (uint32 i = 0; i < constants.PortalCount; ++i)
 		{
-			constants.Portals[i] = ambient.Portals[i];		}
+			constants.Portals[i] = ambient.Portals[i];
+		}
 	}
 	Shadows.Execute(Context, Scene, Settings.bShadows, Settings.bEmitters ? gpu::RasterMaxEmitters : 0u, constants);
 
@@ -280,11 +322,13 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 		memcpy(&drawConstants[2], &MipBias, sizeof(float));
 		Context.SetGraphicsRootConstants(drawConstants, 4u);
 		State.vertexBuffers = { nvrhi::VertexBufferBinding().setBuffer(Draw.VertexBuffer).setSlot(0u).setOffset(0u) };
-		State.setIndexBuffer(nvrhi::IndexBufferBinding().setBuffer(Draw.IndexBuffer).setFormat(nvrhi::Format::R32_UINT)
-			.setOffset(0u));
+		State.setIndexBuffer(
+			nvrhi::IndexBufferBinding().setBuffer(Draw.IndexBuffer).setFormat(nvrhi::Format::R32_UINT).setOffset(0u));
 		Context.SetGraphicsState(State);
-		Context.CommandList->drawIndexed(nvrhi::DrawArguments().setVertexCount(Draw.IndexCount)
-			.setStartIndexLocation(Draw.IndexOffset).setStartVertexLocation(static_cast<uint32>(Draw.VertexOffset)));
+		Context.CommandList->drawIndexed(nvrhi::DrawArguments()
+			.setVertexCount(Draw.IndexCount)
+			.setStartIndexLocation(Draw.IndexOffset)
+			.setStartVertexLocation(static_cast<uint32>(Draw.VertexOffset)));
 	};
 
 	// ---- depth prepass (opaque and alpha-tested surfaces) ----
@@ -300,11 +344,12 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 		Context.PushGraphicsPassConstants(constants);
 		// Value-initialized: the index binding's format and offset have no initializer (nvrhi.h:2786-2787), and
 		// setGraphicsState compares them (d3d12-graphics.cpp:319).
-		nvrhi::GraphicsState state{};
+		nvrhi::GraphicsState state {};
 		state.setFramebuffer(DepthFramebuffer).setViewport(nvrhi::ViewportState().addViewportAndScissorRect(viewport));
 		for (uint32 pass = 0; pass < 2u; ++pass)
 		{
-			nvrhi::IGraphicsPipeline* pipeline = Pipelines->GetGraphics(pass == 0u ? DepthPipeline : DepthMaskedPipeline);
+			nvrhi::IGraphicsPipeline* pipeline =
+				Pipelines->GetGraphics(pass == 0u ? DepthPipeline : DepthMaskedPipeline);
 			if (!pipeline)
 			{
 				continue;
@@ -312,7 +357,8 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 			state.setPipeline(pipeline);
 			for (const SSceneDraw& draw : Scene.GetDraws())
 			{
-				if (draw.bAlphaBlend || draw.bAlphaTested != (pass == 1u) || IsBoxOutsideView(viewProj, draw.BoundsMin, draw.BoundsMax))
+				if (draw.bAlphaBlend || draw.bAlphaTested != (pass == 1u)
+					|| IsBoxOutsideView(viewProj, draw.BoundsMin, draw.BoundsMax))
 				{
 					continue;
 				}
@@ -362,7 +408,7 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 	// Graphics b2 again, now with GTAO's flag and index: the version every state set below binds.
 	Context.PushGraphicsPassConstants(constants);
 
-	nvrhi::GraphicsState state{};
+	nvrhi::GraphicsState state {};
 	state.setFramebuffer(ShadeFramebuffer).setViewport(nvrhi::ViewportState().addViewportAndScissorRect(viewport));
 	for (uint32 pass = 0; pass < 2; ++pass)
 	{
@@ -388,8 +434,9 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 			// reads not.
 			if (nvrhi::IGraphicsPipeline* skyPipeline = Pipelines->GetGraphics(SkyPipeline))
 			{
-				nvrhi::GraphicsState sky{};
-				sky.setPipeline(skyPipeline).setFramebuffer(ShadeFramebuffer)
+				nvrhi::GraphicsState sky {};
+				sky.setPipeline(skyPipeline)
+					.setFramebuffer(ShadeFramebuffer)
 					.setViewport(nvrhi::ViewportState().addViewportAndScissorRect(viewport));
 				Context.SetGraphicsState(sky);
 				Context.CommandList->draw(nvrhi::DrawArguments().setVertexCount(3u));
@@ -412,7 +459,10 @@ void CRasterPreview::DrawSettingsUi ()
 	ImGui::Checkbox("Ambient occlusion (GTAO)", &Settings.bAmbientOcclusion);
 	ImGui::SliderFloat("AO radius", &Settings.AmbientOcclusionRadius, 0.1f, 4.0f, "%.2f m");
 	int debug = static_cast<int>(Settings.DebugMode);
-	const char* modes[] = { "Off", "Sun", "Emitters", "Sky", "Ambient (energy balance)", "Specular", "Diffuse", "Sun shadow", "Occlusion", "Normals" };
+	const char* modes[] = {
+		"Off", "Sun", "Emitters", "Sky", "Ambient (energy balance)", "Specular", "Diffuse", "Sun shadow", "Occlusion",
+		"Normals"
+	};
 	if (ImGui::Combo("Debug view", &debug, modes, IM_ARRAYSIZE(modes)))
 	{
 		Settings.DebugMode = static_cast<uint32>(debug);

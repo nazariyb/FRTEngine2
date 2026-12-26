@@ -20,7 +20,10 @@ using namespace frt;
 
 namespace
 {
-SDiagnostic MakeDiagnostic (FStringView Subject, FStringView Message, ESeverity Severity = ESeverity::Error,
+SDiagnostic MakeDiagnostic (
+	FStringView Subject,
+	FStringView Message,
+	ESeverity Severity = ESeverity::Error,
 	FStringLiteral Code = "META001")
 {
 	SDiagnostic diagnostic;
@@ -41,11 +44,12 @@ std::vector<FString> MessagesOf (const std::vector<SDiagnostic>& Diagnostics)
 	return messages;
 }
 
+
 class DiagnosticStoreTest : public ::testing::Test
 {
 protected:
-	void SetUp () override { log::ResetAllMinLevels(); }
-	void TearDown () override { log::ResetAllMinLevels(); }
+	virtual void SetUp () override { log::ResetAllMinLevels(); }
+	virtual void TearDown () override { log::ResetAllMinLevels(); }
 
 	// The store's echo goes here instead of stderr.
 	test::CLogCapture Capture;
@@ -58,7 +62,8 @@ protected:
 // Frozen: a packed code is stored data (build state, reports) and must never change.
 static_assert(DiagnosticCode("META001") == 0x03F7E101u);
 static_assert(DiagnosticCode("A000") == 0x00000100u);
-static_assert(DiagnosticCode("ZZZZZ255") == ((((((26u * 27u + 26u) * 27u + 26u) * 27u + 26u) * 27u + 26u) << 8u) | 255u));
+static_assert(
+	DiagnosticCode("ZZZZZ255") == ((((((26u * 27u + 26u) * 27u + 26u) * 27u + 26u) * 27u + 26u) << 8u) | 255u));
 static_assert(EncodeDiagnosticCode("BUILD003").has_value());
 
 TEST(DiagnosticCode, EveryCodeOfTheSpecRoundTrips)
@@ -90,22 +95,25 @@ TEST(DiagnosticCode, EveryCodeOfTheSpecRoundTrips)
 
 TEST(DiagnosticCode, OnlyCapitalLettersAndThreeDigitsUpTo255Pack)
 {
-	for (const FStringView text : { "", "META", "001", "META01", "META0001", "meta001", "Meta001", "ABCDEF001",
-		"META00A", "META 001", " META001", "META256", "META999", "1META001", "MÉTA001" })
+	for (const FStringView text : {
+		"", "META", "001", "META01", "META0001", "meta001", "Meta001", "ABCDEF001", "META00A", "META 001", " META001",
+		"META256", "META999", "1META001", "MÉTA001"
+	})
 	{
 		EXPECT_FALSE(EncodeDiagnosticCode(text).has_value()) << FString(text).CStr();
 	}
 	EXPECT_EQ(EncodeDiagnosticCode("A255").value_or(0u), (1u << 8u) | 255u);
-	EXPECT_EQ(EncodeDiagnosticCode("ABCDE000").value_or(0u), (((((1u * 27u + 2u) * 27u + 3u) * 27u + 4u) * 27u + 5u) << 8u));
+	EXPECT_EQ(
+		EncodeDiagnosticCode("ABCDE000").value_or(0u), (((((1u * 27u + 2u) * 27u + 3u) * 27u + 4u) * 27u + 5u) << 8u));
 }
 
 TEST(DiagnosticCode, ZeroAndInvalidValuesFormatAsNothing)
 {
 	EXPECT_FALSE(IsValidDiagnosticCode(0u));
 	EXPECT_EQ(FormatDiagnosticCode(0u), "");
-	EXPECT_FALSE(IsValidDiagnosticCode(7u));                 // a number without letters
-	EXPECT_FALSE(IsValidDiagnosticCode(27u << 8u));          // a zero base-27 digit is no letter
-	EXPECT_FALSE(IsValidDiagnosticCode(0xFFFFFFFFu));        // six letters' worth
+	EXPECT_FALSE(IsValidDiagnosticCode(7u));            // a number without letters
+	EXPECT_FALSE(IsValidDiagnosticCode(27u << 8u));     // a zero base-27 digit is no letter
+	EXPECT_FALSE(IsValidDiagnosticCode(0xFFFFFFFFu));   // six letters' worth
 	EXPECT_EQ(FormatDiagnosticCode(0xFFFFFFFFu), "");
 
 	FString text("code ");
@@ -132,17 +140,17 @@ TEST_F(DiagnosticStoreTest, KeepsEachSubjectsDiagnosticsInAppendOrder)
 	EXPECT_TRUE(store.Append(MakeDiagnostic("Content/Tree.png", "other")));
 	EXPECT_TRUE(store.Append(MakeDiagnostic("Content/Rock.png", "second", ESeverity::Warning)));
 
-	EXPECT_EQ(MessagesOf(store.Query("Content/Rock.png")), (std::vector<FString>{ "first", "second" }));
-	EXPECT_EQ(MessagesOf(store.Query("Content/Tree.png")), (std::vector<FString>{ "other" }));
+	EXPECT_EQ(MessagesOf(store.Query("Content/Rock.png")), (std::vector<FString> { "first", "second" }));
+	EXPECT_EQ(MessagesOf(store.Query("Content/Tree.png")), (std::vector<FString> { "other" }));
 	EXPECT_TRUE(store.Query("Content/Nothing.png").empty());
 	EXPECT_EQ(store.GetCount(), 3u);
 	EXPECT_EQ(store.GetCount(ESeverity::Error), 2u);
 	EXPECT_EQ(store.GetCount(ESeverity::Warning), 1u);
-	EXPECT_EQ(store.GetSubjects(), (std::vector<FString>{ "Content/Rock.png", "Content/Tree.png" }));
+	EXPECT_EQ(store.GetSubjects(), (std::vector<FString> { "Content/Rock.png", "Content/Tree.png" }));
 
 	std::vector<FString> visited;
 	store.ForEach([&visited] (const SDiagnostic& Diagnostic) { visited.push_back(Diagnostic.Message); });
-	EXPECT_EQ(visited, (std::vector<FString>{ "first", "second", "other" }));
+	EXPECT_EQ(visited, (std::vector<FString> { "first", "second", "other" }));
 }
 
 TEST_F(DiagnosticStoreTest, AnEqualDiagnosticIsStoredAndPrintedOnce)
@@ -209,8 +217,8 @@ TEST_F(DiagnosticStoreTest, ThousandsOfDiagnosticsForOneSubjectAreEachStoredOnce
 	{
 		for (uint32 i = 0u; i < count; ++i)
 		{
-			SDiagnostic diagnostic = MakeDiagnostic("Tables/Items.frt", "value out of range", ESeverity::Warning,
-				"ROW001");
+			SDiagnostic diagnostic =
+				MakeDiagnostic("Tables/Items.frt", "value out of range", ESeverity::Warning, "ROW001");
 			diagnostic.Line = i + 1u;
 			diagnostic.FieldPath = FString::Format("Rows[{}].Weight", i);
 			EXPECT_EQ(store.Append(std::move(diagnostic)), pass == 0) << i;
@@ -263,7 +271,7 @@ TEST_F(DiagnosticStoreTest, ASilencedCategoryStillStores)
 	store.Append(MakeDiagnostic("Content/Rock.png", "a warning", ESeverity::Warning));
 	store.Append(MakeDiagnostic("Content/Rock.png", "an error", ESeverity::Error));
 	EXPECT_EQ(store.GetCount(), 2u);
-	EXPECT_EQ(Capture.GetLines(), (std::vector<FString>{ "[assets] Content/Rock.png: an error\n" }));
+	EXPECT_EQ(Capture.GetLines(), (std::vector<FString> { "[assets] Content/Rock.png: an error\n" }));
 }
 
 TEST_F(DiagnosticStoreTest, ClearSubjectForgetsOneSubjectButNotTheHistory)
@@ -279,8 +287,8 @@ TEST_F(DiagnosticStoreTest, ClearSubjectForgetsOneSubjectButNotTheHistory)
 	EXPECT_GT(store.GetRevision(), revision);
 	EXPECT_TRUE(store.Query("Content/Rock.png").empty());
 	EXPECT_EQ(store.GetCount(), 1u);
-	EXPECT_EQ(store.GetSubjects(), (std::vector<FString>{ "Content/Tree.png" }));
-	EXPECT_EQ(MessagesOf(store.GetRecent()), (std::vector<FString>{ "first", "second", "other" }));
+	EXPECT_EQ(store.GetSubjects(), (std::vector<FString> { "Content/Tree.png" }));
+	EXPECT_EQ(MessagesOf(store.GetRecent()), (std::vector<FString> { "first", "second", "other" }));
 
 	// A re-check that finds the same problem reports it again: it is current again.
 	EXPECT_TRUE(store.Append(MakeDiagnostic("Content/Rock.png", "first")));
@@ -300,7 +308,7 @@ TEST_F(DiagnosticStoreTest, TheRingKeepsTheMostRecentOldestFirst)
 	{
 		store.Append(MakeDiagnostic("Content/Rock.png", FString::Format("message {}", i)));
 	}
-	EXPECT_EQ(MessagesOf(store.GetRecent()), (std::vector<FString>{ "message 2", "message 3", "message 4" }));
+	EXPECT_EQ(MessagesOf(store.GetRecent()), (std::vector<FString> { "message 2", "message 3", "message 4" }));
 	EXPECT_EQ(store.GetCount(), 5u);
 
 	CDiagnosticStore noHistory(0u);

@@ -124,6 +124,7 @@ namespace frt::graphics
 FRT_CORE_API double SetDeterministicBatchTimeoutForTest (double Seconds);
 }
 
+
 namespace frt::graphics::rhi
 {
 // Device.cpp's dev test seam (Device.h is S0b's): the next Binds binds of placed resources fail as a bind nvrhi refused (the
@@ -138,6 +139,7 @@ namespace
 constexpr double WaitSeconds = 10.0;
 constexpr uint32 InvalidSrv = graphics::rhi::InvalidDescriptorIndex;
 
+
 // The TLSF pool texture payloads live in (the engine's primary pool), the test's for its life.
 struct STlsf
 {
@@ -145,12 +147,14 @@ struct STlsf
 	STlsf () { Pool.MakeThisPrimaryInstance(); }
 };
 
+
 struct STextureWorldDesc
 {
 	test::SStreamableWorldDesc World;
 	SGpuResidencyDesc Gpu;
 	bool bDeterministic = false;
 };
+
 
 /**
  * The test world with the texture runtime the renderer sets up (M8 decision 5): frt.Texture registered in the world's type
@@ -178,10 +182,7 @@ public:
 		}
 	}
 
-	~CTextureWorld ()
-	{
-		Detach();
-	}
+	~CTextureWorld () { Detach(); }
 
 	CTextureWorld (const CTextureWorld&) = delete;
 	CTextureWorld& operator= (const CTextureWorld&) = delete;
@@ -212,7 +213,7 @@ public:
 	}
 
 	// Frames until Done holds; false after WaitSeconds.
-	bool FramesUntil (TFunctionRef<bool ()> Done)
+	bool FramesUntil (TFunctionRef<bool()> Done)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(WaitSeconds);
 		while (!Done())
@@ -232,7 +233,8 @@ public:
 	{
 		const auto complete = [&]
 		{
-			return std::all_of(Handles.begin(), Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
+			return std::all_of(
+				Handles.begin(), Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
 		};
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(WaitSeconds);
 		while (!complete())
@@ -245,7 +247,8 @@ public:
 			{
 				(void)World.Fake.CompleteAll();
 			}
-			(void)World.Get().PumpUntil([&] { return complete() || (bManual && World.Fake.GetPendingGroupCount() > 0u); }, 0.05);
+			(void)World.Get().PumpUntil(
+				[&] { return complete() || (bManual && World.Fake.GetPendingGroupCount() > 0u); }, 0.05);
 		}
 		return true;
 	}
@@ -287,7 +290,12 @@ public:
 	bool bPoolIdleAtUnregister = false;   // ... and the pool idle before ReleaseAll could clear anything
 };
 
-STextureWorldDesc Scheduled (uint64 Seed = 1u, double MaxDelayMs = 0.0, double LateFraction = 0.0, double LateDelayMs = 0.0)
+
+STextureWorldDesc Scheduled (
+	uint64 Seed = 1u,
+	double MaxDelayMs = 0.0,
+	double LateFraction = 0.0,
+	double LateDelayMs = 0.0)
 {
 	STextureWorldDesc desc;
 	desc.World.Seed = Seed;
@@ -367,9 +375,13 @@ TEST(GpuTexturePoolTest, InDeterministicModeSeededRunsPublishTheClaimOrderEveryT
 {
 	constexpr uint32 Runs = 100u;
 	// Sizes from a lone tail to two mips of their own: 2 to 4 textures a tick under a 1 MiB upload budget.
-	const std::vector<SSyntheticTexture> textures = { MakeSyntheticTexture(256u, 256u, 0u, ETextureColorSpace::Srgb, 1u), MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Normal, 2u),
-		MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Linear, 3u), MakeSyntheticTexture(128u, 128u, 0u, ETextureColorSpace::Srgb, 4u),
-		MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Srgb, 5u), MakeSyntheticTexture(200u, 300u, 0u, ETextureColorSpace::Normal, 6u),
+	const std::vector<SSyntheticTexture> textures = {
+		MakeSyntheticTexture(256u, 256u, 0u, ETextureColorSpace::Srgb, 1u),
+		MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Normal, 2u),
+		MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Linear, 3u),
+		MakeSyntheticTexture(128u, 128u, 0u, ETextureColorSpace::Srgb, 4u),
+		MakeSyntheticTexture(16u, 16u, 0u, ETextureColorSpace::Srgb, 5u),
+		MakeSyntheticTexture(200u, 300u, 0u, ETextureColorSpace::Normal, 6u),
 	};
 	// Claimed over three frames, in an order that is not the ids'.
 	const std::vector<std::vector<uint32>> claimsPerFrame = { { 3u, 0u }, { 5u, 1u, 4u }, { 2u } };
@@ -490,7 +502,8 @@ TEST(GpuTexturePoolTest, InInteractiveModeSeededRunsPublishInIssueOrderAndEachTi
 		{
 			for (size_t i = 1u; i < issued.size(); ++i)
 			{
-				EXPECT_LT(claimRankOfSrv[issued[i - 1u]], claimRankOfSrv[issued[i]]) << "a tick issues what it issues in claim order";
+				EXPECT_LT(claimRankOfSrv[issued[i - 1u]], claimRankOfSrv[issued[i]])
+					<< "a tick issues what it issues in claim order";
 			}
 		}
 		// Publication follows issue: the device's creates (issue order) and publications list the same textures in one order.
@@ -526,11 +539,16 @@ TEST(GpuTexturePoolTest, InInteractiveModeSeededRunsPublishInIssueOrderAndEachTi
 
 // ---------------- The upload budget (decision 7) ----------------
 
+
 namespace
 {
 // Claims Textures in order, waits until every one is admitted, then runs Ticks GPU ticks with no Pump between (nothing
 // reports meanwhile is fine: the creates count the issue); the creates of each tick.
-std::vector<uint32> CreatesPerTick (const std::vector<SSyntheticTexture>& Textures, uint32 UploadBudgetMB, uint32 Ticks, uint32 FailCreates = 0u)
+std::vector<uint32> CreatesPerTick (
+	const std::vector<SSyntheticTexture>& Textures,
+	uint32 UploadBudgetMB,
+	uint32 Ticks,
+	uint32 FailCreates = 0u)
 {
 	STextureWorldDesc desc = Scheduled();
 	desc.Gpu.UploadBudgetMB = UploadBudgetMB;
@@ -557,10 +575,13 @@ std::vector<uint32> CreatesPerTick (const std::vector<SSyntheticTexture>& Textur
 }
 }
 
+
 TEST(GpuTexturePoolTest, TheUploadBudgetLetsOneTextureAlwaysGoAndStopsAtTheFirstThatDoesNotFitWithoutSkippingAhead)
 {
 	// A 512x512 chain (1.33 MiB tight) is over a 1 MiB budget alone: it goes, and nothing after it in that tick.
-	EXPECT_EQ(CreatesPerTick({ MakeSyntheticTexture(512u, 512u), MakeSyntheticTexture(16u, 16u) }, 1u, 3u), (std::vector<uint32> { 1u, 1u, 0u }));
+	EXPECT_EQ(
+		CreatesPerTick({ MakeSyntheticTexture(512u, 512u), MakeSyntheticTexture(16u, 16u) }, 1u, 3u),
+		(std::vector<uint32> { 1u, 1u, 0u }));
 	// 600 KiB, 600 KiB, 1 KiB (one mip each): the second does not fit, and the third, which would, waits behind it.
 	const SSyntheticTexture c = MakeSyntheticTexture(400u, 384u, 1u);
 	const SSyntheticTexture e = MakeSyntheticTexture(16u, 16u, 1u);
@@ -574,14 +595,16 @@ TEST(GpuTexturePoolTest, AnUploadBudgetOfOneMiBIssuesOneTextureATick)
 	// 1 MiB of tight bytes each (512x512, one mip): every tick takes exactly one.
 	const SSyntheticTexture texture = MakeSyntheticTexture(512u, 512u, 1u);
 	ASSERT_EQ(texture.Plan.TightBytes, 1024u * 1024u);
-	EXPECT_EQ(CreatesPerTick({ texture, texture, texture, texture }, 1u, 5u), (std::vector<uint32> { 1u, 1u, 1u, 1u, 0u }));
+	EXPECT_EQ(
+		CreatesPerTick({ texture, texture, texture, texture }, 1u, 5u), (std::vector<uint32> { 1u, 1u, 1u, 1u, 0u }));
 }
 
 TEST(GpuTexturePoolTest, ATextureThatCannotBeCreatedFailsUnchargedAndTightBytesAreChargedNotTheFootprint)
 {
 	// The first cannot be created: it fails and is not charged, so the second still fits in the same tick.
 	const SSyntheticTexture c = MakeSyntheticTexture(400u, 384u, 1u);
-	EXPECT_EQ(CreatesPerTick({ c, c }, 1u, 2u, 1u), (std::vector<uint32> { 2u, 0u })) << "the failed create counts as a create";
+	EXPECT_EQ(CreatesPerTick({ c, c }, 1u, 2u, 1u), (std::vector<uint32> { 2u, 0u }))
+		<< "the failed create counts as a create";
 	// 65x1800, one mip: 468000 tight bytes, 921348 of footprint (rows padded from 260 to 512 bytes). Two fit 1 MiB by their
 	// tight bytes and would not by their footprints.
 	const SSyntheticTexture h = MakeSyntheticTexture(65u, 1800u, 1u);
@@ -640,7 +663,8 @@ TEST(GpuTexturePoolTest, InInteractiveModeATexturePublishesOnlyAfterItsBatchRepo
 	EXPECT_NE(world.Pool.GetSrv(slot), InvalidSrv);
 	EXPECT_TRUE(world.Pool.GetSlotState(slot).bPublished);
 	ASSERT_EQ(world.LastWaits.size(), 1u);
-	EXPECT_EQ(test::GetFakeFenceCompletedValue(world.LastWaits[0]), world.LastWaits[0].Value) << "its fence was reached";
+	EXPECT_EQ(test::GetFakeFenceCompletedValue(world.LastWaits[0]), world.LastWaits[0].Value)
+		<< "its fence was reached";
 	EXPECT_EQ(world.Device.PublishedBeforeFence, 0u);
 	EXPECT_EQ(world.Pool.TakePublishedCount(), 1u);
 	EXPECT_EQ(world.Pool.TakePublishedCount(), 0u);
@@ -678,7 +702,8 @@ TEST(GpuTexturePoolTest, InDeterministicModeABatchNotReportedInTimeIsLoggedAndCo
 
 	world.Tick();   // the first issued; the wait gives up: one line naming the bound it waited, one timeout, nothing published
 	EXPECT_EQ(CountLines(capture, TimeoutLine), 1u);
-	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 0.05 s: batch"), 1u) << "the line names the bound";
+	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 0.05 s: batch"), 1u)
+		<< "the line names the bound";
 	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u) << "what a scripted run's exit code 1 reads (decision 9)";
 	EXPECT_EQ(world.Pool.GetSrv(first), InvalidSrv);
 	EXPECT_TRUE(world.Pool.GetSlotState(first).bWritten);
@@ -714,7 +739,8 @@ TEST(GpuTexturePoolTest, InDeterministicModeABatchNotReportedInTimeIsLoggedAndCo
 	world.Tick();   // the first reported late: both published as in interactive mode, in issue order
 	EXPECT_NE(world.Pool.GetSrv(first), InvalidSrv);
 	EXPECT_NE(world.Pool.GetSrv(second), InvalidSrv);
-	EXPECT_EQ(PublishedSrvs(world.Device), (std::vector<uint32> { world.Pool.GetSrv(first), world.Pool.GetSrv(second) }));
+	EXPECT_EQ(
+		PublishedSrvs(world.Device), (std::vector<uint32> { world.Pool.GetSrv(first), world.Pool.GetSrv(second) }));
 	EXPECT_EQ(world.Device.PublishedBeforeFence, 0u);
 	EXPECT_TRUE(world.Pool.IsIdle());
 	const STexturePoolStats stats = world.Pool.GetStats();
@@ -783,16 +809,22 @@ TEST(GpuTexturePoolTest, AClaimReleasedToCachedStaysResidentAndTrimPoolReleasesI
 	// The version change: the new texture claimed, the superseded one released - Cached, still resident.
 	CStreamableHandle hb = world.Claim(b);
 	ha.Release();
-	ASSERT_TRUE(world.FramesUntil([&] { return world.Pool.IsIdle() && hb.IsComplete() && world.World.StateOf(slot) == EAssetState::Cached; }));
+	ASSERT_TRUE(world.FramesUntil([&]
+	{
+		return world.Pool.IsIdle() && hb.IsComplete() && world.World.StateOf(slot) == EAssetState::Cached;
+	}));
 	EXPECT_EQ(world.Pool.GetSrv(slot), srv) << "a Cached texture stays resident";
-	EXPECT_EQ(world.Pool.GetResidencyEpoch(), published + 1u) << "b's publication moved it; a's release to Cached did not";
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), published + 1u)
+		<< "b's publication moved it; a's release to Cached did not";
 
 	const size_t before = world.Device.Ops.size();
-	const uint64 freed = test::CStreamableTestAccess::Engine(world.World.Get()).TrimPool(world.Pool, ~0ull, ETrimReason::Budget);
+	const uint64 freed =
+		test::CStreamableTestAccess::Engine(world.World.Get()).TrimPool(world.Pool, ~0ull, ETrimReason::Budget);
 	EXPECT_EQ(freed, texture.Plan.FootprintBytes);
 	EXPECT_EQ(world.Pool.GetSrv(slot), InvalidSrv) << "gone at once";
 	EXPECT_FALSE(assets::detail::FindResident(a).IsValid());
-	EXPECT_EQ(world.Pool.GetResidentBytes(), world.Pool.GetSlotState(hb.GetSlot()).Bytes) << "its charge dropped at once";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), world.Pool.GetSlotState(hb.GetSlot()).Bytes)
+		<< "its charge dropped at once";
 	EXPECT_EQ(world.Pool.GetResidencyEpoch(), published + 2u) << "a published resource's removal moves it";
 	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Release), 0u) << "the resource goes in the next tick";
 	world.Tick();
@@ -813,15 +845,22 @@ TEST(GpuTexturePoolTest, UnderASmallBudgetTheManagerEvictsCachedTexturesInOrderA
 	const SSyntheticTexture big = MakeSyntheticTexture(256u, 256u, 0u, ETextureColorSpace::Srgb, 41u);
 	const SSyntheticTexture mid = MakeSyntheticTexture(128u, 128u, 0u, ETextureColorSpace::Srgb, 42u);
 	const SSyntheticTexture smallTexture = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 43u);
-	const SAssetId64 c = world.Add(1u, big);     // released first: the oldest
+	const SAssetId64 c = world.Add(1u, big);   // released first: the oldest
 	const SAssetId64 a = world.Add(2u, mid);
 	const SAssetId64 b = world.Add(3u, smallTexture);
-	const SAssetId64 d = world.Add(4u, big);     // the new claim
+	const SAssetId64 d = world.Add(4u, big);   // the new claim
 	CStreamableHandle hc = world.Claim(c);
 	CStreamableHandle ha = world.Claim(a);
 	CStreamableHandle hb = world.Claim(b);
-	ASSERT_TRUE(world.FramesUntil([&] { return world.Pool.IsIdle() && hc.IsComplete() && ha.IsComplete() && hb.IsComplete(); }));
-	const std::map<uint32, SAssetId64> idOfSrv = { { world.SrvOf(hc), c }, { world.SrvOf(ha), a }, { world.SrvOf(hb), b } };
+	ASSERT_TRUE(world.FramesUntil([&]
+	{
+		return world.Pool.IsIdle() && hc.IsComplete() && ha.IsComplete() && hb.IsComplete();
+	}));
+	const std::map<uint32, SAssetId64> idOfSrv = {
+		{ world.SrvOf(hc), c },
+		{ world.SrvOf(ha), a },
+		{ world.SrvOf(hb), b }
+	};
 	// The models stop drawing and their material entries release their claims, at different frames (decision 12 (b)).
 	hc.Release();
 	world.Frame();
@@ -885,6 +924,7 @@ TEST(GpuTexturePoolTest, UnderASmallBudgetTheManagerEvictsCachedTexturesInOrderA
 #endif
 }
 
+
 namespace
 {
 // Forwards to the pool and records, for every bulk block admitted, where it is and its live serial (decision 3's check
@@ -892,7 +932,10 @@ namespace
 class CBlockWatch final : public ITexturePool
 {
 public:
-	explicit CBlockWatch (CGpuTexturePool& InPool) : Pool(InPool) {}
+	explicit CBlockWatch (CGpuTexturePool& InPool)
+		: Pool(InPool)
+	{}
+
 
 	struct SBlock
 	{
@@ -901,28 +944,42 @@ public:
 		uint64 Serial = 0u;
 	};
 
-	FStringLiteral GetName () const override { return Pool.GetName(); }
-	uint64 GetBudgetBytes () const override { return Pool.GetBudgetBytes(); }
-	uint64 GetResidentBytes () const override { return Pool.GetResidentBytes(); }
-	void TickCpu (const SResidencyContext& Context) override { Pool.TickCpu(Context); }
-	void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) override { Pool.TickGpu(Context, Render); }
-	uint64 Trim (uint64 Bytes, ETrimReason Reason) override { return Pool.Trim(Bytes, Reason); }
-	bool IsIdle () const override { return Pool.IsIdle(); }
-	void Admit (HAsset Owner, SIssueOrder Order, const graphics::STexture& Desc, std::span<const SCookedTextureMip> Mips,
+
+	virtual FStringLiteral GetName () const override { return Pool.GetName(); }
+	virtual uint64 GetBudgetBytes () const override { return Pool.GetBudgetBytes(); }
+	virtual uint64 GetResidentBytes () const override { return Pool.GetResidentBytes(); }
+	virtual void TickCpu (const SResidencyContext& Context) override { Pool.TickCpu(Context); }
+
+	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) override
+	{
+		Pool.TickGpu(Context, Render);
+	}
+
+	virtual uint64 Trim (uint64 Bytes, ETrimReason Reason) override { return Pool.Trim(Bytes, Reason); }
+	virtual bool IsIdle () const override { return Pool.IsIdle(); }
+
+	virtual void Admit (
+		HAsset Owner,
+		SIssueOrder Order,
+		const graphics::STexture& Desc,
+		std::span<const SCookedTextureMip> Mips,
 		std::vector<SAssetHeapBlock>&& Bulk) override
 	{
 		for (const SAssetHeapBlock& block : Bulk)
 		{
-			Blocks.push_back(SBlock { block.GetData(), block.GetSize(), CAssetHeap::GetLiveSerial(block.GetData(), block.GetSize()) });
+			Blocks.push_back(SBlock {
+				block.GetData(), block.GetSize(), CAssetHeap::GetLiveSerial(block.GetData(), block.GetSize())
+			});
 		}
 		++Admits;
 		Pool.Admit(Owner, Order, Desc, Mips, std::move(Bulk));
 	}
-	void Remove (HAsset Owner) override { Pool.Remove(Owner); }
-	void CancelReplacement (HAsset Owner) override { Pool.CancelReplacement(Owner); }
-	bool IsCopyCurrent (HAsset Owner) const override { return Pool.IsCopyCurrent(Owner); }
-	STexturePoolSlotState GetSlotState (HAsset Owner) const override { return Pool.GetSlotState(Owner); }
-	STexturePoolStats GetStats () const override { return Pool.GetStats(); }
+
+	virtual void Remove (HAsset Owner) override { Pool.Remove(Owner); }
+	virtual void CancelReplacement (HAsset Owner) override { Pool.CancelReplacement(Owner); }
+	virtual bool IsCopyCurrent (HAsset Owner) const override { return Pool.IsCopyCurrent(Owner); }
+	virtual STexturePoolSlotState GetSlotState (HAsset Owner) const override { return Pool.GetSlotState(Owner); }
+	virtual STexturePoolStats GetStats () const override { return Pool.GetStats(); }
 
 	[[nodiscard]] uint32 CountLive () const
 	{
@@ -939,6 +996,7 @@ public:
 	uint32 Admits = 0u;   // every Admit, a reload's shadow's included (each finalized texture's)
 };
 }
+
 
 TEST(GpuTexturePoolTest, AfterPublicationATexturesBulkBlocksAreFreedAndTheStagingFigureReturnsToZero)
 {
@@ -1134,7 +1192,8 @@ TEST(GpuTexturePoolTest, AfterADetachDrainThatTimedOutALateReportReleasesTheText
 	world.Installed.emplace(world.Pool);
 	world.Frame();
 	world.Frame();
-	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u) << "a texture whose owner went never publishes";
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u)
+		<< "a texture whose owner went never publishes";
 	EXPECT_EQ(world.Device.GetLiveCount(), 0u) << "its resource released once its write reported";
 	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
 	EXPECT_EQ(world.Device.Violations, 0u);
@@ -1149,6 +1208,7 @@ TEST(GpuTexturePoolTest, AfterADetachDrainThatTimedOutALateReportReleasesTheText
 
 
 // ---------------- Reloads (decision 19) ----------------
+
 
 namespace
 {
@@ -1180,6 +1240,7 @@ void CompleteGroups (CFakeIoBackend& Fake, uint64 First, uint64 End, bool bAllBu
 	}
 }
 }
+
 
 TEST(GpuTexturePoolTest, AReloadKeepsTheOldTexturePublishedUntilTheNewOnePublishesThenReleasesIt)
 {
@@ -1320,7 +1381,7 @@ TEST(GpuTexturePoolTest, AReplacementSupersededWhileItsWriteIsInFlightLeavesTheO
 	world.World.Pump();
 	EXPECT_EQ(world.Pool.GetSrv(slot), srv) << "the old texture still published";
 	(void)world.World.Fake.CompleteAll();   // v2's write reports: it is dropped, never published
-	world.Tick();   // v2's resource released, v3 issued
+	world.Tick();                           // v2's resource released, v3 issued
 	(void)world.World.Fake.CompleteAll();
 	world.Tick();
 	EXPECT_NE(world.Pool.GetSrv(slot), srv);
@@ -1362,7 +1423,8 @@ TEST(GpuTexturePoolTest, AShadowFreedUnswappedBeforeItsOwnersTextureWasIssuedLea
 	const size_t before = world.Device.Ops.size();
 	world.Tick();   // the queue's head is issued
 	ASSERT_EQ(CreatesSince(world.Device, before), 1u);
-	EXPECT_EQ(world.Device.Textures.back().Gpu->Width, 64u) << "the owner's own texture (v1), which its payload describes, never the freed shadow's (v2)";
+	EXPECT_EQ(world.Device.Textures.back().Gpu->Width, 64u)
+		<< "the owner's own texture (v1), which its payload describes, never the freed shadow's (v2)";
 
 	// v3 then loads, swaps in and replaces it.
 	ASSERT_TRUE(world.FramesUntil([&]
@@ -1434,7 +1496,8 @@ TEST(GpuTexturePoolTest, AnOwnersFailedWriteKeepsItsReplacementPendingSoAShadowF
 	world.World.Pump();
 	world.Tick();
 	const uint32 srv = world.Pool.GetSrv(slot);
-	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u) << "v2 never publishes: the owner's texture is still v1, which failed";
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u)
+		<< "v2 never publishes: the owner's texture is still v1, which failed";
 #if FRT_WITH_DEV_TOOLS
 	const CFakeTextureDevice::STexture* const checker = world.Device.FindBySrv(srv);
 	ASSERT_NE(checker, nullptr);
@@ -1466,6 +1529,7 @@ TEST(GpuTexturePoolTest, AnOwnersFailedWriteKeepsItsReplacementPendingSoAShadowF
 	world.Installed.emplace(world.Pool);
 }
 
+
 namespace
 {
 // One frame at least (a change the catalog lists drains in a full Pump, which IsIdle does not see), then frames, every
@@ -1487,6 +1551,7 @@ uint32 ShownWidth (const CTextureWorld& World, HAsset Slot)
 	return shown != nullptr && shown->Name != FString(CheckerName) && shown->Gpu != nullptr ? shown->Gpu->Width : 0u;
 }
 }
+
 
 // M9a amendment G4's reload cutoff over a GPU pool (IResidencyPool::IsCopyCurrent): a reload whose replacement's write
 // failed leaves the old texture shown under the new payload (decision 19); a rebuild of those same bytes is then not cut
@@ -1557,7 +1622,9 @@ TEST(GpuTexturePoolTest, ARebuildOfTheSameBytesRetriesAReplacementWhoseWriteFail
 // The same cutoff when a reload's replacement superseded the pending write of the payload swapped in before it and its
 // shadow was then freed unswapped (decision 19's cancel): the texture shown is the one before both, so a rebuild of the
 // swapped-in payload's bytes is not cut off and publishes them.
-TEST(GpuTexturePoolTest, ARebuildOfTheSameBytesIsNotCutOffAfterTheirPendingWriteWasSupersededAndTheSupersedingReplacementCancelled)
+TEST(
+	GpuTexturePoolTest,
+	ARebuildOfTheSameBytesIsNotCutOffAfterTheirPendingWriteWasSupersededAndTheSupersedingReplacementCancelled)
 {
 	CTextureWorld world(ManualDevWorld());
 	CBlockWatch watch(world.Pool);
@@ -1708,7 +1775,10 @@ TEST(GpuTexturePoolTest, InDeterministicModeAReplacementHeldForItsSwapHoldsLater
 	const SAssetId64 idB = world.Add(2u, later);
 	std::vector<CStreamableHandle> handles;
 	handles.push_back(world.Claim(idA));
-	ASSERT_TRUE(world.FramesUntil([&] { return handles[0].IsComplete() && world.Pool.IsIdle() && world.World.Get().IsIdle(); }));
+	ASSERT_TRUE(world.FramesUntil([&]
+	{
+		return handles[0].IsComplete() && world.Pool.IsIdle() && world.World.Get().IsIdle();
+	}));
 	const HAsset slotA = handles[0].GetSlot();
 	ASSERT_EQ(ShownWidth(world, slotA), 64u);
 	const uint32 version = assets::detail::GetContentVersion(slotA);
@@ -1738,7 +1808,9 @@ TEST(GpuTexturePoolTest, InDeterministicModeAReplacementHeldForItsSwapHoldsLater
 	EXPECT_EQ(ShownWidth(world, slotA), 128u);
 	const std::vector<uint32> published = PublishedSrvs(world.Device);
 	ASSERT_GE(published.size(), 3u);
-	EXPECT_EQ(std::vector<uint32>(published.end() - 2, published.end()), (std::vector<uint32> { world.Pool.GetSrv(slotA), world.Pool.GetSrv(slotB) }))
+	EXPECT_EQ(
+		std::vector<uint32>(published.end() - 2, published.end()),
+		(std::vector<uint32> { world.Pool.GetSrv(slotA), world.Pool.GetSrv(slotB) }))
 		<< "A's replacement, then B: the claim order";
 	const STexturePoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.ClaimOrderBreaks, 0u) << "required 0 in deterministic mode";
@@ -2008,7 +2080,8 @@ TEST(GpuTexturePoolTest, ATextureWhoseLoadFailedBeforeThePoolSawItAnswersTheChec
 	world.Frame();
 	EXPECT_EQ(CountLines(capture, FRT_WITH_DEV_TOOLS ? "LOAD001" : "LOAD003"), 1u);
 	EXPECT_EQ(CountLines(capture, "no cooked container"), 1u) << "Decode refused it";
-	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 0u) << "nothing admitted, nothing asked: nothing made";
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 0u)
+		<< "nothing admitted, nothing asked: nothing made";
 	const STexturePoolSlotState state = world.Pool.GetSlotState(a);
 	EXPECT_FALSE(state.bFailed || state.bQueued || state.bWritten || state.bPublished) << "the pool never admitted it";
 
@@ -2065,7 +2138,8 @@ TEST(GpuTexturePoolTest, ARefusedWriteFailsItsTextureAndATooLargeOneNamesIoStagi
 	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
 	EXPECT_EQ(CountLines(capture, "the I/O backend refused its GPU write"), 1u);
 	EXPECT_EQ(CountLines(capture, "[Assets] IoStagingMB must be at least 16"), 1u);
-	EXPECT_EQ(CountLines(capture, "a 255920-byte write, more than the 65536 bytes"), 1u) << "the line names the write's size";
+	EXPECT_EQ(CountLines(capture, "a 255920-byte write, more than the 65536 bytes"), 1u)
+		<< "the line names the write's size";
 	EXPECT_NE(world.SrvOf(handles[1]), InvalidSrv) << "a write that fits goes";
 	world.World.Handles = std::move(handles);
 	world.Detach();
@@ -2102,9 +2176,11 @@ TEST(GpuTexturePoolTest, TheMeanColourIsWhiteUntilPublishedAndANullHandleAnswers
 
 // ---------------- Placement (M9a decisions 24, 28, 29; piece H9) ----------------
 
+
 namespace
 {
 constexpr uint8 StaleByte = 0xCDu;
+
 
 /**
  * The fake device's textures as placed ones are (placed memory is not zeroed, port R15): every subresource of a texture is
@@ -2119,10 +2195,9 @@ public:
 	CPlacedTextureDevice (CFakeTextureDevice& InInner, std::vector<const SSyntheticTexture*> InExpected)
 		: Inner(InInner)
 		, Expected(std::move(InExpected))
-	{
-	}
+	{}
 
-	graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
+	virtual graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
 	{
 		const graphics::STextureGpu gpu = Inner.Create(Desc);
 		if (gpu.Index < Inner.Textures.size() && Inner.Textures[gpu.Index].Gpu)
@@ -2135,12 +2210,16 @@ public:
 		return gpu;
 	}
 
-	void Publish (graphics::STextureGpu Texture, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+	virtual void Publish (
+		graphics::STextureGpu Texture,
+		const platform::SNativeFence& Fence,
+		graphics::CRenderContext& Render) override
 	{
 		if (Texture.Index < Inner.Textures.size() && Inner.Textures[Texture.Index].Gpu)
 		{
 			const test::CFakeGpuTexture& gpu = *Inner.Textures[Texture.Index].Gpu;
-			const auto expected = std::find_if(Expected.begin(), Expected.end(), [&] (const SSyntheticTexture* Candidate)
+			const auto expected = std::find_if(
+				Expected.begin(), Expected.end(), [&] (const SSyntheticTexture* Candidate)
 			{
 				return Candidate->Plan.Mips[0].Width == gpu.Width && Candidate->Plan.Mips[0].Height == gpu.Height;
 			});
@@ -2156,10 +2235,7 @@ public:
 		Inner.Publish(Texture, Fence, Render);
 	}
 
-	void Release (graphics::STextureGpu Texture) override
-	{
-		Inner.Release(Texture);
-	}
+	virtual void Release (graphics::STextureGpu Texture) override { Inner.Release(Texture); }
 
 	CFakeTextureDevice& Inner;
 	std::vector<const SSyntheticTexture*> Expected;
@@ -2167,6 +2243,7 @@ public:
 	uint32 Stale = 0u;     // ... of which did not hold the cooked bytes
 };
 }
+
 
 TEST(GpuTexturePoolTest, EverySubresourceOfAPlacedTextureReceivesAWriteInItsGroupBeforePublication)
 {
@@ -2187,7 +2264,8 @@ TEST(GpuTexturePoolTest, EverySubresourceOfAPlacedTextureReceivesAWriteInItsGrou
 	handles.push_back(world.Claim(world.Add(2u, tail)));
 	ASSERT_TRUE(world.FramesUntil([&] { return world.Pool.IsIdle() && world.World.Get().IsIdle(); }));
 	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 2u);
-	EXPECT_EQ(placed->Checked, banded.Plan.MipCount + tail.Plan.MipCount) << "every subresource of both textures checked";
+	EXPECT_EQ(placed->Checked, banded.Plan.MipCount + tail.Plan.MipCount)
+		<< "every subresource of both textures checked";
 	EXPECT_EQ(placed->Stale, 0u) << "a subresource was published before its write landed";
 	EXPECT_EQ(world.Device.PublishedBeforeFence, 0u);
 	world.World.Handles = std::move(handles);
@@ -2210,9 +2288,10 @@ TEST(GpuTexturePoolTest, TheBudgetIsComputeGpuPoolBudgetsTextureShareWithNoFigur
 	for (const SGpuResidencyDesc& gpu : variants)
 	{
 		world.Pool.Attach(world.World.Engine().GetIoDispatcher(), gpu);
-		const uint64 total = gpu.DeterministicGpuBudgetMB > gpu.IoStagingMB ? gpu.DeterministicGpuBudgetMB - gpu.IoStagingMB : 0u;
-		const uint64 m8 = static_cast<uint64>(std::llround(std::max(static_cast<double>(total) * 1024.0 * static_cast<double>(gpu.GpuTextureShare),
-			0.0))) * 1024u;
+		const uint64 total =
+			gpu.DeterministicGpuBudgetMB > gpu.IoStagingMB ? gpu.DeterministicGpuBudgetMB - gpu.IoStagingMB : 0u;
+		const uint64 m8 = static_cast<uint64>(std::llround(std::max(
+			static_cast<double>(total) * 1024.0 * static_cast<double>(gpu.GpuTextureShare), 0.0))) * 1024u;
 		EXPECT_EQ(world.Pool.GetBudgetBytes(), ComputeGpuPoolBudgets(gpu).Textures) << gpu.GpuTextureShare;
 		EXPECT_EQ(world.Pool.GetBudgetBytes(), m8) << "M8's figure moved, share " << gpu.GpuTextureShare;
 	}
@@ -2227,10 +2306,11 @@ namespace
 class CNoChunkSource final : public IChunkSource
 {
 public:
-	bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
-	bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
-	uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
+	virtual bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
+	virtual bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
+	virtual uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
 };
+
 
 /**
  * An I/O backend that takes every batch and reports none until ReportAll (an I/O thread that never reported, made certain):
@@ -2240,8 +2320,9 @@ public:
 class CSilentIo final : public platform::IIoBackend
 {
 public:
-	[[nodiscard]] FStringView GetName () const noexcept override { return "Silent"; }
-	platform::HIoFile OpenFile (FStringView /*Path*/, FString* OutError = nullptr) override
+	[[nodiscard]] virtual FStringView GetName () const noexcept override { return "Silent"; }
+
+	virtual platform::HIoFile OpenFile (FStringView /*Path*/, FString* OutError = nullptr) override
 	{
 		if (OutError != nullptr)
 		{
@@ -2249,13 +2330,22 @@ public:
 		}
 		return {};
 	}
-	void CloseFile (platform::HIoFile /*File*/) override {}
-	void AttachGpuDevice (void* /*NativeDevice*/) override {}
-	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
-	bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
-	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
 
-	platform::HIoBatch Issue (std::span<const platform::SIoRead> /*Reads*/, std::span<const uint32> GroupEnds, platform::EIoPriority /*Priority*/,
+	virtual void CloseFile (platform::HIoFile /*File*/) override {}
+	virtual void AttachGpuDevice (void* /*NativeDevice*/) override {}
+	virtual void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+
+	virtual bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override
+	{
+		return false;
+	}
+
+	[[nodiscard]] virtual platform::SIoBackendStats GetStats () const override { return {}; }
+
+	virtual platform::HIoBatch Issue (
+		std::span<const platform::SIoRead> /*Reads*/,
+		std::span<const uint32> GroupEnds,
+		platform::EIoPriority /*Priority*/,
 		platform::IIoCompletionSink& Sink) override
 	{
 		SHeld& held = Held.emplace_back();
@@ -2291,9 +2381,11 @@ private:
 		uint32 Groups = 0u;
 	};
 
+
 	std::vector<SHeld> Held;
 	uint64 NextBatch = 0u;
 };
+
 
 /**
  * A CDevice over a WARP backend, driven as the renderer drives it: frames with a fence value each (BeginFrame, the frame's
@@ -2310,10 +2402,7 @@ public:
 		Device.BeginFrame(NextValue);
 	}
 
-	~CWarpRig ()
-	{
-		Shutdown();
-	}
+	~CWarpRig () { Shutdown(); }
 
 	CWarpRig (const CWarpRig&) = delete;
 	CWarpRig& operator= (const CWarpRig&) = delete;
@@ -2372,9 +2461,15 @@ public:
 	bool bShutDown = false;
 };
 
+
 // Texture as frt.Texture's Finalize admits it (TextureType.cpp): the payload's fields from its cooked header, its mip table,
 // its bulk chunks as blocks of Heap.
-void AdmitSynthetic (CGpuTexturePool& Pool, HAsset Owner, uint64 Order, const SSyntheticTexture& Texture, CAssetHeap& Heap)
+void AdmitSynthetic (
+	CGpuTexturePool& Pool,
+	HAsset Owner,
+	uint64 Order,
+	const SSyntheticTexture& Texture,
+	CAssetHeap& Heap)
 {
 	graphics::STexture desc;
 	desc.Width = Texture.Cooked.Width;
@@ -2387,7 +2482,8 @@ void AdmitSynthetic (CGpuTexturePool& Pool, HAsset Owner, uint64 Order, const SS
 	std::vector<SAssetHeapBlock> bulk;
 	for (size_t i = 1u; i < Texture.Chunks.size(); ++i)
 	{
-		SAssetHeapBlock block = Heap.Allocate(Texture.Chunks[i].size(), 64u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+		SAssetHeapBlock block =
+			Heap.Allocate(Texture.Chunks[i].size(), 64u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 		ASSERT_TRUE(block.IsValid());
 		std::memcpy(block.GetData(), Texture.Chunks[i].data(), Texture.Chunks[i].size());
 		bulk.push_back(std::move(block));
@@ -2409,6 +2505,7 @@ std::vector<FString> ErrorLines (const test::CLogCapture& Capture)
 	return errors;
 }
 }
+
 
 TEST(GpuTexturePoolTest, OnWarpATextureTheDeviceCannotCreateFailsInOneLineThatSaysWhy)
 {
@@ -2450,9 +2547,12 @@ TEST(GpuTexturePoolTest, OnWarpATextureTheDeviceCannotCreateFailsInOneLineThatSa
 				}
 				EXPECT_EQ(errors.size(), 1u) << "one failed texture, one line:\n" << all.CStr();
 				const FString line = !errors.empty() ? errors.back() : FString();
-				EXPECT_TRUE(line.View().StartsWith(FString::Format("[assets] {} texture ", FormatDiagnosticCode(Load001)).View())) << line.CStr();
-				EXPECT_TRUE(line.Contains("its GPU texture could not be created: a creation made to fail after its bind")) << "the device's reason: "
+				EXPECT_TRUE(line.View().StartsWith(
+					FString::Format("[assets] {} texture ", FormatDiagnosticCode(Load001)).View()))
 					<< line.CStr();
+				EXPECT_TRUE(
+					line.Contains("its GPU texture could not be created: a creation made to fail after its bind"))
+					<< "the device's reason: " << line.CStr();
 				EXPECT_TRUE(pool.GetSlotState(owner).bFailed);
 				EXPECT_EQ(pool.GetStats().Failed, 1u);
 				EXPECT_EQ(io.GetHeldCount(), 0u) << "no write for a texture never made";
@@ -2461,7 +2561,8 @@ TEST(GpuTexturePoolTest, OnWarpATextureTheDeviceCannotCreateFailsInOneLineThatSa
 				EXPECT_TRUE(pool.DrainForDetach(1.0));
 				pool.ReleaseAll();
 				rig.Frame([] (graphics::CRenderContext&) {});
-				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 0u) << "the failed texture's range came back as its creation threw";
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 0u)
+					<< "the failed texture's range came back as its creation threw";
 				pool.Shutdown();
 			}
 			dispatcher.DrainForBarrier();
@@ -2516,11 +2617,13 @@ TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTe
 			}
 			rig.Frame([] (graphics::CRenderContext&) {});
 			rig.Frame([] (graphics::CRenderContext&) {});
-			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 1u) << "the texture the leaked batch writes was released: its range came back";
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 1u)
+				<< "the texture the leaked batch writes was released: its range came back";
 			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
 			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
 			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
-			EXPECT_NE(heap->GetTotal().Blocks, 0u) << "the unreported batch's bulk blocks stay while the backend may read them";
+			EXPECT_NE(heap->GetTotal().Blocks, 0u)
+				<< "the unreported batch's bulk blocks stay while the backend may read them";
 
 			// The I/O thread reports at last: into the batch the pool kept for it, which lets its bulk blocks go.
 			EXPECT_EQ(io.ReportAll(), 1u);
@@ -2570,10 +2673,17 @@ TEST(GpuTexturePoolTest, OnWarpAnAbandonedTextureIsHeldForTheProcessPastTheDevic
 		CWarpRig rig(*backend);
 		graphics::rhi::CGpuHeapAllocator& allocator = rig.Device.CreateHeapAllocator("AbandonProbe");
 		nvrhi::TextureDesc desc;
-		desc.setWidth(Size).setHeight(Size).setMipLevels(1u).setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
-			.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("/WarpTest/Abandoned.texture");
+		desc.setWidth(Size)
+			.setHeight(Size)
+			.setMipLevels(1u)
+			.setFormat(nvrhi::Format::RGBA8_UNORM)
+			.setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::Common)
+			.setKeepInitialState(false)
+			.setDebugName("/WarpTest/Abandoned.texture");
 		desc.isShaderResource = true;
-		graphics::rhi::SGpuTexture texture = rig.Device.CreateTexture(desc, graphics::rhi::STextureViews { nvrhi::Format::SRGBA8_UNORM },
+		graphics::rhi::SGpuTexture texture = rig.Device.CreateTexture(
+			desc, graphics::rhi::STextureViews { nvrhi::Format::SRGBA8_UNORM },
 			graphics::rhi::SGpuPlacement { &allocator });
 		ASSERT_TRUE(texture.IsValid());
 		ASSERT_TRUE(texture.Placed.IsValid());
@@ -2587,7 +2697,8 @@ TEST(GpuTexturePoolTest, OnWarpAnAbandonedTextureIsHeldForTheProcessPastTheDevic
 		rig.Shutdown();
 	}
 	ASSERT_TRUE(probe);
-	EXPECT_EQ(probe->GetRefCount(), 2u) << "the probe's reference and the process's: the abandoned texture would have gone without the probe";
+	EXPECT_EQ(probe->GetRefCount(), 2u)
+		<< "the probe's reference and the process's: the abandoned texture would have gone without the probe";
 	uint32 width = 0u;
 	uint32 height = 0u;
 	uint32 mips = 0u;

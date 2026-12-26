@@ -17,9 +17,10 @@ namespace
 struct SLine
 {
 	FStringView Text;
-	uint32 Next = 0u;      // where the line after it starts
+	uint32 Next = 0u;   // where the line after it starts
 	bool bLoneCr = false;
 };
+
 
 [[nodiscard]] SLine ReadLine (FStringView Bytes, uint32 Start) noexcept
 {
@@ -183,7 +184,8 @@ constexpr FStringLiteral RowIdModeKey = "$rowIdMode";
 	for (const auto& key : Keys)
 	{
 		const FStringView name(key.Key);
-		if (Line.StartsWith(name) && Line.Len() > name.Len() && (Line[name.Len()] == ':' || Line[name.Len()] == ' ' || Line[name.Len()] == '\t'))
+		if (Line.StartsWith(name) && Line.Len() > name.Len()
+			&& (Line[name.Len()] == ':' || Line[name.Len()] == ' ' || Line[name.Len()] == '\t'))
 		{
 			OutKey = name;
 			return key.Kind;
@@ -258,24 +260,33 @@ constexpr FStringLiteral RowIdModeKey = "$rowIdMode";
 	}
 	switch (Line[position])
 	{
-	case '"': case '\'':
-	{
-		const std::optional<uint32> end = SkipQuoted(Line, position);
-		if (!end)
+		case '"':
+		case '\'':
 		{
-			return false;
+			const std::optional<uint32> end = SkipQuoted(Line, position);
+			if (!end)
+			{
+				return false;
+			}
+			position = *end;
+			while (position < length && Line[position] == ' ')
+			{
+				++position;
+			}
+			return position == length || (Line[position] == '#' && Line[position - 1u] == ' ');
 		}
-		position = *end;
-		while (position < length && Line[position] == ' ')
-		{
-			++position;
-		}
-		return position == length || (Line[position] == '#' && Line[position - 1u] == ' ');
-	}
-	case '[': case '{': case '|': case '>': case '&': case '*': case '!': case '%': case '@': case '`': case '\t':
-		return false;
-	default:
-		return true;   // a plain scalar: it ends at the line end or at a comment, and nothing in it starts another key
+		case '[':
+		case '{':
+		case '|':
+		case '>':
+		case '&':
+		case '*':
+		case '!':
+		case '%':
+		case '@':
+		case '`':
+		case '\t': return false;
+		default: return true;   // a plain scalar: it ends at the line end or at a comment, and nothing in it starts another key
 	}
 }
 }
@@ -351,30 +362,29 @@ SDocumentHeader ScanDocumentHeader (FStringView Bytes) noexcept
 		bKindSeen = true;
 		switch (kind)
 		{
-		case ERoutingKey::Version:
-		case ERoutingKey::RowVersion:
-		{
-			// 0 stands for "no such key" in the header, and no version is 0: the full parse reports it.
-			const std::optional<uint32> version = ReadVersion(*value);
-			if (!version || *version == 0u)
+			case ERoutingKey::Version:
+			case ERoutingKey::RowVersion:
 			{
-				header.bComplete = false;
-				return header;
+				// 0 stands for "no such key" in the header, and no version is 0: the full parse reports it.
+				const std::optional<uint32> version = ReadVersion(*value);
+				if (!version || *version == 0u)
+				{
+					header.bComplete = false;
+					return header;
+				}
+				(kind == ERoutingKey::Version ? header.Version : header.RowVersion) = *version;
+				break;
 			}
-			(kind == ERoutingKey::Version ? header.Version : header.RowVersion) = *version;
-			break;
-		}
-		case ERoutingKey::RowType:
-		case ERoutingKey::RowIdMode:
-			if (!IsHeaderName(*value))
-			{
-				header.bComplete = false;
-				return header;
-			}
-			(kind == ERoutingKey::RowType ? header.RowType : header.RowIdMode) = *value;
-			break;
-		case ERoutingKey::None:
-			break;
+			case ERoutingKey::RowType:
+			case ERoutingKey::RowIdMode:
+				if (!IsHeaderName(*value))
+				{
+					header.bComplete = false;
+					return header;
+				}
+				(kind == ERoutingKey::RowType ? header.RowType : header.RowIdMode) = *value;
+				break;
+			case ERoutingKey::None: break;
 		}
 		line = next;
 	}

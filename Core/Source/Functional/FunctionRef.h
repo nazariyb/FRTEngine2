@@ -14,6 +14,7 @@ namespace frt
 template <typename TSignature>
 class TFunctionRef;
 
+
 /**
  * A callable passed down a call and not kept: a visitor (ForEachDiagnostic), a predicate (PumpUntil),
  * a comparison. Two pointers, no allocation, no ownership (llvm::function_ref, UE's TFunctionRef;
@@ -35,11 +36,12 @@ class TFunctionRef;
  * so a mutable lambda passed in keeps its state changes.
  */
 template <typename TRet, typename... TArgs>
-class TFunctionRef<TRet (TArgs...)>
+class TFunctionRef<TRet(TArgs...)>
 {
 public:
 	template <typename F>
-		requires (!std::is_same_v<std::remove_cvref_t<F>, TFunctionRef>
+		requires (
+			!std::is_same_v<std::remove_cvref_t<F>, TFunctionRef>
 			&& std::is_invocable_r_v<TRet, std::remove_reference_t<F>&, TArgs...>)
 	TFunctionRef (F&& Callable FRT_LIFETIMEBOUND) noexcept
 	{
@@ -69,25 +71,23 @@ public:
 	// lifetimebound check on the constructor does not see through the assignment.
 	TFunctionRef& operator= (const TFunctionRef&) = delete;
 
-	TRet operator() (TArgs... Args) const
-	{
-		return Invoker(Target, std::forward<TArgs>(Args)...);
-	}
+	TRet operator() (TArgs... Args) const { return Invoker(Target, std::forward<TArgs>(Args)...); }
 
 private:
 	// A function pointer is not convertible to void* in standard C++: each kind has its member.
 	union UTarget
 	{
 		void* Object;
-		void (*Function) ();
+		void (*Function)();
 	};
 
-	using InvokerFunction = TRet (*) (UTarget, TArgs&&...);
+
+	using InvokerFunction = TRet (*)(UTarget, TArgs&&...);
 
 	template <typename TFunction>
 	void BindFunction (TFunction* Function) noexcept
 	{
-		Target.Function = reinterpret_cast<void (*) ()>(Function);
+		Target.Function = reinterpret_cast<void (*)()>(Function);
 		Invoker = &InvokeFunction<TFunction>;
 	}
 
@@ -123,10 +123,11 @@ private:
 	InvokerFunction Invoker;
 };
 
+
 // ABI: inline code compiled into every module that names it (game modules too, once a game-facing
 // interface takes one). A change of its layout bumps FRT_GAME_API_VERSION (Engine/GameModule.h).
-static_assert(sizeof(TFunctionRef<void ()>) == 2u * sizeof(void*));
-static_assert(std::is_trivially_copy_constructible_v<TFunctionRef<void ()>>);
-static_assert(std::is_trivially_destructible_v<TFunctionRef<void ()>>);
-static_assert(!std::is_copy_assignable_v<TFunctionRef<void ()>>);
+static_assert(sizeof(TFunctionRef<void()>) == 2u * sizeof(void*));
+static_assert(std::is_trivially_copy_constructible_v<TFunctionRef<void()>>);
+static_assert(std::is_trivially_destructible_v<TFunctionRef<void()>>);
+static_assert(!std::is_copy_assignable_v<TFunctionRef<void()>>);
 }

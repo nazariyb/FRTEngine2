@@ -22,16 +22,15 @@ struct CDevCatalogView::SImpl
 {
 	explicit SImpl (const CAssetRegistry& InRegistry) noexcept
 		: Registry(InRegistry)
-	{
-	}
+	{}
 
 	const CAssetRegistry& Registry;
 	SCatalogViewData Data;
 	SCookedKeys Keys;
-	std::optional<CStoredCookRules> CookRules;    // null until the first build
-	uint64 Revision = 0u;                         // the registry's that Data is of
+	std::optional<CStoredCookRules> CookRules;   // null until the first build
+	uint64 Revision = 0u;                        // the registry's that Data is of
 	uint64 RuleFiles = 0u;
-	uint32 TypeGeneration = 0u;                   // the type registry's: a type may register with no commit
+	uint32 TypeGeneration = 0u;   // the type registry's: a type may register with no commit
 	bool bScanComplete = false;
 	uint32 WholeBuilds = 0u;
 
@@ -44,7 +43,8 @@ struct CDevCatalogView::SImpl
 			SRuleFileData file;
 			if (View.GetRuleFile(Row, file))
 			{
-				text.AppendFormat("{}\x1F{}\x1F{:016x}\n", static_cast<uint32>(file.Mount), file.FolderMountPath, file.RulesHash);
+				text.AppendFormat(
+					"{}\x1F{}\x1F{:016x}\n", static_cast<uint32>(file.Mount), file.FolderMountPath, file.RulesHash);
 			}
 		});
 		return hash::Xxh3_64(text.View());
@@ -54,15 +54,18 @@ struct CDevCatalogView::SImpl
 	{
 		const CRegistryView& view = Registry.Live();
 		const uint32 typeGeneration = reflect::CTypeRegistry::Get().GetGeneration();
-		if (CookRules && Revision == view.GetRevision() && TypeGeneration == typeGeneration && bScanComplete == Registry.IsInitialScanComplete())
+		if (CookRules && Revision == view.GetRevision() && TypeGeneration == typeGeneration
+			&& bScanComplete == Registry.IsInitialScanComplete())
 		{
 			return;
 		}
 		const uint64 ruleFiles = HashRuleFiles(view);
 		SCookedKeys keys = MakeCookedKeys(Registry.GetRules().GetCookedTags());
 		std::vector<SAssetId64> changed;
-		const bool bWhole = !CookRules || bScanComplete != Registry.IsInitialScanComplete() || ruleFiles != RuleFiles || keys != Keys
-			|| !Registry.ForEachChangeSince(Revision, [&] (const SRecordChange& Change) { changed.push_back(MakeAssetId64(Change.Id)); });
+		const bool bWhole = !CookRules || bScanComplete != Registry.IsInitialScanComplete() || ruleFiles != RuleFiles
+			|| keys != Keys
+			|| !Registry.ForEachChangeSince(
+				Revision, [&] (const SRecordChange& Change) { changed.push_back(MakeAssetId64(Change.Id)); });
 		if (bWhole)
 		{
 			CookRules.reset();
@@ -125,6 +128,9 @@ bool CDevCatalogView::HasPathLookup () const
 
 SDevCatalogViewCounters CDevCatalogView::GetCounters () const noexcept
 {
-	return { Impl->Data.TypeTablesBuilt, Impl->Data.RowTablesBuilt, Impl->WholeBuilds, Impl->CookRules ? Impl->CookRules->GetResolvedCount() : 0u };
+	return {
+		Impl->Data.TypeTablesBuilt, Impl->Data.RowTablesBuilt, Impl->WholeBuilds,
+		Impl->CookRules ? Impl->CookRules->GetResolvedCount() : 0u
+	};
 }
 }

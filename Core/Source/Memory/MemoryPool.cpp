@@ -79,7 +79,7 @@ CMemoryPool::CMemoryPool (uint64 InSize)
 	const bool bCommitted = Memory != nullptr && platform::CommitVirtual(Memory, MemorySize);
 	frt_assert(bCommitted);
 	(void)bCommitted;
-	Tlsf = new(Memory) TLSF(MemorySize);
+	Tlsf = new (Memory) TLSF(MemorySize);
 }
 
 CMemoryPool::CMemoryPool (void* InMemory, uint64 InSize)
@@ -89,7 +89,7 @@ CMemoryPool::CMemoryPool (void* InMemory, uint64 InSize)
 	frt_assert((uint64)InMemory % TLSF::AlignSize == 0);
 
 	Memory = static_cast<uint8*>(InMemory);
-	Tlsf = new(Memory) TLSF(MemorySize);
+	Tlsf = new (Memory) TLSF(MemorySize);
 }
 
 CMemoryPool::~CMemoryPool ()
@@ -221,7 +221,8 @@ void CMemoryPool::CheckOwnerThread (const char* Operation)
 
 void CMemoryPool::ReportForeignThread (const char* Operation, uint64 ThreadId) const
 {
-	log::Warning(log::Memory,
+	log::Warning(
+		log::Memory,
 		"CMemoryPool {}: {} on thread {}, but the pool belongs to thread {}. TLSF is single-threaded: "
 		"code off the owner thread uses std::vector and the CRT heap (reported once per thread)",
 		static_cast<const void*>(this), Operation, ThreadId, OwnerThreadId);

@@ -32,6 +32,7 @@ struct SProbe
 };
 }
 
+
 FRT_DECLARE_TYPE(enginetest::SProbe, "QueryEngineTest.Probe");
 
 FRT_REFLECT_STRUCT(enginetest::SProbe, meta::DataAsset)
@@ -44,18 +45,18 @@ namespace
 class QueryEngineTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
-	{
-		CommitFixture(Store);
-	}
+	virtual void SetUp () override { CommitFixture(Store); }
 
 	const CRegistryView& View () const { return Store.Live(); }
 
 	CRegistryStore Store;
 };
 
-const std::vector<FString> AllTextures = List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png",
-	"/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" });
+
+const std::vector<FString> AllTextures = List({
+	"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/Old/T_Old.png",
+	"/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png"
+});
 }
 
 
@@ -64,8 +65,12 @@ TEST_F(QueryEngineTest, TypeTermsSelectTheRecordsOfThatTypeInPathOrder)
 	EXPECT_EQ(Query(View(), "type:Texture"), AllTextures);
 	EXPECT_EQ(Query(View(), "t:frt.Texture"), AllTextures);
 	EXPECT_EQ(Query(View(), "type=frt.texture"), AllTextures);
-	EXPECT_EQ(Query(View(), "type:InputAction"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "type:Raw"), List({ "/Engine/Fonts/Roboto.ttf", "/Project/Misc/A/Readme.txt", "/Project/Misc/B/Readme.txt" }));
+	EXPECT_EQ(
+		Query(View(), "type:InputAction"),
+		List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(
+		Query(View(), "type:Raw"),
+		List({ "/Engine/Fonts/Roboto.ttf", "/Project/Misc/A/Readme.txt", "/Project/Misc/B/Readme.txt" }));
 	// Two type terms OR together.
 	EXPECT_EQ(Query(View(), "type:InputActionMap type:InputAction").size(), 3u);
 }
@@ -80,22 +85,36 @@ TEST_F(QueryEngineTest, AnEmptyQueryReturnsEveryAssetRecord)
 
 TEST_F(QueryEngineTest, LiteralsAreTypedByTheKey)
 {
-	EXPECT_EQ(Query(View(), "Width>=2048"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "Width>=2048"),
+		List({
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png"
+		}));
 	EXPECT_EQ(Query(View(), "Width:1024"), List({ "/Project/Textures/T_Rock.png" }));
 	EXPECT_EQ(Query(View(), "Width=1024 Height=1024"), List({ "/Project/Textures/T_Rock.png" }));
-	EXPECT_EQ(Query(View(), "Width!=4096 Width>600"), List({ "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "Width!=4096 Width>600"),
+		List({ "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "Width<1024"), List({ "/Project/Textures/Old/T_Old.png" }));
-	EXPECT_EQ(Query(View(), "Width<=1024"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png" }));
-	EXPECT_EQ(Query(View(), "HasAlpha=true"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "Width<=1024"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png" }));
+	EXPECT_EQ(
+		Query(View(), "HasAlpha=true"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "HasAlpha:FALSE type:Texture").size(), 3u);
 	// A fractional literal compares an Int64 key as a number, not by truncation.
 	EXPECT_EQ(Query(View(), "Width>2047.5"), Query(View(), "Width>=2048"));
-	EXPECT_EQ(Query(View(), "Width in (1024, 2048)"), List({ "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "Width in (512, 2048.0)"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "Width in (1024, 2048)"),
+		List({ "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "Width in (512, 2048.0)"),
+		List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Sand.png" }));
 
 	// Built in code, with typed values.
 	SAssetQuery built;
-	built.OfType("Texture").Where("Width", ECompare::Ge, STagValue::FromInt64(4096)).Where("Channels", ECompare::Eq, STagValue::FromDouble(4.0));
+	built.OfType("Texture")
+		.Where("Width", ECompare::Ge, STagValue::FromInt64(4096))
+		.Where("Channels", ECompare::Eq, STagValue::FromDouble(4.0));
 	EXPECT_EQ(Query(View(), built), List({ "/Project/Textures/Hero/T_Hero.png" }));
 	SAssetQuery exists;
 	exists.Where("Width", ECompare::Exists);
@@ -151,8 +170,12 @@ TEST_F(QueryEngineTest, ABareKeyMatchesEveryTypeInScopeThatDeclaresIt)
 	// VertexCount: frt.Model and frt.Mesh. Meshes are sub-entries, so the default scope keeps the model only...
 	EXPECT_EQ(Query(View(), "VertexCount>500"), List({ "/Project/Models/SM_Rock.gltf" }));
 	// ...until a type term names them.
-	EXPECT_EQ(Query(View(), "type:Mesh VertexCount>500"), List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
-	EXPECT_EQ(Query(View(), "type:Mesh"), List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), "type:Mesh VertexCount>500"),
+		List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), "type:Mesh"),
+		List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
 	SAssetQuery all;
 	all.Scope(ERecordScope::All).Where("VertexCount", ECompare::Gt, STagValue::FromInt64(2000));
 	EXPECT_EQ(Query(View(), all), List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#mesh:Rock" }));
@@ -164,36 +187,56 @@ TEST_F(QueryEngineTest, NamingAFileTypeKeepsItsImportedSubAssetsOut)
 	// naming them lists the files only, as $Type does.
 	EXPECT_EQ(Query(View(), "type:Texture"), AllTextures);
 	EXPECT_EQ(Query(View(), "type:Texture"), Query(View(), "$Type=Texture"));
-	EXPECT_EQ(Query(View(), "type:Material"), List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml" }));
+	EXPECT_EQ(
+		Query(View(), "type:Material"),
+		List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml" }));
 	EXPECT_EQ(Query(View(), "type:Texture is:unused"), List({ "/Project/Textures/Old/T_Old.png" }));
-	EXPECT_EQ(Query(View(), "type:Texture -label:Hero"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture -label:Hero"),
+		List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture Width=2048"), List({ "/Project/Textures/T_Sand.png" }));
 	// A sub-asset-only type still brings its sub-assets in.
-	EXPECT_EQ(Query(View(), "type:Mesh"), List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
-	EXPECT_EQ(Query(View(), "type:Mesh or type:Material"), List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
-		"/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), "type:Mesh"),
+		List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), "type:Mesh or type:Material"),
+		List({
+			"/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
+			"/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1"
+		}));
 	// The other scopes reach the embedded ones.
 	SAssetQuery images;
 	images.Scope(ERecordScope::SubAssets).OfType("Texture");
 	EXPECT_EQ(Query(View(), images), List({ "/Project/Models/SM_Rock.gltf#image:Rock_BaseColor" }));
 	SAssetQuery everything;
 	everything.Scope(ERecordScope::All).OfType("Material");
-	EXPECT_EQ(Query(View(), everything), List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
-		"/Project/Models/SM_Rock.gltf#material:Rock" }));
+	EXPECT_EQ(
+		Query(View(), everything),
+		List({
+			"/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
+			"/Project/Models/SM_Rock.gltf#material:Rock"
+		}));
 }
 
 TEST_F(QueryEngineTest, ASubAssetIsAdmittedByTheAlternativeThatNamesItsType)
 {
 	// LOD1 (1000 vertices) matches only the folder alternative, which names no type: it stays out.
-	EXPECT_EQ(Query(View(), "(type:Mesh VertexCount>2000) or dir:/Project/Models"), List({ "/Project/Models/SM_Rock.gltf",
-		"/Project/Models/SM_Rock.gltf#mesh:Rock" }));
-	EXPECT_EQ(Query(View(), "dir:/Project/Models (type:Mesh VertexCount>2000 or label:Environment)"), List({ "/Project/Models/SM_Rock.gltf",
-		"/Project/Models/SM_Rock.gltf#mesh:Rock" }));
+	EXPECT_EQ(
+		Query(View(), "(type:Mesh VertexCount>2000) or dir:/Project/Models"),
+		List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#mesh:Rock" }));
+	EXPECT_EQ(
+		Query(View(), "dir:/Project/Models (type:Mesh VertexCount>2000 or label:Environment)"),
+		List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#mesh:Rock" }));
 	// Named at the root, the type admits its sub-assets for every alternative.
-	EXPECT_EQ(Query(View(), "type:Mesh (VertexCount>2000 or TriangleCount<500)"), List({ "/Project/Models/SM_Rock.gltf#mesh:Rock",
-		"/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), "type:Mesh (VertexCount>2000 or TriangleCount<500)"),
+		List({ "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
 	// Nested: an alternative inside an alternative admits.
-	EXPECT_EQ(Query(View(), "dir:/Project/Models (label:Environment ((type:Mesh TriangleCount<500) or is:primary) or is:legacy-ref)"),
+	EXPECT_EQ(
+		Query(
+			View(),
+			"dir:/Project/Models (label:Environment ((type:Mesh TriangleCount<500) or is:primary) or is:legacy-ref)"),
 		List({ "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
 }
 
@@ -215,8 +258,17 @@ TEST_F(QueryEngineTest, NameTagsCompareUnderThePortableFold)
 
 TEST_F(QueryEngineTest, TextTermsSearchNamesAndPathsCaselessly)
 {
-	EXPECT_EQ(Query(View(), "rock"), List({ "/Project/Materials/M_Rock.frtmat.yml", "/Project/Models/SM_Rock.gltf", "/Project/Textures/T_Rock.png" }));
-	EXPECT_EQ(Query(View(), "HERO"), List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "rock"),
+		List({
+			"/Project/Materials/M_Rock.frtmat.yml", "/Project/Models/SM_Rock.gltf", "/Project/Textures/T_Rock.png"
+		}));
+	EXPECT_EQ(
+		Query(View(), "HERO"),
+		List({
+			"/Project/Materials/M_Hero.frtmat.yml", "/Project/Textures/Hero/T_Hero.png",
+			"/Project/Textures/Hero/T_Hero_N.png"
+		}));
 	EXPECT_EQ(Query(View(), "\"textures/t_r\""), List({ "/Project/Textures/T_Rock.png" }));
 	EXPECT_EQ(Query(View(), "rock gltf"), List({ "/Project/Models/SM_Rock.gltf" }));
 	// A sub-entry also matches by its label.
@@ -228,8 +280,12 @@ TEST_F(QueryEngineTest, TextTermsSearchNamesAndPathsCaselessly)
 TEST_F(QueryEngineTest, FoldersUseTheirPreorderInterval)
 {
 	EXPECT_EQ(Query(View(), "dir:/Project/Textures"), AllTextures);
-	EXPECT_EQ(Query(View(), "dir=/Project/Textures"), List({ "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "dir:/project/TEXTURES/hero"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "dir=/Project/Textures"),
+		List({ "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "dir:/project/TEXTURES/hero"),
+		List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
 	EXPECT_EQ(Query(View(), "dir:/Engine").size(), 1u);
 	EXPECT_EQ(Query(View(), "dir:/Project").size(), View().GetRecordCount() - 1u);
 	// Two dir: terms OR together.
@@ -239,14 +295,22 @@ TEST_F(QueryEngineTest, FoldersUseTheirPreorderInterval)
 	AddTexture(later, "/Project/Textures/Hero/Alt/T_Hero_Alt.png", 64, 64, 3, {});
 	AddTexture(later, "/Project/Aaa/T_First.png", 64, 64, 3, {});
 	Store.Commit(std::move(later));
-	EXPECT_EQ(Query(View(), "dir:/Project/Textures/Hero"), List({ "/Project/Textures/Hero/Alt/T_Hero_Alt.png", "/Project/Textures/Hero/T_Hero.png",
-		"/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "dir:/Project/Textures/Hero"),
+		List({
+			"/Project/Textures/Hero/Alt/T_Hero_Alt.png", "/Project/Textures/Hero/T_Hero.png",
+			"/Project/Textures/Hero/T_Hero_N.png"
+		}));
 }
 
 TEST_F(QueryEngineTest, LabelsMatchUnderTheFoldAndCanBeExcluded)
 {
-	EXPECT_EQ(Query(View(), "label:hero"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
-	EXPECT_EQ(Query(View(), "type:Texture -label:Hero"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "label:hero"),
+		List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture -label:Hero"),
+		List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "label:Environment -label:Hero").size(), 3u);
 	EXPECT_TRUE(Query(View(), "label:NoSuchLabel").empty());
 	// Sub-entries carry their file's labels.
@@ -259,31 +323,55 @@ TEST_F(QueryEngineTest, GraphTermsFollowResolvedEdges)
 	EXPECT_EQ(Query(View(), "ref:/Project/Textures/T_Rock.png"), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 	EXPECT_EQ(Query(View(), "ref:T_Rock"), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 	// Transitive over files: M_Rock, the model whose material sub-entry uses it, and M_Hero, which uses the model's mesh.
-	EXPECT_EQ(Query(View(), "ref:~/Project/Textures/T_Rock.png"), List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
-		"/Project/Models/SM_Rock.gltf" }));
+	EXPECT_EQ(
+		Query(View(), "ref:~/Project/Textures/T_Rock.png"),
+		List({
+			"/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
+			"/Project/Models/SM_Rock.gltf"
+		}));
 	SAssetQuery transitiveAll;
 	transitiveAll.Scope(ERecordScope::All).References("/Project/Textures/T_Rock.png", true);
-	EXPECT_EQ(Query(View(), transitiveAll), List({ "/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml", "/Project/Models/SM_Rock.gltf",
-		"/Project/Models/SM_Rock.gltf#image:Rock_BaseColor", "/Project/Models/SM_Rock.gltf#material:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock",
-		"/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), transitiveAll),
+		List({
+			"/Project/Materials/M_Hero.frtmat.yml", "/Project/Materials/M_Rock.frtmat.yml",
+			"/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#image:Rock_BaseColor",
+			"/Project/Models/SM_Rock.gltf#material:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock",
+			"/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1"
+		}));
 	// A direct referencer that is a sub-entry: the sub-entry that declared the edge, and its file's record.
 	SAssetQuery direct;
 	direct.Scope(ERecordScope::All).References("/Project/Materials/M_Rock.frtmat.yml");
-	EXPECT_EQ(Query(View(), direct), List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#material:Rock" }));
+	EXPECT_EQ(
+		Query(View(), direct), List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#material:Rock" }));
 	// An edge to a sub-entry: it references that sub-entry and its file.
-	EXPECT_EQ(Query(View(), "ref:/Project/Models/SM_Rock.gltf#mesh:Rock"), List({ "/Project/Materials/M_Hero.frtmat.yml" }));
+	EXPECT_EQ(
+		Query(View(), "ref:/Project/Models/SM_Rock.gltf#mesh:Rock"), List({ "/Project/Materials/M_Hero.frtmat.yml" }));
 	EXPECT_EQ(Query(View(), "ref:/Project/Models/SM_Rock.gltf"), List({ "/Project/Materials/M_Hero.frtmat.yml" }));
 	EXPECT_TRUE(Query(View(), "ref:/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1").empty());
 
 	// Dependencies: unresolved edges and companion files are no records.
-	EXPECT_EQ(Query(View(), "dep:/Project/Materials/M_Hero.frtmat.yml"), List({ "/Project/Models/SM_Rock.gltf", "/Project/Textures/Hero/T_Hero.png",
-		"/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "dep:/Project/Materials/M_Hero.frtmat.yml"),
+		List({
+			"/Project/Models/SM_Rock.gltf", "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png"
+		}));
 	SAssetQuery depsAll;
 	depsAll.Scope(ERecordScope::All).ReferencedBy("/Project/Materials/M_Hero.frtmat.yml");
-	EXPECT_EQ(Query(View(), depsAll), List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#mesh:Rock",
-		"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
-	EXPECT_EQ(Query(View(), "dep:~SM_Rock"), List({ "/Project/Materials/M_Rock.frtmat.yml", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "dep:IMC_Default"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(
+		Query(View(), depsAll),
+		List({
+			"/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#mesh:Rock",
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png"
+		}));
+	EXPECT_EQ(
+		Query(View(), "dep:~SM_Rock"),
+		List({
+			"/Project/Materials/M_Rock.frtmat.yml", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png"
+		}));
+	EXPECT_EQ(
+		Query(View(), "dep:IMC_Default"),
+		List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
 	EXPECT_EQ(Query(View(), "dep:IMC_Default Kind=Axis"), List({ "/Project/Input/IA_Move.frtinputaction" }));
 	// Masks: every bit must be on the edge.
 	SAssetQuery hard;
@@ -313,9 +401,12 @@ TEST_F(QueryEngineTest, ANameAnAssetHadBeforeStillFindsItInAQuery)
 	// Renamed from Coin, whose id it keeps.
 	loot.SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("Coin"), unknown, ERecordFlags::None, {} });
 	loot.SubEntries.push_back(SSubEntryDecl { "Gem", MakeRowId("Gem"), unknown, ERecordFlags::None, {} });
-	add("/Project/Data/Coins.frt", table).SubEntries.push_back(SSubEntryDecl { "Penny", MakeRowId("Penny"), unknown, ERecordFlags::None, {} });
+	add("/Project/Data/Coins.frt", table)
+		.SubEntries.push_back(SSubEntryDecl { "Penny", MakeRowId("Penny"), unknown, ERecordFlags::None, {} });
 	add("/Project/Data/Chest.frt", table).FormerNames = { "Spoils" };
-	add("/Project/Data/ByTable.txt", reflect::core_types::Get().Raw).Edges = { PathEdge("/Project/Data/Loot.frt", EDepFlags::Hard) };
+	add("/Project/Data/ByTable.txt", reflect::core_types::Get().Raw).Edges = {
+		PathEdge("/Project/Data/Loot.frt", EDepFlags::Hard)
+	};
 	SEdgeDecl row;
 	row.Target = SAssetId { MakeProvisionalGuid("/Project/Data/Loot.frt"), MakeRowId("Coin") };
 	row.Flags = EDepFlags::Hard | EDepFlags::Row;
@@ -328,8 +419,10 @@ TEST_F(QueryEngineTest, ANameAnAssetHadBeforeStillFindsItInAQuery)
 	EXPECT_EQ(Query(View(), "table:Drops"), List({ "/Project/Data/Loot.frt#Gem", "/Project/Data/Loot.frt#Gold" }));
 	EXPECT_EQ(Query(View(), "ref:DataTable:Drops#Gold"), List({ "/Project/Data/ByRow.txt" }));
 	EXPECT_EQ(Query(View(), "ref:DataTable:Drops#Coin"), List({ "/Project/Data/ByRow.txt" })) << "the key the row had";
-	EXPECT_EQ(Query(View(), "table:Coins"), List({ "/Project/Data/Coins.frt#Penny" })) << "the asset called that now comes first";
-	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Spoils").Message.IsEmpty()) << "two assets had it: neither is found (NAME003)";
+	EXPECT_EQ(Query(View(), "table:Coins"), List({ "/Project/Data/Coins.frt#Penny" }))
+		<< "the asset called that now comes first";
+	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Spoils").Message.IsEmpty())
+		<< "two assets had it: neither is found (NAME003)";
 	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Drops#Silver").Message.IsEmpty());
 }
 
@@ -342,15 +435,19 @@ TEST_F(QueryEngineTest, PrimaryNameIsWhatThePrimaryDirectoryCallsTheAsset)
 		delta.RecordUpserts.push_back(MakeRecord(path, reflect::core_types::Get().DataTable, "Document"));
 	}
 	delta.RecordUpserts.back().PrimaryName = "Spoils";
-	delta.RecordUpserts.front().SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("Gold"), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
+	delta.RecordUpserts.front().SubEntries.push_back(
+		SSubEntryDecl { "Gold", MakeRowId("Gold"), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
 	Store.Commit(std::move(delta));
-	EXPECT_EQ(Query(View(), "$PrimaryName=loot"), List({ "/Project/Data/Loot.frt" })) << "no name of its own: its file's stem";
+	EXPECT_EQ(Query(View(), "$PrimaryName=loot"), List({ "/Project/Data/Loot.frt" }))
+		<< "no name of its own: its file's stem";
 	EXPECT_EQ(Query(View(), "$PrimaryName=Spoils"), List({ "/Project/Data/Drops.frt" }));
 	EXPECT_TRUE(Query(View(), "$PrimaryName=Drops").empty());
 	EXPECT_TRUE(Query(View(), "$PrimaryName=T_Rock").empty()) << "a texture is no primary asset";
 	SAssetQuery all;
 	(void)all.Scope(ERecordScope::All).Where("$PrimaryName", ECompare::Exists).OrderBy("$PrimaryName");
-	EXPECT_EQ(Query(View(), all), List({ "/Project/Input/IMC_Default.frtinputmap", "/Project/Data/Loot.frt", "/Project/Data/Drops.frt" }))
+	EXPECT_EQ(
+		Query(View(), all),
+		List({ "/Project/Input/IMC_Default.frtinputmap", "/Project/Data/Loot.frt", "/Project/Data/Drops.frt" }))
 		<< "in the names' order, and no row among them";
 }
 
@@ -388,10 +485,18 @@ TEST_F(QueryEngineTest, AReferenceLiteralThatNamesNoOneRecordIsAnErrorAtItsTerm)
 			const SDiagnostic found = QueryError(View(), Text);
 			return FString::Format("{}: {}", found.Column, found.Message);
 		};
-		EXPECT_EQ(error("type:Relic Holder=/Project/Nope.frt"), "12: CatalogTest.Relic.Holder:/Project/Nope.frt names no record");
-		EXPECT_EQ(error("Holder=Nope"), "1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
-		EXPECT_EQ(error("Holder in (T_Rock, Nope)"), "1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
-		EXPECT_EQ(error("type:Relic Holder=Readme"), "12: CatalogTest.Relic.Holder:Readme names 2 records (/Project/Misc/A/Readme.txt, "
+		EXPECT_EQ(
+			error("type:Relic Holder=/Project/Nope.frt"),
+			"12: CatalogTest.Relic.Holder:/Project/Nope.frt names no record");
+		EXPECT_EQ(
+			error("Holder=Nope"),
+			"1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
+		EXPECT_EQ(
+			error("Holder in (T_Rock, Nope)"),
+			"1: CatalogTest.Relic.Holder:Nope names no record (give a mount path, an Alias:Name or a $Name)");
+		EXPECT_EQ(
+			error("type:Relic Holder=Readme"),
+			"12: CatalogTest.Relic.Holder:Readme names 2 records (/Project/Misc/A/Readme.txt, "
 			"/Project/Misc/B/Readme.txt): give a mount path");
 		EXPECT_TRUE(Query(View(), "type:Relic Holder=T_Rock").empty()) << "one record: it compiles";
 	}
@@ -429,8 +534,9 @@ TEST(QueryEnginePendingMetaTest, OnlyAFileThatGetsAMetaWaitsForOne)
 	delta.RecordUpserts.push_back(MakeRecord("/Project/T/Дані.txt", reflect::core_types::Get().Raw, "Raw"));
 	delta.FileUpserts.push_back(MakeFile("/Project/M/Box.gltf", 100u));
 	SRecordUpsert model = MakeRecord("/Project/M/Box.gltf", reflect::core_types::Get().Model, "Model");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::TypeExcluded,
-		{} });
+	model.SubEntries.push_back(SSubEntryDecl {
+		"mesh:Body", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::TypeExcluded, {}
+	});
 	delta.RecordUpserts.push_back(std::move(model));
 	SFileUpsert paired = MakeFile("/Project/T/Пара.png", 4096u);
 	paired.Meta = SFileMetaState { EMetaState::Paired, 1u };
@@ -438,7 +544,8 @@ TEST(QueryEnginePendingMetaTest, OnlyAFileThatGetsAMetaWaitsForOne)
 	delta.RecordUpserts.push_back(MakeRecord("/Project/T/Пара.png", reflect::core_types::Get().Texture, "Texture"));
 	store.Commit(std::move(delta));
 
-	EXPECT_EQ(Query(store.Live(), "is:pending-meta"),
+	EXPECT_EQ(
+		Query(store.Live(), "is:pending-meta"),
 		List({ "/Project/M/Box.gltf", "/Project/T/Дані.txt", "/Project/T/Камінь.png" }));
 	EXPECT_EQ(Query(store.Live(), "is:excluded"), List({ "/Project/T/Виключено.png" }));
 	EXPECT_EQ(Query(store.Live(), "type:Mesh is:pending-meta"), List({ "/Project/M/Box.gltf#mesh:Body" }));
@@ -458,9 +565,12 @@ TEST_F(QueryEngineTest, SystemPredicatesReadFlagsEdgesAndProblems)
 	// M4's: no edge here resolves through an alias or a former path, and no file has a meta; T_Old.png's file is
 	// excluded by type, so it never gets one and never waits for one.
 	EXPECT_TRUE(Query(View(), "is:redirected").empty());
-	EXPECT_EQ(Query(View(), "type:Texture is:pending-meta"),
-		List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Rock.png",
-			"/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture is:pending-meta"),
+		List({
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Rock.png",
+			"/Project/Textures/T_Sand.png"
+		}));
 	EXPECT_TRUE(Query(View(), "is:excluded is:pending-meta").empty());
 	// A predicate without data yet compiles, matches nothing and says why.
 	for (const FStringView text : { FStringView("is:unsaved"), FStringView("type:Texture is:unsaved") })
@@ -491,15 +601,21 @@ TEST_F(QueryEngineTest, SystemPredicatesReadFlagsEdgesAndProblems)
 
 TEST_F(QueryEngineTest, SystemColumnsCompareLikeTags)
 {
-	EXPECT_EQ(Query(View(), "$Size>=8000 type:Texture"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "$Size>=8000 type:Texture"),
+		List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
 	EXPECT_EQ(Query(View(), "$Type=Texture"), AllTextures);
 	EXPECT_EQ(Query(View(), "$Type in (InputAction, frt.InputActionMap)").size(), 3u);
 	EXPECT_EQ(QueryError(View(), "$Type:Tex").Column, 1u);
 	SAssetQuery typePrefix;
 	typePrefix.Where("$Type", ECompare::Prefix, STagValue::FromName("FRT.Input"));
 	EXPECT_EQ(Query(View(), typePrefix).size(), 3u);
-	EXPECT_EQ(Query(View(), "$name:t_h"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
-	EXPECT_EQ(Query(View(), "$Path:/Project/Input/IA"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(
+		Query(View(), "$name:t_h"),
+		List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "$Path:/Project/Input/IA"),
+		List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
 	EXPECT_EQ(Query(View(), "$Folder=/project/textures/hero").size(), 2u);
 	EXPECT_EQ(Query(View(), "$Labels=hero").size(), 2u);
 	EXPECT_EQ(Query(View(), "$ImportStatus=AnalyzeFailed"), List({ "/Project/Misc/A/Readme.txt" }));
@@ -509,8 +625,12 @@ TEST_F(QueryEngineTest, SystemColumnsCompareLikeTags)
 	EXPECT_EQ(Query(View(), "$Chunk=3"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
 	EXPECT_EQ(Query(View(), "$PrimaryName=imc_default"), List({ "/Project/Input/IMC_Default.frtinputmap" }));
 	EXPECT_EQ(Query(View(), "$Problems>0"), List({ "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "type:Texture $Referencers>=1"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png",
-		"/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture $Referencers>=1"),
+		List({
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Rock.png",
+			"/Project/Textures/T_Sand.png"
+		}));
 	EXPECT_EQ(Query(View(), "$Dependencies>=4"), List({ "/Project/Materials/M_Hero.frtmat.yml" }));
 	SAssetQuery primary;
 	primary.Where("$PrimaryName", ECompare::Exists);
@@ -519,14 +639,21 @@ TEST_F(QueryEngineTest, SystemColumnsCompareLikeTags)
 
 TEST_F(QueryEngineTest, RecordScopesTellRowsFromImportedSubAssets)
 {
-	EXPECT_EQ(Query(View(), "rows"), List({ "/Project/Data/DT_Ammo.frt#Pistol9mm", "/Project/Data/DT_Ammo.frt#Rifle556" }));
-	EXPECT_EQ(Query(View(), "table:DT_Ammo"), List({ "/Project/Data/DT_Ammo.frt#Pistol9mm", "/Project/Data/DT_Ammo.frt#Rifle556" }));
+	EXPECT_EQ(
+		Query(View(), "rows"), List({ "/Project/Data/DT_Ammo.frt#Pistol9mm", "/Project/Data/DT_Ammo.frt#Rifle556" }));
+	EXPECT_EQ(
+		Query(View(), "table:DT_Ammo"),
+		List({ "/Project/Data/DT_Ammo.frt#Pistol9mm", "/Project/Data/DT_Ammo.frt#Rifle556" }));
 	EXPECT_EQ(Query(View(), "table:/Project/Data/DT_Ammo.frt rif"), List({ "/Project/Data/DT_Ammo.frt#Rifle556" }));
 	EXPECT_TRUE(Query(View(), "table:SM_Rock").empty());
 	SAssetQuery subAssets;
 	subAssets.Scope(ERecordScope::SubAssets);
-	EXPECT_EQ(Query(View(), subAssets), List({ "/Project/Models/SM_Rock.gltf#image:Rock_BaseColor", "/Project/Models/SM_Rock.gltf#material:Rock",
-		"/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), subAssets),
+		List({
+			"/Project/Models/SM_Rock.gltf#image:Rock_BaseColor", "/Project/Models/SM_Rock.gltf#material:Rock",
+			"/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1"
+		}));
 	EXPECT_EQ(Query(View(), "rows $Name:p"), List({ "/Project/Data/DT_Ammo.frt#Pistol9mm" }));
 	// Rows are found by their table's folder and file.
 	EXPECT_EQ(Query(View(), "rows dir:/Project/Data").size(), 2u);
@@ -534,11 +661,17 @@ TEST_F(QueryEngineTest, RecordScopesTellRowsFromImportedSubAssets)
 
 TEST_F(QueryEngineTest, AnyOfGroupsOrTheirAlternatives)
 {
-	EXPECT_EQ(Query(View(), "type:Texture (Width>=4096 or HasAlpha=true)"), List({ "/Project/Textures/Hero/T_Hero.png",
-		"/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png" }));
-	EXPECT_EQ(Query(View(), "Kind=Axis or MeshCount>=2"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Models/SM_Rock.gltf" }));
-	EXPECT_EQ(Query(View(), "(dir:/Project/Input or dir:/Project/Models) (is:primary or gltf)"), List({ "/Project/Input/IMC_Default.frtinputmap",
-		"/Project/Models/SM_Rock.gltf" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture (Width>=4096 or HasAlpha=true)"),
+		List({
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png"
+		}));
+	EXPECT_EQ(
+		Query(View(), "Kind=Axis or MeshCount>=2"),
+		List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Models/SM_Rock.gltf" }));
+	EXPECT_EQ(
+		Query(View(), "(dir:/Project/Input or dir:/Project/Models) (is:primary or gltf)"),
+		List({ "/Project/Input/IMC_Default.frtinputmap", "/Project/Models/SM_Rock.gltf" }));
 	// A sub-asset type named inside an alternative brings its sub-assets in.
 	EXPECT_EQ(Query(View(), "type:Mesh or type:Model").size(), 3u);
 	SAssetQuery built;
@@ -548,10 +681,18 @@ TEST_F(QueryEngineTest, AnyOfGroupsOrTheirAlternatives)
 
 TEST_F(QueryEngineTest, OrderLimitAndOffsetShapeADeterministicResult)
 {
-	EXPECT_EQ(Query(View(), "type:Texture order:Width desc"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png",
-		"/Project/Textures/T_Sand.png", "/Project/Textures/T_Rock.png", "/Project/Textures/Old/T_Old.png" }));
-	EXPECT_EQ(Query(View(), "type:Texture order:Width"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png",
-		"/Project/Textures/T_Sand.png", "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture order:Width desc"),
+		List({
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png",
+			"/Project/Textures/T_Rock.png", "/Project/Textures/Old/T_Old.png"
+		}));
+	EXPECT_EQ(
+		Query(View(), "type:Texture order:Width"),
+		List({
+			"/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png", "/Project/Textures/T_Sand.png",
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png"
+		}));
 	// Records without the key come last in both directions, in path order.
 	const std::vector<FString> ascending = Query(View(), "dir:/Project/Textures dir:/Project/Input order:Width");
 	ASSERT_EQ(ascending.size(), 8u);
@@ -562,9 +703,15 @@ TEST_F(QueryEngineTest, OrderLimitAndOffsetShapeADeterministicResult)
 	EXPECT_EQ(descending[0], "/Project/Textures/Hero/T_Hero.png");
 	EXPECT_EQ(descending[5], "/Project/Input/IA_Jump.frtinputaction");
 	// An enum's order is its values' (Button before Axis), text order, system columns.
-	EXPECT_EQ(Query(View(), "type:InputAction order:Kind"), List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "type:InputAction order:Kind desc"), List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Input/IA_Jump.frtinputaction" }));
-	EXPECT_EQ(Query(View(), "type:Texture order:$Size limit:2"), List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:InputAction order:Kind"),
+		List({ "/Project/Input/IA_Jump.frtinputaction", "/Project/Input/IA_Move.frtinputaction" }));
+	EXPECT_EQ(
+		Query(View(), "type:InputAction order:Kind desc"),
+		List({ "/Project/Input/IA_Move.frtinputaction", "/Project/Input/IA_Jump.frtinputaction" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture order:$Size limit:2"),
+		List({ "/Project/Textures/Old/T_Old.png", "/Project/Textures/T_Rock.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Name limit:1"), List({ "/Project/Textures/Hero/T_Hero.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Name desc limit:1"), List({ "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(Query(View(), "type:Texture order:$Path desc limit:1"), List({ "/Project/Textures/T_Sand.png" }));
@@ -577,7 +724,8 @@ TEST_F(QueryEngineTest, OrderLimitAndOffsetShapeADeterministicResult)
 	std::vector<SRecordId> records;
 	SQueryStats stats;
 	EXPECT_EQ(View().Run(compiled, records, &stats), 5u);
-	EXPECT_EQ(PathsOf(View(), records), List({ "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png" }));
+	EXPECT_EQ(
+		PathsOf(View(), records), List({ "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/T_Sand.png" }));
 	EXPECT_EQ(stats.Matched, 5u);
 	EXPECT_EQ(stats.Returned, 2u);
 	EXPECT_FALSE(stats.bWrongView);
@@ -587,8 +735,13 @@ TEST_F(QueryEngineTest, OrderLimitAndOffsetShapeADeterministicResult)
 	// Sub-entries follow their file's record, by label.
 	SAssetQuery all;
 	all.Scope(ERecordScope::All).InFolder("/Project/Models");
-	EXPECT_EQ(Query(View(), all), List({ "/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#image:Rock_BaseColor",
-		"/Project/Models/SM_Rock.gltf#material:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1" }));
+	EXPECT_EQ(
+		Query(View(), all),
+		List({
+			"/Project/Models/SM_Rock.gltf", "/Project/Models/SM_Rock.gltf#image:Rock_BaseColor",
+			"/Project/Models/SM_Rock.gltf#material:Rock", "/Project/Models/SM_Rock.gltf#mesh:Rock",
+			"/Project/Models/SM_Rock.gltf#mesh:Rock_LOD1"
+		}));
 }
 
 TEST_F(QueryEngineTest, IdsRestrictTheResult)
@@ -601,7 +754,8 @@ TEST_F(QueryEngineTest, IdsRestrictTheResult)
 	ids.OfType("Texture");
 	EXPECT_EQ(Query(View(), ids), List({ "/Project/Textures/T_Rock.png" }));
 	SAssetQuery sub;
-	sub.Scope(ERecordScope::All).WithId(SAssetId { MakeProvisionalGuid("/Project/Models/SM_Rock.gltf"), MakeSubId("mesh:Rock") });
+	sub.Scope(ERecordScope::All)
+		.WithId(SAssetId { MakeProvisionalGuid("/Project/Models/SM_Rock.gltf"), MakeSubId("mesh:Rock") });
 	EXPECT_EQ(Query(View(), sub), List({ "/Project/Models/SM_Rock.gltf#mesh:Rock" }));
 }
 
@@ -612,7 +766,12 @@ TEST_F(QueryEngineTest, RemovedAndRetypedRecordsLeaveTheResult)
 	SRecordUpsert retyped = MakeRecord("/Project/Textures/T_Sand.png", reflect::core_types::Get().Raw, "Raw");
 	change.RecordUpserts.push_back(std::move(retyped));
 	Store.Commit(std::move(change));
-	EXPECT_EQ(Query(View(), "type:Texture"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/Old/T_Old.png" }));
+	EXPECT_EQ(
+		Query(View(), "type:Texture"),
+		List({
+			"/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png",
+			"/Project/Textures/Old/T_Old.png"
+		}));
 	EXPECT_EQ(Query(View(), "Width<4096"), List({ "/Project/Textures/Old/T_Old.png" }));
 	EXPECT_EQ(Query(View(), "ref:T_Sand"), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 	EXPECT_EQ(Query(View(), "dep:M_Rock"), List({ "/Project/Textures/T_Sand.png" }));
@@ -644,7 +803,8 @@ TEST_F(QueryEngineTest, AQueryCompiledAgainstAnotherRevisionIsRefused)
 TEST_F(QueryEngineTest, AQueryCompiledAgainstAnotherStoreIsRefused)
 {
 	SCompiledQuery compiled;
-	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("dir:/Project/Textures/Hero ref:~T_Rock or type:Texture"), compiled));
+	ASSERT_TRUE(
+		View().Compile(*SAssetQuery::Parse("dir:/Project/Textures/Hero ref:~T_Rock or type:Texture"), compiled));
 	std::vector<SRecordId> records;
 	SQueryStats stats;
 	ASSERT_EQ(View().Run(compiled, records, &stats), 5u);
@@ -663,7 +823,8 @@ TEST_F(QueryEngineTest, AQueryCompiledAgainstAnotherStoreIsRefused)
 	EXPECT_EQ(reloaded.Live().Run(compiled, records, &stats), 0u);
 	EXPECT_TRUE(stats.bWrongView);
 	// Compiled there, it answers there as here.
-	ASSERT_TRUE(reloaded.Live().Compile(*SAssetQuery::Parse("dir:/Project/Textures/Hero ref:~T_Rock or type:Texture"), compiled));
+	ASSERT_TRUE(reloaded.Live().Compile(
+		*SAssetQuery::Parse("dir:/Project/Textures/Hero ref:~T_Rock or type:Texture"), compiled));
 	reloaded.Live().Run(compiled, records);
 	EXPECT_EQ(PathsOf(reloaded.Live(), records), AllTextures);
 	// An acquired view of the compiling store at the same revision shares its binding.
@@ -677,8 +838,11 @@ TEST(QueryEngineOrderTest, TheAnswerDoesNotDependOnCommitOrder)
 	CommitFixture(forward, false);
 	CRegistryStore reverse;
 	CommitFixture(reverse, true);
-	const FStringView queries[] = { "", "type:Texture order:Width desc", "rock", "ref:~T_Rock", "dep:~SM_Rock", "is:unused", "order:$Name",
-		"type:Mesh or type:Model", "rows", "label:environment order:$Size desc limit:3", "$Referencers>=1 order:$Referencers desc" };
+	const FStringView queries[] = {
+		"", "type:Texture order:Width desc", "rock", "ref:~T_Rock", "dep:~SM_Rock", "is:unused", "order:$Name",
+		"type:Mesh or type:Model", "rows", "label:environment order:$Size desc limit:3",
+		"$Referencers>=1 order:$Referencers desc"
+	};
 	for (const FStringView text : queries)
 	{
 		EXPECT_EQ(Query(forward.Live(), text), Query(reverse.Live(), text)) << text.GetData();
@@ -687,6 +851,7 @@ TEST(QueryEngineOrderTest, TheAnswerDoesNotDependOnCommitOrder)
 	all.Scope(ERecordScope::All).OrderBy("$Type");
 	EXPECT_EQ(Query(forward.Live(), all), Query(reverse.Live(), all));
 }
+
 
 namespace
 {
@@ -724,6 +889,7 @@ bool PathOrderLess (const FString& A, const FString& B)
 }
 }
 
+
 TEST(QueryEngineOrderTest, ThePathOrderIsTheFoldThenTheBytesWhateverTheShapeOfThePaths)
 {
 	// Long shared prefixes, a folder whose name is a prefix of a sibling's, files beside subfolders, names that
@@ -733,11 +899,16 @@ TEST(QueryEngineOrderTest, ThePathOrderIsTheFoldThenTheBytesWhateverTheShapeOfTh
 	SRegistryDelta delta;
 	delta.Mounts.push_back(SMountUpsert { "Engine", false, EngineMountId });
 	delta.Mounts.push_back(SMountUpsert { "Project", true, ProjectMountId });
-	const FStringView folders[] = { "/Project/Textures/Environment/Rocks/Set0", "/Project/Textures/Environment/Rocks/Set0/Detail",
-		"/Project/Textures/Environment/Rocks/Set1", "/Project/Textures/Environment/Rocks-Old", "/Project/Textures/Environment/Rocks",
-		"/Project/Textures/ENVIRONMENT/Rocks/Set0", "/Project/Textures/environment/rocks/set0", "/Project/Tex", "/Engine/Textures" };
-	const FStringView stems[] = { "T_Rock_Detail_", "T_Rock_detail_", "t_rock_detail_", "T_Rock_Detail", "T_Rock_Detail_Long_Shared_Prefix_", "T_RockDetail_",
-		"T_Rock_Detail-" };
+	const FStringView folders[] = {
+		"/Project/Textures/Environment/Rocks/Set0", "/Project/Textures/Environment/Rocks/Set0/Detail",
+		"/Project/Textures/Environment/Rocks/Set1", "/Project/Textures/Environment/Rocks-Old",
+		"/Project/Textures/Environment/Rocks", "/Project/Textures/ENVIRONMENT/Rocks/Set0",
+		"/Project/Textures/environment/rocks/set0", "/Project/Tex", "/Engine/Textures"
+	};
+	const FStringView stems[] = {
+		"T_Rock_Detail_", "T_Rock_detail_", "t_rock_detail_", "T_Rock_Detail", "T_Rock_Detail_Long_Shared_Prefix_",
+		"T_RockDetail_", "T_Rock_Detail-"
+	};
 	std::mt19937 random(20261026u);
 	std::vector<FString> added;
 	for (uint32 i = 0u; i < 400u; ++i)
@@ -754,11 +925,16 @@ TEST(QueryEngineOrderTest, ThePathOrderIsTheFoldThenTheBytesWhateverTheShapeOfTh
 		added.push_back(std::move(path));
 	}
 	delta.FileUpserts.push_back(MakeFile("/Project/Textures/Environment/Rocks/SM_Rock.gltf", 100u));
-	SRecordUpsert model = MakeRecord("/Project/Textures/Environment/Rocks/SM_Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	SRecordUpsert model =
+		MakeRecord("/Project/Textures/Environment/Rocks/SM_Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	for (uint32 i = 0u; i < 40u; ++i)
 	{
-		const FString label = FString::Format("{}:Rock_Part_With_A_Long_Name_{}", i % 2u == 0u ? "mesh" : "material", i * 37u % 1000u);
-		model.SubEntries.push_back(SSubEntryDecl { label, 0u, i % 2u == 0u ? reflect::core_types::Get().Mesh : reflect::core_types::Get().Material, ERecordFlags::None, {} });
+		const FString label =
+			FString::Format("{}:Rock_Part_With_A_Long_Name_{}", i % 2u == 0u ? "mesh" : "material", i * 37u % 1000u);
+		model.SubEntries.push_back(SSubEntryDecl {
+			label, 0u, i % 2u == 0u ? reflect::core_types::Get().Mesh : reflect::core_types::Get().Material,
+			ERecordFlags::None, {}
+		});
 	}
 	delta.RecordUpserts.push_back(std::move(model));
 	store.Commit(std::move(delta));
@@ -767,8 +943,10 @@ TEST(QueryEngineOrderTest, ThePathOrderIsTheFoldThenTheBytesWhateverTheShapeOfTh
 	all.Scope(ERecordScope::All);
 	SAssetQuery subs;
 	subs.Scope(ERecordScope::SubAssets);
-	for (const std::vector<FString>& paths : { Query(store.Live(), all), Query(store.Live(), "type:Texture"), Query(store.Live(), "dir:/Project/Textures/Environment"),
-		Query(store.Live(), subs) })
+	for (const std::vector<FString>& paths : {
+		Query(store.Live(), all), Query(store.Live(), "type:Texture"),
+		Query(store.Live(), "dir:/Project/Textures/Environment"), Query(store.Live(), subs)
+	})
 	{
 		ASSERT_GT(paths.size(), 12u);
 		std::vector<FString> expected = paths;
@@ -777,6 +955,7 @@ TEST(QueryEngineOrderTest, ThePathOrderIsTheFoldThenTheBytesWhateverTheShapeOfTh
 	}
 	EXPECT_EQ(Query(store.Live(), all).size(), added.size() + 41u);
 }
+
 
 namespace
 {
@@ -790,13 +969,15 @@ FString GenTexturePath (uint32 Step)
 SRegistryDelta MakeQueryStep (uint32 Step)
 {
 	SRegistryDelta delta;
-	AddTexture(delta, GenTexturePath(Step).View(), static_cast<int64>(Step * 37u % 4096u + 1u), 64, Step % 2u == 0u ? 4 : 3,
+	AddTexture(
+		delta, GenTexturePath(Step).View(), static_cast<int64>(Step * 37u % 4096u + 1u), 64, Step % 2u == 0u ? 4 : 3,
 		{ Step % 3u == 0u ? FStringView("Environment") : FStringView("Gen") }, 100u + Step);
 	if (Step == 1u)
 	{
 		delta.FileUpserts.push_back(MakeFile("/Project/Materials/M_Gen.frtmat.yml", 100u));
 	}
-	SRecordUpsert material = MakeRecord("/Project/Materials/M_Gen.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+	SRecordUpsert material =
+		MakeRecord("/Project/Materials/M_Gen.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	for (uint32 k = Step >= 3u ? Step - 2u : 1u; k <= Step; ++k)
 	{
 		material.Edges.push_back(PathEdge(GenTexturePath(k).View(), EDepFlags::Build | EDepFlags::Path));
@@ -810,8 +991,10 @@ SRegistryDelta MakeQueryStep (uint32 Step)
 	return delta;
 }
 
-constexpr FStringView ConcurrentQueries[] = { "ref:~/Project/Textures/T_Rock.png", "dep:M_Gen", "type:Texture order:Width desc limit:7", "dir:/Project/Gen",
-	"rows", "is:unused", "gen or type:Mesh", "label:Environment order:$Size desc", "type:Texture Width>2000 -label:Gen" };
+constexpr FStringView ConcurrentQueries[] = {
+	"ref:~/Project/Textures/T_Rock.png", "dep:M_Gen", "type:Texture order:Width desc limit:7", "dir:/Project/Gen",
+	"rows", "is:unused", "gen or type:Mesh", "label:Environment order:$Size desc", "type:Texture Width>2000 -label:Gen"
+};
 
 // One hash per query of what it returns on View (paths in order, or the error).
 std::vector<uint64> AnswersOf (const CRegistryView& View)
@@ -822,7 +1005,8 @@ std::vector<uint64> AnswersOf (const CRegistryView& View)
 	{
 		SDiagnostic error;
 		const std::optional<uint32> count = View.RunText(text, records, &error);
-		FString joined = count ? FString::Format("{}:", *count) : FString::Format("error {}: {}", error.Column, error.Message);
+		FString joined =
+			count ? FString::Format("{}:", *count) : FString::Format("error {}: {}", error.Column, error.Message);
 		for (const SRecordId record : records)
 		{
 			SAssetData data;
@@ -834,6 +1018,7 @@ std::vector<uint64> AnswersOf (const CRegistryView& View)
 	return answers;
 }
 }
+
 
 TEST(QueryConcurrencyTest, QueriesOnOtherThreadsAnswerAsTheOwnerThreadDoesForTheirView)
 {
@@ -923,12 +1108,16 @@ TEST_F(QueryEngineTest, TheCompiledPlanDescribesTypedTerms)
 {
 	SCompiledQuery compiled;
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("type:Texture Width>=4096 order:Width desc limit:5"), compiled));
-	EXPECT_EQ(DescribeCompiledQuery(compiled), "records:Assets types:frt.Texture where:frt.Texture.Width Ge 4096 order:Width desc limit:5");
+	EXPECT_EQ(
+		DescribeCompiledQuery(compiled),
+		"records:Assets types:frt.Texture where:frt.Texture.Width Ge 4096 order:Width desc limit:5");
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5 Nope:x"), compiled) == false);
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("VertexCount>2.5"), compiled));
-	EXPECT_EQ(DescribeCompiledQuery(compiled), "records:Assets where:frt.Model.VertexCount,frt.Mesh.VertexCount Gt real:2.5");
+	EXPECT_EQ(
+		DescribeCompiledQuery(compiled), "records:Assets where:frt.Model.VertexCount,frt.Mesh.VertexCount Gt real:2.5");
 	ASSERT_TRUE(View().Compile(*SAssetQuery::Parse("Actions.Name:Ju dir=/Project/Input"), compiled));
-	EXPECT_TRUE(DescribeCompiledQuery(compiled).View().Contains("where:frt.InputActionMap.Actions.Name Prefix \"ju\"")) << DescribeCompiledQuery(compiled).CStr();
+	EXPECT_TRUE(DescribeCompiledQuery(compiled).View().Contains("where:frt.InputActionMap.Actions.Name Prefix \"ju\""))
+		<< DescribeCompiledQuery(compiled).CStr();
 	EXPECT_EQ(DescribeCompiledQuery(SCompiledQuery {}), "");
 }
 
@@ -943,13 +1132,17 @@ TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 	delta.FileUpserts.push_back(MakeFile("/Project/Data/Crown.frt", 60u));
 	delta.RecordUpserts.push_back(MakeRecord("/Project/Data/Crown.frt", types.Relic, "Document"));
 	Store.Commit(std::move(delta));
-	const FStringView tokens[] = { "type:Texture", "type:Mesh", "t:Raw", "type:Bogus", "Width>=1024", "Width<'1'", "Width:abc", "HasAlpha=true",
-		"VertexCount>10", "Actions.Name:J", "Kind=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
-		"rock", "\"textures/t\"", "ref:T_Rock", "ref:~/Project/Textures/T_Rock.png", "dep:~SM_Rock", "dep:Readme", "ref:/Project/Models/SM_Rock.gltf#mesh:Rock",
-		"is:unused", "is:broken-ref", "is:redirected", "is:problem", "$Size>100", "$Type=Model", "$Name:t", "$Referencers>0", "$Bogus=1",
-		"rows", "table:DT_Ammo", "order:Width", "order:$Size desc", "limit:3", "or", "(", ")", "Width in (1, 2)", "$Labels in (Hero, Environment)",
-		"Bogus=1", "$CookRule=Never", "$ImportStatus in (Analyzed, NotAnalyzed)", "Name:x", "'", "~", "$PrimaryName:imc",
-		"type:Relic", "Holder=T_Rock", "Holder=/Project/Nope.frt", "Holder=Nope", "Holder=Readme" };
+	const FStringView tokens[] = {
+		"type:Texture", "type:Mesh", "t:Raw", "type:Bogus", "Width>=1024", "Width<'1'", "Width:abc", "HasAlpha=true",
+		"VertexCount>10", "Actions.Name:J", "Kind=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope",
+		"label:Hero", "-label:hero", "rock", "\"textures/t\"", "ref:T_Rock", "ref:~/Project/Textures/T_Rock.png",
+		"dep:~SM_Rock", "dep:Readme", "ref:/Project/Models/SM_Rock.gltf#mesh:Rock", "is:unused", "is:broken-ref",
+		"is:redirected", "is:problem", "$Size>100", "$Type=Model", "$Name:t", "$Referencers>0", "$Bogus=1", "rows",
+		"table:DT_Ammo", "order:Width", "order:$Size desc", "limit:3", "or", "(", ")", "Width in (1, 2)",
+		"$Labels in (Hero, Environment)", "Bogus=1", "$CookRule=Never", "$ImportStatus in (Analyzed, NotAnalyzed)",
+		"Name:x", "'", "~", "$PrimaryName:imc", "type:Relic", "Holder=T_Rock", "Holder=/Project/Nope.frt",
+		"Holder=Nope", "Holder=Readme"
+	};
 	std::mt19937 random(20261026u);
 	std::uniform_int_distribution<size_t> pick(0u, std::size(tokens) - 1u);
 	std::uniform_int_distribution<uint32> length(1u, 6u);
@@ -1001,11 +1194,14 @@ TEST_F(QueryEngineTest, TheTypedApiWorksWithOnlyTheQueryAndViewHeadersIncluded)
 	ASSERT_TRUE(types.IsRegistered());
 	SRegistryDelta delta;
 	delta.FileUpserts.push_back(MakeFile("/Project/Data/Probe.frt", 10u));
-	SRecordUpsert probe = MakeRecord("/Project/Data/Probe.frt", frt::test::CScopedTestTypes::Find<enginetest::SProbe>(), "Document");
+	SRecordUpsert probe =
+		MakeRecord("/Project/Data/Probe.frt", frt::test::CScopedTestTypes::Find<enginetest::SProbe>(), "Document");
 	probe.Tags = { Int("Count", 3) };
 	delta.RecordUpserts.push_back(std::move(probe));
 	Store.Commit(std::move(delta));
-	EXPECT_EQ(Query(View(), SAssetQuery().Where(&enginetest::SProbe::Count, ECompare::Eq, 3)), List({ "/Project/Data/Probe.frt" }));
+	EXPECT_EQ(
+		Query(View(), SAssetQuery().Where(&enginetest::SProbe::Count, ECompare::Eq, 3)),
+		List({ "/Project/Data/Probe.frt" }));
 	EXPECT_EQ(Query(View(), SAssetQuery().OfType<enginetest::SProbe>()), List({ "/Project/Data/Probe.frt" }));
 	int32 count = 0;
 	const std::optional<SRecordId> record = View().FindByPath("/Project/Data/Probe.frt");

@@ -23,6 +23,7 @@ namespace frt::reflect
 {
 class CTypeRegistry;
 
+
 namespace detail
 {
 /**
@@ -33,7 +34,11 @@ namespace detail
  * variant - Cook (CookImage: the cook-variant default image's value bytes, without its trailing reference table) and Dev
  * (written here from Instance), which keeps EditorOnly fields. Main thread (finalize).
  */
-[[nodiscard]] std::unique_ptr<CDataTree> MakeDefaultsTree (CTypeRegistry& Registry, TypeId Type, const void* Instance,
-	std::span<const uint8> CookImage, FString& OutError);
+[[nodiscard]] std::unique_ptr<CDataTree> MakeDefaultsTree (
+	CTypeRegistry& Registry,
+	TypeId Type,
+	const void* Instance,
+	std::span<const uint8> CookImage,
+	FString& OutError);
 }
 }

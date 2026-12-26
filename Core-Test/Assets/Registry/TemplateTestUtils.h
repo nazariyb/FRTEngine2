@@ -25,7 +25,10 @@
 namespace frt::test::registry
 {
 // Copies Source into Destination, every file, skipping the directories named in Skip (relative to Source).
-inline void CopyTree (const std::filesystem::path& Source, const std::filesystem::path& Destination, std::span<const FStringView> Skip = {})
+inline void CopyTree (
+	const std::filesystem::path& Source,
+	const std::filesystem::path& Destination,
+	std::span<const FStringView> Skip = {})
 {
 	std::error_code ec;
 	std::filesystem::create_directories(Destination, ec);
@@ -43,11 +46,13 @@ inline void CopyTree (const std::filesystem::path& Source, const std::filesystem
 			std::filesystem::create_directories(Destination / relative, ec);
 			continue;
 		}
-		std::filesystem::copy_file(it->path(), Destination / relative, std::filesystem::copy_options::overwrite_existing, ec);
+		std::filesystem::copy_file(
+			it->path(), Destination / relative, std::filesystem::copy_options::overwrite_existing, ec);
 		const FString copied = FString::FromPath(it->path());
 		ASSERT_FALSE(ec) << copied.CStr();
 	}
 }
+
 
 /**
  * The engine's content (without the shader binaries), Core/Config/Assets.yml and one template's Content/ and
@@ -63,24 +68,28 @@ public:
 		CopyTree(paths::GetEngineContentDir(), Tree.EngineContent(), skipShaderBinaries);
 		std::error_code ec;
 		std::filesystem::create_directories(Tree.EngineConfig(), ec);
-		std::filesystem::copy_file(paths::GetEngineConfigPath().parent_path() / "Assets.yml", Tree.EngineConfig() / "Assets.yml", ec);
+		std::filesystem::copy_file(
+			paths::GetEngineConfigPath().parent_path() / "Assets.yml", Tree.EngineConfig() / "Assets.yml", ec);
 		const std::filesystem::path source = paths::GetEngineDir() / "Templates" / Template.ToPath();
 		CopyTree(source / "Content", Tree.ProjectContent());
 		std::filesystem::create_directories(Tree.ProjectDir() / "Config", ec);
 		std::filesystem::copy_file(source / "Config" / "Assets.yml", Tree.ProjectDir() / "Config" / "Assets.yml", ec);
-		Mounts = assets::CMountTable::Resolve(Tree.EngineContent(), Tree.EngineConfig(), Tree.ProjectDir(), &MountDiagnostics);
+		Mounts = assets::CMountTable::Resolve(
+			Tree.EngineContent(), Tree.EngineConfig(), Tree.ProjectDir(), &MountDiagnostics);
 	}
 
 	// The engine's mounts alone (an engine-owner run).
 	[[nodiscard]] assets::CMountTable ResolveEngineOnly () const
 	{
-		return assets::CMountTable::Resolve(Tree.EngineContent(), Tree.EngineConfig(), std::filesystem::path(), nullptr);
+		return assets::CMountTable::Resolve(
+			Tree.EngineContent(), Tree.EngineConfig(), std::filesystem::path(), nullptr);
 	}
 
 	discovery::CDiscoveryTree Tree;
 	assets::CMountTable Mounts;
 	std::vector<SDiagnostic> MountDiagnostics;
 };
+
 
 /**
  * The same content in the checkout's own layout - <root>/Engine/Core/Content, <root>/Engine/Core/Config/Assets.yml,
@@ -102,7 +111,9 @@ public:
 		CopyTree(paths::GetEngineContentDir(), EngineDir() / "Core" / "Content", skipShaderBinaries);
 		std::error_code ec;
 		std::filesystem::create_directories(EngineDir() / "Core" / "Config", ec);
-		std::filesystem::copy_file(paths::GetEngineConfigPath().parent_path() / "Assets.yml", EngineDir() / "Core" / "Config" / "Assets.yml", ec);
+		std::filesystem::copy_file(
+			paths::GetEngineConfigPath().parent_path() / "Assets.yml", EngineDir() / "Core" / "Config" / "Assets.yml",
+			ec);
 		assets::SMountRoots roots;
 		roots.EngineDir = EngineDir();
 		roots.EngineContentDir = EngineDir() / "Core" / "Content";
@@ -113,7 +124,8 @@ public:
 			roots.ProjectDir = EngineDir() / "Templates" / Template.ToPath();
 			CopyTree(source / "Content", roots.ProjectDir / "Content");
 			std::filesystem::create_directories(roots.ProjectDir / "Config", ec);
-			std::filesystem::copy_file(source / "Config" / "Assets.yml", roots.ProjectDir / "Config" / "Assets.yml", ec);
+			std::filesystem::copy_file(
+				source / "Config" / "Assets.yml", roots.ProjectDir / "Config" / "Assets.yml", ec);
 		}
 		Mounts = std::make_shared<const assets::CMountTable>(assets::CMountTable::Resolve(roots, &MountDiagnostics));
 	}

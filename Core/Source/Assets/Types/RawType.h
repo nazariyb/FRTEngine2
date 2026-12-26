@@ -27,5 +27,6 @@ struct SRawPayload
 	std::span<const uint8> Bytes;
 };
 
+
 [[nodiscard]] FRT_CORE_API const IAssetType& GetRawType () noexcept;
 }

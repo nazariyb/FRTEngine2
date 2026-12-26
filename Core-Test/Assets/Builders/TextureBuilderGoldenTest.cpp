@@ -82,6 +82,7 @@ constexpr FStringLiteral DebugSubset[] = {
 	"/Project/Models/Sponza/white.png",
 };
 
+
 // One line of TextureKernel-Demo.txt, parsed.
 struct SGoldenLine
 {
@@ -93,6 +94,7 @@ struct SGoldenLine
 	hash::SContentHash Hash;
 	uint32 MeanBits[4] = {};
 };
+
 
 bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error)
 {
@@ -133,8 +135,8 @@ bool ReadGolden (FStringView Text, std::vector<SGoldenLine>& Out, FString& Error
 		const std::optional<uint32> height = x != FStringView::NotFound ? size.Mid(x + 1u).ToUInt32() : std::nullopt;
 		const std::optional<uint32> mips = tokens[first + 3u].ToUInt32();
 		const std::optional<hash::SContentHash> hash = hash::SContentHash::Parse(tokens[first + 5u]);
-		if (!space || !width || !height || !mips || !hash || tokens[first + 2u] != FStringView("mips") || tokens[first + 4u] != FStringView("bytes")
-			|| tokens[first + 6u] != FStringView("mean"))
+		if (!space || !width || !height || !mips || !hash || tokens[first + 2u] != FStringView("mips")
+			|| tokens[first + 4u] != FStringView("bytes") || tokens[first + 6u] != FStringView("mean"))
 		{
 			Error = FString::Format("line {} is no golden line: {}", number, line);
 			return false;
@@ -186,36 +188,46 @@ void RunInParallel (size_t Count, uint32 Threads, const TWork& Work)
 	}
 }
 
+
 // The test's scratch directory (its /Engine and its DDC), removed at the end.
 struct SScratch
 {
 	SScratch ()
-		: Path(std::filesystem::temp_directory_path() / FString::Format("FRT Текстура 纹理 {}", platform::GetCurrentProcessId()).ToPath())
+		: Path(
+			std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Текстура 纹理 {}", platform::GetCurrentProcessId()).ToPath())
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Path, ec);
 		std::filesystem::create_directories(Path, ec);
 	}
+
 	~SScratch ()
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Path, ec);
 	}
+
 	SScratch (const SScratch&) = delete;
 	SScratch& operator= (const SScratch&) = delete;
 
 	std::filesystem::path Path;
 };
 
+
 // What tells a write that went wrong from a read that did, once a value of the DDC is not the one its record names: whether
 // the file reads the same again, and where a copy of it is kept, for the test's own folder goes with the test.
 FString KeepWrongValue (const std::filesystem::path& File, const std::vector<uint8>& FirstRead)
 {
 	const std::optional<std::vector<uint8>> again = ReadFile(File);
-	FString text(!again ? "a second read fails" : *again == FirstRead ? "a second read gives the same bytes" : "a second read gives other bytes");
+	FString text(
+		!again ? "a second read fails"
+			: *again == FirstRead ? "a second read gives the same bytes"
+			: "a second read gives other bytes");
 	std::error_code ec;
 	const std::filesystem::path folder = std::filesystem::temp_directory_path(ec) / "FRT wrong DDC values";
-	const std::filesystem::path kept = folder / FString::Format("{}-{}.val", FString::FromPath(File.stem()), platform::GetCurrentProcessId()).ToPath();
+	const std::filesystem::path kept =
+		folder / FString::Format("{}-{}.val", FString::FromPath(File.stem()), platform::GetCurrentProcessId()).ToPath();
 	FString error;
 	if (platform::WriteFileAtomic(kept, std::span<const uint8>(FirstRead), true, &error))
 	{
@@ -225,7 +237,10 @@ FString KeepWrongValue (const std::filesystem::path& File, const std::vector<uin
 }
 
 // What one step's published values make, against its golden line; empty when it is the line's.
-FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLocation>& Locations, const SGoldenLine& Line)
+FString CheckStep (
+	const CDerivedDataCache& Ddc,
+	const std::vector<SDdcValueLocation>& Locations,
+	const SGoldenLine& Line)
 {
 	std::vector<std::vector<uint8>> values;
 	for (const SDdcValueLocation& location : Locations)
@@ -236,7 +251,8 @@ FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLoca
 		{
 			return FString::Format("{} cannot be read", location.File);
 		}
-		std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(location.Offset),
+		std::vector<uint8> stored(
+			file->begin() + static_cast<ptrdiff_t>(location.Offset),
 			file->begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
 		if (location.Codec == EChunkCodec::Zstd)
 		{
@@ -249,7 +265,9 @@ FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLoca
 		}
 		if (stored.size() != location.RawSize || hash::HashContent(stored) != location.RawHash)
 		{
-			return FString::Format("{}: {} bytes, not the record's {} of its hash; {}", location.File, stored.size(), location.RawSize, KeepWrongValue(path, *file));
+			return FString::Format(
+				"{}: {} bytes, not the record's {} of its hash; {}", location.File, stored.size(), location.RawSize,
+				KeepWrongValue(path, *file));
 		}
 		values.push_back(std::move(stored));
 	}
@@ -269,16 +287,20 @@ FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLoca
 		return FString::Format("the Header is no cooked texture: {}", error);
 	}
 	FString problems;
-	if (texture.ColorSpace != Line.Space || texture.Width != Line.Width || texture.Height != Line.Height || texture.GetMipCount() != Line.MipCount)
+	if (texture.ColorSpace != Line.Space || texture.Width != Line.Width || texture.Height != Line.Height
+		|| texture.GetMipCount() != Line.MipCount)
 	{
-		problems.AppendFormat(" header {} {}x{} of {} mips, the line's {} {}x{} of {};", GetTextureColorSpaceName(texture.ColorSpace), texture.Width,
-			texture.Height, texture.GetMipCount(), GetTextureColorSpaceName(Line.Space), Line.Width, Line.Height, Line.MipCount);
+		problems.AppendFormat(
+			" header {} {}x{} of {} mips, the line's {} {}x{} of {};", GetTextureColorSpaceName(texture.ColorSpace),
+			texture.Width, texture.Height, texture.GetMipCount(), GetTextureColorSpaceName(Line.Space), Line.Width,
+			Line.Height, Line.MipCount);
 	}
 	if (!std::equal(std::begin(texture.MeanColorBits), std::end(texture.MeanColorBits), std::begin(Line.MeanBits)))
 	{
-		problems.AppendFormat(" mean {:08x} {:08x} {:08x} {:08x}, the line's {:08x} {:08x} {:08x} {:08x};", texture.MeanColorBits[0],
-			texture.MeanColorBits[1], texture.MeanColorBits[2], texture.MeanColorBits[3], Line.MeanBits[0], Line.MeanBits[1], Line.MeanBits[2],
-			Line.MeanBits[3]);
+		problems.AppendFormat(
+			" mean {:08x} {:08x} {:08x} {:08x}, the line's {:08x} {:08x} {:08x} {:08x};", texture.MeanColorBits[0],
+			texture.MeanColorBits[1], texture.MeanColorBits[2], texture.MeanColorBits[3], Line.MeanBits[0],
+			Line.MeanBits[1], Line.MeanBits[2], Line.MeanBits[3]);
 	}
 	STexturePlan plan;
 	if (!PlanTextureChunks(texture.Width, texture.Height, texture.GetMipCount(), plan, &error))
@@ -292,9 +314,11 @@ FString CheckStep (const CDerivedDataCache& Ddc, const std::vector<SDdcValueLoca
 	std::vector<std::span<const uint8>> bulk;
 	for (size_t i = 0u; i < plan.Chunks.size(); ++i)
 	{
-		if (values[i + 1u].size() != plan.Chunks[i].RawSize || container.GetBulk(static_cast<uint32>(i)).RawSize != plan.Chunks[i].RawSize)
+		if (values[i + 1u].size() != plan.Chunks[i].RawSize
+			|| container.GetBulk(static_cast<uint32>(i)).RawSize != plan.Chunks[i].RawSize)
 		{
-			problems.AppendFormat(" {} is {} bytes (bulk table {}), not its footprint total {};", GetTextureChunkName(plan.Chunks[i]),
+			problems.AppendFormat(
+				" {} is {} bytes (bulk table {}), not its footprint total {};", GetTextureChunkName(plan.Chunks[i]),
 				values[i + 1u].size(), container.GetBulk(static_cast<uint32>(i)).RawSize, plan.Chunks[i].RawSize);
 		}
 		bulk.emplace_back(values[i + 1u]);
@@ -324,9 +348,11 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 	FRT_TEST_MEMORY_POOL();
 	const auto start = std::chrono::steady_clock::now();
 	const std::filesystem::path demo = paths::GetEngineDir() / "Templates" / "Demo";
-	const std::optional<std::vector<uint8>> goldenBytes = ReadFile(paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden" / "TextureKernel-Demo.txt");
+	const std::optional<std::vector<uint8>> goldenBytes =
+		ReadFile(paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden" / "TextureKernel-Demo.txt");
 	ASSERT_TRUE(goldenBytes.has_value()) << "no TextureKernel-Demo.txt (K8a's golden)";
-	const FString goldenText = FString(FStringView(reinterpret_cast<const char*>(goldenBytes->data()), static_cast<uint32>(goldenBytes->size())))
+	const FString goldenText = FString(
+		FStringView(reinterpret_cast<const char*>(goldenBytes->data()), static_cast<uint32>(goldenBytes->size())))
 		.Replace("\r\n", "\n");
 	std::vector<SGoldenLine> golden;
 	FString error;
@@ -335,7 +361,9 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 	{
 		std::erase_if(golden, [] (const SGoldenLine& Line)
 		{
-			return std::none_of(std::begin(DebugSubset), std::end(DebugSubset), [&] (FStringLiteral Path) { return Line.MountPath == FStringView(Path); });
+			return std::none_of(
+				std::begin(DebugSubset), std::end(DebugSubset),
+				[&] (FStringLiteral Path) { return Line.MountPath == FStringView(Path); });
 		});
 	}
 	std::vector<FString> images;
@@ -346,7 +374,8 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 			images.push_back(line.MountPath);
 		}
 	}
-	ASSERT_EQ(images.size(), FRT_BUILD_DEBUG ? std::size(DebugSubset) : 79u) << "Demo's committed images (Debug: the subset)";
+	ASSERT_EQ(images.size(), FRT_BUILD_DEBUG ? std::size(DebugSubset) : 79u)
+		<< "Demo's committed images (Debug: the subset)";
 
 	// The test's /Engine (an empty content directory and its own Config) beside Demo in place as /Project.
 	SScratch temp;
@@ -372,7 +401,8 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 		for (const FString& image : images)
 		{
 			std::vector<SDiagnostic> ignored;
-			const std::shared_ptr<const SScanScope> scope = resolver.OpenFolderScope(GetMountPathParent(image.View()), ignored);
+			const std::shared_ptr<const SScanScope> scope =
+				resolver.OpenFolderScope(GetMountPathParent(image.View()), ignored);
 			ASSERT_NE(scope, nullptr) << image.CStr();
 			SMetaParseResult meta;
 			SFileFacts facts;
@@ -381,22 +411,28 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 			{
 				if (const std::optional<std::vector<uint8>> bytes = ReadFile(*metaPath))
 				{
-					ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), meta);
+					ParseMeta(
+						FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())),
+						meta);
 					facts.Meta = meta.State == EMetaParseState::Ok ? &meta.Meta : nullptr;
 				}
 			}
 			const SResolvedSettings settings = resolver.ResolveFile(*scope, image.View(), facts, false).Settings;
-			const std::optional<ETextureColorSpace> main = ParseTextureColorSpaceName(FindSettingValue(settings, "ColorSpace"));
-			ASSERT_TRUE(main.has_value()) << image.CStr() << ": ColorSpace '" << FindSettingValue(settings, "ColorSpace").ToStdString() << "'";
+			const std::optional<ETextureColorSpace> main =
+				ParseTextureColorSpaceName(FindSettingValue(settings, "ColorSpace"));
+			ASSERT_TRUE(main.has_value())
+				<< image.CStr() << ": ColorSpace '" << FindSettingValue(settings, "ColorSpace").ToStdString() << "'";
 			FString others;
-			for (const ETextureColorSpace space : { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
+			for (const ETextureColorSpace space :
+				{ ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
 			{
 				if (space != *main)
 				{
 					others.AppendFormat("{}{}", others.IsEmpty() ? "" : " ", GetTextureColorSpaceName(space));
 				}
 			}
-			rules.AppendFormat("  - {{ Match: \"{}\", For: Texture, Settings: {{ Variants: \"{}\" }} }}\n", image, others);
+			rules.AppendFormat(
+				"  - {{ Match: \"{}\", For: Texture, Settings: {{ Variants: \"{}\" }} }}\n", image, others);
 		}
 	}
 	ASSERT_TRUE(platform::WriteFileText(engineRules, rules.View()));
@@ -416,7 +452,12 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 	} shutDownOnExit { registry };
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(120.0));
-	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(120)));
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(120)));
 
 	CDerivedDataCache ddc;
 	ASSERT_TRUE(ddc.Open(temp.Path / "DDC", &error)) << error.CStr();
@@ -490,7 +531,9 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 	for (size_t i = 0u; i < steps.size(); ++i)
 	{
 		const SGoldenLine& line = *steps[i].Line;
-		EXPECT_TRUE(results[i].IsEmpty()) << line.MountPath.CStr() << " " << GetTextureColorSpaceName(line.Space).ToStdString() << ":" << results[i].CStr();
+		EXPECT_TRUE(results[i].IsEmpty())
+			<< line.MountPath.CStr() << " " << GetTextureColorSpaceName(line.Space).ToStdString() << ":"
+			<< results[i].CStr();
 		checked += results[i].IsEmpty() ? 1u : 0u;
 	}
 	// Each step built once, or found its output in the DDC: two committed images with the same bytes key alike (§7.4, no
@@ -499,9 +542,11 @@ TEST(TextureBuilderGoldenTest, EveryDemoImageBuildsThroughTheServiceToItsKernelG
 	EXPECT_EQ(counters.Builds + counters.DdcHits, steps.size()) << "each line's step built once or a DDC hit";
 	EXPECT_EQ(counters.Failed, 0u);
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ golden   ] %u of %u lines (%u images) built through the service and matched (%u built, %u DDC hits); %.2f s (builds "
-		"%.2f s)\n", checked, static_cast<uint32>(steps.size()), static_cast<uint32>(images.size()), static_cast<uint32>(counters.Builds),
-		static_cast<uint32>(counters.DdcHits), seconds, buildSeconds);
+	std::printf(
+		"[ golden   ] %u of %u lines (%u images) built through the service and matched (%u built, %u DDC hits); %.2f s (builds "
+		"%.2f s)\n",
+		checked, static_cast<uint32>(steps.size()), static_cast<uint32>(images.size()),
+		static_cast<uint32>(counters.Builds), static_cast<uint32>(counters.DdcHits), seconds, buildSeconds);
 	service.reset();
 	ddc.Close();
 }

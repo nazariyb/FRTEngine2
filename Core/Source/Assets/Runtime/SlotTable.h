@@ -79,6 +79,7 @@ inline constexpr uint32 SlotCountKinds = 3u;
 // The residency pools a slot's resident bytes are recorded for (CpuData, GpuTextures, GpuGeometry, one more for Audio).
 inline constexpr uint32 SlotPoolCount = 4u;
 
+
 // What a new slot starts with (CreateSlot, MountCooked). Payload is the type's Loading placeholder (decision 23), so it
 // is valid before anyone can Get(); null only for a type without one. Id64 is mapped unless bMapId is false (a slot no id
 // lookup must find) or it is invalid.
@@ -95,6 +96,7 @@ struct SSlotInit
 	bool bMapId = true;
 };
 
+
 // A slot's first requester: a copy of the caller's file name in the table's string pool, and the line.
 struct SSlotRequester
 {
@@ -103,6 +105,7 @@ struct SSlotRequester
 
 	[[nodiscard]] bool IsSet () const noexcept { return !File.IsEmpty(); }
 };
+
 
 /**
  * The SAssetId64 -> slot index map (§8.2): open addressing with linear probing and tombstones, rehashed (doubled when
@@ -131,7 +134,7 @@ public:
 	[[nodiscard]] uint32 GetCapacity () const noexcept { return Capacity; }
 	[[nodiscard]] uint32 GetTombstoneCount () const noexcept { return Tombstones; }
 	// Every entry, in table order.
-	void ForEach (TFunctionRef<void (SAssetId64, uint32)> Visit) const;
+	void ForEach (TFunctionRef<void(SAssetId64, uint32)> Visit) const;
 
 private:
 	struct SEntry;
@@ -142,6 +145,7 @@ private:
 	uint32 Count = 0u;
 	uint32 Tombstones = 0u;
 };
+
 
 class FRT_CORE_API CSlotTable
 {
@@ -183,7 +187,12 @@ public:
 	uint32 ShutDown ();
 	// Any thread: between StartUp and ShutDown.
 	[[nodiscard]] bool IsStarted () const noexcept { return Phase.load(std::memory_order_acquire) == EPhase::Started; }
-	[[nodiscard]] bool IsShutDown () const noexcept { return Phase.load(std::memory_order_acquire) == EPhase::ShutDown; }
+
+	[[nodiscard]] bool IsShutDown () const noexcept
+	{
+		return Phase.load(std::memory_order_acquire) == EPhase::ShutDown;
+	}
+
 	// Any thread: whether the caller is the bound main thread (true when none is bound).
 	[[nodiscard]] bool IsMainThread () const noexcept;
 	[[nodiscard]] uint64 GetMainThreadId () const noexcept { return MainThread.load(std::memory_order_relaxed); }
@@ -198,7 +207,7 @@ public:
 	 * each one's SSlotInit (every id mapped and distinct). Later CreateSlot calls take indices from Count on. False,
 	 * creating nothing, when a slot already exists, Count exceeds the capacity or a column cannot commit.
 	 */
-	bool MountCooked (uint32 Count, TFunctionRef<void (uint32 Index, SSlotInit& Out)> Describe);
+	bool MountCooked (uint32 Count, TFunctionRef<void(uint32 Index, SSlotInit& Out)> Describe);
 	/**
 	 * Every count must be 0 (asserted). Bumps the generation and resets State (Registered), ContentVersion (0), the error
 	 * text, first requester, imports, sets, last-used frame and resident bytes. A slot from CreateSlot also loses its id
@@ -206,18 +215,20 @@ public:
 	 * debug name, closure and payload (set the placeholder first) and stays allocated under its new generation.
 	 */
 	void FreeSlot (HAsset Slot);
+
 	// Any thread: Slot names an allocated slot with its current generation.
 	[[nodiscard]] bool IsLive (HAsset Slot) const noexcept
 	{
 		return Slot.Generation != 0u && Slot.Index < HighWater.load(std::memory_order_acquire)
 			&& Generations[Slot.Index].load(std::memory_order_acquire) == Slot.Generation;
 	}
+
 	// The current handle of the allocated slot at Index (a cooked slot's record index), else an invalid handle.
 	[[nodiscard]] HAsset GetHandle (uint32 Index) const noexcept;
 	// The slot Id64 maps to (any state), else an invalid handle. Main thread: the map is main-thread only (decision 21).
 	[[nodiscard]] HAsset Find (SAssetId64 Id) const noexcept;
 	// Every allocated slot, by index.
-	void ForEachLive (TFunctionRef<void (HAsset)> Visit) const;
+	void ForEachLive (TFunctionRef<void(HAsset)> Visit) const;
 
 	[[nodiscard]] uint32 GetCapacity () const noexcept { return Capacity; }
 	[[nodiscard]] uint32 GetLiveCount () const noexcept;
@@ -250,7 +261,7 @@ public:
 	 * that pushes is drained in the same call); a slot Visit leaves allocated at zero is not reported again until a count
 	 * is raised from zero and drops back. Returns how many Visit calls ran.
 	 */
-	uint32 DrainZeroQueue (TFunctionRef<void (HAsset)> Visit);
+	uint32 DrainZeroQueue (TFunctionRef<void(HAsset)> Visit);
 	// Any thread: pushes to the zero queue since construction (the exactly-once check of the tests).
 	[[nodiscard]] uint64 GetZeroQueuePushCount () const noexcept { return ZeroPushes.load(std::memory_order_relaxed); }
 	/**
@@ -258,15 +269,18 @@ public:
 	 * zero and before it tries to push the slot (null: none), so a test can hold a releaser in the window where the drain
 	 * may report that zero first. Set it while no ReleaseRef of this table runs.
 	 */
-	using FZeroReleaseHook = void (*) (void* Context, HAsset Slot);
+	using FZeroReleaseHook = void (*)(void* Context, HAsset Slot);
 	void SetZeroReleaseHookForTest (FZeroReleaseHook Hook, void* Context) noexcept;
 
 	// ---- Hot columns (getters: any thread through a live handle; defaults for a stale one) ----
 
 	[[nodiscard]] EAssetState GetState (HAsset Slot) const noexcept
 	{
-		return IsLive(Slot) ? static_cast<EAssetState>(States[Slot.Index].load(std::memory_order_acquire) & StateMask) : EAssetState::Registered;
+		return IsLive(Slot)
+			? static_cast<EAssetState>(States[Slot.Index].load(std::memory_order_acquire) & StateMask)
+			: EAssetState::Registered;
 	}
+
 	// A state other than the slot's clears its dependency-gone bit (the same state keeps it).
 	void SetState (HAsset Slot, EAssetState State) noexcept;
 	/**
@@ -277,10 +291,12 @@ public:
 	 * the state too reads both through GetState (Slot, bOutDependencyGone), from one load.
 	 */
 	void SetDependencyGone (HAsset Slot, bool bGone) noexcept;
+
 	[[nodiscard]] bool HasDependencyGone (HAsset Slot) const noexcept
 	{
 		return IsLive(Slot) && (States[Slot.Index].load(std::memory_order_acquire) & StateDependencyGone) != 0u;
 	}
+
 	/**
 	 * The state and the dependency-gone bit from one load of the State column's byte (Registered and false for a stale
 	 * handle), for a reader off the main thread that answers by both (SlotApi's IsReady, M9b decision 13): GetState and
@@ -289,26 +305,34 @@ public:
 	 */
 	[[nodiscard]] EAssetState GetState (HAsset Slot, bool& bOutDependencyGone) const noexcept
 	{
-		const uint8 state = IsLive(Slot) ? States[Slot.Index].load(std::memory_order_acquire) : static_cast<uint8>(EAssetState::Registered);
+		const uint8 state = IsLive(Slot)
+			? States[Slot.Index].load(std::memory_order_acquire)
+			: static_cast<uint8>(EAssetState::Registered);
 		bOutDependencyGone = (state & StateDependencyGone) != 0u;
 		return static_cast<EAssetState>(state & StateMask);
 	}
+
 	[[nodiscard]] const void* GetPayload (HAsset Slot) const noexcept
 	{
 		return IsLive(Slot) ? Payloads[Slot.Index].load(std::memory_order_acquire) : nullptr;
 	}
+
 	// Release store: a thread that reads the new pointer through GetPayload sees what was written before it.
 	void SetPayload (HAsset Slot, const void* Payload) noexcept;
+
 	[[nodiscard]] uint32 GetContentVersion (HAsset Slot) const noexcept
 	{
 		return IsLive(Slot) ? ContentVersions[Slot.Index].load(std::memory_order_relaxed) : 0u;
 	}
+
 	// ++ on every publish and reload (§8.2); returns the new value.
 	uint32 BumpContentVersion (HAsset Slot) noexcept;
+
 	[[nodiscard]] SAssetId64 GetId64 (HAsset Slot) const noexcept
 	{
 		return IsLive(Slot) ? SAssetId64 { Ids[Slot.Index].load(std::memory_order_relaxed) } : SAssetId64 {};
 	}
+
 	// Main thread.
 	[[nodiscard]] uint32 GetLoadEpoch (HAsset Slot) const noexcept;
 	// Main thread: bumped at every new load of the slot (skipping 0; never reset); returns the new epoch.

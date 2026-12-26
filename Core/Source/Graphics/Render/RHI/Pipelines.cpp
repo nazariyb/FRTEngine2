@@ -24,28 +24,43 @@ constexpr const char* kHitGroup = "HitGroup";
 }
 
 
-nvrhi::rt::PipelineDesc MakeRayTracingPipelineDesc (const SRayTracingPipelineDesc& Desc, nvrhi::IShaderLibrary& Library,
+nvrhi::rt::PipelineDesc MakeRayTracingPipelineDesc (
+	const SRayTracingPipelineDesc& Desc,
+	nvrhi::IShaderLibrary& Library,
 	const nvrhi::BindingLayoutVector& Layouts)
 {
 	// No local root signature anywhere: nothing has local arguments, so every shader-table record is an identifier.
 	nvrhi::rt::PipelineDesc desc;
-	desc.addShader(nvrhi::rt::PipelineShaderDesc().setExportName(kRayGenShader)
-		.setShader(Library.getShader(kRayGenShader, nvrhi::ShaderType::RayGeneration)).setBindingLayout(nullptr));
-	desc.addShader(nvrhi::rt::PipelineShaderDesc().setExportName(kMissShader)
-		.setShader(Library.getShader(kMissShader, nvrhi::ShaderType::Miss)).setBindingLayout(nullptr));
-	desc.addHitGroup(nvrhi::rt::PipelineHitGroupDesc().setExportName(kHitGroup)
+	desc.addShader(nvrhi::rt::PipelineShaderDesc()
+		.setExportName(kRayGenShader)
+		.setShader(Library.getShader(kRayGenShader, nvrhi::ShaderType::RayGeneration))
+		.setBindingLayout(nullptr));
+	desc.addShader(nvrhi::rt::PipelineShaderDesc()
+		.setExportName(kMissShader)
+		.setShader(Library.getShader(kMissShader, nvrhi::ShaderType::Miss))
+		.setBindingLayout(nullptr));
+	desc.addHitGroup(nvrhi::rt::PipelineHitGroupDesc()
+		.setExportName(kHitGroup)
 		.setClosestHitShader(Library.getShader(kClosestHitShader, nvrhi::ShaderType::ClosestHit))
 		.setAnyHitShader(Library.getShader(kAnyHitShader, nvrhi::ShaderType::AnyHit))
-		.setIntersectionShader(nullptr).setBindingLayout(nullptr).setIsProceduralPrimitive(false));
+		.setIntersectionShader(nullptr)
+		.setBindingLayout(nullptr)
+		.setIsProceduralPrimitive(false));
 	desc.globalBindingLayouts = Layouts;
-	desc.setMaxPayloadSize(Desc.MaxPayloadBytes).setMaxAttributeSize(Desc.MaxAttributeBytes)
+	desc.setMaxPayloadSize(Desc.MaxPayloadBytes)
+		.setMaxAttributeSize(Desc.MaxAttributeBytes)
 		.setMaxRecursionDepth(Desc.MaxRecursionDepth)
-		.setHlslExtensionsUAV(-1).setAllowOpacityMicromaps(false).setAllowClusters(false);
+		.setHlslExtensionsUAV(-1)
+		.setAllowOpacityMicromaps(false)
+		.setAllowClusters(false);
 	return desc;
 }
 
 
-void CPipelineLibrary::Init (CDevice& InDevice, CLiveNvrhiObjects& InLiveObjects, CShaderCache& InShaders,
+void CPipelineLibrary::Init (
+	CDevice& InDevice,
+	CLiveNvrhiObjects& InLiveObjects,
+	CShaderCache& InShaders,
 	assets::CFileWatcherService* Watcher)
 {
 	Device = &InDevice;
@@ -111,12 +126,13 @@ void CPipelineLibrary::Shutdown ()
 	}
 }
 
+
 namespace
 {
 [[maybe_unused]] bool SameShader (const SShaderCompileDesc& A, const SShaderCompileDesc& B)
 {
-	if (A.SourcePath != B.SourcePath || A.EntryPoint != B.EntryPoint || A.Profile != B.Profile ||
-		A.ExtraArguments != B.ExtraArguments || A.Defines.size() != B.Defines.size())
+	if (A.SourcePath != B.SourcePath || A.EntryPoint != B.EntryPoint || A.Profile != B.Profile
+		|| A.ExtraArguments != B.ExtraArguments || A.Defines.size() != B.Defines.size())
 	{
 		return false;
 	}
@@ -132,11 +148,10 @@ namespace
 
 [[maybe_unused]] bool SameGraphics (const SGraphicsPipelineDesc& A, const SGraphicsPipelineDesc& B)
 {
-	if (!SameShader(A.VertexShader, B.VertexShader) || !SameShader(A.PixelShader, B.PixelShader) ||
-		A.RenderTargetCount != B.RenderTargetCount || A.DepthFormat != B.DepthFormat ||
-		A.bDepthTest != B.bDepthTest || A.bDepthWrite != B.bDepthWrite || A.DepthFunc != B.DepthFunc ||
-		A.CullMode != B.CullMode || A.bAlphaBlend != B.bAlphaBlend ||
-		A.VertexAttributes.size() != B.VertexAttributes.size())
+	if (!SameShader(A.VertexShader, B.VertexShader) || !SameShader(A.PixelShader, B.PixelShader)
+		|| A.RenderTargetCount != B.RenderTargetCount || A.DepthFormat != B.DepthFormat || A.bDepthTest != B.bDepthTest
+		|| A.bDepthWrite != B.bDepthWrite || A.DepthFunc != B.DepthFunc || A.CullMode != B.CullMode
+		|| A.bAlphaBlend != B.bAlphaBlend || A.VertexAttributes.size() != B.VertexAttributes.size())
 	{
 		return false;
 	}
@@ -151,8 +166,8 @@ namespace
 	{
 		const nvrhi::VertexAttributeDesc& a = A.VertexAttributes[i];
 		const nvrhi::VertexAttributeDesc& b = B.VertexAttributes[i];
-		if (a.name != b.name || a.format != b.format || a.arraySize != b.arraySize || a.bufferIndex != b.bufferIndex ||
-			a.offset != b.offset || a.elementStride != b.elementStride || a.isInstanced != b.isInstanced)
+		if (a.name != b.name || a.format != b.format || a.arraySize != b.arraySize || a.bufferIndex != b.bufferIndex
+			|| a.offset != b.offset || a.elementStride != b.elementStride || a.isInstanced != b.isInstanced)
 		{
 			return false;
 		}
@@ -162,10 +177,11 @@ namespace
 
 [[maybe_unused]] bool SameRayTracing (const SRayTracingPipelineDesc& A, const SRayTracingPipelineDesc& B)
 {
-	return SameShader(A.Library, B.Library) && A.MaxPayloadBytes == B.MaxPayloadBytes &&
-		A.MaxAttributeBytes == B.MaxAttributeBytes && A.MaxRecursionDepth == B.MaxRecursionDepth;
+	return SameShader(A.Library, B.Library) && A.MaxPayloadBytes == B.MaxPayloadBytes
+		&& A.MaxAttributeBytes == B.MaxAttributeBytes && A.MaxRecursionDepth == B.MaxRecursionDepth;
 }
 }
+
 
 uint32 CPipelineLibrary::FindOrAdd (EKind Kind, FStringView Name, SProgram&& Program)
 {
@@ -174,9 +190,10 @@ uint32 CPipelineLibrary::FindOrAdd (EKind Kind, FStringView Name, SProgram&& Pro
 	{
 		// Same name, different program: two passes picked one name for different shaders.
 		[[maybe_unused]] const SProgram& existing = Programs[it->second];
-		frt_assert(Kind == EKind::Graphics ? SameGraphics(existing.Graphics, Program.Graphics)
-			: Kind == EKind::RayTracing ? SameRayTracing(existing.RayTracing, Program.RayTracing)
-			: SameShader(existing.Shader, Program.Shader));
+		frt_assert(
+			Kind == EKind::Graphics ? SameGraphics(existing.Graphics, Program.Graphics)
+				: Kind == EKind::RayTracing ? SameRayTracing(existing.RayTracing, Program.RayTracing)
+				: SameShader(existing.Shader, Program.Shader));
 		return it->second;
 	}
 
@@ -219,12 +236,9 @@ bool CPipelineLibrary::IsReady (HPipeline Handle) const
 	const SProgram& program = Programs[Handle];
 	switch (program.Kind)
 	{
-	case EKind::Compute:
-		return program.ComputePipeline != nullptr;
-	case EKind::Graphics:
-		return program.GraphicsPipeline != nullptr;
-	case EKind::RayTracing:
-		return program.ShaderTable != nullptr;
+		case EKind::Compute: return program.ComputePipeline != nullptr;
+		case EKind::Graphics: return program.GraphicsPipeline != nullptr;
+		case EKind::RayTracing: return program.ShaderTable != nullptr;
 	}
 	return false;
 }
@@ -271,15 +285,15 @@ bool CPipelineLibrary::BuildRayTracingPipeline (SProgram& Program)
 {
 	// The DXIL as cached, byte for byte: nvrhi copies the library without parsing it (d3d12-shader.cpp:224-232).
 	nvrhi::IDevice* nvrhiDevice = Device->GetNvrhi();
-	const nvrhi::ShaderLibraryHandle library = nvrhiDevice->createShaderLibrary(Program.Library.Blob->GetBufferPointer(),
-		Program.Library.Blob->GetBufferSize());
+	const nvrhi::ShaderLibraryHandle library = nvrhiDevice->createShaderLibrary(
+		Program.Library.Blob->GetBufferPointer(), Program.Library.Blob->GetBufferSize());
 	// A root signature of its own from the global binding contract, equal to the compute pipelines' in content but not
 	// the object nvrhi caches for them (d3d12-raytracing.cpp:1800). nvrhi names neither it nor the state object.
 	nvrhi::rt::PipelineHandle pipeline;
 	if (library)
 	{
-		pipeline = nvrhiDevice->createRayTracingPipeline(MakeRayTracingPipelineDesc(Program.RayTracing, *library,
-			Device->GetBindings().GetPipelineLayouts()));
+		pipeline = nvrhiDevice->createRayTracingPipeline(
+			MakeRayTracingPipelineDesc(Program.RayTracing, *library, Device->GetBindings().GetPipelineLayouts()));
 	}
 	// Uncached: the table has no buffer, so nothing of it is ever transitioned. A cached one would commit a CopyDest and
 	// a ShaderResource barrier on its buffer at every rebuild, automatic barriers off or not
@@ -351,8 +365,8 @@ void CPipelineLibrary::WatchDirectory (const std::filesystem::path& Directory)
 			return;
 		}
 	}
-	const SDelegateHandle handle = FileWatcher->Subscribe(Directory, {},
-		[this] (std::span<const assets::SFileChange> Changes) { OnFilesChanged(Changes); });
+	const SDelegateHandle handle = FileWatcher->Subscribe(
+		Directory, {}, [this] (std::span<const assets::SFileChange> Changes) { OnFilesChanged(Changes); });
 	WatchedDirectories.emplace_back(directory, handle);
 }
 
@@ -397,7 +411,8 @@ std::vector<std::pair<std::filesystem::path, uint32>> CPipelineLibrary::GetWatch
 	{
 		for (const SWatchedFile& file : program.Watched)
 		{
-			auto [it, inserted] = byPath.try_emplace(FString::FromPath(file.Path.lexically_normal(), EPathStyle::Generic), file.Path, 0u);
+			auto [it, inserted] =
+				byPath.try_emplace(FString::FromPath(file.Path.lexically_normal(), EPathStyle::Generic), file.Path, 0u);
 			++it->second.second;
 		}
 	}
@@ -454,7 +469,8 @@ bool CPipelineLibrary::Build (SProgram& Program)
 		shaderDesc.shaderType = nvrhi::ShaderType::Compute;
 		shaderDesc.debugName = Program.Name.CStr();
 		shaderDesc.entryName = Program.Shader.EntryPoint.CStr();
-		const nvrhi::ShaderHandle shader = nvrhiDevice->createShader(shaderDesc, cs.Blob->GetBufferPointer(), cs.Blob->GetBufferSize());
+		const nvrhi::ShaderHandle shader =
+			nvrhiDevice->createShader(shaderDesc, cs.Blob->GetBufferPointer(), cs.Blob->GetBufferSize());
 		// The PSO of before but for its root signature, the one nvrhi builds from the global binding contract and caches
 		// for every compute pipeline (d3d12-compute.cpp:44-97). nvrhi names no PSO, so debuggers show it unnamed.
 		nvrhi::ComputePipelineHandle pipeline;
@@ -500,14 +516,14 @@ bool CPipelineLibrary::Build (SProgram& Program)
 	vertexDesc.shaderType = nvrhi::ShaderType::Vertex;
 	vertexDesc.debugName = Program.Name.CStr();
 	vertexDesc.entryName = g.VertexShader.EntryPoint.CStr();
-	const nvrhi::ShaderHandle vertexShader = nvrhiDevice->createShader(vertexDesc, vs.Blob->GetBufferPointer(),
-		vs.Blob->GetBufferSize());
+	const nvrhi::ShaderHandle vertexShader =
+		nvrhiDevice->createShader(vertexDesc, vs.Blob->GetBufferPointer(), vs.Blob->GetBufferSize());
 	nvrhi::ShaderDesc pixelDesc;
 	pixelDesc.shaderType = nvrhi::ShaderType::Pixel;
 	pixelDesc.debugName = Program.Name.CStr();
 	pixelDesc.entryName = g.PixelShader.EntryPoint.CStr();
-	const nvrhi::ShaderHandle pixelShader = nvrhiDevice->createShader(pixelDesc, ps.Blob->GetBufferPointer(),
-		ps.Blob->GetBufferSize());
+	const nvrhi::ShaderHandle pixelShader =
+		nvrhiDevice->createShader(pixelDesc, ps.Blob->GetBufferPointer(), ps.Blob->GetBufferSize());
 	// nvrhi gives vertex buffer 0 its first attribute's stride and checks the others only with a Debug assert of its
 	// own (d3d12-shader.cpp:278-283): one stride for every attribute, or none at all (R5).
 	frt_assert(HasOneVertexStride(g.VertexAttributes));
@@ -517,7 +533,8 @@ bool CPipelineLibrary::Build (SProgram& Program)
 	nvrhi::InputLayoutHandle inputLayout;
 	if (vertexShader)
 	{
-		inputLayout = nvrhiDevice->createInputLayout(g.VertexAttributes.empty() ? nullptr : g.VertexAttributes.data(),
+		inputLayout = nvrhiDevice->createInputLayout(
+			g.VertexAttributes.empty() ? nullptr : g.VertexAttributes.data(),
 			static_cast<uint32>(g.VertexAttributes.size()), vertexShader);
 	}
 	// The PSO of before but for its root signature, nvrhi's from the global binding contract (W6's five parameters,

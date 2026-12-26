@@ -106,11 +106,13 @@ private:
 		Set,       // Value: index into Sets
 	};
 
+
 	struct SToken
 	{
 		ETokenKind Kind = ETokenKind::Literal;
 		uint32 Value = 0u;
 	};
+
 
 	// One pattern segment: a globstar, or tokens matched against exactly one path segment.
 	struct SSegment
@@ -119,6 +121,7 @@ private:
 		uint32 TokenCount = 0u;
 		bool bGlobstar = false;
 	};
+
 
 	// One brace alternative, or the folder-rule copy of one: the segments it matches the whole path
 	// with. bEverythingBelow: they end in '*' and a globstar, which take every path below what the
@@ -129,6 +132,7 @@ private:
 		uint32 SegmentCount = 0u;
 		bool bEverythingBelow = false;
 	};
+
 
 	// A character set: the members' ranges as written, plus the foldings of members that fold to
 	// something else. A path character c matches when Fold(c) is in either list (see the .cpp).
@@ -141,11 +145,13 @@ private:
 		bool bNegated = false;
 	};
 
+
 	struct SRange
 	{
 		char32_t First = 0u;
 		char32_t Last = 0u;
 	};
+
 
 	friend class CPathGlobCompiler;
 

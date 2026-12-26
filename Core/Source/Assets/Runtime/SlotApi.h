@@ -39,16 +39,17 @@ enum class EAssetState : uint8
 	WaitingDeps,   // decoded; a hard dependency is not Ready or Failed yet
 	Finalizing,    // main thread; EFinalizeResult::Continue keeps it here across pumps
 	Ready,
-	Cached,        // Ready with no public refs: the soft cache (§8.7)
-	Failed,        // a real error; the Failed placeholder serves (§8.9)
+	Cached,   // Ready with no public refs: the soft cache (§8.7)
+	Failed,   // a real error; the Failed placeholder serves (§8.9)
 	Unloading,
-	Unbound,       // its type's module was unloaded (§6.7): the Unbound sentinel serves
+	Unbound,   // its type's module was unloaded (§6.7): the Unbound sentinel serves
 };
 
 inline constexpr uint32 AssetStateCount = 12u;
 // How many states SStreamingStats::SlotsPerState holds (module ABI v9): room for states M8-M12 append without a bump.
 inline constexpr uint32 AssetStateCapacity = 16u;
 static_assert(AssetStateCount <= AssetStateCapacity, "a new state needs room in SStreamingStats (or an ABI bump)");
+
 
 namespace detail
 {
@@ -64,9 +65,15 @@ FRT_CORE_API void ReleasePublicRef (HAsset Slot) noexcept;
  * nothing. An invalid or stale Slot returns an invalid handle and logs nothing, and so does a slot with no type at all
  * (an unknown id's or path's Failed slot, §8.9: a reference that does not resolve, whose failure logged its own line).
  */
-FRT_CORE_API HAsset MakeTypedRef (HAsset Slot, reflect::TypeId Type, reflect::TypeId RowType = reflect::InvalidTypeId) noexcept;
+FRT_CORE_API HAsset MakeTypedRef (
+	HAsset Slot,
+	reflect::TypeId Type,
+	reflect::TypeId RowType = reflect::InvalidTypeId) noexcept;
 // The same check without a ref (TAssetRef::Get and other raw-pointer paths), with the same assert and LOAD001 line.
-FRT_CORE_API bool IsSlotOfType (HAsset Slot, reflect::TypeId Type, reflect::TypeId RowType = reflect::InvalidTypeId) noexcept;
+FRT_CORE_API bool IsSlotOfType (
+	HAsset Slot,
+	reflect::TypeId Type,
+	reflect::TypeId RowType = reflect::InvalidTypeId) noexcept;
 
 /**
  * The slot's payload, any thread holding a ref: always valid for a valid slot of a bound type - the payload, or the type's
@@ -75,9 +82,9 @@ FRT_CORE_API bool IsSlotOfType (HAsset Slot, reflect::TypeId Type, reflect::Type
  */
 FRT_CORE_API const void* GetPayload (HAsset Slot) noexcept;
 
-FRT_CORE_API bool IsReady (HAsset Slot) noexcept;       // Ready or Cached: the payload is the loaded one
+FRT_CORE_API bool IsReady (HAsset Slot) noexcept;   // Ready or Cached: the payload is the loaded one
 FRT_CORE_API bool HasFailed (HAsset Slot) noexcept;
-FRT_CORE_API bool IsBound (HAsset Slot) noexcept;       // its type's code is loaded (not Unbound)
+FRT_CORE_API bool IsBound (HAsset Slot) noexcept;   // its type's code is loaded (not Unbound)
 FRT_CORE_API EAssetState GetState (HAsset Slot) noexcept;
 // ++ on every publish and reload (§8.2); consumers that cache derived values compare it.
 FRT_CORE_API uint32 GetContentVersion (HAsset Slot) noexcept;

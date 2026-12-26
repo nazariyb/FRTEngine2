@@ -41,8 +41,13 @@
  */
 namespace frt::reflect::core_facts
 {
-struct SUnknownFacts {};
-struct SRawFacts {};
+struct SUnknownFacts
+{};
+
+
+struct SRawFacts
+{};
+
 
 struct STextureFacts
 {
@@ -51,6 +56,7 @@ struct STextureFacts
 	std::optional<int64> Channels;
 	std::optional<bool> HasAlpha;
 };
+
 
 // Counts summed over the glTF file's accessors. BlenderVersion (M9c decision 35, appended so no tag key's index moves): the
 // Blender version that saved a .blend ("5.1", "2.79"), from its header, a Name tag; a glTF record has none. It is an FString:
@@ -65,14 +71,18 @@ struct SModelFacts
 	FString BlenderVersion;
 };
 
+
 struct SMeshFacts
 {
 	std::optional<int64> VertexCount;
 	std::optional<int64> TriangleCount;
 };
 
-struct SDataTableDocument {};
+
+struct SDataTableDocument
+{};
 }
+
 
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SUnknownFacts, "frt.Unknown");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SRawFacts, "frt.Raw");

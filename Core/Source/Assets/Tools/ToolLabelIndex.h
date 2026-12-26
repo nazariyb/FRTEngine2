@@ -50,6 +50,7 @@ struct SBuilderKeyVersion;
 inline constexpr FStringLiteral ToolLabelsBuilderName = "frt.tool-labels";
 inline constexpr FStringLiteral ToolLabelsValueName = "Labels";
 
+
 // What the index holds for one export: the Translate step's Labels value (JSON lines) and its Build:File inputs' stamps.
 struct SToolLabelRecord
 {
@@ -58,6 +59,7 @@ struct SToolLabelRecord
 
 	[[nodiscard]] bool operator== (const SToolLabelRecord&) const = default;
 };
+
 
 /**
  * The record key of a source's labels: AnalyzeVersion is the importer's, TranslateVersion its Translate row's
@@ -68,15 +70,28 @@ struct SToolLabelRecord
  * source's mount path (written case-folded), and Identity, Size and LastWriteTime the source's stat (platform::SFileStat).
  * Any change of one is another key.
  */
-[[nodiscard]] FRT_CORE_API hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion,
-	const hash::SContentHash& ScriptHash, uint64 AnalyzeHash, FStringView FileMountPath, const platform::SFileIdentity& Identity, uint64 Size,
+[[nodiscard]] FRT_CORE_API hash::SContentHash MakeToolLabelKey (
+	const SGuid& AnalyzeVersion,
+	const SBuilderKeyVersion& TranslateVersion,
+	const hash::SContentHash& ScriptHash,
+	uint64 AnalyzeHash,
+	FStringView FileMountPath,
+	const platform::SFileIdentity& Identity,
+	uint64 Size,
 	int64 LastWriteTime);
 
 // The record of Key, into Out (replaced); false on a miss - no store (Ddc not open), no record, or one that does not parse.
 // A corrupt record file is deleted on the way, as every DDC read deletes one: the cache's own repair.
-[[nodiscard]] FRT_CORE_API bool ReadToolLabels (const CDerivedDataCache& Ddc, const hash::SContentHash& Key, SToolLabelRecord& Out);
+[[nodiscard]] FRT_CORE_API bool ReadToolLabels (
+	const CDerivedDataCache& Ddc,
+	const hash::SContentHash& Key,
+	SToolLabelRecord& Out);
 // Stores Record under Key (bDeterministic false); false, with the reason, when the store is not open or the write failed.
-FRT_CORE_API bool WriteToolLabels (CDerivedDataCache& Ddc, const hash::SContentHash& Key, const SToolLabelRecord& Record, FString* OutError = nullptr);
+FRT_CORE_API bool WriteToolLabels (
+	CDerivedDataCache& Ddc,
+	const hash::SContentHash& Key,
+	const SToolLabelRecord& Record,
+	FString* OutError = nullptr);
 
 // The value's bytes for Record, and their parse (false for bytes that are not such a value): the codec ReadToolLabels and
 // WriteToolLabels use, for tests.

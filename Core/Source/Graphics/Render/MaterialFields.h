@@ -22,6 +22,7 @@ namespace frt::assets
 class ICatalog;
 }
 
+
 namespace frt::graphics
 {
 // The raster state as the legacy reader keeps it: enums of its own, which outlived SMaterial's ECullMode and ECompareFunc
@@ -44,6 +45,7 @@ enum class ELegacyCompareFunc : uint8
 	GreaterEqual,
 	Always,
 };
+
 
 /**
  * Decision 61's record: the 18 authored fields DiffMaterialFields compares (M7 decision 36), the derived Flags, the name,
@@ -110,6 +112,7 @@ struct FRT_CORE_API SMaterialFields
 	bool bAlphaBlend = false;
 };
 
+
 /**
  * The one conversion from a payload (decision 61): Material's fields above, every other member left out (the legacy shader
  * and raster fields keep the record's defaults: v10's SMaterial has none). Each texture field is the mount path of the
@@ -122,5 +125,7 @@ struct FRT_CORE_API SMaterialFields
  * this engine, and a v9 recording of such a default stays the migration input it was. Such a
  * record holds resolved mount paths: it never goes through CMaterialMigrationCompare::CompareTextures (S0's request 9).
  */
-[[nodiscard]] FRT_CORE_API SMaterialFields ToMaterialFields (const SMaterial& Material, const assets::ICatalog* Catalog);
+[[nodiscard]] FRT_CORE_API SMaterialFields ToMaterialFields (
+	const SMaterial& Material,
+	const assets::ICatalog* Catalog);
 }

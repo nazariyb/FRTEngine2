@@ -21,7 +21,9 @@ constexpr uint32 kResolveGroupSize = 64u;
 // Resolve / clear dispatch a 2D grid (kRcResolveRowEntries in Resolve.hlsl = groups per row *
 // group size): 2^22 entries in one row would exceed D3D12's 65535 groups per dimension.
 constexpr uint32 kResolveGroupsPerRow = 1024u;
-static_assert(((1u << kMinCapacityLog2) / kResolveGroupSize) % kResolveGroupsPerRow == 0u, "capacity must fill whole rows");
+static_assert(
+	((1u << kMinCapacityLog2) / kResolveGroupSize) % kResolveGroupsPerRow == 0u,
+	"capacity must fill whole rows");
 
 // One thread per hash entry.
 void DispatchPerEntry (CRenderContext& Context, rhi::HPipeline Pipeline, uint32 Entries)
@@ -35,8 +37,12 @@ void DispatchPerEntry (CRenderContext& Context, rhi::HPipeline Pipeline, uint32 
 rhi::SGpuBuffer MakeRawUavBuffer (rhi::CDevice& Device, uint64 Size, const char* Name)
 {
 	nvrhi::BufferDesc desc;
-	desc.setByteSize(Size).setCanHaveUAVs(true).setCanHaveRawViews(true).setInitialState(nvrhi::ResourceStates::Common)
-		.setKeepInitialState(false).setDebugName(Name);
+	desc.setByteSize(Size)
+		.setCanHaveUAVs(true)
+		.setCanHaveRawViews(true)
+		.setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false)
+		.setDebugName(Name);
 	rhi::SBufferViews views;
 	views.Uav = rhi::EBufferViewKind::Raw;
 	return Device.CreateBuffer(desc, views);
@@ -55,13 +61,17 @@ void CRadianceCache::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& 
 	bSupported = Device->GetCaps().bInt64AtomicsOnHeapResources && Device->GetCaps().SupportsShaderModel(0x66u);
 	if (!bSupported)
 	{
-		std::fprintf(stderr, "[radiance cache] 64-bit atomics on descriptor heap resources unsupported: cache disabled\n");
+		std::fprintf(
+			stderr, "[radiance cache] 64-bit atomics on descriptor heap resources unsupported: cache disabled\n");
 		return;
 	}
 
-	UpdatePipeline = Pipelines->CreateCompute("RadianceCache_Update", MakeIeeeStrictShaderDesc("RadianceCache/Update.hlsl", "main", "cs_6_6"));
-	ResolvePipeline = Pipelines->CreateCompute("RadianceCache_Resolve", MakeIeeeStrictShaderDesc("RadianceCache/Resolve.hlsl", "Resolve", "cs_6_6"));
-	ClearPipeline = Pipelines->CreateCompute("RadianceCache_Clear", MakeIeeeStrictShaderDesc("RadianceCache/Resolve.hlsl", "Clear", "cs_6_6"));
+	UpdatePipeline = Pipelines->CreateCompute(
+		"RadianceCache_Update", MakeIeeeStrictShaderDesc("RadianceCache/Update.hlsl", "main", "cs_6_6"));
+	ResolvePipeline = Pipelines->CreateCompute(
+		"RadianceCache_Resolve", MakeIeeeStrictShaderDesc("RadianceCache/Resolve.hlsl", "Resolve", "cs_6_6"));
+	ClearPipeline = Pipelines->CreateCompute(
+		"RadianceCache_Clear", MakeIeeeStrictShaderDesc("RadianceCache/Resolve.hlsl", "Clear", "cs_6_6"));
 }
 
 void CRadianceCache::Release ()
@@ -140,8 +150,14 @@ void CRadianceCache::Prepare (CRenderContext& Context, gpu::SRadianceCacheParams
 	Out.FeedbackMaxDepth = (std::clamp)(Settings.FeedbackMaxDepth, 1u, 16u);
 	Out.SpecularShareMax = (std::clamp)(Settings.SpecularShareMax, 0.0f, 1.0f);
 	Out.Flags = gpu::RadianceCacheFlag_Query | gpu::RadianceCacheFlag_Valid;
-	if (Settings.bFeedback) { Out.Flags |= gpu::RadianceCacheFlag_Feedback; }
-	if (Settings.bJitter) { Out.Flags |= gpu::RadianceCacheFlag_Jitter; }
+	if (Settings.bFeedback)
+	{
+		Out.Flags |= gpu::RadianceCacheFlag_Feedback;
+	}
+	if (Settings.bJitter)
+	{
+		Out.Flags |= gpu::RadianceCacheFlag_Jitter;
+	}
 
 	for (rhi::SGpuBuffer* b : { &Keys, &Accumulation, &Resolved })
 	{
@@ -168,7 +184,11 @@ void CRadianceCache::Clear (CRenderContext& Context, const gpu::SRadianceCachePa
 	}
 }
 
-void CRadianceCache::Update (CRenderContext& Context, const gpu::SPathTracerConstants& Constants, uint32 RenderWidth, uint32 RenderHeight)
+void CRadianceCache::Update (
+	CRenderContext& Context,
+	const gpu::SPathTracerConstants& Constants,
+	uint32 RenderWidth,
+	uint32 RenderHeight)
 {
 	if (!IsActive() || Constants.Cache.Flags == 0u)
 	{
@@ -213,7 +233,8 @@ void CRadianceCache::DrawSettingsUi (SRadianceCacheSettings& Edit)
 	ImGui::Checkbox("Radiance cache", &Edit.bEnabled);
 	ImGui::BeginDisabled(!Edit.bEnabled);
 	int capacity = static_cast<int>(Edit.CapacityLog2);
-	if (ImGui::SliderInt("Capacity (log2 entries)", &capacity, static_cast<int>(kMinCapacityLog2), static_cast<int>(kMaxCapacityLog2)))
+	if (ImGui::SliderInt(
+		"Capacity (log2 entries)", &capacity, static_cast<int>(kMinCapacityLog2), static_cast<int>(kMaxCapacityLog2)))
 	{
 		Edit.CapacityLog2 = static_cast<uint32>(capacity);
 	}

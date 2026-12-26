@@ -19,6 +19,7 @@ struct SGameContext;
 struct SGameInput;
 }
 
+
 namespace frt::assets
 {
 class CLoadSet;
@@ -38,7 +39,9 @@ bool CallGame (FStringLiteral What, TCall&& Call)
 	}
 	catch (const ::frt::Exception& e)
 	{
-		std::printf("[game] %s failed: %s %d : %s\n", What.CStr(), e.What(), static_cast<int>(e.GetErrorCode()), e.GetErrorDescription().CStr());
+		std::printf(
+			"[game] %s failed: %s %d : %s\n", What.CStr(), e.What(), static_cast<int>(e.GetErrorCode()),
+			e.GetErrorDescription().CStr());
 	}
 	catch (const std::exception& e)
 	{
@@ -52,6 +55,7 @@ bool CallGame (FStringLiteral What, TCall&& Call)
 	}
 	return false;
 }
+
 
 /**
  * Play mode (Unity's Play button, Unreal's Play In Editor): the game running inside the editor

@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+
 namespace spike
 {
 namespace
@@ -32,11 +33,15 @@ constexpr GUID kDebugObjectNameW = { 0x4cca5fd8, 0x921f, 0x42c8, { 0x85, 0x66, 0
 // beyond it. Then the UTF-16 that SetName must receive for it, as code units: without /utf-8, MSVC turns a
 // \u escape in a wide literal into its UTF-8 bytes read in the ANSI code page.
 constexpr const char* kUtf8Name = "\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82 \xC3\xBC\xC3\xA9 \xE2\x9C\x93 \xF0\x9F\x98\x80";
-constexpr wchar_t kUtf16Name[] = { 0x0422, 0x0435, 0x0441, 0x0442, 0x0020, 0x00FC, 0x00E9, 0x0020, 0x2713, 0x0020, 0xD83D, 0xDE00, 0 };
+constexpr wchar_t kUtf16Name[] = {
+	0x0422, 0x0435, 0x0441, 0x0442, 0x0020, 0x00FC, 0x00E9, 0x0020, 0x2713, 0x0020, 0xD83D, 0xDE00, 0
+};
 
 ID3D12Resource* NativeResource (nvrhi::IResource* Resource)
 {
-	return Resource ? static_cast<ID3D12Resource*>(Resource->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)) : nullptr;
+	return Resource
+		? static_cast<ID3D12Resource*>(Resource->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource))
+		: nullptr;
 }
 
 void ExecuteAndWait (nvrhi::IDevice* Device, nvrhi::ICommandList* CommandList)
@@ -97,18 +102,24 @@ void TestPermanentBufferState (nvrhi::IDevice* Device, CReport& Report)
 	ExecuteAndWait(Device, commandList);
 
 	using EStates = nvrhi::ResourceStates;
-	Report.Info("setPermanentBufferState (check 8): nvrhi's tracker holds PermanentBuffer in 0x%X and "
+	Report.Info(
+		"setPermanentBufferState (check 8): nvrhi's tracker holds PermanentBuffer in 0x%X and "
 		"KeepInitialStateBuffer in 0x%X after the commit, in 0x%X and 0x%X after close()",
 		unsigned(permanentBeforeClose), unsigned(controlBeforeClose), unsigned(permanentAfterClose),
 		unsigned(controlAfterClose));
-	Report.Check(permanentBeforeClose == EStates::ShaderResource && controlBeforeClose == EStates::ShaderResource,
+	Report.Check(
+		permanentBeforeClose == EStates::ShaderResource && controlBeforeClose == EStates::ShaderResource,
 		"setPermanentBufferState (check 8): the commit moves both buffers from CopyDest to ShaderResource");
-	Report.Check(controlAfterClose == EStates::CopyDest,
+	Report.Check(
+		controlAfterClose == EStates::CopyDest,
 		"setPermanentBufferState (check 8) control: close() moves the buffer that only keeps its initial state "
-		"back home (0x%X after close)", unsigned(controlAfterClose));
-	Report.Check(permanentAfterClose == EStates::ShaderResource,
+		"back home (0x%X after close)",
+		unsigned(controlAfterClose));
+	Report.Check(
+		permanentAfterClose == EStates::ShaderResource,
 		"setPermanentBufferState (check 8): close() leaves the buffer made permanent in this list where it is "
-		"(0x%X after close)", unsigned(permanentAfterClose));
+		"(0x%X after close)",
+		unsigned(permanentAfterClose));
 }
 
 // ---- UTF-8 debug names -------------------------------------------------------------------------
@@ -143,7 +154,12 @@ std::string HexUtf16 (const std::wstring& Text)
 
 // Reads Object's debug name and compares it with Expected; ByteWidened is what widening the UTF-8 bytes one by
 // one would have produced, named in the message when the name read back is exactly that.
-bool CheckDebugName (nvrhi::IResource* Resource, const std::wstring& Expected, const std::wstring& ByteWidened, const char* What, CReport& Report)
+bool CheckDebugName (
+	nvrhi::IResource* Resource,
+	const std::wstring& Expected,
+	const std::wstring& ByteWidened,
+	const char* What,
+	CReport& Report)
 {
 	ID3D12Resource* native = NativeResource(Resource);
 	std::wstring name;
@@ -154,11 +170,14 @@ bool CheckDebugName (nvrhi::IResource* Resource, const std::wstring& Expected, c
 	const bool bExact = name == Expected;
 	if (!bExact)
 	{
-		Report.Info("UTF-8 debug names: %s reads back as %s%s; expected %s", What, HexUtf16(name).c_str(),
+		Report.Info(
+			"UTF-8 debug names: %s reads back as %s%s; expected %s", What, HexUtf16(name).c_str(),
 			name == ByteWidened ? " (the UTF-8 bytes widened one by one)" : "", HexUtf16(Expected).c_str());
 	}
-	return Report.Check(bExact, "UTF-8 debug names: %s: the native object's name is the UTF-16 of its UTF-8 debugName (%zu UTF-16 units)",
-		What, name.size());
+	return Report.Check(
+		bExact,
+		"UTF-8 debug names: %s: the native object's name is the UTF-16 of its UTF-8 debugName (%zu UTF-16 units)", What,
+		name.size());
 }
 
 void TestUtf8DebugNames (nvrhi::IDevice* Device, CReport& Report)
@@ -166,7 +185,8 @@ void TestUtf8DebugNames (nvrhi::IDevice* Device, CReport& Report)
 	const std::wstring expected = kUtf16Name;
 	const std::string utf8 = kUtf8Name;
 	const std::wstring widened(utf8.begin(), utf8.end());   // what the unpatched backend did with the bytes
-	Report.Check(widened != expected && expected.size() == 12u,
+	Report.Check(
+		widened != expected && expected.size() == 12u,
 		"UTF-8 debug names control: the name is not ASCII, so widening its bytes one by one would not give its UTF-16");
 
 	nvrhi::BufferDesc bufferDesc;
@@ -176,8 +196,11 @@ void TestUtf8DebugNames (nvrhi::IDevice* Device, CReport& Report)
 	CheckDebugName(buffer, expected, widened, "buffer", Report);
 
 	nvrhi::TextureDesc textureDesc;
-	textureDesc.setWidth(64u).setHeight(64u).setFormat(nvrhi::Format::RGBA8_UNORM)
-		.setInitialState(nvrhi::ResourceStates::ShaderResource).setDebugName(utf8);
+	textureDesc.setWidth(64u)
+		.setHeight(64u)
+		.setFormat(nvrhi::Format::RGBA8_UNORM)
+		.setInitialState(nvrhi::ResourceStates::ShaderResource)
+		.setDebugName(utf8);
 	nvrhi::TextureHandle texture = Device->createTexture(textureDesc);
 	CheckDebugName(texture, expected, widened, "texture", Report);
 
@@ -199,12 +222,17 @@ void TestUtf8DebugNames (nvrhi::IDevice* Device, CReport& Report)
 }
 }
 
-void RunPatchChecks (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, bool /*bValidation*/,
+
+void RunPatchChecks (
+	nvrhi::IDevice* Device,
+	const std::filesystem::path& ShaderDir,
+	bool /*bValidation*/,
 	CReport& Report)
 {
 	if (Device->queryFeatureSupport(nvrhi::Feature::EnhancedBarriers))
 	{
-		Report.Info("nvrhi patch checks: they run in the legacy-barrier pass, as the port keeps enhanced barriers off "
+		Report.Info(
+			"nvrhi patch checks: they run in the legacy-barrier pass, as the port keeps enhanced barriers off "
 			"(Q1)");
 		return;
 	}

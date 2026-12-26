@@ -64,7 +64,8 @@ SCookResult CookInput (test::CInputPipeline& Project, const std::filesystem::pat
 void WriteOldInput (const test::CInputPipeline& Project)
 {
 	Project.Write("Input/IA_Старий.frtinputaction", "version: 1\naction: IA_Старий\ntype: Button\n", OldActionGuid);
-	Project.Write("Input/IAM_Старий.frtinputmap", "version: 1\naction: IA_Старий\ntype: Button\nbind: Key M\n", OldMapGuid);
+	Project.Write(
+		"Input/IAM_Старий.frtinputmap", "version: 1\naction: IA_Старий\ntype: Button\nbind: Key M\n", OldMapGuid);
 }
 #endif
 }
@@ -97,7 +98,8 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	for (const SCookReportAsset& asset : result.Report.Assets)
 	{
 		cooked.push_back(asset.Path);
-		EXPECT_EQ(asset.AssetType, asset.Path == "/Project/Input/IAM_Editor.frt" ? "frt.InputActionMap" : "frt.InputAction");
+		EXPECT_EQ(
+			asset.AssetType, asset.Path == "/Project/Input/IAM_Editor.frt" ? "frt.InputActionMap" : "frt.InputAction");
 		EXPECT_EQ(asset.Type, asset.AssetType);
 		EXPECT_EQ(asset.Chunks, 1u) << asset.Path.CStr();
 	}
@@ -131,12 +133,14 @@ TEST(CookInputTest, DocumentsAreCookedAndACookedHostReadsTheMapThroughAnEvaluato
 	EXPECT_EQ(registry.GetRecordCount(), 5u) << "no record of a version 1 file";
 	for (const char* guid : { OldMapGuid, OldActionGuid })
 	{
-		EXPECT_FALSE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(guid).value_or(SGuid {}) })).has_value()) << guid;
+		EXPECT_FALSE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(guid).value_or(SGuid {}) })).has_value())
+			<< guid;
 	}
 	CLooseChunkSource source(registry, output / "Content");
 	const std::unique_ptr<platform::IIoBackend> backend = platform::CreateBlockingIoBackend();
 	CIoDispatcher dispatcher(*backend, source, project.Pool, &project.Heap);
-	const test::CInputPipeline::SKeyResult key = project.PressKeyThroughMap(registry, dispatcher, nullptr, "IAM_Editor", input::KeyCode::Space, "IA_MoveUp");
+	const test::CInputPipeline::SKeyResult key =
+		project.PressKeyThroughMap(registry, dispatcher, nullptr, "IAM_Editor", input::KeyCode::Space, "IA_MoveUp");
 	EXPECT_TRUE(key.bLoaded);
 	EXPECT_EQ(key.Actions, 4u);
 	EXPECT_TRUE(key.State.bPressed);
@@ -169,7 +173,8 @@ TEST(CookInputTest, AnOldActionBesideItsDocumentIsLeftOutAndAnOldMapThereFailsTh
 	EXPECT_EQ(refused.Problems.front().Code, Name001);
 	EXPECT_EQ(refused.Problems.front().Subject, "/Project/Input/IAM_Editor.frt");
 	// Nobody can rename their way out of it: the document has the old map's place, and the message says what to do, as MIG002 does.
-	EXPECT_TRUE(refused.Problems.front().Message.View().EndsWith(": neither resolves by name while the legacy input file /Project/Input/IAM_Editor.frtinputmap is "
+	EXPECT_TRUE(refused.Problems.front().Message.View().EndsWith(
+		": neither resolves by name while the legacy input file /Project/Input/IAM_Editor.frtinputmap is "
 		"there, whose place the document beside it took: carry over what a branch changed in it, if anything, and delete it with its .meta"))
 		<< refused.Problems.front().Message.CStr();
 
@@ -185,20 +190,28 @@ TEST(CookInputTest, AnOldActionBesideItsDocumentIsLeftOutAndAnOldMapThereFailsTh
 	EXPECT_EQ(result.Report.Excluded.front().Path, "/Project/Input/IA_MoveUp.frtinputaction");
 	EXPECT_EQ(result.Report.Excluded.front().Reason, NeverBuilt);
 	EXPECT_EQ(result.CookedSources.size(), 6u);
-	EXPECT_EQ(std::count(result.CookedSources.begin(), result.CookedSources.end(), FString("/Project/Input/IA_MoveUp.frtinputaction")), 1);
+	EXPECT_EQ(
+		std::count(
+			result.CookedSources.begin(), result.CookedSources.end(),
+			FString("/Project/Input/IA_MoveUp.frtinputaction")),
+		1);
 	CCookedRegistry registry;
 	SDiagnostic error;
 	ASSERT_TRUE(registry.Mount(output / "Content", GetCurrentTarget(), &error)) << error.Message.CStr();
-	EXPECT_TRUE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(action.Guid).value_or(SGuid {}) })).has_value()) << "the document's GUID, still its";
+	EXPECT_TRUE(registry.Find(MakeAssetId64(SAssetId { SGuid::Parse(action.Guid).value_or(SGuid {}) })).has_value())
+		<< "the document's GUID, still its";
 
 	// An old map of that name in another folder is no file that the document replaced: it may be the only copy of its map.
-	project.Write(FString::Format("Input/Інше/{}{}", flyinput::Map.Name, flyinput::Map.Extension), flyinput::Map.Text, OldMapGuid);
+	project.Write(
+		FString::Format("Input/Інше/{}{}", flyinput::Map.Name, flyinput::Map.Extension), flyinput::Map.Text,
+		OldMapGuid);
 	project.Rescan("/Project/Input");
 	const SCookResult elsewhere = CookInput(project, output);
 	EXPECT_FALSE(elsewhere.bSucceeded);
 	ASSERT_EQ(elsewhere.Problems.size(), 1u) << test::rules::DescribeDiagnostics(elsewhere.Problems).CStr();
 	EXPECT_EQ(elsewhere.Problems.front().Code, Name001);
-	EXPECT_TRUE(elsewhere.Problems.front().Message.View().EndsWith("(/Project/Input/Інше/IAM_Editor.frtinputmap): neither resolves by name until one is renamed"))
+	EXPECT_TRUE(elsewhere.Problems.front().Message.View().EndsWith(
+		"(/Project/Input/Інше/IAM_Editor.frtinputmap): neither resolves by name until one is renamed"))
 		<< elsewhere.Problems.front().Message.CStr();
 #endif
 }
@@ -211,8 +224,10 @@ TEST(CookInputTest, ADocumentMapWhoseActionIsStillAVersion1FileFailsTheCook)
 	GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
 #else
 	FRT_TEST_MEMORY_POOL();
-	const FString map = FString::Format("$type: frt.InputActionMap\n$version: 2\nActions:\n  IA_Старий:\n    Action: {{ $asset: {}, path: {} }}\n"
-		"    Bindings:\n      - Key M\n", OldActionGuid, OldActionPath);
+	const FString map = FString::Format(
+		"$type: frt.InputActionMap\n$version: 2\nActions:\n  IA_Старий:\n    Action: {{ $asset: {}, path: {} }}\n"
+		"    Bindings:\n      - Key M\n",
+		OldActionGuid, OldActionPath);
 	{
 		test::CInputPipeline project("Кук стара дія");
 		WriteOldInput(project);

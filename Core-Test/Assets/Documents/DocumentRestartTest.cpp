@@ -42,15 +42,18 @@ struct SStart
 	FString Dump;
 	SAssetRegistryCounters Counters;
 	ESnapshotFileState ProjectSnapshot = ESnapshotFileState::Missing;
-	std::optional<int64> PartCount;     // the deferred computed tag of Gear.frt's Gear003 row
-	std::optional<int64> Dps;           // the worker's computed tag of Rifle.frt
+	std::optional<int64> PartCount;   // the deferred computed tag of Gear.frt's Gear003 row
+	std::optional<int64> Dps;         // the worker's computed tag of Rifle.frt
 };
+
 
 std::optional<int64> GetIntTag (const CRegistryView& View, FStringView MountPath, FStringView Key)
 {
 	const std::optional<SRecordId> record = View.FindByPath(MountPath);
 	STagValue value;
-	return record.has_value() && View.GetTag(*record, Key, value) ? std::optional<int64>(value.AsInt64()) : std::nullopt;
+	return record.has_value() && View.GetTag(*record, Key, value)
+		? std::optional<int64>(value.AsInt64())
+		: std::nullopt;
 }
 
 /**
@@ -60,7 +63,9 @@ std::optional<int64> GetIntTag (const CRegistryView& View, FStringView MountPath
  */
 SStart RunStart (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool)
 {
-	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SGearRow>() };
+	const test::CScopedTestTypes types {
+		test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SGearRow>()
+	};
 	EXPECT_TRUE(types.IsRegistered());
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
@@ -69,7 +74,12 @@ SStart RunStart (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool)
 	CAssetRegistry registry(std::move(desc));
 	registry.Start();
 	EXPECT_TRUE(registry.WaitForInitialScan(120.0));
-	EXPECT_TRUE(test::WaitUntil([&] { Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 
 	SStart start;
 	const CRegistryView& view = registry.Live();
@@ -88,6 +98,7 @@ SStart RunStart (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool)
 	return start;
 }
 
+
 // The snapshot file's bytes and last write time.
 struct SFileState
 {
@@ -95,6 +106,7 @@ struct SFileState
 	std::filesystem::file_time_type WriteTime {};
 	[[nodiscard]] bool operator== (const SFileState&) const = default;
 };
+
 
 SFileState ReadFileState (const std::filesystem::path& Path)
 {
@@ -114,8 +126,9 @@ SFileState ReadFileState (const std::filesystem::path& Path)
 SStart RunQuiescedStart (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool, bool& bSnapshotKept)
 {
 	std::optional<test::CScopedTestTypes> types;
-	types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(),
-		test::TypeDescOf<SGearRow>() });
+	types.emplace(std::initializer_list<const reflect::STypeDesc*> {
+		test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SGearRow>()
+	});
 	EXPECT_TRUE(types->IsRegistered());
 	SAssetRegistryDesc desc;
 	desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
@@ -124,7 +137,12 @@ SStart RunQuiescedStart (const test::rules::CRulesTree& Tree, jobs::CWorkerPool&
 	CAssetRegistry registry(std::move(desc));
 	registry.Start();
 	EXPECT_TRUE(registry.WaitForInitialScan(120.0));
-	EXPECT_TRUE(test::WaitUntil([&] { Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+	EXPECT_TRUE(test::WaitUntil([&]
+	{
+		Pool.PumpCompletions();
+		registry.Pump();
+		return registry.IsIdle();
+	}, std::chrono::seconds(60)));
 	registry.Quiesce();
 
 	SStart start;
@@ -154,21 +172,27 @@ TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocum
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules(
 		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DocTest.AmmoRow } }\n");
-	tree.WriteProjectContent("Data/Набої.frt",
+	tree.WriteProjectContent(
+		"Data/Набої.frt",
 		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10, Caliber: \"5.56\" }\n  Pistol9: { Caliber: 9mm }\n");
-	tree.WriteProjectContent("Data/Шестерні.frt",
+	tree.WriteProjectContent(
+		"Data/Шестерні.frt",
 		"$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  Gear001: { Parts: [ 1 ], Level: 2 }\n  Gear003: { Parts: [ 1, 2, 3 ], Level: 4 }\n");
 	tree.WriteProjectContent("Data/Гранати.csv", "Key,Damage,Caliber\nFrag,40,40mm\nSmoke,0,40mm\n");
 	const FString ammo = MakeProvisionalGuid("/Project/Data/Набої.frt").ToString();
-	tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format(
-		"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo).View());
+	tree.WriteProjectContent(
+		"Weapons/Rifle.frt",
+		FString::Format(
+			"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo)
+			.View());
 	tree.WriteProjectContent("Weapons/Pistol.frt", "$type: DocTest.Weapon\nDisplayName: Pistol\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 
 	const SStart first = RunStart(tree, pool);
 	// The rifle's validator looked its ammo row up before the table it came with was committed (one Analyze job): the
 	// commit flags it, and it is analyzed again once, without the stale DATA007 (open item 14).
-	EXPECT_EQ(first.Counters.Analyzed, 6u) << "the cold start analyzes each of the five documents once, the rifle twice" << first.Dump.CStr();
+	EXPECT_EQ(first.Counters.Analyzed, 6u)
+		<< "the cold start analyzes each of the five documents once, the rifle twice" << first.Dump.CStr();
 	EXPECT_EQ(first.Counters.Revalidated, 1u);
 	EXPECT_FALSE(first.Dump.Contains("DATA007")) << first.Dump.CStr();
 	EXPECT_EQ(first.Counters.DeferredGathers, 1u) << "Gear.frt's rows wait for the main-thread step once";
@@ -194,7 +218,8 @@ TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocum
 	EXPECT_EQ(third.Dump, first.Dump);
 }
 
-TEST(DocumentRestartTest, AStartAfterAQuiescedExitAnalyzesAndHashesNothingAndTheBarrierLeavesTheSnapshotAsQuiesceWroteIt)
+TEST(
+	DocumentRestartTest, AStartAfterAQuiescedExitAnalyzesAndHashesNothingAndTheBarrierLeavesTheSnapshotAsQuiesceWroteIt)
 {
 	FRT_TEST_MEMORY_POOL();
 	GetProbe().SpinMicroseconds.store(0u);
@@ -202,14 +227,19 @@ TEST(DocumentRestartTest, AStartAfterAQuiescedExitAnalyzesAndHashesNothingAndThe
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules(
 		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DocTest.AmmoRow } }\n");
-	tree.WriteProjectContent("Data/Набої.frt",
+	tree.WriteProjectContent(
+		"Data/Набої.frt",
 		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10, Caliber: \"5.56\" }\n  Pistol9: { Caliber: 9mm }\n");
-	tree.WriteProjectContent("Data/Шестерні.frt",
+	tree.WriteProjectContent(
+		"Data/Шестерні.frt",
 		"$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  Gear001: { Parts: [ 1 ], Level: 2 }\n  Gear003: { Parts: [ 1, 2, 3 ], Level: 4 }\n");
 	tree.WriteProjectContent("Data/Гранати.csv", "Key,Damage,Caliber\nFrag,40,40mm\nSmoke,0,40mm\n");
 	const FString ammo = MakeProvisionalGuid("/Project/Data/Набої.frt").ToString();
-	tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format(
-		"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo).View());
+	tree.WriteProjectContent(
+		"Weapons/Rifle.frt",
+		FString::Format(
+			"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo)
+			.View());
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 
 	bool bSnapshotKept = false;

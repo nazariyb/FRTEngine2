@@ -97,12 +97,14 @@ bool IsBaseline (FStringView Text, FStringView Baseline) noexcept
 	return Text.IsEmpty() || Text == FStringView(Baseline);
 }
 
+
 // What the settings make of a build, checked.
 struct SBuildSettings
 {
 	ETextureColorSpace Space = ETextureColorSpace::Srgb;
 	STextureMipOptions Mips;
 };
+
 
 class CTextureBuilder final : public IAssetBuilder
 {
@@ -121,7 +123,7 @@ public:
 		Info.Cache = ECachePolicy::Store;
 	}
 
-	const SAssetBuilderInfo& GetInfo () const override { return Info; }
+	virtual const SAssetBuilderInfo& GetInfo () const override { return Info; }
 
 	/**
 	 * The settings that shape the output (decision 22): ColorSpace, Mips, MaxSize and Compression, each left out at its
@@ -129,7 +131,10 @@ public:
 	 * variant step's space is its label, which the build service writes into every sub-asset step's key ("Label"); this
 	 * call sees the file's settings only, so its ColorSpace is the main one there too (IAssetBuilder's signature is v9 ABI).
 	 */
-	void WriteKeySettings (const SResolvedSettings& Settings, const STargetView& /*Target*/, CKeyWriter& Writer) const override
+	virtual void WriteKeySettings (
+		const SResolvedSettings& Settings,
+		const STargetView& /*Target*/,
+		CKeyWriter& Writer) const override
 	{
 		const FStringView space = FindSetting(Settings, ColorSpaceField);
 		if (!IsBaseline(space, ColorSpaceBaseline))
@@ -162,7 +167,10 @@ public:
 		}
 	}
 
-	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	virtual EBuildResult Build (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())
 		{
@@ -185,21 +193,25 @@ public:
 		{
 			if (bEmbedded)
 			{
-				Fail(Context, FString::Format("sub-asset '{}' is an embedded image, and its record has no Translate step to write it", label), FStringView());
+				Fail(
+					Context,
+					FString::Format(
+						"sub-asset '{}' is an embedded image, and its record has no Translate step to write it", label),
+					FStringView());
 				return EBuildResult::Failed;
 			}
 			imageBytes = Context.ReadSource();
 		}
 		else
 		{
-			const FString value = bEmbedded ? MakeImageValueName(label.RightChop(EmbeddedImagePrefix.Len())) : FString(TranslatedImageValueName);
+			const FString value = bEmbedded
+				? MakeImageValueName(label.RightChop(EmbeddedImagePrefix.Len()))
+				: FString(TranslatedImageValueName);
 			SBlobView blob;
 			switch (Context.GetIntermediate(value.View(), blob))
 			{
-				case EInputResult::Ok:
-					break;
-				case EInputResult::NotReady:
-					return EBuildResult::NeedInputs;
+				case EInputResult::Ok: break;
+				case EInputResult::NotReady: return EBuildResult::NeedInputs;
 				case EInputResult::Missing:
 				case EInputResult::Failed:
 				default:
@@ -209,7 +221,8 @@ public:
 					SDiagnostic diagnostic;
 					diagnostic.Severity = ESeverity::Error;
 					diagnostic.Subject = FString(Context.GetAsset().MountPath);
-					diagnostic.Message = FString::Format("its record's translated image '{}' cannot be read, so the texture is not built", value);
+					diagnostic.Message = FString::Format(
+						"its record's translated image '{}' cannot be read, so the texture is not built", value);
 					Context.Report(diagnostic);
 					return EBuildResult::Failed;
 				}
@@ -217,7 +230,11 @@ public:
 			const std::optional<STranslatedImage> translated = ReadTranslatedImage(blob.Bytes);
 			if (!translated.has_value())
 			{
-				Fail(Context, FString::Format("the value '{}' of its record's Translate step is no translated image (TranslatedImage.h)", value),
+				Fail(
+					Context,
+					FString::Format(
+						"the value '{}' of its record's Translate step is no translated image (TranslatedImage.h)",
+						value),
 					FStringView());
 				return EBuildResult::Failed;
 			}
@@ -262,7 +279,10 @@ public:
 		STextureMips mips;
 		if (!BuildTextureMips(image, settings.Space, settings.Mips, mips))
 		{
-			Fail(Context, FString::Format("the texture kernel made no mips of the {}x{} image", image.Width, image.Height), FStringView());
+			Fail(
+				Context,
+				FString::Format("the texture kernel made no mips of the {}x{} image", image.Width, image.Height),
+				FStringView());
 			return EBuildResult::Failed;
 		}
 		image = STextureImage {};   // the decoded texels are mip 0 now: free the copy before the layout's
@@ -299,7 +319,10 @@ public:
 			std::vector<uint8> bytes;
 			if (!WriteTextureChunk(plan, chunk, mips.Mips, bytes))
 			{
-				Fail(Context, FString::Format("chunk {} cannot be laid out from the kernel's mips", GetTextureChunkName(chunk)), FStringView());
+				Fail(
+					Context,
+					FString::Format("chunk {} cannot be laid out from the kernel's mips", GetTextureChunkName(chunk)),
+					FStringView());
 				return EBuildResult::Failed;
 			}
 			// Added after it is filled: Add may move the values.
@@ -336,7 +359,11 @@ private:
 	 * without the Texture fields (an embedded image's record, a model: M9c decision 46) give the defaults. False after one
 	 * BUILD001 for a value the settings' schema should not have let through, or a sub-asset that is no variant.
 	 */
-	static bool ReadSettings (IBuildContext& Context, const SResolvedSettings& Settings, FStringView Label, SBuildSettings& Out)
+	static bool ReadSettings (
+		IBuildContext& Context,
+		const SResolvedSettings& Settings,
+		FStringView Label,
+		SBuildSettings& Out)
 	{
 		if (!Label.IsEmpty())
 		{
@@ -344,8 +371,13 @@ private:
 			const std::optional<ETextureColorSpace> space = ParseTextureVariantLabel(label);
 			if (!space.has_value())
 			{
-				Fail(Context, FString::Format("sub-asset '{}' is no variant: a texture builds itself and its variant:<Space> sub-assets "
-					"(Srgb, Linear or Normal)", label), FStringView());
+				Fail(
+					Context,
+					FString::Format(
+						"sub-asset '{}' is no variant: a texture builds itself and its variant:<Space> sub-assets "
+						"(Srgb, Linear or Normal)",
+						label),
+					FStringView());
 				return false;
 			}
 			Out.Space = *space;
@@ -353,11 +385,13 @@ private:
 		else
 		{
 			const FStringView space = FindSetting(Settings, ColorSpaceField);
-			const std::optional<ETextureColorSpace> parsed = space.IsEmpty() ? std::optional(ETextureColorSpace::Srgb)
-				: ParseTextureColorSpaceName(space);
+			const std::optional<ETextureColorSpace> parsed =
+				space.IsEmpty() ? std::optional(ETextureColorSpace::Srgb) : ParseTextureColorSpaceName(space);
 			if (!parsed.has_value())
 			{
-				Fail(Context, FString::Format("ColorSpace '{}' is no colour space (Srgb, Linear or Normal)", space), "Settings.ColorSpace");
+				Fail(
+					Context, FString::Format("ColorSpace '{}' is no colour space (Srgb, Linear or Normal)", space),
+					"Settings.ColorSpace");
 				return false;
 			}
 			Out.Space = *parsed;
@@ -375,7 +409,10 @@ private:
 		const std::optional<int64> size = maxSize.IsEmpty() ? std::optional<int64>(0) : maxSize.ToInt64();
 		if (!size.has_value() || *size < 0)
 		{
-			Fail(Context, FString::Format("MaxSize '{}' is no size: 0 (the source's) or the largest width and height in texels", maxSize),
+			Fail(
+				Context,
+				FString::Format(
+					"MaxSize '{}' is no size: 0 (the source's) or the largest width and height in texels", maxSize),
 				"Settings.MaxSize");
 			return false;
 		}
@@ -385,7 +422,9 @@ private:
 		const FStringView compression = FindSetting(Settings, CompressionField);
 		if (!IsBaseline(compression, CompressionBaseline))
 		{
-			Fail(Context, FString::Format("Compression '{}' is not one this build makes (None)", compression), "Settings.Compression");
+			Fail(
+				Context, FString::Format("Compression '{}' is not one this build makes (None)", compression),
+				"Settings.Compression");
 			return false;
 		}
 		return true;

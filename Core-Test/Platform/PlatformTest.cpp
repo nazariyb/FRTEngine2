@@ -36,13 +36,22 @@ namespace
 {
 // Narrow text never becomes a path: the deleted overloads catch every narrow spelling.
 template <typename T>
-concept CanReadFileText = requires (const T& Path) { { platform::ReadFileText(Path) }; };
+concept CanReadFileText = requires (const T& Path)
+{
+	{ platform::ReadFileText(Path) };
+};
 
 template <typename T>
-concept CanReadFileBytes = requires (const T& Path) { { platform::ReadFileBytes(Path) }; };
+concept CanReadFileBytes = requires (const T& Path)
+{
+	{ platform::ReadFileBytes(Path) };
+};
 
 template <typename T>
-concept CanWriteFileText = requires (const T& Path) { { platform::WriteFileText(Path, "text") }; };
+concept CanWriteFileText = requires (const T& Path)
+{
+	{ platform::WriteFileText(Path, "text") };
+};
 
 static_assert(CanReadFileText<std::filesystem::path>);
 static_assert(!CanReadFileText<const char*>);
@@ -105,16 +114,16 @@ constexpr FStringLiteral ChildReportName = "FRT-Test-Report";
 class PlatformFileTest : public ::testing::Test
 {
 protected:
-	void SetUp () override
+	virtual void SetUp () override
 	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT String Тест 漢字 😀 {}", GetCurrentProcessId()).ToPath()
-			/ "Platform";
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT String Тест 漢字 😀 {}", GetCurrentProcessId()).ToPath() / "Platform";
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
 		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
 	}
 
-	void TearDown () override
+	virtual void TearDown () override
 	{
 		std::error_code ec;
 		std::filesystem::remove_all(Dir, ec);
@@ -166,11 +175,13 @@ TEST(PlatformTest, ShellRunnableKindsAreExecutablesScriptsAndShortcutsInAnyCase)
 	{
 		EXPECT_TRUE(platform::IsShellRunnable(FStringView(runnable).ToPath())) << runnable;
 	}
-	for (const char* document : { "a.png", "b.yml", "c.meta", "Schemas/Migrations.yml", "noextension", "d.exe.txt", ".exe" })
+	for (const char* document :
+		{ "a.png", "b.yml", "c.meta", "Schemas/Migrations.yml", "noextension", "d.exe.txt", ".exe" })
 	{
 		EXPECT_FALSE(platform::IsShellRunnable(FStringView(document).ToPath())) << document;
 	}
-	EXPECT_EQ(platform::OpenWithShell(FStringView("never.bat").ToPath()), platform::EShellOpen::Failed) << "refused, not run";
+	EXPECT_EQ(platform::OpenWithShell(FStringView("never.bat").ToPath()), platform::EShellOpen::Failed)
+		<< "refused, not run";
 	EXPECT_EQ(platform::ShowInFileManager(FStringView("Z:/no/such/file.png").ToPath()), platform::EShellOpen::NotFound);
 }
 
@@ -214,8 +225,7 @@ TEST(PlatformTest, EnvironmentPathRoundTrip)
 
 TEST(PlatformTest, CommandLineValues)
 {
-	const std::vector<FString> arguments =
-	{
+	const std::vector<FString> arguments = {
 		"-Project=A", "--project=B", "/PROJECT=C", "-Define=X=1", "-Empty=", "-ПРОЕКТ=D", "Project=E", "-Projects=F",
 	};
 	const std::span<const FString> all(arguments);
@@ -286,15 +296,19 @@ TEST_F(PlatformFileTest, ProcessCommandLineNonAscii)
 {
 	constexpr FStringLiteral Argument = "Тест 漢字 😀";
 	const std::filesystem::path report = Dir / FStringView("звіт.txt").ToPath();
-	FWideString commandLine(FString::Format("\"{}\" --gtest_filter=PlatformTest.ProcessCommandLine \"-{}={}\" \"-{}={}\"",
-		FString::FromPath(platform::GetExecutablePath()), ChildArgumentName, Argument, ChildReportName, FString::FromPath(report)).View());
+	FWideString commandLine(FString::Format(
+		"\"{}\" --gtest_filter=PlatformTest.ProcessCommandLine \"-{}={}\" \"-{}={}\"",
+		FString::FromPath(platform::GetExecutablePath()), ChildArgumentName, Argument,
+		ChildReportName, FString::FromPath(report)).View());
 
 	// A console of its own that is never shown: the child's output must not mix into this run's.
 	STARTUPINFOW startup = {};
 	startup.cb = sizeof(startup);
 	PROCESS_INFORMATION process = {};
-	ASSERT_TRUE(CreateProcessW(nullptr, commandLine.GetData(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
-		&startup, &process)) << platform::GetSystemErrorMessage(GetLastError()).CStr();
+	ASSERT_TRUE(CreateProcessW(
+		nullptr, commandLine.GetData(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+		&process))
+		<< platform::GetSystemErrorMessage(GetLastError()).CStr();
 
 	const DWORD waited = WaitForSingleObject(process.hProcess, 60'000u);
 	if (waited != WAIT_OBJECT_0)
@@ -318,7 +332,8 @@ TEST_F(PlatformFileTest, WriteAndReadRoundTrip)
 {
 	// Bytes, never validated: ill-formed UTF-8 and NULs come back as written.
 	const FStringView text = "Привіт 漢字 😀\r\n" "\xFF\x80" " \0end"_sv;
-	const std::filesystem::path file = Dir / FStringView("Підтека 子目录").ToPath() / FStringView("файл 😀.txt").ToPath();
+	const std::filesystem::path file =
+		Dir / FStringView("Підтека 子目录").ToPath() / FStringView("файл 😀.txt").ToPath();
 	ASSERT_TRUE(platform::WriteFileText(file, text));   // creates the directory
 
 	EXPECT_EQ(ReadText(file), text);
@@ -373,8 +388,10 @@ TEST_F(PlatformFileTest, TextWithoutBomUnchanged)
 {
 	const std::filesystem::path file = Dir / "plain.txt";
 	// A lone FF or FE is no BOM; neither is a BOM-like sequence later in the file.
-	for (const FStringView text : { FStringView("ключ 漢字\n"), FStringView("\xFF"), FStringView("\xFE"),
-		FStringView("a\xFF\xFE" "b"), FStringView("a\xEF\xBB\xBF" "b") })
+	for (const FStringView text : {
+		FStringView("ключ 漢字\n"), FStringView("\xFF"), FStringView("\xFE"), FStringView("a\xFF\xFE" "b"),
+		FStringView("a\xEF\xBB\xBF" "b")
+	})
 	{
 		ASSERT_TRUE(platform::WriteFileText(file, text));
 		EXPECT_EQ(ReadText(file), text);
@@ -420,7 +437,8 @@ TEST_F(PlatformFileTest, OddLengthUtf16IsNoText)
 TEST(PlatformTest, DecodeToolOutput)
 {
 	DWORD oemCodePage = 0u;
-	GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER,
+	GetLocaleInfoEx(
+		LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER,
 		reinterpret_cast<LPWSTR>(&oemCodePage), static_cast<int>(sizeof(oemCodePage) / sizeof(wchar_t)));
 	if (oemCodePage == 0u || oemCodePage == CP_UTF8)
 	{
@@ -434,7 +452,8 @@ TEST(PlatformTest, DecodeToolOutput)
 	for (const FStringView candidate : { FStringView("Тест"), FStringView("Ünïcödé"), FStringView("café") })
 	{
 		const FWideString wide(candidate);
-		const int length = WideCharToMultiByte(oemCodePage, 0u, wide.CStr(), static_cast<int>(wide.Len()), nullptr, 0, nullptr, nullptr);
+		const int length = WideCharToMultiByte(
+			oemCodePage, 0u, wide.CStr(), static_cast<int>(wide.Len()), nullptr, 0, nullptr, nullptr);
 		if (length <= 0)
 		{
 			continue;
@@ -442,7 +461,9 @@ TEST(PlatformTest, DecodeToolOutput)
 		FString bytes;
 		bytes.ResizeUninitialized(static_cast<uint32>(length));
 		BOOL bUsedDefault = FALSE;
-		WideCharToMultiByte(oemCodePage, 0u, wide.CStr(), static_cast<int>(wide.Len()), bytes.GetData(), length, nullptr, &bUsedDefault);
+		WideCharToMultiByte(
+			oemCodePage, 0u, wide.CStr(), static_cast<int>(wide.Len()), bytes.GetData(), length, nullptr,
+			&bUsedDefault);
 		if (!bUsedDefault && !bytes.IsValidUtf8())
 		{
 			word = FString(candidate);
@@ -510,7 +531,8 @@ TEST(PlatformTest, SystemErrorMessage)
 	EXPECT_EQ(message.View().TrimEnd(), message.View());   // no trailing "\r\n"
 
 	// The same error as an HRESULT.
-	EXPECT_FALSE(platform::GetSystemErrorMessage(static_cast<uint32>(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))).IsEmpty());
+	EXPECT_FALSE(
+		platform::GetSystemErrorMessage(static_cast<uint32>(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))).IsEmpty());
 }
 
 TEST(PlatformTest, ModulePaths)
@@ -534,13 +556,13 @@ TEST(PlatformTest, YamlStorableText)
 {
 	EXPECT_TRUE(assets::IsYamlStorable(""));
 	EXPECT_TRUE(assets::IsYamlStorable("Матеріал 漢字 😀 \t\x01 \"quoted\""));
-	EXPECT_TRUE(assets::IsYamlStorable("\xEF\xBF\xBD"));               // U+FFFD itself is text
+	EXPECT_TRUE(assets::IsYamlStorable("\xEF\xBF\xBD"));   // U+FFFD itself is text
 
 	EXPECT_FALSE(assets::IsYamlStorable("bad \xFF byte"));
 	EXPECT_FALSE(assets::IsYamlStorable("cut \xE2\x82"));
 	EXPECT_FALSE(assets::IsYamlStorable("overlong \xC0\xAF"));
-	EXPECT_FALSE(assets::IsYamlStorable("surrogate \xED\xA0\x80"));    // WTF-8: a path with an unpaired surrogate
-	EXPECT_FALSE(assets::IsYamlStorable("\xEF\xB7\x90"));              // U+FDD0
-	EXPECT_FALSE(assets::IsYamlStorable("\xEF\xBF\xBE"));              // U+FFFE
-	EXPECT_FALSE(assets::IsYamlStorable("\xF0\x9F\xBF\xBF"));          // U+1FFFF: xxFFFF in every plane
+	EXPECT_FALSE(assets::IsYamlStorable("surrogate \xED\xA0\x80"));   // WTF-8: a path with an unpaired surrogate
+	EXPECT_FALSE(assets::IsYamlStorable("\xEF\xB7\x90"));             // U+FDD0
+	EXPECT_FALSE(assets::IsYamlStorable("\xEF\xBF\xBE"));             // U+FFFE
+	EXPECT_FALSE(assets::IsYamlStorable("\xF0\x9F\xBF\xBF"));         // U+1FFFF: xxFFFF in every plane
 }
