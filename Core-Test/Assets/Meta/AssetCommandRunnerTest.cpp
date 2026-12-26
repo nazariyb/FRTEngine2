@@ -9,6 +9,8 @@
 // - an Edit and a Save are requests to the open documents: nothing changes before the frame begins, all of their documents take
 //   part or none, and a save that one file refuses writes the others; without items a Save is about every document with
 //   changes, and no other;
+// - each ends with what became of its own requests, whatever the documents were asked behind them, and a refusal stays in the
+//   status line until a later command ends;
 // - Undo and Redo move in the document that is selected, take the edit that still waits before those that were made, and do
 //   nothing where none is selected.
 // A small tree with a texture, a table and a document, through a real registry with a lifecycle of its own.
@@ -581,6 +583,41 @@ TEST(AssetCommandRunnerTest, ASaveThatOneFileRefusesWritesTheOthersAndSaysWhich)
 	const AssetCommandOutcome_D alone = world.Commands->WaitFor(world.Save({ 0u }));
 	EXPECT_EQ(alone.State, AssetCommandState_E::Refused);
 	EXPECT_TRUE(alone.Text.View().StartsWith("Not saved: Лук.frt: ")) << alone.Text.CStr();
+}
+
+TEST(AssetCommandRunnerTest, EachCommandEndsWithWhatBecameOfItsOwnRequest)
+{
+	test::documents::OpenDocuments_T world("Свій наслідок", { "Лук", "Меч" });
+	world.SetDamage(0u, "24");
+	world.ChangeOnDisk(0u, "99");
+	world.bBusy = true;
+	const uint64 stale = world.Save({ 0u });
+	world.BeginFrame();
+	const uint64 edit = world.Commands->Submit(world.MakeEdit(world.Ids[0], "Damage", "25"));
+	world.bBusy = false;
+	EXPECT_EQ(world.Commands->WaitFor(edit).State, AssetCommandState_E::Applied);
+	const AssetCommandOutcome_D refused = world.Commands->GetOutcome(stale);
+	EXPECT_EQ(refused.State, AssetCommandState_E::Refused) << "the edit behind it went well, the save did not";
+	EXPECT_TRUE(refused.Text.View().StartsWith("Not saved: Лук.frt: ")) << refused.Text.CStr();
+	EXPECT_EQ(refused.FilesDone, 0u);
+	EXPECT_EQ(world.Commands->GetStatus(), (AssetCommandStatus_D { stale, refused.Text, true, false }))
+		<< "nobody has seen the refusal yet: a command from before it does not take it away";
+
+	world.SetDamage(1u, "24");
+	const uint64 save = world.Save({ 1u });
+	// Behind a request that waits, only the document can refuse it.
+	const uint64 unknown = world.Commands->Submit(world.MakeEdit(world.Ids[1], "Нема", "1"));
+	EXPECT_EQ(world.Commands->WaitFor(save).State, AssetCommandState_E::Applied);
+	EXPECT_EQ(world.Commands->WaitFor(unknown).State, AssetCommandState_E::Refused);
+	EXPECT_EQ(world.GetDamageOnDisk(1u), "24");
+
+	world.bBusy = true;
+	world.SetDamage(1u, "25");
+	const uint64 closed = world.Save({ 1u });
+	EXPECT_TRUE(world.Documents.Close(world.Ids[1], true));
+	const AssetCommandOutcome_D gone = world.Commands->WaitFor(closed);
+	EXPECT_EQ(gone.State, AssetCommandState_E::Refused);
+	EXPECT_EQ(gone.Text, "Not saved: Меч.frt: its document was closed");
 }
 
 TEST(AssetCommandRunnerTest, ASaveThatWaitsForTheWriterIsGivenUpAtTheEnd)

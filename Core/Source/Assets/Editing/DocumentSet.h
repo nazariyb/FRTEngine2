@@ -33,6 +33,15 @@
  */
 namespace frt::assets
 {
+// What became of one request to a document, for whoever made it (CDocumentSet::FollowLastRequest).
+struct DocumentRequest_D
+{
+	bool bEnded = false;   // the document took it or refused it, or was closed before its turn came
+	bool bRefused = false;
+	FString Reason;   // of the refusal
+};
+
+
 class FRT_CORE_API CDocumentSet
 {
 public:
@@ -77,6 +86,11 @@ public:
 	void RequestRedo (const SAssetId& Document);
 	void RequestSave (const SAssetId& Document);
 	void RequestRevert (const SAssetId& Document);
+	/**
+	 * The request that was made last, which says what becomes of it. A document's status line cannot: it says what became of
+	 * the last one that anybody made.
+	 */
+	[[nodiscard]] std::shared_ptr<const DocumentRequest_D> FollowLastRequest ();
 	[[nodiscard]] bool HasPending () const noexcept { return !Pending.empty(); }
 	// Whether something waits for this document (any SubId of it).
 	[[nodiscard]] bool HasPending (const SAssetId& Document) const noexcept;
@@ -115,8 +129,9 @@ private:
 	struct SRequest
 	{
 		ERequest Kind = ERequest::Edit;
-		SAssetId Document;       // the main asset's id
-		SAssetCommand Command;   // Edit only
+		SAssetId Document;                             // the main asset's id
+		SAssetCommand Command;                         // Edit only
+		std::shared_ptr<DocumentRequest_D> Followed;   // null: nobody asks what becomes of it
 	};
 
 
@@ -145,6 +160,8 @@ private:
 		Hold,
 		Refused
 	};
+
+	static void EndRequest (const SRequest& Request, bool bRefused, FStringView Reason);
 
 	// The check-out an edit of Document waits for: Ready (checked out now), Hold (asked, or the writer busy: keep the
 	// request), Refused (the edit does not apply, or the document is read-only now: OutError says why).

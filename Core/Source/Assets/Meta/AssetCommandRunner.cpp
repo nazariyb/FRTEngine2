@@ -17,7 +17,7 @@
 
 #if FRT_WITH_DEV_TOOLS
 // The tickets and the plans, and the commands about open documents: an Edit, a Save, Undo and Redo become requests to
-// CDocumentSet, and their ticket ends when the document has taken them. Nothing else is run yet: Submit plans the command and
+// CDocumentSet, and their ticket ends when the documents have taken them or refused them. Nothing else is run yet: Submit plans the command and
 // refuses it, with the plan's reasons or, where the plan has none, as "not built yet".
 //
 // There is no history over all commands yet. What stands for it is the undo stack of the document that is selected, which is
@@ -60,6 +60,15 @@ struct FinishGuard_T
 };
 
 
+// A document that a command is about, and what the command asked of it.
+struct DocumentPart_D
+{
+	SAssetId Id;
+	FString Path;   // to name it when it is closed
+	std::vector<std::shared_ptr<const DocumentRequest_D>> Requests;
+};
+
+
 struct Ticket_T
 {
 	uint64 Number = 0u;
@@ -67,8 +76,8 @@ struct Ticket_T
 	AssetCommandOutcome_D Outcome;
 	std::shared_ptr<PlanJob_T> Job;                   // while it is planned
 	std::shared_ptr<const AssetCommandPlan_D> Plan;   // a plan's, once it is made
-	// Of a command about open documents: those that have not taken its request yet, and what it says when all did.
-	std::vector<SAssetId> Documents;
+	// Of a command about open documents, and what it says once all of its requests have ended.
+	std::vector<DocumentPart_D> Documents;
 	FString Success;   // "Saved Weapons.frt."; empty: the status line has nothing to say
 	FString Failure;   // "Not saved"
 };
@@ -278,9 +287,9 @@ struct AssetCommands_T::Impl_T
 			{
 				AddProblem(ticket, document->GetMountPath(), error);
 			}
-			if (std::ranges::find(ticket.Documents, document->GetId()) == ticket.Documents.end())
+			if (std::ranges::find(ticket.Documents, document->GetId(), &DocumentPart_D::Id) == ticket.Documents.end())
 			{
-				ticket.Documents.push_back(document->GetId());
+				ticket.Documents.push_back({ document->GetId(), FString(document->GetMountPath()), {} });
 				names.push_back(GetFileName(*document));
 			}
 		}
@@ -289,15 +298,21 @@ struct AssetCommands_T::Impl_T
 			End(ticket);
 			return ticket.Number;
 		}
-		for (const SAssetId& target : bSave ? ticket.Documents : targets)
+		for (DocumentPart_D& part : ticket.Documents)
 		{
 			if (bSave)
 			{
-				Desc.Documents->RequestSave(target);
+				Desc.Documents->RequestSave(part.Id);
+				part.Requests.push_back(Desc.Documents->FollowLastRequest());
+				continue;
 			}
-			else
+			for (const SAssetId& target : targets)
 			{
-				Desc.Documents->Enqueue(makeEdit(target));
+				if (target.Guid == part.Id.Guid)
+				{
+					Desc.Documents->Enqueue(makeEdit(target));
+					part.Requests.push_back(Desc.Documents->FollowLastRequest());
+				}
 			}
 		}
 		if (names.empty())
@@ -367,7 +382,7 @@ struct AssetCommands_T::Impl_T
 			Desc.Documents->RequestUndo(id);
 		}
 		Ticket_T& ticket = AddTicket(false);
-		ticket.Documents.push_back(id);
+		ticket.Documents.push_back({ id, FString(document->GetMountPath()), { Desc.Documents->FollowLastRequest() } });
 		ticket.Success = FString::Format("{}: {}.", bRedo ? "Redid" : "Undid", what);
 		ticket.Failure = bRedo ? "Not redone" : "Not undone";
 		ticket.Outcome.State = AssetCommandState_E::Running;
@@ -382,25 +397,22 @@ struct AssetCommands_T::Impl_T
 		problem.Message = FString(Message);
 	}
 
-	// Ends the ticket of a command about open documents once none of them has a request of it any more. Each says in its own
-	// status line what became of the last request.
+	// Ends the ticket of a command about open documents once all of its requests have ended.
 	bool UpdateDocuments (Ticket_T& Ticket)
 	{
-		if (std::ranges::any_of(
-			Ticket.Documents, [this] (const SAssetId& Document) { return Desc.Documents->HasPending(Document); }))
+		for (const DocumentPart_D& part : Ticket.Documents)
 		{
-			return false;
-		}
-		for (const SAssetId& id : Ticket.Documents)
-		{
-			const CDataDocument* const document = Desc.Documents->Find(id);
-			if (document == nullptr)
+			if (!std::ranges::all_of(part.Requests, &DocumentRequest_D::bEnded))
 			{
-				AddProblem(Ticket, {}, "its document was closed");
+				return false;
 			}
-			else if (document->IsStatusError())
+		}
+		for (const DocumentPart_D& part : Ticket.Documents)
+		{
+			const auto refused = std::ranges::find_if(part.Requests, &DocumentRequest_D::bRefused);
+			if (refused != part.Requests.end())
 			{
-				AddProblem(Ticket, document->GetMountPath(), document->GetStatus());
+				AddProblem(Ticket, part.Path, (*refused)->Reason);
 			}
 			else if (Ticket.Outcome.FilesTotal != 0u)
 			{
@@ -419,7 +431,9 @@ struct AssetCommands_T::Impl_T
 		{
 			outcome.State = AssetCommandState_E::Applied;
 			outcome.Text = Ticket.Success;
-			if (!Ticket.Success.IsEmpty() || Status.bRefused)
+			// Whoever asked for this had not seen a refusal that came after it.
+			const bool bUnseen = Status.bRefused && Ticket.Number <= LastTicketAtRefusal;
+			if (!bUnseen && (!Ticket.Success.IsEmpty() || Status.bRefused))
 			{
 				Status = { Ticket.Success.IsEmpty() ? 0u : Ticket.Number, Ticket.Success, false, false };
 			}
@@ -440,7 +454,13 @@ struct AssetCommands_T::Impl_T
 		{
 			outcome.Text = FString::Format("{}: {}: {}", Ticket.Failure, GetFileName(first.Subject), first.Message);
 		}
-		Status = { Ticket.Number, outcome.Text, true, false };
+		SayRefused(Ticket);
+	}
+
+	void SayRefused (const Ticket_T& Ticket)
+	{
+		Status = { Ticket.Number, Ticket.Outcome.Text, true, false };
+		LastTicketAtRefusal = LastTicket;
 	}
 
 	[[nodiscard]] std::shared_ptr<PlanJob_T> StartPlan (SAssetCommand Command)
@@ -552,7 +572,7 @@ struct AssetCommands_T::Impl_T
 		}
 		else
 		{
-			Status = { Ticket.Number, Ticket.Outcome.Text, true, false };
+			SayRefused(Ticket);
 		}
 	}
 
@@ -562,7 +582,7 @@ struct AssetCommands_T::Impl_T
 		Ticket.Outcome.Text = "Not applied: the project is closing";
 		if (!Ticket.bPlan)
 		{
-			Status = { Ticket.Number, Ticket.Outcome.Text, true, false };
+			SayRefused(Ticket);
 		}
 	}
 
@@ -591,7 +611,8 @@ struct AssetCommands_T::Impl_T
 	std::deque<Ticket_T> Tickets;   // by number, the newest last
 	uint64 LastTicket = 0u;
 	AssetCommandStatus_D Status;
-	bool bQuiesced = false;   // from then on nothing of Desc is touched
+	uint64 LastTicketAtRefusal = 0u;   // LastTicket when Status became one
+	bool bQuiesced = false;            // from then on nothing of Desc is touched
 };
 
 

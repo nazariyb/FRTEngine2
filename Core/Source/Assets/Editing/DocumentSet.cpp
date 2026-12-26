@@ -12,6 +12,7 @@ namespace frt::assets
 namespace
 {
 constexpr FStringLiteral NoteKey = "$note";
+constexpr FStringLiteral kClosed = "its document was closed";
 
 [[nodiscard]] SAssetId MainOf (const SAssetId& Id) noexcept
 {
@@ -138,7 +139,15 @@ bool CDocumentSet::Close (const SAssetId& Id, bool bDiscard)
 	{
 		return false;
 	}
-	std::erase_if(Pending, [&] (const SRequest& Request) { return Request.Document.Guid == Id.Guid; });
+	std::erase_if(Pending, [&] (const SRequest& Request)
+	{
+		if (Request.Document.Guid != Id.Guid)
+		{
+			return false;
+		}
+		EndRequest(Request, true, kClosed);
+		return true;
+	});
 	CheckOuts.erase(Id.Guid);   // a check-out in flight finishes on its own state; its answer is dropped
 	ReconciledHashes.erase(Id.Guid);
 	Documents.erase(found);
@@ -254,6 +263,25 @@ void CDocumentSet::RequestRevert (const SAssetId& Document)
 	Pending.push_back(SRequest { ERequest::Revert, MainOf(Document), {} });
 }
 
+std::shared_ptr<const DocumentRequest_D> CDocumentSet::FollowLastRequest ()
+{
+	frt_assert(!Pending.empty());
+	SRequest& last = Pending.back();
+	if (last.Followed == nullptr)
+	{
+		last.Followed = std::make_shared<DocumentRequest_D>();
+	}
+	return last.Followed;
+}
+
+void CDocumentSet::EndRequest (const SRequest& Request, bool bRefused, FStringView Reason)
+{
+	if (Request.Followed != nullptr)
+	{
+		*Request.Followed = { true, bRefused, FString(Reason) };
+	}
+}
+
 bool CDocumentSet::HasPending (const SAssetId& Document) const noexcept
 {
 	return std::ranges::any_of(
@@ -290,6 +318,7 @@ uint32 CDocumentSet::ApplyPending ()
 		CDataDocument* document = Find(request.Document);
 		if (document == nullptr)
 		{
+			EndRequest(request, true, kClosed);
 			continue;
 		}
 		FString error;
@@ -363,6 +392,7 @@ uint32 CDocumentSet::ApplyPending ()
 				}
 				break;
 		}
+		EndRequest(request, !bOk, error);
 		if (!bOk)
 		{
 			document->SetStatus(std::move(error), true);
